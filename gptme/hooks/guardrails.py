@@ -778,6 +778,7 @@ _IPYTHON_PYTHON_MAGICS = frozenset(
 # Cell magics that write their body as data: only the line (a path) is checked.
 _IPYTHON_DATA_MAGICS = frozenset({"writefile", "file"})
 _IPYTHON_SHELL_CALLS = frozenset({"system", "getoutput"})
+_IPYTHON_MAGIC_OPTIONS = re.compile(r"^(?:\s*-\w+(?:\s+\d+)?)+\s*")
 
 
 def _str_args(call: ast.Call) -> list[str]:
@@ -808,7 +809,8 @@ def _ipython_magic_block_reason(
     elif func.attr == "run_line_magic" and len(args) == 2:
         name, line = args
         if name in _IPYTHON_PYTHON_MAGICS:
-            nested = [line]
+            # Drop magic options (``%timeit -n 1 -r 3 expr``): not Python.
+            nested = [_IPYTHON_MAGIC_OPTIONS.sub("", line)]
         elif name in ("sx", "system"):
             texts = [line]
         else:
@@ -867,6 +869,17 @@ def _ipython_secret_path_reason(
         tree = ast.parse(TransformerManager().transform_cell(code))
     except (SyntaxError, ValueError):
         return None  # the cell fails before it can read anything
+    # Bodies of data magics (``%%writefile``) are file content, not paths.
+    data_bodies = {
+        id(node.args[2])
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "run_cell_magic"
+        and len(node.args) == 3
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value in _IPYTHON_DATA_MAGICS
+    }
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             reason = _ipython_magic_block_reason(node, workspace, depth)
@@ -874,12 +887,13 @@ def _ipython_secret_path_reason(
                 return reason
         if (
             isinstance(node, ast.Constant)
+            and id(node) not in data_bodies
             and isinstance(node.value, str)
             and node.value.strip()
             and "\n" not in node.value
-            # Prose such as "copy .env.example" is not a path; a path with
-            # spaces still has a separator.
-            and ("/" in node.value or not any(c.isspace() for c in node.value))
+            # Long prose is not a path; a short name may contain spaces
+            # ("production secrets.env"), and a longer path has a separator.
+            and ("/" in node.value or len(node.value.split()) <= 3)
             and _is_secret_path(node.value, workspace)
         ):
             return (

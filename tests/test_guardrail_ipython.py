@@ -34,6 +34,8 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         "files = !ls\nopen('.env').read()",
         "out = !cat ~/.ssh/id_rsa",
         "%%timeit\nopen('.env').read()",
+        "%timeit -n 1 -r 2 open('.env').read()",
+        "open('production secrets.env').read()",
     ],
 )
 def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
@@ -54,6 +56,7 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         "s = '''multi\nline ~/.ssh/id_rsa mention'''",
         "files = !ls\nprint(files)",
         "%%bash\nls -la",
+        "get_ipython().run_cell_magic('writefile', 'README.md', 'example.key')",
         "%%writefile README.md\nprintenv  # example, saved as data",
         # a `!` line inside a string is text, not a shell escape
         'example = """\n!cat ~/.ssh/id_rsa\n"""',
