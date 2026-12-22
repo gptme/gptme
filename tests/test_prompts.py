@@ -978,6 +978,11 @@ def test_prompt_workspace_skip_home_agents_md(tmp_path, monkeypatch):
     assert str(home_agents.resolve()) not in files_without_user, (
         "~/AGENTS.md must not appear in eval runs (include_user_context=False)"
     )
+    # The workspace's own AGENTS.md is the task's instructions, not user context
+    # (gptme/gptme#5980).
+    content_without_user = "\n".join(msg.content for msg in msgs_without_user)
+    assert "Project-level agent rules" in content_without_user
+    assert "Home user agent rules" not in content_without_user
 
 
 def test_prompt_workspace_skips_context_cmd_by_default(tmp_path, monkeypatch):
@@ -1951,3 +1956,38 @@ def test_read_validates_the_captured_target_not_a_second_resolution(
     monkeypatch.setattr(module, "_agent_file_entries", entries_then_swap)
     with pytest.raises(OSError, match="eligible|owned|instruction|changed"):
         module.read_agent_file(rules, checkout)
+
+
+def test_prompt_workspace_home_as_workspace_skips_home_agents_md(tmp_path, monkeypatch):
+    """A session started in ~ with include_user_context=False must not load ~/AGENTS.md.
+
+    The workspace's own AGENTS.md is kept (gptme/gptme#5980), but when the
+    workspace is the home directory that file is the user-level one.
+    """
+    from gptme.prompts import prompt_workspace
+
+    fake_home = tmp_path / "home" / "user"
+    fake_home.mkdir(parents=True)
+    (fake_home / "AGENTS.md").write_text("# Personal home rules — must not leak")
+    copilot = fake_home / ".github" / "copilot-instructions.md"
+    copilot.parent.mkdir()
+    copilot.write_text("# Personal copilot rules — must not leak")
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+    cfg = SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[])))
+    monkeypatch.setattr("gptme.prompts.workspace.get_config", lambda: cfg)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path",
+        str(fake_home / ".config" / "gptme" / "config.toml"),
+    )
+
+    msgs = list(prompt_workspace(fake_home, include_user_context=False))
+    content = "\n".join(msg.content for msg in msgs)
+    files = [str(f) for msg in msgs for f in msg.files]
+    assert "Personal home rules" not in content
+    assert "Personal copilot rules" not in content
+    assert str((fake_home / "AGENTS.md").resolve()) not in files
+
+    # With user context on, the home file still loads.
+    msgs_on = list(prompt_workspace(fake_home, include_user_context=True))
+    assert "Personal home rules" in "\n".join(m.content for m in msgs_on)
