@@ -2146,7 +2146,11 @@ def test_get_user_input_interruptible_during_include_paths(monkeypatch):
 
 
 def test_get_user_input_cancels_on_include_paths_interrupt(monkeypatch):
-    """Ctrl-C during path inclusion must cancel preprocessing, not print Ctrl-D."""
+    """Ctrl-C during path inclusion cancels that message and re-prompts.
+
+    Returning None here made the chat loop exit the session (gptme/gptme#5910).
+    EOF at the next prompt still exits.
+    """
     import sys
 
     from gptme.chat import _get_user_input
@@ -2155,18 +2159,52 @@ def test_get_user_input_cancels_on_include_paths_interrupt(monkeypatch):
     from gptme.util.interrupt import _interruptible_var, clear_interruptible
 
     _chat_mod = sys.modules["gptme.chat"]
+    prompts: list[str] = []
 
     def fake_include_paths(msg, workspace=None, **kwargs):
         assert _interruptible_var.get() is True
         raise KeyboardInterrupt
 
+    def fake_prompt_user(value=None):
+        assert _interruptible_var.get() is False
+        prompts.append("hello /")
+        if len(prompts) > 1:
+            raise EOFError
+        return "hello /"
+
     monkeypatch.setattr(_chat_mod, "include_paths", fake_include_paths)
-    monkeypatch.setattr(_chat_mod, "prompt_user", lambda value=None: "hello /")
+    monkeypatch.setattr(_chat_mod, "prompt_user", fake_prompt_user)
     clear_interruptible()
 
     result = _get_user_input(Log(messages=[Message("assistant", "ok")]), None)
     assert result is None
+    assert len(prompts) == 2
     assert _interruptible_var.get() is False
+
+
+def test_get_user_input_reprompts_after_include_paths_interrupt(monkeypatch, tmp_path):
+    """With a manager (the chat loop's path), the next prompt's message is returned."""
+    import sys
+
+    from gptme.chat import _get_user_input
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+
+    _chat_mod = sys.modules["gptme.chat"]
+    answers = iter(["first /slow", "second"])
+
+    def fake_include_paths(msg, workspace=None, **kwargs):
+        if msg.content == "first /slow":
+            raise KeyboardInterrupt
+        return msg
+
+    monkeypatch.setattr(_chat_mod, "include_paths", fake_include_paths)
+    monkeypatch.setattr(_chat_mod, "prompt_user", lambda value=None: next(answers))
+    manager = LogManager([Message("assistant", "ok")], logdir=tmp_path)
+
+    result = _get_user_input(manager.log, None, manager=manager)
+    assert isinstance(result, Message)
+    assert result.content == "second"
 
 
 def test_auto_naming_thread_registry_cleans_up_and_deduplicates(tmp_path, monkeypatch):

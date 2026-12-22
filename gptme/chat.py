@@ -1584,8 +1584,10 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
     )
 
 
-def _finalize_user_inquiry(inquiry: str, workspace: Path | None) -> Message | None:
-    """Build a user message from submitted prompt text, or None on interrupt."""
+def _finalize_user_inquiry(
+    inquiry: str, log: Log, workspace: Path | None, manager: LogManager | None
+) -> Message | IdleNotificationWake | None:
+    """Build a user message from submitted prompt text; None on EOF (exit)."""
     truncation_suffix = "\n\n[Message truncated due to length]"
     if len(inquiry) > MAX_MESSAGE_LENGTH:
         logger.warning(
@@ -1595,14 +1597,15 @@ def _finalize_user_inquiry(inquiry: str, workspace: Path | None) -> Message | No
             inquiry[: MAX_MESSAGE_LENGTH - len(truncation_suffix)] + truncation_suffix
         )
     msg = Message("user", inquiry, quiet=True)
-    # prompt_user() clears interruptible on return. Path inclusion can walk
-    # the filesystem, so Ctrl-C must cancel it instead of printing the
-    # Ctrl-D hint.
+    # prompt_user() clears interruptible on return. Path inclusion can walk the
+    # filesystem, so Ctrl-C cancels this message (not the session) and re-prompts.
     set_interruptible()
     try:
         return include_paths(msg, workspace)
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         return None
+    except KeyboardInterrupt:
+        return _get_user_input(log, workspace, force_prompt=True, manager=manager)
     finally:
         clear_interruptible()
 
@@ -1617,10 +1620,8 @@ def _get_user_input(
     """Get user input, returning None if user wants to exit."""
     clear_interruptible()  # Don't interrupt during user input
 
-    # Check if we should prompt for input or generate response directly
     if not force_prompt and not _should_prompt_for_input(log):
-        # Last message was from user (crash recovery, edited log, etc.)
-        # Don't ask for input, let the system generate a response
+        # Last message was from user (crash recovery, edited log): let it reply
         return None
 
     # print diff between now and last user message timestamp
@@ -1637,7 +1638,7 @@ def _get_user_input(
             return None
         if not isinstance(inquiry, str):
             return IdleNotificationWake()
-        return _finalize_user_inquiry(inquiry, workspace)
+        return _finalize_user_inquiry(inquiry, log, workspace, None)
 
     from .util.notification_ready import subscribe
     from .util.prompt import (
@@ -1669,7 +1670,7 @@ def _get_user_input(
         disarm_idle_prompt()
     # URL/tool confirmation shares PromptSession; it must run unarmed.
     assert isinstance(submitted, str)
-    return _finalize_user_inquiry(submitted, workspace)
+    return _finalize_user_inquiry(submitted, log, workspace, manager)
 
 
 def _reply_with_overflow_recovery(
