@@ -8,6 +8,7 @@ subagent() function in api.py.
 """
 
 import contextlib
+import functools
 import logging
 import os
 import random
@@ -626,6 +627,24 @@ def _record_checkout_trust(messages: list[Message], workspace: Path) -> list[Mes
     return messages
 
 
+def _in_subagent_thread(fn):
+    """Mark the thread running a thread-mode subagent (see confirm.subagent_thread).
+
+    While marked, the subagent's own chat(interactive=False, no_confirm=True)
+    does not overwrite the recorded confirmation mode of its parent session.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        from ...hooks.confirm import subagent_thread  # fmt: skip
+
+        with subagent_thread():
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_in_subagent_thread
 def _create_subagent_thread(
     prompt: str,
     logdir: Path,
@@ -770,6 +789,18 @@ def _create_subagent_thread(
     from ...hooks import HookType, register_hook  # fmt: skip
 
     register_hook("subagent-control", HookType.STEP_PRE, _subagent_control_hook, 0)
+
+    # The parent session asks the user before running tools: this child cannot
+    # prompt, so calls no higher-priority hook approves are skipped instead of
+    # auto-confirmed (#6729). prepare_execution_environment() above registered
+    # this thread's default hooks (guardrails, shell allowlist).
+    from ...hooks.confirm import (  # fmt: skip
+        register_subagent_fail_closed_confirm,
+        session_requires_confirmation,
+    )
+
+    if session_requires_confirmation():
+        register_subagent_fail_closed_confirm()
 
     # Get tools, filtered by profile if applicable
     if tool_allowlist is not None:
@@ -1206,16 +1237,27 @@ def _run_subagent_subprocess(
     Returns:
         The subprocess.Popen object for monitoring
     """
+    from ...hooks.confirm import (  # fmt: skip
+        SUBAGENT_REQUIRE_CONFIRMATION_ENV,
+        session_requires_confirmation,
+    )
     from .hooks import _get_complete_instruction
 
+    # Children always run non-interactively (-n): their stdin is the prompt
+    # pipe, so they could never prompt. --no-confirm is only passed when the
+    # parent session does not require confirmation; otherwise the child is told
+    # through the environment to fail closed on calls that need confirmation,
+    # instead of auto-confirming them (#6729).
+    require_confirmation = session_requires_confirmation()
     cmd = [
         sys.executable,
         "-m",
         "gptme",
         "-n",  # Non-interactive
-        "--no-confirm",
-        f"--name={logdir.name}",  # Just the folder name, not full path
     ]
+    if not require_confirmation:
+        cmd.append("--no-confirm")
+    cmd.append(f"--name={logdir.name}")  # Just the folder name, not full path
 
     if resume:
         cmd.append("--resume")
@@ -1343,6 +1385,11 @@ def _run_subagent_subprocess(
     # Environment for the subprocess: convey agent identity and progress channel.
     env = os.environ.copy()
     env["GPTME_SUBAGENT_AGENT_ID"] = logdir.name.removeprefix("subagent-")
+    if require_confirmation:
+        env[SUBAGENT_REQUIRE_CONFIRMATION_ENV] = "1"
+    else:
+        # Never inherit a stale marker from this process's own environment.
+        env.pop(SUBAGENT_REQUIRE_CONFIRMATION_ENV, None)
     # The child decides which of the parent-sent tool names it can run (#5379).
     # Consumed once by the child and not inherited by anything it launches.
     env["GPTME_SUBAGENT_TOOL_DEFERRAL"] = "1"

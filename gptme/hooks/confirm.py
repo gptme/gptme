@@ -11,6 +11,8 @@ Usage:
 """
 
 import logging
+import os
+import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -308,3 +310,108 @@ def get_confirmation(
         return ConfirmationResult.confirm()
     logger.debug("No hook handled confirmation, auto-skipping")
     return ConfirmationResult.skip("No confirmation hook handled the request")
+
+
+# ============================================================================
+# Session Confirmation Mode Propagation to Subagents (#6729)
+# ============================================================================
+# Subagents run non-interactively (thread children call chat(interactive=False,
+# no_confirm=True); subprocess children are started with -n). When the parent
+# session asks the user before running tools, its subagents must not silently
+# auto-confirm what the user was never asked about. The parent's mode is kept
+# process-wide because thread children start in fresh threads (which do not
+# inherit ContextVars) and launcher threads start them later; subprocess
+# children receive it through SUBAGENT_REQUIRE_CONFIRMATION_ENV.
+
+SUBAGENT_REQUIRE_CONFIRMATION_ENV = "GPTME_SUBAGENT_REQUIRE_CONFIRMATION"
+_SUBAGENT_AGENT_ID_ENV = "GPTME_SUBAGENT_AGENT_ID"
+SUBAGENT_FAIL_CLOSED_HOOK = "subagent.fail_closed_confirm"
+
+_confirmation_mode_lock = threading.Lock()
+_session_requires_confirmation = False
+_subagent_thread = threading.local()
+
+
+def set_session_requires_confirmation(required: bool) -> None:
+    """Record whether the top-level session requires interactive confirmation."""
+    global _session_requires_confirmation
+    with _confirmation_mode_lock:
+        _session_requires_confirmation = required
+
+
+def session_requires_confirmation() -> bool:
+    """Whether the top-level session requires interactive confirmation."""
+    with _confirmation_mode_lock:
+        return _session_requires_confirmation
+
+
+def record_chat_confirmation_mode(*, interactive: bool, no_confirm: bool) -> None:
+    """Record the confirmation mode of a chat() session for its subagents.
+
+    Called at the start of every ``chat()``. Subagent sessions never overwrite
+    the mode: thread children are marked with ``subagent_thread()`` and run
+    ``chat(interactive=False, no_confirm=True)``; a managed subprocess child is
+    identified by ``GPTME_SUBAGENT_AGENT_ID`` and takes the mode its parent
+    propagated through the environment, because ``-n`` forces it
+    non-interactive (which implies ``--no-confirm``).
+    """
+    if getattr(_subagent_thread, "active", False):
+        return
+    if os.environ.get(_SUBAGENT_AGENT_ID_ENV):
+        set_session_requires_confirmation(
+            os.environ.get(SUBAGENT_REQUIRE_CONFIRMATION_ENV) == "1"
+        )
+        return
+    set_session_requires_confirmation(interactive and not no_confirm)
+
+
+@contextmanager
+def subagent_thread() -> Generator[None, None, None]:
+    """Mark the current thread as running a thread-mode subagent."""
+    previous = getattr(_subagent_thread, "active", False)
+    _subagent_thread.active = True
+    try:
+        yield
+    finally:
+        _subagent_thread.active = previous
+
+
+def subagent_fail_closed_confirm(
+    tool_use: "ToolUse",
+    preview: str | None = None,
+    workspace: Path | None = None,
+) -> ConfirmationResult:
+    """Skip tool calls that would need the user's confirmation (#6729).
+
+    Registered in subagents whose parent session confirms interactively, in
+    place of the parent's prompt (a subagent cannot prompt). Higher-priority
+    hooks still decide first: guardrails can block, and the shell allowlist can
+    approve. Read-only builtin tools are auto-confirmed exactly as the CLI
+    prompt does.
+    """
+    from ..tools import get_tool
+
+    tool = get_tool(tool_use.tool)
+    if tool and tool.read_only and not tool.is_mcp:
+        return ConfirmationResult.confirm()
+    return ConfirmationResult.skip(
+        f"Skipped {tool_use.tool}: this call requires confirmation, and the "
+        "parent session asks the user before running tools. Subagents cannot "
+        "prompt, so unconfirmed calls are not run. Run it in the main session, "
+        "allowlist it, or start gptme with --no-confirm."
+    )
+
+
+def register_subagent_fail_closed_confirm() -> None:
+    """Register the fail-closed confirmation hook in the current context."""
+    from . import HookType, register_hook
+
+    register_hook(
+        name=SUBAGENT_FAIL_CLOSED_HOOK,
+        hook_type=HookType.TOOL_CONFIRM,
+        func=subagent_fail_closed_confirm,
+        # Below cli_confirm (0) and the shell allowlist (10), so every hook
+        # that can approve or block a call is consulted first.
+        priority=-100,
+        enabled=True,
+    )
