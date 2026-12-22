@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
+from gptme.eval import run as eval_run
 from gptme.eval.main import main
 from gptme.eval.run import EvalInterrupted, run_evals
 from gptme.eval.types import CaseResult, EvalResult, EvalSpec, ModelConfig
@@ -54,7 +55,7 @@ def test_run_evals_interrupt_keeps_finished_results(tmp_path):
             return self._result
 
     class FakeExecutor:
-        def __init__(self, max_workers):
+        def __init__(self, max_workers, **kwargs):
             pass
 
         def __enter__(self):
@@ -141,3 +142,70 @@ def test_eval_cli_writes_finished_results_on_interrupt():
 
     assert result.exit_code == 130, result.output
     assert written == [partial]
+
+
+def _fake_execute(test, agent, *args, **kwargs):
+    return test["name"]
+
+
+def _submit_to_real_pool(event, n: int):
+    """Submit ``n`` evals to a real one-worker pool wired like ``run_evals``."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    ctx = multiprocessing.get_context("fork")
+    with ProcessPoolExecutor(
+        1,
+        mp_context=ctx,
+        initializer=eval_run._init_worker,
+        initargs=(event,),
+    ) as ex:
+        futures = [
+            ex.submit(eval_run._run_eval_worker, {"name": f"e{i}"}, None)
+            for i in range(n)
+        ]
+    return futures
+
+
+def test_prefetched_evals_do_not_start_after_interrupt():
+    """A prefetched eval is RUNNING for the pool, so cancel() cannot stop it;
+    it must skip itself once the run is interrupted (gptme/gptme#5902)."""
+    import multiprocessing
+
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("needs fork to inherit the patched execute")
+    event = multiprocessing.get_context("fork").Event()
+
+    with patch.object(eval_run, "execute", _fake_execute):
+        ran = _submit_to_real_pool(event, 2)
+        assert [f.result() for f in ran] == ["e0", "e1"]
+
+        event.set()
+        skipped = _submit_to_real_pool(event, 2)
+    assert all(
+        isinstance(f.exception(), eval_run._SkippedAfterInterrupt) for f in skipped
+    )
+
+
+def test_worker_hit_by_ctrl_c_stops_the_next_eval():
+    """A worker whose own eval gets the SIGINT flags the run as interrupted, so
+    the eval it would pick up next skips even before the parent sets the flag."""
+    import multiprocessing
+
+    event = multiprocessing.Event()
+
+    def raise_interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    eval_run._init_worker(event)
+    try:
+        with (
+            patch.object(eval_run, "execute", raise_interrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            eval_run._run_eval_worker({"name": "a"}, None)
+        assert event.is_set()
+        with pytest.raises(eval_run._SkippedAfterInterrupt):
+            eval_run._run_eval_worker({"name": "b"}, None)
+    finally:
+        eval_run._interrupt_event = None

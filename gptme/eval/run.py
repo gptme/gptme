@@ -39,6 +39,8 @@ from .types import (
 )
 
 if TYPE_CHECKING:
+    from multiprocessing.synchronize import Event as MpEvent
+
     from ..message import Message
     from ..tools import ToolFormat
 
@@ -115,6 +117,38 @@ class EvalInterrupted(KeyboardInterrupt):
     def __init__(self, results: dict[ModelConfig, list[EvalResult]]) -> None:
         super().__init__("eval run interrupted")
         self.results = results
+
+
+class _SkippedAfterInterrupt(Exception):
+    """A prefetched eval was not started because the run was interrupted."""
+
+
+# Set in ``run_evals`` and in every worker (via the pool initializer). Workers
+# raise it when their eval is hit by Ctrl-C, and check it before starting one.
+_interrupt_event: "MpEvent | None" = None
+
+
+def _init_worker(event: "MpEvent") -> None:
+    global _interrupt_event
+    _interrupt_event = event
+
+
+def _run_eval_worker(*args, **kwargs) -> "EvalResult":
+    """Run ``execute`` unless Ctrl-C already stopped the run.
+
+    ``ProcessPoolExecutor`` moves ``max_workers + 1`` queued evals into its call
+    queue and marks them running, so ``Future.cancel()`` cannot stop them. After
+    Ctrl-C a worker would otherwise unwind and start the next prefetched eval
+    with no pending SIGINT (gptme/gptme#5902).
+    """
+    if _interrupt_event is not None and _interrupt_event.is_set():
+        raise _SkippedAfterInterrupt
+    try:
+        return execute(*args, **kwargs)
+    except KeyboardInterrupt:
+        if _interrupt_event is not None:
+            _interrupt_event.set()
+        raise
 
 
 class ProcessSuccess(TypedDict):
@@ -247,7 +281,10 @@ def run_evals(
         )
     model_results: dict[ModelConfig, dict[str, EvalResult]] = defaultdict(dict)
     parallel = min(n_runs, parallel)
-    with ProcessPoolExecutor(parallel) as executor:
+    interrupt_event = multiprocessing.Event()
+    with ProcessPoolExecutor(
+        parallel, initializer=_init_worker, initargs=(interrupt_event,)
+    ) as executor:
         futures = []
         future_to_model_test: dict[Future, tuple[ModelConfig, EvalSpec, Agent]] = {}
         for config in model_configs:
@@ -303,7 +340,7 @@ def run_evals(
                         config.model,
                     )
                 future = executor.submit(
-                    execute,
+                    _run_eval_worker,
                     test,
                     agent,
                     timeout,
@@ -369,10 +406,12 @@ def run_evals(
                 completed.add(future)
         except KeyboardInterrupt:
             # Keep what already finished (gptme/gptme#5902). Queued evals are
-            # cancelled; shutdown waits for the running ones, which receive the
+            # cancelled; prefetched ones that cannot be cancelled see the event
+            # and skip. Shutdown waits for the running ones, which receive the
             # same terminal SIGINT.
             logger.warning("Interrupted; cancelling evals that have not started...")
             interrupted = True
+            interrupt_event.set()
             for future in futures:
                 future.cancel()
         except TimeoutError:
@@ -399,6 +438,7 @@ def run_evals(
             or not future.done()
             # A worker hit by the same SIGINT re-raises KeyboardInterrupt.
             or not isinstance(future.exception(), (Exception, type(None)))
+            or isinstance(future.exception(), _SkippedAfterInterrupt)
         ):
             continue  # never ran, unfinished or interrupted: no result to record
         _handle_future(future)
