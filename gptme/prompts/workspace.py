@@ -543,8 +543,11 @@ def read_agent_file(
                     # read permission, so a search-only (0711) ancestor fails.
                     # Open the rest relative to the last descriptor: macOS
                     # O_NOFOLLOW_ANY rejects symlinks in every remaining
-                    # component, and the identity checks below reject any
-                    # substituted file on platforms without it.
+                    # component. Where that flag is absent the join follows an
+                    # intermediate symlink, so the read may traverse it; a
+                    # substituted file is still refused, because the opened
+                    # descriptor's (dev, ino, uid) must match the validated
+                    # target and every selected entry must be unchanged.
                     remainder = list(parts[index:])
                     break
                 os.close(directory)

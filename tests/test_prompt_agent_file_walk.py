@@ -43,7 +43,7 @@ def test_agent_file_loads_beneath_search_only_ancestor(search_only_ancestor):
 
 @pytest.mark.parametrize("search_only_ancestor", ["native", "no_o_path"], indirect=True)
 def test_search_only_ancestor_still_refuses_a_directory_swap(
-    search_only_ancestor, requires_symlinks, monkeypatch
+    search_only_ancestor, requires_symlinks, monkeypatch, request
 ):
     from gptme.prompts import workspace as module
 
@@ -76,6 +76,19 @@ def test_search_only_ancestor_still_refuses_a_directory_swap(
         else:
             assert err.errno in (errno.ELOOP, errno.ENOTDIR), (
                 f"expected the swapped symlink to be refused, got {err!r}"
+            )
+        joined_open = request.node.callspec.params[
+            "search_only_ancestor"
+        ] == "no_o_path" and not hasattr(os, "O_NOFOLLOW_ANY")
+        if joined_open:
+            # The search-only ancestor forces the joined-remainder open, which
+            # has no O_NOFOLLOW_ANY here, so it follows the swapped ``pkg``
+            # symlink: the refusal must come from the identity check, not from
+            # the kernel rejecting the symlink. Assert that, so a regression
+            # that opened the wrong path (ENOENT) or accepted the replacement
+            # cannot pass as "the swap was detected".
+            assert err.errno is None and "changed during validation" in str(err), (
+                f"expected the identity check to refuse the joined open, got {err!r}"
             )
     else:
         pytest.fail(f"read_agent_file returned {content!r} for a swapped directory")
