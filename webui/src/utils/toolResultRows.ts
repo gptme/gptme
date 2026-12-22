@@ -51,10 +51,7 @@ function outputLines(content: string): number {
  * k-th result tagged with that tool. Untagged legacy results stay unpaired.
  * Presentation only: nothing here rewrites a stored message or executed args.
  */
-export function describeToolResult(
-  messages: readonly Message[],
-  index: number
-): ToolResultRow | null {
+function pairedToolCall(messages: readonly Message[], index: number): ToolUse | null {
   const result = messages[index];
   if (result?.role !== 'system' || !(result.call_id || result.metadata?.tool)) return null;
 
@@ -64,14 +61,6 @@ export function describeToolResult(
   if (assistant?.role !== 'assistant' || !assistant.content) return null;
 
   const known = followingToolCallIds(messages, start);
-  const status = result.metadata?.tool_status;
-  const row = (call: ReturnType<typeof parseToolCalls>[number]): ToolResultRow => ({
-    tool: call.tool,
-    summary: getToolSummary(call),
-    lines: outputLines(result.content ?? ''),
-    failed: status === 'failed',
-    ...(status === 'denied' && { denied: true }),
-  });
 
   if (result.call_id) {
     const span = nativeToolCalls(assistant.content, known).find(
@@ -79,7 +68,7 @@ export function describeToolResult(
     );
     if (span) {
       const [call] = parseToolCalls(assistant.content.slice(span.start, span.end), known);
-      return call ? row(call) : null;
+      return call ?? null;
     }
     // A call_id naming no call here is a mismatch, not an untagged result: keep
     // it in full rather than guess a call by tool order.
@@ -108,8 +97,24 @@ export function describeToolResult(
       ? new Set(results.map((m) => m.metadata?.tool_call).filter((p) => p != null && p < position))
           .size
       : results.length - 1;
-  const call = calls.filter((c) => c.tool.toLowerCase() === tool)[rank];
-  return call ? row(call) : null;
+  return calls.filter((c) => c.tool.toLowerCase() === tool)[rank] ?? null;
+}
+
+/** What a tool-result message shows once `pairedToolCall` has found its call. */
+export function describeToolResult(
+  messages: readonly Message[],
+  index: number
+): ToolResultRow | null {
+  const call = pairedToolCall(messages, index);
+  if (!call) return null;
+  const status = messages[index].metadata?.tool_status;
+  return {
+    tool: call.tool,
+    summary: getToolSummary(call),
+    lines: outputLines(messages[index].content ?? ''),
+    failed: status === 'failed',
+    ...(status === 'denied' && { denied: true }),
+  };
 }
 
 export interface ToolUnit {
@@ -173,6 +178,7 @@ function toolUnit(
   let lines = 0;
   let summary = '';
   const entries: NonNullable<ToolUnit['entries']> = [];
+  const seen = new Set<string>();
   for (let k = 0; k < spans.length; k++) {
     const next = visible[at + 1 + k];
     if (next !== index + 1 + k) return null;
@@ -189,8 +195,22 @@ function toolUnit(
         : spans[k];
       if (!span) return null;
       const [call] = parseToolCalls(message.content.slice(span.start, span.end), known);
-      if (!call) return null;
-      entries.push({ ...row, call, resultIndex: next });
+      // The row's summary and the preview must name the same call. A call that
+      // emits a second tagged result (an output plus an edit notice) pairs both
+      // messages with itself, so folding positionally would show a row naming
+      // one call while previewing the next — and leave the real output outside.
+      const paired = pairedToolCall(messages, next);
+      if (
+        !call ||
+        !paired ||
+        paired.tool.toLowerCase() !== call.tool.toLowerCase() ||
+        getToolSummary(paired) !== getToolSummary(call)
+      )
+        return null;
+      const id = span.callId ?? `${paired.tool.toLowerCase()}\u0000${getToolSummary(paired)}`;
+      if (seen.has(id)) return null;
+      seen.add(id);
+      entries.push({ ...row, call: paired, resultIndex: next });
     }
   }
   return {

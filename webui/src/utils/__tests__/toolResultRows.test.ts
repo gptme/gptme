@@ -346,6 +346,26 @@ describe('segmentToolRuns', () => {
     ]);
   });
 
+  it('does not fold a call that emits a second tagged result', () => {
+    // `a` produces its output plus an edit notice (both tagged tool_call 0), then
+    // `b` produces its own output (tool_call 1). Pairing the notice with `b` by
+    // position would show a row naming `a` but previewing `b`, and leave `b`'s
+    // real output outside the unit — so nothing folds.
+    const log = [
+      user,
+      assistant('@shell(a): {"command":"echo A"}\n\n@shell(b): {"command":"echo B"}'),
+      done('a', 'shell', { content: 'A', metadata: { tool: 'shell', tool_call: 0 } }),
+      result('(content was edited by user)', { metadata: { tool: 'shell', tool_call: 0 } }),
+      done('b', 'shell', { content: 'B', metadata: { tool: 'shell', tool_call: 1 } }),
+    ];
+    expect(segmentToolRuns(log, all(log)).map((s) => s.type)).toEqual([
+      'message',
+      'message',
+      'message',
+      'message',
+    ]);
+  });
+
   it('counts calls per message and flags a failure', () => {
     const log = [
       user,

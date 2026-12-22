@@ -83,6 +83,17 @@ export const StepPanel: FC<Props> = () => {
     shownRevision.current = logRevision;
     shownPlain.current.clear();
   }
+  // A run's default open state is fixed when it first renders: recomputing it from
+  // its members would fold the whole run — every member row, including calls the
+  // reader never saw — the moment they close the one member that made it open. A
+  // run that grows keeps an open default and re-derives a closed one, so a call
+  // being watched when it folds into the run doesn't vanish inside it.
+  const runDefaults = useRef<Map<string, { members: number; open: boolean }>>(new Map());
+  const runDefaultsRevision = useRef(logRevision);
+  if (runDefaultsRevision.current !== logRevision) {
+    runDefaultsRevision.current = logRevision;
+    runDefaults.current.clear();
+  }
 
   const close = () => {
     closeRightSidebarTab('step');
@@ -208,23 +219,45 @@ export const StepPanel: FC<Props> = () => {
     setRunChoice((prev) => new Map(prev).set(choiceKey, !open));
   const unitKey = (unit: ToolUnit) =>
     `${conversationId}:${logRevision}:${unit.indices[0] + logOffset}`;
+  // A result that was already on screen as its own row must not close when the
+  // last result of a multi-call message arrives and the plain rows become units.
+  // Only results count: a call watched live still folds to its row.
+  const resultWasShownPlain = (absIdx: number) =>
+    shownPlain.current.has(`${conversationId}:${logRevision}:${absIdx}`);
   // A completed call folds to its row, whether or not it was watched live; it
   // starts open only when it failed or did not run, or when the reader opened it.
-  const unitOpen = (unit: ToolUnit) =>
+  const unitOpen = (unit: ToolUnit, wasPlainResult = false) =>
     unit.entries
       ? unit.entries.some(
           (entry) =>
             runChoice.get(
               `unit:${conversationId}:${logRevision}:${entry.resultIndex + logOffset}`
             ) ??
-            (entry.failed || entry.denied)
+            (entry.failed || entry.denied || resultWasShownPlain(entry.resultIndex + logOffset))
         )
-      : (runChoice.get(`unit:${unitKey(unit)}`) ?? (unit.failed || unit.denied));
+      : (runChoice.get(`unit:${unitKey(unit)}`) ??
+        (unit.failed ||
+          unit.denied ||
+          (wasPlainResult && resultWasShownPlain(unit.indices[0] + logOffset))));
+  const runDefaultOpen = (runKey: string, members: number, compute: () => boolean): boolean => {
+    const cached = runDefaults.current.get(runKey);
+    if (cached?.members === members) return cached.open;
+    // A run that grew since its default was computed may have gained a member
+    // that was on screen; a run that is already open stays open.
+    const value = (cached?.open ?? false) || compute();
+    runDefaults.current.set(runKey, { members, open: value });
+    return value;
+  };
 
   // One call and its paired result behind a single row naming the command. The
   // messages stay mounted (hidden), so opening one shows the call and its full
   // output unchanged. `hiddenByRun` hides the row itself inside a folded run.
-  const renderUnit = (unit: ToolUnit, hiddenByRun = false, call?: ToolUse): React.ReactNode[] => {
+  const renderUnit = (
+    unit: ToolUnit,
+    hiddenByRun = false,
+    call?: ToolUse,
+    wasPlainResult = false
+  ): React.ReactNode[] => {
     if (unit.entries) {
       return unit.entries.flatMap((entry) =>
         renderUnit(
@@ -238,12 +271,13 @@ export const StepPanel: FC<Props> = () => {
             lines: entry.lines,
           },
           hiddenByRun,
-          entry.call
+          entry.call,
+          true
         )
       );
     }
     const choiceKey = `unit:${unitKey(unit)}`;
-    const open = unitOpen(unit);
+    const open = unitOpen(unit, wasPlainResult);
     return [
       <button
         key={choiceKey}
@@ -293,9 +327,14 @@ export const StepPanel: FC<Props> = () => {
             // the reader opened) starts open, so what they are reading doesn't fold away.
             const open =
               runChoice.get(`run:${runKey}`) ??
-              (segment.failed ||
-                segment.denied ||
-                segment.units.some((u) => unitOpen(u) || shownPlain.current.has(unitKey(u))));
+              runDefaultOpen(
+                runKey,
+                segment.indices.length,
+                () =>
+                  segment.failed ||
+                  segment.denied ||
+                  segment.units.some((u) => unitOpen(u) || shownPlain.current.has(unitKey(u)))
+              );
             return [
               <button
                 key={`run:${runKey}`}
