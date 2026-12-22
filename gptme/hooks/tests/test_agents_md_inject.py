@@ -1649,3 +1649,26 @@ def test_symlink_scope_is_the_nearest_git_checkout(
     assert module._is_loadable_agent_file(plain / "AGENTS.md", checkout) is (
         not shared_parent_owner
     )
+
+
+class TestLoadedFilesIsolatedBetweenConversations:
+    """gptme/gptme#5982: the dedup set must not be shared across conversations."""
+
+    def test_step_worker_starts_without_inherited_set(self):
+        import contextvars
+
+        from gptme.server.session_step import _run_with_fresh_loaded_files
+
+        _loaded_agent_files_var.set({"/leftover/from/another/conversation/AGENTS.md"})
+        seen: list[set[str] | None] = []
+
+        contextvars.copy_context().run(
+            _run_with_fresh_loaded_files,
+            lambda: seen.append(_loaded_agent_files_var.get()),
+        )
+
+        assert seen == [None]
+        # The request-thread binding itself is untouched.
+        assert _loaded_agent_files_var.get() == {
+            "/leftover/from/another/conversation/AGENTS.md"
+        }

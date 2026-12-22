@@ -63,7 +63,7 @@ from gptme.llm.validate import (
     ApiKeyValidationStatus,
     validate_api_key_status,
 )
-from gptme.prompts import get_prompt
+from gptme.prompts import _loaded_agent_files_var, get_prompt
 
 from ..commands import handle_cmd
 from ..config import get_project_config
@@ -2971,6 +2971,10 @@ def api_conversation_put(conversation_id: str):
             if _tools_unset(chat_config.tools):
                 chat_config.tools = _default_conversation_tools()
 
+            # A new conversation owns a new dedup set. Flask reuses request threads and
+            # does not reset this ContextVar, so a set bound by an earlier conversation
+            # would otherwise be mutated here and shared with this one (gptme#5982).
+            _loaded_agent_files_var.set(set())
             msgs = list(
                 get_prompt(
                     tools=list(get_toolchain(chat_config.tools, strict=False)),

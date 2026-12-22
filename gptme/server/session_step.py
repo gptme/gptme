@@ -40,6 +40,7 @@ from ..prompt_queue import (
     get_prompt_queue_path,
     has_stranded_steers,
 )
+from ..prompts import _loaded_agent_files_var
 from ..telemetry import trace_function
 from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
@@ -3789,6 +3790,18 @@ def start_tool_execution(
     return thread
 
 
+def _run_with_fresh_loaded_files(worker: "Callable[[], None]") -> None:
+    """Run a step with no inherited agent-file dedup set.
+
+    ``copy_context()`` copies the ContextVar binding, not the set behind it, so
+    a set bound earlier on a pooled request thread would be shared with this
+    step. Starting from None makes the hooks derive the set from this
+    conversation's own log.
+    """
+    _loaded_agent_files_var.set(None)
+    worker()
+
+
 def _pin_writer_worker(
     session: ConversationSession, target: "Callable[[], None]"
 ) -> tuple["Callable[[], None]", "Callable[[], None]"]:
@@ -3976,7 +3989,9 @@ def _start_step_thread(
     ctx = contextvars.copy_context() if inherit_context else contextvars.Context()
     worker, release_writer = _pin_writer_worker(session, step_thread)
     try:
-        thread = threading.Thread(target=ctx.run, args=(worker,))
+        thread = threading.Thread(
+            target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
+        )
         thread.daemon = True
         thread.start()
     except Exception:

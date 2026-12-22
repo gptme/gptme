@@ -9226,3 +9226,42 @@ def test_drain_ignores_pending_tools_of_older_epochs(
         with session.step_lock:
             session.generating = False
             session.generating_since = None
+
+
+def test_v2_create_conversation_does_not_share_loaded_agent_files_set(
+    client: FlaskClient, tmp_path, monkeypatch
+):
+    """gptme/gptme#5982: a request thread keeps its ContextVar binding, so a new
+    conversation must not mutate the dedup set another conversation left there."""
+    from gptme.config import Config, set_config
+    from gptme.config.user import default_config
+    from gptme.prompts import _loaded_agent_files_var
+
+    monkeypatch.setenv("GPTME_CHAT_HISTORY", "false")
+    set_config(Config(user=default_config))
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path", str(tmp_path / "config.toml")
+    )
+    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: None)
+
+    leftover = {"/conversation-a/AGENTS.md"}
+    token = _loaded_agent_files_var.set(leftover)
+    try:
+        response = client.put(
+            f"/api/v2/conversations/test-server-v2-{random.randint(0, 1000000)}",
+            json={
+                "config": {"chat": {"workspace": str(tmp_path)}},
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Hello",
+                        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                    }
+                ],
+            },
+        )
+        assert response.status_code == 200
+        assert _loaded_agent_files_var.get() is not leftover
+        assert leftover == {"/conversation-a/AGENTS.md"}
+    finally:
+        _loaded_agent_files_var.reset(token)
