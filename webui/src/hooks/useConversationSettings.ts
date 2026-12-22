@@ -160,7 +160,20 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
   const storedOwner = use$(conversation$?.serverId);
   const ownerId = serverId ?? storedOwner;
   const api = ownerId ? getClient(ownerId) : primaryApi;
-  const chatConfig = use$(conversation$?.chatConfig);
+  const storedConfig = use$(conversation$?.chatConfig);
+  // The conversation cache is keyed by ID alone, so its config belongs to
+  // whichever server last wrote the entry. A same-ID conversation on another
+  // server must not be shown, or saved over, with that config.
+  const cacheBelongsToOwner = storedOwner === undefined || storedOwner === ownerId;
+  // A config loaded for an owner the cache entry does not belong to stays local.
+  const [ownerConfig, setOwnerConfig] = useState<{ ownerId?: string; config: ChatConfig } | null>(
+    null
+  );
+  const chatConfig = cacheBelongsToOwner
+    ? storedConfig
+    : ownerConfig && ownerConfig.ownerId === ownerId
+      ? ownerConfig.config
+      : undefined;
   const [configError, setConfigError] = useState<string | null>(null);
   const [isLoadingConfig, setIsLoadingConfig] = useState(false);
   const loadRequestIdRef = useRef(0);
@@ -191,14 +204,16 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
     form.reset(chatConfigToFormValues(chatConfig));
   }, [chatConfig, conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Reset error and loading state when conversation changes. The hook instance
-  // survives switches, so an in-flight load for the previous conversation must
-  // not keep the next one from loading its own config.
+  // Reset error and loading state when the conversation or its owning server
+  // changes. The hook instance survives switches, so an in-flight load for the
+  // previous conversation or server must not keep the next one from loading its
+  // own config, or fill it with the old owner's response.
   useEffect(() => {
     loadRequestIdRef.current += 1;
     setConfigError(null);
     setIsLoadingConfig(false);
-  }, [conversationId]);
+    setOwnerConfig(null);
+  }, [conversationId, ownerId]);
 
   // A config that arrived by another path (e.g. useConversation) supersedes an
   // earlier failed load; otherwise the panel keeps showing the stale error.
@@ -234,7 +249,8 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
         .getChatConfig(conversationId)
         .then((config) => {
           if (requestId !== loadRequestIdRef.current) return;
-          updateConversation(conversationId, { chatConfig: config });
+          if (cacheBelongsToOwner) updateConversation(conversationId, { chatConfig: config });
+          else setOwnerConfig({ ownerId, config });
           setConfigError(null);
         })
         .catch((error) => {
@@ -258,7 +274,16 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
     // observable live to avoid a stale closure, and re-running the whole load
     // on that node's identity is not wanted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, isConnected, chatConfig, conversationId, isLoadingConfig, configError]);
+  }, [
+    api,
+    isConnected,
+    chatConfig,
+    conversationId,
+    isLoadingConfig,
+    configError,
+    cacheBelongsToOwner,
+    ownerId,
+  ]);
 
   const onSubmit = async (values: FormSchema) => {
     const originalConfig = chatConfig;
@@ -304,7 +329,8 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
       }
       // Replace instead of merging: a merge keeps keys the saved config dropped
       // (such as inherited_mcp) and does not reset the form.
-      conversations$.get(conversationId)?.chatConfig.set(savedConfig);
+      if (cacheBelongsToOwner) conversations$.get(conversationId)?.chatConfig.set(savedConfig);
+      else setOwnerConfig({ ownerId, config: savedConfig });
       toast.success('Settings updated successfully!');
     } catch (error) {
       console.error('Failed to update chat config:', error);

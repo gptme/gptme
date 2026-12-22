@@ -96,4 +96,60 @@ describe('useConversationSettings owning server', () => {
     expect(primary.updateChatConfig).toHaveBeenCalledWith('c1', expect.anything());
     expect(secondary.updateChatConfig).not.toHaveBeenCalled();
   });
+
+  // Review finding on #6747: the ID-keyed cache can hold another server's config.
+  it('does not use a cached config that another server wrote for the same id', async () => {
+    const foreign = config();
+    foreign.chat.name = 'from-server-A';
+    storeConversation('srv-primary-a', foreign);
+    const { result } = renderHook(() => useConversationSettings('c1', 'srv-secondary'));
+
+    await waitFor(() => expect(secondary.getChatConfig).toHaveBeenCalledWith('c1'));
+    await waitFor(() => expect(result.current.chatConfig?.chat.name).toBe('secondary chat'));
+    expect(result.current.form.getValues('chat.name')).toBe('secondary chat');
+    // The other server's cached entry is left alone.
+    expect(conversations$.get('c1')?.chatConfig.peek()?.chat.name).toBe('from-server-A');
+
+    await act(async () => {
+      await result.current.onSubmit(result.current.form.getValues());
+    });
+    expect(secondary.updateChatConfig).toHaveBeenCalledWith(
+      'c1',
+      expect.objectContaining({ chat: expect.objectContaining({ name: 'secondary chat' }) })
+    );
+    expect(primary.updateChatConfig).not.toHaveBeenCalled();
+  });
+
+  it('drops a pending load when the owning server changes', async () => {
+    storeConversation(undefined, null);
+    let resolveFirst!: (c: ChatConfig) => void;
+    secondary.getChatConfig = jest.fn().mockReturnValue(
+      new Promise<ChatConfig>((resolve) => {
+        resolveFirst = resolve;
+      })
+    );
+    const other = makeClient('http://other', config());
+    const staleConfig = config();
+    staleConfig.chat.name = 'stale-from-secondary';
+    const other2 = { ...other, getChatConfig: jest.fn().mockResolvedValue(config()) };
+    mockedUseApi.mockReturnValue({
+      api: primary,
+      getClient: (id?: string) =>
+        id === 'srv-secondary' ? secondary : id === 'srv-other' ? other2 : primary,
+    } as never);
+
+    const { result, rerender } = renderHook(
+      ({ owner }: { owner: string }) => useConversationSettings('c1', owner),
+      { initialProps: { owner: 'srv-secondary' } }
+    );
+    await waitFor(() => expect(secondary.getChatConfig).toHaveBeenCalled());
+    rerender({ owner: 'srv-other' });
+    await waitFor(() => expect(other2.getChatConfig).toHaveBeenCalledWith('c1'));
+    await act(async () => {
+      resolveFirst(staleConfig);
+    });
+
+    expect(result.current.chatConfig?.chat.name).not.toBe('stale-from-secondary');
+    expect(conversations$.get('c1')?.chatConfig.peek()?.chat.name).not.toBe('stale-from-secondary');
+  });
 });
