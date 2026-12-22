@@ -11,6 +11,27 @@ export function typedLengths(lengths: number[], shown: number): number[] {
   });
 }
 
+/**
+ * Calls `step` again after the delay it returns, for as long as `canRun` holds.
+ * Call the returned function whenever that may have changed: it resumes where
+ * it left off, and never runs two timers at once.
+ */
+export function createPlayer(canRun: () => boolean, step: () => number, resumeMs: number): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tick = () => {
+    timer = undefined;
+    if (canRun()) timer = setTimeout(tick, step());
+  };
+  return () => {
+    if (!canRun()) {
+      clearTimeout(timer);
+      timer = undefined;
+    } else if (timer === undefined) {
+      timer = setTimeout(tick, resumeMs);
+    }
+  };
+}
+
 const TYPE_MS = 26;
 const OUTPUT_MS = 450;
 const NEXT_MS = 1900;
@@ -28,13 +49,13 @@ export function startScrollback(root: HTMLElement): void {
   let playing = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   let visible = false;
   let hovered = false;
-  let timer = 0;
+  let focused = false;
   let next = 0;
   let step: (() => number) | undefined;
 
   // In a column-reverse box the bottom is scrollTop 0, and older lines are negative.
   const atBottom = () => Math.abs(view.scrollTop) < 8;
-  const running = () => playing && visible && !hovered && atBottom() && !document.hidden;
+  const running = () => playing && visible && !hovered && !focused && atBottom() && !document.hidden;
 
   const typeEntry = (): (() => number) => {
     const li = templates[next].cloneNode(true) as HTMLElement;
@@ -74,20 +95,7 @@ export function startScrollback(root: HTMLElement): void {
     };
   };
 
-  const tick = () => {
-    timer = 0;
-    if (!running()) return;
-    step ??= typeEntry();
-    timer = window.setTimeout(tick, step());
-  };
-  const update = () => {
-    if (running()) {
-      if (!timer) timer = window.setTimeout(tick, OUTPUT_MS);
-    } else {
-      window.clearTimeout(timer);
-      timer = 0;
-    }
-  };
+  const update = createPlayer(running, () => (step ??= typeEntry())(), OUTPUT_MS);
 
   const label = () => {
     toggle.textContent = playing ? "Pause" : "Play";
@@ -107,6 +115,15 @@ export function startScrollback(root: HTMLElement): void {
   });
   view.addEventListener("pointerleave", () => {
     hovered = false;
+    update();
+  });
+  // Only for keyboard focus: a click also focuses the list, and would hold it after the mouse has left.
+  view.addEventListener("focus", () => {
+    focused = view.matches(":focus-visible");
+    update();
+  });
+  view.addEventListener("blur", () => {
+    focused = false;
     update();
   });
   view.addEventListener("scroll", update, { passive: true });
