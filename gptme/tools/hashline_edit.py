@@ -386,6 +386,9 @@ _RE_C_NOISE = re.compile(
     r"|/\*.*?\*/"  # single-line block comment
 )
 _RE_C_SINGLE_QUOTED = re.compile(r"'(?:\\.|[^'\\])*'")
+# One character (or escape) between quotes: `'{'`, `'\\n'`. A Rust lifetime never closes
+# with a quote, so this cannot eat code between two lifetimes.
+_RE_C_CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\])'")
 
 
 def _strip_c_noise(line: str, *, single_quotes: bool = False) -> str:
@@ -422,8 +425,9 @@ def _closes_header_brace(lines: list[str]) -> bool:
     and quote pairing are what the Python-oriented scan gets wrong, and a bare
     ``)`` line (a Rust ``) -> &'a str`` header continuation) closes no brace.
     """
-    text = "\n".join(_strip_c_noise(line) for line in lines)
-    return "}" in _strip_c_noise(lines[-1]) and text.count("{") <= text.count("}")
+    stripped = [_RE_C_CHAR_LITERAL.sub("", _strip_c_noise(line)) for line in lines]
+    text = "\n".join(stripped)
+    return "}" in stripped[-1] and text.count("{") <= text.count("}")
 
 
 def _resolve_block_end(file_lines: list[str], start: int) -> int:

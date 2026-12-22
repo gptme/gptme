@@ -85,6 +85,8 @@ from gptme.tools.hashline_edit import _resolve_block_end
             "impl Foo {\n    fn get<'a>(\n        &'a self,\n    ) -> &'a str\n    {\n        self.s\n    }\n}\nafter();\n",
             8,
         ),
+        # A `'{'` char literal is not a brace: the stray `}` below is not the header's.
+        ("void f() {\n  char c = '{';\n}\n}\nafter();\n", 3),
     ],
 )
 def test_brace_block_survives_miscounted_header(content: str, end: int):
