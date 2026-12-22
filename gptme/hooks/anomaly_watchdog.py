@@ -163,6 +163,10 @@ def _write_limit() -> int:
     try:
         return int(os.environ.get("GPTME_ANOMALY_WRITE_LIMIT", "20"))
     except ValueError:
+        logger.warning(
+            "Ignoring invalid GPTME_ANOMALY_WRITE_LIMIT=%r; using 20",
+            os.environ.get("GPTME_ANOMALY_WRITE_LIMIT"),
+        )
         return 20
 
 
@@ -170,6 +174,10 @@ def _write_window() -> float:
     try:
         return float(os.environ.get("GPTME_ANOMALY_WRITE_WINDOW", "60"))
     except ValueError:
+        logger.warning(
+            "Ignoring invalid GPTME_ANOMALY_WRITE_WINDOW=%r; using 60",
+            os.environ.get("GPTME_ANOMALY_WRITE_WINDOW"),
+        )
         return 60.0
 
 

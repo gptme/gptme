@@ -546,6 +546,10 @@ def _auto_include_lessons(
     try:
         max_lessons = int(config.get_env("GPTME_LESSONS_MAX_SESSION") or "20")
     except (ValueError, TypeError):
+        logger.warning(
+            "Ignoring invalid GPTME_LESSONS_MAX_SESSION=%r; using 20",
+            config.get_env("GPTME_LESSONS_MAX_SESSION"),
+        )
         max_lessons = 20
 
     # Optional per-turn limit. Unset keeps the old behavior, where a long first
@@ -554,6 +558,10 @@ def _auto_include_lessons(
     try:
         max_per_turn = int(config.get_env("GPTME_LESSONS_MAX_PER_TURN") or "0")
     except (ValueError, TypeError):
+        logger.warning(
+            "Ignoring invalid GPTME_LESSONS_MAX_PER_TURN=%r; no per-turn limit",
+            config.get_env("GPTME_LESSONS_MAX_PER_TURN"),
+        )
         max_per_turn = 0
 
     # Get session stats and check if we've hit the limit

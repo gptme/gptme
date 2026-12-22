@@ -26,6 +26,7 @@ and the anchor from the full history, because a compacted view drops both.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from datetime import datetime, timedelta
@@ -35,6 +36,8 @@ from . import clock
 
 if TYPE_CHECKING:
     from ..message import Message
+
+logger = logging.getLogger(__name__)
 
 PERSIST_ENV = "GPTME_PERSIST"
 MAX_PUSHBACKS_ENV = "GPTME_PERSIST_MAX_PUSHBACKS"
@@ -80,6 +83,12 @@ def _max_pushbacks() -> int:
     try:
         return max(0, int(os.environ.get(MAX_PUSHBACKS_ENV, DEFAULT_MAX_PUSHBACKS)))
     except ValueError:
+        logger.warning(
+            "Ignoring invalid %s=%r; using %d",
+            MAX_PUSHBACKS_ENV,
+            os.environ.get(MAX_PUSHBACKS_ENV),
+            DEFAULT_MAX_PUSHBACKS,
+        )
         return DEFAULT_MAX_PUSHBACKS
 
 
