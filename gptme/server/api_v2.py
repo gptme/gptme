@@ -128,6 +128,7 @@ from .api_v2_common import (
     _validate_conversation_id,
     client_file_hashes,
     msg2dict,
+    uploaded_file_size,
 )
 from .api_v2_sessions import (
     SessionManager,
@@ -5940,17 +5941,21 @@ def api_audio_transcriptions():
     if audio_file is None or not audio_file.filename:
         return flask.jsonify({"error": "No audio file provided"}), 400
 
-    audio_bytes = audio_file.read()
-    if not audio_bytes:
+    # Check the size on the spooled stream before reading: an oversize part
+    # must be rejected without loading it (the request cap is 256 MiB).
+    audio_size = uploaded_file_size(audio_file)
+    if not audio_size:
         return flask.jsonify({"error": "Audio file is empty"}), 400
-    if len(audio_bytes) > _MAX_TRANSCRIPTION_AUDIO_BYTES:
-        size_mb = len(audio_bytes) / 1024 / 1024
+    if audio_size > _MAX_TRANSCRIPTION_AUDIO_BYTES:
+        size_mb = audio_size / 1024 / 1024
         return (
             flask.jsonify(
                 {"error": (f"Audio file exceeds 25MB limit ({size_mb:.1f}MB)")}
             ),
             413,
         )
+
+    audio_bytes = audio_file.read()
 
     requested_format = request.form.get("format")
     audio_format = (requested_format or "").strip().lower() or _guess_audio_format(

@@ -21,6 +21,10 @@ pytest.importorskip(
 )
 
 from flask.testing import FlaskClient  # fmt: skip
+from server_upload_streams import (  # fmt: skip
+    MAX_STREAM_READ,
+    record_server_stream_reads,
+)
 
 from gptme.server.workspace_api import (  # fmt: skip
     WorkspaceFile,
@@ -1330,6 +1334,56 @@ class TestUploadFilesEndpoint:
         )
         assert resp.status_code == 413
         assert "error" in resp.get_json()
+
+    def test_upload_never_buffers_file_in_memory(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Size check and write stream the spooled part; read() would hold every
+        file of a request (up to MAX_CONTENT_LENGTH) in server memory at once."""
+        with record_server_stream_reads(monkeypatch) as streams:
+            conv_id = self._create_conv(client)
+            payload = bytes(range(256)) * 4096  # 1 MiB: spooled to disk by werkzeug
+            data = {"file": (io.BytesIO(payload), "big.bin")}
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data=data,
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 200
+            saved = client.get(
+                f"/api/v2/conversations/{conv_id}/files/attachments/big.bin"
+            )
+            assert saved.status_code == 200
+            assert saved.data == payload
+
+        # The stream wrapper catches a read from any module, including a helper
+        # such as uploaded_file_size(), and a direct upload.stream.read().
+        assert streams, "server did not parse the uploaded part"
+        assert any(stream.read_sizes for stream in streams), "write pass read nothing"
+        for stream in streams:
+            for size in stream.read_sizes:
+                assert 0 < size <= MAX_STREAM_READ, (
+                    f"unbounded read({size}) on an uploaded part"
+                )
+
+    def test_upload_over_file_limit_returns_413_without_reading(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        with record_server_stream_reads(monkeypatch) as streams:
+            conv_id = self._create_conv(client)
+            data = {"file": (io.BytesIO(b"x" * (50 * 1024 * 1024 + 1)), "huge.bin")}
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data=data,
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 413
+            assert "exceeds 50MB" in resp.get_json()["error"]
+
+        assert streams, "server did not parse the uploaded part"
+        assert all(not stream.read_sizes for stream in streams), (
+            "oversize part was read before rejection"
+        )
 
     def test_upload_empty_file_accepted(self, client: FlaskClient):
         """Zero-byte files are valid uploads."""

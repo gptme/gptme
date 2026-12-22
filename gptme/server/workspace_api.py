@@ -7,10 +7,11 @@ import logging
 import mimetypes
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, TypedDict
 
 import flask
 from flask import request
@@ -19,9 +20,16 @@ from werkzeug.exceptions import HTTPException
 
 from ..logmanager import LogManager
 from ..util.file_storage import get_stored_path
-from .api_v2_common import _validate_conversation_id, server_error
+from .api_v2_common import (
+    _validate_conversation_id,
+    server_error,
+    uploaded_file_size,
+)
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, api_doc_simple
+
+if TYPE_CHECKING:
+    from werkzeug.datastructures import FileStorage
 
 logger = logging.getLogger(__name__)
 
@@ -472,7 +480,7 @@ def upload_files(conversation_id: str):
             all_files.extend(request.files.getlist(key))
 
         # First pass: validate all files before writing any (prevents partial-upload state)
-        validated: list[tuple[str, Path, bytes]] = []
+        validated: list[tuple[str, Path, FileStorage]] = []
         reserved_names: set[str] = set()
         for file in all_files:
             if not file.filename:
@@ -494,14 +502,15 @@ def upload_files(conversation_id: str):
                     {"error": f"Filename too long (max {_NAME_MAX} bytes)"}
                 ), 400
 
-            # Check file size by reading into memory
-            content = file.read()
-            if len(content) > max_size:
+            # Size is read from the (already spooled) stream, never by loading
+            # the file: werkzeug keeps >500 kB parts in a temp file on disk.
+            size = uploaded_file_size(file)
+            if size > max_size:
                 return (
                     flask.jsonify(
                         {
                             "error": f"File '{filename}' exceeds 50MB limit "
-                            f"({len(content) / 1024 / 1024:.1f}MB)"
+                            f"({size / 1024 / 1024:.1f}MB)"
                         }
                     ),
                     413,
@@ -513,7 +522,7 @@ def upload_files(conversation_id: str):
             except ValueError as e:
                 return flask.jsonify({"error": str(e)}), 409
             reserved_names.add(file_path.name)
-            validated.append((filename, file_path, content))
+            validated.append((filename, file_path, file))
 
         if not validated:
             return flask.jsonify({"error": "No valid files uploaded"}), 400
@@ -523,7 +532,7 @@ def upload_files(conversation_id: str):
         uploaded: list[FileType] = []
         created: list[Path] = []
         try:
-            for index, (filename, file_path, content) in enumerate(validated):
+            for index, (filename, file_path, upload) in enumerate(validated):
                 # Exclusive creation prevents overwriting an entry created after
                 # allocation. Losing that race to a concurrent upload must keep the
                 # documented duplicate-rename behaviour, not fail the request, so
@@ -532,14 +541,15 @@ def upload_files(conversation_id: str):
                     try:
                         with file_path.open("xb") as fh:
                             created.append(file_path)
-                            fh.write(content)
+                            upload.stream.seek(0)
+                            shutil.copyfileobj(upload.stream, fh, 1024 * 1024)
                         break
                     except FileExistsError:
                         file_path = allocate_attachment_path(
                             attachments_dir, filename, reserved_names
                         )
                         reserved_names.add(file_path.name)
-                        validated[index] = (filename, file_path, content)
+                        validated[index] = (filename, file_path, upload)
             # Collect the response metadata inside the try: a stat failure after
             # the writes would otherwise leave the batch half-created, which is
             # the partial-upload state the rollback below exists to prevent.
