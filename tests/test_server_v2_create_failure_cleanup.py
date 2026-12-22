@@ -7,6 +7,10 @@ exits after mkdir, but not for exceptions.
 import errno
 import threading
 
+import pytest
+
+pytest.importorskip("flask")
+
 from gptme.config import ChatConfig
 from gptme.dirs import get_logs_dir
 from gptme.logmanager import LogManager

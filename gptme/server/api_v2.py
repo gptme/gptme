@@ -2900,6 +2900,21 @@ def api_conversation_put(conversation_id: str):
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
 
+    # Pure check of the request: resolve it before the lock, which allocates a
+    # persistent entry per id, so a 403 for a never-created id leaves none.
+    normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
+    if forbidden:
+        return (
+            flask.jsonify(
+                {
+                    "error": "Tools not permitted by the server --tools allowlist: "
+                    + ", ".join(forbidden)
+                }
+            ),
+            403,
+        )
+    request_config.tools = normalized_tools
+
     # Hold the conversation lock from mkdir until the config is saved: ids are
     # client-chosen, so another request could otherwise act on the half-created
     # conversation, and the cleanup below would delete data it was told succeeded.
@@ -2918,20 +2933,6 @@ def api_conversation_put(conversation_id: str):
             # A reused id (e.g. a logdir removed outside the server) starts at Ask.
             clear_approval_policy(conversation_id)
             discard_stranded_steers(logdir)
-
-            normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
-            if forbidden:
-                shutil.rmtree(logdir, ignore_errors=True)
-                return (
-                    flask.jsonify(
-                        {
-                            "error": "Tools not permitted by the server --tools allowlist: "
-                            + ", ".join(forbidden)
-                        }
-                    ),
-                    403,
-                )
-            request_config.tools = normalized_tools
 
             chat_config = ChatConfig.load_or_create(logdir, request_config)
             if error := _unknown_tool_error(chat_config):
