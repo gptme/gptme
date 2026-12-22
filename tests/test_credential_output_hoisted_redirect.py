@@ -66,6 +66,10 @@ POSITIONAL_REFUSED = [
     # A script that renumbers or rebinds its positionals reads any operand.
     """sh -c 'shift; echo "$1"' _ ok "$API_KEY\"""",
     """sh -c 'set -- "$2"; echo "$1"' _ x "$API_KEY\"""",
+    # Modifier text must not turn into a comment that hides a later expansion.
+    """sh -c 'echo ${1#prefix} "$2"' _ "$HOME" "$API_KEY\"""",
+    """sh -c 'echo ${1%suffix} "$2"' _ "$HOME" "$API_KEY\"""",
+    """sh -c 'echo ${1:-#x} "$2"' _ "$HOME" "$API_KEY\"""",
     # A positional nested in another positional's modifier is substituted too.
     """sh -c 'echo "${1:+$1}"' _ "$API_KEY\"""",
     """sh -c 'echo "${1:-$2}"' _ "" "$API_KEY\"""",
@@ -81,6 +85,9 @@ POSITIONAL_ALLOWED = [
     # Rebinding with no secret operand, and `set -e`, stay allowed.
     """sh -c 'shift; echo "$1"' _ ok ready""",
     """sh -c 'set -e; echo "$1"' _ ready""",
+    # A word spelled `shift`/`set` that is not a command rebinds nothing.
+    """sh -c 'echo shift; echo "$2"' _ "$API_KEY" ready""",
+    """sh -c 'echo set -- argv; echo "$2"' _ "$API_KEY" ready""",
     # A length expansion prints a number, not the value.
     """sh -c 'echo "${#1}"' _ "$API_KEY\"""",
     # A presence check prints its alternate word, on either side.

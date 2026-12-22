@@ -803,15 +803,21 @@ _VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)(?!\w|:?\+)|([A-Za-z_]\w*))")
 # A script that renumbers or rebinds its positionals: `shift; echo "$1"`,
 # `set -- "$2"; echo "$1"`, zsh `$argv`. A loop that iterates them
 # (`for a; do echo "$a"; done`) has no reference to rewrite and stays unchecked.
-_REBINDS = re.compile(r"\b(?:shift|argv)\b|\bset\s+--?(?=\s|$|;)")
+# Only a command counts: `echo shift` prints a word, it rebinds nothing.
+_REBINDS = re.compile(
+    r"(?:^|[;&|({\n]|\b(?:then|do|else)\s)\s*(?:shift\b|set\s+--?(?=\s|$|;))"
+    r"|\$\{?argv\b|\bargv\s*="
+)
 
 
 def _substitute(script: str, operands: list[str], any_operand: bool = False) -> str:
     """Put the operands in for every positional reference in `script`.
 
-    `${1:-x}` keeps reading through its modifier: the modifier text is
-    substituted too, so `${1:-$2}` and `${1:+$1}` see the operands nested in it.
-    `${1:+word}` only prints `word`, so the value itself is left out. With
+    `${1:-x}` keeps reading through its modifier: the variables named in it are
+    kept too, so `${1:-$2}` and `${1:+$1}` see the operands nested in it. Only
+    the names survive, never the modifier text: `${1#p}` must not become a
+    `#p` comment that hides the rest of the line. `${1:+word}` only prints
+    `word`, so the value itself is left out. With
     `any_operand`, every reference but `$0` stands for all the operands: a
     script that renumbers its positionals no longer reads them by position.
     """
@@ -837,9 +843,13 @@ def _substitute(script: str, operands: list[str], any_operand: bool = False) -> 
             value = operands[int(ref)] if int(ref) < len(operands) else ""
         if rest.startswith((":+", "+")):
             value = ""
-        out.append(
-            f"{value} {_substitute(rest, operands, any_operand)}" if rest else value
-        )
+        if rest:
+            nested = _substitute(rest, operands, any_operand)
+            names = " ".join(
+                f"${{{m.group(1) or m.group(2)}}}" for m in _VARIABLE.finditer(nested)
+            )
+            value = f"{value} {names}"
+        out.append(value)
         pos = end
     out.append(script[pos:])
     return "".join(out)
