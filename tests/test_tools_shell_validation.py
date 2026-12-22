@@ -716,6 +716,9 @@ class TestIsDenylisted:
             "cat f | node -pe 'x'",
             "cat f | node -p '-1 + i'",
             "cat f | python3 -c 'print(1)' -i",
+            # past the program, `-i` belongs to the program's own arguments
+            "cat f | node -e 'process.stdin.pipe(process.stdout)' input -i",
+            "cat f | node --eval 'x' file --interactive",
             "cat f | node --input-type=module --eval 'x'",
             # A digit-named script separated from `>` is not the redirect's fd (#5247)
             "cat data | python3 123 > out",

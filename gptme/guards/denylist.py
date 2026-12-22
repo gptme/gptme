@@ -246,11 +246,15 @@ def _interpreter_args(rest: str) -> list[str] | None:
     return args
 
 
-def _inline_program_problem(spec: _InterpreterArgs, rest: list[str]) -> str | None:
+def _inline_program_problem(
+    spec: _InterpreterArgs, rest: list[str], skip: int
+) -> str | None:
     """The inline program is the program, unless a later option (still parsed
-    after it) makes the interpreter read stdin as well."""
-    for arg in rest:
-        if arg == "--":
+    after it) makes the interpreter read stdin as well. *skip* is how many of
+    *rest* are the program text itself; options end at the first positional
+    argument after it, where the program's own arguments begin."""
+    for arg in rest[skip:]:
+        if arg == "--" or not arg.startswith("-"):
             break
         name = arg.partition("=")[0]
         if name in spec.repl_long:
@@ -294,7 +298,7 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
         if arg.startswith("--"):
             name, eq, _ = arg.partition("=")
             if name in spec.inline_long:
-                return _inline_program_problem(spec, args[i:])
+                return _inline_program_problem(spec, args[i:], 0 if eq else 1)
             if name in spec.value_long:
                 i += 0 if eq else 1
             elif name not in spec.flags_long:
@@ -307,7 +311,7 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
                 flag = cluster[j]
                 j += 1
                 if flag in spec.inline:
-                    return _inline_program_problem(spec, args[i:])
+                    return _inline_program_problem(spec, args[i:], 1)
                 if flag in spec.value:
                     i += 0 if j < len(cluster) else 1
                     break
