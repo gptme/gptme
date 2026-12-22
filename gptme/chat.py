@@ -1588,14 +1588,12 @@ def _finalize_user_inquiry(
     inquiry: str, log: Log, workspace: Path | None, manager: LogManager | None
 ) -> Message | IdleNotificationWake | None:
     """Build a user message from submitted prompt text; None on EOF (exit)."""
-    truncation_suffix = "\n\n[Message truncated due to length]"
+    suffix = "\n\n[Message truncated due to length]"
     if len(inquiry) > MAX_MESSAGE_LENGTH:
         logger.warning(
             f"Message truncated from {len(inquiry)} to {MAX_MESSAGE_LENGTH} chars"
         )
-        inquiry = (
-            inquiry[: MAX_MESSAGE_LENGTH - len(truncation_suffix)] + truncation_suffix
-        )
+        inquiry = inquiry[: MAX_MESSAGE_LENGTH - len(suffix)] + suffix
     msg = Message("user", inquiry, quiet=True)
     # prompt_user() clears interruptible on return. Path inclusion can walk the
     # filesystem, so Ctrl-C cancels this message (not the session) and re-prompts.
@@ -1604,8 +1602,9 @@ def _finalize_user_inquiry(
         return include_paths(msg, workspace)
     except EOFError:
         return None
-    except KeyboardInterrupt:
-        return _get_user_input(log, workspace, force_prompt=True, manager=manager)
+    except KeyboardInterrupt:  # re-prompt as the caller did: the log is unchanged
+        held = not _should_prompt_for_input(log)
+        return _get_user_input(log, workspace, force_prompt=held, manager=manager)
     finally:
         clear_interruptible()
 

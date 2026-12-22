@@ -2200,11 +2200,20 @@ def test_get_user_input_reprompts_after_include_paths_interrupt(monkeypatch, tmp
 
     monkeypatch.setattr(_chat_mod, "include_paths", fake_include_paths)
     monkeypatch.setattr(_chat_mod, "prompt_user", lambda value=None: next(answers))
+    wakes: list[bool] = []
+
+    def fake_deliver(manager, *, autowake: bool):
+        wakes.append(autowake)
+        return False
+
+    monkeypatch.setattr(_chat_mod, "_deliver_idle_notifications", fake_deliver)
     manager = LogManager([Message("assistant", "ok")], logdir=tmp_path)
 
     result = _get_user_input(manager.log, None, manager=manager)
     assert isinstance(result, Message)
     assert result.content == "second"
+    # The re-prompt keeps the caller's idle autowake, as an uncancelled prompt does.
+    assert wakes == [True, True]
 
 
 def test_auto_naming_thread_registry_cleans_up_and_deduplicates(tmp_path, monkeypatch):
