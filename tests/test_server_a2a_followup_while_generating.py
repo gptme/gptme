@@ -98,8 +98,9 @@ def test_followup_during_generation_gets_answered(client, monkeypatch, tmp_path)
     )
 
 
+@pytest.mark.parametrize("failure", ["slash_command", "queue_error"])
 def test_unqueueable_followup_during_generation_is_refused(
-    client, monkeypatch, tmp_path
+    client, monkeypatch, tmp_path, failure
 ):
     """A follow-up the steer queue cannot take is refused, not appended.
 
@@ -130,8 +131,17 @@ def test_unqueueable_followup_during_generation_is_refused(
     task_id = first["result"]["task"]["id"]
     assert SessionManager.conversation_generating(task_id)
 
-    # A slash command is never steered, so it takes the append fallback.
-    second = client.post("/api/a2a", json=_send("/tokens", task_id, 2)).get_json()
+    if failure == "queue_error":
+        # The queue itself rejects the prompt: same append fallback.
+        def reject(*args, **kwargs):
+            raise a2a_api.PromptQueueError("queue unavailable")
+
+        monkeypatch.setattr(a2a_api, "queue_prompt", reject)
+        text = "follow-up question"
+    else:
+        # A slash command is never steered, so it takes the append fallback.
+        text = "/tokens"
+    second = client.post("/api/a2a", json=_send(text, task_id, 2)).get_json()
     assert second["error"]["data"][0]["reason"] == "TASK_BUSY", second
 
     release.set()
