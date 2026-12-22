@@ -34,6 +34,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import click
 
@@ -45,6 +46,9 @@ from ..util.review import (
     ReviewFinding,
     ReviewStatus,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 logger = logging.getLogger(__name__)
 
@@ -195,16 +199,23 @@ def get_new_reviews(
     repo: str,
     pr_num: int,
     since: str,
+    seen_ids: Collection[int] = (),
 ) -> list[dict] | None:
-    """Fetch submitted PR reviews that carry a summary body, submitted at or after *since*.
+    """Fetch submitted PR reviews that carry a summary body.
+
+    A review is returned when it was submitted at or after *since*, or when its
+    id is in *seen_ids* (reviews a fix session already handled).
 
     A review's summary text appears on neither the inline-comment nor the
     conversation-comment endpoint, so a "Request changes" review with only a
     summary would otherwise never start a fix session.
 
     The reviews endpoint has no ``since`` parameter, so the filter runs here
-    on ``submitted_at``. Returns ``None`` on fetch failure, like the comment
-    fetchers, so callers do not advance the cursor past reviews never read.
+    on ``submitted_at``. Editing a review's body does not change ``submitted_at``,
+    so a cursor-only filter would drop an edited summary once the cursor moved
+    past it; *seen_ids* keeps handled reviews eligible so the caller can compare
+    bodies. Returns ``None`` on fetch failure, like the comment fetchers, so
+    callers do not advance the cursor past reviews never read.
     """
     data = _gh_json(
         [
@@ -226,7 +237,7 @@ def get_new_reviews(
         if isinstance(r, dict)
         and r.get("state") in _FEEDBACK_REVIEW_STATES
         and (r.get("body") or "").strip()
-        and (r.get("submitted_at") or "") >= since
+        and ((r.get("submitted_at") or "") >= since or r.get("id") in seen_ids)
     ]
 
 
@@ -1066,7 +1077,9 @@ def review_watch(
             # --- Fetch new comments ---
             inline = get_new_review_comments(owner, repo_name, pr_number, since_ts)
             conversation = get_new_issue_comments(owner, repo_name, pr_number, since_ts)
-            reviews = get_new_reviews(owner, repo_name, pr_number, since_ts)
+            reviews = get_new_reviews(
+                owner, repo_name, pr_number, since_ts, processed_reviews.keys()
+            )
 
             # A failed fetch returns None, which is distinct from a successful
             # fetch with no comments ([]). Processing only the endpoint that

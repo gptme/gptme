@@ -44,6 +44,82 @@ def test_get_new_reviews_filters_state_body_and_since(monkeypatch):
     assert calls[0][-1] == "/repos/o/r/pulls/7/reviews?per_page=100"
 
 
+def test_get_new_reviews_keeps_seen_reviews_past_the_cursor(monkeypatch):
+    """An edit leaves ``submitted_at`` alone, so a handled review must stay eligible."""
+    pages = [
+        [
+            _review(
+                1, "CHANGES_REQUESTED", "edited", submitted_at="2026-12-22T10:00:00Z"
+            ),
+            _review(2, "COMMENTED", "never seen", submitted_at="2026-12-22T10:00:00Z"),
+        ]
+    ]
+    monkeypatch.setattr(cmd_review_watch, "_gh_json", lambda *a, **kw: pages)
+    got = cmd_review_watch.get_new_reviews(
+        "o", "r", 7, "2026-12-22T10:04:59Z", seen_ids={1}
+    )
+    assert [r["id"] for r in got or []] == [1]
+
+
+def test_review_watch_picks_up_edited_summary_after_cursor_advances(monkeypatch):
+    """Poll 1 handles the summary and moves the cursor past its submitted_at;
+    the maintainer then edits it (same id, same submitted_at). Poll 2 must
+    start a second fix session through the real ``get_new_reviews`` filter."""
+    from datetime import datetime, timezone
+
+    clock = iter(
+        [
+            datetime(2026, 12, 22, 9, 59, 0, tzinfo=timezone.utc),  # watch start
+            datetime(2026, 12, 22, 10, 5, 0, tzinfo=timezone.utc),  # session 1 start
+            datetime(2026, 12, 22, 10, 10, 0, tzinfo=timezone.utc),  # session 2 start
+        ]
+    )
+
+    class FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(clock)
+
+    prompts: list[str] = []
+    polls = [0]
+
+    def fake_state(*a):
+        polls[0] += 1
+        return {
+            "state": "OPEN" if polls[0] <= 3 else "CLOSED",
+            "reviewDecision": "CHANGES_REQUESTED",
+            "title": "t",
+            "headRefName": "feat/x",
+            "isDraft": False,
+        }
+
+    def fake_gh_json(args, **kw):
+        body = "Please rename foo" if not prompts else "Also add a test"
+        return [[_review(1, "CHANGES_REQUESTED", body)]]
+
+    def fake_spawn(*, prompt, **kw):
+        prompts.append(prompt)
+        return {"exit_reason": "done", "duration_s": 1}
+
+    monkeypatch.setattr(cmd_review_watch, "datetime", FakeDatetime)
+    monkeypatch.setattr(cmd_review_watch, "_gh_available", lambda: True)
+    monkeypatch.setattr(cmd_review_watch, "get_pr_state", fake_state)
+    monkeypatch.setattr(cmd_review_watch, "get_new_review_comments", lambda *a: [])
+    monkeypatch.setattr(cmd_review_watch, "get_new_issue_comments", lambda *a: [])
+    monkeypatch.setattr(cmd_review_watch, "_gh_json", fake_gh_json)
+    monkeypatch.setattr(cmd_review_watch.time, "sleep", lambda s: None)
+    monkeypatch.setattr(cmd_review_watch, "spawn_review_session", fake_spawn)
+
+    result = CliRunner().invoke(
+        util_main,
+        ["review-watch", "7", "--repo", "o/r", "--poll-interval", "5"],
+    )
+    assert result.exit_code == 0, result.output
+    assert len(prompts) == 2, result.output
+    assert "> Please rename foo" in prompts[0]
+    assert "> Also add a test" in prompts[1]
+
+
 def test_get_new_reviews_returns_none_on_failure(monkeypatch):
     monkeypatch.setattr(cmd_review_watch, "_gh_json", lambda *a, **kw: None)
     assert cmd_review_watch.get_new_reviews("o", "r", 7, "1970-01-01T00:00:00Z") is None
