@@ -159,4 +159,42 @@ describe('useConversationSettings config loading', () => {
     expect(getChatConfig).toHaveBeenCalledTimes(2);
     expect(result.current.configError).toBeNull();
   });
+
+  it('ignores a failure from a request issued before a reconnect', async () => {
+    let rejectFirst!: (error: Error) => void;
+    const getChatConfig = jest
+      .fn<Promise<ChatConfig>, [string]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<ChatConfig>((_resolve, reject) => {
+            rejectFirst = reject;
+          })
+      )
+      .mockResolvedValueOnce(makeConfig('F config'));
+    const isConnected$ = observable(true);
+    mockedUseApi.mockReturnValue({ api: { getChatConfig } as never, isConnected$ } as never);
+    conversations$.set(
+      new Map([['F', observable({ id: 'F', data: { id: 'F', log: [] } })]]) as never
+    );
+
+    const { result } = renderHook(() => useConversationSettings('F'));
+    await waitFor(() => expect(getChatConfig).toHaveBeenCalledTimes(1));
+
+    // The connection drops and comes back while the first request is pending.
+    act(() => {
+      isConnected$.set(false);
+    });
+    act(() => {
+      isConnected$.set(true);
+    });
+    await waitFor(() => expect(result.current.chatConfig?.chat.name).toBe('F config'));
+
+    // The stale request then fails: it must not clobber the loaded config.
+    await act(async () => {
+      rejectFirst(new Error('Failed to fetch'));
+    });
+    expect(result.current.configError).toBeNull();
+    expect(result.current.chatConfig?.chat.name).toBe('F config');
+    expect(getChatConfig).toHaveBeenCalledTimes(2);
+  });
 });

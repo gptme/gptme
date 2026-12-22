@@ -202,10 +202,13 @@ export const useConversationSettings = (conversationId: string) => {
     if (chatConfig && configError) setConfigError(null);
   }, [chatConfig, configError]);
 
-  // A failure while connected (e.g. the connection dropped mid-request) would
-  // otherwise latch: the load below only runs while configError is null. Each
-  // (re)connect clears it so the load retries once per connection.
+  // A request issued on a previous connection can fail or hang once it drops,
+  // and the load below only runs while configError is null and nothing is in
+  // flight. On every connection change, invalidate the in-flight request (its
+  // late result is ignored) and clear a stale error, so a (re)connect retries.
   useEffect(() => {
+    loadRequestIdRef.current += 1;
+    setIsLoadingConfig(false);
     if (isConnected) setConfigError(null);
   }, [isConnected]);
 
