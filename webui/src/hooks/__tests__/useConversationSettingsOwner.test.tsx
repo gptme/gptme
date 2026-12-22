@@ -60,7 +60,11 @@ describe('useConversationSettings owning server', () => {
     primary = makeClient('http://primary');
     secondary = makeClient('http://secondary', config());
     const getClient = (id?: string) => (id === 'srv-secondary' ? secondary : primary);
-    mockedUseApi.mockReturnValue({ api: primary, getClient } as never);
+    mockedUseApi.mockReturnValue({
+      api: primary,
+      getClient,
+      isConnected$: observable(true),
+    } as never);
   });
 
   it('saves through the stored owner client, not the primary', async () => {
@@ -154,6 +158,7 @@ describe('useConversationSettings owning server', () => {
     const other2 = { ...other, getChatConfig: jest.fn().mockResolvedValue(config()) };
     mockedUseApi.mockReturnValue({
       api: primary,
+      isConnected$: observable(true),
       getClient: (id?: string) =>
         id === 'srv-secondary' ? secondary : id === 'srv-other' ? other2 : primary,
     } as never);
