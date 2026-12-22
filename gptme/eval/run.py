@@ -152,9 +152,27 @@ class _KeepResultsOnExitInterrupt:
 _interrupt_event: "MpEvent | None" = None
 
 
+class _WorkerTerminated(BaseException):
+    """SIGTERM reached a worker mid-eval; unwind so ``execute``'s cleanup runs."""
+
+
+_in_eval = False
+
+
+def _on_worker_sigterm(signum: int, frame) -> None:
+    if _in_eval:
+        raise _WorkerTerminated
+    os._exit(128 + signum)
+
+
 def _init_worker(event: "MpEvent") -> None:
     global _interrupt_event
     _interrupt_event = event
+    if multiprocessing.parent_process() is not None:
+        # ``run_evals`` terminates leftover workers after Ctrl-C. The default
+        # SIGTERM would skip ``execute``'s ``finally`` and orphan its eval
+        # process group, which keeps making paid model calls.
+        signal.signal(signal.SIGTERM, _on_worker_sigterm)
 
 
 def _run_eval_worker(*args, **kwargs) -> "EvalResult":
@@ -165,14 +183,21 @@ def _run_eval_worker(*args, **kwargs) -> "EvalResult":
     Ctrl-C a worker would otherwise unwind and start the next prefetched eval
     with no pending SIGINT (gptme/gptme#5902).
     """
+    global _in_eval
     if _interrupt_event is not None and _interrupt_event.is_set():
         raise _SkippedAfterInterrupt
+    _in_eval = True
     try:
         return execute(*args, **kwargs)
     except KeyboardInterrupt:
         if _interrupt_event is not None:
             _interrupt_event.set()
         raise
+    except _WorkerTerminated:
+        # ``execute`` has cleaned up; exit rather than let the pool loop on.
+        os._exit(128 + signal.SIGTERM)
+    finally:
+        _in_eval = False
 
 
 class ProcessSuccess(TypedDict):
@@ -487,10 +512,14 @@ def run_evals(
             continue  # never ran, unfinished or interrupted: no result to record
         _handle_future(future)
 
-    # Ensure all processes are terminated
+    # Ensure all processes are terminated. Workers unwind ``execute`` on SIGTERM
+    # (see ``_init_worker``), so give them time to stop their eval processes.
     for process in multiprocessing.active_children():
         process.terminate()
-        process.join()
+        process.join(timeout=10)
+        if process.is_alive():
+            process.kill()
+            process.join()
 
     model_results_final: dict[ModelConfig, list[EvalResult]] = defaultdict(list)
     for config in sorted(model_results, key=str):

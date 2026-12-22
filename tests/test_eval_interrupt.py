@@ -236,3 +236,43 @@ def test_worker_hit_by_ctrl_c_stops_the_next_eval():
             eval_run._run_eval_worker({"name": "b"}, None)
     finally:
         eval_run._interrupt_event = None
+
+
+def test_terminated_worker_runs_execute_cleanup(tmp_path):
+    """``run_evals`` terminates leftover workers after a second Ctrl-C; SIGTERM
+    must unwind ``execute`` so its eval process group is cleaned up."""
+    import multiprocessing
+    import os
+    import signal
+    import time
+    from concurrent.futures import ProcessPoolExecutor
+
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("needs fork to inherit the patched execute")
+    started, cleaned = tmp_path / "started", tmp_path / "cleaned"
+
+    def slow_execute(test, agent, *args, **kwargs):
+        started.write_text(str(os.getpid()))
+        try:
+            time.sleep(60)
+        finally:
+            cleaned.write_text("ok")
+
+    ctx = multiprocessing.get_context("fork")
+    event = ctx.Event()
+    with (
+        patch.object(eval_run, "execute", slow_execute),
+        ProcessPoolExecutor(
+            1, mp_context=ctx, initializer=eval_run._init_worker, initargs=(event,)
+        ) as ex,
+    ):
+        ex.submit(eval_run._run_eval_worker, {"name": "e"}, None)
+        deadline = time.time() + 20
+        while not started.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert started.exists()
+        os.kill(int(started.read_text()), signal.SIGTERM)
+        deadline = time.time() + 20
+        while not cleaned.exists() and time.time() < deadline:
+            time.sleep(0.05)
+    assert cleaned.read_text() == "ok"
