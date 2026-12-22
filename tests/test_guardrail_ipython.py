@@ -45,6 +45,13 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         "%%pypy\nopen('server.key').read()",
         "%%script python3\nopen('prod.env').read()",
         "%%script /usr/bin/python3 --bg\nopen('prod.env').read()",
+        # the interpreter is not the line's first token, or is not named python
+        "%%script --bg python3\nprint(open('prod.env').read())",
+        "%%script /usr/bin/env python3\nprint(open('prod.env').read())",
+        "%%script ipython\nprint(open('prod.env').read())",
+        # file APIs accept bytes paths
+        "open(b'.env').read()",
+        "print(open(b'/home/u/.ssh/id_rsa').read())",
     ],
 )
 def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:

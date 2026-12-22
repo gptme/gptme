@@ -842,6 +842,12 @@ def _ipython_magic_block_reason(
         else:
             parts = (line,) if name in _IPYTHON_DATA_MAGICS else (line, body)
             texts = [t for t in parts if t.strip()]
+            if name not in _IPYTHON_DATA_MAGICS:
+                # ``%%script --bg python3``, ``%%script /usr/bin/env python3``,
+                # ``%%script ipython``: an interpreter we cannot name from the
+                # line still runs a Python body. A shell body is a SyntaxError
+                # here and scans as nothing, so the literal rules add no noise.
+                nested = [body]
     for text in texts:
         reason = _shell_text_block_reason(
             text, "ipython shell escape", workspace, _shell_cwd(workspace)
@@ -905,18 +911,27 @@ def _ipython_secret_path_reason(
             reason = _ipython_magic_block_reason(node, workspace, depth)
             if reason is not None:
                 return reason
-        if (
+        if not (
             isinstance(node, ast.Constant)
             and id(node) not in data_bodies
-            and isinstance(node.value, str)
-            and node.value.strip()
-            and "\n" not in node.value
+            and isinstance(node.value, (str, bytes))
+        ):
+            continue
+        # ``open(b".env")``: the file APIs accept bytes paths too.
+        text = (
+            node.value.decode("utf-8", "replace")
+            if isinstance(node.value, bytes)
+            else node.value
+        )
+        if (
+            text.strip()
+            and "\n" not in text
             # Long prose is not a path; a short name may contain spaces
             # ("production secrets.env"), and a longer path has a separator.
-            and ("/" in node.value or len(node.value.split()) <= 3)
-            and _is_secret_path(node.value, workspace)
+            and ("/" in text or len(text.split()) <= 3)
+            and _is_secret_path(text, workspace)
         ):
-            return _secret_literal_reason(node.value)
+            return _secret_literal_reason(text)
     return None
 
 
