@@ -754,6 +754,24 @@ class RagConfig:
     workspace_only: bool = True
     paths: list[str] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        # TOML does not type-check hand-edited values: a quoted "false" is
+        # truthy (it would enable RAG), and paths = "src" would reach
+        # gptme-rag one character per argument.
+        for key in ("enabled", "post_process", "workspace_only"):
+            _require_bool(f"rag.{key}", getattr(self, key))
+        for key, types in (("max_tokens", int), ("min_relevance", (int, float))):
+            value = getattr(self, key)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, types)
+            ):
+                raise ValueError(
+                    f"rag.{key} must be a number, got {type(value).__name__}"
+                )
+        for key in ("post_process_model", "post_process_prompt"):
+            _require_str(f"rag.{key}", getattr(self, key))
+        _require_str_list("rag.paths", self.paths)
+
 
 @dataclass
 class AgentConfig:
@@ -774,6 +792,15 @@ class AgentConfig:
     """Display color for the agent's name (hex, ``rgb(...)`` or a color name)."""
 
     def __post_init__(self) -> None:
+        _require_str("agent.name", self.name)
+        _require_str("agent.avatar", self.avatar)
+        if self.urls is not None and not (
+            isinstance(self.urls, dict)
+            and all(
+                isinstance(k, str) and isinstance(v, str) for k, v in self.urls.items()
+            )
+        ):
+            raise ValueError("agent.urls must be a table of strings")
         self.color = valid_color(self.color, "agent")
 
 
