@@ -209,8 +209,6 @@ def _stdin_path_source(redirect: "Node") -> int | None:
         return None
     if _DYNAMIC_PATH.search(path):
         return -1
-    if not path.startswith("/"):
-        return None
     path = posixpath.normpath("/" + path.lstrip("/"))
     if path in _STDIN_PATHS:
         return 0

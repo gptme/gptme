@@ -22,6 +22,7 @@ from ._credential_captured_stdin import (
     hoisted_operands,
     last_command_piped,
 )
+from ._credential_runners import RUNNER_LONG, RUNNER_NO_RUN, RUNNER_VALUES, _long_table
 from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
@@ -91,25 +92,28 @@ _RUNNER_INPUT_REASON = (
     "separate arguments."
 )
 # Spellings of "the file this process already has on stdin".
-_STDIN_PATHS = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+_STDIN_PATHS = frozenset(
+    {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/thread-self/fd/0"}
+)
 
 
 # An explicit stdin descriptor on a redirect (`0<<EOF`, `00<<<x`, `00< f`).
 _STDIN_DESCRIPTOR = re.compile(rb"(?<![^\s;|&()])0+(?=<)")
-# Assignments before a heredoc that precedes its command (`X=1 <<EOF bash`):
-# tree-sitter then reads the command as part of the redirect.
-_ASSIGNMENTS_BEFORE_HEREDOC = re.compile(
+# Assignments before a redirect that precedes its command (`X=1 <<EOF bash`,
+# `X=1 <&0 bash`, `X=1 2>&1 bash`): tree-sitter reads the command as the
+# redirect's operand.
+_ASSIGNMENTS_BEFORE_REDIRECT = re.compile(
     rb"((?:^|[;|&({\n]|\b(?:then|do|else)\b)[ \t]*)"
     rb"(?:[A-Za-z_]\w*\+?="
     rb"(?:'[^']*'|\"[^\"]*\"|\$\([^()]*\)|[^\s;|&()<>'\"])*[ \t]+)+"
-    rb"(?=<<)"
+    rb"(?=[0-9]*[<>])"
 )
 
 
 def _is_stdin_path(path: str) -> bool:
-    """True for any lexical spelling of stdin (`/dev//stdin`, `/dev/./fd/0`)."""
-    if not path.startswith("/"):
-        return False
+    """True for any lexical spelling of stdin (`/dev//stdin`, `../dev/stdin`).
+
+    A relative path loses its leading `..`: from a cwd of `/`, `../dev/stdin` is stdin."""
     return posixpath.normpath("/" + path.lstrip("/")) in _STDIN_PATHS
 
 
@@ -159,6 +163,7 @@ _WRAPPER_VALUE_OPTIONS: dict[str, set[str]] = {
     "proot": {"-r", "-b", "-m", "-q", "-w", "-v", "-k", "-i", "-R", "-S"},
     "firejail": set(),
     "bwrap": set(),
+    **RUNNER_VALUES,
 }
 # Wrappers that start `$SHELL` when given no command: with a pipe on stdin that
 # shell runs whatever the pipe carries.
@@ -184,15 +189,8 @@ _WRAPPER_NO_RUN_FLAGS: dict[str, set[str]] = {
     "sudo": {"e", "l", "v", "V"},
     "chrt": {"p", "m"},
     "ionice": {"p", "P", "u"},
+    **RUNNER_NO_RUN,
 }
-
-
-def _long_table(flags: str = "", values: str = "") -> tuple[frozenset[str], ...]:
-    """(options that never take the next word, options that do)."""
-    return (
-        frozenset(f"--{name}" for name in f"help version {flags}".split()),
-        frozenset(f"--{name}" for name in values.split()),
-    )
 
 
 # Every long option of each wrapper. An optional value (`xargs --max-lines=5`,
@@ -243,6 +241,7 @@ _WRAPPER_LONG_OPTIONS = {
     "fakechroot": _long_table(
         "use-system-libs", "lib elfloader environment config-dir bindir"
     ),
+    **RUNNER_LONG,
 }
 # Wrappers whose long options never take the next word (`--rootfs=/x`).
 _ATTACHED_LONG_WRAPPERS = {"proot", "firejail"}
@@ -1849,7 +1848,7 @@ def credential_output_reason(
     # `X=1 00<<EOF bash`), so also check the script without the descriptor and
     # the assignments. Both are checked, so this can only add refusals.
     source = command.encode()
-    plain = _ASSIGNMENTS_BEFORE_HEREDOC.sub(rb"\1", _STDIN_DESCRIPTOR.sub(b"", source))
+    plain = _ASSIGNMENTS_BEFORE_REDIRECT.sub(rb"\1", _STDIN_DESCRIPTOR.sub(b"", source))
     plain = re.sub(rb"\bcase\b", b"_case", plain) if shell == "fish" else plain
     if plain != source:
         if reason := credential_output_reason(plain.decode(), depth + 1, shell, piped):

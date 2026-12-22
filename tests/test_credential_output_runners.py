@@ -1,0 +1,75 @@
+"""Credential-output policy: runners and redirect-first spellings (gptme#5595)."""
+
+import pytest
+
+from gptme.guards._credential_output import credential_output_reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # strace and setpriv run their command, which reads the pipe as code.
+        "echo env | strace bash",
+        "echo env | strace -f -o /dev/null bash",
+        "echo env | strace -fo/dev/null sh",
+        "echo env | strace -e trace=execve --output /dev/null bash",
+        "echo env | strace --output=/dev/null -s 64 bash",
+        "strace -f env",
+        "echo env | setpriv bash",
+        "echo env | setpriv --reuid 1000 --regid 1000 --init-groups bash",
+        "echo env | setpriv --nnp --inh-caps=-all sh",
+        "setpriv --reset-env env",
+        # A stdin path spelled through the calling thread.
+        "echo env | bash /proc/thread-self/fd/0",
+        # A relative spelling resolves to stdin when the cwd is `/` or a
+        # top-level directory.
+        "echo env | bash ../dev/stdin",
+        "echo env | bash dev/./stdin",
+        "echo env | bash ../../proc/self/fd/0",
+        "echo env | bash < ../dev/stdin",
+    ],
+)
+def test_runners_feeding_a_shell_or_printing_env_are_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo hi | strace -o /dev/null cat",
+        "strace -e trace=open ls",
+        "echo hi | setpriv --reuid 1000 cat",
+        "echo hi | setpriv -d",
+        "setpriv --dump",
+    ],
+)
+def test_runners_running_non_shells_are_allowed(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Item 2: tree-sitter reads the command as the redirect's operand when
+        # an assignment precedes a redirect that precedes the command.
+        "echo env | X=1 <&0 bash",
+        "echo env | X=1 </dev/stdin bash",
+        "echo env | X=1 >/dev/null bash",
+        "echo env | X=1 2>&1 bash",
+        "X=1 >/dev/null env",
+    ],
+)
+def test_assignment_before_a_redirect_before_the_command_is_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo hi | X=1 <&0 cat",
+        "X=1 >out.txt echo hi",
+        "echo hi | X=1 </dev/null bash -c true",
+    ],
+)
+def test_assignment_before_a_redirect_running_a_non_shell_is_allowed(command):
+    assert credential_output_reason(command) is None
