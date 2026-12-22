@@ -520,7 +520,7 @@ tools that price a job without spending credits.
 The server lists its tools without checking the key, so ``gptme-util mcp test magic-hour``
 passes even when the key is wrong. Ask gptme to call ``get_account_info``, which is free, to
 confirm the key works. Generation uses your Magic Hour account's credits. See the
-`setup guide <https://docs.magichour.ai/integration/model-context-protocol>`_.
+`Magic Hour setup guide <https://docs.magichour.ai/integration/model-context-protocol>`_.
 
 Running MCP Servers
 -------------------
