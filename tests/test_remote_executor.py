@@ -343,7 +343,7 @@ def test_handler_serves_one_request(tmp_path):
         send_frame(a, {"op": "ping"})
         handler = _Handler.__new__(_Handler)
         handler.request = a
-        handler.server = SimpleNamespace(executor=ex)
+        handler.server = SimpleNamespace(executor=ex)  # type: ignore[assignment]
         handler.handle()
         assert recv_frame(b) == {"ok": True}
     finally:
@@ -364,7 +364,7 @@ def test_handler_swallows_an_oversized_response(tmp_path, monkeypatch):
         send_frame(a, {"op": "ping"})
         handler = remote_executor._Handler.__new__(remote_executor._Handler)
         handler.request = a
-        handler.server = SimpleNamespace(executor=ex)
+        handler.server = SimpleNamespace(executor=ex)  # type: ignore[assignment]
         handler.handle()  # must not raise
         b.settimeout(0.5)
         with pytest.raises(socket.timeout):
