@@ -2208,21 +2208,30 @@ def test_get_user_input_reprompts_after_include_paths_interrupt(
     monkeypatch.setattr(_chat_mod, "include_paths", fake_include_paths)
     monkeypatch.setattr(_chat_mod, "prompt_user", lambda value=None: next(answers))
     wakes: list[bool] = []
+    blocked: list[bool] = []
 
     def fake_deliver(manager, *, autowake: bool):
         wakes.append(autowake)
+        blocked.append(_chat_mod._idle_autowake_blocked.get())
         return False
 
     monkeypatch.setattr(_chat_mod, "_deliver_idle_notifications", fake_deliver)
     manager = LogManager([Message("assistant", "ok")], logdir=tmp_path)
 
-    result = _get_user_input(
-        manager.log, None, force_prompt=force_prompt, manager=manager
-    )
+    token = _chat_mod._idle_autowake_blocked.set(False)
+    try:
+        result = _get_user_input(
+            manager.log, None, force_prompt=force_prompt, manager=manager
+        )
+    finally:
+        _chat_mod._idle_autowake_blocked.reset(token)
     assert isinstance(result, Message)
     assert result.content == "second"
     # Both prompts keep the caller's idle autowake mode, as an uncancelled prompt does.
     assert wakes == [not force_prompt] * 2
+    # Ctrl-C blocks autowake for the re-prompt, as Ctrl-C at the prompt does: a child
+    # event that arrived during the slow walk must not start a turn the user cancelled.
+    assert blocked == [False, True]
 
 
 def test_auto_naming_thread_registry_cleans_up_and_deduplicates(tmp_path, monkeypatch):

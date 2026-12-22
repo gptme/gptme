@@ -1604,7 +1604,8 @@ def _finalize_user_inquiry(
         return include_paths(msg, workspace)
     except EOFError:
         return None
-    except KeyboardInterrupt:  # re-prompt as the caller did
+    except KeyboardInterrupt:  # re-prompt, with autowake blocked as at the prompt
+        _idle_autowake_blocked.set(True)
         return _get_user_input(log, workspace, force_prompt=hold, manager=manager)
     finally:
         clear_interruptible()
@@ -1623,7 +1624,6 @@ def _get_user_input(
     if not force_prompt and not _should_prompt_for_input(log):
         # Last message was from user (crash recovery, edited log): let it reply
         return None
-
     # print diff between now and last user message timestamp
     if get_config().get_env_bool("GPTME_SHOW_WORKED"):
         last_user_msg = next((m for m in reversed(log) if m.role == "user"), None)
