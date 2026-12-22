@@ -272,24 +272,126 @@ def _call_args_reaching(marker: str, depth: int) -> str:
     return rf"{items}(?:{marker}|\({_call_args_reaching(marker, depth - 1)})"
 
 
+_READ_CALL = r"(?:readFileSync|open|read_text)\s*\("
+# Master's nested-call span up to the first credential marker. JS/TS use it as
+# is; Python uses it as the baseline for literals the narrow matcher cannot
+# delimit (triple-quoted strings and f-/t-strings).
+_BASELINE_CREDENTIAL_READ = (
+    rf"{_READ_CALL}(?P<prefix>"
+    + _call_args_reaching(_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH)
+    + ")"
+)
+# One complete single-line Python string literal, as an opaque unit.
+_PY_LITERAL = r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')"""
+# A literal whose contents reach a credential marker (an optional single
+# Windows separator may precede it).
+_PY_MARKER_LITERAL = (
+    rf"""(?:"(?:\\.|[^"\\\n])*?\\?{_CREDENTIAL_MARKER}"""
+    rf"""|'(?:\\.|[^'\\\n])*?\\?{_CREDENTIAL_MARKER})"""
+)
+
+
+def _py_balanced_group(depth: int) -> str:
+    """Like ``_balanced_group``, but string literals are opaque units."""
+    nested = "" if depth <= 0 else rf"|{_py_balanced_group(depth - 1)}"
+    return rf"""\((?:[^()"'\n]|{_PY_LITERAL}{nested})*+\)"""
+
+
+def _py_call_args_reaching(depth: int) -> str:
+    """Python counterpart of ``_call_args_reaching`` for literal markers.
+
+    The marker must sit inside a string literal: identifiers such as
+    ``self.ssh_config_path`` or ``os.environ`` keys outside a literal are
+    ordinary config reads (gptme/gptme#5230). Earlier literals are skipped
+    whole, so their quotes and parentheses cannot start or end the span, and
+    balanced nested calls are crossed as in ``_call_args_reaching``.
+    """
+    if depth <= 0:
+        return rf"""(?:[^)"'\n]|{_PY_LITERAL})*?{_PY_MARKER_LITERAL}"""
+    items = rf"""(?:[^()"'\n]|{_PY_LITERAL}|{_py_balanced_group(depth - 1)})*?"""
+    return rf"{items}(?:{_PY_MARKER_LITERAL}|\({_py_call_args_reaching(depth - 1)})"
+
+
+_PYTHON_CREDENTIAL_READ = _pattern(
+    _READ_CALL + _py_call_args_reaching(_CALL_NESTING_DEPTH),
+    "credential-harvest",
+    "reads SSH or credential files",
+    {".py"},
+    # No alternative crosses a newline, so the scan from each call prefix ends
+    # at the statement boundary. The baseline span is charged separately.
+    anchor=_READ_CALL,
+    stop="\n",
+)
+_PYTHON_BASELINE_CREDENTIAL_READ = _pattern(
+    _BASELINE_CREDENTIAL_READ,
+    "credential-harvest",
+    "reads SSH or credential files",
+    {".py"},
+    anchor=_READ_CALL,
+    stop=")",
+)
+_PYTHON_INTERPOLATED_PREFIX = re.compile(r"(?:r?[ft]|[ft]r)(?=[\"'])", re.IGNORECASE)
+
+
+def _has_ambiguous_python_read_literal(prefix: str) -> bool:
+    """Return whether a candidate has passed a complex literal opener.
+
+    Ordinary Python strings have simple boundaries. Keep baseline matches
+    for triple-quoted and interpolated strings rather than trying to parse
+    their contents with a second lexer.
+    """
+    quote: str | None = None
+    i = 0
+    while i < len(prefix):
+        char = prefix[i]
+        if quote is not None:
+            if char == "\\":
+                i += 2
+                continue
+            if char == quote:
+                quote = None
+        elif (char in "\"'" and prefix.startswith(char * 3, i)) or (
+            (i == 0 or not (prefix[i - 1].isalnum() or prefix[i - 1] == "_"))
+            and _PYTHON_INTERPOLATED_PREFIX.match(prefix, i)
+        ):
+            return True
+        elif char in "\"'":
+            quote = char
+        i += 1
+    return False
+
+
+def _python_credential_read_offsets(text: str) -> list[int]:
+    """Narrow simple Python reads and retain baseline matches in complex ones."""
+    offsets = {match.start() for match in _PYTHON_CREDENTIAL_READ.regex.finditer(text)}
+    for match in _PYTHON_BASELINE_CREDENTIAL_READ.regex.finditer(text):
+        if match.start() not in offsets and _has_ambiguous_python_read_literal(
+            match["prefix"]
+        ):
+            offsets.add(match.start())
+    return sorted(offsets)
+
+
 # High-severity subset of Bob's idea #524 MCP/skill malware scanner. Doctor
 # blocks import only for these narrow patterns; broader suspicious-code signals
 # remain better suited to an audit command with human review.
 _PATTERNS = (
+    _PYTHON_CREDENTIAL_READ,
     _pattern(
-        # Allow any expression before the path so f-strings and concatenation
+        # JS/TS only: Python uses ``_PYTHON_CREDENTIAL_READ`` because this
+        # span is not a parser for string literals. Allow any expression before
+        # the path so f-strings and concatenation
         # (``open(f'{home}/.ssh/id_rsa')``, ``open('/home/' + u + '/.ssh/x')``)
         # and nested calls (``open(Path.home() / '.ssh' / 'id_rsa')``) are
         # caught, not just a bare quoted literal right after the call.
-        r"(?:readFileSync|open|read_text)\s*\("
-        + _call_args_reaching(_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH),
+        _BASELINE_CREDENTIAL_READ,
         "credential-harvest",
         "reads SSH or credential files",
-        {".js", ".ts", ".py"},
+        {".js", ".ts"},
         # The estimate counts distance to the next ``)``. Crossing balanced
         # groups adds only a fixed-depth factor; repeated unclosed calls are
         # still charged for their full suffix scan.
-        anchor=r"(?:readFileSync|open|read_text)\s*\(",
+        anchor=_READ_CALL,
         stop=")",
     ),
     _pattern(
@@ -636,6 +738,10 @@ def _scan_source(
         cost, first_anchor = _estimated_work(
             pattern, pattern_haystack, budget.remaining
         )
+        if pattern is _PYTHON_CREDENTIAL_READ:
+            cost += _estimated_work(
+                _PYTHON_BASELINE_CREDENTIAL_READ, pattern_haystack, budget.remaining
+            )[0]
         if not budget.charge(cost):
             if already_exhausted:
                 # Reported once for this scan already; the plugin is blocked.
@@ -654,14 +760,19 @@ def _scan_source(
                 )
             )
             continue
+        offsets = (
+            _python_credential_read_offsets(pattern_haystack)
+            if pattern is _PYTHON_CREDENTIAL_READ
+            else [match.start() for match in pattern.regex.finditer(pattern_haystack)]
+        )
         findings.extend(
             PluginSecurityFinding(
                 path=display,
-                line=physical_lines[match.start()],
+                line=physical_lines[offset],
                 category=pattern.category,
                 message=pattern.message,
             )
-            for match in pattern.regex.finditer(pattern_haystack)
+            for offset in offsets
         )
     return findings
 
