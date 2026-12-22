@@ -1,10 +1,10 @@
 import '@testing-library/jest-dom';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StepPanel, countLines, previewLanguageForToolBlock } from '../StepPanel';
 import { buildStepRoles, groupMemberIndices } from '@/utils/stepGrouping';
 import type { Message } from '@/types/conversation';
-import { conversations$ } from '@/stores/conversations';
+import { addMessage, conversations$ } from '@/stores/conversations';
 import {
   openStepInPanel,
   rightSidebarActiveTab$,
@@ -22,22 +22,40 @@ jest.mock('../ChatMessage', () => ({
     conversationId,
     serverId,
     compact,
+    resultTool,
+    resultOpenKey,
+    onResultOpenChange,
   }: {
     message$: { content: { get: () => string } };
     messageIndex: number;
     conversationId: string;
     serverId?: string;
     compact?: boolean;
-  }) => (
-    <div
-      data-testid={`msg-${messageIndex}`}
-      data-conversation={conversationId}
-      data-server={serverId}
-      data-compact={compact}
-    >
-      {message$.content.get()}
-    </div>
-  ),
+    resultTool?: string;
+    resultOpenKey?: string;
+    onResultOpenChange?: (key: string, open: boolean) => void;
+  }) =>
+    // Stand in for the real result row's `<details>`: closed until the reader
+    // opens it, reporting that choice the way `ResultRow` does.
+    resultTool !== undefined && resultOpenKey !== undefined && onResultOpenChange ? (
+      <details
+        data-testid={`msg-${messageIndex}`}
+        data-tool-result-row={resultTool}
+        onToggle={(event) => onResultOpenChange(resultOpenKey, event.currentTarget.open)}
+      >
+        <summary>{resultTool}</summary>
+        {message$.content.get()}
+      </details>
+    ) : (
+      <div
+        data-testid={`msg-${messageIndex}`}
+        data-conversation={conversationId}
+        data-server={serverId}
+        data-compact={compact}
+      >
+        {message$.content.get()}
+      </div>
+    ),
 }));
 
 describe('StepPanel', () => {
@@ -195,6 +213,123 @@ describe('StepPanel', () => {
       messageIndex: 13,
     });
     window.removeEventListener('gptme:jump-to-message', jump);
+  });
+
+  it('keeps a run open when the reader closes the member that opened it', async () => {
+    const user = userEvent.setup();
+    const log: Message[] = [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '@shell(a): {"command": "ls"}' },
+      { role: 'system', content: 'out a', call_id: 'a', metadata: { tool: 'shell' } },
+    ];
+    conversations$.set('c1', { data: { id: 'c1', log }, logOffset: 0 } as never);
+    stepGroupMembers$['c1'].set({ 1: [1, 2] });
+    selectedStep$.set({ conversationId: 'c1', groupId: 1 });
+    render(<StepPanel conversationId="c1" />);
+
+    const unitRow = () => document.querySelector('[data-tool-unit]') as HTMLElement;
+    const runRow = () => document.querySelector('[data-tool-run]') as HTMLElement;
+    expect(unitRow()).toHaveAttribute('aria-expanded', 'false');
+    await user.click(unitRow());
+    expect(unitRow()).toHaveAttribute('aria-expanded', 'true');
+
+    // A second call joins and the run defaults open, because that unit is open.
+    addMessage('c1', { role: 'assistant', content: '@shell(b): {"command": "pwd"}' });
+    addMessage('c1', {
+      role: 'system',
+      content: 'out b',
+      call_id: 'b',
+      metadata: { tool: 'shell' },
+    });
+    act(() => stepGroupMembers$['c1'].set({ 1: [1, 2, 3, 4] }));
+    expect(runRow()).toHaveAttribute('aria-expanded', 'true');
+
+    // Closing that one row must not fold every member of the run behind it.
+    await user.click(unitRow());
+    expect(unitRow()).toHaveAttribute('aria-expanded', 'false');
+    expect(runRow()).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('opens a closed run when a call being watched folds into it', async () => {
+    const log: Message[] = [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '@shell(a): {"command": "ls"}' },
+      { role: 'system', content: 'out a', call_id: 'a', metadata: { tool: 'shell' } },
+      { role: 'assistant', content: '@shell(b): {"command": "pwd"}' },
+      { role: 'system', content: 'out b', call_id: 'b', metadata: { tool: 'shell' } },
+    ];
+    conversations$.set('c1', { data: { id: 'c1', log }, logOffset: 0 } as never);
+    stepGroupMembers$['c1'].set({ 1: [1, 2, 3, 4] });
+    selectedStep$.set({ conversationId: 'c1', groupId: 1 });
+    render(<StepPanel conversationId="c1" />);
+    const runRow = () => document.querySelector('[data-tool-run]') as HTMLElement;
+    expect(runRow()).toHaveAttribute('aria-expanded', 'false');
+
+    // A third call is watched as a plain row, then its result arrives.
+    addMessage('c1', { role: 'assistant', content: '@shell(c): {"command": "whoami"}' });
+    act(() => stepGroupMembers$['c1'].set({ 1: [1, 2, 3, 4, 5] }));
+    expect(runRow()).toHaveAttribute('aria-expanded', 'false');
+    addMessage('c1', {
+      role: 'system',
+      content: 'out c',
+      call_id: 'c',
+      metadata: { tool: 'shell' },
+    });
+    act(() => stepGroupMembers$['c1'].set({ 1: [1, 2, 3, 4, 5, 6] }));
+    expect(runRow()).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  // Both halves of the disclosure question for the plain-row → unit transition:
+  // a result the reader opened must stay open, and one they left closed must not
+  // be expanded for them just because it was on screen.
+  const earlyResultLog: Message[] = [
+    { role: 'user', content: 'go' },
+    {
+      role: 'assistant',
+      content: '@shell(a): {"command": "ls"}\n\n@shell(b): {"command": "pwd"}',
+    },
+    { role: 'system', content: 'out a', call_id: 'a', metadata: { tool: 'shell' } },
+  ];
+
+  const arriveSecondResult = (readerOpened: boolean) => {
+    conversations$.set('c1', {
+      data: { id: 'c1', log: [...earlyResultLog] },
+      logOffset: 0,
+    } as never);
+    stepGroupMembers$['c1'].set({ 1: [1, 2] });
+    selectedStep$.set({ conversationId: 'c1', groupId: 1 });
+    render(<StepPanel conversationId="c1" />);
+    // Until `b`'s result arrives the call and its output stay plain messages.
+    const plain = screen.getByTestId('msg-2') as HTMLDetailsElement;
+    expect(plain).toHaveTextContent('out a');
+    expect(plain.open).toBe(false);
+    if (readerOpened) {
+      plain.open = true;
+      fireEvent(plain, new Event('toggle'));
+    }
+
+    addMessage('c1', {
+      role: 'system',
+      content: 'out b',
+      call_id: 'b',
+      metadata: { tool: 'shell' },
+    });
+    act(() => stepGroupMembers$['c1'].set({ 1: [1, 2, 3] }));
+    return Array.from(document.querySelectorAll('[data-tool-unit]')).map((row) =>
+      row.getAttribute('aria-expanded')
+    );
+  };
+
+  it('keeps an early result open when the last result of a multi-call message arrives', () => {
+    // The reader opened `a`'s output, so it stays open; the result that just
+    // arrived starts folded like any other fresh row.
+    expect(arriveSecondResult(true)).toEqual(['true', 'false']);
+  });
+
+  it('does not open an early result the reader left closed when the last result arrives', () => {
+    // Being on screen is not the same as being read: folding must not expand
+    // output nobody opened.
+    expect(arriveSecondResult(false)).toEqual(['false', 'false']);
   });
 
   it.each([

@@ -82,8 +82,9 @@ for (const width of [1280, 390]) {
     const panel = page.getByTestId('step-panel');
     await expect(panel).toBeVisible();
 
+    // A message with prose or several calls keeps a result row per call.
     const rows = panel.locator('[data-tool-result-row]');
-    await expect(rows).toHaveCount(5);
+    await expect(rows).toHaveCount(2);
     await expect(rows.nth(0)).toContainText('ls -la');
     await expect(rows.nth(0)).toContainText('6 lines');
     await expect(rows.nth(1)).toContainText('ls | wc -l');
@@ -94,21 +95,33 @@ for (const width of [1280, 390]) {
     await rows.nth(0).locator('summary').first().click();
     await expect(rows.nth(0).getByText('Ran command')).toBeVisible();
 
-    // A failed call stays open, and says so.
-    await expect(rows.nth(4)).toHaveAttribute('open', '');
-    await expect(rows.nth(4)).toContainText('failed');
+    // A lone call with its result is one row; a failed one stays open, and says so.
+    const failed = panel.locator('[data-tool-unit="read"]');
+    await expect(failed).toHaveCount(1);
+    await expect(failed).toContainText('missing.txt');
+    await expect(failed).toContainText('failed');
+    await expect(failed).toHaveAttribute('aria-expanded', 'true');
+    await expect(
+      panel.getByText('Ran command').filter({ hasText: 'read missing.txt' })
+    ).toBeVisible();
 
-    // Two consecutive shell calls with nothing between them fold into one run.
-    // The call that has prose around it, and the failed read, stay outside it.
+    // Two consecutive shell calls with nothing between them fold into one run,
+    // each still one row. The call that has prose around it stays outside.
     const run = panel.locator('[data-tool-run="shell"]');
     await expect(run).toHaveCount(1);
     await expect(run).toContainText('×2');
     await expect(run).toHaveAttribute('aria-expanded', 'false');
-    const members = panel.locator('[data-tool-result-row]:has-text("echo")');
+    const members = panel.locator('[data-tool-unit="shell"]');
+    await expect(members).toHaveCount(2);
     await expect(members.first()).toBeHidden();
     await run.click();
     await expect(run).toHaveAttribute('aria-expanded', 'true');
     await expect(members.first()).toBeVisible();
+    await expect(members.first()).toContainText('echo d');
+    await expect(members.first()).toContainText('1 line');
+    await expect(members.first()).toHaveAttribute('aria-expanded', 'false');
+    await members.first().click();
+    await expect(panel.getByText('Ran command').filter({ hasText: 'echo d' })).toBeVisible();
 
     // The result nothing can pair with is not hidden or relabelled.
     await expect(panel.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
@@ -178,9 +191,11 @@ test('a second same-tool call joining a run does not close an opened result', as
     .first()
     .click();
   const panel = page.getByTestId('step-panel');
-  const first = panel.locator('[data-tool-result-row]').first();
-  await first.locator('summary').first().click();
-  await expect(first.getByText('Ran command')).toBeVisible();
+  const first = panel.locator('[data-tool-unit="shell"]').first();
+  await expect(first).toContainText('echo a');
+  await first.click();
+  const output = panel.getByText('Ran command').filter({ hasText: 'echo a' });
+  await expect(output).toBeVisible();
 
   // Appended like a live stream (no log replacement), so mounted rows persist.
   await page.evaluate(
@@ -194,10 +209,134 @@ test('a second same-tool call joining a run does not close an opened result', as
   await expect(run).toContainText('×2');
   // The run forms around output being read: it stays open, with that output in view.
   await expect(run).toHaveAttribute('aria-expanded', 'true');
-  await expect(first.getByText('Ran command')).toBeVisible();
+  await expect(output).toBeVisible();
   await run.click();
-  await expect(first.getByText('Ran command')).toBeHidden();
+  await expect(output).toBeHidden();
 });
+
+test('a call watched live folds to its row when its result arrives', async ({ page }) => {
+  const call = (id: string, cmd: string, n: number) => ({
+    role: 'assistant',
+    content: `@shell(${id}): {"command": "${cmd}"}`,
+    timestamp: ts(n),
+  });
+  const done = (id: string, cmd: string, n: number) => ({
+    role: 'system',
+    content: `Ran command: \`${cmd}\`\n\n\`\`\`stdout\nout\n\`\`\``,
+    call_id: id,
+    metadata: { tool: 'shell' },
+    timestamp: ts(n),
+  });
+  const append = (messages: unknown[]) =>
+    page.evaluate(async (ms) => {
+      const { addMessage } = await import('/src/stores/conversations.ts');
+      for (const message of ms) addMessage('introduction', message);
+    }, messages);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/?demo=1');
+  await page.getByText('Introduction to gptme').first().click();
+  await expect(page.locator('[data-message-index]').first()).toBeVisible();
+  await page.evaluate(
+    async (f) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', f);
+    },
+    [
+      { role: 'user', content: 'Run two things.', timestamp: ts(0) },
+      call('call_a', 'echo a', 1),
+      done('call_a', 'echo a', 2),
+      call('call_b', 'echo b', 3),
+    ]
+  );
+  await page
+    .getByRole('button', { name: /steps?/ })
+    .first()
+    .click();
+  const panel = page.getByTestId('step-panel');
+  const units = panel.locator('[data-tool-unit="shell"]');
+  await expect(units).toHaveCount(1);
+  await expect(units.first()).toHaveAttribute('aria-expanded', 'false');
+
+  // B was on screen as a running call; its result arrives. The unit folds, and the
+  // run it forms with A is open because B was shown, with both units closed.
+  await append([done('call_b', 'echo b', 4)]);
+  const run = panel.locator('[data-tool-run="shell"]');
+  await expect(run).toContainText('×2');
+  await expect(run).toHaveAttribute('aria-expanded', 'true');
+  await expect(units).toHaveCount(2);
+  await expect(units.nth(0)).toHaveAttribute('aria-expanded', 'false');
+  await expect(units.nth(1)).toHaveAttribute('aria-expanded', 'false');
+  await expect(panel.getByText('Ran command')).toHaveCount(2);
+  await expect(panel.getByText('Ran command').first()).toBeHidden();
+  await expect(panel.getByText('Ran command').nth(1)).toBeHidden();
+});
+
+for (const width of [1280, 390]) {
+  test(`multi-call messages have independent call rows in a mixed run (${width}px)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/chat/introduction?demo=1');
+    await expect(page.locator('[data-message-index]').first()).toBeVisible();
+    await page.evaluate(async () => {
+      const { replaceLog, conversations$ } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', [
+        { role: 'user', content: 'Run three commands.' },
+        {
+          role: 'assistant',
+          content:
+            '@shell(call_a): {"command":"echo FIRST"}\n\n@shell(call_b): {"command":"echo SECOND"}',
+        },
+        { role: 'system', content: 'FIRST-OUTPUT', call_id: 'call_a' },
+        { role: 'system', content: 'SECOND-OUTPUT', call_id: 'call_b' },
+        { role: 'assistant', content: '@shell(call_c): {"command":"echo THIRD"}' },
+        { role: 'system', content: 'THIRD-OUTPUT', call_id: 'call_c' },
+        { role: 'assistant', content: 'Done.' },
+      ]);
+      conversations$.get('introduction').logOffset.set(10);
+    });
+    await page
+      .getByRole('button', { name: /steps?/ })
+      .first()
+      .click();
+    const panel = page.getByTestId('step-panel');
+    const run = panel.locator('[data-tool-run="shell"]');
+    await expect(run).toContainText('×3');
+    await run.click();
+    const units = panel.locator('[data-tool-unit="shell"]');
+    await expect(units).toHaveCount(3);
+    for (const [i, name] of ['FIRST', 'SECOND', 'THIRD'].entries()) {
+      await expect(units.nth(i)).toContainText(`echo ${name}`);
+      await expect(units.nth(i)).toHaveAttribute('aria-expanded', 'false');
+      await expect(panel.getByText(`${name}-OUTPUT`, { exact: true })).toBeHidden();
+      await units.nth(i).click();
+      await expect(panel.getByText(`${name}-OUTPUT`, { exact: true })).toBeVisible();
+      // Each expanded row shows only its own command and result.
+      if (i < 2) {
+        await expect(panel.locator('[data-tool-preview="shell"]:visible')).toHaveCount(1);
+        await expect(panel.locator('[data-tool-preview="shell"]:visible')).toContainText(
+          `echo ${name}`
+        );
+      } else {
+        await expect(panel.locator('[data-tool-call-summary]:visible')).toHaveText('echo THIRD');
+      }
+      await units.nth(i).click();
+    }
+    await units.nth(1).click();
+    await run.click();
+    await expect(panel.getByText('SECOND-OUTPUT', { exact: true })).toBeHidden();
+    await run.click();
+    await expect(panel.getByText('SECOND-OUTPUT', { exact: true })).toBeVisible();
+    await expect(panel.getByText('FIRST-OUTPUT', { exact: true })).toBeHidden();
+    await expect(panel.getByText('THIRD-OUTPUT', { exact: true })).toBeHidden();
+    expect(
+      await panel
+        .getByTestId('turn-details-scroll')
+        .evaluate((el) => el.scrollWidth - el.clientWidth)
+    ).toBeLessThanOrEqual(1);
+  });
+}
 
 // Unlike LEGACY above, these messages take ResultRow's stable, unpaired path.
 test('tagged unpaired results have no extra disclosure control', async ({ page }) => {
@@ -232,4 +371,11 @@ test('tagged unpaired results have no extra disclosure control', async ({ page }
   // UA-generated summary boxes are absent from layout too, not just DOM text.
   expect(await wrapper.evaluate((el) => el.getBoundingClientRect().height)).toBe(0);
   await expect(panel.locator('[data-tool-result-row]')).toHaveCount(0);
+  // `display: contents` has height 0 even while Chromium paints its default
+  // "Details" label for a summary-less <details>; an empty hidden summary
+  // replaces that label.
+  const summary = wrapper.locator(':scope > summary');
+  await expect(summary).toHaveCount(1);
+  await expect(summary).toBeHidden();
+  await expect(summary).toBeEmpty();
 });

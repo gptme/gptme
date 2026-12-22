@@ -1,4 +1,4 @@
-import type { Message } from '@/types/conversation';
+import type { Message, ToolUse } from '@/types/conversation';
 import { scanMarkdownFences } from './markdownFences';
 import { followingToolCallIds, nativeToolCalls } from './nativeToolCalls';
 import { getToolSummary, parseToolCalls } from './toolCallParser';
@@ -51,10 +51,7 @@ function outputLines(content: string): number {
  * k-th result tagged with that tool. Untagged legacy results stay unpaired.
  * Presentation only: nothing here rewrites a stored message or executed args.
  */
-export function describeToolResult(
-  messages: readonly Message[],
-  index: number
-): ToolResultRow | null {
+function pairedToolCall(messages: readonly Message[], index: number): ToolUse | null {
   const result = messages[index];
   if (result?.role !== 'system' || !(result.call_id || result.metadata?.tool)) return null;
 
@@ -64,14 +61,6 @@ export function describeToolResult(
   if (assistant?.role !== 'assistant' || !assistant.content) return null;
 
   const known = followingToolCallIds(messages, start);
-  const status = result.metadata?.tool_status;
-  const row = (call: ReturnType<typeof parseToolCalls>[number]): ToolResultRow => ({
-    tool: call.tool,
-    summary: getToolSummary(call),
-    lines: outputLines(result.content ?? ''),
-    failed: status === 'failed',
-    ...(status === 'denied' && { denied: true }),
-  });
 
   if (result.call_id) {
     const span = nativeToolCalls(assistant.content, known).find(
@@ -79,7 +68,7 @@ export function describeToolResult(
     );
     if (span) {
       const [call] = parseToolCalls(assistant.content.slice(span.start, span.end), known);
-      return call ? row(call) : null;
+      return call ?? null;
     }
     // A call_id naming no call here is a mismatch, not an untagged result: keep
     // it in full rather than guess a call by tool order.
@@ -108,12 +97,44 @@ export function describeToolResult(
       ? new Set(results.map((m) => m.metadata?.tool_call).filter((p) => p != null && p < position))
           .size
       : results.length - 1;
-  const call = calls.filter((c) => c.tool.toLowerCase() === tool)[rank];
-  return call ? row(call) : null;
+  return calls.filter((c) => c.tool.toLowerCase() === tool)[rank] ?? null;
+}
+
+/** What a tool-result message shows once `pairedToolCall` has found its call. */
+export function describeToolResult(
+  messages: readonly Message[],
+  index: number
+): ToolResultRow | null {
+  const call = pairedToolCall(messages, index);
+  if (!call) return null;
+  const status = messages[index].metadata?.tool_status;
+  return {
+    tool: call.tool,
+    summary: getToolSummary(call),
+    lines: outputLines(messages[index].content ?? ''),
+    failed: status === 'failed',
+    ...(status === 'denied' && { denied: true }),
+  };
+}
+
+export interface ToolUnit {
+  tool: string;
+  /** The call message, then one paired result per call. */
+  indices: number[];
+  calls: number;
+  failed: boolean;
+  denied: boolean;
+  /** The first call's one-line summary and the output lines of all its results. */
+  summary: string;
+  lines: number;
+  /** Per-call presentation for a message containing multiple native calls. */
+  entries?: (ToolResultRow & { call: ToolUse; resultIndex: number })[];
 }
 
 export type TurnSegment =
   | { type: 'message'; index: number }
+  /** One call and its paired result, folded behind a single summary row. */
+  | ({ type: 'unit' } & ToolUnit)
   | {
       type: 'run';
       tool: string;
@@ -123,14 +144,39 @@ export type TurnSegment =
       calls: number;
       failed: boolean;
       denied: boolean;
+      /** The run's units; a one-call unit gets its own summary row inside the run. */
+      units: ToolUnit[];
     };
 
-interface ToolUnit {
-  tool: string;
-  indices: number[];
-  calls: number;
-  failed: boolean;
-  denied: boolean;
+/**
+ * Which call of the preceding assistant message a result belongs to, counted
+ * among the calls of one tool. Null when it cannot be told.
+ *
+ * A native `call_id` names the call outright. Legacy results carry only a tool
+ * tag and `tool_call`; a call that emits several tagged messages (its output
+ * plus an edit notice) repeats the same `tool_call`, so the distinct positions
+ * before this one count the calls that finished earlier.
+ */
+function pairedRank(messages: readonly Message[], index: number, tool: string): number | null {
+  const result = messages[index];
+  let start = index;
+  while (start > 0 && messages[start - 1]?.role === 'system') start--;
+  const assistant = messages[start - 1];
+  if (assistant?.role !== 'assistant' || !assistant.content) return null;
+  if (result.call_id) {
+    const at = nativeToolCalls(assistant.content, followingToolCallIds(messages, start)).findIndex(
+      (span) => span.callId === result.call_id
+    );
+    return at === -1 ? null : at;
+  }
+  const results = messages
+    .slice(start, index + 1)
+    .filter((m) => m.metadata?.tool?.toLowerCase() === tool);
+  const position = result.metadata?.tool_call;
+  return position != null
+    ? new Set(results.map((m) => m.metadata?.tool_call).filter((p) => p != null && p < position))
+        .size
+    : results.length - 1;
 }
 
 /**
@@ -160,6 +206,10 @@ function toolUnit(
   const indices = [index];
   let failed = false;
   let denied = false;
+  let lines = 0;
+  let summary = '';
+  const entries: NonNullable<ToolUnit['entries']> = [];
+  const seen = new Set<number>();
   for (let k = 0; k < spans.length; k++) {
     const next = visible[at + 1 + k];
     if (next !== index + 1 + k) return null;
@@ -167,16 +217,43 @@ function toolUnit(
     if (!row || row.tool.toLowerCase() !== tool) return null;
     failed ||= row.failed;
     denied ||= row.denied ?? false;
+    lines += row.lines;
+    summary ||= row.summary;
     indices.push(next);
+    if (spans.length > 1) {
+      // Take the call from the rank this result pairs at, never from its
+      // position: a call that emits a second tagged result (an output plus an
+      // edit notice) repeats its `tool_call`, and two calls may share a summary,
+      // so folding by position would present the notice as the next call and
+      // leave that call's real output outside the unit.
+      const rank = pairedRank(messages, next, tool);
+      if (rank === null || rank >= spans.length || seen.has(rank)) return null;
+      seen.add(rank);
+      const span = spans[rank];
+      const [call] = parseToolCalls(message.content.slice(span.start, span.end), known);
+      // The row's summary and the preview must name the same call.
+      if (!call || getToolSummary(call) !== row.summary) return null;
+      entries.push({ ...row, call, resultIndex: next });
+    }
   }
-  return { tool, indices, calls: spans.length, failed, denied };
+  return {
+    tool,
+    indices,
+    calls: spans.length,
+    failed,
+    denied,
+    summary,
+    lines,
+    ...(entries.length > 0 && { entries }),
+  };
 }
 
 /**
- * Fold consecutive same-tool call/result units into runs ("shell ×4") for a
- * turn's messages. `visible` are local log indices in order. A lone unit stays
- * a plain message sequence; messages between runs (prose, other tools,
- * unpaired results) stay in place and break a run.
+ * Fold a turn's messages for the panel. `visible` are local log indices in
+ * order. A call with its paired result becomes one `unit`; consecutive
+ * same-tool units totalling two or more calls become a `run` ("shell ×4").
+ * Messages between them (prose, mixed tools, unpaired results) stay in place
+ * and break a run.
  */
 export function segmentToolRuns(
   messages: readonly Message[],
@@ -193,15 +270,20 @@ export function segmentToolRuns(
       run.push(unit);
       cursor += unit.indices.length;
     }
-    if (run.length >= 2) {
+    const calls = run.reduce((sum, unit) => sum + unit.calls, 0);
+    if (calls >= 2) {
       segments.push({
         type: 'run',
         tool: run[0].tool,
         indices: run.flatMap((unit) => unit.indices),
-        calls: run.reduce((sum, unit) => sum + unit.calls, 0),
+        calls,
         failed: run.some((unit) => unit.failed),
         denied: run.some((unit) => unit.denied),
+        units: run,
       });
+      at = cursor;
+    } else if (run.length === 1) {
+      segments.push({ type: 'unit', ...run[0] });
       at = cursor;
     } else {
       segments.push({ type: 'message', index: visible[at] });

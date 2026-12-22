@@ -300,6 +300,13 @@ interface Props {
   resultLines?: number;
   resultFailed?: boolean;
   resultDenied?: boolean;
+  /**
+   * Set on a result row so the side panel can carry the reader's open/closed
+   * choice across the plain-row → folded-unit transition. The key is a flat
+   * primitive, so `memo` stays effective.
+   */
+  resultOpenKey?: string;
+  onResultOpenChange?: (key: string, open: boolean) => void;
 }
 
 /**
@@ -321,8 +328,21 @@ const ResultRow: FC<{
   lines?: number;
   failed?: boolean;
   denied?: boolean;
+  /** Report the reader's disclosure choice, so a later fold can keep it. */
+  openKey?: string;
+  onOpenChange?: (key: string, open: boolean) => void;
   children: ReactNode;
-}> = ({ stable = false, tool, summary, lines, failed, denied, children }) => {
+}> = ({
+  stable = false,
+  tool,
+  summary,
+  lines,
+  failed,
+  denied,
+  openKey,
+  onOpenChange,
+  children,
+}) => {
   if (!stable && tool === undefined) return <>{children}</>;
   const paired = tool !== undefined;
   return (
@@ -330,17 +350,33 @@ const ResultRow: FC<{
       className={paired ? 'group/result min-w-0' : 'contents'}
       data-tool-result-row={tool}
       open={paired ? failed || denied || undefined : true}
+      onToggle={
+        paired && openKey !== undefined && onOpenChange
+          ? (event) => onOpenChange(openKey, event.currentTarget.open)
+          : undefined
+      }
     >
-      {paired && (
-        <summary className="flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
-          <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{tool}</code>
-          <span className="truncate">{summary}</span>
-          <span className={`shrink-0 ${failed ? 'text-destructive' : ''}`}>
-            {failed ? 'failed · ' : denied ? 'not run · ' : '→ '}
-            {lines} line{lines === 1 ? '' : 's'}
-          </span>
-        </summary>
-      )}
+      {/* Unpaired, the summary stays as an empty hidden element: a `<details>` with
+          none makes Chromium paint its default "Details" label even under
+          `display: contents`. */}
+      <summary
+        className={
+          paired
+            ? 'flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground'
+            : 'hidden'
+        }
+      >
+        {paired && (
+          <>
+            <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{tool}</code>
+            <span className="truncate">{summary}</span>
+            <span className={`shrink-0 ${failed ? 'text-destructive' : ''}`}>
+              {failed ? 'failed · ' : denied ? 'not run · ' : '→ '}
+              {lines} line{lines === 1 ? '' : 's'}
+            </span>
+          </>
+        )}
+      </summary>
       <div className={paired ? 'pt-2' : 'contents'}>{children}</div>
     </details>
   );
@@ -374,6 +410,8 @@ const ChatMessageComponent: FC<Props> = ({
   resultLines,
   resultFailed,
   resultDenied,
+  resultOpenKey,
+  onResultOpenChange,
 }) => {
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
@@ -1106,6 +1144,8 @@ const ChatMessageComponent: FC<Props> = ({
                             lines={resultLines}
                             failed={resultFailed}
                             denied={resultDenied}
+                            openKey={resultOpenKey}
+                            onOpenChange={onResultOpenChange}
                           >
                             <Memo>
                               {() => {

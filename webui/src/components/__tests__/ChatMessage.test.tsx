@@ -1199,7 +1199,12 @@ describe('isSystemSuccessContent', () => {
 
       expect(screen.queryByText(description)).not.toBeInTheDocument();
       expect(view.container.querySelector('[data-tool-result-row]')).toBeNull();
-      expect(view.container.querySelector('summary')).toBeNull();
+      // An unpaired row keeps an empty hidden summary (no visible disclosure control).
+      const summary = view.container.querySelector('details > summary');
+      expect(summary).not.toBeNull();
+      expect(summary).toHaveClass('hidden');
+      expect(summary).toBeEmptyDOMElement();
+      expect(view.container.querySelector('summary:not(.hidden)')).toBeNull();
       expect(view.container).toHaveTextContent(/previous_errors/);
       // Direct tool commands can follow a user row, not just an assistant.
       expect(persistedPromptError({ role: 'user', content: '/shell' }, toolError)).toBeUndefined();
@@ -1254,8 +1259,36 @@ describe('tool result rows', () => {
     expect(view.container.querySelector('[data-tool-result-row]')).toBeNull();
     const outer = view.container.querySelector('details')!;
     expect(outer.hasAttribute('open')).toBe(true);
-    expect([...outer.children].some((child) => child.tagName === 'SUMMARY')).toBe(false);
+    // No visible disclosure control: the only summary is the empty hidden one that
+    // stops Chromium painting its default "Details" label.
+    const summaries = [...outer.children].filter((child) => child.tagName === 'SUMMARY');
+    expect(summaries).toHaveLength(1);
+    expect(
+      summaries.every((summary) => summary.classList.contains('hidden') && !summary.textContent)
+    ).toBe(true);
     expect(view.container).toHaveTextContent('/tmp');
+  });
+
+  it('reports the reader opening a paired result, so a later fold can keep it', () => {
+    const onResultOpenChange = jest.fn();
+    const view = render(
+      <SettingsProvider>
+        <ChatMessage
+          message$={observable<Message>(toolResult)}
+          conversationId="test-conversation"
+          resultTool="shell"
+          resultSummary="pwd"
+          resultLines={1}
+          resultOpenKey="c:0:2"
+          onResultOpenChange={onResultOpenChange}
+        />
+      </SettingsProvider>
+    );
+    const details = view.container.querySelector('details')!;
+    expect(details).not.toHaveAttribute('open');
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    expect(onResultOpenChange).toHaveBeenCalledWith('c:0:2', true);
   });
 
   it('keeps the content mounted when pairing arrives after mount', () => {
