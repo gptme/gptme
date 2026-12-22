@@ -38,6 +38,10 @@ from gptme.tools.shell import _parse_bash
         # Hoisted redirects, stdin redirect targets, and here-strings.
         "env 2>/dev/null $'\\x66ish_trace=1' fish -c 'true $API_KEY'",
         "env 2>/dev/null $\"fish_trace=1\" fish -c 'true $API_KEY'",
+        # Unsplittable hoisted operands (non-ASCII control escape) must fail closed.
+        "env 2>&1 $'fish_trace=1\\cé' fish -c 'true $API_KEY'",
+        "env 2>/dev/null $'BASH_XTRACEFD=2\\cé' bash -x -c 'true $API_KEY'",
+        "echo env | bash 2>&1 $'foo\\cé'",
         "echo env | bash < $'/dev/std\\x69n'",
         'echo env | bash < $"/dev/stdin"',
         "echo env | bash < $\"/dev/\"$'\\x73tdin'",

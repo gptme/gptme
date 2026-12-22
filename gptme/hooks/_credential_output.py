@@ -1878,10 +1878,11 @@ def credential_output_reason(
                 return _REASON
         if node.type in {"command", "declaration_command"}:
             node_words = _split_words(node)
-            if node_words is None:
+            hoisted = _hoisted_words(redirects)
+            if node_words is None or hoisted is None:
                 # Not `[]`: an empty command would pass unchecked.
                 return _UNSPLITTABLE_REASON
-            raw_words = [*node_words, *_hoisted_words(redirects)]
+            raw_words = [*node_words, *hoisted]
             if shell == "fish":
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
@@ -1947,11 +1948,14 @@ def credential_output_reason(
                 c for c in node.named_children if c.type.endswith("_redirect")
             ]
             body_words = _split_words(body) if body else []
+            hoisted = _hoisted_words(redirect_nodes)
+            if hoisted is None:
+                return _UNSPLITTABLE_REASON
             if body_words is None:
                 # Fail closed: a body that will not split cannot be told from
                 # a shell, so check the feed it reads as if it were one.
                 body_words = ["bash"]
-            raw_words = [*body_words, *_hoisted_words(redirect_nodes)]
+            raw_words = [*body_words, *hoisted]
             words = _unwrap(raw_words)
             if body_piped and (
                 reason := captured_redirect_reason(node, raw_words, body_piped)

@@ -40,15 +40,18 @@ def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
     ]
 
 
-def _hoisted_words(redirects: list["Node"]) -> list[str]:
-    """Argv words tree-sitter folded into a hoisted redirect (`bash 2>&1 -c env`)."""
+def _hoisted_words(redirects: list["Node"]) -> list[str] | None:
+    """Argv words tree-sitter folded into a hoisted redirect (`bash 2>&1 -c env`).
+
+    Returns None when any hoisted operand cannot be normalized or split so
+    callers fail closed instead of inspecting raw quoted source text.
+    """
     words: list[str] = []
     for operand in hoisted_operands(redirects):
         split = _split_node(operand)
-        if split is not None:
-            words.extend(split)
-        else:
-            words.extend((operand.text or b"").decode(errors="replace").split())
+        if split is None:
+            return None
+        words.extend(split)
     return words
 
 
