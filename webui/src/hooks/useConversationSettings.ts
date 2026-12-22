@@ -150,10 +150,16 @@ export const formValuesToChatConfig = (
   return result;
 };
 
-export const useConversationSettings = (conversationId: string) => {
-  const { api, isConnected$ } = useApi();
+export const useConversationSettings = (conversationId: string, serverId?: string) => {
+  const { api: primaryApi, getClient, isConnected$ } = useApi();
   const isConnected = use$(isConnected$);
   const conversation$ = conversations$.get(conversationId);
+  // Load and save through the server that owns the conversation, as
+  // useConversation does. The primary client would 404, or overwrite a
+  // same-id conversation's config on the primary server (#6149).
+  const storedOwner = use$(conversation$?.serverId);
+  const ownerId = serverId ?? storedOwner;
+  const api = ownerId ? getClient(ownerId) : primaryApi;
   const chatConfig = use$(conversation$?.chatConfig);
   const [configError, setConfigError] = useState<string | null>(null);
   const [isLoadingConfig, setIsLoadingConfig] = useState(false);
