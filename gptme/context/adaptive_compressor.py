@@ -57,6 +57,16 @@ def extract_code_blocks(content: str) -> tuple[str, list[tuple[str, str]]]:
     """
     Extract code blocks from content, returning cleaned content and blocks.
 
+    Backtick blocks keep the previous non-greedy behaviour: a block starts at a
+    ``` run and ends at the next ``` run. In addition, a line that is a valid
+    CommonMark closing fence (same character, at least as long as the opening
+    fence, nothing after it) also ends the block, even if a shorter ``` run
+    appears earlier inside it. That keeps nested blocks such as a ````
+    markdown block containing ``` python fences intact, and a closing fence of
+    an inline block (``` preceded by prose on its line) is never mistaken for
+    the start of a later block because it is consumed with its inline block.
+    Tilde fences (~~~) at the start of a line are extracted the same way.
+
     Args:
         content: Message content with potential code blocks
 
@@ -65,73 +75,120 @@ def extract_code_blocks(content: str) -> tuple[str, list[tuple[str, str]]]:
     """
     code_blocks: list[tuple[str, str]] = []
     out: list[str] = []
-    lines = content.split("\n")
-    i = 0
-    while i < len(lines):
-        opening = _match_fence_open(lines[i])
-        if opening is None:
-            out.append(lines[i])
-            i += 1
-            continue
-
-        fence = opening
-        # Find the closing fence: same character, at least as long, nothing after
-        close = None
-        for j in range(i + 1, len(lines)):
-            if _is_fence_close(lines[j], fence):
-                close = j
-                break
-        if close is None:
-            # Unterminated fence: leave the rest untouched, as plain text
-            out.extend(lines[i:])
+    pos = 0
+    while True:
+        start = _find_next_fence_start(content, pos)
+        if start is None:
+            out.append(content[pos:])
             break
+        end = _find_block_end(content, start)
+        if end is None:
+            # Unterminated fence: keep it as plain text
+            out.append(content[pos : start + 3])
+            pos = start + 3
+            continue
+        out.append(content[pos:start])
+        out.append(_add_block(code_blocks, content[start:end]))
+        pos = end
+    return "".join(out), code_blocks
 
-        marker = f"__CODE_BLOCK_{len(code_blocks)}__"
-        # The marker sits alone on the fence's line (the block text stores the
-        # original indentation), so the restored fence starts its line
-        out.append(marker)
-        code_blocks.append((marker, "\n".join(lines[i : close + 1])))
-        i = close + 1
 
-    cleaned = "\n".join(out)
+def _add_block(code_blocks: list[tuple[str, str]], block: str) -> str:
+    marker = f"__CODE_BLOCK_{len(code_blocks)}__"
+    code_blocks.append((marker, block))
+    return marker
 
-    # Second pass: fences that do not start their line (e.g. preceded by prose
-    # on the same line) are still kept verbatim, as the previous regex-based
-    # extraction did. Line-starting blocks were already replaced above, so this
-    # cannot split a nested block.
-    def replacer(match: re.Match[str]) -> str:
-        marker = f"__CODE_BLOCK_{len(code_blocks)}__"
-        code_blocks.append((marker, match.group(0)))
-        return marker
 
-    cleaned = re.sub(r"```[\s\S]*?```", replacer, cleaned)
-    return cleaned, code_blocks
+def _line_bounds(content: str, idx: int) -> tuple[int, int]:
+    """Return (start, end) of the line containing index ``idx`` (end excludes newline)."""
+    ls = content.rfind("\n", 0, idx) + 1
+    le = content.find("\n", idx)
+    return ls, len(content) if le == -1 else le
+
+
+def _find_next_fence_start(content: str, pos: int) -> int | None:
+    """Find the next ``` run, or ~~~ line-starting fence, at or after ``pos``."""
+    candidates = []
+    b = content.find("```", pos)
+    if b != -1:
+        candidates.append(b)
+    t = pos
+    while True:
+        t = content.find("~~~", t)
+        if t == -1:
+            break
+        ls, le = _line_bounds(content, t)
+        if (
+            _TILDE_OPEN_RE.match(content[ls:le].rstrip("\r"))
+            and content[ls:t].strip(" ") == ""
+        ):
+            candidates.append(t)
+            break
+        t += 3
+    return min(candidates) if candidates else None
+
+
+def _opening_fence_run(content: str, start: int) -> tuple[str, bool]:
+    """Return (fence run, is_line_start) for the fence at ``start``."""
+    ch = content[start]
+    end = start
+    while end < len(content) and content[end] == ch:
+        end += 1
+    ls, _ = _line_bounds(content, start)
+    prefix = content[ls:start]
+    is_line_start = prefix.strip(" ") == "" and len(prefix) <= 3
+    return content[start:end], is_line_start
+
+
+def _find_block_end(content: str, start: int) -> int | None:
+    """Return the end offset of the code block starting at ``start``, if closed."""
+    fence, is_line_start = _opening_fence_run(content, start)
+    if fence[0] == "`":
+        nxt = content.find("```", start + len(fence))
+        regex_end = None if nxt == -1 else nxt + 3
+    else:
+        regex_end = None
+
+    # Look for a CommonMark closing fence line after the opening line. Only
+    # meaningful when the opening fence starts its line.
+    _, open_le = _line_bounds(content, start)
+    closes_on_opening_line = regex_end is not None and regex_end <= open_le
+    if is_line_start and not closes_on_opening_line:
+        pos = open_le + 1
+        while open_le < len(content) and pos <= len(content):
+            ls = pos
+            le = content.find("\n", ls)
+            le = len(content) if le == -1 else le
+            line = content[ls:le]
+            if _is_fence_close(line, fence):
+                close_end = le
+                # Prefer the CommonMark close when the next ``` run would end
+                # the block earlier, inside it (nested fences)
+                if regex_end is None or regex_end < ls or regex_end > close_end:
+                    return close_end
+                break
+            if le >= len(content):
+                break
+            pos = le + 1
+    return regex_end
 
 
 # Fenced code blocks (CommonMark-style): up to 3 spaces of indentation, then
 # 3+ backticks or tildes. A closing fence uses the same character, is at least
 # as long as the opening fence, and has nothing but whitespace after it, so a
 # longer outer fence can contain shorter inner fences.
-_FENCE_OPEN_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
 _FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*$")
-
-
-def _match_fence_open(line: str) -> str | None:
-    """Return the fence if the line opens a fenced code block."""
-    m = _FENCE_OPEN_RE.match(line.rstrip("\r"))
-    if m is None:
-        return None
-    fence, info = m.group(2), m.group(3)
-    # A backtick fence's info string cannot contain backticks
-    if fence[0] == "`" and "`" in info:
-        return None
-    return fence
+_TILDE_OPEN_RE = re.compile(r"^ {0,3}~{3,}.*$")
 
 
 def _is_fence_close(line: str, fence: str) -> bool:
     """Whether the line closes a block opened with the given fence."""
     m = _FENCE_CLOSE_RE.match(line.rstrip("\r"))
     return m is not None and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence)
+
+
+# A kept sentence that begins with a code block marker on its own line
+_LINE_START_MARKER_RE = re.compile(r"[ \t]*__CODE_BLOCK_\d+__")
 
 
 def _split_sentences(text: str) -> tuple[list[str], list[str]]:
@@ -328,7 +385,15 @@ def extractive_compress(
     for idx, sent in all_kept:
         if prev_idx is not None:
             adjacent = idx == prev_idx + 1 and separators[idx]
-            pieces.append(separators[idx] if adjacent else " ")
+            if adjacent:
+                joiner = separators[idx]
+            elif _LINE_START_MARKER_RE.match(sent) and "\n" in separators[idx]:
+                # A line-starting code block must stay at the start of its line
+                # even if the sentence(s) directly before it were dropped
+                joiner = "\n"
+            else:
+                joiner = " "
+            pieces.append(joiner)
         pieces.append(sent)
         prev_idx = idx
     compressed = "".join(pieces)

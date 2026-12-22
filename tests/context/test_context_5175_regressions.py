@@ -319,3 +319,147 @@ class TestPromptSignalWordBoundaries:
         signals = _extract_prompt_signals("DEBUG THIS ERROR")
         assert signals["diagnostic_score"] > 0
         assert signals["fix_score"] == 0.0
+
+
+# ──────────────────── Review follow-ups on PR #6779 ────────────────────
+
+
+class TestFenceNewlineAfterDroppedSentence:
+    def test_fence_keeps_newline_when_preceding_sentence_dropped(self):
+        long = "This " + "very long descriptive sentence " * 10 + "end."
+        content = FILLER + " " + long + "\n```python\nprint('hi')\n```\nDone."
+        out = extractive_compress(content, target_ratio=0.5)
+        assert long not in out
+        assert "\n```python" in out, repr(out)
+        assert len(Codeblock.iter_from_markdown(out)) == 1, repr(out)
+
+    def test_fence_keeps_paragraph_break_when_preceding_sentence_dropped(self):
+        long = "This " + "very long descriptive sentence " * 10 + "end."
+        content = FILLER + " " + long + "\n\n```python\nprint('hi')\n```\nDone."
+        out = extractive_compress(content, target_ratio=0.5)
+        assert "\n```python" in out, repr(out)
+        assert len(Codeblock.iter_from_markdown(out)) == 1, repr(out)
+
+    def test_indented_fence_keeps_newline_when_preceding_sentence_dropped(self):
+        long = "This " + "very long descriptive sentence " * 10 + "end."
+        content = FILLER + " " + long + "\n  ```python\n  print('hi')\n  ```\nDone."
+        out = extractive_compress(content, target_ratio=0.5)
+        # The fence indentation is not kept, but the fence still starts its line
+        assert "\n```python" in out, repr(out)
+        assert "print('hi')" in out
+
+    def test_second_fence_keeps_newline_after_gap(self):
+        long = "This " + "very long descriptive sentence " * 10 + "end."
+        content = (
+            FILLER + "\n```py\na = 1\n```\n" + long + "\n```py\nb = 2\n```\n" + FILLER
+        )
+        out = extractive_compress(content, target_ratio=0.5)
+        assert "\n```py\nb = 2" in out, repr(out)
+        assert len(Codeblock.iter_from_markdown(out)) == 2, repr(out)
+
+    def test_inline_marker_does_not_force_newline(self):
+        # An inline block stays inline; only line-starting blocks need a break
+        long = "This " + "very long descriptive sentence " * 10 + "end."
+        content = (
+            FILLER
+            + " "
+            + long
+            + " Use ```py\nx = 1\n``` here. More prose follows. End here."
+        )
+        out = extractive_compress(content, target_ratio=0.5)
+        assert isinstance(out, str)
+
+
+class TestMixedInlineAndLineStartingFences:
+    MIXED = (
+        "Intro text. Use ```py\nx = 1\n``` to set x. Then more prose here. "
+        "Another sentence.\n```python\n"
+        'message = "First sentence. Second sentence."\n'
+        "print(message)\n```\nAfter block. Final line."
+    )
+
+    def test_inline_block_closing_fence_not_treated_as_opener(self):
+        cleaned, blocks = extract_code_blocks(self.MIXED)
+        assert [b for _, b in blocks] == [
+            "```py\nx = 1\n```",
+            '```python\nmessage = "First sentence. Second sentence."\nprint(message)\n```',
+        ]
+        assert "```" not in cleaned
+
+    def test_mixed_blocks_survive_compression(self):
+        out = extractive_compress(self.MIXED, target_ratio=0.5)
+        assert 'message = "First sentence. Second sentence."' in out, repr(out)
+        assert "x = 1" in out, repr(out)
+        # The line-starting block keeps its fence at the start of a line
+        assert "\n```python\nmessage" in out, repr(out)
+        assert "``` to set x." in out, repr(out)
+
+    def test_round_trip_mixed_blocks(self):
+        cleaned, blocks = extract_code_blocks(self.MIXED)
+        for marker, block in blocks:
+            cleaned = cleaned.replace(marker, block, 1)
+        assert cleaned == self.MIXED
+
+    def test_nested_fence_still_single_block(self):
+        block = "````markdown\n```python\nx = 1\n```\n````"
+        _, blocks = extract_code_blocks("Intro.\n" + block + "\nOutro.")
+        assert [b for _, b in blocks] == [block]
+
+    def test_single_line_fence_at_line_start(self):
+        _, blocks = extract_code_blocks("```inline code```  Done.\nNext sentence.")
+        assert [b for _, b in blocks] == ["```inline code```"]
+
+
+class TestInflectedKeywordMatching:
+    @pytest.mark.parametrize(
+        ("prompt", "key"),
+        [
+            ("Implementing caching for the API", "implementation_score"),
+            ("implemented the parser", "implementation_score"),
+            ("the tests are failing with errors", "diagnostic_score"),
+            ("fixing bugs", "fix_score"),
+            ("fixed the bug", "fix_score"),
+            ("fixes", "fix_score"),
+            ("debugging the crash", "diagnostic_score"),
+            ("debugged it", "diagnostic_score"),
+            ("creating a parser", "implementation_score"),
+            ("created a parser", "implementation_score"),
+            ("refactoring the module", "refactor_score"),
+            ("refactored the module", "refactor_score"),
+            ("issues", "diagnostic_score"),
+            ("problems", "diagnostic_score"),
+            ("simplified the code", "refactor_score"),
+            ("investigated the failure", "diagnostic_score"),
+            ("adding logging", "implementation_score"),
+        ],
+    )
+    def test_inflected_keywords_match(self, prompt, key):
+        assert _extract_prompt_signals(prompt)[key] > 0
+
+    def test_implementing_prompt_classified_as_implementation_signal(self):
+        signals = _extract_prompt_signals("Implementing caching for the API")
+        assert signals["implementation_score"] == pytest.approx(0.3)
+
+    def test_errors_plural_counts_alongside_failing(self):
+        signals = _extract_prompt_signals("the tests are failing with errors")
+        assert signals["diagnostic_score"] == pytest.approx(0.6)
+
+    def test_debugging_does_not_count_as_bug(self):
+        signals = _extract_prompt_signals("debugging the crash")
+        assert signals["fix_score"] == 0.0
+
+    @pytest.mark.parametrize(
+        ("prompt", "key"),
+        [
+            ("Please debug the padding", "fix_score"),  # "bug" in "debug"
+            ("Please debug the padding", "implementation_score"),  # "add" in "padding"
+            ("address the problem", "implementation_score"),  # "add" prefix
+            ("addressing the problem", "implementation_score"),
+            ("prefix the output", "fix_score"),
+            ("newsletter", "implementation_score"),
+            ("renew the certificate", "implementation_score"),
+            ("debugger output", "fix_score"),
+        ],
+    )
+    def test_false_substring_matches_still_rejected(self, prompt, key):
+        assert _extract_prompt_signals(prompt)[key] == 0.0

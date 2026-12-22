@@ -5,6 +5,7 @@ for context selection. It classifies tasks into types (diagnostic, fix, implemen
 exploration, refactor) and adjusts compression based on task complexity.
 """
 
+import functools
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -123,13 +124,46 @@ def extract_features(
     return features
 
 
+# Inflectional suffixes accepted after a keyword, e.g. "bugs", "fixes",
+# "fixed", "fixing", "implemented". Restricting matches to these suffixes
+# keeps whole-word matching from rejecting common inflections while still
+# rejecting unrelated words that merely contain a keyword ("bug" in "debug",
+# "add" in "padding" or "address").
+_INFLECTION_SUFFIXES = ("s", "es", "d", "ed", "ing")
+
+
+def _keyword_forms(keyword: str) -> set[str]:
+    """Return a keyword together with its common English inflections."""
+    forms = {keyword}
+    forms.update(keyword + suffix for suffix in _INFLECTION_SUFFIXES)
+    if keyword.endswith("e"):
+        # create -> creating/created
+        stem = keyword[:-1]
+        forms.update(stem + suffix for suffix in ("ing", "ed"))
+    if keyword.endswith("y"):
+        # simplify -> simplifies/simplified
+        stem = keyword[:-1]
+        forms.update(stem + suffix for suffix in ("ies", "ied"))
+    if keyword[-1] not in "aeiouwxy":
+        # debug -> debugging/debugged
+        doubled = keyword + keyword[-1]
+        forms.update(doubled + suffix for suffix in ("ing", "ed"))
+    return forms
+
+
+@functools.cache
+def _keyword_pattern(keyword: str) -> re.Pattern[str]:
+    forms = sorted(_keyword_forms(keyword), key=len, reverse=True)
+    alternation = "|".join(re.escape(form) for form in forms)
+    return re.compile(rf"(?<!\w)(?:{alternation})(?!\w)")
+
+
 def _count_keyword_matches(prompt_lower: str, keywords: list[str]) -> int:
-    """Count keywords that occur as whole words in the (lowercased) prompt."""
-    return sum(
-        1
-        for kw in keywords
-        if re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", prompt_lower)
-    )
+    """Count keywords that occur as whole words, or inflections, in the prompt.
+
+    ``prompt_lower`` is the lowercased prompt text.
+    """
+    return sum(1 for kw in keywords if _keyword_pattern(kw).search(prompt_lower))
 
 
 def _extract_prompt_signals(prompt: str) -> dict[str, float]:
