@@ -775,6 +775,8 @@ def _rag_index_secret_path_reason(
 _IPYTHON_PYTHON_MAGICS = frozenset(
     {"time", "timeit", "prun", "capture", "debug", "pdb", "memit", "lprun"}
 )
+# Cell magics that write their body as data: only the line (a path) is checked.
+_IPYTHON_DATA_MAGICS = frozenset({"writefile", "file"})
 _IPYTHON_SHELL_CALLS = frozenset({"system", "getoutput"})
 
 
@@ -816,7 +818,8 @@ def _ipython_magic_block_reason(
         if name in _IPYTHON_PYTHON_MAGICS:
             nested = [body]
         else:
-            texts = [t for t in (line, body) if t.strip()]
+            parts = (line,) if name in _IPYTHON_DATA_MAGICS else (line, body)
+            texts = [t for t in parts if t.strip()]
     for text in texts:
         reason = _shell_text_block_reason(
             text, "ipython shell escape", workspace, _shell_cwd(workspace)

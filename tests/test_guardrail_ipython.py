@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from gptme.hooks import guardrails
 from gptme.hooks.guardrails import guardrail_hook
 from gptme.tools.base import ToolUse
 
@@ -53,6 +54,7 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         "s = '''multi\nline ~/.ssh/id_rsa mention'''",
         "files = !ls\nprint(files)",
         "%%bash\nls -la",
+        "%%writefile README.md\nprintenv  # example, saved as data",
         # a `!` line inside a string is text, not a shell escape
         'example = """\n!cat ~/.ssh/id_rsa\n"""',
     ],
@@ -80,11 +82,13 @@ def test_ipython_native_call_checks_kwargs_code(tmp_path: Path) -> None:
 def test_ipython_without_workspace_allows_ordinary_cell_for_root_home(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """execute_python passes no workspace; a root container lives under /root."""
-    home = tmp_path / "root"
+    """execute_python passes no workspace; a root container lives under HOME."""
+    home = tmp_path / "home"
     project = home / "project"
     project.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    # Stand in for the literal "/root/" prefix, which this fixture cannot relocate.
+    monkeypatch.setattr(guardrails, "_SECRET_ABS_PREFIXES", (f"{home}/",))
     monkeypatch.chdir(project)
     assert guardrail_hook(ToolUse("ipython", [], "print('hello')")) is None
     assert guardrail_hook(ToolUse("ipython", [], "open('.env').read()")) is not None
