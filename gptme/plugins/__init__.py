@@ -148,9 +148,10 @@ def _discover_plugins_in(search_path: Path) -> list[Plugin]:
     """Discover plugins inside one configured search path.
 
     The caller has already checked that ``search_path`` exists and is a
-    directory. Raises ``OSError`` (e.g. ``EACCES``) if the path or one of its
-    children cannot be searched; the caller skips such a path with a warning
-    instead of aborting startup.
+    directory. Raises ``OSError`` (e.g. ``EACCES``) if the path itself cannot
+    be listed; the caller skips such a path with a warning instead of aborting
+    startup. A child that cannot be searched is skipped on its own, so the
+    remaining children of the path are still discovered.
     """
     plugins: list[Plugin] = []
 
@@ -175,14 +176,21 @@ def _discover_plugins_in(search_path: Path) -> list[Plugin]:
 
     # Strategy 3: Search for plugin directories in the path
     for plugin_dir in search_path.iterdir():
-        if not plugin_dir.is_dir():
-            continue
+        # A child can be stat-able but not searchable (mode 000, no execute
+        # bit): skip only that entry, so one bad directory does not discard
+        # its siblings.
         plugin = None
-        if _is_plugin_dir(plugin_dir):
-            plugin = _load_plugin(plugin_dir)
-        elif _is_src_layout_plugin(plugin_dir):
-            # src-layout pip package (e.g. gptme-tts with src/gptme_tts/)
-            plugin = _load_src_layout_plugin(plugin_dir)
+        try:
+            if not plugin_dir.is_dir():
+                continue
+            if _is_plugin_dir(plugin_dir):
+                plugin = _load_plugin(plugin_dir)
+            elif _is_src_layout_plugin(plugin_dir):
+                # src-layout pip package (e.g. gptme-tts with src/gptme_tts/)
+                plugin = _load_src_layout_plugin(plugin_dir)
+        except OSError as e:
+            logger.warning(f"Skipping unreadable plugin directory {plugin_dir}: {e}")
+            continue
         if plugin:
             plugins.append(plugin)
             logger.debug(f"Discovered plugin: {plugin.name}")

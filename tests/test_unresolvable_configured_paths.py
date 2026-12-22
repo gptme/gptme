@@ -105,6 +105,75 @@ def test_discover_plugins_skips_unreadable_dir(tmp_path, kind):
         blocked.chmod(0o700)
 
 
+def _make_search_path_with_blocked_child(tmp_path: Path) -> tuple[Path, Path]:
+    """A search path holding one valid plugin and one mode-000 child dir."""
+    search_path = tmp_path / "plugins"
+    search_path.mkdir()
+
+    good = search_path / "good_plugin"
+    good.mkdir()
+    (good / "__init__.py").write_text("# Plugin init")
+    (good / "tools").mkdir()
+    (good / "tools" / "__init__.py").write_text("# Tools init")
+
+    blocked = search_path / "blocked"
+    blocked.mkdir()
+    (blocked / "__init__.py").write_text("")
+    return search_path, blocked
+
+
+def test_discover_plugins_keeps_siblings_of_unreadable_child(tmp_path):
+    """One unsearchable child must not discard its siblings in the same path.
+
+    The path itself is searchable, so ``iterdir()`` succeeds; only the
+    ``__init__.py`` stat inside ``blocked`` raises ``EACCES``. The good plugin
+    next to it must still be discovered.
+    """
+    import os
+
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("permission bits are not enforced here")
+
+    search_path, blocked = _make_search_path_with_blocked_child(tmp_path)
+
+    blocked.chmod(0)
+    try:
+        try:
+            (blocked / "__init__.py").exists()
+        except OSError:
+            pass
+        else:
+            pytest.skip("Path.exists() no longer raises on EACCES (Python >= 3.14)")
+        names = [p.name for p in discover_plugins([search_path])]
+    finally:
+        blocked.chmod(0o700)
+
+    assert names == ["good_plugin"]
+
+
+def test_discover_plugins_skips_child_that_raises_oserror(tmp_path, monkeypatch):
+    """Version-independent guard: a child probe that raises OSError skips that child only.
+
+    ``Path.exists()`` returns False instead of raising on Python >= 3.14, so the
+    permission-bit test above cannot exercise the per-child guard on every
+    interpreter. Raise the same ``PermissionError`` a mode-000 child produces.
+    """
+    from gptme import plugins as plugins_mod
+
+    search_path, blocked = _make_search_path_with_blocked_child(tmp_path)
+    real_is_plugin_dir = plugins_mod._is_plugin_dir
+
+    def fake_is_plugin_dir(path: Path) -> bool:
+        if path == blocked:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_is_plugin_dir(path)
+
+    monkeypatch.setattr(plugins_mod, "_is_plugin_dir", fake_is_plugin_dir)
+
+    names = [p.name for p in discover_plugins([search_path])]
+    assert names == ["good_plugin"]
+
+
 def test_project_files_glob_skips_symlink_loop(tmp_path):
     """A glob matching a symlink loop must skip it, not raise from f.resolve()."""
     from gptme.prompts.workspace import prompt_workspace
