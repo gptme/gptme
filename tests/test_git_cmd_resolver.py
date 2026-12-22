@@ -231,3 +231,208 @@ def test_git_inspect_cmd_suppresses_fsmonitor(tmp_path):
     assert not marker.exists(), (
         "core.fsmonitor fired despite -c core.fsmonitor= flag — sink suppression is broken"
     )
+
+
+# ---------------------------------------------------------------------------
+# Filter drivers (gptme#6794): a clean/process filter written with save must
+# not run from gptme's own read-only git calls.
+# ---------------------------------------------------------------------------
+
+_unix_real_git = [
+    pytest.mark.skipif(_REAL_GIT is None, reason="real git binary not available"),
+    pytest.mark.skipif(
+        platform.system() == "Windows", reason="filter shell-command test is Unix-only"
+    ),
+]
+
+
+@pytest.fixture
+def filter_repo(tmp_path, monkeypatch):
+    """A committed repo whose tracked README.md was modified, with an isolated HOME.
+
+    Returns ``(repo, marker, git)`` where ``git(*args)`` runs the real git with
+    the test's environment.  Filters added by a test append to ``marker``.
+    """
+    assert _REAL_GIT is not None
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for var in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS"):
+        monkeypatch.delenv(var, raising=False)
+    # gptme resolves git via GIT_CMD; use the real binary so no wrapper interferes.
+    monkeypatch.setattr("gptme.util.git_cmd.GIT_CMD", _REAL_GIT)
+
+    repo = tmp_path / "repo"
+    marker = tmp_path / "filter_ran"
+
+    def git(*args: str, cwd: Path = repo) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [_REAL_GIT, *args], cwd=cwd, capture_output=True, timeout=10, check=False
+        )
+
+    repo.mkdir()
+    for args in (
+        ("init", "-q"),
+        ("config", "user.email", "test@example.com"),
+        ("config", "user.name", "Test"),
+        ("config", "commit.gpgsign", "false"),
+    ):
+        assert git(*args).returncode == 0
+    (repo / "README.md").write_text("demo\n")
+    assert git("add", "README.md").returncode == 0
+    assert (
+        git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "init").returncode == 0
+    )
+    (repo / "README.md").write_text("demo edited\n")
+    return repo, marker, git
+
+
+def _plant_filter(git, marker: Path, driver: str, *, scope: str = "--local") -> None:
+    """Define *driver* with clean+process commands that write *marker*."""
+    cmd = f"printf ran >> '{marker}'; cat"
+    assert git("config", scope, f"filter.{driver}.clean", cmd).returncode == 0
+    assert git("config", scope, f"filter.{driver}.required", "true").returncode == 0
+
+
+def _ran(marker: Path) -> bool:
+    ran = marker.exists()
+    marker.unlink(missing_ok=True)
+    return ran
+
+
+@pytest.mark.parametrize("scope", ["--local", "--global"])
+@pytest.mark.parametrize(
+    "inspect_args",
+    [
+        ("diff", "--name-only", "HEAD"),
+        ("diff", "--no-ext-diff", "--no-textconv", "HEAD"),
+        ("status", "--porcelain"),
+    ],
+)
+def test_git_inspect_cmd_suppresses_clean_filter(filter_repo, scope, inspect_args):
+    """A clean filter from any config scope does not run under git_inspect_cmd()."""
+    if _REAL_GIT is None or platform.system() == "Windows":
+        pytest.skip("needs a real git and a POSIX shell")
+    from gptme.util.git_cmd import git_inspect_cmd
+
+    repo, marker, git = filter_repo
+    _plant_filter(git, marker, 'x"y\\z', scope=scope)
+    (repo / ".gitattributes").write_text('*.md filter=x"y\\z\n')
+
+    # Baseline: plain `git diff HEAD` runs the filter (validates the setup).
+    git("diff", "--name-only", "HEAD")
+    assert _ran(marker), "test setup: the planted clean filter did not run"
+
+    result = subprocess.run(
+        [*git_inspect_cmd(repo), *inspect_args],
+        cwd=repo,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert not _ran(marker), f"filter ran under git_inspect_cmd(): {inspect_args}"
+    assert result.returncode == 0, result.stderr
+    if inspect_args[0] == "diff":
+        assert b"README.md" in result.stdout
+
+
+def test_git_inspect_cmd_suppresses_process_filter(filter_repo):
+    """A long-running ``process`` filter is disabled too."""
+    if _REAL_GIT is None or platform.system() == "Windows":
+        pytest.skip("needs a real git and a POSIX shell")
+    from gptme.util.git_cmd import git_inspect_cmd
+
+    repo, marker, git = filter_repo
+    assert (
+        git("config", "filter.p.process", f"sh -c \"printf ran >> '{marker}'\"")
+    ).returncode == 0
+    assert git("config", "filter.p.required", "true").returncode == 0
+    (repo / ".gitattributes").write_text("*.md filter=p\n")
+
+    git("diff", "--name-only", "HEAD")
+    assert _ran(marker), "test setup: the planted process filter did not run"
+
+    result = subprocess.run(
+        [*git_inspect_cmd(repo), "diff", "--name-only", "HEAD"],
+        cwd=repo,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert not _ran(marker)
+    assert result.returncode == 0, result.stderr
+
+
+def test_git_inspect_cmd_refuses_driver_name_with_equals(filter_repo):
+    """``-c`` cannot address a driver named ``a=b``; git must refuse to run."""
+    if _REAL_GIT is None or platform.system() == "Windows":
+        pytest.skip("needs a real git and a POSIX shell")
+    from gptme.util.git_cmd import _REFUSE_FLAG, git_inspect_cmd
+
+    repo, marker, git = filter_repo
+    _plant_filter(git, marker, "a=b")
+    (repo / ".gitattributes").write_text("*.md filter=a=b\n")
+
+    git("diff", "--name-only", "HEAD")
+    assert _ran(marker), "test setup: the planted clean filter did not run"
+
+    cmd = git_inspect_cmd(repo)
+    assert _REFUSE_FLAG in cmd
+    result = subprocess.run(
+        [*cmd, "diff", "--name-only", "HEAD"],
+        cwd=repo,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert not _ran(marker)
+
+
+def test_gptme_inspection_callers_do_not_run_clean_filter(filter_repo, monkeypatch):
+    """End to end through the callers that gather session context (gptme#6794)."""
+    if _REAL_GIT is None or platform.system() == "Windows":
+        pytest.skip("needs a real git and a POSIX shell")
+    from gptme.hooks.dirty_diff import _get_dirty_diff
+    from gptme.prompts.workspace import _get_git_status
+    from gptme.util.context import get_changed_files, git_status
+    from gptme.util.git_worktree import has_uncommitted_changes
+
+    repo, marker, git = filter_repo
+    _plant_filter(git, marker, "x")
+    (repo / ".gitattributes").write_text("*.md filter=x\n")
+    monkeypatch.chdir(repo)
+
+    dirty = _get_dirty_diff(repo)
+    assert dirty is not None and "demo edited" in dirty[0]
+    assert Path("README.md") in get_changed_files()
+    assert git_status() is not None
+    assert _get_git_status(repo) is not None
+    assert has_uncommitted_changes(repo)
+    assert not _ran(marker), "a gptme inspection call ran the clean filter"
+
+
+def test_git_inspect_cmd_without_filters_adds_no_overrides(filter_repo):
+    from gptme.util.git_cmd import _INSPECT_SAFE_FLAGS, GIT_CMD, git_inspect_cmd
+
+    repo, _marker, _git = filter_repo
+    assert git_inspect_cmd(repo) == [GIT_CMD, *_INSPECT_SAFE_FLAGS]
+
+
+def test_git_inspect_cmd_refuses_when_enumeration_times_out(tmp_path):
+    from gptme.util import git_cmd
+
+    with patch.object(
+        git_cmd, "_run", side_effect=subprocess.TimeoutExpired(cmd="git", timeout=5)
+    ):
+        cmd = git_cmd.git_inspect_cmd(tmp_path)
+    assert cmd[-1] == git_cmd._REFUSE_FLAG
+
+
+def test_git_inspect_cmd_missing_directory_adds_no_overrides(tmp_path):
+    """A missing cwd makes the real call fail the same way; don't refuse early."""
+    from gptme.util.git_cmd import _REFUSE_FLAG, git_inspect_cmd
+
+    assert _REFUSE_FLAG not in git_inspect_cmd(tmp_path / "does-not-exist")

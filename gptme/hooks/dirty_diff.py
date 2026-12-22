@@ -163,7 +163,7 @@ def _git_capture_bounded(
         raise ValueError("exactly one of max_chars/max_lines is required")
     try:
         proc = subprocess.Popen(
-            [*git_inspect_cmd(), "-C", str(workspace), *args],
+            [*git_inspect_cmd(workspace), "-C", str(workspace), *args],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             # Diffs and (with core.quotePath=false) paths are raw bytes in any
@@ -342,7 +342,8 @@ def _get_dirty_diff(workspace: Path) -> tuple[str, bool] | None:
     # directory"). --no-ext-diff is the flag that actually disables it for
     # content diffs, and --no-textconv blocks the textconv driver, which a
     # malicious .gitattributes + .git/config pair could otherwise use to run a
-    # command at session start.
+    # command at session start.  The same pair can name a clean filter, which
+    # git_inspect_cmd(workspace) disables per configured driver.
     result = _git_capture_bounded(
         workspace,
         "diff",

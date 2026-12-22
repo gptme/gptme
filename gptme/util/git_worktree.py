@@ -36,7 +36,12 @@ def has_changes(worktree_path: Path) -> bool:
     try:
         # 1. Uncommitted changes (staged or unstaged)
         result = subprocess.run(
-            [*git_inspect_cmd(), "status", "--porcelain", "--untracked-files=all"],
+            [
+                *git_inspect_cmd(worktree_path),
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+            ],
             cwd=worktree_path,
             capture_output=True,
             text=True,
@@ -53,7 +58,7 @@ def has_changes(worktree_path: Path) -> bool:
         # git reflog show <branch> lists entries newest-first; the last entry
         # is the creation point. If HEAD != that initial SHA, commits exist.
         branch_r = subprocess.run(
-            [*git_inspect_cmd(), "rev-parse", "--abbrev-ref", "HEAD"],
+            [*git_inspect_cmd(worktree_path), "rev-parse", "--abbrev-ref", "HEAD"],
             cwd=worktree_path,
             capture_output=True,
             text=True,
@@ -74,7 +79,7 @@ def has_changes(worktree_path: Path) -> bool:
             return True
 
         reflog_r = subprocess.run(
-            [*git_inspect_cmd(), "reflog", "show", "--format=%H", branch],
+            [*git_inspect_cmd(worktree_path), "reflog", "show", "--format=%H", branch],
             cwd=worktree_path,
             capture_output=True,
             text=True,
@@ -90,7 +95,12 @@ def has_changes(worktree_path: Path) -> bool:
             return True
         creation_sha = shas[-1]  # oldest reflog entry = creation point
         ahead_r = subprocess.run(
-            [*git_inspect_cmd(), "rev-list", "--count", f"{creation_sha}..HEAD"],
+            [
+                *git_inspect_cmd(worktree_path),
+                "rev-list",
+                "--count",
+                f"{creation_sha}..HEAD",
+            ],
             cwd=worktree_path,
             capture_output=True,
             text=True,
@@ -117,7 +127,12 @@ def has_uncommitted_changes(worktree_path: Path) -> bool:
     """
     try:
         result = subprocess.run(
-            [*git_inspect_cmd(), "status", "--porcelain", "--untracked-files=all"],
+            [
+                *git_inspect_cmd(worktree_path),
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+            ],
             cwd=worktree_path,
             capture_output=True,
             text=True,
@@ -150,7 +165,7 @@ def get_git_root(path: Path | None = None) -> Path | None:
     """
     try:
         result = subprocess.run(
-            [*git_inspect_cmd(), "rev-parse", "--show-toplevel"],
+            [*git_inspect_cmd(path), "rev-parse", "--show-toplevel"],
             check=False,
             capture_output=True,
             text=True,
@@ -167,7 +182,7 @@ def get_git_root(path: Path | None = None) -> Path | None:
 def _worktree_branch_marker(worktree_path: Path) -> Path:
     """Locate gptme's ownership marker in the worktree's Git admin directory."""
     result = subprocess.run(
-        [*git_inspect_cmd(), "rev-parse", "--absolute-git-dir"],
+        [*git_inspect_cmd(worktree_path), "rev-parse", "--absolute-git-dir"],
         cwd=worktree_path,
         capture_output=True,
         text=True,

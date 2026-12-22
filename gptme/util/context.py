@@ -1338,7 +1338,7 @@ def _dir_to_listing(
         # Try git ls-files first (respects .gitignore, lists tracked + untracked)
         result = subprocess.run(
             [
-                *git_inspect_cmd(),
+                *git_inspect_cmd(path),
                 # keep non-ASCII names readable instead of octal-escaped
                 "-c",
                 "core.quotePath=false",

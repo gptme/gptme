@@ -126,7 +126,7 @@ def _get_git_status(workspace: Path) -> str | None:
     try:
         # Check if in a git repo
         result = subprocess.run(
-            [*git_inspect_cmd(), "rev-parse", "--is-inside-work-tree"],
+            [*git_inspect_cmd(workspace), "rev-parse", "--is-inside-work-tree"],
             check=False,
             cwd=workspace,
             capture_output=True,
@@ -138,7 +138,7 @@ def _get_git_status(workspace: Path) -> str | None:
 
         # Get current branch
         branch_result = subprocess.run(
-            [*git_inspect_cmd(), "rev-parse", "--abbrev-ref", "HEAD"],
+            [*git_inspect_cmd(workspace), "rev-parse", "--abbrev-ref", "HEAD"],
             check=False,
             cwd=workspace,
             capture_output=True,
@@ -151,7 +151,7 @@ def _get_git_status(workspace: Path) -> str | None:
 
         # Get short status (modified/untracked files)
         status_result = subprocess.run(
-            [*git_inspect_cmd(), "status", "--short"],
+            [*git_inspect_cmd(workspace), "status", "--short"],
             check=False,
             cwd=workspace,
             capture_output=True,
