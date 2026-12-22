@@ -291,7 +291,8 @@ class AcpSessionRuntime:
 
         self._client: GptmeAcpClient | None = None
         self._session_id: str | None = None
-        # Model last applied to the live ACP session. ``model`` can change
+        # Model last applied to the live ACP session (the start-time model is
+        # recorded even if the client resolves it itself). ``model`` can change
         # between turns (a /step with a new model), and the agent only learns
         # about it through set_session_model (gptme/gptme#6182).
         self._session_model: str | None = None
@@ -725,15 +726,32 @@ class AcpSessionRuntime:
 
     @staticmethod
     async def _apply_session_model(
-        client: GptmeAcpClient, session_id: str, model: str
-    ) -> None:
+        client: GptmeAcpClient,
+        session_id: str,
+        model: str,
+        *,
+        mid_session: bool = False,
+    ) -> bool:
+        """Send the model to the agent; False if the client cannot switch it."""
         try:
             await client.set_session_model(session_id=session_id, model_id=model)
+            return True
         except NotImplementedError:
-            logger.debug(
-                "ACP client does not support set_session_model; "
-                "falling back to ACP-side model resolution"
-            )
+            if mid_session:
+                # No fallback exists once the session is live: the agent keeps
+                # answering on the model it started with.
+                logger.warning(
+                    "ACP client does not support set_session_model; session %s "
+                    "keeps its previous model instead of switching to %s",
+                    session_id,
+                    model,
+                )
+            else:
+                logger.debug(
+                    "ACP client does not support set_session_model; "
+                    "falling back to ACP-side model resolution"
+                )
+            return False
         except Exception:
             logger.exception(
                 "Failed to set ACP session model %s for session %s",
@@ -815,8 +833,13 @@ class AcpSessionRuntime:
                 # leave a prompt counted as sent on the old model.
                 model = self.model
                 if model and model != self._session_model:
-                    await self._apply_session_model(client, self._session_id, model)
-                    self._session_model = model
+                    # Only an applied switch counts: after an unsupported one
+                    # the agent is still on the old model, so a later switch
+                    # back must not be skipped or re-reported.
+                    if await self._apply_session_model(
+                        client, self._session_id, model, mid_session=True
+                    ):
+                        self._session_model = model
                 if on_send is not None and not on_send():
                     raise AcpPromptNotSent
                 with self._callback_lock:

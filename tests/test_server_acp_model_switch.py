@@ -122,3 +122,37 @@ def test_acp_step_model_switch_reaches_the_agent(monkeypatch, client):
         ("model", "openai/gpt-4o"),
         ("prompt", "second"),
     ], events
+
+
+@pytest.mark.parametrize(
+    ("mid_session", "level"), [(True, "WARNING"), (False, "DEBUG")]
+)
+def test_unsupported_set_session_model_is_visible_only_mid_session(
+    caplog, mid_session, level
+):
+    """A mid-session switch the client cannot apply must not pass silently.
+
+    At session start the agent resolves the model itself; once the session is
+    live nothing re-sends it, so the runtime has to say the switch was lost.
+    """
+    import asyncio
+    import logging
+
+    from gptme.server.acp_session_runtime import AcpSessionRuntime
+
+    class _NoSwitch:
+        async def set_session_model(self, session_id: str, model_id: str) -> None:
+            raise NotImplementedError
+
+    with caplog.at_level(logging.DEBUG, logger="gptme.server.acp_session_runtime"):
+        applied = asyncio.run(
+            AcpSessionRuntime._apply_session_model(
+                _NoSwitch(),  # type: ignore[arg-type]
+                "sess-1",
+                "openai/gpt-4o",
+                mid_session=mid_session,
+            )
+        )
+    levels = {r.levelname for r in caplog.records if "set_session_model" in r.message}
+    assert levels == {level}
+    assert applied is False
