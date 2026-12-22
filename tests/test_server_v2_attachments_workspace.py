@@ -74,6 +74,35 @@ def test_upload_then_message_and_content_edit_keep_the_file(
     assert _stored_files(conversation_id, index) == [stored]
 
 
+def test_content_edit_does_not_swap_a_workspace_attachment_for_a_same_named_upload(
+    client: FlaskClient, tmp_path: Path
+):
+    """Greptile P1 on gptme/gptme#6772: resending GET's list must not repoint."""
+    workspace = tmp_path / "ws"
+    (workspace / "attachments").mkdir(parents=True)
+    (workspace / "attachments" / "note.txt").write_text("workspace original")
+    conversation_id = _create(client, workspace)
+    resp = client.post(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "orig", "files": ["attachments/note.txt"]},
+    )
+    assert resp.status_code == 200, resp.get_json()
+    log = client.get(f"/api/v2/conversations/{conversation_id}").get_json()["log"]
+    index = next(i for i, m in enumerate(log) if m["content"] == "orig")
+    (before,) = _stored_files(conversation_id, index)
+    assert before == (workspace / "attachments" / "note.txt").resolve()
+
+    # A later upload with the same name now exists under the logdir.
+    assert _upload(client, conversation_id, "note.txt") == "attachments/note.txt"
+
+    resp = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{index}",
+        json={"content": "orig (edited)", "files": log[index]["files"]},
+    )
+    assert resp.status_code == 200, resp.get_json()
+    assert _stored_files(conversation_id, index) == [before]
+
+
 def test_workspace_file_named_attachments_still_resolves_to_workspace(
     client: FlaskClient, tmp_path: Path
 ):
@@ -99,8 +128,24 @@ def test_attachment_path_cannot_escape_the_attachments_dir(
     workspace = tmp_path / "ws"
     workspace.mkdir()
     conversation_id = _create(client, workspace)
+    logdir = LogManager.load(conversation_id).logdir
+    # A real file in the logdir, outside attachments/: it exists, so only the
+    # containment check keeps `attachments/../secret.txt` from resolving to it.
+    (logdir / "secret.txt").write_text("not an attachment")
     resp = client.post(
         f"/api/v2/conversations/{conversation_id}",
-        json={"role": "user", "content": "x", "files": ["attachments/../../etc"]},
+        json={"role": "user", "content": "x", "files": ["attachments/../secret.txt"]},
+    )
+    assert resp.status_code == 200, resp.get_json()
+    log = client.get(f"/api/v2/conversations/{conversation_id}").get_json()["log"]
+    index = next(i for i, m in enumerate(log) if m["content"] == "x")
+    # Falls through to the workspace, never to the logdir file.
+    assert _stored_files(conversation_id, index) == [
+        (workspace / "secret.txt").resolve()
+    ]
+
+    resp = client.post(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "y", "files": ["attachments/../../etc"]},
     )
     assert resp.status_code == 400
