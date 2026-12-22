@@ -453,10 +453,20 @@ def test_protected_pids_walks_ancestors_without_proc(monkeypatch):
 def test_ps_ppid_reads_the_parent_from_ps():
     import os
     import shutil
+    import subprocess
 
     from gptme.tools.shell_selfkill import _ps_ppid
 
     if shutil.which("ps") is None:
         pytest.skip("no ps binary")
+    # BusyBox ps (Alpine) has no `-p`; skip when this host's ps rejects the form.
+    probe = subprocess.run(
+        ["ps", "-o", "ppid=", "-p", str(os.getpid())],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0 or not probe.stdout.strip():
+        pytest.skip("ps here does not support `-o ppid= -p PID`")
     assert _ps_ppid(os.getpid()) == os.getppid()
     assert _ps_ppid(2**22 + 12345) is None  # no such process
