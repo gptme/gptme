@@ -86,3 +86,31 @@ def test_create_holds_the_conversation_lock_until_saved(client, monkeypatch):
     r = client.put(f"/api/v2/conversations/{conversation_id}", json={})
     assert r.status_code == 200, r.get_json()
     assert held_by_other_thread == [True]
+
+
+def test_failed_create_releases_the_log_file_lock(client, monkeypatch):
+    """On Windows an open ``.lock`` makes the cleanup rmtree a silent no-op, so the
+    logdir would stay and every retry would 409. Assert the lock is released
+    before cleanup, which also holds on POSIX."""
+    conversation_id = "hunt2a11-put-lockfd"
+    # LogManager only takes its file lock outside pytest; enable it for this test.
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    created: list[LogManager] = []
+    real_load = LogManager.load.__func__  # type: ignore[attr-defined]
+
+    def load(cls, *args, **kwargs):
+        manager = real_load(cls, *args, **kwargs)
+        if kwargs.get("create"):
+            created.append(manager)
+        return manager
+
+    def save(self, *args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(LogManager, "load", classmethod(load))
+    monkeypatch.setattr(ChatConfig, "save", save)
+    r = client.put(f"/api/v2/conversations/{conversation_id}", json={})
+    assert r.status_code == 500
+    assert len(created) == 1
+    assert created[0]._lock_fd is None
+    assert not (get_logs_dir() / conversation_id).exists()

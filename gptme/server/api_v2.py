@@ -3010,7 +3010,13 @@ def api_conversation_put(conversation_id: str):
 
             # Do not snapshot user/project MCP into config.toml: it copied global
             # secrets onto disk (#5467); Config.mcp merges them at runtime.
-            LogManager.load(logdir=logdir, initial_msgs=msgs, create=True).write()
+            # The context manager releases the log's file lock when the block
+            # exits: on Windows an open ``.lock`` makes the cleanup rmtree below
+            # a silent no-op, and the leftover logdir turns every retry into 409.
+            with LogManager.load(
+                logdir=logdir, initial_msgs=msgs, create=True
+            ) as new_log:
+                new_log.write()
             chat_config.save()
         except BaseException:
             shutil.rmtree(logdir, ignore_errors=True)
