@@ -388,16 +388,16 @@ _RE_C_NOISE = re.compile(
 _RE_C_SINGLE_QUOTED = re.compile(r"'(?:\\.|[^'\\])*'")
 
 
-def _strip_c_noise(line: str) -> str:
+def _strip_c_noise(line: str, *, single_quotes: bool = False) -> str:
     """Drop strings and comments from *line*, read as C-style code.
 
-    Single-quoted spans are dropped only when the line has an even number of
-    unescaped ``'``: a JS string such as ``'done)'`` pairs up, while Rust
-    lifetimes (``fn f<'a>(x: &'a str)``) usually leave an odd count or sit in a
-    header that never reaches this helper.
+    Single-quoted spans are dropped only on request, and only when the line has
+    an even number of unescaped ``'``: a JS string such as ``'done)'`` pairs up,
+    but Rust lifetimes (``fn f<'a>(&'a self)``) pair up too and would eat a ``(``
+    while keeping its ``)``. Brace-only callers therefore leave them alone.
     """
     text = _RE_C_NOISE.sub("", line)
-    if len(re.findall(r"(?<!\\)'", text)) % 2 == 0:
+    if single_quotes and len(re.findall(r"(?<!\\)'", text)) % 2 == 0:
         text = _RE_C_SINGLE_QUOTED.sub("", text)
     return text
 
@@ -405,22 +405,25 @@ def _strip_c_noise(line: str) -> str:
 def _c_bracket_delta(line: str) -> int:
     """Net bracket depth change of *line* read as C-style code.
 
-    Strings, char literals and comments are dropped first, so a ``}`` inside a
-    comment or a ``//`` inside ``"https://"`` neither counts nor cuts the line.
-    Unlike :func:`_scan_line` this never carries state across lines; it is only
-    used to tell a genuine closing brace from a miscounted one.
+    Strings and comments are dropped first (single-quoted spans too), so a ``}``
+    inside a comment or a ``//`` inside ``"https://"`` neither counts nor cuts
+    the line. Unlike :func:`_scan_line` this never carries state across lines;
+    it only sizes the clause that follows a ``}`` (``} else if (``).
     """
-    text = _strip_c_noise(line)
+    text = _strip_c_noise(line, single_quotes=True)
     return sum(text.count(c) for c in "([{") - sum(text.count(c) for c in ")]}")
 
 
-def _closes_brace(line: str) -> bool:
-    """True when *line* has a real ``}`` and closes more brackets than it opens.
+def _closes_header_brace(lines: list[str]) -> bool:
+    """True when *lines* (header through the current line) net-close the header's ``{``.
 
-    A bare ``)`` line (a Rust ``) -> &'a str`` header continuation) lowers the
-    count too, but it closes no brace and must not end the header.
+    Counts braces only, over the whole span, so a ``}`` in a comment does not
+    count and an inner block's ``}`` leaves the header's own brace open. Parentheses
+    and quote pairing are what the Python-oriented scan gets wrong, and a bare
+    ``)`` line (a Rust ``) -> &'a str`` header continuation) closes no brace.
     """
-    return "}" in _strip_c_noise(line) and _c_bracket_delta(line) < 0
+    text = "\n".join(_strip_c_noise(line) for line in lines)
+    return "}" in _strip_c_noise(lines[-1]) and text.count("{") <= text.count("}")
 
 
 def _resolve_block_end(file_lines: list[str], start: int) -> int:
@@ -473,7 +476,11 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # verbatim, indentation carries no meaning here.
             delta, open_quote = _scan_line(line, open_quote)
             bracket_depth += delta
-            if bracket_depth <= 0 and open_quote is None and _closes_brace(line):
+            if (
+                bracket_depth <= 0
+                and open_quote is None
+                and _closes_header_brace(file_lines[start - 1 : i + 1])
+            ):
                 scan_closed_header = True
             end = i + 1
             i += 1

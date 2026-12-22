@@ -60,6 +60,18 @@ from gptme.tools.hashline_edit import _resolve_block_end
             "if (ready) {\n    // done }\n    a();\n} else if (s === 'done)') {\n    b();\n}\nafter();\n",
             6,
         ),
+        # Paired lifetimes on a balanced one-line method (greptile on gptme#6764):
+        # stripping `'a>(&'` would keep the `)` and read the line as the impl's end.
+        (
+            "impl Foo {\n    fn pair<'a>(&'a self) -> Pair<'a, 'a> { Pair(self.s, self.s) }\n    fn other() {}\n}\nafter();\n",
+            4,
+        ),
+        # An inner block's closing line with a commented `}` is not the header's
+        # own brace: the same-indent `}` below it must still be absorbed.
+        (
+            "void f() {\n  if (x) {\n    y();\n  } // done }\n  z();\n}\nafter();\n",
+            6,
+        ),
         # A bare `)` line from a Rust multi-line header lowers the count to 0 but
         # closes no brace: the `impl`'s own `}` is still part of the block.
         (
