@@ -573,6 +573,8 @@ def test_python_read_match_preserves_baseline_only_when_uncertain(
         ("open('~/.aws/credentials')", True),
         ("open(os.path.expanduser('~/.netrc'))", True),
         ("open('/home/alice/.netrc')", True),
+        ("open('C:/Users/alice/_netrc')", True),
+        ("open('config/my_netrc.txt')", False),
         ("open(f'{home}/.netrc')", True),
         ("open(opts.netrc)", False),
         ("open('config/parse_netrc.py')", False),
