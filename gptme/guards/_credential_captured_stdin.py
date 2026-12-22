@@ -699,6 +699,8 @@ def glob_may_name_path(word: str, paths: Iterable[str]) -> bool:
     for the group would match ``/dev/stdin`` and refuse a harmless script.
     ``../dev/$S`` can be stdin, so parameter expansions count as ``*``.
     """
+    if _EXPANSION.fullmatch(word):
+        return False  # a script named by a variable (`"$SCRIPT"`) stays allowed
     choices = _brace_choices(_EXPANSION.sub("*", word))
     patterns = [posixpath.normpath("/" + c.lstrip("/")) for c in choices]
     return any(fnmatch.fnmatchcase(path, pat) for pat in patterns for path in paths)
