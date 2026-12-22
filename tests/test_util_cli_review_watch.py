@@ -6,10 +6,18 @@ import subprocess
 import time
 from types import SimpleNamespace
 
+import pytest
 from click.testing import CliRunner
 
 from gptme.cli import cmd_review_watch
 from gptme.cli.util import main as util_main
+
+
+@pytest.fixture(autouse=True)
+def _no_reviews(monkeypatch):
+    """These tests cover comment endpoints; the reviews fetch has its own tests."""
+    monkeypatch.setattr(cmd_review_watch, "get_new_reviews", lambda *a, **kw: [])
+
 
 # ---------------------------------------------------------------------------
 # Unit tests for GitHub helpers
