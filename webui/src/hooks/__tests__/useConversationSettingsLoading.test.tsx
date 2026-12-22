@@ -129,4 +129,34 @@ describe('useConversationSettings config loading', () => {
     expect(result.current.configError).toBeNull();
     expect(result.current.chatConfig?.chat.name).toBe('D config');
   });
+
+  it('retries the load after a reconnect instead of keeping a failure from a dropped connection', async () => {
+    const getChatConfig = jest
+      .fn<Promise<ChatConfig>, [string]>()
+      .mockRejectedValueOnce(new Error('Failed to fetch'))
+      .mockResolvedValueOnce(makeConfig('E config'));
+    const isConnected$ = observable(true);
+    mockedUseApi.mockReturnValue({ api: { getChatConfig } as never, isConnected$ } as never);
+    conversations$.set(
+      new Map([['E', observable({ id: 'E', data: { id: 'E', log: [] } })]]) as never
+    );
+
+    const { result } = renderHook(() => useConversationSettings('E'));
+
+    // The request fails while the connection drops; the error is shown, not retried
+    // in a loop while still connected.
+    await waitFor(() => expect(result.current.configError).toBe('Failed to fetch'));
+    expect(getChatConfig).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      isConnected$.set(false);
+    });
+    act(() => {
+      isConnected$.set(true);
+    });
+
+    await waitFor(() => expect(result.current.chatConfig?.chat.name).toBe('E config'));
+    expect(getChatConfig).toHaveBeenCalledTimes(2);
+    expect(result.current.configError).toBeNull();
+  });
 });

@@ -202,6 +202,13 @@ export const useConversationSettings = (conversationId: string) => {
     if (chatConfig && configError) setConfigError(null);
   }, [chatConfig, configError]);
 
+  // A failure while connected (e.g. the connection dropped mid-request) would
+  // otherwise latch: the load below only runs while configError is null. Each
+  // (re)connect clears it so the load retries once per connection.
+  useEffect(() => {
+    if (isConnected) setConfigError(null);
+  }, [isConnected]);
+
   // Load the chat config if it's not already loaded
   useEffect(() => {
     // Skip loading config for demo conversations
