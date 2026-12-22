@@ -3411,6 +3411,8 @@ class GptmeApp(App):
         self.prompt_queue: list[str | Message] = []
         # URLs confirmed for fetching when a prompt was queued, by id(Message)
         self._confirmed_urls: dict[int, list[str]] = {}
+        # A prompt whose approved URLs the next generation worker fetches.
+        self._pending_fetch: tuple[Message, list[str]] | None = None
         self._queued_widgets: list[Widget] = []
         # a queued prompt's widget, popped from the queue and waiting to be
         # replaced in place by the user message it becomes
@@ -4999,8 +5001,12 @@ class GptmeApp(App):
             self._send(msg, None)
 
     def _send(self, msg: Message, pre_confirmed_urls: list[str] | None) -> None:
-        # The turn starts here: fetching approved URLs can be slow and runs
-        # before _start_generation sets generating.
+        if pre_confirmed_urls and not self.generating and not self._quitting:
+            # Fetching approved URLs can be slow: do it in the generation
+            # worker so the event loop stays responsive (#4771).
+            self._pending_fetch = (msg, pre_confirmed_urls)
+            self._start_generation()
+            return
         self._report_program_status("working")
         msg = include_paths(msg, self.workspace, pre_confirmed_urls=pre_confirmed_urls)
         self.manager.append(msg)
@@ -5015,7 +5021,11 @@ class GptmeApp(App):
         logger.debug("starting generation worker")
         self._terminal_outcome = "done"
         # Snapshot the submitted prompt before hooks or generation mutate the log.
-        prompt = next((m for m in reversed(self.manager.log) if m.role == "user"), None)
+        prompt = (
+            self._pending_fetch[0]
+            if self._pending_fetch is not None
+            else next((m for m in reversed(self.manager.log) if m.role == "user"), None)
+        )
         self._active_skill_invocation_id = (
             prompt.metadata.get("skill_invocation_id")
             if prompt and prompt.metadata
@@ -5065,7 +5075,32 @@ class GptmeApp(App):
     def _generation_worker(self) -> None:
         """Thread worker: run the step loop inside the captured chat context."""
         self._generation_thread = threading.get_ident()
-        self._chat_ctx.run(self._generation_body)
+        pending, self._pending_fetch = self._pending_fetch, None
+        self._chat_ctx.run(self._generation_turn, pending)
+
+    def _generation_turn(self, pending: tuple[Message, list[str]] | None) -> None:
+        """Fetch a pending prompt's approved URLs, then run the step loop."""
+        if pending is not None:
+            prompt, urls = pending
+            try:
+                msg = include_paths(prompt, self.workspace, pre_confirmed_urls=urls)
+            except Exception as e:
+                # Keep the typed prompt; it just lacks the fetched content.
+                logger.exception("Error fetching prompt URLs")
+                self.manager.append(prompt)
+                if not self._quitting:
+                    self.call_from_thread(self._generation_failed)
+                    self.call_from_thread(self._show_message, prompt)
+                    self.call_from_thread(self._show_info, f"Error: {e}", True)
+                return
+            # Persist first: Ctrl+C or quit during the fetch keeps the prompt.
+            self.manager.append(msg)
+            if self._quitting:
+                return
+            self.call_from_thread(self._show_message, msg)
+            if self._interrupt_event.is_set():
+                return
+        self._generation_body()
 
     def _tui_tool_start_hook(
         self, data: ToolExecutePreData
