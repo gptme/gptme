@@ -321,6 +321,20 @@ def _append_task_message(task_id: str, user_text: str) -> ConversationSession:
     # snapshot across generation, so this append and its write must not
     # interleave with the step's own reply commit.
     with SessionManager.conversation_lock(task_id):
+        # Refuse, like the v2 POST endpoint, when a turn is in flight: the
+        # step commits its reply after this row, so the follow-up would read
+        # as already answered (gptme/gptme#6047). Follow-ups the running turn
+        # can take were already queued as steers by _steer_running_turn.
+        if (
+            SessionManager.conversation_generating(task_id)
+            or SessionManager.conversation_executing_current_tools(task_id)
+            or SessionManager.command_is_active(task_id)
+        ):
+            raise A2AError(
+                JSONRPC_INTERNAL_ERROR,
+                "Cannot add a message while the task is generating",
+                reason="TASK_BUSY",
+            )
         manager = LogManager.load(task_id, lock=False)
         msg = Message("user", user_text)
         manager.append(msg)

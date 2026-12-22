@@ -96,3 +96,62 @@ def test_followup_during_generation_gets_answered(client, monkeypatch, tmp_path)
     assert "follow-up question" in prompts, (
         f"follow-up never sent to the model; prompts={prompts}; history={history}"
     )
+
+
+def test_unqueueable_followup_during_generation_is_refused(
+    client, monkeypatch, tmp_path
+):
+    """A follow-up the steer queue cannot take is refused, not appended.
+
+    Appending it would land between the step's snapshot and its reply commit,
+    leaving the transcript as [prompt, follow-up, reply], so the follow-up
+    reads as answered (gptme/gptme#6047).
+    """
+    import gptme.server.session_step as step_mod
+    from gptme.message import Message
+    from gptme.server import a2a_api
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    monkeypatch.setenv("GPTME_A2A_BLOCKING_TIMEOUT", "0.5")
+    monkeypatch.setattr(a2a_api, "get_prompt", lambda **kw: [Message("system", "test")])
+    monkeypatch.setattr(a2a_api, "_resolve_model", lambda cfg: "openai/mock-model")
+    monkeypatch.setattr(step_mod, "_try_auto_name_and_notify", lambda *a, **k: None)
+
+    release = threading.Event()
+
+    def fake_chat_complete(messages, *args, **kwargs):
+        release.wait(timeout=10)
+        return "the reply", None
+
+    monkeypatch.setattr(step_mod, "_chat_complete", fake_chat_complete)
+
+    first = client.post("/api/a2a", json=_send("first question")).get_json()
+    task_id = first["result"]["task"]["id"]
+    assert SessionManager.conversation_generating(task_id)
+
+    # A slash command is never steered, so it takes the append fallback.
+    second = client.post("/api/a2a", json=_send("/tokens", task_id, 2)).get_json()
+    assert second["error"]["data"][0]["reason"] == "TASK_BUSY", second
+
+    release.set()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and SessionManager.conversation_generating(
+        task_id
+    ):
+        time.sleep(0.05)
+
+    got = client.post(
+        "/api/a2a",
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "GetTask",
+            "params": {"id": task_id},
+        },
+    ).get_json()["result"]["task"]
+    history = [(m["role"], m["parts"][0]["text"]) for m in got["history"]]
+    assert history == [
+        ("ROLE_USER", "first question"),
+        ("ROLE_AGENT", "the reply"),
+    ], history
