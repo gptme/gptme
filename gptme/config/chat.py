@@ -110,6 +110,13 @@ def _coerce_config_path(value: object, field_name: str) -> Path:
     return Path(value).expanduser().resolve()
 
 
+def _valid_allow_hosts(value: object) -> bool:
+    """None (unrestricted) or a list of host-pattern strings."""
+    return value is None or (
+        isinstance(value, list) and all(isinstance(h, str) for h in value)
+    )
+
+
 def ensure_workspace_dir(workspace: Path) -> None:
     """Create the workspace directory unless it already exists in some form.
 
@@ -421,6 +428,16 @@ class ChatConfig:
             raise ValueError(
                 f"chat.max_tokens must be an integer, got {type(max_tokens_val).__name__}"
             )
+        # The LLM layer rejects max_tokens <= 0 only at generation time, which
+        # surfaced a saved bad value as a 500 from /step.
+        if max_tokens_val is not None and max_tokens_val <= 0:
+            raise ValueError(
+                f"chat.max_tokens must be a positive integer, got {max_tokens_val}"
+            )
+
+        # A string would be iterated as single-character host patterns.
+        if not _valid_allow_hosts(chat_data.get("allow_hosts")):
+            raise ValueError("chat.allow_hosts must be a list of strings or null")
 
         # Check for unknown keys
         if config_data:
@@ -548,6 +565,16 @@ class ChatConfig:
                     logger.warning("Unknown saved approval policy in %s; asking", path)
                     chat["approval_policy"] = "ask"
                     preserved[("chat", "approval_policy")] = "ask"
+                # Dropping an unreadable allowlist (the generic recovery below)
+                # would leave None, which means "unrestricted". Block every host
+                # instead, like approval_policy -> ask; the saved line survives a
+                # later save unless the user replaces it.
+                if not _valid_allow_hosts(chat.get("allow_hosts")):
+                    logger.warning(
+                        "Invalid saved allow_hosts in %s; blocking all hosts", path
+                    )
+                    chat["allow_hosts"] = []
+                    preserved[("chat", "allow_hosts")] = []
                 from ..tools.base import ToolFormat
 
                 if chat.get("tool_format") not in (None, *get_args(ToolFormat)):

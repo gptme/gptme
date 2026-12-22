@@ -33,6 +33,8 @@ BAD_SAVED_VALUES = [
     'top_p = "x"',
     'max_tokens = "1000"',
     "max_tokens = 1.5",
+    "max_tokens = -1",
+    "max_tokens = 0",
     'reasoning_effort = "ultra"',
     'context_budget = "lots"',
     'watch_autowake = "yes"',
@@ -51,6 +53,7 @@ def test_from_logdir_drops_only_the_bad_value(logs, bad):
     cfg = ChatConfig.from_logdir(d, create_workspace=False)  # must not raise
     assert cfg.model == "openai/gpt-4o"  # valid sibling value survives
     assert cfg._logdir == d  # still saveable: not treated as unreadable
+    assert cfg._degraded  # the bad value was dropped, not silently loaded
 
 
 @pytest.mark.parametrize(
@@ -76,6 +79,63 @@ def test_from_logdir_never_raises(logs, toml):
 def test_from_dict_stays_strict():
     with pytest.raises(ValueError, match="temperature"):
         ChatConfig.from_dict({"chat": {"temperature": "hot"}})
+
+
+@pytest.mark.parametrize(
+    ("chat", "field"),
+    [
+        ({"max_tokens": -1}, "max_tokens"),
+        ({"max_tokens": 0}, "max_tokens"),
+        ({"allow_hosts": 5}, "allow_hosts"),
+        ({"allow_hosts": "example.com"}, "allow_hosts"),
+        ({"allow_hosts": ["ok.example", 1]}, "allow_hosts"),
+    ],
+)
+def test_from_dict_rejects_bad_max_tokens_and_allow_hosts(chat, field):
+    with pytest.raises(ValueError, match=f"chat.{field}"):
+        ChatConfig.from_dict({"chat": chat})
+
+
+def test_from_dict_accepts_valid_max_tokens_and_allow_hosts():
+    cfg = ChatConfig.from_dict(
+        {"chat": {"max_tokens": 1, "allow_hosts": ["*.example.com"]}}
+    )
+    assert cfg.max_tokens == 1
+    assert cfg.allow_hosts == ["*.example.com"]
+    # An empty allowlist is a deliberate block-all, not "unset".
+    assert ChatConfig.from_dict({"chat": {"allow_hosts": []}}).allow_hosts == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ['allow_hosts = "example.com"', "allow_hosts = 5", "allow_hosts = [1]"],
+)
+def test_from_logdir_invalid_allow_hosts_blocks_all_hosts(logs, bad):
+    # Dropping the value would leave None, which means "unrestricted".
+    from gptme.tools import _url_safety
+
+    d = _mkconv(logs, "c", f'[chat]\nmodel = "openai/gpt-4o"\n{bad}\n'.encode())
+    cfg = ChatConfig.from_logdir(d, create_workspace=False)
+    assert cfg.allow_hosts == []
+    assert not cfg._degraded
+    _url_safety.set_session_allow_hosts(cfg.allow_hosts)
+    try:
+        with pytest.raises(ValueError, match="allowed-hosts"):
+            _url_safety._validate_url_scheme("https://example.com/")
+    finally:
+        _url_safety.set_session_allow_hosts(None)
+
+
+def test_invalid_allow_hosts_survives_resave(logs):
+    d = _mkconv(
+        logs, "c", b'[chat]\nmodel = "openai/gpt-4o"\nallow_hosts = "example.com"\n'
+    )
+    cfg = ChatConfig.from_logdir(d, create_workspace=False)
+    cfg.name = "renamed"
+    cfg.save()
+    text = (d / "config.toml").read_text()
+    assert 'allow_hosts = "example.com"' in text
+    assert 'name = "renamed"' in text
 
 
 flask = pytest.importorskip("flask")
@@ -188,9 +248,15 @@ def test_degraded_config_cannot_persist_fallback_workspace(client, logs, writer)
     [
         b'[chat]\nmodel = "openai/gpt-4o"\nworkspace = "~nouser/x"\n',
         b'[chat]\nmodel = "openai/gpt-4o"\ntemperature = "0.7"\n',
+        b'[chat]\nmodel = "openai/gpt-4o"\nmax_tokens = -1\n',
         b"[chat\nname=1\n",
     ],
-    ids=["invalid-workspace", "invalid-temperature", "unreadable-toml"],
+    ids=[
+        "invalid-workspace",
+        "invalid-temperature",
+        "nonpositive-max-tokens",
+        "unreadable-toml",
+    ],
 )
 @pytest.mark.parametrize(
     "settings",
