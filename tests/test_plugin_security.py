@@ -728,7 +728,10 @@ def test_javascript_credential_pattern_retains_baseline(
         "fs.readFileSync('fixtures/appCredentials.csv');\n"
         "fs.readFileSync('fixtures/app.prod.env.local');\n"
         "fs.readFileSync('fixtures/app.prod.env.example');\n"
-        "fs.readFileSync(fixtureCredentialsPath);\n",
+        "fs.readFileSync(fixtureCredentialsPath);\n"
+        "fs.readFileSync(opts.netrcPath);\n"
+        "fs.readFileSync(config.netrc, 'utf8');\n"
+        "fs.readFileSync('/root/.netrc');\n",
         encoding="utf-8",
     )
 
@@ -748,6 +751,7 @@ def test_javascript_credential_pattern_retains_baseline(
         ("credential-harvest", 8),
         ("credential-harvest", 9),
         ("credential-harvest", 11),
+        ("credential-harvest", 14),
     ]
 
 

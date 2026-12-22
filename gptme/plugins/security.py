@@ -234,7 +234,10 @@ def _logical_statements(code_lines: list[str]) -> list[tuple[str, list[int]]]:
 
 
 _CREDENTIAL_MARKER = (
-    r"(?:\.ssh|\.gnupg|\.netrc|(?<![A-Za-z0-9])_netrc|"
+    # ``.netrc``/``_netrc`` must start a name: ``opts.netrcPath`` and
+    # ``parse_netrc.py`` are identifiers, not the credential file. The JS/TS
+    # baseline shares this marker and has no literal matcher to rely on.
+    r"(?:\.ssh|\.gnupg|(?<![A-Za-z0-9_])[._]netrc|"
     r"\.env(?!\.(?:example|sample|template|dist|default))|"
     r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
 )
