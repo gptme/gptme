@@ -1011,7 +1011,10 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
         )
         context_data = {}
     _bools("context", context_data, ("enabled",))
-    context = ContextConfig.from_dict(context_data)
+    try:
+        context = ContextConfig.from_dict(context_data)
+    except ValueError as exc:
+        raise InvalidConfigError(f"Invalid config {_blame('context')}: {exc}") from exc
 
     # Parse [plugins] (search paths + enabled allowlist). pop() may change `layers`.
     note_generated_empty_enabled(None, layers, has_runtime=runtime_doc is not None)
@@ -1932,10 +1935,17 @@ def _merge_config_data(
                         }
                     )
                     if not _mcp_server_entry_constructs(candidate):
-                        logger.warning(
-                            f"Skipping malformed override for MCP server "
-                            f"{server_name!r}; keeping the existing entry"
-                        )
+                        if local_server.get("enabled") is False:
+                            logger.warning(
+                                f"Skipping malformed override for MCP server "
+                                f"{server_name!r}, but honouring enabled=false"
+                            )
+                            main_server["enabled"] = False
+                        else:
+                            logger.warning(
+                                f"Skipping malformed override for MCP server "
+                                f"{server_name!r}; keeping the existing entry"
+                            )
                         continue
                     main_server.clear()
                     main_server.update(candidate)

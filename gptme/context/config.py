@@ -97,8 +97,18 @@ class ContextConfig:
                 }
             })
         """
+        enabled = config_dict.get("enabled", False)
+        if not isinstance(enabled, bool):
+            raise ValueError(
+                f"context.enabled must be true or false, got {type(enabled).__name__}"
+            )
+
         # Extract selector config if present
         selector_dict = config_dict.get("selector", {})
+        if not isinstance(selector_dict, dict):
+            raise ValueError(
+                f"context.selector must be a table, got {type(selector_dict).__name__}"
+            )
         selector = (
             ContextSelectorConfig.from_dict(selector_dict)
             if selector_dict
@@ -130,7 +140,7 @@ class ContextConfig:
                 )
 
         return cls(
-            enabled=config_dict.get("enabled", False),
+            enabled=enabled,
             scout_model=config_dict.get("scout_model"),
             selector=selector,
             budget=budget,

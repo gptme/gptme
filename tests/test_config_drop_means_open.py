@@ -1,0 +1,147 @@
+"""Regression tests for ProjectConfig / UserConfig drop-means-open bugs.
+
+Covers four paths where malformed config values silently widened defaults or
+dropped lower-layer restrictions:
+1. Non-scalar [env] in gptme.local.toml clobbering gptme.toml restrictions
+   (e.g. TOOL_ALLOWLIST) because _drop_malformed_env_entries ran after merge.
+2. Non-boolean [[mcp.servers]].enabled in gptme.local.toml silently skipped
+   by _merge_config_data instead of failing closed.
+3. Explicit enabled = false on a [[mcp.servers]] override with an unknown key
+   silently dropped by _merge_config_data in both user and project local configs.
+4. Non-boolean context.enabled / context.selector.enabled /
+   context.selector.lesson_use_yaml_metadata and non-table context.selector
+   accepted as truthy or crashing with AttributeError.
+"""
+
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from gptme.config.project import _get_project_config_cached, get_project_config
+from gptme.config.user import InvalidConfigError, load_user_config
+
+
+def _load_trusted_project(workspace: Path):
+    _get_project_config_cached.cache_clear()
+    with patch("gptme.config.trust.is_project_trusted", return_value=True):
+        return get_project_config(workspace, quiet=True)
+
+
+def test_project_local_non_scalar_env_preserves_base_allowlist(tmp_path: Path, caplog):
+    (tmp_path / "gptme.toml").write_text(
+        '[env]\nTOOL_ALLOWLIST = "read,save"\n', encoding="utf-8"
+    )
+    (tmp_path / "gptme.local.toml").write_text(
+        '[env]\nTOOL_ALLOWLIST = ["read"]\n', encoding="utf-8"
+    )
+    with caplog.at_level("WARNING"):
+        proj = _load_trusted_project(tmp_path)
+    assert proj is not None
+    assert proj.env.get("TOOL_ALLOWLIST") == "read,save"
+    assert "gptme.local.toml" in caplog.text
+
+
+@pytest.mark.parametrize("bad_val", ['"false"', '"true"', "0", "1"])
+def test_project_local_non_bool_mcp_server_enabled_fails_closed(
+    tmp_path: Path, bad_val: str
+):
+    (tmp_path / "gptme.toml").write_text(
+        "[mcp]\nenabled = true\n"
+        '[[mcp.servers]]\nname = "s"\ncommand = "echo"\nenabled = true\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "gptme.local.toml").write_text(
+        f'[[mcp.servers]]\nname = "s"\nenabled = {bad_val}\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(InvalidConfigError, match="must be true or false") as exc:
+        _load_trusted_project(tmp_path)
+    assert "gptme.local.toml" in str(exc.value)
+
+
+def test_user_local_mcp_disable_honoured_despite_unknown_key(tmp_path: Path, caplog):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        "[mcp]\nenabled = true\n"
+        '[[mcp.servers]]\nname = "s"\ncommand = "echo"\nenabled = true\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "config.local.toml").write_text(
+        '[[mcp.servers]]\nname = "s"\nenabled = false\ntypo_key = 1\n',
+        encoding="utf-8",
+    )
+    with caplog.at_level("WARNING"):
+        user = load_user_config(str(cfg))
+    assert user.mcp is not None
+    assert user.mcp.servers[0].enabled is False
+    assert "honouring enabled=false" in caplog.text
+
+
+def test_project_local_mcp_disable_honoured_despite_unknown_key(tmp_path: Path, caplog):
+    (tmp_path / "gptme.toml").write_text(
+        "[mcp]\nenabled = true\n"
+        '[[mcp.servers]]\nname = "s"\ncommand = "echo"\nenabled = true\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "gptme.local.toml").write_text(
+        '[[mcp.servers]]\nname = "s"\nenabled = false\ntypo_key = 1\n',
+        encoding="utf-8",
+    )
+    with caplog.at_level("WARNING"):
+        proj = _load_trusted_project(tmp_path)
+    assert proj is not None and proj.mcp is not None
+    assert proj.mcp.servers[0].enabled is False
+    assert "honouring enabled=false" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("toml_text", "match"),
+    [
+        ('[context]\nenabled = "false"\n', "context.enabled must be true or false"),
+        (
+            '[context]\nenabled = true\n[context.selector]\nenabled = "false"\n',
+            "context.selector.enabled must be true or false",
+        ),
+        (
+            '[context]\nenabled = true\n[context.selector]\nlesson_use_yaml_metadata = "false"\n',
+            "context.selector.lesson_use_yaml_metadata must be true or false",
+        ),
+        (
+            '[context]\nenabled = true\nselector = "bad"\n',
+            "context.selector must be a table",
+        ),
+    ],
+)
+def test_project_context_malformed_flags_rejected(
+    tmp_path: Path, toml_text: str, match: str
+):
+    (tmp_path / "gptme.toml").write_text(toml_text, encoding="utf-8")
+    with pytest.raises(InvalidConfigError, match=match):
+        _load_trusted_project(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("toml_text", "match"),
+    [
+        (
+            '[context]\nenabled = true\n[context.selector]\nenabled = "false"\n',
+            "context.selector.enabled must be true or false",
+        ),
+        (
+            '[context]\nenabled = true\n[context.selector]\nlesson_use_yaml_metadata = "false"\n',
+            "context.selector.lesson_use_yaml_metadata must be true or false",
+        ),
+        (
+            '[context]\nenabled = true\nselector = "bad"\n',
+            "context.selector must be a table",
+        ),
+    ],
+)
+def test_user_context_selector_malformed_flags_rejected(
+    tmp_path: Path, toml_text: str, match: str
+):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(toml_text, encoding="utf-8")
+    with pytest.raises(InvalidConfigError, match=match):
+        load_user_config(str(cfg))
