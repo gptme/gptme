@@ -1969,6 +1969,9 @@ def test_prompt_workspace_home_as_workspace_skips_home_agents_md(tmp_path, monke
     fake_home = tmp_path / "home" / "user"
     fake_home.mkdir(parents=True)
     (fake_home / "AGENTS.md").write_text("# Personal home rules — must not leak")
+    copilot = fake_home / ".github" / "copilot-instructions.md"
+    copilot.parent.mkdir()
+    copilot.write_text("# Personal copilot rules — must not leak")
 
     monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
     cfg = SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[])))
@@ -1982,6 +1985,7 @@ def test_prompt_workspace_home_as_workspace_skips_home_agents_md(tmp_path, monke
     content = "\n".join(msg.content for msg in msgs)
     files = [str(f) for msg in msgs for f in msg.files]
     assert "Personal home rules" not in content
+    assert "Personal copilot rules" not in content
     assert str((fake_home / "AGENTS.md").resolve()) not in files
 
     # With user context on, the home file still loads.
