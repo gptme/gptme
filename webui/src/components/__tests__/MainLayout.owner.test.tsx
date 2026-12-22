@@ -383,6 +383,29 @@ describe('MainLayout right sidebar owner threading', () => {
     expect(screen.getByTestId('conversation-title-bar-name')).not.toHaveTextContent('Same ID chat');
   });
 
+  it.each([
+    [SERVER_ID, SERVER_ID, true],
+    [SERVER_ID, SECONDARY_SERVER_ID, false],
+    [SECONDARY_SERVER_ID, SECONDARY_SERVER_ID, true],
+    [SECONDARY_SERVER_ID, SERVER_ID, false],
+  ])(
+    'scopes an ownerless store chat on active %s to route %s (matches: %s)',
+    (activeId, routeId, matches) => {
+      // initConversation does not assign serverId. A fresh chat has no API
+      // list entry yet, but its store name belongs to the active server.
+      serverRegistry$.activeServerId.set(activeId);
+      initConversation('fresh-ownerless');
+      conversations$.get('fresh-ownerless')!.data.name.set('Fresh store chat');
+      expect(conversations$.get('fresh-ownerless')!.serverId.peek()).toBeUndefined();
+      renderLayout(`/chat/fresh-ownerless?server=${routeId}`, 'fresh-ownerless');
+
+      expect(screen.getByTestId('conversation-title-bar-name')).toHaveTextContent(
+        matches ? 'Fresh store chat' : 'Loading...'
+      );
+      expect(screen.getByTestId('settings-panel')).toHaveTextContent(`fresh-ownerless:${routeId}`);
+    }
+  );
+
   it('does not reuse a cached summary for another empty chat on the same server', async () => {
     // Two store-only chats with identical (empty) content, as two fresh chats are.
     localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));

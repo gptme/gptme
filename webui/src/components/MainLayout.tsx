@@ -409,9 +409,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
       if (conversation) return conversation;
 
       const storeConversation = conversations$.get(selectedConversation)?.get();
-      // A store copy from another server is as wrong as a list copy from one.
+      // Ownerless store entries belong to the active server, as in the title
+      // bar's rename path. A copy from any other server must still be excluded.
+      const storeOwner = storeConversation?.serverId ?? registry.activeServerId ?? undefined;
       const storeData =
-        storeConversation?.data && (!serverParam || storeConversation.serverId === serverParam)
+        storeConversation?.data && (!serverParam || storeOwner === serverParam)
           ? storeConversation
           : undefined;
       // The id must be part of the key: two empty chats have identical content.
@@ -420,7 +422,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           ? [
               'store',
               selectedConversation,
-              storeData.serverId,
+              storeOwner,
               storeData.data.name,
               storeData.lastMessage?.timestamp,
               storeData.data.log?.length,
@@ -437,7 +439,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         ? {
             // Create conversation summary even if no messages yet - let ConversationContent handle loading
             id: selectedConversation,
-            serverId: storeData.serverId ?? owner,
+            serverId: storeOwner,
             name: storeData.data.name || 'New conversation',
             modified: storeData.lastMessage
               ? new Date(storeData.lastMessage.timestamp || Date.now()).getTime()
@@ -459,7 +461,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
       fallbackSummaries.current.set(cacheKey, summary);
       return summary;
     },
-    [allConversations, serverParam]
+    [allConversations, serverParam, registry.activeServerId]
   );
 
   // Immediately clear conversation state when no conversationId is provided
