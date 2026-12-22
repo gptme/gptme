@@ -132,7 +132,10 @@ def test_put_resolves_log_workspace_after_old_logdir_is_removed(
     external = tmp_path / "external-project"
     external.mkdir()
     old_logdir.mkdir(parents=True)
-    (old_logdir / "workspace").symlink_to(external)
+    try:
+        (old_logdir / "workspace").symlink_to(external)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable (e.g. Windows without Developer Mode)")
 
     real_lock = SessionManager.conversation_lock(conversation_id)
 
