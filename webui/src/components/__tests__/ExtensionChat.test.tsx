@@ -762,3 +762,101 @@ it('keeps Send locked after a rejected restore until the panel is reopened', asy
   });
   expect(screen.getByRole('textbox')).toBeEnabled();
 });
+
+it('offers Reconnect on the same conversation after a final drop while the server was answering', async () => {
+  const base = chrome.runtime.sendMessage as (m: Record<string, unknown>) => Promise<unknown>;
+  Object.assign(chrome.runtime, {
+    sendMessage: async (msg: Record<string, unknown>) => {
+      if (msg.type === 'LOAD_CONV') {
+        sent.push(msg);
+        return { ok: true, conversation: { id: msg.convId, log: [] } };
+      }
+      return base(msg);
+    },
+  });
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hi');
+  await worker({ type: 'TOKEN', token: 'Par' });
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+  await act(async () => fromDisconnect());
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+  portPosted.length = 0;
+  sent.length = 0;
+  await act(async () => fromDisconnect());
+
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reconnect' })));
+  const attach = portPosted.find((m) => m.type === 'ATTACH');
+  expect(attach).toBeDefined();
+
+  // Reconnect must not unlock the composer before the server confirms the answer
+  // or tool finished. It re-attaches only: a LOAD_CONV would dispatch
+  // LOAD_CONVERSATION, clearing every busy flag while the server is still working.
+  expect(screen.getByRole('textbox')).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  expect(sent).not.toContainEqual(expect.objectContaining({ type: 'LOAD_CONV' }));
+
+  // A still-busy snapshot keeps the composer locked.
+  await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: true });
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  expect(screen.getByRole('textbox')).toBeDisabled();
+
+  // Only the server finishing the step unlocks the composer.
+  await worker({ type: 'STEP_COMPLETE' });
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+});
+
+it('reports a final drop and offers Reconnect when the server is busy but no stream is open', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('run it');
+
+  // The server reports it is generating for a tool; the panel has no local stream.
+  const call = { toolId: 't1', title: 'save a.txt', body: '' };
+  await worker({ type: 'TOOL_STATE', pendingTools: [call], runningTools: [], generating: true });
+
+  // First drop spends the automatic re-attach (busy, re-attach budget intact).
+  await act(async () => fromDisconnect());
+  expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(1);
+
+  // The re-attach confirms the same busy state, then the card is decided
+  // elsewhere: `TOOL_STALE` clears the local stream and the pending card while
+  // the server still reports generating.
+  await worker({ type: 'TOOL_STATE', pendingTools: [call], runningTools: [], generating: true });
+  confirmResp = { ok: true, alreadyHandled: true };
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Run' })));
+  expect(screen.queryByRole('group')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+
+  // With the re-attach spent this drop is final. It must not be swallowed: the
+  // composer is locked by `serverGenerating`, so Reconnect is the only way out.
+  await act(async () => fromDisconnect());
+  expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(2);
+  expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+
+  portPosted.length = 0;
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reconnect' })));
+  expect(portPosted.find((m) => m.type === 'ATTACH')).toBeDefined();
+  // Gone on the click, not on the first event: a second click during the attach
+  // round-trip would close the port that is about to deliver the reply.
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+
+  // The re-attach is delivering the reply, so the button must stay gone.
+  await worker({ type: 'TOKEN', token: 'Par' });
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+
+  // A drop after real progress spends a fresh re-attach, so it is reported but not
+  // final. A Reconnect that then drops before the server confirms is reported too,
+  // so the click does not look like it did nothing.
+  await act(async () => fromDisconnect());
+  expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(3);
+  await act(async () => fromDisconnect());
+  expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(4);
+  expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+});

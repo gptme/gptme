@@ -60,6 +60,7 @@ type Action =
   | { type: 'HISTORY_LOADING' }
   | { type: 'SET_HISTORY'; conversations: ConversationSummary[] }
   | { type: 'HISTORY_ERROR'; error: string }
+  | { type: 'REATTACH_START' }
   | { type: 'STREAM_START' }
   | { type: 'STREAM_TOKEN'; token: string }
   | { type: 'STREAM_REPLY'; content: string }
@@ -99,6 +100,8 @@ interface State {
   runningTools: string[];
   /** The last server snapshot reported a reply in progress. */
   serverGenerating: boolean;
+  /** The stream died for good: only a manual re-attach can refresh the busy state. */
+  detached: boolean;
   online: boolean;
   status: string;
   convId: string;
@@ -122,6 +125,7 @@ const INIT: State = {
   pendingTools: [],
   runningTools: [],
   serverGenerating: false,
+  detached: false,
   online: false,
   status: '● Connecting…',
   convId: makeConvId(),
@@ -159,6 +163,7 @@ function reducer(state: State, action: Action): State {
         pendingTools: [],
         runningTools: [],
         serverGenerating: false,
+        detached: false,
         online: true,
         status: '● Connected',
       };
@@ -172,6 +177,7 @@ function reducer(state: State, action: Action): State {
         pendingTools: [],
         runningTools: [],
         serverGenerating: false,
+        detached: false,
         online: true,
         status: '● Connected',
       };
@@ -186,17 +192,26 @@ function reducer(state: State, action: Action): State {
       };
     case 'HISTORY_ERROR':
       return { ...state, historyLoading: false, historyError: action.error };
+    // Live progress proves the panel is attached again: a re-attach that starts
+    // streaming must drop the Reconnect button, or a second click would close the
+    // port that is delivering the reply.
+    // The click is the state change: the button must go before the first event
+    // arrives, or a second click would close the port it just attached.
+    case 'REATTACH_START':
+      return { ...state, detached: false };
     case 'STREAM_START':
-      return { ...state, stream: { generating: true, buffer: '' } };
+      return { ...state, detached: false, stream: { generating: true, buffer: '' } };
     case 'STREAM_TOKEN':
       return {
         ...state,
+        detached: false,
         stream: { ...state.stream, generating: true, buffer: state.stream.buffer + action.token },
       };
     case 'STREAM_REPLY': {
       const content = action.content || state.stream.buffer;
       return {
         ...state,
+        detached: false,
         msgs: content ? [...state.msgs, { role: 'assistant', content }] : state.msgs,
         stream: { ...state.stream, buffer: '' },
       };
@@ -204,9 +219,12 @@ function reducer(state: State, action: Action): State {
     case 'STEP_COMPLETE':
       return { ...state, stream: { generating: false, buffer: '' }, serverGenerating: false };
     case 'STREAM_LOST':
-      // An idle stream closing is not worth reporting.
+      // An idle stream closing is not worth reporting. `serverGenerating` counts as
+      // busy: a TOOL_STALE/TOOL_FAILED after a `generating: true` TOOL_STATE leaves
+      // it set with no local stream, and a drop there must still report and detach.
       if (
         !state.stream.generating &&
+        !state.serverGenerating &&
         state.pendingTools.length === 0 &&
         state.runningTools.length === 0
       ) {
@@ -228,6 +246,8 @@ function reducer(state: State, action: Action): State {
         runningTools: state.runningTools,
         // A final drop releases only the reconnect lock, never an in-flight decision.
         pendingTools: state.pendingTools.map((t) => ({ ...t, reconnectLocked: !action.final })),
+        // With no re-attach left the cards stay usable: deciding does not need the stream.
+        detached: action.final,
       };
     case 'STREAM_ERROR':
       return {
@@ -238,10 +258,12 @@ function reducer(state: State, action: Action): State {
         pendingTools: [],
         runningTools: [],
         serverGenerating: false,
+        detached: false,
       };
     case 'TOOL_PENDING':
       return {
         ...state,
+        detached: false,
         pendingTools: [
           ...state.pendingTools.filter((t) => t.toolId !== action.tool.toolId),
           ...mergePending(state.pendingTools, [action.tool]),
@@ -256,6 +278,7 @@ function reducer(state: State, action: Action): State {
     case 'TOOL_RUNNING':
       return {
         ...state,
+        detached: false,
         pendingTools: state.pendingTools.filter((t) => t.toolId !== action.toolId),
         runningTools: state.runningTools.includes(action.toolId)
           ? state.runningTools
@@ -269,6 +292,10 @@ function reducer(state: State, action: Action): State {
         pendingTools: mergePending(state.pendingTools, action.pendingTools),
         runningTools: action.runningTools,
         serverGenerating: action.generating,
+        // TOOL_STATE is as authoritative as SNAPSHOT: a live stream reporting the
+        // server's tool state proves we are attached, so the Reconnect affordance
+        // must go away even if this arrives before the first SNAPSHOT.
+        detached: false,
         // The server's flag is authoritative, except while a reply is arriving:
         // STEP_COMPLETE ends that one.
         stream: state.stream.buffer
@@ -286,6 +313,7 @@ function reducer(state: State, action: Action): State {
         ownershipLost: false,
         runningTools: action.runningTools,
         serverGenerating: action.generating,
+        detached: false,
         stream: action.generating
           ? { generating: true, buffer: state.stream.buffer }
           : { generating: false, buffer: '' },
@@ -296,6 +324,9 @@ function reducer(state: State, action: Action): State {
     case 'TOOL_SUBMITTED':
       return {
         ...state,
+        // The decision re-attaches on its own; the button must not stay up and
+        // let a click close the port that is about to deliver the outcome.
+        detached: false,
         stream: { ...state.stream, generating: true },
         pendingTools: state.pendingTools.map((t) =>
           t.toolId === action.toolId ? { ...t, submitted: true } : t
@@ -702,6 +733,24 @@ export default function ExtensionChat() {
     [openStream, dropStream, state.online, state.stream.generating, state.convId]
   );
 
+  // Re-attach the current conversation without reloading it first. A LOAD_CONV
+  // would dispatch LOAD_CONVERSATION and clear the busy flags before the server
+  // confirms the answer or tool finished, unlocking Send too early. The ATTACH
+  // snapshot is the only thing allowed to release the composer; an idle snapshot
+  // reloads the log through the recovering path.
+  const reconnect = useCallback(() => {
+    if (!state.online) return;
+    // Hide the button now: the attach round-trip is long enough for a second click,
+    // which would close the port this one just opened.
+    dispatch({ type: 'REATTACH_START' });
+    // A manual click is the last re-attach: do not auto-retry if this one drops.
+    // That includes the running-tool recovery path, which has its own budget.
+    reattachRef.current = 1;
+    recoverAttemptsRef.current = MAX_RUNNING_TOOL_RECOVERIES;
+    recoveringRef.current = true;
+    openStream(state.convId, { type: 'ATTACH' });
+  }, [openStream, state.online, state.convId]);
+
   const newConversation = useCallback(async () => {
     if (!state.online || state.stream.generating) return;
     dropStream(state.convId);
@@ -842,6 +891,16 @@ export default function ExtensionChat() {
               </option>
             ))}
           </select>
+          {state.detached && busy && (
+            <button
+              onClick={reconnect}
+              disabled={!state.online}
+              className="h-7 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+              title="Re-attach to this conversation"
+            >
+              Reconnect
+            </button>
+          )}
           <button
             onClick={() => void refreshHistory()}
             disabled={!state.online || state.stream.generating || state.historyLoading}
