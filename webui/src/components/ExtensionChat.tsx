@@ -324,6 +324,9 @@ function reducer(state: State, action: Action): State {
     case 'TOOL_SUBMITTED':
       return {
         ...state,
+        // The decision re-attaches on its own; the button must not stay up and
+        // let a click close the port that is about to deliver the outcome.
+        detached: false,
         stream: { ...state.stream, generating: true },
         pendingTools: state.pendingTools.map((t) =>
           t.toolId === action.toolId ? { ...t, submitted: true } : t
