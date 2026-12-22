@@ -16,14 +16,24 @@ _eval_main_module = importlib.import_module("gptme.eval.main")
 
 
 def test_run_evals_interrupt_keeps_finished_results(tmp_path):
-    """Ctrl-C mid-run returns the evals that finished (gptme/gptme#5902)."""
+    """Ctrl-C mid-run returns the evals that finished (gptme/gptme#5902).
+
+    One eval finished, one was running (its worker got the same SIGINT), one
+    was still queued. Only the finished one is a result.
+    """
 
     class FakeFuture:
-        def __init__(self, result: EvalResult):
+        """``running`` futures cannot be cancelled; on interrupt they finish
+        with the worker's KeyboardInterrupt, as ProcessPoolExecutor reports it."""
+
+        def __init__(self, result: EvalResult, running: bool):
             self._result = result
+            self._running = running
             self._cancelled = False
 
         def cancel(self):
+            if self._running:
+                return False
             self._cancelled = True
             return True
 
@@ -31,11 +41,16 @@ def test_run_evals_interrupt_keeps_finished_results(tmp_path):
             return self._cancelled
 
         def done(self):
-            return self._cancelled
+            return self._cancelled or self._running
+
+        def exception(self, timeout=None):
+            return KeyboardInterrupt() if self._running else None
 
         def result(self, timeout=None):
             if self._cancelled:
                 raise CancelledError
+            if self._running:
+                raise KeyboardInterrupt
             return self._result
 
     class FakeExecutor:
@@ -61,7 +76,8 @@ def test_run_evals_interrupt_keeps_finished_results(tmp_path):
                     run_stderr="",
                     log_dir=agent.log_dir,
                     workspace_dir=agent.workspace_dir,
-                )
+                ),
+                running=test["name"] == "running",
             )
 
     def fake_as_completed(futures, timeout):
@@ -70,7 +86,8 @@ def test_run_evals_interrupt_keeps_finished_results(tmp_path):
 
     evals: list[EvalSpec] = [
         {"name": "fast", "files": {}, "run": "", "prompt": "", "expect": {}},
-        {"name": "slow", "files": {}, "run": "", "prompt": "", "expect": {}},
+        {"name": "running", "files": {}, "run": "", "prompt": "", "expect": {}},
+        {"name": "queued", "files": {}, "run": "", "prompt": "", "expect": {}},
     ]
     model_config = ModelConfig(model="fake/model", tool_format="markdown")
     agent = SimpleNamespace(log_dir=tmp_path, workspace_dir=tmp_path)

@@ -394,8 +394,13 @@ def run_evals(
     for future in futures:
         if future in completed:
             continue
-        if interrupted and (future.cancelled() or not future.done()):
-            continue  # never ran or still unfinished: no result to record
+        if interrupted and (
+            future.cancelled()
+            or not future.done()
+            # A worker hit by the same SIGINT re-raises KeyboardInterrupt.
+            or not isinstance(future.exception(), (Exception, type(None)))
+        ):
+            continue  # never ran, unfinished or interrupted: no result to record
         _handle_future(future)
 
     # Ensure all processes are terminated
