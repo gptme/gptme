@@ -151,7 +151,8 @@ export const formValuesToChatConfig = (
 };
 
 export const useConversationSettings = (conversationId: string) => {
-  const { api } = useApi();
+  const { api, isConnected$ } = useApi();
+  const isConnected = use$(isConnected$);
   const conversation$ = conversations$.get(conversationId);
   const chatConfig = use$(conversation$?.chatConfig);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -193,12 +194,20 @@ export const useConversationSettings = (conversationId: string) => {
     setIsLoadingConfig(false);
   }, [conversationId]);
 
+  // A config that arrived by another path (e.g. useConversation) supersedes an
+  // earlier failed load; otherwise the panel keeps showing the stale error.
+  useEffect(() => {
+    if (chatConfig) setConfigError(null);
+  }, [chatConfig]);
+
   // Load the chat config if it's not already loaded
   useEffect(() => {
     // Skip loading config for demo conversations
     const isDemo = demoConversations.some((conv) => conv.id === conversationId);
 
-    if (!chatConfig && !isLoadingConfig && !isDemo && !configError) {
+    // Wait for the API connection: getChatConfig throws "Not connected to API"
+    // before it, and the error would latch until the conversation changes.
+    if (isConnected && !chatConfig && !isLoadingConfig && !isDemo && !configError) {
       const requestId = ++loadRequestIdRef.current;
       setIsLoadingConfig(true);
       setConfigError(null);
@@ -222,7 +231,7 @@ export const useConversationSettings = (conversationId: string) => {
           setIsLoadingConfig(false);
         });
     }
-  }, [api, chatConfig, conversationId, isLoadingConfig, configError]);
+  }, [api, isConnected, chatConfig, conversationId, isLoadingConfig, configError]);
 
   const onSubmit = async (values: FormSchema) => {
     const originalConfig = chatConfig;

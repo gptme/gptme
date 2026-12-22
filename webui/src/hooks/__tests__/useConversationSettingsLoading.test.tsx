@@ -40,7 +40,10 @@ describe('useConversationSettings config loading', () => {
           })
         : Promise.resolve(makeConfig('B config'))
     );
-    mockedUseApi.mockReturnValue({ api: { getChatConfig } as never } as never);
+    mockedUseApi.mockReturnValue({
+      api: { getChatConfig } as never,
+      isConnected$: observable(true),
+    } as never);
     conversations$.set(
       new Map([
         ['A', observable({ id: 'A', data: { id: 'A', log: [] } })],
@@ -67,5 +70,27 @@ describe('useConversationSettings config loading', () => {
     expect(result.current.configError).toBeNull();
     expect(result.current.chatConfig?.chat.name).toBe('B config');
     expect(conversations$.get('B')?.chatConfig.peek()?.chat.name).toBe('B config');
+  });
+
+  it('waits for the API connection instead of latching a not-connected error', async () => {
+    const getChatConfig = jest.fn(() => Promise.resolve(makeConfig('C config')));
+    const isConnected$ = observable(false);
+    mockedUseApi.mockReturnValue({ api: { getChatConfig } as never, isConnected$ } as never);
+    conversations$.set(
+      new Map([['C', observable({ id: 'C', data: { id: 'C', log: [] } })]]) as never
+    );
+
+    const { result } = renderHook(() => useConversationSettings('C'));
+
+    expect(getChatConfig).not.toHaveBeenCalled();
+    expect(result.current.configError).toBeNull();
+
+    act(() => {
+      isConnected$.set(true);
+    });
+
+    await waitFor(() => expect(result.current.chatConfig?.chat.name).toBe('C config'));
+    expect(getChatConfig).toHaveBeenCalledTimes(1);
+    expect(result.current.configError).toBeNull();
   });
 });
