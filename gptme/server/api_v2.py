@@ -106,8 +106,8 @@ from ..logmanager.metadata import (
 from ..message import Message
 from ..prompt_queue import (
     PromptQueueError,
+    append_steer_prompts,
     drain_prompt_queue,
-    drain_steer_prompts,
     queue_prompt,
 )
 from ..tools import get_toolchain, get_tools, init_tools
@@ -3130,7 +3130,7 @@ def api_conversation_post(conversation_id: str):
         else:
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
-            for steered in drain_steer_prompts(logdir, branch=log.current_branch):
+            def _append_steered(steered: Message) -> None:
                 steered = log.append(steered)
                 SessionManager.add_event(
                     conversation_id,
@@ -3139,6 +3139,8 @@ def api_conversation_post(conversation_id: str):
                         "message": msg2dict(steered, log.workspace, log.logdir),
                     },
                 )
+
+            append_steer_prompts(logdir, _append_steered, branch=log.current_branch)
             msg = log.append(msg)
 
             # Notify all sessions that a new message was added

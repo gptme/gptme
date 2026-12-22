@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from .message import Message, MessageMetadata
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -182,19 +182,26 @@ def _write_parked_lines(
                 if line.strip()
             ]
         lines = new_lines + existing if prepend else existing + new_lines
-        # Publish only a complete replacement: ENOSPC during parking must not
-        # truncate prompts that were already durable. Keep the stable lock
-        # held across staging and rename so concurrent appenders stay ordered.
-        fd, name = tempfile.mkstemp(prefix=".prompt-queue-", dir=logdir)
-        staged = Path(name)
-        try:
-            os.close(fd)
-            staged.write_text(
-                "\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape"
-            )
-            staged.replace(queue_path)
-        finally:
-            staged.unlink(missing_ok=True)
+        _replace_queue(logdir, queue_path, lines)
+
+
+def _replace_queue(logdir: Path, queue_path: Path, lines: list[str]) -> None:
+    """Publish only a complete replacement of the queue file.
+
+    ENOSPC while rewriting must not truncate prompts that were already durable.
+    The caller holds the queue lock across staging and rename so concurrent
+    appenders stay ordered.
+    """
+    fd, name = tempfile.mkstemp(prefix=".prompt-queue-", dir=logdir)
+    staged = Path(name)
+    try:
+        os.close(fd)
+        staged.write_text(
+            "\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape"
+        )
+        staged.replace(queue_path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def queue_prompt(
@@ -278,6 +285,28 @@ def drain_steer_prompts(
     return _drain_prompts(logdir, max_items, branch=branch, kind="steer")
 
 
+def append_steer_prompts(
+    logdir: Path, append: Callable[[Message], object], *, branch: str = "main"
+) -> int:
+    """Drain steer prompts for branch and pass each to ``append``.
+
+    If ``append`` raises (e.g. the transcript write hits ENOSPC), the message it
+    failed on and every later one go back to the front of the queue before the
+    error propagates, so an accepted steer is never in neither place.
+    """
+    drained = drain_steer_prompts(logdir, branch=branch)
+    for index, message in enumerate(drained):
+        try:
+            append(message)
+        except BaseException:
+            try:
+                requeue_prompts(logdir, drained[index:], prepend=True)
+            except Exception:
+                logger.exception("Failed to requeue undelivered steer prompts")
+            raise
+    return len(drained)
+
+
 def drain_peer_prompts(logdir: Path, *, branch: str = "main") -> list[Message]:
     """Drain only peer messages for branch, whether regular or steering.
 
@@ -351,9 +380,7 @@ def _drain_prompts(
             drained.append(message)
 
         if remaining:
-            queue_path.write_text(
-                "\n".join(remaining) + "\n", encoding="utf-8", errors="surrogateescape"
-            )
+            _replace_queue(logdir, queue_path, remaining)
         else:
             queue_path.unlink(missing_ok=True)
         return drained

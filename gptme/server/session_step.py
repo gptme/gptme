@@ -35,7 +35,7 @@ from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
-from ..prompt_queue import drain_steer_prompts, get_prompt_queue_path
+from ..prompt_queue import append_steer_prompts, get_prompt_queue_path
 from ..telemetry import trace_function
 from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
@@ -557,8 +557,11 @@ def _reply_step_stopped(
 
 def _append_steer_prompts(manager: LogManager, session: ConversationSession) -> None:
     """Move queued steering messages into the log, in the order they were sent."""
-    for msg in drain_steer_prompts(manager.logdir, branch=manager.current_branch):
-        _append_and_notify(manager, session, msg)
+    append_steer_prompts(
+        manager.logdir,
+        lambda msg: _append_and_notify(manager, session, msg),
+        branch=manager.current_branch,
+    )
 
 
 def _keep_steer_prompts(
