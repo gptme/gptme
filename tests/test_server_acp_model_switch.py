@@ -31,6 +31,9 @@ class _Client:
         self._on_update = kwargs.get("on_update")
         self.set_model_calls: list[tuple[str, str]] = []
         self.prompts: list[str] = []
+        # Ordered ("model", id) / ("prompt", message) events, so the test can
+        # tell which model was active when each prompt was sent.
+        self.events: list[tuple[str, str]] = []
 
     async def __aenter__(self):
         return self
@@ -43,9 +46,11 @@ class _Client:
 
     async def set_session_model(self, session_id: str, model_id: str) -> None:
         self.set_model_calls.append((session_id, model_id))
+        self.events.append(("model", model_id))
 
     async def prompt(self, session_id, message, max_tokens=None):
         self.prompts.append(message)
+        self.events.append(("prompt", message))
         return SimpleNamespace(output=[SimpleNamespace(text=f"echo:{message}")])
 
     def set_on_update(self, on_update):
@@ -108,8 +113,12 @@ def test_acp_step_model_switch_reaches_the_agent(monkeypatch, client):
     assert session.acp_runtime is not None
     assert session.acp_runtime.model == "openai/gpt-4o"
 
-    # ...but the ACP agent only ever heard about the first model.
-    calls = [call for c in created for call in c.set_model_calls]
-    assert ("sess-1", "openai/gpt-4o") in calls, (
-        f"second turn ran on the old model; set_session_model calls: {calls}"
-    )
+    # The ACP agent heard about the switch *before* the second prompt was sent,
+    # and both prompts ran, so each turn ran on the model its step requested.
+    events = [e for c in created for e in c.events]
+    assert events == [
+        ("model", "openai/gpt-4o-mini"),
+        ("prompt", "first"),
+        ("model", "openai/gpt-4o"),
+        ("prompt", "second"),
+    ], events
