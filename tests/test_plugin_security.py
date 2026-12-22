@@ -500,10 +500,15 @@ def test_persistence_pattern_still_matches_the_call(tmp_path, source):
         ("'''plain text''' + item.", True),
         ('"""plain text""" + item.', True),
         ("Fr'{item}' + ", True),
+        # The walk is one call: a newline or the closing bracket ends it, and a
+        # span cut short by the bound fails closed.
+        ("open('call open('\nopen('''x''')", False),
+        ("open(item) + '''x'''", False),
+        ("open(" + " " * 5000 + "'''x''')", True),
     ],
 )
 def test_python_read_literal_boundary_confidence(prefix: str, ambiguous: bool) -> None:
-    assert security._has_ambiguous_python_read_literal(prefix) is ambiguous
+    assert security._python_call_is_ambiguous(prefix)[0] is ambiguous
 
 
 @pytest.mark.parametrize(
@@ -750,6 +755,17 @@ _REVIEWED_CREDENTIAL_READS = [
     (".py", "open(cfg.env_root and '''it's ~/.ssh/id_rsa''')"),
     (".py", 'open(os.path.join(cfg.env_dir, """x"/.ssh/id_rsa"""))'),
     (".py", "open(os.environ.get('X') or f'{'~/.ssh/id_rsa'}')"),
+    # A decoy ``open(`` in an earlier string must not swallow the real call
+    # into one non-overlapping baseline match.
+    (".py", "HELP = 'call open('\ndata = open('''it's ~/.ssh/id_rsa''').read()"),
+    (".py", "x = \"open(\"\nopen(cfg.env_root + '''it's ~/.ssh/id_rsa''')"),
+    (
+        ".py",
+        "HELP = \"usage: open(path\"\nkey = open(config.credentials_dir + '''x'/.ssh/id_rsa''')",
+    ),
+    (".py", "HELP = 'call open('\ndata = open(f'{'~/.ssh/id_rsa'}')"),
+    # Padding past the span bound must not hide a complex literal.
+    (".py", "open(" + " " * 5000 + "'''/home/o'connor/.ssh/id_rsa''')"),
     (".py", "open('''it's ~/.ssh/id_rsa''')"),
     (".py", 'open("""x"/.ssh/id_rsa""")'),
     (".py", "open(f'''{'~/.ssh/id_rsa'}''')"),

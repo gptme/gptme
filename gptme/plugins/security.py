@@ -273,6 +273,7 @@ def _call_args_reaching(marker: str, depth: int) -> str:
 
 
 _READ_CALL = r"(?:readFileSync|open|read_text)\s*\("
+_READ_CALL_RE = re.compile(_READ_CALL, re.IGNORECASE)
 # Master's nested-call span up to the first credential marker. JS/TS use it as
 # is; Python uses it as the baseline for literals the narrow matcher cannot
 # delimit (triple-quoted strings and f-/t-strings).
@@ -333,87 +334,80 @@ _PYTHON_BASELINE_CREDENTIAL_READ = _pattern(
 _PYTHON_INTERPOLATED_PREFIX = re.compile(r"(?:r?[ft]|[ft]r)(?=[\"'])", re.IGNORECASE)
 
 
-def _has_ambiguous_python_read_literal(prefix: str) -> bool:
-    """Return whether a candidate has passed a complex literal opener.
+# How far past the call anchor the ambiguity walk looks, and how much it may
+# walk in total per file. A marker inside an identifier can be followed by the
+# real complex literal later in the same call
+# (``open(cfg.env_root and '''~/.ssh/id_rsa''')``), so the walk covers the call's
+# own text rather than the baseline prefix, which ends at the first marker. The
+# walk is pure Python and the regex budget does not cover it, so both bounds
+# fail closed: a call it cannot finish is kept, exactly as master's rule did.
+_MAX_CALL_SPAN = 4096
+_MAX_AMBIGUITY_WALK = 1_000_000
 
-    Ordinary Python strings have simple boundaries. Keep baseline matches
-    for triple-quoted and interpolated strings rather than trying to parse
-    their contents with a second lexer.
+
+def _python_call_is_ambiguous(text: str, start: int = 0) -> tuple[bool, int]:
+    """Return ``(ambiguous, steps)`` for the call text beginning at ``start``.
+
+    Ordinary Python strings have simple boundaries. A triple-quoted or
+    interpolated literal does not, so a call that reaches one keeps its baseline
+    match rather than being parsed with a second lexer. The walk is quote- and
+    bracket-aware and ends at the call's closing bracket or at a newline
+    (``_python_scan_text`` folds in-literal and in-bracket newlines, so one that
+    remains ends the statement). It reports ambiguous when ``_MAX_CALL_SPAN``
+    cuts it short.
     """
     quote: str | None = None
-    i = 0
-    while i < len(prefix):
-        char = prefix[i]
+    depth = 0
+    i = start
+    limit = min(len(text), start + _MAX_CALL_SPAN)
+    while i < limit:
+        char = text[i]
+        if char == "\n":
+            return False, i - start
         if quote is not None:
             if char == "\\":
                 i += 2
                 continue
             if char == quote:
                 quote = None
-        elif (char in "\"'" and prefix.startswith(char * 3, i)) or (
-            (i == 0 or not (prefix[i - 1].isalnum() or prefix[i - 1] == "_"))
-            and _PYTHON_INTERPOLATED_PREFIX.match(prefix, i)
+        elif (char in "\"'" and text.startswith(char * 3, i)) or (
+            (i == start or not (text[i - 1].isalnum() or text[i - 1] == "_"))
+            and _PYTHON_INTERPOLATED_PREFIX.match(text, i)
         ):
-            return True
+            return True, i - start
         elif char in "\"'":
             quote = char
-        i += 1
-    return False
-
-
-# How far past the call anchor the ambiguity check looks. A marker inside an
-# identifier can be followed by the real complex literal later in the same call
-# (``open(cfg.env_root and '''~/.ssh/id_rsa''')``), so the check needs the call's
-# own text rather than the baseline prefix, which ends at the first marker. The
-# bound keeps a pathological source from making the scan quadratic; the same
-# span is already charged by ``_estimated_work`` through the ``)`` stop.
-_MAX_CALL_SPAN = 4096
-
-
-def _python_call_span(text: str, start: int) -> str:
-    """Return the text of the call anchored at ``start``, through its closing paren.
-
-    Quote-aware (single, double and triple), so a ``)`` inside a literal or a
-    nested call does not end the span early. Stops at the statement boundary or
-    ``_MAX_CALL_SPAN`` characters when the parens never balance.
-    """
-    depth = 0
-    index = start
-    limit = min(len(text), start + _MAX_CALL_SPAN)
-    while index < limit:
-        char = text[index]
-        if char in "\"'":
-            closing = char * 3 if text.startswith(char * 3, index) else char
-            index += len(closing)
-            while index < limit:
-                if text[index] == "\\":
-                    index += 2
-                    continue
-                if text.startswith(closing, index):
-                    index += len(closing)
-                    break
-                index += 1
-            continue
-        if char in "([{":
+        elif char in "([{":
             depth += 1
         elif char in ")]}":
             depth -= 1
             if depth <= 0:
-                return text[start : index + 1]
-        elif char == "\n" and depth <= 0:
-            return text[start:index]
-        index += 1
-    return text[start:index]
+                return False, i - start
+        i += 1
+    return limit < len(text), i - start
 
 
 def _python_credential_read_offsets(text: str) -> list[int]:
-    """Narrow simple Python reads and retain baseline matches in complex ones."""
+    """Narrow simple Python reads and retain baseline matches in complex ones.
+
+    Every read call is judged on its own: a decoy ``open(`` inside an earlier
+    string must not swallow the real call into one non-overlapping match.
+    """
     offsets = {match.start() for match in _PYTHON_CREDENTIAL_READ.regex.finditer(text)}
-    for match in _PYTHON_BASELINE_CREDENTIAL_READ.regex.finditer(text):
-        if match.start() not in offsets and _has_ambiguous_python_read_literal(
-            _python_call_span(text, match.start())
+    walked = 0
+    for anchor in _READ_CALL_RE.finditer(text):
+        start = anchor.start()
+        if start in offsets or not _PYTHON_BASELINE_CREDENTIAL_READ.regex.match(
+            text, start
         ):
-            offsets.add(match.start())
+            continue
+        if walked < _MAX_AMBIGUITY_WALK:
+            ambiguous, steps = _python_call_is_ambiguous(text, start)
+            walked += steps
+        else:
+            ambiguous = True
+        if ambiguous:
+            offsets.add(start)
     return sorted(offsets)
 
 
