@@ -129,41 +129,64 @@ def discover_plugins(
 
         logger.debug(f"Searching for plugins in: {search_path}")
 
-        # Strategy 1: Check if path itself is a plugin
-        if _is_plugin_dir(search_path):
-            plugin = _load_plugin(search_path)
-            if plugin:
-                plugins.append(plugin)
-                logger.debug(f"Discovered plugin: {plugin.name}")
-            continue
-
-        # Strategy 2: Check for src/ layout (pyproject.toml + src/ directory)
-        if (search_path / "pyproject.toml").exists() and (search_path / "src").exists():
-            logger.debug(f"Detected src/ layout in {search_path}")
-            for package in _src_layout_packages(search_path):
-                plugin = _load_plugin(package)
-                if plugin:
-                    plugin.tool_modules = _src_package_tool_modules(package, plugin)
-                    plugins.append(plugin)
-                    logger.debug(f"Discovered plugin: {plugin.name}")
-            continue
-
-        # Strategy 3: Search for plugin directories in the path
-        for plugin_dir in search_path.iterdir():
-            if not plugin_dir.is_dir():
-                continue
-            plugin = None
-            if _is_plugin_dir(plugin_dir):
-                plugin = _load_plugin(plugin_dir)
-            elif _is_src_layout_plugin(plugin_dir):
-                # src-layout pip package (e.g. gptme-tts with src/gptme_tts/)
-                plugin = _load_src_layout_plugin(plugin_dir)
-            if plugin:
-                plugins.append(plugin)
-                logger.debug(f"Discovered plugin: {plugin.name}")
+        try:
+            plugins.extend(_discover_plugins_in(search_path))
+        except OSError as e:
+            # A directory can be stat-able but not searchable (mode 000, no
+            # execute bit): os.path.exists/isdir succeed on the directory
+            # itself, while listing it or stat-ing a child raises EACCES.
+            logger.warning(
+                f"Plugin search path is not readable, skipping: {search_path} ({e})"
+            )
 
     # Cache for subsequent calls
     _plugin_cache[cache_key] = plugins
+    return plugins
+
+
+def _discover_plugins_in(search_path: Path) -> list[Plugin]:
+    """Discover plugins inside one configured search path.
+
+    The caller has already checked that ``search_path`` exists and is a
+    directory. Raises ``OSError`` (e.g. ``EACCES``) if the path or one of its
+    children cannot be searched; the caller skips such a path with a warning
+    instead of aborting startup.
+    """
+    plugins: list[Plugin] = []
+
+    # Strategy 1: Check if path itself is a plugin
+    if _is_plugin_dir(search_path):
+        plugin = _load_plugin(search_path)
+        if plugin:
+            plugins.append(plugin)
+            logger.debug(f"Discovered plugin: {plugin.name}")
+        return plugins
+
+    # Strategy 2: Check for src/ layout (pyproject.toml + src/ directory)
+    if (search_path / "pyproject.toml").exists() and (search_path / "src").exists():
+        logger.debug(f"Detected src/ layout in {search_path}")
+        for package in _src_layout_packages(search_path):
+            plugin = _load_plugin(package)
+            if plugin:
+                plugin.tool_modules = _src_package_tool_modules(package, plugin)
+                plugins.append(plugin)
+                logger.debug(f"Discovered plugin: {plugin.name}")
+        return plugins
+
+    # Strategy 3: Search for plugin directories in the path
+    for plugin_dir in search_path.iterdir():
+        if not plugin_dir.is_dir():
+            continue
+        plugin = None
+        if _is_plugin_dir(plugin_dir):
+            plugin = _load_plugin(plugin_dir)
+        elif _is_src_layout_plugin(plugin_dir):
+            # src-layout pip package (e.g. gptme-tts with src/gptme_tts/)
+            plugin = _load_src_layout_plugin(plugin_dir)
+        if plugin:
+            plugins.append(plugin)
+            logger.debug(f"Discovered plugin: {plugin.name}")
+
     return plugins
 
 

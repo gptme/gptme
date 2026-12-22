@@ -73,6 +73,38 @@ def test_plugin_config_keeps_dedup_after_unresolvable_entry(bad_paths, tmp_path)
     assert len(paths) == 3
 
 
+@pytest.mark.parametrize("kind", ["direct", "child"])
+def test_discover_plugins_skips_unreadable_dir(tmp_path, kind):
+    """A configured dir that stats fine but cannot be searched must not raise.
+
+    ``[plugins] paths`` pointing at a mode-000 directory passes
+    ``os.path.exists``/``isdir``; the follow-up stat of ``__init__.py`` (or
+    ``iterdir()``) raises ``PermissionError`` on Python < 3.14.
+    """
+    import os
+
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("permission bits are not enforced here")
+
+    if kind == "direct":
+        blocked = tmp_path / "blocked"
+        blocked.mkdir()
+        (blocked / "__init__.py").write_text("")
+        search_path = blocked
+    else:
+        search_path = tmp_path / "plugins"
+        search_path.mkdir()
+        blocked = search_path / "blocked"
+        blocked.mkdir()
+        (blocked / "__init__.py").write_text("")
+
+    blocked.chmod(0)
+    try:
+        assert discover_plugins([search_path]) == []
+    finally:
+        blocked.chmod(0o700)
+
+
 def test_project_files_glob_skips_symlink_loop(tmp_path):
     """A glob matching a symlink loop must skip it, not raise from f.resolve()."""
     from gptme.prompts.workspace import prompt_workspace
