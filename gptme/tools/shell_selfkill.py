@@ -253,8 +253,86 @@ def _decode_word(node: Node) -> str:
     return parts[0] if len(parts) == 1 else _unquote(text)
 
 
+# Characters after which an unquoted `#` starts a comment (bash: start of word).
+_WORD_BREAK = " \t\n;|&()<>"
+
+
+def _strip_line_continuations(cmd: str) -> str:
+    """Delete bash line continuations (backslash + newline) the way bash does.
+
+    Outside quotes and inside double quotes bash removes the pair before it
+    splits words, so ``ki\\<newline>ll 2`` runs ``kill 2``. Inside single quotes
+    and ``$'...'`` the pair is literal and stays, and bash does not splice lines
+    inside a comment. A command containing a here-document is left untouched:
+    the body's rules depend on whether the delimiter is quoted, so we do not
+    guess (and the body is not a command line anyway).
+    """
+    out: list[str] = []
+    i, n = 0, len(cmd)
+    quote: str | None = None  # None, "'", '"', or "ansi"
+    prev = ""  # last character emitted, to spot the start of a comment
+    while i < n:
+        c = cmd[i]
+        if quote == "'":
+            out.append(c)
+            if c == "'":
+                quote = None
+            prev = c
+            i += 1
+        elif quote == "ansi":
+            if c == "\\" and i + 1 < n:
+                out.append(cmd[i : i + 2])
+                prev = cmd[i + 1]
+                i += 2
+                continue
+            out.append(c)
+            if c == "'":
+                quote = None
+            prev = c
+            i += 1
+        elif quote is None and c == "#" and (i == 0 or prev in _WORD_BREAK):
+            # A comment runs to the end of the line; bash does not splice it.
+            end = cmd.find("\n", i)
+            if end == -1:
+                out.append(cmd[i:])
+                break
+            out.append(cmd[i : end + 1])
+            prev = "\n"
+            i = end + 1
+        elif quote is None and c == "<" and cmd[i + 1 : i + 2] == "<":
+            if cmd[i + 2 : i + 3] != "<":  # `<<<` is a here-string, not a heredoc
+                return cmd
+            out.append(cmd[i : i + 3])
+            prev = "<"
+            i += 3
+        elif c == "\\" and i + 1 < n:
+            if cmd[i + 1] == "\n":
+                i += 2  # line continuation: drop the pair
+                continue
+            out.append(cmd[i : i + 2])
+            prev = cmd[i + 1]
+            i += 2
+        elif c == "$" and quote is None and cmd[i + 1 : i + 2] == "'":
+            out.append("$'")
+            quote = "ansi"
+            prev = "'"
+            i += 2
+        else:
+            if c == "'" and quote is None:
+                quote = "'"
+            elif c == '"':
+                quote = None if quote == '"' else '"'
+            out.append(c)
+            prev = c
+            i += 1
+    return "".join(out)
+
+
 def find_self_kill(cmd: str) -> str | None:
     """Return a refusal message if ``cmd`` runs a ``kill`` that hits gptme."""
+    # Bash removes line continuations before splitting words, so a word can be
+    # split across lines (`ki\<newline>ll` is `kill`). Normalize first.
+    cmd = _strip_line_continuations(cmd)
     # Cheap prefilter. Quotes and backslashes can split the word (`k'i'll`), and
     # an ANSI-C string can spell it (`$'\\x6b'ill`).
     if "kill" not in re.sub(r"[\\'\"]", "", cmd) and "$'" not in cmd:
