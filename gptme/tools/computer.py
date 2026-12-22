@@ -312,14 +312,16 @@ _WARNED_ENV_VALUES: set[tuple[str, str]] = set()
 
 
 def _get_env_resolution(default_width: int, default_height: int) -> tuple[int, int]:
-    """WIDTH/HEIGHT from the env, or the default pair if either is unusable.
+    """WIDTH/HEIGHT from the env, or the default pair if either is invalid.
 
     WIDTH/HEIGHT are generic names other tools export, so a non-numeric or
-    non-positive value must not crash. Both dimensions fall back together:
-    pairing one user value with one default would distort the aspect ratio
-    (and scale x and y differently when clicking).
+    non-positive value must not crash. If either value is invalid, both
+    dimensions fall back together: pairing one user value with one default
+    would scale x and y differently when clicking. An *unset* variable keeps
+    its default, so exporting only WIDTH still selects that API width.
     """
     values: dict[str, int] = {}
+    invalid = False
     for name, default in (("WIDTH", default_width), ("HEIGHT", default_height)):
         raw = os.getenv(name)
         if raw is None:
@@ -330,6 +332,7 @@ def _get_env_resolution(default_width: int, default_height: int) -> tuple[int, i
         except ValueError:
             value = 0
         if value <= 0:
+            invalid = True
             if (name, raw) not in _WARNED_ENV_VALUES:
                 _WARNED_ENV_VALUES.add((name, raw))
                 logger.warning(
@@ -339,8 +342,10 @@ def _get_env_resolution(default_width: int, default_height: int) -> tuple[int, i
                     default_width,
                     default_height,
                 )
-            return default_width, default_height
-        values[name] = value
+        else:
+            values[name] = value
+    if invalid:
+        return default_width, default_height
     return values["WIDTH"], values["HEIGHT"]
 
 

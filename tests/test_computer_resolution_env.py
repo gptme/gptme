@@ -11,7 +11,7 @@ from gptme.tools.computer import _get_api_resolution, computer
 
 @pytest.fixture(autouse=True)
 def _clear_env_warnings():
-    warned = getattr(computer_mod, "_WARNED_ENV_VALUES", set())
+    warned = computer_mod._WARNED_ENV_VALUES
     warned.clear()
     yield
     warned.clear()
@@ -43,16 +43,37 @@ def test_api_resolution_falls_back_both_dimensions(_mock_display, env):
 
 
 @mock.patch("gptme.tools.computer._get_display_resolution", return_value=(1920, 1080))
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({"WIDTH": "800"}, (800, 768)),
+        ({"HEIGHT": "600"}, (1366, 600)),
+    ],
+)
+def test_api_resolution_honours_one_explicit_dimension(
+    _mock_display, monkeypatch, env, expected
+):
+    """Only an *invalid* value resets the pair; an unset one keeps its default."""
+    monkeypatch.delenv("WIDTH", raising=False)
+    monkeypatch.delenv("HEIGHT", raising=False)
+    with mock.patch.dict("os.environ", env):
+        assert _get_api_resolution() == expected
+
+
+@mock.patch("gptme.tools.computer._get_display_resolution", return_value=(1920, 1080))
 def test_invalid_env_warns_once(_mock_display, caplog):
-    """Repeated polls must not log the same invalid WIDTH on every frame."""
+    """Repeated polls must not log the same invalid value on every frame."""
     with (
         mock.patch.dict("os.environ", {"WIDTH": "", "HEIGHT": "wide"}),
         caplog.at_level(logging.WARNING, logger=computer_mod.logger.name),
     ):
         assert _get_api_resolution() == (1366, 768)
+        first = [r for r in caplog.records if "Ignoring invalid" in r.getMessage()]
         assert _get_api_resolution() == (1366, 768)
-    warnings = [r for r in caplog.records if "Ignoring invalid" in r.getMessage()]
-    assert len(warnings) == 1
+        second = [r for r in caplog.records if "Ignoring invalid" in r.getMessage()]
+    # One warning per invalid variable, and none repeated on the second poll.
+    assert len(first) == 2
+    assert len(second) == len(first)
 
 
 @mock.patch("gptme.tools.computer.get_transport", return_value=None)
@@ -71,6 +92,10 @@ def test_computer_action_ignores_invalid_width_height_env(
     """
     with mock.patch.dict("os.environ", {"WIDTH": "", "HEIGHT": "wide"}):
         assert computer("mouse_move", coordinate=(10, 10)) is None
+    # 10,10 in the default 1366x768 API space maps to 14,14 on the 1920x1080
+    # display; a wrong (e.g. 800x800) fallback would produce 24,14.
+    _mock_xdotool.assert_called_once()
+    assert "mousemove --sync 14 14" in _mock_xdotool.call_args.args[0]
 
 
 @mock.patch("gptme.tools.computer._get_display_resolution", return_value=(1920, 1080))
