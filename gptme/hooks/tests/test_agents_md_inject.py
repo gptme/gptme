@@ -1657,6 +1657,7 @@ class TestLoadedFilesIsolatedBetweenConversations:
     def test_step_worker_starts_without_inherited_set(self):
         import contextvars
 
+        pytest.importorskip("flask")  # session_step imports the server stack
         from gptme.server.session_step import _run_with_fresh_loaded_files
 
         _loaded_agent_files_var.set({"/leftover/from/another/conversation/AGENTS.md"})
