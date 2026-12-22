@@ -2994,16 +2994,14 @@ def api_conversation_put(conversation_id: str):
             file_paths = validated_files
         msgs.append(Message(role, content, timestamp=timestamp, files=file_paths))
 
-    log = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
-    log.write()
-
-    # Do not snapshot user/project MCP into the conversation config.toml:
-    # that copied global env/headers secrets onto disk (#5467). Config.mcp
-    # already merges those layers at runtime, so omitted chat.mcp follows
-    # rotations. Explicit request mcp is still persisted above.
-
-    # Save the chat config
-    chat_config.save()
+    # Do not snapshot user/project MCP into config.toml: it copied global secrets
+    # onto disk (#5467); Config.mcp merges them at runtime. Request mcp is kept.
+    try:  # A leftover logdir would turn every retry into 409 (#6171).
+        LogManager.load(logdir=logdir, initial_msgs=msgs, create=True).write()
+        chat_config.save()
+    except BaseException:
+        shutil.rmtree(logdir, ignore_errors=True)
+        raise
 
     # Create a session for this conversation
     session = SessionManager.create_session(conversation_id)
