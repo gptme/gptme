@@ -362,8 +362,13 @@ class ChatConfig:
                 raise ValueError(
                     f"chat.{field_name} must be a number, got {type(val).__name__}"
                 )
-            if val is not None and not math.isfinite(val):
-                raise ValueError(f"chat.{field_name} must be finite, got {val}")
+            if val is not None:
+                try:
+                    finite = math.isfinite(val)
+                except OverflowError:  # int too large for a float
+                    finite = False
+                if not finite:
+                    raise ValueError(f"chat.{field_name} must be finite")
         # Same for non-numeric scalars: a hand-edited `tools = "shell"` or
         # `model = 5` used to load as-is and then crash later (iterating the
         # string as tool names "s", "h", ...; AttributeError on an int model).

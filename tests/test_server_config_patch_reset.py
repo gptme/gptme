@@ -92,6 +92,7 @@ def test_patch_without_env_keeps_env(client: FlaskClient) -> None:
         '{"chat": {"temperature": NaN}}',
         '{"chat": {"top_p": Infinity}}',
         '{"chat": {"top_p": false}}',
+        '{"chat": {"temperature": 1' + "0" * 400 + "}}",
     ],
 )
 def test_patch_rejects_bool_and_non_finite_sampling(
