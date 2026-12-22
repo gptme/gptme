@@ -113,3 +113,47 @@ def test_put_rejects_invalid_body_without_allocating_lock(
 
     assert resp.status_code == 400, resp.get_json()
     assert conversation_id not in SessionManager._conversation_locks
+
+
+def test_put_resolves_log_workspace_after_old_logdir_is_removed(
+    client: FlaskClient, tmp_path
+):
+    # A PUT queued behind a DELETE parses its body while the old logdir still
+    # exists. If that logdir's ``workspace`` links to an external project,
+    # resolving "@log" at parse time captures the external path and the new
+    # conversation would run its tools in the old project.
+    import shutil
+
+    from gptme.config import ChatConfig
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = f"test-put-log-ws-{random.randint(0, 10**9)}"
+    old_logdir = get_logs_dir() / conversation_id
+    external = tmp_path / "external-project"
+    external.mkdir()
+    old_logdir.mkdir(parents=True)
+    (old_logdir / "workspace").symlink_to(external)
+
+    real_lock = SessionManager.conversation_lock(conversation_id)
+
+    class DeleteFinishesFirst:
+        # The DELETE holding the lock removes the logdir before releasing it.
+        def __enter__(self):
+            real_lock.acquire()
+            shutil.rmtree(old_logdir)
+
+        def __exit__(self, *exc):
+            real_lock.release()
+
+    with unittest.mock.patch.object(
+        SessionManager, "conversation_lock", lambda cid: DeleteFinishesFirst()
+    ):
+        resp = client.put(
+            f"/api/v2/conversations/{conversation_id}",
+            json={"prompt": "You are an AI assistant for testing."},
+        )
+
+    assert resp.status_code == 200, resp.get_json()
+    saved = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
+    assert saved.workspace == (get_logs_dir() / conversation_id / "workspace").resolve()
+    assert saved.workspace != external.resolve()

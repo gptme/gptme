@@ -2766,6 +2766,9 @@ class _ConversationCreate(NamedTuple):
         tuple[Literal["system", "user", "assistant"], str, datetime, list[str]]
     ]
     prompt: str
+    # The request asked for the default "@log" workspace, which is resolved
+    # under the conversation lock (see _create_conversation).
+    workspace_is_log: bool = False
 
 
 def _parse_conversation_create(
@@ -2872,6 +2875,7 @@ def _parse_conversation_create(
     if not isinstance(config_dict["chat"], dict):
         return flask.jsonify({"error": "'config.chat' must be an object"}), 400
     config_dict["chat"].setdefault("workspace", "@log")
+    config_raw_workspace_is_log = config_dict["chat"]["workspace"] == "@log"
     if type_error := _validate_chat_config_types(config_dict["chat"]):
         return flask.jsonify({"error": type_error}), 400
     # A new conversation starts at Ask: session approval is granted per
@@ -2903,7 +2907,13 @@ def _parse_conversation_create(
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
 
-    return _ConversationCreate(request_config, auto_confirm, validated_msgs, prompt)
+    return _ConversationCreate(
+        request_config,
+        auto_confirm,
+        validated_msgs,
+        prompt,
+        workspace_is_log=config_raw_workspace_is_log,
+    )
 
 
 def _create_conversation(
@@ -2911,7 +2921,7 @@ def _create_conversation(
 ) -> flask.Response | tuple[flask.Response, int]:
     """Create a conversation; the caller holds its conversation lock."""
     logdir = get_logs_dir() / conversation_id
-    request_config, auto_confirm, validated_msgs, prompt = req
+    request_config, auto_confirm, validated_msgs, prompt, workspace_is_log = req
 
     # Create the log directory atomically to avoid TOCTOU race
     try:
@@ -2921,6 +2931,11 @@ def _create_conversation(
             flask.jsonify({"error": f"Conversation already exists: {conversation_id}"}),
             409,
         )
+    if workspace_is_log:
+        # Resolve "@log" now that the id is ours and its logdir is fresh. Parsing
+        # ran before the lock, when a conversation being deleted could still own
+        # logdir/workspace as a link to an external project.
+        request_config.workspace = (logdir / "workspace").resolve()
     # A reused id (e.g. a logdir removed outside the server) starts at Ask.
     clear_approval_policy(conversation_id)
 
