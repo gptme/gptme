@@ -72,6 +72,13 @@ POSITIONAL_REFUSED = [
     """sh -c 'if true; then set "$2"; fi; echo "$1"' _ ok "$API_KEY\"""",
     """sh -c 'f() { echo "$1"; }; f "$2"' _ ok "$API_KEY\"""",
     """bash -c 'function f { echo "$1"; }; f "$2"' _ ok "$API_KEY\"""",
+    # zsh `$argv` is the positional list; `command`/`builtin`/`eval` and a spaced
+    # `f ( )` do not hide a rebind.
+    """zsh -c 'echo $argv' _ "$API_KEY\"""",
+    """zsh -c 'echo ${argv[1]}' _ x "$API_KEY\"""",
+    """sh -c 'command shift; echo "$1"' _ ok "$API_KEY\"""",
+    """sh -c 'builtin set -- "$2"; echo "$1"' _ ok "$API_KEY\"""",
+    """sh -c 'f ( ) { echo "$1"; }; f "$2"' _ ok "$API_KEY\"""",
     # Modifier text must not turn into a comment that hides a later expansion.
     """sh -c 'echo ${1#prefix} "$2"' _ "$HOME" "$API_KEY\"""",
     """sh -c 'echo ${1%suffix} "$2"' _ "$HOME" "$API_KEY\"""",

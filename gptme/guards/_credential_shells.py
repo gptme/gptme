@@ -792,7 +792,8 @@ def _csh_split(text: str) -> tuple[list[str] | None, bool]:
 
 
 # `$1`, `${1}`, and the head of `${1:-x}`; the modifier is read by `_substitute`.
-_POSITIONAL = re.compile(r"\$(?:\{([0-9]+|[@*])|([0-9@*]))")
+# zsh `$argv` / `${argv[2]}` is the whole positional list, read like `$@`.
+_POSITIONAL = re.compile(r"\$(?:\{([0-9]+|[@*]|argv\b)|([0-9@*]|argv\b))")
 # Every variable an operand names, including one nested in a default:
 # `${UNSET:-$API_KEY}` yields both names. `${NAME:+word}` is a presence check
 # that prints `word`, not the value, so the braced form skips it (as
@@ -801,15 +802,16 @@ _VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)(?!\w|:?\+)|([A-Za-z_]\w*))")
 
 
 # A script that renumbers or rebinds its positionals: `shift; echo "$1"`,
-# `set -- "$2"; echo "$1"`, `set "$2"` (any non-option word), zsh `$argv`, or a
-# function whose body reads the positionals of its own call (`f() { echo "$1"; }`).
+# `set -- "$2"; echo "$1"`, `set "$2"` (any non-option word), zsh `argv=(...)`, or
+# a function whose body reads the positionals of its own call (`f() { echo "$1"; }`).
+# `command`, `builtin` and `eval` in front of the builtin do not hide it.
 # A loop that iterates them (`for a; do echo "$a"; done`) has no reference to
 # rewrite and stays unchecked. Only a command counts: `echo shift` prints a
 # word, it rebinds nothing, and `set -e` only changes an option.
 _REBINDS = re.compile(
-    r"(?:^|[;&|({!\n]|\b(?:then|do|else|if|elif|while|until)\s)\s*"
+    r"(?:^|[;&|({!\n]|\b(?:then|do|else|if|elif|while|until|command|builtin|eval)\s)\s*"
     r"(?:shift\b|set(?:\s+[-+][A-Za-z]+)*\s+(?:--?(?=\s|$|;)|[^\s;&|+-]))"
-    r"|\$\{?argv\b|\bargv\s*=|\(\)\s*[{(]|\bfunction\s+\w"
+    r"|\bargv\s*=|\(\s*\)\s*[{(]|\bfunction\s+\w"
 )
 
 
@@ -840,7 +842,7 @@ def _substitute(script: str, operands: list[str], any_operand: bool = False) -> 
                 end = len(script)
             rest = script[match.end() : end]
             end += 1
-        if any_operand and ref != "0" or ref in {"@", "*"}:
+        if any_operand and ref != "0" or ref in {"@", "*", "argv"}:
             value = " ".join(operands[1:])
         else:
             value = operands[int(ref)] if int(ref) < len(operands) else ""
