@@ -235,6 +235,8 @@ class ChatConfig:
 
     # A lenient read may serve metadata, but must never persist its defaults.
     _degraded: bool = False
+    # Why config.toml could not be read (path and parse error); named by save().
+    _load_failure: str | None = None
     env: dict = field(default_factory=dict)
     mcp: MCPConfig | None = None
     # Hostname allowlist for web tool access. None = unrestricted (default).
@@ -438,6 +440,7 @@ class ChatConfig:
             "_logdir",
             "_preserved",
             "_degraded",
+            "_load_failure",
             "agent",
             "env",
             "mcp",
@@ -595,7 +598,9 @@ class ChatConfig:
             logger.warning(f"Failed to load chat config from {chat_config_path}: {e}")
             # Keep _logdir unset so save() cannot overwrite an unreadable config
             # with defaults. The workspace is still safe for read-only recovery.
-            return cls(workspace=path.resolve())
+            config = cls(workspace=path.resolve())
+            config._load_failure = f"{path_with_tilde(chat_config_path)}: {e}"
+            return config
 
     @contextmanager
     def _workspace_transition(self) -> Iterator[None]:
@@ -723,6 +728,11 @@ class ChatConfig:
                 "or changing settings"
             )
         if not self._logdir:
+            if self._load_failure:
+                raise ValueError(
+                    f"Cannot save chat config; could not read {self._load_failure}. "
+                    "Repair config.toml before resuming or changing settings"
+                )
             raise ValueError("ChatConfig has no logdir set")
         self._logdir.mkdir(parents=True, exist_ok=True)
         chat_config_path = self._logdir / "config.toml"

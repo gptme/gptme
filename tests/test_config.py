@@ -1514,7 +1514,7 @@ def test_from_logdir_malformed_config_cannot_overwrite_source(tmp_path):
 
     assert config.workspace == logdir.resolve()
     assert config._logdir is None
-    with pytest.raises(ValueError, match="no logdir"):
+    with pytest.raises(ValueError, match="could not read"):
         config.save()
     assert config_path.read_bytes() == malformed
 
