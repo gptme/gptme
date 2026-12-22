@@ -482,7 +482,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   });
   const watchedRuns = useMemo(() => {
     const state = watched.current;
-    const scope = `${conversationId}:${logRevisionValue}:${logOffsetValue}`;
+    // Keys are absolute, so a window shift (loading older messages) keeps them.
+    const scope = `${conversationId}:${logRevisionValue}`;
     if (state.scope !== scope) {
       state.scope = scope;
       state.seen = null;
@@ -497,7 +498,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     state.seen = new Set(toolFolds.filter((fold) => fold.kind === 'unit').map((fold) => fold.key));
     state.groups = new Set(expandedGroups);
     return new Set(state.open);
-  }, [toolFolds, expandedGroups, conversationId, logRevisionValue, logOffsetValue]);
+  }, [toolFolds, expandedGroups, conversationId, logRevisionValue]);
   const toolFoldView = useMemo(
     () => resolveToolFolds(toolFolds, foldChoice, watchedRuns),
     [toolFolds, foldChoice, watchedRuns]
