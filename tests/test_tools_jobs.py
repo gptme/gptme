@@ -139,7 +139,9 @@ def test_legacy_control_naming_a_managed_job_gets_one_pointer_then_runs(
 
 
 @pytest.mark.usefixtures("jobs_reachable")
-@pytest.mark.parametrize("command", ["wait 1 2", "wait 1 2 3"])
+@pytest.mark.parametrize(
+    "command", ["wait 1 2", "wait 1 2 3", "wait 1 %2", "wait 1 $!"]
+)
 def test_legacy_wait_with_several_pids_is_plain_bash(monkeypatch, command):
     """`wait 1 2` is Bash waiting on two PIDs, not a timeout for job #1 (#6421 item 9)."""
     monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
