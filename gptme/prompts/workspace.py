@@ -927,8 +927,10 @@ def prompt_workspace(
     ):
         if not include_user_context and (
             not agent_file.resolve().is_relative_to(workspace_resolved)
-            # a workspace that is the home dir: ~/AGENTS.md is the user's file
-            or _agent_file_scope(agent_file).resolve() == Path.home().resolve()
+            # a workspace that is the home dir: ~/AGENTS.md is the user's file.
+            # Not keyed on the discovered path's scope: a ~/AGENTS.md link into
+            # the workspace is the only path discovery returns for that target.
+            or workspace_resolved == Path.home().resolve()
         ):
             continue  # an ancestor's file, such as ~/AGENTS.md
         try:

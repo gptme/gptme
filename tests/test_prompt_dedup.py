@@ -630,3 +630,36 @@ def test_prompt_workspace_unreadable_user_agent_file_keeps_other_instructions(
     assert {item for item in loaded if item.startswith("ch:")} == {
         f"ch:{_content_hash(project_rules)}"
     }
+
+
+def test_prompt_workspace_home_link_into_workspace_keeps_workspace_agents_md(
+    tmp_path, monkeypatch, requires_symlinks
+):
+    """~/AGENTS.md linking into the workspace must not hide the workspace's file.
+
+    Discovery returns one path per target. When the user authorises the link
+    target, the home alias is the path it returns, and the workspace's own path
+    is suppressed as a duplicate. include_user_context=False must still deliver
+    the workspace's instructions (gptme/gptme#5980).
+    """
+    from gptme.config import Config
+    from gptme.config.user import load_user_config
+    from gptme.prompts import prompt_workspace, workspace
+
+    fake_home = tmp_path / "home" / "user"
+    task = fake_home / "task"
+    task.mkdir(parents=True)
+    target = task / "AGENTS.md"
+    target.write_text("# Task rules — must load")
+    (task / "gptme.toml").write_text("[prompt]\nfiles = []\n")
+    (fake_home / "AGENTS.md").symlink_to(target)
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(f'[prompt]\nfiles = ["{target}"]\n')
+    config = Config(user=load_user_config(str(config_path)))
+    monkeypatch.setattr(workspace, "get_config", lambda: config)
+    monkeypatch.setattr(workspace, "config_path", str(config_path))
+
+    msgs = list(prompt_workspace(task, include_user_context=False))
+    assert "Task rules — must load" in "\n".join(m.content for m in msgs)
