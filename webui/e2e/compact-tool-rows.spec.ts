@@ -184,10 +184,7 @@ for (const width of [1280, 390]) {
     await expect(page.getByText('Ran command').filter({ hasText: 'echo d' })).toHaveCount(0);
     await units.first().click();
     await expect(page.getByText('Ran command').filter({ hasText: 'echo d' })).toBeVisible();
-    await run.click();
-    await expect(units).toHaveCount(0);
-
-    // Neither the rows nor the opened output may push the transcript sideways.
+    // Neither the rows nor the opened output (visible now) may push the transcript sideways.
     const overflow = await page
       .locator('[data-message-index]')
       .first()
@@ -197,6 +194,9 @@ for (const width of [1280, 390]) {
         return node ? node.scrollWidth - node.clientWidth : 0;
       });
     expect(overflow).toBeLessThanOrEqual(1);
+
+    await run.click();
+    await expect(units).toHaveCount(0);
   });
 }
 
