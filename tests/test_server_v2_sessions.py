@@ -3484,7 +3484,12 @@ class TestRerunEndpoint:
         manager.write()
         workspace = logdir / "workspace"
         workspace.mkdir(exist_ok=True)
-        ChatConfig(_logdir=logdir, workspace=workspace, name="First name").save()
+        ChatConfig(
+            _logdir=logdir,
+            workspace=workspace,
+            name="First name",
+            tool_format="markdown",
+        ).save()
 
         session = SessionManager.create_session(conversation_id)
         parser = MagicMock(return_value=iter(()))
@@ -3524,7 +3529,9 @@ class TestRerunEndpoint:
             assert response.get_json() == {
                 "error": "No tool uses found in the last assistant message"
             }
-            parser.assert_called_once_with(assistant_text, tool_format_override=None)
+            parser.assert_called_once_with(
+                assistant_text, tool_format_override="markdown"
+            )
 
     def test_rerun_previews_project_mcp_server(
         self, conv, client: FlaskClient, tmp_path: Path
