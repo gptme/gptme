@@ -196,9 +196,11 @@ export const useConversationSettings = (conversationId: string) => {
 
   // A config that arrived by another path (e.g. useConversation) supersedes an
   // earlier failed load; otherwise the panel keeps showing the stale error.
+  // Depend on configError too: both hooks may request the same config, and a
+  // failure that lands after the other path supplied it must not latch.
   useEffect(() => {
-    if (chatConfig) setConfigError(null);
-  }, [chatConfig]);
+    if (chatConfig && configError) setConfigError(null);
+  }, [chatConfig, configError]);
 
   // Load the chat config if it's not already loaded
   useEffect(() => {
@@ -221,6 +223,11 @@ export const useConversationSettings = (conversationId: string) => {
         })
         .catch((error) => {
           if (requestId !== loadRequestIdRef.current) return;
+          // Another path (e.g. useConversation) may have supplied the config
+          // while this request was in flight. A late failure must not hide
+          // valid settings behind "Failed to Load Configuration". Read the live
+          // value: the effect's `chatConfig` closure may predate that update.
+          if (conversation$?.chatConfig.peek()) return;
           console.error('Failed to load chat config:', error);
           const errorMessage =
             error instanceof Error ? error.message : 'Failed to load configuration';
@@ -231,6 +238,10 @@ export const useConversationSettings = (conversationId: string) => {
           setIsLoadingConfig(false);
         });
     }
+    // `chatConfig` mirrors `conversation$?.chatConfig`; the catch reads the
+    // observable live to avoid a stale closure, and re-running the whole load
+    // on that node's identity is not wanted.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, isConnected, chatConfig, conversationId, isLoadingConfig, configError]);
 
   const onSubmit = async (values: FormSchema) => {

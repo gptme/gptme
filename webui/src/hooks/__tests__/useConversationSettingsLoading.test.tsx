@@ -1,7 +1,7 @@
 import { observable } from '@legendapp/state';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { useApi } from '@/contexts/ApiContext';
-import { conversations$ } from '@/stores/conversations';
+import { conversations$, updateConversation } from '@/stores/conversations';
 import { useConversationSettings } from '../useConversationSettings';
 import type { ChatConfig } from '@/types/api';
 
@@ -92,5 +92,41 @@ describe('useConversationSettings config loading', () => {
     await waitFor(() => expect(result.current.chatConfig?.chat.name).toBe('C config'));
     expect(getChatConfig).toHaveBeenCalledTimes(1);
     expect(result.current.configError).toBeNull();
+  });
+
+  it('does not latch a late settings failure over a config another hook supplied', async () => {
+    let rejectSettings!: (error: Error) => void;
+    const getChatConfig = jest.fn(
+      () =>
+        new Promise<ChatConfig>((_resolve, reject) => {
+          rejectSettings = reject;
+        })
+    );
+    mockedUseApi.mockReturnValue({
+      api: { getChatConfig } as never,
+      isConnected$: observable(true),
+    } as never);
+    conversations$.set(
+      new Map([['D', observable({ id: 'D', data: { id: 'D', log: [] } })]]) as never
+    );
+
+    const { result } = renderHook(() => useConversationSettings('D'));
+
+    await waitFor(() => expect(getChatConfig).toHaveBeenCalledWith('D'));
+
+    // useConversation supplies the config first, while the settings request is
+    // still in flight.
+    act(() => {
+      updateConversation('D', { chatConfig: makeConfig('D config') });
+    });
+    expect(result.current.chatConfig?.chat.name).toBe('D config');
+
+    // The settings request then fails: it must not hide the loaded settings.
+    await act(async () => {
+      rejectSettings(new Error('Not connected to API'));
+    });
+
+    expect(result.current.configError).toBeNull();
+    expect(result.current.chatConfig?.chat.name).toBe('D config');
   });
 });
