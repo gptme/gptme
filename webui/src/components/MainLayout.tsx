@@ -390,44 +390,78 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     [createTaskMutation, api, navigate]
   );
 
+  // Constructed fallback summaries must keep a stable reference: legend's
+  // conversation$ notifies subscribers on every set, so a fresh object per call
+  // makes the sync effect below re-render forever.
+  const fallbackSummaries = useRef(new Map<string, ConversationSummary>());
+
   const getSelectedConversationSummary = useCallback(
     (selectedConversation: string): ConversationSummary => {
-      // IDs are only unique per server: prefer the copy the route selects, so the
-      // title menu does not show another server's metadata (star, name).
-      const conversation =
-        (serverParam
-          ? allConversations.find(
-              (conv) => conv.id === selectedConversation && conv.serverId === serverParam
-            )
-          : undefined) ?? allConversations.find((conv) => conv.id === selectedConversation);
+      // IDs are only unique per server: when the route names a server, use that
+      // server's copy and never fall back to another server's. While the
+      // selected server's list is still loading, another server's name/starred
+      // would drive the title menu's mutations on the wrong server.
+      const conversation = serverParam
+        ? allConversations.find(
+            (conv) => conv.id === selectedConversation && conv.serverId === serverParam
+          )
+        : allConversations.find((conv) => conv.id === selectedConversation);
       if (conversation) return conversation;
 
       const storeConversation = conversations$.get(selectedConversation)?.get();
-      if (storeConversation?.data) {
-        // Create conversation summary even if no messages yet - let ConversationContent handle loading
-        return {
-          id: selectedConversation,
-          name: storeConversation.data.name || 'New conversation',
-          modified: storeConversation.lastMessage
-            ? new Date(storeConversation.lastMessage.timestamp || Date.now()).getTime()
-            : Date.now(),
-          messages: storeConversation.data.log?.length || 0,
-          workspace: storeConversation.data.workspace || '.',
-          readonly: false,
-        };
-      }
+      // Ownerless store entries belong to the active server, as in the title
+      // bar's rename path. A copy from any other server must still be excluded.
+      const storeOwner = storeConversation?.serverId ?? registry.activeServerId ?? undefined;
+      const storeData =
+        storeConversation?.data && (!serverParam || storeOwner === serverParam)
+          ? storeConversation
+          : undefined;
+      // The id must be part of the key: two empty chats have identical content.
+      const cacheKey = JSON.stringify(
+        storeData
+          ? [
+              'store',
+              selectedConversation,
+              storeOwner,
+              storeData.data.name,
+              storeData.lastMessage?.timestamp,
+              storeData.data.log?.length,
+              storeData.data.workspace,
+            ]
+          : ['loading', selectedConversation, serverParam]
+      );
+      const cached = fallbackSummaries.current.get(cacheKey);
+      if (cached) return cached;
 
-      // Even if not in store yet, create a minimal conversation to trigger ConversationContent loading
-      return {
-        id: selectedConversation,
-        name: 'Loading...',
-        modified: Date.now(),
-        messages: 0,
-        workspace: '.',
-        readonly: false,
-      };
+      // The route names the owner; the summary has no list entry to take it from.
+      const owner = serverParam ?? undefined;
+      const summary: ConversationSummary = storeData
+        ? {
+            // Create conversation summary even if no messages yet - let ConversationContent handle loading
+            id: selectedConversation,
+            serverId: storeOwner,
+            name: storeData.data.name || 'New conversation',
+            modified: storeData.lastMessage
+              ? new Date(storeData.lastMessage.timestamp || Date.now()).getTime()
+              : Date.now(),
+            messages: storeData.data.log?.length || 0,
+            workspace: storeData.data.workspace || '.',
+            readonly: false,
+          }
+        : {
+            // Even if not in store yet, create a minimal conversation to trigger ConversationContent loading
+            id: selectedConversation,
+            serverId: owner,
+            name: 'Loading...',
+            modified: Date.now(),
+            messages: 0,
+            workspace: '.',
+            readonly: false,
+          };
+      fallbackSummaries.current.set(cacheKey, summary);
+      return summary;
     },
-    [allConversations, serverParam]
+    [allConversations, serverParam, registry.activeServerId]
   );
 
   // Immediately clear conversation state when no conversationId is provided

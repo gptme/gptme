@@ -15,7 +15,7 @@ import {
   setRightSidebarSheetOpen,
 } from '@/stores/sidebar';
 import { SettingsProvider } from '@/contexts/SettingsContext';
-import { conversations$, initConversation } from '@/stores/conversations';
+import { conversations$, initConversation, updateConversation } from '@/stores/conversations';
 
 const mockStep = jest.fn().mockResolvedValue(undefined);
 const mockApi = { step: mockStep };
@@ -371,6 +371,64 @@ describe('MainLayout right sidebar owner threading', () => {
     );
     expect(mockStep).not.toHaveBeenCalled();
     view.unmount();
+  });
+
+  it('does not title a secondary-server route with the primary server copy of the same id', () => {
+    // The primary list holds conv-1 ("Same ID chat"); the secondary list has not
+    // loaded yet. The title menu must not read the primary copy's name/starred
+    // while it mutates the secondary server.
+    mockSecondaryConversations = [];
+    renderLayout(`/chat/conv-1?server=${SECONDARY_SERVER_ID}`);
+
+    expect(screen.getByTestId('conversation-title-bar-name')).not.toHaveTextContent('Same ID chat');
+  });
+
+  it.each([
+    [SERVER_ID, SERVER_ID, true],
+    [SERVER_ID, SECONDARY_SERVER_ID, false],
+    [SECONDARY_SERVER_ID, SECONDARY_SERVER_ID, true],
+    [SECONDARY_SERVER_ID, SERVER_ID, false],
+  ])(
+    'scopes an ownerless store chat on active %s to route %s (matches: %s)',
+    (activeId, routeId, matches) => {
+      // initConversation does not assign serverId. A fresh chat has no API
+      // list entry yet, but its store name belongs to the active server.
+      serverRegistry$.activeServerId.set(activeId);
+      initConversation('fresh-ownerless');
+      conversations$.get('fresh-ownerless')!.data.name.set('Fresh store chat');
+      expect(conversations$.get('fresh-ownerless')!.serverId.peek()).toBeUndefined();
+      renderLayout(`/chat/fresh-ownerless?server=${routeId}`, 'fresh-ownerless');
+
+      expect(screen.getByTestId('conversation-title-bar-name')).toHaveTextContent(
+        matches ? 'Fresh store chat' : 'Loading...'
+      );
+      expect(screen.getByTestId('settings-panel')).toHaveTextContent(`fresh-ownerless:${routeId}`);
+    }
+  );
+
+  it('does not reuse a cached summary for another empty chat on the same server', async () => {
+    // Two store-only chats with identical (empty) content, as two fresh chats are.
+    localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+    for (const id of ['empty-a', 'empty-b']) {
+      initConversation(id);
+      updateConversation(id, { serverId: SERVER_ID });
+    }
+    const layout = (id: string) => (
+      <SettingsProvider>
+        <MemoryRouter initialEntries={[`/chat/empty-a?server=${SERVER_ID}`]}>
+          <MainLayout conversationId={id} />
+        </MemoryRouter>
+      </SettingsProvider>
+    );
+    const view = render(layout('empty-a'));
+    await waitFor(() => expect(document.title).toContain('id=empty-a '));
+
+    view.rerender(layout('empty-b'));
+
+    await waitFor(() => expect(document.title).toContain('id=empty-b '));
+    expect(screen.getByTestId('settings-panel')).toHaveTextContent(`empty-b:${SERVER_ID}`);
+    view.unmount();
+    localStorage.clear();
   });
 
   it('lets the explicit server URL parameter override the summary owner', async () => {
