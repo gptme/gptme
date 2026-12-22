@@ -11,7 +11,13 @@ import flask
 from typing_extensions import NotRequired
 from werkzeug.datastructures import FileStorage
 
-from ..config import ChatConfig, Config, get_project_config, load_user_config
+from ..config import (
+    ChatConfig,
+    Config,
+    get_project_config,
+    load_user_config,
+    set_config,
+)
 from ..config.models import MCP_SECRET_KEY_RE
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
@@ -88,6 +94,24 @@ def _execution_config_error(
                 "error": "Chat config is degraded or unreadable; repair config.toml before continuing"
             }
         ), 400
+    return None
+
+
+def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
+    """Set this request thread's config and initialize its tool registry.
+
+    A saved ``chat.tools`` entry naming an unknown tool is a client config
+    error, reported as a 400 like the message route, not a 500.
+    """
+    from ..tools import init_tools
+
+    config = Config.from_workspace(workspace=chat_config.workspace)
+    config.chat = chat_config
+    set_config(config)
+    try:
+        init_tools(chat_config.tools)
+    except ValueError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
     return None
 
 
