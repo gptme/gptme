@@ -559,7 +559,6 @@ def _run_chat_loop_inner(
     output_schema=None,
     stop_on_answer: bool = False,
 ):
-
     # After an exhausted interactive provider failure, skip drain/consume until
     # the user submits a normal (non-command) message. Slash commands must not
     # immediately retry parked work under a fresh budget.
@@ -1585,7 +1584,11 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
 
 
 def _finalize_user_inquiry(
-    inquiry: str, log: Log, workspace: Path | None, manager: LogManager | None
+    inquiry: str,
+    log: Log,
+    workspace: Path | None,
+    manager: LogManager | None,
+    hold: bool,
 ) -> Message | IdleNotificationWake | None:
     """Build a user message from submitted prompt text; None on EOF (exit)."""
     suffix = "\n\n[Message truncated due to length]"
@@ -1595,16 +1598,14 @@ def _finalize_user_inquiry(
         )
         inquiry = inquiry[: MAX_MESSAGE_LENGTH - len(suffix)] + suffix
     msg = Message("user", inquiry, quiet=True)
-    # prompt_user() clears interruptible on return. Path inclusion can walk the
-    # filesystem, so Ctrl-C cancels this message (not the session) and re-prompts.
+    # Path inclusion walks the filesystem: Ctrl-C cancels this message, not the session
     set_interruptible()
     try:
         return include_paths(msg, workspace)
     except EOFError:
         return None
-    except KeyboardInterrupt:  # re-prompt as the caller did: the log is unchanged
-        held = not _should_prompt_for_input(log)
-        return _get_user_input(log, workspace, force_prompt=held, manager=manager)
+    except KeyboardInterrupt:  # re-prompt as the caller did
+        return _get_user_input(log, workspace, force_prompt=hold, manager=manager)
     finally:
         clear_interruptible()
 
@@ -1637,7 +1638,7 @@ def _get_user_input(
             return None
         if not isinstance(inquiry, str):
             return IdleNotificationWake()
-        return _finalize_user_inquiry(inquiry, log, workspace, None)
+        return _finalize_user_inquiry(inquiry, log, workspace, None, force_prompt)
 
     from .util.notification_ready import subscribe
     from .util.prompt import (
@@ -1669,7 +1670,7 @@ def _get_user_input(
         disarm_idle_prompt()
     # URL/tool confirmation shares PromptSession; it must run unarmed.
     assert isinstance(submitted, str)
-    return _finalize_user_inquiry(submitted, log, workspace, manager)
+    return _finalize_user_inquiry(submitted, log, workspace, manager, force_prompt)
 
 
 def _reply_with_overflow_recovery(

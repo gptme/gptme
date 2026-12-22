@@ -2182,8 +2182,15 @@ def test_get_user_input_cancels_on_include_paths_interrupt(monkeypatch):
     assert _interruptible_var.get() is False
 
 
-def test_get_user_input_reprompts_after_include_paths_interrupt(monkeypatch, tmp_path):
-    """With a manager (the chat loop's path), the next prompt's message is returned."""
+@pytest.mark.parametrize("force_prompt", [False, True])
+def test_get_user_input_reprompts_after_include_paths_interrupt(
+    monkeypatch, tmp_path, force_prompt
+):
+    """With a manager (the chat loop's path), the next prompt's message is returned.
+
+    The re-prompt keeps the caller's ``force_prompt``: a held prompt (queued work
+    parked after a provider failure) must stay held, not wake on a child event.
+    """
     import sys
 
     from gptme.chat import _get_user_input
@@ -2209,11 +2216,13 @@ def test_get_user_input_reprompts_after_include_paths_interrupt(monkeypatch, tmp
     monkeypatch.setattr(_chat_mod, "_deliver_idle_notifications", fake_deliver)
     manager = LogManager([Message("assistant", "ok")], logdir=tmp_path)
 
-    result = _get_user_input(manager.log, None, manager=manager)
+    result = _get_user_input(
+        manager.log, None, force_prompt=force_prompt, manager=manager
+    )
     assert isinstance(result, Message)
     assert result.content == "second"
-    # The re-prompt keeps the caller's idle autowake, as an uncancelled prompt does.
-    assert wakes == [True, True]
+    # Both prompts keep the caller's idle autowake mode, as an uncancelled prompt does.
+    assert wakes == [not force_prompt] * 2
 
 
 def test_auto_naming_thread_registry_cleans_up_and_deduplicates(tmp_path, monkeypatch):
