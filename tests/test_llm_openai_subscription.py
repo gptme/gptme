@@ -12,8 +12,9 @@ import pytest
 import requests
 
 from gptme.hooks.server_confirm import current_conversation_id
-from gptme.llm import llm_openai_subscription
+from gptme.llm import llm_openai_subscription, mark_llm_reply_origin
 from gptme.llm.llm_openai_subscription import SubscriptionAuth
+from gptme.llm.recovery import is_transient_provider_error
 from gptme.message import Message
 from gptme.telemetry import clear_conversation_context, set_conversation_context
 from gptme.tools import get_tool, init_tools
@@ -1453,3 +1454,72 @@ def test_stream_reuses_connection_across_completed_calls(
         "connection was not reused across completed calls — "
         f"distinct connections: {len(set(connections))}"
     )
+
+
+_USAGE_LIMIT_BODY = json.dumps(
+    {
+        "error": {
+            "type": "usage_limit_reached",
+            "message": "The usage limit has been reached",
+            "plan_type": "plus",
+            "resets_in_seconds": 7200,
+        }
+    }
+)
+
+
+class _CountingPost:
+    """Return a fresh response per POST and count the requests sent."""
+
+    def __init__(self, status_code: int, body: str) -> None:
+        self.status_code = status_code
+        self.body = body
+        self.calls = 0
+
+    def __call__(self, *_args, **_kwargs) -> _Non200Response:
+        self.calls += 1
+        return _Non200Response(self.status_code, self.body)
+
+
+def test_usage_limit_reached_is_not_retried(_backoff_delays):
+    """A plan usage cap resets in hours: one POST, no backoff (gptme/gptme#5907)."""
+    post = _CountingPost(429, _USAGE_LIMIT_BODY)
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch("gptme.llm.llm_openai_subscription._http_session.post", post),
+        pytest.raises(requests.HTTPError, match="usage_limit_reached") as ei,
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.6-sol"
+            )
+        )
+
+    assert post.calls == 1
+    assert _backoff_delays == []
+    mark_llm_reply_origin(ei.value)
+    assert not is_transient_provider_error(ei.value)
+
+
+def test_plain_429_is_still_retried(_backoff_delays):
+    """An ordinary rate-limit 429 keeps its backoff and retries."""
+    post = _CountingPost(
+        429, json.dumps({"error": {"type": "rate_limit_exceeded", "message": "slow"}})
+    )
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch("gptme.llm.llm_openai_subscription._http_session.post", post),
+        pytest.raises(requests.HTTPError, match="Codex API error 429") as ei,
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.6-sol"
+            )
+        )
+
+    assert post.calls > 1
+    assert _backoff_delays
+    mark_llm_reply_origin(ei.value)
+    assert is_transient_provider_error(ei.value)
