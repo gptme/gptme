@@ -2690,8 +2690,8 @@ def _path_component_len(part: str) -> int:
 def _validate_chat_config_types(chat: dict) -> str | None:
     """Reject wrongly typed config.chat fields that would otherwise 500.
 
-    ChatConfig.from_dict does not type-check these, so a bad type surfaces
-    later as a TypeError/OSError inside model or tool resolution.
+    ChatConfig.from_dict also rejects wrong-typed model/tools, but checking
+    here first returns a field-specific 400 naming the request field.
     """
     model = chat.get("model")
     if model is not None and not isinstance(model, str):
