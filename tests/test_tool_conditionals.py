@@ -82,6 +82,7 @@ def test_instructions_render_against_loaded_tools():
         desc="probe",
         instructions="Fetch with {% if tools: read %}`read`{% else %}`shell`{% endif %}.",
     )
+    clear_tools()  # init_tools() is additive and `read` is now a default tool
     init_tools(allowlist=["shell"])
     assert spec.get_instructions("markdown") == "Fetch with `shell`."
     init_tools(allowlist=["shell", "read"])

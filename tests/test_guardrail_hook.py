@@ -578,9 +578,6 @@ class TestPreExecutionSeam:
 
     def test_read_secret_path_denied_end_to_end(self, tmp_path, monkeypatch):
         """A real ``read`` call never runs on a secret path."""
-        from gptme.tools import load_tool
-
-        load_tool("read")  # not in the default tool set
         secret = tmp_path / ".env"
         secret.write_text("TOKEN=unique-synthetic-value\n")
         self._register_guardrails(monkeypatch, "enforce")
@@ -597,9 +594,6 @@ class TestPreExecutionSeam:
         assert "Secret path access blocked" in contents
 
     def test_read_safe_path_still_reads(self, tmp_path, monkeypatch):
-        from gptme.tools import load_tool
-
-        load_tool("read")
         notes = tmp_path / "notes.txt"
         notes.write_text("ordinary notes\n")
         self._register_guardrails(monkeypatch, "enforce")
@@ -932,9 +926,6 @@ class TestFileToolSecretPaths:
         assert not target.exists()
 
     def test_read_through_symlink_denied(self, tmp_path, monkeypatch):
-        from gptme.tools import load_tool
-
-        load_tool("read")  # not in the default tool set
         monkeypatch.setenv("HOME", str(tmp_path))
         secret = tmp_path / ".ssh" / "id_rsa"
         secret.parent.mkdir()
@@ -1016,7 +1007,6 @@ class TestFileToolSecretPaths:
         self, tmp_path, monkeypatch, tool, relative
     ):
         from gptme.hooks.guardrails import guardrail_hook
-        from gptme.tools import load_tool
         from gptme.util.workspace import workspace_scope
 
         monkeypatch.setenv("HOME", str(tmp_path))
@@ -1033,8 +1023,6 @@ class TestFileToolSecretPaths:
             path = str(workspace / path)
         assert (workspace / path).resolve() == secret
         monkeypatch.chdir(tmp_path)
-        if tool == "read":
-            load_tool("read")
         use = ToolUse(tool, [path], "new\n" if tool != "read" else None)
         with workspace_scope(workspace):
             assert guardrail_hook(use) is not None
@@ -1055,7 +1043,6 @@ class TestFileToolSecretPaths:
         follow a CLI ``cd`` — anchoring there checks a different file.
         """
         from gptme.hooks.guardrails import guardrail_hook
-        from gptme.tools import load_tool
         from gptme.util.workspace import workspace_scope
 
         monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
@@ -1066,8 +1053,6 @@ class TestFileToolSecretPaths:
         secret = sub / ".env"
         secret.write_text("old\n")
         (sub / "notes.txt").symlink_to(secret)
-        if tool == "read":
-            load_tool("read")
         use = ToolUse(tool, ["notes.txt"], None if tool == "read" else "new\n")
         # ``cd sub`` happened; the caller still holds the initial workspace.
         with workspace_scope(sub):
