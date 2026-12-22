@@ -92,7 +92,9 @@ def test_unknown_tool_check_uses_workspace_config(tmp_path, monkeypatch):
 
     monkeypatch.setattr(tools_mod, "get_toolchain", fake_toolchain)
     before = get_config()
-    chat_config = ChatConfig(workspace=tmp_path, tools=["plugin_tool", "x/tool.py"])
+    chat_config = ChatConfig(
+        workspace=tmp_path, tools=["plugin_tool", "x/tool.py", "discord*", "hint:read"]
+    )
     assert _unknown_tool_error(chat_config) is None
     assert seen == {
         "names": ["plugin_tool"],

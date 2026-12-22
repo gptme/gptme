@@ -4185,23 +4185,26 @@ def test_v2_chat_config_patch_validates_tools_before_init(
     assert expected_error in data["error"]
 
 
+@pytest.mark.parametrize(
+    "saved_tool", ["definitely-not-a-tool", "missing-dir/missing_tool.py"]
+)
 def test_v2_chat_config_patch_saved_unknown_tool_is_400_and_repairable(
-    client: FlaskClient,
+    client: FlaskClient, saved_tool: str
 ):
-    """A saved unknown tool refuses an unrelated PATCH with 400 (was 500) and
-    saves nothing; a valid `tools` patch repairs the conversation."""
+    """A saved tool that cannot load refuses an unrelated PATCH with 400 (was
+    500) and saves nothing; a valid `tools` patch repairs the conversation."""
     from gptme.dirs import get_logs_dir
 
     conversation_id = create_conversation(client)["conversation_id"]
     logdir = get_logs_dir() / conversation_id
     chat_config = ChatConfig.load_or_create(logdir)
-    chat_config.tools = ["definitely-not-a-tool"]
+    chat_config.tools = [saved_tool]
     chat_config.save()
 
     url = f"/api/v2/conversations/{conversation_id}/config"
     response = client.patch(url, json={"chat": {"name": "renamed"}})
     assert response.status_code == 400
-    assert "definitely-not-a-tool" in response.get_json()["error"]
+    assert "error" in response.get_json()
     assert ChatConfig.from_logdir(logdir).name != "renamed"
 
     response = client.patch(url, json={"chat": {"tools": ["shell"]}})

@@ -177,12 +177,17 @@ def _unknown_tool_error(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     Checks the names init_tools() would, against the conversation's workspace
     config (project plugins), without registering tools, so create cannot save
     a conversation that every later /step and /rerun refuses. File paths are
-    loaded at init time; MCP names need live discovery. Neither is checked here.
+    loaded at init time. MCP names (``server.tool``) and globs, which may match
+    only MCP tools (``discord*``), need live discovery. None is checked here.
     """
     from ..tools import UnknownToolError, get_toolchain
-    from ..tools._allowlist import is_tool_file_path
+    from ..tools._allowlist import allowlist_contains_glob, is_tool_file_path
 
-    names = [t for t in chat_config.tools or [] if not is_tool_file_path(t)]
+    names = [
+        t
+        for t in chat_config.tools or []
+        if not is_tool_file_path(t) and not allowlist_contains_glob([t])
+    ]
     if not names:
         return None
     previous = get_config()
