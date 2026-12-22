@@ -85,7 +85,7 @@ function Header({ stats }: { stats: SiteStats }) {
               className="h-[34px] w-[34px] max-sm:h-[30px] max-sm:w-[30px]"
             />
           </a>
-          <div className="flex flex-col gap-px">
+          <div className="flex flex-col gap-px whitespace-nowrap">
             <a
               href="/"
               className="font-mono text-xl font-semibold leading-[1.1] text-heading hover:text-heading max-sm:text-lg max-sm:leading-[1.1]"
@@ -115,7 +115,7 @@ function Header({ stats }: { stats: SiteStats }) {
           <ul
             id="nav-links"
             className={cn(
-              "m-0 flex list-none items-center gap-[30px] p-0 text-[15px] font-medium",
+              "m-0 flex list-none items-center gap-[30px] p-0 text-[15px] font-medium max-lg:gap-5",
               "max-md:no-js:flex-wrap max-md:no-js:gap-x-5 max-md:no-js:gap-y-3",
               "max-md:js:hidden",
               "max-md:js:data-[open=true]:absolute max-md:js:data-[open=true]:inset-x-0 max-md:js:data-[open=true]:top-full max-md:js:data-[open=true]:z-20",
@@ -124,6 +124,11 @@ function Header({ stats }: { stats: SiteStats }) {
               "max-md:js:data-[open=true]:px-8 max-md:js:data-[open=true]:pb-5 max-md:js:data-[open=true]:pt-2 max-md:js:data-[open=true]:shadow-lg max-sm:js:data-[open=true]:px-5",
             )}
           >
+            <li>
+              <a className={navLink} href={links.downloads}>
+                Download
+              </a>
+            </li>
             <li>
               <a className={navLink} href={links.docs}>
                 Docs
@@ -139,7 +144,8 @@ function Header({ stats }: { stats: SiteStats }) {
                 Stats
               </a>
             </li>
-            <li>
+            {/* No room between 900 and 1100px; it is also in the docs index below. */}
+            <li className="max-lg:hidden max-md:block">
               <a className={navLink} href={links.timeline}>
                 Timeline
               </a>
@@ -147,7 +153,7 @@ function Header({ stats }: { stats: SiteStats }) {
             <li>
               <a className={navLink} href={links.github} aria-label={`GitHub, ${stats.starsLabel} stars`}>
                 <StarIcon />
-                <span>GitHub {stats.starsLabel}</span>
+                <span className="whitespace-nowrap">GitHub {stats.starsLabel}</span>
               </a>
             </li>
             <li>
@@ -170,6 +176,7 @@ const docsColumns: Array<[string, Array<[string, string]>]> = [
   [
     "Start",
     [
+      ["Download", links.downloads],
       ["Getting started", links.gettingStarted],
       ["Usage", links.usage],
       ["Examples", links.examples],
@@ -291,6 +298,7 @@ function SuperuserBand() {
 }
 
 const footerLinks: Array<[string, string]> = [
+  ["Download", links.downloads],
   ["Docs", links.docs],
   ["README", "/readme/"],
   ["Stats", "/stats/"],
