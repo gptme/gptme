@@ -14,10 +14,11 @@ how much was requested.
 from __future__ import annotations
 
 import contextlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from typing import IO
 
     import pytest
 
@@ -61,7 +62,7 @@ def record_server_stream_reads(
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
             stream = RecordingStream(self.stream)
-            self.stream = stream
+            self.stream = cast("IO[bytes]", stream)
             streams.append(stream)
 
     monkeypatch.setattr(formparser, "FileStorage", RecordingFileStorage)
