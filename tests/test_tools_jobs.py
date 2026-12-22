@@ -242,6 +242,14 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "cat <<'EOF'\nfoo\\\nEOF\nkill 2",
         # the command line that opens a here-doc is still spliced
         "cat <<EOF && \\\nkill 2\nbody\nEOF",
+        # greptile-apps on gptme/gptme#6712: an unquoted here-doc body is
+        # expanded, so a command substitution in it still runs
+        "cat <<EOF\n$(kill 2)\nEOF",
+        "cat <<EOF\nfoo\nEOF\n$(kill 2)",
+        # greptile-apps on gptme/gptme#6712: `<<` in an arithmetic expansion is
+        # a shift, not a here-document, so it must not swallow later lines
+        "echo $((1 << 2))\nkill 2\n2",
+        "((1 << 2))\nkill 2\n2",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
@@ -289,6 +297,11 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "$'\\x6b\\x69\\x6c\\x6c 2'",
         # a here-doc body is data, not a command line
         "cat <<'EOF'\nki\\\nll 2\nEOF",
+        # a quoted here-doc delimiter disables expansion, so this body is inert
+        "cat <<'EOF'\n$(kill 2)\nEOF",
+        # `<<` inside an arithmetic expansion is a shift, not a here-document
+        "echo $((1 << 2)); kill 3",
+        "((1 << 2))\nkill 3",
     ],
 )
 def test_other_kill_commands_run(script):

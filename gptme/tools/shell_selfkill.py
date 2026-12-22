@@ -290,19 +290,30 @@ def _heredoc_operator(cmd: str, i: int) -> tuple[str, bool, int] | None:
     return "".join(chars), strip_tabs, k
 
 
-def _heredoc_body(cmd: str, pos: int, delim: str, strip_tabs: bool) -> tuple[str, int]:
-    """The body from ``pos`` up to and including its delimiter line, verbatim."""
+def _heredoc_terminator(
+    cmd: str, start: int, delim: str, strip_tabs: bool
+) -> tuple[int, int] | None:
+    """``(start, stop)`` of the delimiter line at or after ``start``."""
+    pos = start
     while pos <= len(cmd):
         nl = cmd.find("\n", pos)
         end = len(cmd) if nl == -1 else nl
         line = cmd[pos:end]
         if (line.lstrip("\t") if strip_tabs else line) == delim:
-            stop = end if nl == -1 else end + 1
-            return cmd[pos:stop], stop
+            return pos, (end if nl == -1 else end + 1)
         if nl == -1:
-            return cmd[pos:], len(cmd)
+            return None
         pos = nl + 1
-    return "", pos
+    return None
+
+
+def _heredoc_body(cmd: str, pos: int, delim: str, strip_tabs: bool) -> tuple[str, int]:
+    """The body from ``pos`` up to and including its delimiter line, verbatim."""
+    found = _heredoc_terminator(cmd, pos, delim, strip_tabs)
+    if found is None:
+        return cmd[pos:], len(cmd)
+    _, stop = found
+    return cmd[pos:stop], stop
 
 
 def _strip_line_continuations(cmd: str) -> str:
@@ -358,6 +369,19 @@ def _strip_line_continuations(cmd: str) -> str:
             if parsed is None:  # cannot read the delimiter: do not guess
                 return cmd
             delim, strip_tabs, end = parsed
+            body_start = cmd.find("\n", end)
+            body_start = -1 if body_start == -1 else body_start + 1
+            if body_start == -1 or (
+                _heredoc_terminator(cmd, body_start, delim, strip_tabs) is None
+            ):
+                # No delimiter line ahead, so this is not a here-document:
+                # `<<` inside an arithmetic expansion is a shift (`$((1 << 2))`,
+                # `((1 << 2))`), and bash rejects an unterminated here-document
+                # rather than running the rest of the script as its body.
+                out.append(cmd[i : i + 2])
+                prev = "<"
+                i += 2
+                continue
             out.append(cmd[i:end])
             prev = cmd[end - 1]
             pending.append((delim, strip_tabs))
