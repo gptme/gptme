@@ -173,7 +173,8 @@ def _signal_zero(args: list[str]) -> bool:
     if not args:
         return False
     if args[0] == "-0":
-        return True
+        # bash still honours a later `-s SIG` / `-n N`: `kill -0 -s KILL 2` sends KILL.
+        return not any(a in ("-s", "-n", "--signal") for a in args[1:])
     return args[0] in ("-s", "-n", "--signal") and args[1:2] == ["0"]
 
 

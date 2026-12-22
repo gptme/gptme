@@ -236,6 +236,8 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill $'\\t1'",
         "kill $'\\x202'",
         "kill -9 -- ' 2'",
+        "kill -0 -s KILL 2",  # a later -s overrides the -0 probe
+        "kill -0 -n 9 2",
         'kill 2$""',  # locale strings inside a word: bash drops the `$`
         'k$"i"ll 2',
         'kill -9 -- $"-"1',
