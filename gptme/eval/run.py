@@ -109,6 +109,14 @@ def count_tool_calls(
     return contextvars.copy_context().run(count_isolated)
 
 
+class EvalInterrupted(KeyboardInterrupt):
+    """Ctrl-C stopped ``run_evals``; ``results`` holds the evals that finished."""
+
+    def __init__(self, results: dict[ModelConfig, list[EvalResult]]) -> None:
+        super().__init__("eval run interrupted")
+        self.results = results
+
+
 class ProcessSuccess(TypedDict):
     status: str
     files: dict[str, str | bytes]
@@ -347,6 +355,7 @@ def run_evals(
         # `n_runs` accounts for all model×eval combinations, not just evals.
         max_timeout = timeout * n_runs / parallel + 10
         completed = set()
+        interrupted = False
         try:
             for future in tqdm(
                 as_completed(futures, timeout=max_timeout),
@@ -358,6 +367,14 @@ def run_evals(
             ):
                 _handle_future(future)
                 completed.add(future)
+        except KeyboardInterrupt:
+            # Keep what already finished (gptme/gptme#5902). Queued evals are
+            # cancelled; shutdown waits for the running ones, which receive the
+            # same terminal SIGINT.
+            logger.warning("Interrupted; cancelling evals that have not started...")
+            interrupted = True
+            for future in futures:
+                future.cancel()
         except TimeoutError:
             logger.warning(
                 "Top-level future drain timeout reached after per-eval timeouts; "
@@ -375,8 +392,11 @@ def run_evals(
     # Record futures left over from a drain timeout now that executor shutdown
     # has waited for running work to finish (or cancelled the queued work).
     for future in futures:
-        if future not in completed:
-            _handle_future(future)
+        if future in completed:
+            continue
+        if interrupted and (future.cancelled() or not future.done()):
+            continue  # never ran or still unfinished: no result to record
+        _handle_future(future)
 
     # Ensure all processes are terminated
     for process in multiprocessing.active_children():
@@ -391,6 +411,8 @@ def run_evals(
             key=lambda result: [test["name"] for test in evals].index(result.name),
         )
 
+    if interrupted:
+        raise EvalInterrupted(model_results_final)
     return model_results_final
 
 
