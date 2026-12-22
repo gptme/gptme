@@ -121,8 +121,15 @@ export function InlineToolConfirmation({
         setIsEditing(false);
         setShowCustomInput(false);
         releaseLock();
+      } else if (confirmedToolId.current !== pendingTool.id) {
+        // Same tool restored, but no confirmation of it is outstanding: the null
+        // in between released the lock, and a request still in flight (e.g. a
+        // failed Skip) may have armed a safety timeout since. Clear it, or it
+        // later swaps the action buttons for the "Confirmed" banner.
+        releaseLock();
       }
-      // else: same tool restored by reconnect — lock retained intentionally
+      // else: same tool restored while its confirmation is outstanding — keep the
+      // lock so it cannot be submitted twice.
     } else {
       // pendingTool became null — tool_executing SSE arrived, canonical release point.
       releaseLock();
