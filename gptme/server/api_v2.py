@@ -106,8 +106,9 @@ from ..logmanager.metadata import (
 from ..message import Message
 from ..prompt_queue import (
     PromptQueueError,
+    append_steer_prompts,
+    discard_stranded_steers,
     drain_prompt_queue,
-    drain_steer_prompts,
     queue_prompt,
 )
 from ..tools import get_toolchain, get_tools, init_tools
@@ -2909,6 +2910,7 @@ def api_conversation_put(conversation_id: str):
         )
     # A reused id (e.g. a logdir removed outside the server) starts at Ask.
     clear_approval_policy(conversation_id)
+    discard_stranded_steers(logdir)
 
     normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
     if forbidden:
@@ -3157,7 +3159,7 @@ def api_conversation_post(conversation_id: str):
         else:
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
-            for steered in drain_steer_prompts(logdir, branch=log.current_branch):
+            def _append_steered(steered: Message) -> None:
                 steered = log.append(steered)
                 SessionManager.add_event(
                     conversation_id,
@@ -3166,6 +3168,8 @@ def api_conversation_post(conversation_id: str):
                         "message": msg2dict(steered, log.workspace, log.logdir),
                     },
                 )
+
+            append_steer_prompts(logdir, _append_steered, branch=log.current_branch)
             msg = log.append(msg)
 
             # Notify all sessions that a new message was added
@@ -3885,6 +3889,7 @@ def api_conversation_delete(conversation_id: str):
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500
         clear_approval_policy(conversation_id)
+        discard_stranded_steers(logdir)
 
         # Evict before releasing the lock. If this runs after the lock
         # drops, a recreate of the same id can bind a new window that this
