@@ -5,6 +5,7 @@ reject path traversal attempts (CWE-22) before any file system operations occur.
 """
 
 import base64
+import os
 
 import pytest
 
@@ -862,6 +863,10 @@ class TestValidateBranchUnit:
                 assert status_code == 400
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd,
+    reason="needs dir_fd and O_NOFOLLOW",
+)
 def test_agent_avatar_swap_after_check_is_not_followed(
     client: FlaskClient, tmp_path, monkeypatch, auth_headers
 ):
@@ -979,6 +984,83 @@ def test_agent_avatar_served_when_protected_open_unavailable(
     )
     assert response.status_code == 200
     assert response.data == _VALID_PNG
+
+
+def test_agent_avatar_unreadable_without_protected_open_is_400(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """Without a protected open, an unreadable avatar is still a 400, not a 500."""
+    from unittest.mock import MagicMock
+
+    from gptme.server import api_v2
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    (agent_dir / "avatar.png").write_bytes(_VALID_PNG)
+
+    mock_config = MagicMock()
+    mock_config.agent.avatar = "avatar.png"
+    monkeypatch.setattr(
+        "gptme.server.api_v2.get_project_config",
+        lambda path, quiet=True: mock_config,
+    )
+    monkeypatch.setattr(api_v2, "_open_beneath", lambda root, path: None)
+
+    def deny(*args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(api_v2, "open", deny, raising=False)
+    response = client.get(
+        f"/api/v2/agents/avatar?path={agent_dir}", headers=auth_headers
+    )
+    assert response.status_code == 400
+
+
+def test_conversation_agent_avatar_unreadable_without_protected_open_is_400(
+    client: FlaskClient, tmp_path, monkeypatch, auth_headers
+):
+    """The conversation avatar route has the same unprotected-open handling."""
+    import shutil
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from gptme.logmanager import LogManager
+    from gptme.server import api_v2
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    (agent_dir / "avatar.png").write_bytes(_VALID_PNG)
+
+    convname = f"test-avatar-{uuid4().hex[:8]}"
+    assert (
+        client.put(
+            f"/api/v2/conversations/{convname}", json={"prompt": "avatar test"}
+        ).status_code
+        == 200
+    )
+    manager = LogManager.load(convname, lock=False)
+    try:
+        chat_config = SimpleNamespace(
+            agent=agent_dir,
+            agent_config=SimpleNamespace(avatar="avatar.png"),
+        )
+        monkeypatch.setattr(
+            api_v2.ChatConfig,
+            "load_or_create",
+            classmethod(lambda cls, logdir: chat_config),
+        )
+        monkeypatch.setattr(api_v2, "_open_beneath", lambda root, path: None)
+
+        def deny(*args, **kwargs):
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(api_v2, "open", deny, raising=False)
+        response = client.get(
+            f"/api/v2/conversations/{convname}/agent/avatar", headers=auth_headers
+        )
+        assert response.status_code == 400
+    finally:
+        shutil.rmtree(manager.logdir, ignore_errors=True)
 
 
 def test_conversation_agent_avatar_served(

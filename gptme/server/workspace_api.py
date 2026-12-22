@@ -154,9 +154,14 @@ class WorkspaceFile:
         except (UnicodeDecodeError, OSError):
             return False
 
-    def to_dict(self) -> FileType:
-        """Convert to dictionary representation."""
-        stat = self.path.stat()
+    def to_dict(self, stat: os.stat_result | None = None) -> FileType:
+        """Convert to dictionary representation.
+
+        Pass ``stat`` (e.g. ``os.fstat`` of an already-open handle) to describe
+        that file instead of re-resolving ``self.path`` by name.
+        """
+        if stat is None:
+            stat = self.path.stat()
         return {
             "name": self.path.name,
             "path": self.relative_path,
@@ -173,6 +178,16 @@ class WorkspaceFile:
 # Anything else (EACCES, EMFILE, EIO, ...) is a real error and must not be
 # reported as a missing file.
 _SWAP_ERRNOS = frozenset({errno.ELOOP, errno.ENOTDIR, errno.ENOENT})
+
+
+# Directory handles only need to be walked through, not listed. O_PATH (Linux)
+# keeps that working for search-only (``--x``) directories; plain O_RDONLY would
+# need read permission on every component and break files that used to open.
+_DIR_OPEN_FLAGS = (
+    getattr(os, "O_PATH", os.O_RDONLY)
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+)
 
 
 def _raise_swapped(path: Path, e: OSError) -> NoReturn:
@@ -209,17 +224,13 @@ def _open_beneath(root: Path, path: Path) -> BinaryIO | None:
         # the final component with O_NOFOLLOW: if the root itself was swapped
         # for a symlink after ``resolve()``, this is the swap, not the checked
         # directory, and must not become the base for the walk below.
-        dir_fd = os.open(real_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        dir_fd = os.open(real_root, _DIR_OPEN_FLAGS)
     except OSError as e:
         _raise_swapped(path, e)
     try:
         for name in parts[:-1]:
             try:
-                next_fd = os.open(
-                    name,
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                    dir_fd=dir_fd,
-                )
+                next_fd = os.open(name, _DIR_OPEN_FLAGS, dir_fd=dir_fd)
             except OSError as e:
                 _raise_swapped(path, e)
             os.close(dir_fd)
@@ -893,7 +904,7 @@ def preview_file(conversation_id: str, filepath: str):
             # Images
             return _send_raw(path, workspace, mimetype=mime_type)
         # Binary files - return only metadata
-        return flask.jsonify({"type": "binary", "metadata": wfile.to_dict()})
+        return flask.jsonify({"type": "binary", "metadata": wfile.to_dict(st)})
 
     except ValueError as e:
         return flask.jsonify({"error": str(e)}), 400

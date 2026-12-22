@@ -4713,13 +4713,13 @@ def api_conversation_agent_avatar(conversation_id: str):
     # the path by name would follow the new symlink (and block on a FIFO).
     try:
         fobj = _open_beneath(chat_config.agent, resolved)
+        if fobj is None:  # platform without dir_fd/O_NOFOLLOW
+            fobj = open(full_path, "rb")
     except FileNotFoundError:  # swapped or removed since the checks above
         return flask.jsonify({"error": "Avatar file not found"}), 404
     except OSError:  # e.g. EACCES on the avatar or its parent directory
         logger.warning("Could not open avatar %s", full_path, exc_info=True)
         return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
-    if fobj is None:  # platform without dir_fd/O_NOFOLLOW
-        fobj = open(full_path, "rb")
     if not _is_valid_image_content(full_path, fobj):
         fobj.close()
         return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
@@ -4766,13 +4766,13 @@ def _serve_agent_avatar(agent_path_str: str):
     # Validate the handle we will serve, not a fresh open by name.
     try:
         fobj = _open_beneath(agent_path, resolved)
+        if fobj is None:  # platform without dir_fd/O_NOFOLLOW
+            fobj = open(full_path, "rb")
     except FileNotFoundError:  # swapped or removed since the checks above
         return flask.jsonify({"error": "Avatar file not found"}), 404
     except OSError:  # e.g. EACCES on the avatar or its parent directory
         logger.warning("Could not open avatar %s", full_path, exc_info=True)
         return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
-    if fobj is None:  # platform without dir_fd/O_NOFOLLOW
-        fobj = open(full_path, "rb")
     if not _is_valid_image_content(full_path, fobj):
         fobj.close()
         return flask.jsonify({"error": "Avatar must be a valid image file"}), 400

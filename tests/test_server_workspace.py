@@ -1495,6 +1495,15 @@ class TestRawFileIsolation:
         assert disposition.split(";")[0].strip() == "inline", disposition
 
 
+# Protected opens need dir_fd + O_NOFOLLOW; on platforms without them
+# ``_open_beneath`` deliberately returns None and these tests do not apply.
+requires_protected_open = pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd,
+    reason="needs dir_fd and O_NOFOLLOW",
+)
+
+
+@requires_protected_open
 class TestServeSymlinkSwapRace:
     """A symlink swapped in after safe_workspace_path() resolved the path must not
     make the file routes serve a file outside the workspace."""
@@ -1590,6 +1599,7 @@ class TestServeSymlinkSwapRace:
         assert dl.headers["Content-Disposition"].startswith("attachment;")
         assert "f.txt" in dl.headers["Content-Disposition"]
 
+    @requires_protected_open
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
     def test_open_beneath_refuses_fifo_without_blocking(self, tmp_path: Path):
         """A FIFO swapped in after the routes' is_file() check must not be
@@ -1628,6 +1638,32 @@ class TestProtectedOpenHelpers:
             locked_dir.chmod(0o755)
             locked_file.chmod(0o644)
 
+    @requires_protected_open
+    @pytest.mark.skipif(
+        os.name == "nt" or os.geteuid() == 0,
+        reason="requires POSIX non-root permissions",
+    )
+    def test_search_only_directory_still_opens(self, tmp_path: Path):
+        """A directory the server may enter but not list must not block its files.
+
+        Opening intermediate directories with a plain read open needs list
+        permission, which a name-based ``open()`` never did.
+        """
+        from gptme.server.workspace_api import _open_beneath
+
+        search_only = tmp_path / "searchonly"
+        search_only.mkdir()
+        (search_only / "f.txt").write_text("hi")
+        try:
+            search_only.chmod(0o111)
+            fobj = _open_beneath(tmp_path, search_only / "f.txt")
+            assert fobj is not None
+            with fobj:
+                assert fobj.read() == b"hi"
+        finally:
+            search_only.chmod(0o755)
+
+    @requires_protected_open
     def test_swapped_root_is_a_missing_file(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
@@ -1665,6 +1701,7 @@ class TestProtectedOpenHelpers:
                 fobj.close()
             pytest.fail("swapped root was followed and the outside file opened")
 
+    @requires_protected_open
     def test_swapped_component_is_a_missing_file(self, tmp_path: Path):
         """A symlink where a component is expected (ELOOP) reads as 404."""
         from gptme.server.workspace_api import _open_beneath
@@ -1730,6 +1767,36 @@ class TestPreviewOpensSafely:
         response = client.get(f"/api/v2/conversations/{conv_id}/workspace/BLOB/preview")
         assert response.status_code == 200
         assert response.get_json()["type"] == "binary"
+
+    @requires_protected_open
+    def test_preview_binary_metadata_describes_the_opened_file(
+        self, client: FlaskClient, workspace_conv, monkeypatch, tmp_path: Path
+    ):
+        """Metadata must come from the opened handle, not a by-name stat.
+
+        A symlink swapped in after the handle closes would otherwise make the
+        response report the size of a file outside the workspace.
+        """
+        from gptme.server import workspace_api
+
+        conv_id = workspace_conv["conversation_id"]
+        blob = workspace_conv["workspace"] / "BLOB"
+        blob.write_bytes(b"\xff\xfe\x00\x01")
+        outside = tmp_path / "outside.bin"
+        outside.write_bytes(b"\xff" * 4096)
+
+        real_open = workspace_api._open_preview
+
+        def open_then_swap(root, path):
+            fobj = real_open(root, path)
+            blob.unlink()
+            blob.symlink_to(outside)
+            return fobj
+
+        monkeypatch.setattr(workspace_api, "_open_preview", open_then_swap)
+        response = client.get(f"/api/v2/conversations/{conv_id}/workspace/BLOB/preview")
+        assert response.status_code == 200
+        assert response.get_json()["metadata"]["size"] == 4
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
     def test_preview_fifo_returns_404_without_blocking(
