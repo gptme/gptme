@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -42,17 +43,17 @@ def test_hook_without_workspace_does_not_exempt_shell_cwd(
     monkeypatch.setattr(secret_path, "_SECRET_ABS_PREFIXES", (str(home) + "/",))
     monkeypatch.chdir(project)
     shell = SimpleNamespace(_cwd=str(home), get_cwd=lambda: home)
-    tokens = [
+    tokens: list[tuple[Any, Any]] = [
         (ws._workspace_cwd, ws._workspace_cwd.set(str(project) if session else None)),
         (ws._sandbox_root, ws._sandbox_root.set(str(project) if session else None)),
         (ws._workspace_override, ws._workspace_override.set(None)),
-        (ws._shell_var, ws._shell_var.set(shell)),
+        (ws._shell_var, ws._shell_var.set(cast(Any, shell))),
     ]
     try:
         result = guardrail_hook(ToolUse("shell", [], f"cat {private}"))
         assert result is not None
         assert result.action.value == "skip"
-        assert "Secret path access blocked" in result.message
+        assert "Secret path access blocked" in (result.message or "")
     finally:
         for var, token in reversed(tokens):
             var.reset(token)
