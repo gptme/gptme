@@ -220,3 +220,47 @@ def test_put_validates_log_workspace_request_without_the_old_project_config(
         resp = client.put(f"/api/v2/conversations/{conversation_id}", json=body)
 
     assert resp.status_code == 200, resp.get_json()
+
+
+def test_put_validates_log_workspace_effort_without_the_old_project_model(
+    client: FlaskClient, monkeypatch, tmp_path
+):
+    # The effort half of the race above: with no default model, a queued PUT
+    # must not check its effort against the old project's MODEL.
+    import shutil
+
+    from gptme.dirs import get_logs_dir
+
+    monkeypatch.delenv("MODEL", raising=False)
+    monkeypatch.delenv("GPTME_MODEL", raising=False)
+    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: None)
+
+    conversation_id = f"test-put-log-ws-effort-{random.randint(0, 10**9)}"
+    old_logdir = get_logs_dir() / conversation_id
+    external = tmp_path / "external-project"
+    external.mkdir()
+    # gpt-4o has no reasoning effort, so validating against it would be a 400.
+    (external / "gptme.toml").write_text('[env]\nMODEL = "openai/gpt-4o"\n')
+    old_logdir.mkdir(parents=True)
+    try:
+        (old_logdir / "workspace").symlink_to(external)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable (e.g. Windows without Developer Mode)")
+
+    real_lock = SessionManager.conversation_lock(conversation_id)
+
+    class DeleteFinishesFirst:
+        def __enter__(self):
+            real_lock.acquire()
+            shutil.rmtree(old_logdir)
+
+        def __exit__(self, *exc):
+            real_lock.release()
+
+    body = {"prompt": "test", "config": {"chat": {"reasoning_effort": "high"}}}
+    with unittest.mock.patch.object(
+        SessionManager, "conversation_lock", lambda cid: DeleteFinishesFirst()
+    ):
+        resp = client.put(f"/api/v2/conversations/{conversation_id}", json=body)
+
+    assert resp.status_code == 200, resp.get_json()
