@@ -1318,6 +1318,19 @@ class TestResolveBlockEnd:
             ("struct S {\n  int x;\n};\n}\n", 3),
             # A `//` comment on the closing line must not open a phantom bracket.
             ("fn f<'a>(x: &'a str) {\n    use_x(x);\n} // (\nfn main() {}\n", 3),
+            # A `}` inside a `/* */` comment is not the header's own closing brace.
+            ("function f() {\n    /* } */\n    return 1;\n}\nafter();\n", 4),
+            # `//` inside a string in a continuation header must not cut the line.
+            (
+                'if (ready) {\n    // done }\n    a();\n} else if (url.startsWith("https://")) {\n    b();\n}\nafter();\n',
+                6,
+            ),
+            # A balanced `{ ... }` on a body line that the scan miscounts
+            # (`'a>(&'` reads as a string) is not the header's closing brace.
+            (
+                "impl Foo {\n    fn get<'a>(&'a self) -> &'a str { self.s }\n    fn other() {}\n}\nafter();\n",
+                4,
+            ),
         ],
     )
     def test_brace_block_survives_miscounted_header(self, content: str, end: int):

@@ -380,6 +380,26 @@ def _scan_line(line: str, open_quote: str | None = None) -> tuple[int, str | Non
     return depth, triple
 
 
+_RE_C_NOISE = re.compile(
+    r"\"(?:\\.|[^\"\\])*\""  # double-quoted string
+    r"|'(?:\\.|[^'\\])'"  # char literal (not a Rust lifetime)
+    r"|//.*"  # line comment
+    r"|/\*.*?\*/"  # single-line block comment
+)
+
+
+def _c_bracket_delta(line: str) -> int:
+    """Net bracket depth change of *line* read as C-style code.
+
+    Strings, char literals and comments are dropped first, so a ``}`` inside a
+    comment or a ``//`` inside ``"https://"`` neither counts nor cuts the line.
+    Unlike :func:`_scan_line` this never carries state across lines; it is only
+    used to tell a genuine closing brace from a miscounted one.
+    """
+    text = _RE_C_NOISE.sub("", line)
+    return sum(text.count(c) for c in "([{") - sum(text.count(c) for c in ")]}")
+
+
 def _resolve_block_end(file_lines: list[str], start: int) -> int:
     """Return the 1-indexed last line of the syntactic block starting at *start*.
 
@@ -417,10 +437,11 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
 
     end = start
     i = start  # file_lines[start] is the line AFTER the header (0-indexed)
-    # Set once the bracket scan itself reached depth 0 on a line containing `}`
-    # (ignoring a `//` comment, so `};` counts): that brace is the header's own, so a later
-    # same-indent `}` belongs to an enclosing scope (e.g. an unindented C++
-    # namespace body). A `}` inside a `//` comment does not count.
+    # Set once the bracket scan reached depth 0 on a line that genuinely closes
+    # more brackets than it opens (so `};` and `stmt; }` count): that brace is the
+    # header's own, so a later same-indent `}` belongs to an enclosing scope (e.g.
+    # an unindented C++ namespace body). A `}` inside a comment, or a balanced
+    # `{ ... }` the Python-oriented scan miscounted, does not count.
     scan_closed_header = False
     while i < total:
         line = file_lines[i]
@@ -429,7 +450,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # verbatim, indentation carries no meaning here.
             delta, open_quote = _scan_line(line, open_quote)
             bracket_depth += delta
-            if bracket_depth <= 0 and open_quote is None and "}" in line.split("//")[0]:
+            if bracket_depth <= 0 and open_quote is None and _c_bracket_delta(line) < 0:
                 scan_closed_header = True
             end = i + 1
             i += 1
@@ -469,9 +490,9 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # `} else {` / `} else if (` opens the next clause: scan what follows
             # the `}` so its body (and any multi-line header) is consumed too. A
             # bare `}` opens nothing, so the block is complete.
-            bracket_depth, open_quote = _scan_line(line.lstrip()[1:].split("//")[0])
+            bracket_depth, open_quote = _c_bracket_delta(line.lstrip()[1:]), None
             i += 1
-            if bracket_depth <= 0 and open_quote is None:
+            if bracket_depth <= 0:
                 break
         else:
             break  # same or lower indent, not a continuation clause: block is complete
