@@ -1,5 +1,5 @@
 import type { Message } from '@/types/conversation';
-import { buildInlineToolFolds, foldIsOpen, resolveToolFolds } from '../inlineToolFolds';
+import { buildInlineToolFolds, resolveToolFolds } from '../inlineToolFolds';
 
 const user: Message = { role: 'user', content: 'go' };
 const assistant = (content: string): Message => ({ role: 'assistant', content });
@@ -73,8 +73,8 @@ describe('inline tool folds', () => {
       ['run:1', true],
       ['unit:1', true],
     ]);
-    expect(foldIsOpen(folds[3], choice)).toBe(false);
     const view = resolveToolFolds(folds, choice);
+    expect(view.open.get('unit:6')).toBe(false);
     expect(view.dropped.has(7)).toBe(true);
     expect(view.dropped.has(2)).toBe(false);
     expect(view.replaced.has(1)).toBe(false);
@@ -84,5 +84,26 @@ describe('inline tool folds', () => {
   it('folds nothing for a call that has no paired result yet', () => {
     const pending = [user, call('shell', 'a')];
     expect(buildInlineToolFolds(pending, [members(pending)], 0)).toEqual([]);
+  });
+
+  it('keeps a run open when it forms around a call the reader has open', () => {
+    const lone = log.slice(0, 3);
+    const two = log.slice(0, 5);
+    const choice = new Map([['unit:1', true]]);
+    // One call: the unit is open and there is no run.
+    const [loneUnit] = buildInlineToolFolds(lone, [members(lone)], 0);
+    expect(resolveToolFolds([loneUnit], choice).open.get('unit:1')).toBe(true);
+    // A second call joins: the new run must not fold the open call away.
+    const view = resolveToolFolds(buildInlineToolFolds(two, [members(two)], 0), choice);
+    expect(view.open.get('run:1')).toBe(true);
+    expect(view.dropped.size).toBe(1); // only the second call's closed unit hides its result
+    expect(view.replaced.has(1)).toBe(false);
+  });
+
+  it('skips a fold that covers a fork point, so its branch switch keeps rendering', () => {
+    const atResult = buildInlineToolFolds(log, [members(log)], 0, (i) => i === 2);
+    // The fork sits on the first call's result: that unit and the run are not folded.
+    expect(atResult.map((f) => f.key)).toEqual(['unit:3', 'unit:6']);
+    expect(buildInlineToolFolds(log, [members(log)], 0, () => true)).toEqual([]);
   });
 });

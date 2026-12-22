@@ -27,19 +27,24 @@ export interface ToolFold {
  * consecutive same-tool units totalling two or more calls a `run` fold that
  * also holds one `unit` fold per call message. Prose, mixed tools and unpaired
  * results are never folded, so no output is hidden that has no row naming it.
+ * A fold covering a fork point is skipped: the branch switch renders with its
+ * message, which a closed fold would not show.
  */
 export function buildInlineToolFolds(
   messages: readonly Message[],
   groups: readonly (readonly number[])[],
-  logOffset: number
+  logOffset: number,
+  isForkPoint: (localIndex: number) => boolean = () => false
 ): ToolFold[] {
   const folds: ToolFold[] = [];
   const keyOf = (kind: ToolFold['kind'], start: number) => `${kind}:${start + logOffset}`;
   for (const members of groups) {
     for (const segment of segmentToolRuns(messages, members)) {
       if (segment.type === 'message') continue;
-      const units = segment.type === 'run' ? segment.units : [segment];
-      if (segment.type === 'run') {
+      const units = (segment.type === 'run' ? segment.units : [segment]).filter(
+        (unit) => !unit.indices.some(isForkPoint)
+      );
+      if (segment.type === 'run' && units.length === segment.units.length) {
         folds.push({
           key: keyOf('run', segment.indices[0]),
           kind: 'run',
@@ -77,13 +82,10 @@ export interface ToolFoldView {
   rowsAt: ReadonlyMap<number, ToolFold[]>;
   /** Local start indices whose own message is replaced by the fold row. */
   replaced: ReadonlySet<number>;
+  /** Whether each fold (by key) is open. */
+  open: ReadonlyMap<string, boolean>;
   /** Results a unit's row already names: they render in full, not behind a second row. */
   unitResults: ReadonlySet<number>;
-}
-
-/** A failed or unrun fold starts open; otherwise the reader's choice decides. */
-export function foldIsOpen(fold: ToolFold, choice: ReadonlyMap<string, boolean>): boolean {
-  return choice.get(fold.key) ?? (fold.failed || fold.denied);
 }
 
 export function resolveToolFolds(
@@ -94,7 +96,24 @@ export function resolveToolFolds(
   const replaced = new Set<number>();
   const unitResults = new Set<number>();
   const rowsAt = new Map<number, ToolFold[]>();
-  const open = new Map(folds.map((fold) => [fold.key, foldIsOpen(fold, choice)]));
+  // A failed or unrun fold starts open; otherwise the reader's choice decides. A
+  // run that forms around a call the reader has open starts open too, so what
+  // they are reading doesn't fold away when a second call joins.
+  const open = new Map<string, boolean>();
+  for (const fold of folds) {
+    const chosen = choice.get(fold.key);
+    if (chosen !== undefined) open.set(fold.key, chosen);
+    else if (fold.failed || fold.denied) open.set(fold.key, true);
+    else if (fold.kind === 'run') {
+      const covered = new Set(fold.indices);
+      open.set(
+        fold.key,
+        folds.some(
+          (child) => child.kind === 'unit' && covered.has(child.indices[0]) && choice.get(child.key)
+        )
+      );
+    } else open.set(fold.key, false);
+  }
   for (const fold of folds) {
     const [start, ...rest] = fold.indices;
     if (fold.kind === 'unit') for (const index of rest) unitResults.add(index);
@@ -109,5 +128,5 @@ export function resolveToolFolds(
       rowsAt.set(start, rows.slice(0, firstClosed + 1));
     }
   }
-  return { dropped, rowsAt, replaced, unitResults };
+  return { dropped, rowsAt, replaced, open, unitResults };
 }

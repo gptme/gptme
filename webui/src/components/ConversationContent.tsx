@@ -12,7 +12,7 @@ import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { describeToolResult } from '@/utils/toolResultRows';
-import { buildInlineToolFolds, foldIsOpen, resolveToolFolds } from '@/utils/inlineToolFolds';
+import { buildInlineToolFolds, resolveToolFolds } from '@/utils/inlineToolFolds';
 import { ToolFoldRow } from './ToolFoldRow';
 import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
@@ -444,11 +444,19 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return buildInlineToolFolds(
       messages,
       [...byGroup.values()].map((members) => members.sort((a, b) => a - b)),
-      logOffsetValue
+      logOffsetValue,
+      (local) => forkPointsValue.has(logOffsetValue + local)
     );
     // messageCount tracks pairing: a call folds only once its result exists.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversation$, expandedGroups, logOffsetValue, messageCount, stepRolesValue]);
+  }, [
+    conversation$,
+    expandedGroups,
+    forkPointsValue,
+    logOffsetValue,
+    messageCount,
+    stepRolesValue,
+  ]);
   const toolFoldView = useMemo(
     () => resolveToolFolds(toolFolds, foldChoice),
     [toolFolds, foldChoice]
@@ -1450,7 +1458,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                 <ToolFoldRow
                   key={fold.key}
                   fold={fold}
-                  open={foldIsOpen(fold, foldChoice)}
+                  open={toolFoldView.open.get(fold.key) ?? false}
                   onToggle={toggleFold}
                 />
               ));
