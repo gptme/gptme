@@ -460,13 +460,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       logOffsetValue,
       (local) => forkPointsValue.has(logOffsetValue + local)
     );
-    // messageCount tracks pairing: a call folds only once its result exists.
+    // messageCount tracks pairing: a call folds only once its result exists; a
+    // log replacement at the same length (edit, branch switch) bumps the revision.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     conversation$,
     expandedGroups,
     forkPointsValue,
     logOffsetValue,
+    logRevisionValue,
     messageCount,
     stepRolesValue,
   ]);
