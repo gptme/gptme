@@ -371,12 +371,15 @@ def restore_root_log_handlers() -> Iterator[None]:
     resolves ``sys.stdout`` at emit time. Left installed, it sends every later
     warning on the same xdist worker to whatever stdout is current, so a
     later ``CliRunner`` test that asserts clean JSONL stdout fails depending on
-    run order. Restore the non-pytest handlers to the pre-test set; pytest's own
-    capture handlers are managed by pytest and left alone.
+    run order. Restore the non-pytest handlers to the pre-test set and the root
+    level that ``basicConfig(level=...)`` changes; pytest's own capture handlers
+    are managed by pytest and left alone.
     """
     root = logging.getLogger()
     before = [h for h in root.handlers if not _is_pytest_log_handler(h)]
+    level = root.level
     yield
+    root.setLevel(level)
     for handler in list(root.handlers):
         if not _is_pytest_log_handler(handler) and handler not in before:
             root.removeHandler(handler)

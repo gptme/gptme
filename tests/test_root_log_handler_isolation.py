@@ -29,6 +29,8 @@ def test_restore_fixture_removes_leaked_init_logging_handler() -> None:
     root = logging.getLogger()
     pre_existing = logging.NullHandler()
     root.addHandler(pre_existing)
+    original_level = root.level
+    root.setLevel(logging.WARNING)
     try:
         gen = inspect.unwrap(restore_root_log_handlers)()
         next(gen)
@@ -39,11 +41,14 @@ def test_restore_fixture_removes_leaked_init_logging_handler() -> None:
         leaked = [h for h in root.handlers if h is not pre_existing]
         assert leaked
         assert pre_existing not in root.handlers
+        assert root.level == logging.INFO
 
         with contextlib.suppress(StopIteration):
             next(gen)
 
         assert not any(h in root.handlers for h in leaked)
         assert pre_existing in root.handlers
+        assert root.level == logging.WARNING
     finally:
         root.removeHandler(pre_existing)
+        root.setLevel(original_level)
