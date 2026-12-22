@@ -815,6 +815,46 @@ _REBINDS = re.compile(
 )
 
 
+def _braced_end(script: str, i: int) -> int:
+    """Index of the `}` that closes a `${` whose body starts at `i`.
+
+    A backslash, a quoted string and a nested `${` hide their braces: in
+    `${1#\\{}` and `${1:-"{"}` the `{` is text, so counting raw braces would
+    run past the real `}` and swallow the commands after it. Returns
+    `len(script)` when nothing closes it.
+    """
+    while i < len(script):
+        char = script[i]
+        if char == "\\":
+            i += 2
+        elif char == "'":
+            close = script.find("'", i + 1)
+            i = len(script) if close < 0 else close + 1
+        elif char == '"':
+            i = _quoted_end(script, i + 1)
+        elif script.startswith("${", i):
+            i = _braced_end(script, i + 2) + 1
+        elif char == "}":
+            return i
+        else:
+            i += 1
+    return len(script)
+
+
+def _quoted_end(script: str, i: int) -> int:
+    """Index just after the `"` that closes a double-quoted string starting at `i`."""
+    while i < len(script):
+        if script[i] == "\\":
+            i += 2
+        elif script[i] == '"':
+            return i + 1
+        elif script.startswith("${", i):
+            i = _braced_end(script, i + 2) + 1
+        else:
+            i += 1
+    return len(script)
+
+
 def _substitute(script: str, operands: list[str], any_operand: bool = False) -> str:
     """Put the operands in for every positional reference in `script`.
 
@@ -833,13 +873,7 @@ def _substitute(script: str, operands: list[str], any_operand: bool = False) -> 
         ref = match.group(1) or match.group(2)
         end, rest = match.end(), ""
         if match.group(1):  # braced: the modifier runs to the matching `}`
-            depth = 1
-            for end in range(match.end(), len(script)):
-                depth += (script[end] == "{") - (script[end] == "}")
-                if not depth:
-                    break
-            else:
-                end = len(script)
+            end = _braced_end(script, match.end())
             rest = script[match.end() : end]
             end += 1
         if any_operand and ref != "0" or ref in {"@", "*", "argv"}:

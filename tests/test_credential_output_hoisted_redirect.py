@@ -7,7 +7,8 @@ classified as source text; nothing is executed.
 
 import pytest
 
-from gptme.guards._credential_output import credential_output_reason
+from gptme.guards._credential_output import _shell_options, credential_output_reason
+from gptme.guards._credential_shells import positional_scripts
 
 REFUSED = [
     r'find . 2>/dev/null -exec echo "$API_KEY" \;',
@@ -56,6 +57,11 @@ POSITIONAL_REFUSED = [
     """bash --rcfile 'echo "$1"' -c 'echo "$1"' _ "$API_KEY\"""",
     # A modifier on either side still expands the variable.
     """sh -c 'echo "$1"' _ "${API_KEY:-}\"""",
+    # An escaped or quoted brace in a modifier is text: it must not end the
+    # scan past the real `}` and fold the later `echo "$2"` into the modifier.
+    r"""sh -c 'test -n "${1#\{}"; echo "$2"; : "}"' _ x "$API_KEY\"""",
+    r"""sh -c 'test -n "${1:-"{"}"; echo "$2"; : "}"' _ x "$API_KEY\"""",
+    r"""sh -c "test -n '${1#'{'}'; echo \"\$2\"; : '}'" _ x "$API_KEY\"""",
     """sh -c 'echo "$1"' _ "${API_KEY%%x}\"""",
     """sh -c 'echo "${1:-}"' _ "$API_KEY\"""",
     """sh -c 'echo "${1:0:8}"' _ "$API_KEY\"""",
@@ -123,6 +129,9 @@ def test_positional_allowed(command: str) -> None:
 
 # A child handed `{}` prints which paths matched, so the pattern leaks.
 PATTERN_REFUSED = [
+    # `test`/`[` complain with the matched path, so they print `{}` too.
+    r'find . -name "$API_KEY" >/dev/null -exec test {} -gt 0 \;',
+    r'find . -name "$API_KEY" -exec [ {} -gt 0 ] \;',
     # A child that prints once per match leaks the pattern without `{}`.
     r'find . -name "$API_KEY" -execdir pwd \;',
     r'find . -name "$API_KEY" -exec date \;',
@@ -145,3 +154,23 @@ def test_pattern_refused(command: str) -> None:
 @pytest.mark.parametrize("command", PATTERN_ALLOWED)
 def test_pattern_allowed(command: str) -> None:
     assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        r'''test -n "${1#\{}"; echo "$2"; : "}"''',
+        r'''test -n "${1:-"{"}"; echo "$2"; : "}"''',
+        r"""test -n ${1#'{'}; echo "$2"; : '}'""",
+    ],
+)
+def test_quoted_brace_in_modifier_keeps_later_command(script: str) -> None:
+    """A quoted or escaped `{` must not end the modifier at a later `}`.
+
+    Pinned on the rewritten script: the later `echo "$2"` has to survive with
+    the secret in it, whatever else refuses the full command.
+    """
+    (rewritten,) = positional_scripts(
+        "sh", ["-c", script, "_", "x", "$API_KEY"], _shell_options
+    )
+    assert 'echo "${API_KEY}"' in rewritten
