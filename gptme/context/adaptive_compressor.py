@@ -64,15 +64,86 @@ def extract_code_blocks(content: str) -> tuple[str, list[tuple[str, str]]]:
         Tuple of (content without code blocks, list of (marker, code block) tuples)
     """
     code_blocks: list[tuple[str, str]] = []
-    code_block_pattern = r"```[\s\S]*?```"
+    out: list[str] = []
+    lines = content.split("\n")
+    i = 0
+    while i < len(lines):
+        opening = _match_fence_open(lines[i])
+        if opening is None:
+            out.append(lines[i])
+            i += 1
+            continue
 
+        fence = opening
+        # Find the closing fence: same character, at least as long, nothing after
+        close = None
+        for j in range(i + 1, len(lines)):
+            if _is_fence_close(lines[j], fence):
+                close = j
+                break
+        if close is None:
+            # Unterminated fence: leave the rest untouched, as plain text
+            out.extend(lines[i:])
+            break
+
+        marker = f"__CODE_BLOCK_{len(code_blocks)}__"
+        # The marker sits alone on the fence's line (the block text stores the
+        # original indentation), so the restored fence starts its line
+        out.append(marker)
+        code_blocks.append((marker, "\n".join(lines[i : close + 1])))
+        i = close + 1
+
+    cleaned = "\n".join(out)
+
+    # Second pass: fences that do not start their line (e.g. preceded by prose
+    # on the same line) are still kept verbatim, as the previous regex-based
+    # extraction did. Line-starting blocks were already replaced above, so this
+    # cannot split a nested block.
     def replacer(match: re.Match[str]) -> str:
         marker = f"__CODE_BLOCK_{len(code_blocks)}__"
         code_blocks.append((marker, match.group(0)))
         return marker
 
-    cleaned = re.sub(code_block_pattern, replacer, content)
+    cleaned = re.sub(r"```[\s\S]*?```", replacer, cleaned)
     return cleaned, code_blocks
+
+
+# Fenced code blocks (CommonMark-style): up to 3 spaces of indentation, then
+# 3+ backticks or tildes. A closing fence uses the same character, is at least
+# as long as the opening fence, and has nothing but whitespace after it, so a
+# longer outer fence can contain shorter inner fences.
+_FENCE_OPEN_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*$")
+
+
+def _match_fence_open(line: str) -> str | None:
+    """Return the fence if the line opens a fenced code block."""
+    m = _FENCE_OPEN_RE.match(line.rstrip("\r"))
+    if m is None:
+        return None
+    fence, info = m.group(2), m.group(3)
+    # A backtick fence's info string cannot contain backticks
+    if fence[0] == "`" and "`" in info:
+        return None
+    return fence
+
+
+def _is_fence_close(line: str, fence: str) -> bool:
+    """Whether the line closes a block opened with the given fence."""
+    m = _FENCE_CLOSE_RE.match(line.rstrip("\r"))
+    return m is not None and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence)
+
+
+def _split_sentences(text: str) -> tuple[list[str], list[str]]:
+    """Split text into sentences on ``.``/``!``/``?`` followed by whitespace.
+
+    Returns the sentences and, for each sentence, the whitespace separator that
+    preceded it (empty for the first sentence).
+    """
+    parts = re.split(r"(?<=[.!?])(\s+)", text)
+    sentences = parts[0::2]
+    separators = [""] + parts[1::2]
+    return sentences, separators
 
 
 def score_sentence(
@@ -192,8 +263,9 @@ def extractive_compress(
     # Extract and preserve code blocks
     cleaned, code_blocks = extract_code_blocks(content)
 
-    # Split into sentences (simple split on . ! ?)
-    sentences = re.split(r"(?<=[.!?])\s+", cleaned)
+    # Split into sentences (simple split on . ! ?), remembering the whitespace
+    # that separated them so kept neighbours can be rejoined as they were
+    sentences, separators = _split_sentences(cleaned)
     if len(sentences) <= 3:
         # Too few sentences to compress meaningfully
         return content
@@ -229,12 +301,14 @@ def extractive_compress(
     )
     available_len = max(available_len, 0)
 
-    # Select top sentences up to target length
+    # Select top sentences up to target length. Skip sentences that do not fit
+    # and keep considering lower-scored ones, so a single oversized sentence
+    # does not drop all the prose that follows it.
     selected_indices: set[int] = set()
     current_len = 0
     for _score, idx, sent in scored:
         if current_len + len(sent) > available_len:
-            break
+            continue
         selected_indices.add(idx)
         current_len += len(sent)
 
@@ -246,14 +320,28 @@ def extractive_compress(
     )
     all_kept.sort(key=lambda x: x[0])  # Sort by original position
 
-    # Join sentences
-    compressed = " ".join(sent for _, sent in all_kept)
+    # Join sentences: neighbours that were adjacent in the original keep their
+    # original separator (e.g. a newline before a code block); otherwise fall
+    # back to a single space, as before.
+    pieces: list[str] = []
+    prev_idx: int | None = None
+    for idx, sent in all_kept:
+        if prev_idx is not None:
+            adjacent = idx == prev_idx + 1 and separators[idx]
+            pieces.append(separators[idx] if adjacent else " ")
+        pieces.append(sent)
+        prev_idx = idx
+    compressed = "".join(pieces)
 
     # Restore code blocks
     for marker, block in code_blocks:
         compressed = compressed.replace(marker, block)
 
     return compressed
+
+
+# Stand-in path for context entries that are content rather than usable paths
+_CONTENT_ENTRY_PLACEHOLDER = "__context_content__"
 
 
 class AdaptiveCompressor:
@@ -314,7 +402,9 @@ class AdaptiveCompressor:
         # Note: workspace_paths is used for metrics (file count, directory spread)
         # even when context_files contains content strings rather than actual paths
         workspace_paths = (
-            [self.workspace_root / f for f in context_files] if context_files else None
+            [self._context_entry_path(f) for f in context_files]
+            if context_files
+            else None
         )
         features = extract_features(
             prompt=prompt,
@@ -351,6 +441,27 @@ class AdaptiveCompressor:
             task_classification=classification,
             rationale=rationale,
         )
+
+    def _context_entry_path(self, entry: str) -> Path:
+        """Map a context entry to a path for task-feature metrics.
+
+        ``context_files`` may contain file paths or raw content strings. Content
+        that cannot be a filesystem path (embedded NUL, a component longer than
+        NAME_MAX, or a path the OS rejects) is mapped to a placeholder path
+        under the workspace root, so it still counts as one context entry
+        without touching the filesystem with an invalid path. The entry's text is still compressed
+        as content either way.
+        """
+        if "\x00" not in entry:
+            try:
+                path = Path(entry)
+                candidate = path if path.is_absolute() else self.workspace_root / path
+                # Probe the filesystem so over-long paths fail here, not later
+                candidate.exists()
+                return candidate
+            except (OSError, ValueError):
+                pass
+        return self.workspace_root / _CONTENT_ENTRY_PLACEHOLDER
 
     def _compress_content(
         self,

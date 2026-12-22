@@ -5,6 +5,7 @@ for context selection. It classifies tasks into types (diagnostic, fix, implemen
 exploration, refactor) and adjusts compression based on task complexity.
 """
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -122,6 +123,15 @@ def extract_features(
     return features
 
 
+def _count_keyword_matches(prompt_lower: str, keywords: list[str]) -> int:
+    """Count keywords that occur as whole words in the (lowercased) prompt."""
+    return sum(
+        1
+        for kw in keywords
+        if re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", prompt_lower)
+    )
+
+
 def _extract_prompt_signals(prompt: str) -> dict[str, float]:
     """Extract keyword-based signals from prompt text.
 
@@ -165,14 +175,13 @@ def _extract_prompt_signals(prompt: str) -> dict[str, float]:
         "simplify",
     ]
 
-    # Count keyword matches
-    diagnostic_count = sum(1 for kw in diagnostic_keywords if kw in prompt_lower)
-    implementation_count = sum(
-        1 for kw in implementation_keywords if kw in prompt_lower
-    )
-    fix_count = sum(1 for kw in fix_keywords if kw in prompt_lower)
-    exploration_count = sum(1 for kw in exploration_keywords if kw in prompt_lower)
-    refactor_count = sum(1 for kw in refactor_keywords if kw in prompt_lower)
+    # Count keyword matches on whole words, so e.g. "bug" does not match
+    # inside "debug" and "add" does not match inside "padding"
+    diagnostic_count = _count_keyword_matches(prompt_lower, diagnostic_keywords)
+    implementation_count = _count_keyword_matches(prompt_lower, implementation_keywords)
+    fix_count = _count_keyword_matches(prompt_lower, fix_keywords)
+    exploration_count = _count_keyword_matches(prompt_lower, exploration_keywords)
+    refactor_count = _count_keyword_matches(prompt_lower, refactor_keywords)
 
     # Normalize scores (cap at 1.0)
     return {
@@ -250,6 +259,10 @@ def _extract_workspace_context(
         features.pattern_matches = reference_count
 
 
+# Upper bound on confidence when the prompt contains no task keywords
+_NO_KEYWORD_CONFIDENCE_CAP = 0.5
+
+
 def classify_task(features: TaskFeatures) -> TaskClassification:
     """Classify task based on extracted features.
 
@@ -309,7 +322,19 @@ def classify_task(features: TaskFeatures) -> TaskClassification:
 
     # Select primary type (highest score)
     primary_type = max(scores, key=lambda k: scores[k])
-    confidence = scores[primary_type]
+
+    # Confidence is the winner's share of the total score mass, so it reflects
+    # how clearly the primary type wins. Normalizing by the max score alone
+    # made the winner's score (and thus the confidence) always 1.0.
+    total_score = sum(scores.values())
+    confidence = scores[primary_type] / total_score if total_score > 0 else 0.0
+
+    # Without any prompt keywords, the result rests only on the default rule
+    # for "few files to modify", which also applies when nothing is known
+    # about the task. Cap such classifications below the low-confidence
+    # threshold so callers treat them as uncertain.
+    if not any(v > 0 for v in features.prompt_signals.values()):
+        confidence = min(confidence, _NO_KEYWORD_CONFIDENCE_CAP)
 
     # Secondary types (score > 0.5)
     secondary_types = [k for k, v in scores.items() if k != primary_type and v > 0.5]
