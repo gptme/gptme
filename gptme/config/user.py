@@ -1564,14 +1564,20 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
         path = config_path
     # Do not mistake an inaccessible existing config for a missing one.
     try:
-        os.stat(path)
-        missing = False
-    except (FileNotFoundError, NotADirectoryError):
-        missing = not os.path.lexists(path)
-        # A dangling ancestor can hide a configured volume, not a first run.
-        for parent in Path(path).parents:
-            if parent.is_symlink():
-                parent.stat()
+        try:
+            os.stat(path)
+            missing = False
+        except (FileNotFoundError, NotADirectoryError):
+            missing = not os.path.lexists(path)
+            # A dangling ancestor can hide a configured volume, not a first run.
+            for parent in Path(path).parents:
+                if parent.is_symlink():
+                    parent.stat()
+    except PermissionError as exc:
+        # An unsearchable config directory (sudo left it root-owned), like an unreadable file below.
+        raise InvalidConfigError(
+            f"Invalid config {path}: cannot read it ({exc.strerror or exc})"
+        ) from exc
     if missing:
         # If not, create it and write some default settings
         # A pre-existing runtime layer makes the built-in defaults its business,
