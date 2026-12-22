@@ -776,6 +776,44 @@ def test_reviewed_credential_reads_stay_flagged(
     assert [finding.category for finding in scan.findings] == ["credential-harvest"]
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        # An identifier marker comes first, then the real path inside a complex
+        # literal. Checking only the baseline prefix (which ends at the first
+        # marker) missed these.
+        "open(cfg.env_root and '''it's ~/.ssh/id_rsa''')\n",
+        "open(self.ssh_path + f'{'~/.ssh/id_rsa'}')\n",
+        # The review's shapes: they must keep matching after the narrowing.
+        "open('''doc''' + cfg.env_path)\n",
+        "open(''.join([self.home, '.ssh', 'id_rsa']))\n",
+        "open(Path.home() / '.ssh' / 'id_rsa')\n",
+        "open(os.getenv('HOME') + '/.env')\n",
+    ],
+)
+def test_identifier_marker_before_complex_literal_is_detected(tmp_path, source):
+    scan = _scan_source_file(tmp_path, source)
+
+    assert scan is not None
+    assert [f.category for f in scan.findings] == ["credential-harvest"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # A marker inside an identifier is not a literal read on its own.
+        "open(self.ssh_config_path)\n",
+        "open(config.ssh_config_path + cfg.env_root)\n",
+        "open(config.env_path, encoding=cfg.encoding)\n",
+    ],
+)
+def test_identifier_markers_without_a_literal_path_stay_clean(tmp_path, source):
+    scan = _scan_source_file(tmp_path, source)
+
+    assert scan is not None
+    assert scan.findings == ()
+
+
 def test_credential_pattern_matches_across_lines_within_a_statement(tmp_path):
     """A split expression is still one statement, so it cannot evade the scan."""
     scan = _scan_source_file(

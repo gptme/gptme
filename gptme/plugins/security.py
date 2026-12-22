@@ -361,12 +361,57 @@ def _has_ambiguous_python_read_literal(prefix: str) -> bool:
     return False
 
 
+# How far past the call anchor the ambiguity check looks. A marker inside an
+# identifier can be followed by the real complex literal later in the same call
+# (``open(cfg.env_root and '''~/.ssh/id_rsa''')``), so the check needs the call's
+# own text rather than the baseline prefix, which ends at the first marker. The
+# bound keeps a pathological source from making the scan quadratic; the same
+# span is already charged by ``_estimated_work`` through the ``)`` stop.
+_MAX_CALL_SPAN = 4096
+
+
+def _python_call_span(text: str, start: int) -> str:
+    """Return the text of the call anchored at ``start``, through its closing paren.
+
+    Quote-aware (single, double and triple), so a ``)`` inside a literal or a
+    nested call does not end the span early. Stops at the statement boundary or
+    ``_MAX_CALL_SPAN`` characters when the parens never balance.
+    """
+    depth = 0
+    index = start
+    limit = min(len(text), start + _MAX_CALL_SPAN)
+    while index < limit:
+        char = text[index]
+        if char in "\"'":
+            closing = char * 3 if text.startswith(char * 3, index) else char
+            index += len(closing)
+            while index < limit:
+                if text[index] == "\\":
+                    index += 2
+                    continue
+                if text.startswith(closing, index):
+                    index += len(closing)
+                    break
+                index += 1
+            continue
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth <= 0:
+                return text[start : index + 1]
+        elif char == "\n" and depth <= 0:
+            return text[start:index]
+        index += 1
+    return text[start:index]
+
+
 def _python_credential_read_offsets(text: str) -> list[int]:
     """Narrow simple Python reads and retain baseline matches in complex ones."""
     offsets = {match.start() for match in _PYTHON_CREDENTIAL_READ.regex.finditer(text)}
     for match in _PYTHON_BASELINE_CREDENTIAL_READ.regex.finditer(text):
         if match.start() not in offsets and _has_ambiguous_python_read_literal(
-            match["prefix"]
+            _python_call_span(text, match.start())
         ):
             offsets.add(match.start())
     return sorted(offsets)
