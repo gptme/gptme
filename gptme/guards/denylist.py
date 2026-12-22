@@ -143,7 +143,8 @@ _INTERPRETER_ARGS = {
         value="WXQ",
         rest="",
         digits="",
-        flags="bBdEhiIOPqRsSuvVx?",
+        # no `i`: `-i` reads and runs stdin after the program, so `-i -c` is not safe
+        flags="bBdEhIOPqRsSuvVx?",
         value_long=frozenset({"--check-hash-based-pycs"}),
     ),
     "perl": _InterpreterArgs(
@@ -167,7 +168,8 @@ _INTERPRETER_ARGS = {
         value="rC",
         rest="",
         digits="",
-        flags="hivc",
+        # no `i`: `-i` (REPL) reads and runs stdin after `-e`
+        flags="hvc",
         inline_long=frozenset({"--eval", "--print"}),
         value_long=frozenset(
             {"--require", "--import", "--input-type", "--loader", "--conditions"}
