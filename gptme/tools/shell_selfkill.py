@@ -172,10 +172,14 @@ def _signal_zero(args: list[str]) -> bool:
     """
     if not args:
         return False
+    # bash re-enters the `-s`/`-n` branch for every occurrence, so a later
+    # `-s SIG` / `-n N` overrides: `kill -0 -s KILL 2` and `kill -s 0 -s KILL 2`
+    # both send KILL.
     if args[0] == "-0":
-        # bash still honours a later `-s SIG` / `-n N`: `kill -0 -s KILL 2` sends KILL.
         return not any(a in ("-s", "-n", "--signal") for a in args[1:])
-    return args[0] in ("-s", "-n", "--signal") and args[1:2] == ["0"]
+    if args[0] in ("-s", "-n", "--signal") and args[1:2] == ["0"]:
+        return not any(a in ("-s", "-n", "--signal") for a in args[2:])
+    return False
 
 
 def _unquote(text: str) -> str:
