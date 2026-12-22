@@ -7,7 +7,7 @@ classified as source text; nothing is executed.
 
 import pytest
 
-from gptme.hooks._credential_output import credential_output_reason
+from gptme.guards._credential_output import credential_output_reason
 
 REFUSED = [
     r'find . 2>/dev/null -exec echo "$API_KEY" \;',
