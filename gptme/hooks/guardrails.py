@@ -782,7 +782,11 @@ _IPYTHON_SHELL_CALLS = frozenset({"system", "getoutput"})
 # (``%%python3``, ``%%script python3``): the body is Python, so it gets the
 # literal rules rather than the shell's command-name skip.
 _IPYTHON_PYTHON_INTERPRETERS = re.compile(r"^pypy\d*$|^python[\d.]*$")
-_IPYTHON_MAGIC_OPTIONS = re.compile(r"^(?:\s*-\w+(?:\s+\d+)?)+\s*")
+# ``-n 1``, ``-s cumulative``, ``-T out.txt``: a flag and an optional plain value.
+_IPYTHON_MAGIC_OPTIONS = re.compile(
+    r"^(?:\s*-\w+(?:\s+[^\s'\"()\[\]{}=-][^\s'\"()\[\]{}=]*(?=\s))?)+\s*"
+)
+_QUOTED = re.compile(r"""(['\"])(.+?)\1""")
 
 
 def _str_args(call: ast.Call) -> list[str]:
@@ -815,6 +819,11 @@ def _ipython_magic_block_reason(
         if name in _IPYTHON_PYTHON_MAGICS:
             # Drop magic options (``%timeit -n 1 -r 3 expr``): not Python.
             nested = [_IPYTHON_MAGIC_OPTIONS.sub("", line)]
+            # Options we cannot strip make the line unparseable: check its quoted
+            # strings directly so that cannot hide a literal path.
+            for _, text in _QUOTED.findall(line):
+                if _is_secret_path(text, workspace):
+                    return _secret_literal_reason(text)
         elif name in ("sx", "system"):
             texts = [line]
         else:
@@ -903,11 +912,15 @@ def _ipython_secret_path_reason(
             and ("/" in node.value or len(node.value.split()) <= 3)
             and _is_secret_path(node.value, workspace)
         ):
-            return (
-                f"Secret path access blocked: ipython code references {node.value!r}. "
-                "Use a dedicated secrets manager or explicit user approval."
-            )
+            return _secret_literal_reason(node.value)
     return None
+
+
+def _secret_literal_reason(value: str) -> str:
+    return (
+        f"Secret path access blocked: ipython code references {value!r}. "
+        "Use a dedicated secrets manager or explicit user approval."
+    )
 
 
 def _shell_cwd(workspace: Path | None) -> Path | None:
@@ -1131,7 +1144,8 @@ def _tool_block_reason(
     elif tool_use.tool == "ipython":
         code = (preview or tool_use.preview_content or "").strip()
         if code:
-            block_reason = _ipython_secret_path_reason(code, workspace)
+            # Not the hook's workspace (the logdir): the cell runs in the current one.
+            block_reason = _ipython_secret_path_reason(code)
 
     elif tool_use.tool in _FILE_PATH_TOOLS:
         block_reason = _file_tool_secret_path_reason(tool_use)

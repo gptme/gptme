@@ -35,6 +35,8 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         "out = !cat ~/.ssh/id_rsa",
         "%%timeit\nopen('.env').read()",
         "%timeit -n 1 -r 2 open('.env').read()",
+        "%prun -s cumulative open('.env').read()",
+        "%prun -T out.txt open('.env').read()",
         "open('production secrets.env').read()",
         # a Python interpreter cell magic runs its body as Python, not shell
         "%%python3\nprint(open('prod.env').read())",
@@ -102,3 +104,19 @@ def test_ipython_without_workspace_allows_ordinary_cell_for_root_home(
     monkeypatch.chdir(project)
     assert guardrail_hook(ToolUse("ipython", [], "print('hello')")) is None
     assert guardrail_hook(ToolUse("ipython", [], "open('.env').read()")) is not None
+
+
+def test_ipython_ignores_hook_workspace_for_root_home_prefix(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The hook's workspace is the logdir; the cell runs in the project."""
+    home = tmp_path / "home"
+    project = home / "project"
+    logdir = home / ".local" / "share" / "gptme" / "logs" / "conv"
+    project.mkdir(parents=True)
+    logdir.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(guardrails, "_SECRET_ABS_PREFIXES", (f"{home}/",))
+    monkeypatch.chdir(project)
+    code = f"open('{project}/data.csv').read()"
+    assert guardrail_hook(ToolUse("ipython", [], code), workspace=logdir) is None
