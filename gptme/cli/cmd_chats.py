@@ -348,6 +348,8 @@ def chats_rename(id: str, name: str):
     Updates the conversation's display name without moving files.
     The conversation ID remains unchanged.
     """
+    from tomlkit.exceptions import TOMLKitError  # fmt: skip
+
     from ..logmanager import rename_conversation  # fmt: skip
 
     # Display names are single-line: a newline would break `chats list`
@@ -356,7 +358,16 @@ def chats_rename(id: str, name: str):
     if not name:
         raise click.UsageError("NAME must not be blank.")
 
-    if not _is_valid_id(id) or not rename_conversation(id, name):
+    try:
+        renamed = _is_valid_id(id) and rename_conversation(id, name)
+    except TOMLKitError as e:
+        # A hand-edited config.toml that is not valid TOML cannot be updated in
+        # place; say so instead of dumping a tomlkit traceback.
+        raise click.ClickException(
+            f"Cannot rename '{id}': its config.toml is not valid TOML ({e}). "
+            "Repair the file first."
+        ) from e
+    if not renamed:
         print(f"Chat '{id}' not found")
         sys.exit(1)
     else:
