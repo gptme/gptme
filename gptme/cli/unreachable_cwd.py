@@ -21,6 +21,10 @@ if TYPE_CHECKING:
 
 def _unreachable_cwd() -> str | None:
     """The cwd, if it cannot be reached by its absolute path; else None."""
+    # Bound before the try: if os.getcwd() itself raises, there is no cwd to
+    # name, and the original error must propagate rather than an
+    # UnboundLocalError from inside this handler.
+    cwd: str | None = None
     try:
         cwd = os.getcwd()
         os.stat(cwd)
@@ -53,7 +57,23 @@ def report_unreachable_cwd() -> Iterator[None]:
 
 
 class ReportUnreachableCwd(click.Command):
-    """Mixin for the CLI entry points: run the command under the handler."""
+    """Mixin for the CLI entry points: run the command under the handler.
+
+    ``make_context`` is covered too: option conversion (``--workspace`` probes
+    the path with ``Path.exists()``) runs before ``invoke``, so a
+    ``PermissionError`` raised while parsing would otherwise escape as a
+    traceback.
+    """
+
+    def make_context(
+        self,
+        info_name: str | None,
+        args: list[str],
+        parent: click.Context | None = None,
+        **extra: Any,
+    ) -> click.Context:
+        with report_unreachable_cwd():
+            return super().make_context(info_name, args, parent, **extra)
 
     def invoke(self, ctx: click.Context) -> Any:
         with report_unreachable_cwd():

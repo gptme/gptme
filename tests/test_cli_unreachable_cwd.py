@@ -62,3 +62,31 @@ def test_main_command_reports_unreachable_cwd(locked_cwd: Path):
     assert result.exit_code == 1, result.output
     assert "Cannot access the current directory" in result.output
     assert not isinstance(result.exception, PermissionError)
+
+
+def test_workspace_option_reports_unreachable_cwd(locked_cwd: Path):
+    """--workspace converts the path before invoke(); that must be covered too.
+
+    Uses the absolute path a real caller passes (``gptme --workspace "$PWD"``),
+    which is probed with Path.exists() during option parsing.
+    """
+    from gptme.cli.main import main
+
+    result = CliRunner().invoke(
+        main, ["-n", "--non-interactive", "--workspace", str(locked_cwd), "hi"]
+    )
+    assert result.exit_code == 1, result.output
+    assert "Cannot access the current directory" in result.output
+    assert not isinstance(result.exception, PermissionError)
+
+
+def test_getcwd_failure_propagates_original_error(monkeypatch: pytest.MonkeyPatch):
+    """If os.getcwd() itself fails there is no cwd to name: don't mask it."""
+    original = PermissionError(13, "Permission denied")
+
+    def _raise() -> str:
+        raise original
+
+    monkeypatch.setattr(os, "getcwd", _raise)
+    with pytest.raises(PermissionError), report_unreachable_cwd():
+        raise PermissionError(13, "Permission denied", "/elsewhere")
