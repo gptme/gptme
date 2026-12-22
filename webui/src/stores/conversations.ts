@@ -521,10 +521,23 @@ export function setCurrentBranch(id: string, branch: string) {
   if (!conv) return;
   const branches = conv.data.branches?.get();
   if (!branches || !branches[branch]) return;
+  // Sends, streaming and SSE append to data.log only, so branches.main goes
+  // stale after load. Save the live main log before leaving it; a windowed log
+  // keeps the snapshot's older messages before logOffset.
+  let nextBranches = branches;
+  if (conv.currentBranch.get() === 'main' && branch !== 'main') {
+    const olderMessages = (branches.main ?? []).slice(0, conv.logOffset.get());
+    nextBranches = {
+      ...branches,
+      main: [...olderMessages, ...conv.data.log.get()],
+    };
+  }
   // Reset window metadata: branch logs are always full logs, never windowed.
   batch(() => {
+    if (nextBranches !== branches) conv.data.branches.set(nextBranches);
     conv.currentBranch.set(branch);
-    conv.data.log.set(branches[branch]);
+    // Copy, so appends to the shown log never rewrite a branch snapshot.
+    conv.data.log.set([...nextBranches[branch]]);
     conv.logRevision.set((revision) => revision + 1);
     conv.logOffset.set(0);
     conv.hasMoreBefore.set(false);
