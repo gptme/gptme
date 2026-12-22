@@ -1472,12 +1472,12 @@ def api_conversation_rerun(conversation_id: str):
             if not last_assistant:
                 return flask.jsonify({"error": "No assistant message found"}), 400
 
-            # Parse tool uses from the message content
-            # Parse with the conversation's tool format, not the process default,
-            # so native ("tool") and xml calls are recognized.
+            # Parse in the reply's recorded format, then the config's (#6174).
+            tool_format = (last_assistant.metadata or {}).get("tool_format")
             tooluses = list(
                 ToolUse.iter_from_content(
-                    last_assistant.content, tool_format_override=chat_config.tool_format
+                    last_assistant.content,
+                    tool_format_override=tool_format or chat_config.tool_format,
                 )
             )
             if not tooluses:
