@@ -1,8 +1,8 @@
 """Heredoc and shell-quoting scanners for command validation.
 
-Extracted byte-identically from :mod:`gptme.tools.shell_validation` so that
-module stays under the file-size ratchet. The names here are re-exported by
-``gptme.tools.shell_validation``; callers should keep importing from there.
+Moved from :mod:`gptme.tools.shell_heredoc` so ``gptme.guards`` can use it
+without importing ``gptme.tools``. That module is now an alias of this one; new
+code imports from here.
 """
 
 import re

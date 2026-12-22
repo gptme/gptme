@@ -59,6 +59,81 @@ def test_hook_without_workspace_does_not_exempt_shell_cwd(
             var.reset(token)
 
 
+def _hook_in_shell(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path, shell_cwd: Path, command: str
+) -> Any:
+    """Run the shell guardrail with a persistent shell that has ``cd``-ed."""
+    from gptme.util import workspace as ws
+
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    shell = SimpleNamespace(_cwd=str(shell_cwd), get_cwd=lambda: shell_cwd)
+    tokens: list[tuple[Any, Any]] = [
+        (ws._workspace_cwd, ws._workspace_cwd.set(str(workspace))),
+        (ws._sandbox_root, ws._sandbox_root.set(str(workspace))),
+        (ws._workspace_override, ws._workspace_override.set(None)),
+        (ws._shell_var, ws._shell_var.set(cast(Any, shell))),
+    ]
+    try:
+        return guardrail_hook(ToolUse("shell", [], command), workspace=workspace)
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+
+
+def test_hook_resolves_relative_secret_against_shell_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After ``cd sub``, ``cat files/*`` reads ``sub/files``, not ``<workspace>/files``."""
+    workspace = tmp_path / "ws"
+    (workspace / "files").mkdir(parents=True)
+    (workspace / "files" / "notes.txt").write_text("ordinary\n")
+    sub = workspace / "sub"
+    (sub / "files").mkdir(parents=True)
+    (sub / "files" / "client.pem").write_text("synthetic\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    result = _hook_in_shell(monkeypatch, workspace, sub, "cat files/*")
+    assert result is not None
+    assert "Secret path access blocked" in (result.message or "")
+
+
+def test_hook_gives_plugin_rules_the_shell_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme import guards
+
+    workspace = tmp_path / "ws"
+    sub = workspace / "sub"
+    sub.mkdir(parents=True)
+    seen: list[Path] = []
+
+    def spy(command: str, cwd: Path, env: Any) -> None:
+        seen.append(cwd)
+
+    monkeypatch.setattr(guards, "_rules", {**guards._rules, "spy": spy})
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    _hook_in_shell(monkeypatch, workspace, sub, "ls")
+    assert seen == [sub]
+
+
+def test_check_workspace_is_the_exemption_root_not_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    workspace = home / "proj"
+    elsewhere = home / "private"
+    workspace.mkdir(parents=True)
+    elsewhere.mkdir()
+    (elsewhere / "token").write_text("synthetic\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(secret_path, "_SECRET_ABS_PREFIXES", (str(home) + "/",))
+    command = f"cat {elsewhere / 'token'}"
+    # cwd alone is the exemption root, as for a harness that never cd-s.
+    assert check(command, cwd=elsewhere).action == "allow"
+    # With the session workspace named, a cd-ed shell exempts nothing extra.
+    assert check(command, cwd=elsewhere, workspace=workspace).action == "deny"
+
+
 @pytest.mark.parametrize(
     "name",
     [

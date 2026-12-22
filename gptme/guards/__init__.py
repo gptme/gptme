@@ -16,6 +16,7 @@ point's name is the rule's registry name and its value is a :data:`Rule`::
 
 from __future__ import annotations
 
+import contextvars
 import os
 import threading
 from collections.abc import Callable, Mapping
@@ -49,6 +50,11 @@ _plugins_loaded = False
 # Reentrant: a plugin that calls check() while loading must not deadlock.
 _plugins_lock = threading.RLock()
 _plugins_loading = False  # only touched while holding _plugins_lock
+# The session workspace of the running ``check()``, for rules that need it apart
+# from ``cwd`` (the secret-path rule exempts it from broad system prefixes).
+_workspace: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
+    "gptme_guards_workspace", default=None
+)
 
 
 def _warn(message: str, name: str) -> None:
@@ -79,7 +85,7 @@ def _credential_output_rule(
 def _secret_path_rule(
     command: str, cwd: Path, env: Mapping[str, str]
 ) -> Decision | None:
-    reason = secret_path.detect(command, cwd)
+    reason = secret_path.detect(command, cwd, exempt=_workspace.get())
     return Decision("deny", reason, secret_path.RULE) if reason else None
 
 
@@ -131,8 +137,13 @@ def check(
     *,
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
+    workspace: Path | None = None,
 ) -> Decision:
     """Judge *command* as run from *cwd* with environment *env*.
+
+    *workspace* is the session's fixed workspace when it differs from *cwd*
+    (a persistent shell that has ``cd``-ed): the secret-path rule exempts it,
+    not *cwd*, from broad system prefixes. It defaults to *cwd*.
 
     The first ``deny`` wins; otherwise the first ``ask``; otherwise ``allow``.
     A rule that raises, or returns anything but ``None`` or a ``Decision``,
@@ -147,6 +158,14 @@ def check(
             # The process cwd was removed. That says nothing about the command,
             # so it must not make every rule fail closed.
             cwd = Path(os.sep)
+    ws_token = _workspace.set(workspace)
+    try:
+        return _run_rules(command, cwd, environ)
+    finally:
+        _workspace.reset(ws_token)
+
+
+def _run_rules(command: str, cwd: Path, environ: Mapping[str, str]) -> Decision:
     result = ALLOW
     for name, rule in list(_rules.items()):
         try:

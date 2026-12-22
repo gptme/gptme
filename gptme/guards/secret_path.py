@@ -133,16 +133,21 @@ _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 _ENV_TEMPLATE_WORDS = frozenset({"example", "sample", "template", "dist"})
 
 
-def _is_secret_path(path: str, workspace: Path | None = None) -> bool:
+def _is_secret_path(
+    path: str, workspace: Path | None = None, exempt: Path | None = None
+) -> bool:
     """Return True if ``path`` looks like it leads to a secret/credential file.
 
-    ``workspace`` is both the anchor for a relative ``path`` and the directory
-    exempted from broad system prefixes (see :func:`_is_secret_spelling`).
+    ``workspace`` anchors a relative ``path``. The directory exempted from broad
+    system prefixes (see :func:`_is_secret_spelling`) is ``exempt`` if given,
+    otherwise ``workspace``.
     """
     expanded = _normalize_path_token(path)
-    exempt = str(workspace) if workspace is not None else None
+    root = exempt if exempt is not None else workspace
+    exempt_under = str(root) if root is not None else None
     return any(
-        _is_secret_spelling(s, exempt) for s in _path_spellings(expanded, workspace)
+        _is_secret_spelling(s, exempt_under)
+        for s in _path_spellings(expanded, workspace)
     )
 
 
@@ -312,14 +317,18 @@ _SUBSTITUTION_READ = re.compile(
 )
 
 
-def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
+def _substitution_read_secret(
+    cmd: str, workspace: Path | None, exempt: Path | None = None
+) -> str | None:
     for match in _SUBSTITUTION_READ.finditer(cmd):
         operand = match.group(1)
         try:
             token = shlex.split(operand)[0]
         except (ValueError, IndexError):
             token = operand.strip("'\"")
-        if _is_secret_path(token, workspace) or _links_to_secret(token, workspace):
+        if _is_secret_path(token, workspace, exempt) or _links_to_secret(
+            token, workspace
+        ):
             return operand
     return None
 
@@ -327,9 +336,15 @@ def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 
 
-def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
-    """Return the first token in ``cmd`` that looks like a secret path, or None."""
-    if read := _substitution_read_secret(cmd, workspace):
+def _find_secret_path_in_cmd(
+    cmd: str, workspace: Path | None = None, exempt: Path | None = None
+) -> str | None:
+    """Return the first token in ``cmd`` that looks like a secret path, or None.
+
+    ``workspace`` anchors relative operands; ``exempt`` (default ``workspace``)
+    is the directory exempted from broad system prefixes.
+    """
+    if read := _substitution_read_secret(cmd, workspace, exempt):
         return read
 
     try:
@@ -363,7 +378,7 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         if token.startswith("-"):
             if "=" in token:
                 value = token.split("=", 1)[1].strip("'\"")
-                if value and _is_secret_path(value, workspace):
+                if value and _is_secret_path(value, workspace, exempt):
                     return value
                 linked = operand.split("=", 1)[1]
                 if _links_to_secret(linked, workspace):
@@ -401,7 +416,7 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
             and not token.startswith(".")
         ):
             continue
-        if _is_secret_path(token, workspace):
+        if _is_secret_path(token, workspace, exempt):
             return token
 
     try:
@@ -410,7 +425,7 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
         base = None  # the process cwd was removed; keep the lexical scan
     return find_secret_reach(
         cmd,
-        lambda path: _is_secret_path(path, workspace),
+        lambda path: _is_secret_path(path, workspace, exempt),
         _normalize_path_token,
         links_to_secret=lambda path: _spelling_links_to_secret(path, base),
         workspace=base,
@@ -418,10 +433,17 @@ def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | N
 
 
 def detect(
-    cmd: str, cwd: Path | None = None, subject: str = "shell command"
+    cmd: str,
+    cwd: Path | None = None,
+    subject: str = "shell command",
+    exempt: Path | None = None,
 ) -> str | None:
-    """Return a denial reason if *cmd* references a secret path, else None."""
-    secret = _find_secret_path_in_cmd(cmd, cwd)
+    """Return a denial reason if *cmd* references a secret path, else None.
+
+    Relative operands resolve against *cwd*. *exempt* (default *cwd*) is the
+    workspace exempted from broad system prefixes such as ``/root``.
+    """
+    secret = _find_secret_path_in_cmd(cmd, cwd, exempt)
     if not secret:
         return None
     return (

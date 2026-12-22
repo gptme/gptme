@@ -452,6 +452,10 @@ def _shell_text_block_reason(
     """
     from ..guards import check
 
+    # The directory the command runs in: the caller's ``cwd`` (the persistent
+    # shell may have ``cd``-ed), else the workspace it passed, else the live one.
+    # Every rule, including plugin rules, resolves relative paths against it.
+    explicit_workspace = workspace is not None
     if workspace is None:
         from ..util.workspace import current_workspace, get_session_workspace
 
@@ -459,11 +463,17 @@ def _shell_text_block_reason(
             workspace = get_session_workspace() or current_workspace()
         except OSError:
             workspace = None
+    run_cwd = cwd
+    if run_cwd is None and not explicit_workspace:
+        from ..util.workspace import current_workspace
 
-    # ``check()`` takes one directory, and the secret-path rule uses it as the
-    # root exempted from broad system prefixes (``/root``, ``/home``), so pass
-    # the workspace, as before this rule moved into ``gptme.guards``.
-    decision = check(cmd, cwd=workspace)
+        try:
+            run_cwd = current_workspace()
+        except OSError:
+            run_cwd = None
+    # The secret-path rule exempts the fixed workspace, never the live shell cwd,
+    # from broad system prefixes (``/root``, ``/home``): ``workspace=`` carries it.
+    decision = check(cmd, cwd=run_cwd or workspace, workspace=workspace)
     if decision.action == "allow":
         return None
     reason = decision.reason
