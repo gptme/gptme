@@ -536,8 +536,9 @@ export function setCurrentBranch(id: string, branch: string) {
   batch(() => {
     if (nextBranches !== branches) conv.data.branches.set(nextBranches);
     conv.currentBranch.set(branch);
-    // Copy, so appends to the shown log never rewrite a branch snapshot.
-    conv.data.log.set([...nextBranches[branch]]);
+    // Copy the messages too, not just the array: field writes through
+    // data.log[i] (interrupt/error/status) would otherwise land in the snapshot.
+    conv.data.log.set(nextBranches[branch].map((message) => ({ ...message })));
     conv.logRevision.set((revision) => revision + 1);
     conv.logOffset.set(0);
     conv.hasMoreBefore.set(false);

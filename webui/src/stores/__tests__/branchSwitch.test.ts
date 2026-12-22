@@ -70,4 +70,12 @@ describe('branch switching keeps messages added after load (gptme#6148)', () => 
     selectBranch('c5', 'main');
     expect(contents(conversations$.get('c5')!.data.log.get())).toEqual(['A', 'B', 'new prompt']);
   });
+
+  it('editing a field of a shown branch message does not rewrite the branch snapshot', () => {
+    load('c6');
+    setCurrentBranch('c6', 'backup');
+    conversations$.get('c6')!.data.log[1].content.set('X [INTERRUPTED]');
+    expect(contents(conversations$.get('c6')!.data.log.get())).toEqual(['A', 'X [INTERRUPTED]']);
+    expect(contents(conversations$.get('c6')!.data.branches.get()!.backup)).toEqual(['A', 'X']);
+  });
 });
