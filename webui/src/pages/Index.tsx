@@ -18,7 +18,7 @@ const Index: FC<Props> = () => {
 
   return (
     <div className="flex h-dvh flex-col">
-      <MenuBar />
+      <MenuBar showSidebarToggle />
       <MainLayout conversationId={conversationId} />
     </div>
   );

@@ -1,6 +1,6 @@
 import { render, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { MarkdownPreviewTabs } from '../workspace/MarkdownPreviewTabs';
+import { PreviewTabs } from '../PreviewTabs';
 
 // gptme nested-fence convention: ```lang opens, a bare ``` closes. Standard
 // smd closes a fence on any matching backtick count, so an inner ```python
@@ -20,10 +20,10 @@ const nestedMarkdown = [
   'After the report.',
 ].join('\n');
 
-describe('MarkdownPreviewTabs nested fences', () => {
+describe('PreviewTabs nested fences', () => {
   it('keeps nested fences inside the outer markdown block', async () => {
     const { container } = render(
-      <MarkdownPreviewTabs content={nestedMarkdown} language="markdown" />
+      <PreviewTabs variant="panel" content={nestedMarkdown} language="markdown" />
     );
 
     await waitFor(() => expect(container).toHaveTextContent('After the report.'));
@@ -42,5 +42,17 @@ describe('MarkdownPreviewTabs nested fences', () => {
     );
     expect(after).toBeDefined();
     expect(after!.closest('pre')).toBeNull();
+  });
+});
+
+describe('PreviewTabs panel styling', () => {
+  it('renders prose as direct children of .chat-message, which the chat styles require', async () => {
+    const { container } = render(
+      <PreviewTabs variant="panel" content={'A paragraph.\n\n- item'} language="markdown" />
+    );
+
+    await waitFor(() => expect(container).toHaveTextContent('item'));
+    expect(container.querySelector('.chat-message > p')).toHaveTextContent('A paragraph.');
+    expect(container.querySelector('.chat-message > ul')).toHaveTextContent('item');
   });
 });

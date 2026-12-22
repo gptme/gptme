@@ -5,11 +5,13 @@ Workspace API endpoints for browsing files in conversation workspaces.
 import errno
 import logging
 import mimetypes
+import os
 import re
+import shutil
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, TypedDict
 
 import flask
 from flask import request
@@ -18,9 +20,16 @@ from werkzeug.exceptions import HTTPException
 
 from ..logmanager import LogManager
 from ..util.file_storage import get_stored_path
-from .api_v2_common import _validate_conversation_id, server_error
+from .api_v2_common import (
+    _validate_conversation_id,
+    server_error,
+    uploaded_file_size,
+)
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, api_doc_simple
+
+if TYPE_CHECKING:
+    from werkzeug.datastructures import FileStorage
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +214,19 @@ def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
         raise ValueError(f"Path too long ({len(path.encode())} bytes)")
 
     # Resolve the full path
-    full_path = (workspace / path).resolve()
+    # Strict resolution detects symlink loops on every Python version (RuntimeError
+    # before 3.13, OSError(ELOOP) after; lax resolve() stops raising on 3.13+).
+    # Any other OSError (missing, dangling, unreadable) keeps the lax behaviour.
+    target = workspace / path
+    try:
+        try:
+            full_path = target.resolve(strict=True)
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise
+            full_path = target.resolve()
+    except (OSError, RuntimeError) as e:
+        raise ValueError(f"Path cannot be resolved: '{path}' ({e})") from e
 
     # Check if path is within workspace
     if not full_path.is_relative_to(workspace):
@@ -216,6 +237,9 @@ def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
     return full_path
 
 
+_NAME_MAX = 255  # Maximum encoded attachment basename length.
+
+
 def allocate_attachment_path(
     attachments_dir: Path, filename: str, reserved_names: set[str] | None = None
 ) -> Path:
@@ -223,16 +247,40 @@ def allocate_attachment_path(
     reserved_names = reserved_names or set()
     candidate = filename
     candidate_path = attachments_dir / candidate
-    if candidate not in reserved_names and not candidate_path.exists():
+    if candidate not in reserved_names and not os.path.lexists(candidate_path):
         return candidate_path
 
     path = Path(filename)
     suffix = "".join(path.suffixes)
     stem = path.name[: -len(suffix)] if suffix else path.name
+    # Prefer the full suffix, then the final suffix, then no suffix. A shorter
+    # suffix is used only when the longer one cannot fit next to the counter:
+    # "a" + ".b"*127 is a legal 255-byte basename whose suffix block is 254
+    # bytes, and "a." + "b"*251 leaves no room for a two-digit counter. Dropping
+    # the extension merely because a candidate is taken would skip the numbered
+    # candidates (e.g. "photo.png" -> "photo-1"), so a taken name advances the
+    # counter instead of shortening the suffix.
+    suffix_options: list[str] = []
+    for option in (suffix, path.suffix, ""):
+        if option not in suffix_options:
+            suffix_options.append(option)
     for counter in range(1, 10001):
-        candidate = f"{stem}-{counter}{suffix}"
+        candidate_suffix = next(
+            (
+                option
+                for option in suffix_options
+                if _NAME_MAX - len(f"-{counter}{option}".encode()) >= 1
+            ),
+            None,
+        )
+        if candidate_suffix is None:
+            break
+        tail = f"-{counter}{candidate_suffix}"
+        room = _NAME_MAX - len(tail.encode())
+        trimmed = stem.encode()[:room].decode(errors="ignore")
+        candidate = f"{trimmed}{tail}"
         candidate_path = attachments_dir / candidate
-        if candidate not in reserved_names and not candidate_path.exists():
+        if candidate not in reserved_names and not os.path.lexists(candidate_path):
             return candidate_path
     raise ValueError(f"Could not allocate unique name for {filename}")
 
@@ -261,7 +309,9 @@ def list_directory(
             continue
         try:
             files.append(wfile.to_dict())
-        except FileNotFoundError:
+        except OSError:
+            # Dangling (ENOENT), looping (ELOOP) or unreadable (EACCES) symlinks:
+            # skip the entry instead of failing the whole listing.
             continue
 
     return sorted(files, key=lambda f: (f["type"] == "file", f["name"].lower()))
@@ -430,7 +480,7 @@ def upload_files(conversation_id: str):
             all_files.extend(request.files.getlist(key))
 
         # First pass: validate all files before writing any (prevents partial-upload state)
-        validated: list[tuple[Path, bytes]] = []
+        validated: list[tuple[str, Path, FileStorage]] = []
         reserved_names: set[str] = set()
         for file in all_files:
             if not file.filename:
@@ -441,14 +491,26 @@ def upload_files(conversation_id: str):
             if not filename or filename.startswith("."):
                 continue
 
-            # Check file size by reading into memory
-            content = file.read()
-            if len(content) > max_size:
+            # A NUL byte cannot be opened, and os.path.lexists reports it as
+            # absent, so it would only fail later in the write pass. Reject it
+            # as the malformed request it is (400) instead of a 409 conflict.
+            if "\x00" in filename:
+                return flask.jsonify({"error": "Filename contains a NUL byte"}), 400
+
+            if len(filename.encode()) > _NAME_MAX:
+                return flask.jsonify(
+                    {"error": f"Filename too long (max {_NAME_MAX} bytes)"}
+                ), 400
+
+            # Size is read from the (already spooled) stream, never by loading
+            # the file: werkzeug keeps >500 kB parts in a temp file on disk.
+            size = uploaded_file_size(file)
+            if size > max_size:
                 return (
                     flask.jsonify(
                         {
                             "error": f"File '{filename}' exceeds 50MB limit "
-                            f"({len(content) / 1024 / 1024:.1f}MB)"
+                            f"({size / 1024 / 1024:.1f}MB)"
                         }
                     ),
                     413,
@@ -460,7 +522,7 @@ def upload_files(conversation_id: str):
             except ValueError as e:
                 return flask.jsonify({"error": str(e)}), 409
             reserved_names.add(file_path.name)
-            validated.append((file_path, content))
+            validated.append((filename, file_path, file))
 
         if not validated:
             return flask.jsonify({"error": "No valid files uploaded"}), 400
@@ -468,23 +530,57 @@ def upload_files(conversation_id: str):
         # Second pass: write all files (only reached if all files passed validation)
         attachments_dir.mkdir(parents=True, exist_ok=True)
         uploaded: list[FileType] = []
-        for file_path, content in validated:
-            file_path.write_bytes(content)
-            stat = file_path.stat()
-            uploaded.append(
-                {
-                    "name": file_path.name,
-                    "path": str(
-                        file_path.relative_to(manager.logdir)
-                    ),  # logdir-relative: "attachments/filename"
-                    "type": "file",
-                    "size": stat.st_size,
-                    "modified": datetime.fromtimestamp(
-                        stat.st_mtime, tz=timezone.utc
-                    ).isoformat(),
-                    "mime_type": mimetypes.guess_type(file_path)[0],
-                }
-            )
+        created: list[Path] = []
+        try:
+            for index, (filename, file_path, upload) in enumerate(validated):
+                # Exclusive creation prevents overwriting an entry created after
+                # allocation. Losing that race to a concurrent upload must keep the
+                # documented duplicate-rename behaviour, not fail the request, so
+                # re-allocate against the names this batch already reserved.
+                while True:
+                    try:
+                        with file_path.open("xb") as fh:
+                            created.append(file_path)
+                            upload.stream.seek(0)
+                            shutil.copyfileobj(upload.stream, fh, 1024 * 1024)
+                        break
+                    except FileExistsError:
+                        file_path = allocate_attachment_path(
+                            attachments_dir, filename, reserved_names
+                        )
+                        reserved_names.add(file_path.name)
+                        validated[index] = (filename, file_path, upload)
+            # Collect the response metadata inside the try: a stat failure after
+            # the writes would otherwise leave the batch half-created, which is
+            # the partial-upload state the rollback below exists to prevent.
+            for _, file_path, _ in validated:
+                stat = file_path.stat()
+                uploaded.append(
+                    {
+                        "name": file_path.name,
+                        "path": str(
+                            file_path.relative_to(manager.logdir)
+                        ),  # logdir-relative: "attachments/filename"
+                        "type": "file",
+                        "size": stat.st_size,
+                        "modified": datetime.fromtimestamp(
+                            stat.st_mtime, tz=timezone.utc
+                        ).isoformat(),
+                        "mime_type": mimetypes.guess_type(file_path)[0],
+                    }
+                )
+        except ValueError as e:
+            # Name exhaustion in the write pass is a conflict, same as in the
+            # validation pass; report it as 409 rather than the route's generic 400.
+            for created_path in created:
+                created_path.unlink(missing_ok=True)
+            return flask.jsonify({"error": str(e)}), 409
+        except BaseException:
+            # Best-effort rollback: remove only files this request created, so a
+            # failed batch does not leave earlier files behind for a retry to duplicate.
+            for created_path in created:
+                created_path.unlink(missing_ok=True)
+            raise
 
         return flask.jsonify({"files": uploaded})
 

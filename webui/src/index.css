@@ -138,6 +138,26 @@
   max-height: min(60vh, 32rem);
 }
 
+/* Inline Preview tabs (TabbedCodeBlock) share the tool-block cap. A long
+   markdown preview scrolls inside it until the user expands it; the HTML
+   iframe is that tall and scrolls its own document (gptme/gptme#6581). */
+.inline-preview-capped {
+  @apply overflow-y-auto;
+  max-height: min(60vh, 32rem);
+}
+
+/* Expanded: lift the cap, including the tool-block one above, which would
+   otherwise outrank .inline-preview-capped's removal. */
+.chat-message details.tool-block .preview-content.inline-preview-expanded,
+.inline-preview-expanded {
+  max-height: none;
+  overflow-y: visible;
+}
+
+.inline-preview-frame {
+  height: min(60vh, 32rem);
+}
+
 /* The tool block currently shown in the side panel (gptme/gptme#5740). */
 .chat-message details.tool-block-selected {
   @apply rounded-lg ring-1 ring-primary/50;
@@ -170,6 +190,11 @@
   @apply rounded-sm border-border px-[.4rem] py-1 text-[0.7rem] text-gray-900;
   color: hsl(var(--codesnip));
   background-color: hsl(var(--codesnip-background));
+}
+
+/* A file path that exists in the workspace: opens in the side panel */
+.chat-message .workspace-path-link {
+  @apply cursor-pointer rounded-sm underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
 }
 
 /* ToolPreview paints its own surface (shared with the approval/running cards);

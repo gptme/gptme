@@ -15,8 +15,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from ._credential_output import _unwrap
-from ._credential_words import _split_words
+from ..guards._credential_output import _unwrap
+from ..guards._credential_words import _split_words
 
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every

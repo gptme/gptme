@@ -5,6 +5,8 @@ export interface NativeToolCall {
   start: number;
   end: number;
   tool: string;
+  /** The `call_id` in the header; the matching tool result carries the same id. */
+  callId: string;
   json: string;
   complete: boolean;
 }
@@ -94,6 +96,7 @@ export function nativeToolCalls(
       start: match.index,
       end,
       tool: match[1],
+      callId: match[2],
       json: content.slice(start, end),
       complete,
     });

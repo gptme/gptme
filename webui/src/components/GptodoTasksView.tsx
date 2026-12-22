@@ -13,7 +13,7 @@ import {
   type GptodoTaskDetail,
 } from '@/utils/gptodoApi';
 import { Button } from '@/components/ui/button';
-import { MarkdownPreviewTabs } from '@/components/workspace/MarkdownPreviewTabs';
+import { PreviewTabs } from '@/components/PreviewTabs';
 import { CatalogWorkspaceSelector } from './CatalogWorkspaceSelector';
 
 function StoreDiagnostics({ stores }: { stores: GptodoStore[] }) {
@@ -103,7 +103,7 @@ function TaskDetails({ task }: { task: GptodoTaskDetail }) {
       <div>
         <h3 className="mb-2 font-medium">Task body</h3>
         {task.body ? (
-          <MarkdownPreviewTabs content={task.body} />
+          <PreviewTabs variant="panel" content={task.body} language="markdown" />
         ) : (
           <p className="text-sm text-muted-foreground">No task body.</p>
         )}

@@ -1497,6 +1497,50 @@ def test_chat_serializes_optional_sdk_parameters(
         assert "output_config" not in payloads[0]
 
 
+@pytest.mark.parametrize(
+    ("model", "native"),
+    [("claude-opus-4-8", True), ("claude-opus-4-7", False)],
+)
+def test_chat_native_system_messages(
+    monkeypatch: pytest.MonkeyPatch, model: str, native: bool
+) -> None:
+    """Non-streaming requests send mid-turn system messages like stream() does."""
+    payloads: list[dict[str, object]] = []
+    payload_parser: TypeAdapter[dict[str, object]] = TypeAdapter(dict[str, object])
+
+    def serve(request: httpx2.Request) -> httpx2.Response:
+        payloads.append(payload_parser.validate_json(request.content))
+        response_body = (
+            '{"id":"msg_test","type":"message","role":"assistant",'
+            f'"model":"{model}","content":[{{"type":"text","text":"Hello"}}],'
+            '"stop_reason":"end_turn","stop_sequence":null,'
+            '"usage":{"input_tokens":10,"output_tokens":5}}'
+        )
+        return httpx2.Response(
+            200, text=response_body, headers={"Content-Type": "application/json"}
+        )
+
+    monkeypatch.setattr(llm_anthropic, "_is_proxy", False)
+    with httpx2.Client(transport=httpx2.MockTransport(serve)) as http_client:
+        client = Anthropic(api_key="test-key", http_client=http_client, timeout=600)
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+        llm_anthropic.chat(
+            [
+                Message("system", "Be helpful."),
+                Message("user", "Hello"),
+                Message("system", "Mid-turn note"),
+            ],
+            model,
+            tools=None,
+        )
+
+    messages = payloads[0]["messages"]
+    assert isinstance(messages, list)
+    roles = [message["role"] for message in messages]
+    assert roles == (["user", "system"] if native else ["user"])
+    assert ("<system>Mid-turn note</system>" in str(messages)) is not native
+
+
 def test_opus_47_returns_adaptive():
     # Opus 4.7 gets ``{"type": "adaptive"}`` — never legacy, regardless of budget.
     assert _build_thinking_param(
@@ -1744,6 +1788,22 @@ def test_chat_uses_configured_timeout():
         )
 
     assert mock_client.messages.create.call_args.kwargs["timeout"] == 300.0
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan"])
+def test_chat_timeout_rejects_non_positive_or_nan(value):
+    """LLM_API_TIMEOUT=0 made every request time out at once and retry like a
+    hang; -1/nan failed late in httpx. _chat_timeout() names the setting."""
+    from unittest.mock import patch
+
+    import gptme.llm.llm_anthropic as llm_anthropic
+
+    with patch("gptme.config.get_config") as mock_get_config:
+        mock_get_config.return_value.get_env.side_effect = lambda key, *args: (
+            value if key == "LLM_API_TIMEOUT" else None
+        )
+        with pytest.raises(ValueError, match="Invalid LLM_API_TIMEOUT"):
+            llm_anthropic._chat_timeout()
 
 
 def test_chat_large_max_tokens_bypasses_sdk_streaming_check():

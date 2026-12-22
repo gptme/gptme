@@ -34,7 +34,11 @@ from ._degeneration import (
     _degeneration_threshold,
     _RepetitionDetector,
 )
-from .constants import _MIN_RESPONSE_TOKENS, OPENROUTER_APP_HEADERS
+from .constants import (
+    _MIN_RESPONSE_TOKENS,
+    OPENROUTER_APP_HEADERS,
+    parse_api_timeout,
+)
 from .models import (
     OPENAI_COMPAT_PROVIDERS,
     CustomProvider,
@@ -639,12 +643,7 @@ def _init_openai_client(
 
     if timeout is None:
         timeout_str = config.get_env("LLM_API_TIMEOUT")
-        try:
-            timeout = float(timeout_str) if timeout_str else _UNSET_TIMEOUT
-        except ValueError as parse_err:
-            raise ValueError(
-                f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
-            ) from parse_err
+        timeout = parse_api_timeout(timeout_str, _UNSET_TIMEOUT)
 
     if provider == "azure":
         azure_endpoint = base_url or config.get_env_required("AZURE_OPENAI_ENDPOINT")
@@ -712,12 +711,7 @@ def init(provider: Provider, config: Config):
 
     timeout_str = config.get_env("LLM_API_TIMEOUT")
     timeout: float | _UnsetTimeout
-    try:
-        timeout = float(timeout_str) if timeout_str else _UNSET_TIMEOUT
-    except ValueError as parse_err:
-        raise ValueError(
-            f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
-        ) from parse_err
+    timeout = parse_api_timeout(timeout_str, _UNSET_TIMEOUT)
 
     if provider == "openai":
         api_key = proxy_key or _get_provider_api_key(config, provider, "OPENAI_API_KEY")
@@ -1047,6 +1041,12 @@ def _handle_openai_transient_error(
                 f"Test max_retries={test_max_retries} reached (attempt {attempt + 1}), not retrying"
             )
             raise e
+
+    from .recovery import is_deterministic_request_error
+
+    # Malformed URL / illegal header: every retry fails the same way.
+    if is_deterministic_request_error(e):
+        raise e
 
     # Check if this is a transient error we should retry
     should_retry = False

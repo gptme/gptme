@@ -329,15 +329,27 @@ def record_runtime_selection(
     catalog_observed_at: datetime | None = None
     try:
         from model_capability_registry import lookup_model
-
-        ref = lookup_model(model_meta.model)
-        if ref is not None:
-            registry_record = ref.record_id
-            catalog_observed_at = ref.observed_at
-            if ref.verification_status == "verified":
-                attestation_level = "provider_claim"
-    except Exception as e:
-        logger.warning("registry lookup failed for %s: %s", model_meta.model, e)
+    except ModuleNotFoundError as e:
+        # The registry is optional and not a dependency, so a missing module is
+        # the normal case: degrade to "selection_only" quietly, as init.py does.
+        # Any other missing name means the registry is installed but broken.
+        if e.name == "model_capability_registry":
+            logger.debug("model_capability_registry not installed, skipping lookup")
+        else:
+            logger.warning("registry import failed for %s: %s", model_meta.model, e)
+    except ImportError as e:
+        # Installed, but does not export lookup_model: a version mismatch.
+        logger.warning("registry import failed for %s: %s", model_meta.model, e)
+    else:
+        try:
+            ref = lookup_model(model_meta.model)
+            if ref is not None:
+                registry_record = ref.record_id
+                catalog_observed_at = ref.observed_at
+                if ref.verification_status == "verified":
+                    attestation_level = "provider_claim"
+        except Exception as e:
+            logger.warning("registry lookup failed for %s: %s", model_meta.model, e)
 
     trace = create_selection_trace(
         requested_model=model,

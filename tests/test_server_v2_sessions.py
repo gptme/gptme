@@ -3335,6 +3335,25 @@ class TestRerunEndpoint:
         finally:
             session.generating = False
 
+    def test_rerun_unknown_saved_tool_is_400(self, conv, client: FlaskClient):
+        """A saved chat.tools entry naming an unknown tool is a 400, not a 500."""
+        from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
+
+        logdir = get_logs_dir() / conv["conversation_id"]
+        chat_config = ChatConfig.load_or_create(logdir)
+        chat_config.tools = ["nosuch"]
+        chat_config.save()
+
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/rerun",
+            json={"session_id": conv["session_id"]},
+        )
+        assert response.status_code == 400
+        data = response.get_json()
+        assert data is not None
+        assert "'nosuch' not found" in data["error"]
+
     def test_rerun_no_assistant_message(self, conv, client: FlaskClient):
         """Rerun with no assistant message returns 400."""
         # The conversation was just created with only a system message
