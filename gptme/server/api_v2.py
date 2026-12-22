@@ -585,9 +585,15 @@ def _get_optional_string_list_field(
 
 
 def _validate_message_file_references(
-    files: list[str], workspace: Path
+    files: list[str], workspace: Path, logdir: Path | None = None
 ) -> list[FilePath] | tuple[flask.Response, int]:
-    """Validate local message attachments stay within the conversation workspace."""
+    """Validate local message attachments stay within the conversation workspace.
+
+    Uploads live in ``<logdir>/attachments/`` and the upload endpoint returns
+    logdir-relative paths, so an existing ``attachments/...`` file under
+    *logdir* resolves there (contained to that directory). Everything else
+    resolves against *workspace*; the two are the same dir for ``@log``.
+    """
     file_paths: list[FilePath] = []
     for f_str in files:
         if is_uri(f_str):
@@ -612,6 +618,13 @@ def _validate_message_file_references(
                 flask.jsonify({"error": f"Absolute file paths are not supported: {f}"}),
                 400,
             )
+
+        if logdir is not None and f.parts[:1] == ("attachments",):
+            attachments_root = (logdir / "attachments").resolve()
+            uploaded = (logdir / f).resolve()
+            if uploaded.is_relative_to(attachments_root) and uploaded.is_file():
+                file_paths.append(uploaded)
+                continue
 
         full = (workspace / f).resolve()
         if not full.is_relative_to(workspace):
@@ -2957,7 +2970,7 @@ def api_conversation_put(conversation_id: str):
         file_paths: list[FilePath] = []
         if files_raw:
             validated_files = _validate_message_file_references(
-                files_raw, chat_config.workspace
+                files_raw, chat_config.workspace, logdir
             )
             if isinstance(validated_files, tuple):
                 shutil.rmtree(logdir, ignore_errors=True)
@@ -3102,7 +3115,7 @@ def api_conversation_post(conversation_id: str):
         file_paths: list[FilePath] = []
         if files_result is not None:
             validated_files = _validate_message_file_references(
-                files_result, log.workspace
+                files_result, log.workspace, log.logdir
             )
             if isinstance(validated_files, tuple):
                 return validated_files
@@ -3379,7 +3392,7 @@ def api_conversation_edit_message(conversation_id: str, index: int):
                 replacements["content"] = content
             if files_changed and files is not None:
                 validated_files = _validate_message_file_references(
-                    files, manager.workspace
+                    files, manager.workspace, manager.logdir
                 )
                 if isinstance(validated_files, tuple):
                     return validated_files
