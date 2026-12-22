@@ -117,6 +117,27 @@ class RemoteExecutor:
 
     def __init__(self, socket_path: Path) -> None:
         self.socket_path = socket_path
+        # Last cwd the executor reported per session. The persistent shell
+        # lives in the executor, so this is the only way the server can know
+        # where a command will really run (confirmation/allowlist decisions).
+        self._session_cwds: dict[str, str] = {}
+        self._cwd_lock = threading.Lock()
+
+    def session_cwd(self, session: str, default: str) -> str:
+        """Return the executor's cwd for *session*, or *default* if unknown."""
+        with self._cwd_lock:
+            return self._session_cwds.get(session, default)
+
+    def _remember_cwd(self, session: str, cwd: str | None) -> None:
+        if cwd:
+            with self._cwd_lock:
+                self._session_cwds[session] = cwd
+
+    def close_session(self, session: str) -> None:
+        """Release the executor's shell and kernel for *session*."""
+        with self._cwd_lock:
+            self._session_cwds.pop(session, None)
+        self._call({"op": "close_session", "session": session}, timeout=10.0)
 
     def _call(
         self,
@@ -174,7 +195,9 @@ class RemoteExecutor:
             },
             timeout=timeout,
         )
-        return ShellResult(r["returncode"], r["stdout"], r["stderr"], r.get("cwd"))
+        result = ShellResult(r["returncode"], r["stdout"], r["stderr"], r.get("cwd"))
+        self._remember_cwd(session, result.cwd)
+        return result
 
     def run_python(
         self, session: str, cwd: str, code: str, timeout: float | None
@@ -207,18 +230,50 @@ class RemoteExecutor:
         )
 
 
+_clients: dict[str, RemoteExecutor] = {}
+_clients_lock = threading.Lock()
+
+
 def get_remote_executor() -> RemoteExecutor | None:
-    """Return the configured executor client, or ``None`` (the default)."""
+    """Return the configured executor client, or ``None`` (the default).
+
+    Cached per socket path: the client remembers the cwd each session last
+    reported, which is what confirmation and allowlist decisions need.
+    """
     value = os.environ.get(ENV_VAR, "").strip()
     if not value:
         return None
-    return RemoteExecutor(parse_executor_address(value))
+    path = parse_executor_address(value)
+    with _clients_lock:
+        client = _clients.get(str(path))
+        if client is None:
+            client = RemoteExecutor(path)
+            _clients[str(path)] = client
+        return client
 
 
 def current_session_id() -> str:
     from .shell_background import _current_conversation_id
 
     return _current_conversation_id() or "default"
+
+
+def release_remote_session(session: str) -> None:
+    """Best-effort release of *session*'s shell/kernel in the executor.
+
+    Called from the SESSION_END hooks: the executor is long-lived and would
+    otherwise keep one bash and one Jupyter kernel alive per conversation.
+    """
+    try:
+        remote = get_remote_executor()
+    except RemoteExecutorError:
+        return  # Misconfigured: nothing to release, and never fail session end.
+    if remote is None:
+        return
+    try:
+        remote.close_session(session)
+    except RemoteExecutorError as exc:
+        logger.warning("tool executor session release failed: %s", exc)
 
 
 # ---------------------------------------------------------------------------
@@ -245,7 +300,11 @@ class _Sessions:
         with self._lock:
             shell = self._shells.get(session)
             if shell is None or getattr(shell, "_closed", False):
-                shell = ShellSession(cwd=cwd)
+                # Handler threads carry no workspace ContextVar, so the
+                # constructor's snapshot would be False and a session's `cd`
+                # would chdir the shared daemon process for every other
+                # conversation. The executor tracks cwd per session instead.
+                shell = ShellSession(cwd=cwd, skip_os_chdir=True)
                 self._shells[session] = shell
             return shell
 
@@ -259,12 +318,30 @@ class _Sessions:
                 self._kernels[session] = kernel
             return kernel
 
+    def close_session(self, session: str) -> None:
+        """Close and forget one session's shell and kernel."""
+        with self._lock:
+            shell = self._shells.pop(session, None)
+            kernel = self._kernels.pop(session, None)
+            self._session_locks.pop(session, None)
+        if shell is not None:
+            try:
+                shell.close()
+            except Exception:
+                pass
+        if kernel is not None:
+            try:
+                kernel.shutdown()
+            except Exception:
+                pass
+
     def close_all(self) -> None:
         with self._lock:
             shells = list(self._shells.values())
             kernels = list(self._kernels.values())
             self._shells.clear()
             self._kernels.clear()
+            self._session_locks.clear()
         for shell in shells:
             try:
                 shell.close()
@@ -342,6 +419,11 @@ class _Executor:
         if op == "ping":
             return {"ok": True}
         session = str(req.get("session") or "default")
+        if op == "close_session":
+            # No cwd: releasing a session must work even from a directory the
+            # workspace root no longer accepts.
+            self.sessions.close_session(session)
+            return {"ok": True}
         cwd = self._check_cwd(str(req.get("cwd", "")))
         timeout = req.get("timeout")
         timeout = float(timeout) if timeout is not None else None
@@ -448,7 +530,9 @@ class _Handler(socketserver.BaseRequestHandler):
             return
         try:
             send_frame(conn, response)
-        except OSError:
+        except (OSError, RemoteExecutorError):
+            # The client is gone, or the response exceeded MAX_FRAME_BYTES.
+            # Nothing can be reported on this connection either way.
             pass
 
 

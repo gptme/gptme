@@ -756,6 +756,13 @@ def _session_end_ipython_cleanup(
     # SESSION_END hook must not clear a replacement session's live namespace.
     if manager.logdir and not kwargs.get("server_managed"):
         reset_conversation_ipython(manager.logdir.name)
+    if manager.logdir:
+        # SESSION_END only fires for a conversation's last session, so this
+        # never drops state a live session still needs. The executor keeps a
+        # kernel per conversation otherwise.
+        from .remote_executor import release_remote_session
+
+        release_remote_session(manager.logdir.name)
     yield from ()
 
 
@@ -1072,7 +1079,13 @@ def _execute_python_kernel(code: str) -> Generator[Message, None, None]:
         get_remote_executor,
     )
 
-    if (remote := get_remote_executor()) is not None:
+    try:
+        remote = get_remote_executor()
+    except RemoteExecutorError as exc:
+        yield Message("system", f"Error: {exc}")
+        return
+
+    if remote is not None:
         # The kernel runs in the executor, outside this process's secret
         # boundary. Host-registered bridge functions are not available there.
         try:
@@ -1241,9 +1254,15 @@ def execute_python(
 
     # Kernel mode: execute in a separate Jupyter kernel process. A configured
     # remote executor (GPTME_TOOL_EXECUTOR) always uses a kernel, in the executor.
-    from .remote_executor import get_remote_executor
+    from .remote_executor import RemoteExecutorError, get_remote_executor
 
-    if get_remote_executor() is not None or _resolve_kernel_backend():
+    try:
+        remote = get_remote_executor()
+    except RemoteExecutorError as exc:
+        yield Message("system", f"Error: {exc}")
+        return
+
+    if remote is not None or _resolve_kernel_backend():
         # The kernel runs cells in the session workspace (see KernelBackend.execute).
         cwd = current_workspace()
         pre_images = _snapshot_images(cwd)

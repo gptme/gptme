@@ -636,7 +636,9 @@ class ShellSession:
     _output_lock: threading.Lock
     _skip_os_chdir: bool
 
-    def __init__(self, cwd: str | None = None) -> None:
+    def __init__(
+        self, cwd: str | None = None, skip_os_chdir: bool | None = None
+    ) -> None:
         self._cwd = cwd
         # Pin the sandbox bind root to this session's initial workspace. Set
         # once per context, so a restart/promotion at the live cwd cannot widen
@@ -658,8 +660,12 @@ class ShellSession:
         # Snapshot at construction: promotion runs ``shell.run()`` on a worker
         # thread, and ``threading.Thread`` does not copy ContextVars, so a
         # later ``get_workspace_cwd()`` lookup in ``_set_cwd`` would miss the
-        # server-session flag and ``os.chdir`` the whole process.
-        self._skip_os_chdir = get_workspace_cwd() is not None
+        # server-session flag and ``os.chdir`` the whole process. A caller that
+        # knows its threads never carry the flag (the remote executor daemon,
+        # which serves many conversations) passes it explicitly.
+        self._skip_os_chdir = (
+            get_workspace_cwd() is not None if skip_os_chdir is None else skip_os_chdir
+        )
         self._state_path = self._create_state_file()
         self._init()
 
@@ -2980,6 +2986,11 @@ def _session_end_shell_cleanup(
     if conversation_id:
         close_conversation_shell(conversation_id)
         reset_background_jobs(conversation_id, all_conversations=False)
+        # The remote executor is long-lived: without this, every conversation
+        # that ran shell or Python leaves a bash and a Jupyter kernel behind.
+        from .remote_executor import release_remote_session
+
+        release_remote_session(conversation_id)
 
     yield from ()
 
@@ -3466,10 +3477,13 @@ def _execute_shell_remote(
     from ..util.workspace import current_workspace
     from .remote_executor import RemoteExecutorError, current_session_id
 
-    cwd = current_workspace()
+    session = current_session_id()
+    # The persistent shell lives in the executor, so the last cwd it reported
+    # is where this command will run (it follows the model's `cd`s).
+    cwd = Path(remote.session_cwd(session, str(current_workspace())))
     allowlisted = is_allowlisted(cmd, cwd=cwd)
     try:
-        res = remote.run_shell(current_session_id(), str(cwd), cmd, timeout)
+        res = remote.run_shell(session, str(cwd), cmd, timeout)
     except RemoteExecutorError as exc:
         yield Message(
             "system",
@@ -3501,13 +3515,42 @@ def _execute_shell_remote(
     )
 
 
+def _confirmation_workspace() -> Path:
+    """Workspace the command will really run in, for confirmation hooks.
+
+    With an executor configured the command runs in the executor's persistent
+    shell, so its reported cwd decides whether e.g. the allowlist auto-approves
+    a path. Using the local shell's cwd there would auto-approve paths relative
+    to the wrong directory (and spawn an idle local bash per call).
+    """
+    from ..util.workspace import current_workspace
+    from .remote_executor import (
+        RemoteExecutorError,
+        current_session_id,
+        get_remote_executor,
+    )
+
+    try:
+        remote = get_remote_executor()
+    except RemoteExecutorError:
+        return current_workspace()  # Misconfiguration is reported on dispatch.
+    if remote is None:
+        return get_shell().get_cwd()
+    return Path(remote.session_cwd(current_session_id(), str(current_workspace())))
+
+
 def execute_shell_impl(
     cmd: str, logdir: Path | None, timeout: float | None = None
 ) -> Generator[Message, None, None]:
     """Execute shell command and format output."""
-    from .remote_executor import get_remote_executor
+    from .remote_executor import RemoteExecutorError, get_remote_executor
 
-    if (remote := get_remote_executor()) is not None:
+    try:
+        remote = get_remote_executor()
+    except RemoteExecutorError as exc:
+        yield Message("system", f"Error: {exc}", metadata={"tool_status": "failed"})
+        return
+    if remote is not None:
         yield from _execute_shell_remote(remote, cmd, logdir, timeout)
         return
     shell = get_shell()
@@ -4224,9 +4267,14 @@ def execute_shell(
             yield Message("system", edited_self_kill)
             return
         if background:
-            from .remote_executor import get_remote_executor
+            from .remote_executor import RemoteExecutorError, get_remote_executor
 
-            if get_remote_executor() is not None:
+            try:
+                remote = get_remote_executor()
+            except RemoteExecutorError as exc:
+                yield Message("system", f"Error: {exc}")
+                return
+            if remote is not None:
                 # Background jobs are owned by this process; refuse rather than
                 # silently run them inside the server's secret boundary.
                 yield Message(
@@ -4260,7 +4308,7 @@ def execute_shell(
         preview_lang="bash",
         confirm_msg="Run command in background?" if background else "Run command?",
         allow_edit=True,
-        confirmation_workspace=get_shell().get_cwd(),
+        confirmation_workspace=_confirmation_workspace(),
     )
 
 
