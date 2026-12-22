@@ -60,6 +60,7 @@ type Action =
   | { type: 'HISTORY_LOADING' }
   | { type: 'SET_HISTORY'; conversations: ConversationSummary[] }
   | { type: 'HISTORY_ERROR'; error: string }
+  | { type: 'REATTACH_START' }
   | { type: 'STREAM_START' }
   | { type: 'STREAM_TOKEN'; token: string }
   | { type: 'STREAM_REPLY'; content: string }
@@ -194,6 +195,10 @@ function reducer(state: State, action: Action): State {
     // Live progress proves the panel is attached again: a re-attach that starts
     // streaming must drop the Reconnect button, or a second click would close the
     // port that is delivering the reply.
+    // The click is the state change: the button must go before the first event
+    // arrives, or a second click would close the port it just attached.
+    case 'REATTACH_START':
+      return { ...state, detached: false };
     case 'STREAM_START':
       return { ...state, detached: false, stream: { generating: true, buffer: '' } };
     case 'STREAM_TOKEN':
@@ -732,6 +737,9 @@ export default function ExtensionChat() {
   // reloads the log through the recovering path.
   const reconnect = useCallback(() => {
     if (!state.online) return;
+    // Hide the button now: the attach round-trip is long enough for a second click,
+    // which would close the port this one just opened.
+    dispatch({ type: 'REATTACH_START' });
     // A manual click is the last re-attach: do not auto-retry if this one drops.
     // That includes the running-tool recovery path, which has its own budget.
     reattachRef.current = 1;

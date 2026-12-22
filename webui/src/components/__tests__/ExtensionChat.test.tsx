@@ -842,9 +842,11 @@ it('reports a final drop and offers Reconnect when the server is busy but no str
   portPosted.length = 0;
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reconnect' })));
   expect(portPosted.find((m) => m.type === 'ATTACH')).toBeDefined();
+  // Gone on the click, not on the first event: a second click during the attach
+  // round-trip would close the port that is about to deliver the reply.
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
 
-  // The re-attach is delivering the reply, so the button must go: a second click
-  // would close the port that is streaming it.
+  // The re-attach is delivering the reply, so the button must stay gone.
   await worker({ type: 'TOKEN', token: 'Par' });
   expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
