@@ -223,8 +223,63 @@ export function updateConversation(id: string, update: Partial<ConversationState
 export function addMessage(id: string, message: Message | StreamingMessage) {
   const conv = conversations$.get(id);
   if (conv) {
+    // New rows always belong to main (the server appends there), never to a
+    // backup branch that happens to be shown (gptme/gptme#6800).
+    showMainForLiveEvent(id);
     conv.data.log.push(message);
   }
+}
+
+/** True while a send, stream or tool run can still write to the shown log. Live writers target data.log, so leaving main now would freeze the
+ *  in-flight row in the main snapshot and send later events to another branch
+ *  (gptme/gptme#6800). A settled failure (`failed`, Retry persistence
+ *  `unknown`) is not in flight: nothing writes to it until the user acts. */
+export function hasLiveLogWrites(id: string): boolean {
+  const conv = conversations$.get(id);
+  if (!conv?.peek()) return false;
+  return (
+    conv.isGenerating.peek() ||
+    conv.executingTool.peek() !== null ||
+    (conv.data.log.peek() ?? []).some((message) => message._status === 'pending')
+  );
+}
+
+/** Like showMainForLiveEvent, but only while a turn is open. Transport errors
+ *  on an idle conversation have no main row to clean up, so they leave the
+ *  branch the user is browsing alone. */
+export function showMainForOpenTurn(id: string) {
+  const conv = conversations$.get(id);
+  if (
+    conv?.isGenerating.peek() ||
+    conv?.generationPrompt.peek() !== undefined ||
+    conv?.pendingGenerationPrompt.peek() !== undefined
+  ) {
+    showMainForLiveEvent(id);
+  }
+}
+
+/** Why the user may not switch to `branch` right now, or null when it is safe.
+ *  Returning to main is always allowed (gptme/gptme#6800). */
+export function branchSwitchBlockReason(
+  id: string,
+  branch: string
+): { title: string; description: string } | null {
+  if (branch === 'main' || conversations$.get(id)?.currentBranch.peek() === branch) return null;
+  if (!hasLiveLogWrites(id)) return null;
+  return {
+    title: 'Response in progress',
+    description: 'Wait for the current message or response to finish before switching branches.',
+  };
+}
+
+/** Show main before a live event writes to the displayed log. Live events
+ *  (stream start, tokens, added messages, sends) always belong to main; while a
+ *  backup branch is shown they would otherwise land in that branch's view and
+ *  be dropped when the user returns to main (gptme/gptme#6800). */
+export function showMainForLiveEvent(id: string) {
+  const conv = conversations$.get(id);
+  if (!conv?.peek() || conv.currentBranch.peek() === 'main') return;
+  setCurrentBranch(id, 'main');
 }
 
 /** Update the _status of the last message with the given timestamp */
@@ -515,12 +570,15 @@ export function updateConversationData(id: string, data: ConversationResponse) {
   });
 }
 
-/** Switch to a different branch, updating the displayed log */
+/** Switch to a different branch, updating the displayed log.
+ *  Leaving for a backup branch is refused while live writes are in flight
+ *  (see hasLiveLogWrites); returning to main is always allowed. */
 export function setCurrentBranch(id: string, branch: string) {
   const conv = conversations$.get(id);
   if (!conv) return;
   const branches = conv.data.branches?.get();
   if (!branches || !branches[branch]) return;
+  if (branch !== 'main' && hasLiveLogWrites(id)) return;
   // Sends, streaming and SSE append to data.log only, so branches.main goes
   // stale after load. Save the live main log before leaving it; a windowed log
   // keeps the snapshot's older messages before logOffset.

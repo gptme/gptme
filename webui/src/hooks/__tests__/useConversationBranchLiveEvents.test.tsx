@@ -1,0 +1,194 @@
+import { observable } from '@legendapp/state';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { useApi } from '@/contexts/ApiContext';
+import { conversations$, initConversation, setCurrentBranch } from '@/stores/conversations';
+import { useConversation } from '@/hooks/useConversation';
+import type { Message } from '@/types/conversation';
+
+jest.mock('@/contexts/ApiContext', () => ({ useApi: jest.fn() }));
+jest.mock('@/stores/serverClients', () => ({ getClientForServer: jest.fn(() => null) }));
+
+const mockToast = jest.fn();
+jest.mock('@/components/ui/use-toast', () => ({ useToast: () => ({ toast: mockToast }) }));
+jest.mock('@/utils/audio', () => ({ playChime: jest.fn().mockResolvedValue(undefined) }));
+jest.mock('@/utils/notifications', () => ({
+  notifyGenerationComplete: jest.fn().mockResolvedValue(undefined),
+  notifyToolConfirmation: jest.fn().mockResolvedValue(undefined),
+}));
+
+const m = (role: Message['role'], content: string, ts: string): Message => ({
+  role,
+  content,
+  timestamp: ts,
+});
+
+interface StreamCallbacks {
+  onMessageStart: () => void;
+  onToken: (token: string) => void;
+  onMessageComplete: (message: Message) => void;
+  onStepComplete: () => void;
+  onMessageAdded: (message: Message) => void;
+  onInterrupted: () => void;
+  onError: (error: string) => void;
+}
+
+// gptme/gptme#6800: live writers target data.log, i.e. whichever branch is
+// shown. Leaving main mid-stream froze the in-flight row in the main snapshot
+// and sent the rest of the stream to the backup branch's view.
+describe('live events while switching branches (gptme#6800)', () => {
+  const A = m('user', 'A: prompt', '2026-01-01T00:00:00Z');
+  const B = m('assistant', 'B: main reply', '2026-01-01T00:00:02Z');
+  const X = m('assistant', 'X: backup reply', '2026-01-01T00:00:01Z');
+
+  let client: Record<string, jest.Mock>;
+
+  beforeEach(() => {
+    mockToast.mockClear();
+    client = {
+      subscribeToEvents: jest.fn().mockResolvedValue(undefined),
+      getChatConfig: jest.fn().mockResolvedValue(null),
+      getConversation: jest.fn(),
+      closeEventStream: jest.fn(),
+      waitForConversationCreation: jest.fn().mockResolvedValue(undefined),
+      resyncLogAfterReconnect: jest.fn().mockResolvedValue(undefined),
+      reconcileLateUploadOrder: jest.fn().mockResolvedValue(undefined),
+    };
+    (useApi as jest.Mock).mockReturnValue({
+      getClient: () => client,
+      isConnected$: observable(true),
+    });
+    conversations$.set(new Map());
+    initConversation('c1', {
+      id: 'c1',
+      name: 'c1',
+      log: [A, B],
+      logfile: 'c1',
+      branches: { main: [A, B], backup: [A, X] },
+      workspace: '.',
+    });
+  });
+
+  const conv = () => conversations$.get('c1')!;
+  const contents = () =>
+    conv()
+      .data.log.get()
+      .map((x) => x.content);
+
+  const render = async () => {
+    const hook = renderHook(() => useConversation('c1'));
+    await waitFor(() => expect(client.subscribeToEvents).toHaveBeenCalled());
+    const events = client.subscribeToEvents.mock.calls[0][1] as StreamCallbacks;
+    return { hook, events };
+  };
+
+  it('refuses to leave main mid-stream and keeps the whole reply in main', async () => {
+    const { hook, events } = await render();
+    act(() => {
+      events.onMessageStart();
+      events.onToken('Hel');
+    });
+    act(() => hook.result.current.switchBranch('backup'));
+    expect(conv().currentBranch.get()).toBe('main');
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Response in progress' })
+    );
+    act(() => {
+      events.onToken('lo');
+      events.onMessageComplete(m('assistant', 'Hello', '2026-01-01T00:00:05Z'));
+      events.onStepComplete();
+    });
+    expect(contents()).toEqual([A.content, B.content, 'Hello']);
+    expect(conv().data.branches.get()!.backup).toEqual([A, X]);
+
+    // Once the turn settled, switching works again.
+    mockToast.mockClear();
+    act(() => hook.result.current.switchBranch('backup'));
+    expect(conv().currentBranch.get()).toBe('backup');
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it('refuses to leave main while a sent prompt is still pending', async () => {
+    const { hook } = await render();
+    act(() => {
+      conv().data.log.push({ ...m('user', 'pending', '2026-01-01T00:00:04Z'), _status: 'pending' });
+    });
+    act(() => hook.result.current.switchBranch('backup'));
+    expect(conv().currentBranch.get()).toBe('main');
+
+    // A settled failure is not in flight: the user may still look around.
+    act(() => {
+      conv().data.log[2]._status.set('failed');
+    });
+    act(() => hook.result.current.switchBranch('backup'));
+    expect(conv().currentBranch.get()).toBe('backup');
+  });
+
+  it('a stream that starts while a backup branch is shown lands in main', async () => {
+    const { hook, events } = await render();
+    act(() => hook.result.current.switchBranch('backup'));
+    expect(contents()).toEqual([A.content, X.content]);
+    act(() => {
+      events.onMessageStart();
+      events.onToken('streamed');
+    });
+    expect(conv().currentBranch.get()).toBe('main');
+    expect(contents()).toEqual([A.content, B.content, 'streamed']);
+    expect(conv().data.branches.get()!.backup).toEqual([A, X]);
+  });
+
+  it('a message added while a backup branch is shown lands in main', async () => {
+    const { hook, events } = await render();
+    act(() => hook.result.current.switchBranch('backup'));
+    // Same role and content as the backup's last row: must not be deduped
+    // against the backup view.
+    act(() => events.onMessageAdded({ ...X, timestamp: '2026-01-01T00:00:06Z' }));
+    expect(conv().currentBranch.get()).toBe('main');
+    expect(contents()).toEqual([A.content, B.content, X.content]);
+    expect(conv().data.branches.get()!.backup).toEqual([A, X]);
+  });
+
+  it('a reply that settled before browsing survives a later live event', async () => {
+    const { hook, events } = await render();
+    act(() => {
+      events.onMessageStart();
+      events.onToken('Hello');
+      events.onMessageComplete(m('assistant', 'Hello', '2026-01-01T00:00:05Z'));
+      events.onStepComplete();
+    });
+    act(() => hook.result.current.switchBranch('backup'));
+    act(() => events.onMessageAdded(m('user', 'from another tab', '2026-01-01T00:00:07Z')));
+    expect(conv().currentBranch.get()).toBe('main');
+    expect(contents()).toEqual([A.content, B.content, 'Hello', 'from another tab']);
+  });
+
+  it('an interrupt while a backup branch is shown marks main, not the backup row', async () => {
+    const { hook, events } = await render();
+    // A turn paused at a manual tool approval is not generating, so browsing is allowed.
+    act(() => hook.result.current.switchBranch('backup'));
+    expect(conv().currentBranch.get()).toBe('backup');
+    act(() => events.onInterrupted());
+    expect(conv().currentBranch.get()).toBe('main');
+    expect(contents()).toEqual([A.content, `${B.content} [INTERRUPTED]`]);
+    expect(conv().data.branches.get()!.backup).toEqual([A, X]);
+  });
+
+  it('a transport error on an idle conversation leaves the shown backup branch alone', async () => {
+    const { hook, events } = await render();
+    act(() => hook.result.current.switchBranch('backup'));
+    act(() => events.onError('Connection lost'));
+    expect(conv().currentBranch.get()).toBe('backup');
+    expect(contents()).toEqual([A.content, X.content]);
+  });
+
+  it('switching back to main is always allowed while live writes are in flight', async () => {
+    await render();
+    setCurrentBranch('c1', 'backup');
+    act(() => {
+      conv().isGenerating.set(true);
+    });
+    setCurrentBranch('c1', 'main');
+    expect(conv().currentBranch.get()).toBe('main');
+    setCurrentBranch('c1', 'backup');
+    expect(conv().currentBranch.get()).toBe('main');
+  });
+});
