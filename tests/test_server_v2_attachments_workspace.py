@@ -103,6 +103,41 @@ def test_content_edit_does_not_swap_a_workspace_attachment_for_a_same_named_uplo
     assert _stored_files(conversation_id, index) == [before]
 
 
+def test_adding_a_file_keeps_the_existing_workspace_attachment_pinned(
+    client: FlaskClient, tmp_path: Path
+):
+    """A files edit that adds an entry keeps a resent entry on its stored file.
+
+    Without the pin, the same-named upload under the logdir would win for the
+    resent ``attachments/note.txt`` and silently replace the workspace file.
+    """
+    workspace = tmp_path / "ws"
+    (workspace / "attachments").mkdir(parents=True)
+    (workspace / "attachments" / "note.txt").write_text("workspace original")
+    conversation_id = _create(client, workspace)
+    resp = client.post(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "orig", "files": ["attachments/note.txt"]},
+    )
+    assert resp.status_code == 200, resp.get_json()
+    log = client.get(f"/api/v2/conversations/{conversation_id}").get_json()["log"]
+    index = next(i for i, m in enumerate(log) if m["content"] == "orig")
+    (before,) = _stored_files(conversation_id, index)
+
+    assert _upload(client, conversation_id, "note.txt") == "attachments/note.txt"
+    (workspace / "extra.txt").write_text("extra")
+
+    resp = client.patch(
+        f"/api/v2/conversations/{conversation_id}/messages/{index}",
+        json={"files": [*log[index]["files"], "extra.txt"]},
+    )
+    assert resp.status_code == 200, resp.get_json()
+    assert _stored_files(conversation_id, index) == [
+        before,
+        (workspace / "extra.txt").resolve(),
+    ]
+
+
 def test_workspace_file_named_attachments_still_resolves_to_workspace(
     client: FlaskClient, tmp_path: Path
 ):
