@@ -108,6 +108,38 @@ def test_from_dict_accepts_valid_max_tokens_and_allow_hosts():
     assert ChatConfig.from_dict({"chat": {"allow_hosts": []}}).allow_hosts == []
 
 
+@pytest.mark.parametrize(
+    "bad",
+    ['allow_hosts = "example.com"', "allow_hosts = 5", "allow_hosts = [1]"],
+)
+def test_from_logdir_invalid_allow_hosts_blocks_all_hosts(logs, bad):
+    # Dropping the value would leave None, which means "unrestricted".
+    from gptme.tools import _url_safety
+
+    d = _mkconv(logs, "c", f'[chat]\nmodel = "openai/gpt-4o"\n{bad}\n'.encode())
+    cfg = ChatConfig.from_logdir(d, create_workspace=False)
+    assert cfg.allow_hosts == []
+    assert not cfg._degraded
+    _url_safety.set_session_allow_hosts(cfg.allow_hosts)
+    try:
+        with pytest.raises(ValueError, match="allowed-hosts"):
+            _url_safety._validate_url_scheme("https://example.com/")
+    finally:
+        _url_safety.set_session_allow_hosts(None)
+
+
+def test_invalid_allow_hosts_survives_resave(logs):
+    d = _mkconv(
+        logs, "c", b'[chat]\nmodel = "openai/gpt-4o"\nallow_hosts = "example.com"\n'
+    )
+    cfg = ChatConfig.from_logdir(d, create_workspace=False)
+    cfg.name = "renamed"
+    cfg.save()
+    text = (d / "config.toml").read_text()
+    assert 'allow_hosts = "example.com"' in text
+    assert 'name = "renamed"' in text
+
+
 flask = pytest.importorskip("flask")
 
 

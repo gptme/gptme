@@ -110,6 +110,13 @@ def _coerce_config_path(value: object, field_name: str) -> Path:
     return Path(value).expanduser().resolve()
 
 
+def _valid_allow_hosts(value: object) -> bool:
+    """None (unrestricted) or a list of host-pattern strings."""
+    return value is None or (
+        isinstance(value, list) and all(isinstance(h, str) for h in value)
+    )
+
+
 def ensure_workspace_dir(workspace: Path) -> None:
     """Create the workspace directory unless it already exists in some form.
 
@@ -429,11 +436,7 @@ class ChatConfig:
             )
 
         # A string would be iterated as single-character host patterns.
-        allow_hosts_val = chat_data.get("allow_hosts")
-        if allow_hosts_val is not None and (
-            not isinstance(allow_hosts_val, list)
-            or not all(isinstance(h, str) for h in allow_hosts_val)
-        ):
+        if not _valid_allow_hosts(chat_data.get("allow_hosts")):
             raise ValueError("chat.allow_hosts must be a list of strings or null")
 
         # Check for unknown keys
@@ -562,6 +565,16 @@ class ChatConfig:
                     logger.warning("Unknown saved approval policy in %s; asking", path)
                     chat["approval_policy"] = "ask"
                     preserved[("chat", "approval_policy")] = "ask"
+                # Dropping an unreadable allowlist (the generic recovery below)
+                # would leave None, which means "unrestricted". Block every host
+                # instead, like approval_policy -> ask; the saved line survives a
+                # later save unless the user replaces it.
+                if not _valid_allow_hosts(chat.get("allow_hosts")):
+                    logger.warning(
+                        "Invalid saved allow_hosts in %s; blocking all hosts", path
+                    )
+                    chat["allow_hosts"] = []
+                    preserved[("chat", "allow_hosts")] = []
                 from ..tools.base import ToolFormat
 
                 if chat.get("tool_format") not in (None, *get_args(ToolFormat)):
