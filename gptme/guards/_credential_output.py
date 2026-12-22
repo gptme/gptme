@@ -869,7 +869,7 @@ def _find_output_positions(args: list[str]) -> list[int]:
             action = _unwrap(args[start:end], keep_find=True)
             name = PurePosixPath(action[0]).name if action else ""
             quiet = name in {"find", "true", "false", "test", "[", ":"}
-            prints = name in {"echo", "printf"} or not quiet and "{}" in "".join(action)
+            prints = name in {"echo", "printf"} or not quiet
             if prints or (name == "find" and _find_output_positions(action[1:])):
                 positions.append(start)
         else:

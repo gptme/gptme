@@ -793,7 +793,9 @@ def _csh_split(text: str) -> tuple[list[str] | None, bool]:
 
 # `${1:-x}`, `${API_KEY:-}`, `${1#p}`: a modifier after the name still expands it.
 _POSITIONAL = re.compile(r"\$(?:\{([0-9]+|[@*])[^}]*\}|([0-9@*]))")
-_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)[^}]*\}|([A-Za-z_]\w*))")
+# Every variable an operand names, including one nested in a default:
+# `${UNSET:-$API_KEY}` yields both names.
+_VARIABLE = re.compile(r"\$\{?([A-Za-z_]\w*)")
 
 
 def positional_scripts(
@@ -820,7 +822,7 @@ def positional_scripts(
         return []
     script, words = args[start], args[start + 1 :]
     operands = [
-        " ".join("${%s}" % (m[0] or m[1]) for m in _VARIABLE.findall(word)) or "x"
+        " ".join(f"${{{name}}}" for name in _VARIABLE.findall(word)) or "x"
         for word in words
     ]
     if not any("$" in operand for operand in operands):

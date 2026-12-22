@@ -60,6 +60,9 @@ POSITIONAL_REFUSED = [
     """sh -c 'echo "${1:-}"' _ "$API_KEY\"""",
     """sh -c 'echo "${1:0:8}"' _ "$API_KEY\"""",
     """sh -c 'echo "${1#p}"' _ "$API_KEY\"""",
+    # A variable nested in a default is still passed in.
+    """sh -c 'echo "$1"' _ "${UNSET:-$API_KEY}\"""",
+    """sh -c 'echo "$1"' _ "${UNSET:+$API_KEY}\"""",
 ]
 
 POSITIONAL_ALLOWED = [
@@ -86,6 +89,9 @@ def test_positional_allowed(command: str) -> None:
 
 # A child handed `{}` prints which paths matched, so the pattern leaks.
 PATTERN_REFUSED = [
+    # A child that prints once per match leaks the pattern without `{}`.
+    r'find . -name "$API_KEY" -execdir pwd \;',
+    r'find . -name "$API_KEY" -exec date \;',
     r'find . -name "$API_KEY" -exec ls -d {} \;',
     r'find . -name "$API_KEY" -exec cat {} +',
 ]
