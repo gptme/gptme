@@ -4062,6 +4062,8 @@ def _legacy_job_control_pointer(cmd: str) -> str | None:
         arg = match.group("arg")
         if arg and verb == "kill":
             return None  # `kill N SIG-or-PID`: not a job control, runs as Bash.
+        if arg and verb == "wait" and arg.isdigit():
+            return None  # `wait N M`: Bash waiting on several PIDs, not a timeout.
         output_call = f"job_output({job_id}, new=True)" if arg == "--new" else None
         wait_call = f"job_wait({job_id}, timeout={arg!r})" if arg else None
         use = {

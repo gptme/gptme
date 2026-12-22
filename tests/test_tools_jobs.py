@@ -138,6 +138,18 @@ def test_legacy_control_naming_a_managed_job_gets_one_pointer_then_runs(
     assert bash.call_args.args[0] == command
 
 
+@pytest.mark.usefixtures("jobs_reachable")
+@pytest.mark.parametrize("command", ["wait 1 2", "wait 1 2 3"])
+def test_legacy_wait_with_several_pids_is_plain_bash(monkeypatch, command):
+    """`wait 1 2` is Bash waiting on two PIDs, not a timeout for job #1 (#6421 item 9)."""
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
+    start_background_job("sleep 30")
+    messages, bash = _run_shell(command)
+    bash.assert_called_once()
+    assert bash.call_args.args[0] == command
+    assert messages == []
+
+
 @pytest.mark.parametrize("reachable", [True, False])
 @pytest.mark.parametrize("command", ["kill 7", "wait 7", "output 7", "jobs"])
 def test_legacy_control_without_a_matching_job_is_plain_bash(
@@ -207,6 +219,7 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill -KILL -0 2",
     ],
 )
+@pytest.mark.usefixtures("jobs_reachable")
 def test_bash_kill_of_gptme_itself_is_refused(script):
     with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
         messages, bash = _run_shell(script)
@@ -410,3 +423,40 @@ def test_shell_examples_show_job_controls_only_when_callable(loaded, shown):
     assert ('job_wait(1, timeout="20m")' in text) is shown
     assert "Create a new vue project" in text  # the rest of the examples stay
     assert "{%" not in text
+
+
+def test_self_kill_refusal_does_not_name_unreachable_job_controls(monkeypatch):
+    """Without a callable `jobs` tool the refusal must not point at job_stop (#6421 item 8)."""
+    monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+    with (
+        patch("gptme.tools.has_tool", return_value=False),
+        patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}),
+    ):
+        messages, bash = _run_shell("kill 2")
+    bash.assert_not_called()
+    assert "would signal" in messages[-1].content
+    assert "job_stop" not in messages[-1].content
+
+
+def test_protected_pids_walks_ancestors_without_proc(monkeypatch):
+    """Off Linux the ancestor chain comes from `ps`, not just the parent (#6421 item 7)."""
+    import os
+
+    from gptme.tools import shell_selfkill
+
+    parents = {os.getppid(): 4242, 4242: 4141, 4141: 1}
+    monkeypatch.setattr(shell_selfkill.sys, "platform", "darwin")
+    monkeypatch.setattr(shell_selfkill, "_ps_ppid", parents.get)
+    assert {os.getppid(), 4242, 4141, 1, os.getpid()} <= shell_selfkill.protected_pids()
+
+
+def test_ps_ppid_reads_the_parent_from_ps():
+    import os
+    import shutil
+
+    from gptme.tools.shell_selfkill import _ps_ppid
+
+    if shutil.which("ps") is None:
+        pytest.skip("no ps binary")
+    assert _ps_ppid(os.getpid()) == os.getppid()
+    assert _ps_ppid(2**22 + 12345) is None  # no such process
