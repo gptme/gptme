@@ -20,7 +20,10 @@ from flask.testing import FlaskClient  # fmt: skip
 pytestmark = [pytest.mark.timeout(30)]
 
 
-def test_rerun_native_call_with_model_default_tool_format(client: FlaskClient) -> None:
+@pytest.mark.parametrize("record_format", [True, False])
+def test_rerun_native_call_with_model_default_tool_format(
+    client: FlaskClient, manual_approval: None, record_format: bool
+) -> None:
     from gptme.config import ChatConfig
     from gptme.llm.models import get_model
     from gptme.logmanager import LogManager
@@ -28,7 +31,11 @@ def test_rerun_native_call_with_model_default_tool_format(client: FlaskClient) -
     from gptme.server.api_v2 import _resolve_prompt_tool_format
 
     cid = f"hunt-rerun-native-{uuid4().hex[:8]}"
-    r = client.put(f"/api/v2/conversations/{cid}", json={"prompt": "Test"})
+    # Pin the model (default format "tool") but leave tool_format unset.
+    r = client.put(
+        f"/api/v2/conversations/{cid}",
+        json={"prompt": "Test", "config": {"chat": {"model": "local/test"}}},
+    )
     assert r.status_code == 200, r.get_json()
     session_id = r.get_json()["session_id"]
 
@@ -45,7 +52,8 @@ def test_rerun_native_call_with_model_default_tool_format(client: FlaskClient) -
         Message(
             "assistant",
             '@shell(call_abc): {"command": "echo hi"}',
-            metadata={"tool_format": "tool"},
+            # Older or client-appended replies carry no recorded format.
+            metadata={"tool_format": "tool"} if record_format else {},
         )
     )
 
