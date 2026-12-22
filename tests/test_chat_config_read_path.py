@@ -33,6 +33,8 @@ BAD_SAVED_VALUES = [
     'top_p = "x"',
     'max_tokens = "1000"',
     "max_tokens = 1.5",
+    "max_tokens = -1",
+    "max_tokens = 0",
     'reasoning_effort = "ultra"',
     'context_budget = "lots"',
     'watch_autowake = "yes"',
@@ -40,6 +42,9 @@ BAD_SAVED_VALUES = [
     "agent_profile = 5",
     "workspace = 5",
     "agent = 5",
+    "allow_hosts = 5",
+    'allow_hosts = "example.com"',
+    "allow_hosts = [1]",
     'workspace = "~nouser/x"',
     'workspace = "a\\u0000b"',
 ]
@@ -76,6 +81,31 @@ def test_from_logdir_never_raises(logs, toml):
 def test_from_dict_stays_strict():
     with pytest.raises(ValueError, match="temperature"):
         ChatConfig.from_dict({"chat": {"temperature": "hot"}})
+
+
+@pytest.mark.parametrize(
+    ("chat", "field"),
+    [
+        ({"max_tokens": -1}, "max_tokens"),
+        ({"max_tokens": 0}, "max_tokens"),
+        ({"allow_hosts": 5}, "allow_hosts"),
+        ({"allow_hosts": "example.com"}, "allow_hosts"),
+        ({"allow_hosts": ["ok.example", 1]}, "allow_hosts"),
+    ],
+)
+def test_from_dict_rejects_bad_max_tokens_and_allow_hosts(chat, field):
+    with pytest.raises(ValueError, match=f"chat.{field}"):
+        ChatConfig.from_dict({"chat": chat})
+
+
+def test_from_dict_accepts_valid_max_tokens_and_allow_hosts():
+    cfg = ChatConfig.from_dict(
+        {"chat": {"max_tokens": 1, "allow_hosts": ["*.example.com"]}}
+    )
+    assert cfg.max_tokens == 1
+    assert cfg.allow_hosts == ["*.example.com"]
+    # An empty allowlist is a deliberate block-all, not "unset".
+    assert ChatConfig.from_dict({"chat": {"allow_hosts": []}}).allow_hosts == []
 
 
 flask = pytest.importorskip("flask")
@@ -188,9 +218,15 @@ def test_degraded_config_cannot_persist_fallback_workspace(client, logs, writer)
     [
         b'[chat]\nmodel = "openai/gpt-4o"\nworkspace = "~nouser/x"\n',
         b'[chat]\nmodel = "openai/gpt-4o"\ntemperature = "0.7"\n',
+        b'[chat]\nmodel = "openai/gpt-4o"\nmax_tokens = -1\n',
         b"[chat\nname=1\n",
     ],
-    ids=["invalid-workspace", "invalid-temperature", "unreadable-toml"],
+    ids=[
+        "invalid-workspace",
+        "invalid-temperature",
+        "nonpositive-max-tokens",
+        "unreadable-toml",
+    ],
 )
 @pytest.mark.parametrize(
     "settings",

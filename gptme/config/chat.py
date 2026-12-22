@@ -421,6 +421,20 @@ class ChatConfig:
             raise ValueError(
                 f"chat.max_tokens must be an integer, got {type(max_tokens_val).__name__}"
             )
+        # The LLM layer rejects max_tokens <= 0 only at generation time, which
+        # surfaced a saved bad value as a 500 from /step.
+        if max_tokens_val is not None and max_tokens_val <= 0:
+            raise ValueError(
+                f"chat.max_tokens must be a positive integer, got {max_tokens_val}"
+            )
+
+        # A string would be iterated as single-character host patterns.
+        allow_hosts_val = chat_data.get("allow_hosts")
+        if allow_hosts_val is not None and (
+            not isinstance(allow_hosts_val, list)
+            or not all(isinstance(h, str) for h in allow_hosts_val)
+        ):
+            raise ValueError("chat.allow_hosts must be a list of strings or null")
 
         # Check for unknown keys
         if config_data:
