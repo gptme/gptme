@@ -97,8 +97,40 @@ def test_unknown_tool_check_uses_workspace_config(tmp_path, monkeypatch):
     )
     assert _unknown_tool_error(chat_config) is None
     assert seen == {
-        "names": ["plugin_tool"],
+        "names": ["plugin_tool", "hint:read"],
         "include_mcp": False,
         "workspace": tmp_path,
     }
     assert get_config() is before
+
+
+def test_unknown_tool_check_keeps_glob_for_dependencies(tmp_path):
+    """hashline_edit requires read: a read* glob must stay in the checked list."""
+    from gptme.config import ChatConfig
+    from gptme.server.api_v2_common import _unknown_tool_error
+
+    chat_config = ChatConfig(workspace=tmp_path, tools=["hashline_edit", "read*"])
+    assert _unknown_tool_error(chat_config) is None
+    # A glob matching no built-in (possibly MCP-only) is deferred, not rejected.
+    chat_config = ChatConfig(workspace=tmp_path, tools=["shell", "nosuchmcp*"])
+    assert _unknown_tool_error(chat_config) is None
+
+
+def test_init_request_tools_maps_any_load_failure_to_400(tmp_path, monkeypatch):
+    """A saved tool failing with a non-ValueError is a 400 on rerun, like PATCH."""
+    from flask import Flask
+
+    from gptme import tools as tools_mod
+    from gptme.config import ChatConfig
+    from gptme.server.api_v2_common import _init_request_tools
+
+    def boom(allowlist=None, **kwargs):
+        raise ImportError("broken plugin")
+
+    monkeypatch.setattr(tools_mod, "init_tools", boom)
+    chat_config = ChatConfig(workspace=tmp_path, tools=["x/tool.py"])
+    with Flask(__name__).app_context():
+        error = _init_request_tools(chat_config)
+    assert error is not None
+    assert error[1] == 400
+    assert error[0].get_json()["error"] == "Failed to load tool: broken plugin"

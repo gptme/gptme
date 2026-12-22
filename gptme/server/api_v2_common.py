@@ -113,6 +113,10 @@ def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] |
         init_tools(chat_config.tools)
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        # A saved file-path tool that fails to load (missing file, import
+        # error) is also a client config error; PATCH reports it the same way.
+        return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
     return None
 
 
@@ -171,30 +175,47 @@ def _is_tool_file_entry(item: str) -> bool:
     return item.endswith(".py") or "/" in item or "\\" in item
 
 
+def _is_glob(item: str) -> bool:
+    return any(char in item for char in "*?[")
+
+
 def _unknown_tool_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
     """Reject saved tools naming a tool that init_tools() cannot load.
 
     Checks the names init_tools() would, against the conversation's workspace
     config (project plugins), without registering tools, so create cannot save
     a conversation that every later /step and /rerun refuses. File paths are
-    loaded at init time. MCP names (``server.tool``) and globs, which may match
-    only MCP tools (``discord*``), need live discovery. None is checked here.
+    loaded at init time. MCP names (``server.tool``) and globs matching no
+    built-in (``discord*``) need live discovery and are not checked here.
     """
-    from ..tools import UnknownToolError, get_toolchain
-    from ..tools._allowlist import allowlist_contains_glob, is_tool_file_path
+    from ..tools import UnknownToolError, get_available_tools, get_toolchain
+    from ..tools._allowlist import (
+        is_hint_pattern,
+        is_tool_file_path,
+        matching_allowlist_tools,
+    )
 
-    names = [
-        t
-        for t in chat_config.tools or []
-        if not is_tool_file_path(t) and not allowlist_contains_glob([t])
-    ]
-    if not names:
+    candidates = [t for t in chat_config.tools or [] if not is_tool_file_path(t)]
+    if not candidates:
         return None
     previous = get_config()
     config = Config.from_workspace(workspace=chat_config.workspace)
     config.chat = chat_config
     set_config(config)
     try:
+        # Keep globs that match a built-in so dependency checks see the list
+        # init_tools() passes (["hashline_edit", "read*"] must resolve "read");
+        # drop only globs matching no built-in, which may match MCP tools.
+        builtin = get_available_tools(include_mcp=False)
+        names = [
+            t
+            for t in candidates
+            if is_hint_pattern(t)
+            or not _is_glob(t)
+            or matching_allowlist_tools(t, builtin)
+        ]
+        if all(is_hint_pattern(t) for t in names):
+            return None
         get_toolchain(names, include_mcp=False)
     except UnknownToolError as exc:
         return flask.jsonify({"error": str(exc)}), 400
