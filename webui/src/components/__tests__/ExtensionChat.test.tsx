@@ -809,3 +809,42 @@ it('offers Reconnect on the same conversation after a final drop while the serve
   expect(screen.getByRole('textbox')).toBeEnabled();
   expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
 });
+
+it('reports a final drop and offers Reconnect when the server is busy but no stream is open', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('run it');
+
+  // The server reports it is generating for a tool; the panel has no local stream.
+  const call = { toolId: 't1', title: 'save a.txt', body: '' };
+  await worker({ type: 'TOOL_STATE', pendingTools: [call], runningTools: [], generating: true });
+
+  // First drop spends the automatic re-attach (busy, re-attach budget intact).
+  await act(async () => fromDisconnect());
+  expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(1);
+
+  // The re-attach confirms the same busy state, then the card is decided
+  // elsewhere: `TOOL_STALE` clears the local stream and the pending card while
+  // the server still reports generating.
+  await worker({ type: 'TOOL_STATE', pendingTools: [call], runningTools: [], generating: true });
+  confirmResp = { ok: true, alreadyHandled: true };
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Run' })));
+  expect(screen.queryByRole('group')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+
+  // With the re-attach spent this drop is final. It must not be swallowed: the
+  // composer is locked by `serverGenerating`, so Reconnect is the only way out.
+  await act(async () => fromDisconnect());
+  expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(2);
+  expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+
+  // A manual Reconnect that drops before any snapshot is reported too, so the
+  // click does not look like it did nothing.
+  portPosted.length = 0;
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reconnect' })));
+  expect(portPosted.find((m) => m.type === 'ATTACH')).toBeDefined();
+  await act(async () => fromDisconnect());
+  expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(3);
+  expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+});

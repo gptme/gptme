@@ -209,9 +209,12 @@ function reducer(state: State, action: Action): State {
     case 'STEP_COMPLETE':
       return { ...state, stream: { generating: false, buffer: '' }, serverGenerating: false };
     case 'STREAM_LOST':
-      // An idle stream closing is not worth reporting.
+      // An idle stream closing is not worth reporting. `serverGenerating` counts as
+      // busy: a TOOL_STALE/TOOL_FAILED after a `generating: true` TOOL_STATE leaves
+      // it set with no local stream, and a drop there must still report and detach.
       if (
         !state.stream.generating &&
+        !state.serverGenerating &&
         state.pendingTools.length === 0 &&
         state.runningTools.length === 0
       ) {
