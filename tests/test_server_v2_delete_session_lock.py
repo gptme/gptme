@@ -160,3 +160,63 @@ def test_put_resolves_log_workspace_after_old_logdir_is_removed(
     saved = ChatConfig.from_logdir(get_logs_dir() / conversation_id)
     assert saved.workspace == (get_logs_dir() / conversation_id / "workspace").resolve()
     assert saved.workspace != external.resolve()
+
+
+def test_put_validates_log_workspace_request_without_the_old_project_config(
+    client: FlaskClient, tmp_path
+):
+    # The same race as above: a queued PUT validates its body while the old
+    # logdir's ``workspace`` still links to an external project. The new
+    # conversation gets a fresh workspace, so that project's MCP servers must
+    # not make the PUT fail with a 400.
+    import shutil
+
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = f"test-put-log-ws-mcp-{random.randint(0, 10**9)}"
+    old_logdir = get_logs_dir() / conversation_id
+    external = tmp_path / "external-project"
+    external.mkdir()
+    (external / "gptme.toml").write_text(
+        '[[mcp.servers]]\nname = "search"\ncommand = "uvx"\nargs = ["mcp-search"]\n'
+    )
+    old_logdir.mkdir(parents=True)
+    try:
+        (old_logdir / "workspace").symlink_to(external)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable (e.g. Windows without Developer Mode)")
+
+    real_lock = SessionManager.conversation_lock(conversation_id)
+
+    class DeleteFinishesFirst:
+        def __enter__(self):
+            real_lock.acquire()
+            shutil.rmtree(old_logdir)
+
+        def __exit__(self, *exc):
+            real_lock.release()
+
+    body = {
+        "prompt": "You are an AI assistant for testing.",
+        "config": {
+            "mcp": {
+                "enabled": True,
+                "auto_start": False,
+                "servers": [
+                    {
+                        "name": "search",
+                        "enabled": True,
+                        "command": "uvx",
+                        "args": ["mcp-search"],
+                        "env": {"SEARCH_API_KEY": "conv-key"},
+                    }
+                ],
+            }
+        },
+    }
+    with unittest.mock.patch.object(
+        SessionManager, "conversation_lock", lambda cid: DeleteFinishesFirst()
+    ):
+        resp = client.put(f"/api/v2/conversations/{conversation_id}", json=body)
+
+    assert resp.status_code == 200, resp.get_json()

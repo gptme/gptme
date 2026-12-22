@@ -468,12 +468,17 @@ def _validate_conversation_model(model: str) -> None:
             )
 
 
-def _effective_model_for_effort_validation(chat_config: ChatConfig) -> str | None:
+def _effective_model_for_effort_validation(
+    chat_config: ChatConfig, *, fresh_workspace: bool = False
+) -> str | None:
     """Resolve the model effort validation should use.
 
     Conversations may omit chat.model and inherit the server default or workspace
     MODEL. PUT and PATCH must use that same order so an unsupported effort is
     rejected before it is saved. An inherited effort needs no capability check.
+
+    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
+    project config applies whatever ``chat_config.workspace`` currently points at.
     """
     if not chat_config.reasoning_effort:
         return None
@@ -482,8 +487,10 @@ def _effective_model_for_effort_validation(chat_config: ChatConfig) -> str | Non
         default = get_default_model()
         effective_model = default.full if default else None
         if not effective_model:
-            effective_model = Config.from_workspace(
-                workspace=chat_config.workspace
+            effective_model = (
+                Config(user=load_user_config(), project=None)
+                if fresh_workspace
+                else Config.from_workspace(workspace=chat_config.workspace)
             ).get_env("MODEL")
     return effective_model.strip() if isinstance(effective_model, str) else None
 
@@ -2886,7 +2893,12 @@ def _parse_conversation_create(
         if isinstance(request_config.model, str):
             request_config.model = request_config.model.strip()
             _validate_conversation_model(request_config.model)
-        effective_model = _effective_model_for_effort_validation(request_config)
+        # A requested "@log" workspace is created fresh under the lock, so project
+        # config can't apply. Don't read it through a link a conversation being
+        # deleted may still own at logdir/workspace.
+        effective_model = _effective_model_for_effort_validation(
+            request_config, fresh_workspace=config_raw_workspace_is_log
+        )
         if effective_model:
             from ..llm.models.effort import validate_reasoning_effort
 
@@ -2902,7 +2914,9 @@ def _parse_conversation_create(
         mcp_override_error = _mcp_secret_override_error(
             request_config.mcp,
             None,
-            _global_mcp_servers(request_config.workspace),
+            _global_mcp_servers(
+                None if config_raw_workspace_is_log else request_config.workspace
+            ),
         )
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
