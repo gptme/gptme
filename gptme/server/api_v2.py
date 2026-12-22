@@ -124,6 +124,7 @@ from .api_v2_common import (
     _redact_mcp_secret_values,
     _resolve_requested_tools,
     _tools_unset,
+    _unknown_tool_error,
     _validate_branch,
     _validate_conversation_id,
     client_file_hashes,
@@ -2901,6 +2902,9 @@ def api_conversation_put(conversation_id: str):
     request_config.tools = normalized_tools
 
     chat_config = ChatConfig.load_or_create(logdir, request_config)
+    if error := _unknown_tool_error(chat_config):
+        shutil.rmtree(logdir, ignore_errors=True)
+        return error
 
     # Honor the TOOL_FORMAT env/config setting like the CLI does when the
     # request leaves it unset; persisted below so steps use the same format.

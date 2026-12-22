@@ -14,6 +14,7 @@ from werkzeug.datastructures import FileStorage
 from ..config import (
     ChatConfig,
     Config,
+    get_config,
     get_project_config,
     load_user_config,
     set_config,
@@ -168,6 +169,33 @@ def _validate_conversation_id(
 def _is_tool_file_entry(item: str) -> bool:
     """Mirror init_tools(): allowlist items that are file paths, not tool names."""
     return item.endswith(".py") or "/" in item or "\\" in item
+
+
+def _unknown_tool_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
+    """Reject saved tools naming a tool that init_tools() cannot load.
+
+    Checks the names init_tools() would, against the conversation's workspace
+    config (project plugins), without registering tools, so create cannot save
+    a conversation that every later /step and /rerun refuses. File paths are
+    loaded at init time; MCP names need live discovery. Neither is checked here.
+    """
+    from ..tools import UnknownToolError, get_toolchain
+    from ..tools._allowlist import is_tool_file_path
+
+    names = [t for t in chat_config.tools or [] if not is_tool_file_path(t)]
+    if not names:
+        return None
+    previous = get_config()
+    config = Config.from_workspace(workspace=chat_config.workspace)
+    config.chat = chat_config
+    set_config(config)
+    try:
+        get_toolchain(names, include_mcp=False)
+    except UnknownToolError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    finally:
+        set_config(previous)
+    return None
 
 
 def _server_tool_allowlist() -> list[str] | None:

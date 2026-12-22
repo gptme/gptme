@@ -54,3 +54,23 @@ def test_workspace_component_length_uses_host_name_unit(monkeypatch):
     monkeypatch.setattr(api_v2, "os", types.SimpleNamespace(name="nt"))
     assert api_v2._path_component_len(name) == 128
     assert api_v2._path_component_len("\U0001f600" * 128) == 256
+
+
+def test_create_conversation_rejects_unknown_tool(client: FlaskClient):
+    """An unknown tool would make every later /step and /rerun fail; refuse it at create."""
+    from gptme.dirs import get_logs_dir
+
+    conv = f"test-{uuid.uuid4().hex[:8]}"
+    resp = client.put(
+        f"/api/v2/conversations/{conv}",
+        json={"config": {"chat": {"tools": ["shell", "nosuch"]}}},
+    )
+    assert resp.status_code == 400, resp.get_data(as_text=True)
+    assert "'nosuch' not found" in resp.get_json()["error"]
+    assert not (get_logs_dir() / conv).exists()
+    # The id is free again, and a valid tool list still creates the conversation.
+    resp = client.put(
+        f"/api/v2/conversations/{conv}",
+        json={"config": {"chat": {"tools": ["shell"]}}},
+    )
+    assert resp.status_code == 200, resp.get_data(as_text=True)
