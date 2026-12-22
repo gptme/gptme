@@ -18,17 +18,19 @@ _eval_main_module = importlib.import_module("gptme.eval.main")
 
 
 @pytest.mark.parametrize(
-    ("second_ctrl_c", "broken_consumed"),
+    ("loop_ctrl_c", "second_ctrl_c", "broken_consumed"),
     [
-        (False, False),
-        # A second Ctrl-C lands in the executor's shutdown, outside the handler.
-        (True, False),
+        (True, False, False),
+        # Ctrl-C only lands in the executor's shutdown, outside the handler.
+        (False, True, False),
+        # A second Ctrl-C lands in the shutdown after the handler already ran.
+        (True, True, False),
         # as_completed handed over a BrokenProcessPool future before the interrupt.
-        (False, True),
+        (True, False, True),
     ],
 )
 def test_run_evals_interrupt_keeps_finished_results(
-    tmp_path, second_ctrl_c, broken_consumed
+    tmp_path, loop_ctrl_c, second_ctrl_c, broken_consumed
 ):
     """Ctrl-C mid-run returns the evals that finished (gptme/gptme#5902).
 
@@ -106,7 +108,8 @@ def test_run_evals_interrupt_keeps_finished_results(
         yield futures[0]
         if broken_consumed:
             yield futures[3]
-        raise KeyboardInterrupt
+        if loop_ctrl_c:
+            raise KeyboardInterrupt
 
     evals: list[EvalSpec] = [
         {"name": "fast", "files": {}, "run": "", "prompt": "", "expect": {}},
