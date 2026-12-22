@@ -356,6 +356,35 @@ def restore_cwd():
     os.chdir(original_cwd)
 
 
+def _is_pytest_log_handler(handler: logging.Handler) -> bool:
+    # pytest attaches and detaches its own capture handlers around each phase.
+    return type(handler).__module__ == "_pytest.logging"
+
+
+@pytest.fixture(autouse=True)
+def restore_root_log_handlers() -> Iterator[None]:
+    """Undo root-logger handler changes a test leaves behind.
+
+    CLI tests that run ``gptme.cli.main`` call ``init_logging``, which installs
+    a Rich handler on the root logger with ``basicConfig(force=True)``. In
+    interactive mode that handler writes to the shared Rich console, which
+    resolves ``sys.stdout`` at emit time. Left installed, it sends every later
+    warning on the same xdist worker to whatever stdout is current, so a
+    later ``CliRunner`` test that asserts clean JSONL stdout fails depending on
+    run order. Restore the non-pytest handlers to the pre-test set; pytest's own
+    capture handlers are managed by pytest and left alone.
+    """
+    root = logging.getLogger()
+    before = [h for h in root.handlers if not _is_pytest_log_handler(h)]
+    yield
+    for handler in list(root.handlers):
+        if not _is_pytest_log_handler(handler) and handler not in before:
+            root.removeHandler(handler)
+    for handler in before:
+        if handler not in root.handlers:
+            root.addHandler(handler)
+
+
 @pytest.fixture(autouse=True)
 def clear_session_deadline_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the host's session-deadline configuration out of every test.
