@@ -1592,7 +1592,15 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
             logger.info(f"Created config file at {path}")
             return tomlkit.loads(toml)
         # Another process created it after our check; read theirs instead.
-    text = _read_config_text(path)
+    try:
+        text = _read_config_text(path)
+    except OSError as exc:
+        # A directory at the config path, or a file this user cannot read (one
+        # left root-owned by a sudo run), is a config problem, not a crash: name
+        # the file like the parse error below and the runtime layer already do.
+        raise InvalidConfigError(
+            f"Invalid config {path}: cannot read it ({exc.strerror or exc})"
+        ) from exc
     try:
         return tomlkit.loads(text)
     except tomlkit.exceptions.TOMLKitError as exc:
