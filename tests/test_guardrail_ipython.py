@@ -36,6 +36,7 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         "%%timeit\nopen('.env').read()",
         "%timeit -n 1 -r 2 open('.env').read()",
         "%prun -s cumulative open('.env').read()",
+        "%%timeit -n1 x=open('prod.env').read()\npass",
         "%prun -T out.txt open('.env').read()",
         "open('production secrets.env').read()",
         # a Python interpreter cell magic runs its body as Python, not shell
@@ -76,11 +77,15 @@ def test_ipython_ordinary_cells_are_allowed(code: str, tmp_path: Path) -> None:
 
 
 def test_ipython_shadow_mode_does_not_block(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
     code = "open('/home/user/.ssh/id_rsa').read()"
-    assert guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path) is None
+    with caplog.at_level("WARNING"):
+        assert guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path) is None
+    assert "would block" in caplog.text
 
 
 def test_ipython_native_call_checks_kwargs_code(tmp_path: Path) -> None:

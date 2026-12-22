@@ -819,11 +819,9 @@ def _ipython_magic_block_reason(
         if name in _IPYTHON_PYTHON_MAGICS:
             # Drop magic options (``%timeit -n 1 -r 3 expr``): not Python.
             nested = [_IPYTHON_MAGIC_OPTIONS.sub("", line)]
-            # Options we cannot strip make the line unparseable: check its quoted
-            # strings directly so that cannot hide a literal path.
-            for _, text in _QUOTED.findall(line):
-                if _is_secret_path(text, workspace):
-                    return _secret_literal_reason(text)
+            reason = _quoted_secret_reason(line, workspace)
+            if reason is not None:
+                return reason
         elif name in ("sx", "system"):
             texts = [line]
         else:
@@ -835,6 +833,12 @@ def _ipython_magic_block_reason(
             interpreter.rsplit("/", 1)[-1]
         ):
             nested = [body]
+            if name in _IPYTHON_PYTHON_MAGICS:
+                # ``%%timeit -n1 setup``: the line is options plus setup code.
+                nested.append(_IPYTHON_MAGIC_OPTIONS.sub("", line))
+                reason = _quoted_secret_reason(line, workspace)
+                if reason is not None:
+                    return reason
         else:
             parts = (line,) if name in _IPYTHON_DATA_MAGICS else (line, body)
             texts = [t for t in parts if t.strip()]
@@ -913,6 +917,18 @@ def _ipython_secret_path_reason(
             and _is_secret_path(node.value, workspace)
         ):
             return _secret_literal_reason(node.value)
+    return None
+
+
+def _quoted_secret_reason(line: str, workspace: Path | None) -> str | None:
+    """Check the quoted strings of a magic's line directly.
+
+    Options we cannot strip make the line unparseable; this keeps that from
+    hiding a literal path.
+    """
+    for _, text in _QUOTED.findall(line):
+        if _is_secret_path(text, workspace):
+            return _secret_literal_reason(text)
     return None
 
 
