@@ -116,8 +116,8 @@ function Hero() {
           An AI agent that lives in your terminal.
         </h1>
         <p className="m-0 max-w-[600px] text-xl leading-[1.6] text-ink-2 [text-wrap:pretty] max-sm:text-[17px] max-sm:leading-[1.6]">
-          One agent you run yourself, extend with your own tools, and can leave running on its own. Anywhere a terminal
-          runs — laptop, ssh, tmux, headless servers, CI — on any model, including local ones.
+          Work with it in the terminal, or give it a memory, a task list and a schedule, and let it keep going on its
+          own. You run it yourself, on your laptop or a server, with any model, including local ones.
         </p>
         <div className="flex flex-col gap-[10px] max-sm:gap-3">
           <div className="flex flex-wrap items-center gap-3 max-sm:gap-x-[10px]">
@@ -146,10 +146,10 @@ function Hero() {
               Get started
             </a>
             <a
-              href={links.docs}
+              href="#agents"
               className="inline-flex items-center justify-center whitespace-nowrap rounded-md border border-border bg-surface px-5 py-[14px] text-base font-medium text-ink hover:border-muted hover:text-ink max-sm:min-h-12 max-sm:flex-1 max-sm:px-3 max-sm:py-0"
             >
-              Read the docs
+              Create an agent
             </a>
           </div>
           <span className="font-mono text-[13px] text-muted-text max-sm:text-xs">
@@ -399,11 +399,11 @@ function Agents() {
   const traits: Array<[string, string]> = [
     ["A workspace it owns", "Git-tracked journal, tasks, knowledge and lessons. Its memory is a repo you can read."],
     ["Run loops", "systemd or launchd on a schedule, or triggered by events like a new issue or a failing build."],
-    ["It learns in writing", "Lessons it writes for itself get matched back into later sessions, so mistakes stick."],
+    ["It learns in writing", "Lessons it writes for itself get matched back into later sessions, so it repeats fewer mistakes."],
     ["More than one", "File leases, a message bus and work claims let several agents share a workspace without collisions."],
   ];
   return (
-    <section className="border-y border-border bg-surface" aria-labelledby="agents-title">
+    <section id="agents" className="border-y border-border bg-surface" aria-labelledby="agents-title">
       <div className={cn(wrap, "py-22 max-md:py-16 max-sm:py-12")}>
         <div
           className={cn(
@@ -412,12 +412,12 @@ function Agents() {
           )}
         >
           <div className="flex min-w-0 flex-col gap-5 max-sm:gap-[18px]">
-            <p className={eyebrow}>Beyond the prompt</p>
+            <p className={eyebrow}>Autonomous agents</p>
             <h2
               id="agents-title"
               className="m-0 text-[38px] font-semibold leading-[1.18] tracking-heading text-heading [text-wrap:balance] max-sm:text-[27px] max-sm:leading-[1.2]"
             >
-              Most of what gptme does, nobody is watching.
+              Raise an agent of your own.
             </h2>
             <p className="m-0 text-lg leading-[1.6] text-ink-2 [text-wrap:pretty] max-sm:text-base max-sm:leading-[1.6]">
               gptme is built to keep working when you close the laptop. One command turns it into a persistent agent
@@ -461,8 +461,8 @@ function Agents() {
           </div>
           <dl className="m-0 grid grid-cols-2 gap-x-6 gap-y-5 self-start max-sm:gap-x-3">
             {[
-              ["5,800+", "merged public PRs"],
-              ["24/7", "since Sep 2025"],
+              ["8,000+", "merged public PRs"],
+              ["80%", "of gptme's commits since Oct 2025"],
             ].map(([value, label]) => (
               <div key={label} className="flex flex-col-reverse justify-end gap-1 max-sm:gap-0.5">
                 <dt className="text-[15px] leading-[1.4] text-muted-text max-sm:text-sm">{label}</dt>
@@ -716,8 +716,8 @@ export function Home({ stats }: { stats: SiteStats }) {
     <>
       <Hero />
       <PromptSamples />
-      <SeeItWork />
       <Agents />
+      <SeeItWork />
       <Surfaces />
       <Models />
       <Ecosystem />

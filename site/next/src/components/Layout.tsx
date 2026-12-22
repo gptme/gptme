@@ -115,7 +115,7 @@ function Header({ stats }: { stats: SiteStats }) {
           <ul
             id="nav-links"
             className={cn(
-              "m-0 flex list-none items-center gap-[30px] p-0 text-[15px] font-medium max-lg:gap-5",
+              "m-0 flex list-none items-center gap-[30px] p-0 text-[15px] font-medium max-lg:gap-4",
               "max-md:no-js:flex-wrap max-md:no-js:gap-x-5 max-md:no-js:gap-y-3",
               "max-md:js:hidden",
               "max-md:js:data-[open=true]:absolute max-md:js:data-[open=true]:inset-x-0 max-md:js:data-[open=true]:top-full max-md:js:data-[open=true]:z-20",
@@ -127,6 +127,11 @@ function Header({ stats }: { stats: SiteStats }) {
             <li>
               <a className={navLink} href={links.downloads}>
                 Download
+              </a>
+            </li>
+            <li>
+              <a className={navLink} href="/#agents">
+                Agents
               </a>
             </li>
             <li>
@@ -144,8 +149,8 @@ function Header({ stats }: { stats: SiteStats }) {
                 Stats
               </a>
             </li>
-            {/* No room between 900 and 1100px; it is also in the docs index below. */}
-            <li className="max-lg:hidden max-md:block">
+            {/* No room between 900 and 1180px; it is also in the docs index below. */}
+            <li className="max-[1180px]:hidden max-md:block">
               <a className={navLink} href={links.timeline}>
                 Timeline
               </a>
