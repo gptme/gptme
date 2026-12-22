@@ -130,13 +130,14 @@ describe('useConversationSettings owning server', () => {
     expect(conversations$.get('c1')?.data.peek()?.log).toEqual([]);
   });
 
-  it('records the loading owner on an owner-less entry', async () => {
-    storeConversation(undefined, null);
-    renderHook(() => useConversationSettings('c1', 'srv-secondary'));
-    await waitFor(() =>
-      expect(conversations$.get('c1')?.chatConfig.peek()?.chat.name).toBe('secondary chat')
-    );
-    expect(conversations$.get('c1')?.serverId.peek()).toBe('srv-secondary');
+  it('does not trust an owner-less cached config for a requested owner', async () => {
+    const legacy = config();
+    legacy.chat.name = 'primary-legacy';
+    storeConversation(undefined, legacy);
+    const { result } = renderHook(() => useConversationSettings('c1', 'srv-secondary'));
+
+    await waitFor(() => expect(secondary.getChatConfig).toHaveBeenCalledWith('c1'));
+    await waitFor(() => expect(result.current.chatConfig?.chat.name).toBe('secondary chat'));
   });
 
   it('drops a pending load when the owning server changes', async () => {

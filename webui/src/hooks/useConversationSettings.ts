@@ -164,7 +164,9 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
   // The conversation cache is keyed by ID alone, so its config belongs to
   // whichever server last wrote the entry. A same-ID conversation on another
   // server must not be shown, or saved over, with that config.
-  const cacheBelongsToOwner = storedOwner === undefined || storedOwner === ownerId;
+  // An owner-less entry is trusted only when no owner is requested either;
+  // otherwise its config may have come from any server.
+  const cacheBelongsToOwner = storedOwner === ownerId;
   // A config loaded for an owner the cache entry does not belong to stays local.
   const [ownerConfig, setOwnerConfig] = useState<{ ownerId?: string; config: ChatConfig } | null>(
     null
@@ -249,13 +251,7 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
         .getChatConfig(conversationId)
         .then((config) => {
           if (requestId !== loadRequestIdRef.current) return;
-          // An owner-less entry becomes the loading owner's, so later opens for
-          // another server do not trust this config.
-          if (cacheBelongsToOwner)
-            updateConversation(conversationId, {
-              chatConfig: config,
-              ...(storedOwner === undefined && ownerId ? { serverId: ownerId } : {}),
-            });
+          if (cacheBelongsToOwner) updateConversation(conversationId, { chatConfig: config });
           else setOwnerConfig({ ownerId, config });
           setConfigError(null);
         })
@@ -288,7 +284,6 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
     isLoadingConfig,
     configError,
     cacheBelongsToOwner,
-    storedOwner,
     ownerId,
   ]);
 
