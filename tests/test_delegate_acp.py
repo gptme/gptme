@@ -108,3 +108,27 @@ def test_acp_worker_starts_under_plain_delegate_non_interactive(monkeypatch, tmp
     assert sa.thread is not None
     sa.thread.join(timeout=2)
     assert not sa.thread.is_alive()
+
+
+def test_delegate_allowlist_is_not_a_subagent_boundary(monkeypatch):
+    """Profile subagents keep off-by-default tools under plain ``--delegate``.
+
+    The session allowlist is the operator boundary subagents are intersected
+    with; defaults-plus-subagent must not narrow a ``computer-use`` child.
+    """
+    from gptme.tools import clear_tools, get_session_allowlist, has_tool, init_tools
+
+    monkeypatch.setenv(d.DELEGATE_ENV, "2")
+    allowlist = d.default_tools_with_subagent()
+    assert allowlist is not None
+    clear_tools()
+    try:
+        init_tools(allowlist)
+        assert has_tool("subagent")
+        assert get_session_allowlist() is None
+        # A list the user chose stays the boundary.
+        clear_tools()
+        init_tools(["read", "subagent"])
+        assert get_session_allowlist() == ["read", "subagent"]
+    finally:
+        clear_tools()
