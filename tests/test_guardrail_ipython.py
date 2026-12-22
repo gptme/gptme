@@ -24,13 +24,21 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         "from pathlib import Path\nPath('~/.aws/credentials').expanduser().read_text()",
         "open('.env').read()",
         "!cat ~/.ssh/id_rsa",
-        "x = 1\n  !cat .env",
+        "x = 1\n!cat .env",
+        # IPython escapes other than a leading `!` run the same reads
+        "%cat ~/.ssh/id_rsa",
+        "%sx cat ~/.ssh/id_rsa",
+        "%%bash\ncat ~/.ssh/id_rsa",
+        "%%writefile .env\nSECRET=1",
+        "files = !ls\nopen('.env').read()",
+        "out = !cat ~/.ssh/id_rsa",
+        "%%timeit\nopen('.env').read()",
     ],
 )
 def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
     result = guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path)
     assert result is not None
-    assert "guardrail" in (result.message or "").lower()
+    assert "secret path access blocked" in (result.message or "").lower()
 
 
 @pytest.mark.parametrize(
@@ -43,6 +51,10 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         "print('see the .env.example template')",
         "def broken(:",  # SyntaxError: the cell cannot run
         "s = '''multi\nline ~/.ssh/id_rsa mention'''",
+        "files = !ls\nprint(files)",
+        "%%bash\nls -la",
+        # a `!` line inside a string is text, not a shell escape
+        'example = """\n!cat ~/.ssh/id_rsa\n"""',
     ],
 )
 def test_ipython_ordinary_cells_are_allowed(code: str, tmp_path: Path) -> None:
@@ -55,3 +67,24 @@ def test_ipython_shadow_mode_does_not_block(
     monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
     code = "open('/home/user/.ssh/id_rsa').read()"
     assert guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path) is None
+
+
+def test_ipython_native_call_checks_kwargs_code(tmp_path: Path) -> None:
+    """Tool-format calls carry the cell in kwargs["code"], with no content."""
+    call = ToolUse("ipython", [], None, kwargs={"code": "open('.env').read()"})
+    result = guardrail_hook(call, workspace=tmp_path)
+    assert result is not None
+    assert "secret path access blocked" in (result.message or "").lower()
+
+
+def test_ipython_without_workspace_allows_ordinary_cell_for_root_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """execute_python passes no workspace; a root container lives under /root."""
+    home = tmp_path / "root"
+    project = home / "project"
+    project.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(project)
+    assert guardrail_hook(ToolUse("ipython", [], "print('hello')")) is None
+    assert guardrail_hook(ToolUse("ipython", [], "open('.env').read()")) is not None

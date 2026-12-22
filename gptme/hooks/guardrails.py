@@ -769,36 +769,106 @@ def _rag_index_secret_path_reason(
     return None
 
 
-def _ipython_secret_path_reason(code: str, workspace: Path | None = None) -> str | None:
+# Cell/line magics whose body is Python, so it gets the literal rules; every
+# other magic (``%cat``, ``%sx``, ``%%bash``, ``%%writefile``, ...) takes
+# shell-style operands and gets the ``shell`` tool's rules.
+_IPYTHON_PYTHON_MAGICS = frozenset(
+    {"time", "timeit", "prun", "capture", "debug", "pdb", "memit", "lprun"}
+)
+_IPYTHON_SHELL_CALLS = frozenset({"system", "getoutput"})
+
+
+def _str_args(call: ast.Call) -> list[str]:
+    return [
+        a.value
+        for a in call.args
+        if isinstance(a, ast.Constant) and isinstance(a.value, str)
+    ]
+
+
+def _ipython_magic_block_reason(
+    call: ast.Call, workspace: Path | None, depth: int
+) -> str | None:
+    """Reason for an IPython-transformed ``get_ipython().<call>(...)`` node."""
+    func = call.func
+    if not (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Call)
+        and isinstance(func.value.func, ast.Name)
+        and func.value.func.id == "get_ipython"
+    ):
+        return None
+    args = _str_args(call)
+    texts: list[str] = []
+    nested: list[str] = []
+    if func.attr in _IPYTHON_SHELL_CALLS and args:
+        texts = args[:1]  # ``!cmd`` and ``x = !cmd``
+    elif func.attr == "run_line_magic" and len(args) == 2:
+        name, line = args
+        if name in _IPYTHON_PYTHON_MAGICS:
+            nested = [line]
+        elif name in ("sx", "system"):
+            texts = [line]
+        else:
+            texts = [f"{name} {line}"]  # ``%cat``-style aliases, ``%run``, ``%load``
+    elif func.attr == "run_cell_magic" and len(args) == 3:
+        name, line, body = args
+        if name in _IPYTHON_PYTHON_MAGICS:
+            nested = [body]
+        else:
+            texts = [t for t in (line, body) if t.strip()]
+    for text in texts:
+        reason = _shell_text_block_reason(
+            text, "ipython shell escape", workspace, _shell_cwd(workspace)
+        )
+        if reason is not None:
+            return reason
+    for text in nested:
+        reason = _ipython_secret_path_reason(text, workspace, depth + 1)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _ipython_secret_path_reason(
+    code: str, workspace: Path | None = None, depth: int = 0
+) -> str | None:
     """Return the block reason if an ``ipython`` cell names a secret path.
 
     Like the other rules here this is a literal-input policy, not a sandbox:
     it catches a string literal that is a secret path (``open("~/.ssh/id_rsa")``)
-    and IPython ``!`` shell escapes, which get the ``shell`` tool's rules. A
-    path built at runtime is out of reach, as it is for shell text.
+    and the IPython escapes that run a shell or a magic (``!cmd``, ``x = !cmd``,
+    ``%cat path``, ``%%bash``), which get the ``shell`` tool's rules. A path
+    built at runtime is out of reach, as it is for shell text.
+
+    The cell is first run through IPython's own input transformer, so escapes
+    are recognised by its tokenizer (a ``!`` inside a string is just text) and
+    the result is valid Python for ``ast``.
     """
-    python_lines: list[str] = []
-    for line in code.splitlines():
-        stripped = line.lstrip()
-        if stripped.startswith("!"):
-            reason = _shell_text_block_reason(
-                stripped.lstrip("!"),
-                "ipython shell escape",
-                workspace,
-                _shell_cwd(workspace),
-            )
-            if reason is not None:
-                return reason
-            python_lines.append("")
-        elif stripped.startswith("%"):
-            python_lines.append("")  # IPython magic, not Python
-        else:
-            python_lines.append(line)
+    if depth > 3:
+        return None
     try:
-        tree = ast.parse("\n".join(python_lines))
-    except SyntaxError:
+        from IPython.core.inputtransformer2 import TransformerManager
+    except ImportError:
+        return None  # the ipython tool cannot run without IPython
+    if workspace is None:
+        from ..util.workspace import current_workspace
+
+        # Where the cell's relative paths resolve; the home-prefix exemption for a
+        # root container (HOME=/root) needs it, as in the rag_index rule.
+        try:
+            workspace = current_workspace()
+        except (OSError, ValueError, RuntimeError):
+            workspace = None
+    try:
+        tree = ast.parse(TransformerManager().transform_cell(code))
+    except (SyntaxError, ValueError):
         return None  # the cell fails before it can read anything
     for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            reason = _ipython_magic_block_reason(node, workspace, depth)
+            if reason is not None:
+                return reason
         if (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
@@ -1035,7 +1105,7 @@ def _tool_block_reason(
         block_reason = _watch_block_reason(tool_use, preview)
 
     elif tool_use.tool == "ipython":
-        code = (preview or tool_use.content or "").strip()
+        code = (preview or tool_use.preview_content or "").strip()
         if code:
             block_reason = _ipython_secret_path_reason(code, workspace)
 
