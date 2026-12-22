@@ -1,0 +1,190 @@
+"""Hostile path values in user config / env must be skipped with a warning, not abort startup.
+
+Symlink loop -> RuntimeError (py<3.13), over-long component -> OSError ENAMETOOLONG,
+NUL byte -> ValueError from Path.resolve()/exists().
+"""
+
+from pathlib import Path
+
+import pytest
+
+from gptme.plugins import discover_plugins
+from gptme.prompts.workspace import resolve_prompt_file_paths
+
+
+@pytest.fixture
+def bad_paths(tmp_path: Path) -> dict[str, str]:
+    (tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(tmp_path / "a")
+    return {
+        "loop": str(tmp_path / "a"),
+        "toolong": str(tmp_path / ("x" * 300)),
+        "nul": str(tmp_path) + "/x\x00y",
+    }
+
+
+@pytest.mark.parametrize("kind", ["loop", "toolong", "nul"])
+def test_discover_plugins_skips_unresolvable(bad_paths, kind):
+    assert discover_plugins([Path(bad_paths[kind])]) == []
+
+
+@pytest.mark.parametrize("kind", ["loop", "toolong", "nul"])
+def test_prompt_files_skip_unresolvable(bad_paths, tmp_path, kind):
+    assert resolve_prompt_file_paths([bad_paths[kind]], tmp_path) == []
+
+
+@pytest.mark.parametrize("kind", ["loop", "toolong"])
+def test_lessons_extra_dirs_env_skips_unresolvable(bad_paths, kind, monkeypatch):
+    from gptme.lessons.index import LessonIndex
+
+    monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", bad_paths[kind])
+    LessonIndex._default_dirs()  # must not raise
+
+
+def test_try_resolve_dir_nul_returns_none(bad_paths):
+    from gptme.lessons.index import _try_resolve_dir
+
+    assert _try_resolve_dir(bad_paths["nul"], "test") is None
+
+
+@pytest.mark.parametrize("kind", ["loop", "nul"])
+def test_plugin_lesson_dirs_skip_unresolvable_plugin_path(bad_paths, kind, monkeypatch):
+    from gptme.config import get_config
+    from gptme.lessons.index import LessonIndex
+
+    cfg = get_config()
+    monkeypatch.setattr(
+        type(cfg),
+        "get_plugin_config",
+        lambda self: ([Path(bad_paths[kind])], None),
+    )
+    LessonIndex._default_dirs()  # must not raise
+
+
+def test_plugin_config_keeps_dedup_after_unresolvable_entry(bad_paths, tmp_path):
+    from gptme.config import Config, UserConfig
+
+    good = tmp_path / "plugins"
+    good.mkdir()
+    user = UserConfig()
+    user.plugins.paths = [bad_paths["loop"], bad_paths["nul"], str(good), str(good)]
+    paths, _ = Config(user=user).get_plugin_config()
+    assert paths.count(good) == 1
+    assert len(paths) == 3
+
+
+@pytest.mark.parametrize("kind", ["direct", "child"])
+def test_discover_plugins_skips_unreadable_dir(tmp_path, kind):
+    """A configured dir that stats fine but cannot be searched must not raise.
+
+    ``[plugins] paths`` pointing at a mode-000 directory passes
+    ``os.path.exists``/``isdir``; the follow-up stat of ``__init__.py`` (or
+    ``iterdir()``) raises ``PermissionError`` on Python < 3.14.
+    """
+    import os
+
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("permission bits are not enforced here")
+
+    if kind == "direct":
+        blocked = tmp_path / "blocked"
+        blocked.mkdir()
+        (blocked / "__init__.py").write_text("")
+        search_path = blocked
+    else:
+        search_path = tmp_path / "plugins"
+        search_path.mkdir()
+        blocked = search_path / "blocked"
+        blocked.mkdir()
+        (blocked / "__init__.py").write_text("")
+
+    blocked.chmod(0)
+    try:
+        assert discover_plugins([search_path]) == []
+    finally:
+        blocked.chmod(0o700)
+
+
+def _make_search_path_with_blocked_child(tmp_path: Path) -> tuple[Path, Path]:
+    """A search path holding one valid plugin and one mode-000 child dir."""
+    search_path = tmp_path / "plugins"
+    search_path.mkdir()
+
+    good = search_path / "good_plugin"
+    good.mkdir()
+    (good / "__init__.py").write_text("# Plugin init")
+    (good / "tools").mkdir()
+    (good / "tools" / "__init__.py").write_text("# Tools init")
+
+    blocked = search_path / "blocked"
+    blocked.mkdir()
+    (blocked / "__init__.py").write_text("")
+    return search_path, blocked
+
+
+def test_discover_plugins_keeps_siblings_of_unreadable_child(tmp_path):
+    """One unsearchable child must not discard its siblings in the same path.
+
+    The path itself is searchable, so ``iterdir()`` succeeds; only the
+    ``__init__.py`` stat inside ``blocked`` raises ``EACCES``. The good plugin
+    next to it must still be discovered.
+    """
+    import os
+
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("permission bits are not enforced here")
+
+    search_path, blocked = _make_search_path_with_blocked_child(tmp_path)
+
+    blocked.chmod(0)
+    try:
+        try:
+            (blocked / "__init__.py").exists()
+        except OSError:
+            pass
+        else:
+            pytest.skip("Path.exists() no longer raises on EACCES (Python >= 3.14)")
+        names = [p.name for p in discover_plugins([search_path])]
+    finally:
+        blocked.chmod(0o700)
+
+    assert names == ["good_plugin"]
+
+
+def test_discover_plugins_skips_child_that_raises_oserror(tmp_path, monkeypatch):
+    """Version-independent guard: a child probe that raises OSError skips that child only.
+
+    ``Path.exists()`` returns False instead of raising on Python >= 3.14, so the
+    permission-bit test above cannot exercise the per-child guard on every
+    interpreter. Raise the same ``PermissionError`` a mode-000 child produces.
+    """
+    from gptme import plugins as plugins_mod
+
+    search_path, blocked = _make_search_path_with_blocked_child(tmp_path)
+    real_is_plugin_dir = plugins_mod._is_plugin_dir
+
+    def fake_is_plugin_dir(path: Path) -> bool:
+        if path == blocked:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_is_plugin_dir(path)
+
+    monkeypatch.setattr(plugins_mod, "_is_plugin_dir", fake_is_plugin_dir)
+
+    names = [p.name for p in discover_plugins([search_path])]
+    assert names == ["good_plugin"]
+
+
+def test_project_files_glob_skips_symlink_loop(tmp_path):
+    """A glob matching a symlink loop must skip it, not raise from f.resolve()."""
+    from gptme.prompts.workspace import prompt_workspace
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "a").symlink_to(ws / "b")
+    (ws / "b").symlink_to(ws / "a")
+    (ws / "ok.md").write_text("hello")
+    (ws / "gptme.toml").write_text('[prompt]\nfiles = ["*"]\n')
+    msgs = list(prompt_workspace(ws, include_user_context=False))
+    files = [Path(str(f)).name for m in msgs for f in m.files]
+    assert "ok.md" in files
+    assert "a" not in files
