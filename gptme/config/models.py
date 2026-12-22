@@ -765,8 +765,9 @@ class RagConfig:
             if value is not None and (
                 isinstance(value, bool) or not isinstance(value, types)
             ):
+                expected = "an integer" if types is int else "a number"
                 raise ValueError(
-                    f"rag.{key} must be a number, got {type(value).__name__}"
+                    f"rag.{key} must be {expected}, got {type(value).__name__}"
                 )
         for key in ("post_process_model", "post_process_prompt"):
             _require_str(f"rag.{key}", getattr(self, key))

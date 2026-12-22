@@ -1,7 +1,9 @@
 """Hand-edited wrong-typed config values must give clean errors, not tracebacks."""
 
 import pytest
+from click.testing import CliRunner
 
+from gptme.cli.util import main
 from gptme.config.models import ProjectConfig, ProviderConfig
 from gptme.config.user import InvalidConfigError, load_user_config
 
@@ -102,3 +104,23 @@ def test_rag_and_agent_valid_values_load():
     assert c.rag.enabled and c.rag.max_tokens == 2000 and c.rag.min_relevance == 0.5
     assert c.agent and c.agent.urls == {"d": "https://x"}
     assert ProjectConfig.from_dict({"rag": {"min_relevance": 1}}).rag.min_relevance == 1
+
+
+def test_rag_max_tokens_float_says_integer():
+    with pytest.raises(ValueError, match=r"rag\.max_tokens must be an integer"):
+        ProjectConfig.from_dict({"rag": {"max_tokens": 1.5}})
+    with pytest.raises(ValueError, match=r"rag\.min_relevance must be a number"):
+        ProjectConfig.from_dict({"rag": {"min_relevance": "high"}})
+
+
+@pytest.mark.parametrize(
+    "toml",
+    ['[rag]\nenabled = "false"\n', "[agent]\nname = 5\n", "base_prompt = 5\n"],
+)
+def test_context_files_wrong_typed_config_is_clean_error(tmp_path, toml):
+    cfg = tmp_path / "gptme.toml"
+    cfg.write_text(toml)
+    result = CliRunner().invoke(main, ["context", "files", "--config", str(cfg)])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)  # ClickException, no traceback
+    assert str(cfg) in result.output
