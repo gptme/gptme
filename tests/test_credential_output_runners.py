@@ -61,6 +61,9 @@ from gptme.guards._credential_output import credential_output_reason
         "echo env | bash ../de[v]/stdin",
         "echo env | bash ../*/stdin",
         "echo env | bash ../{dev,x}/stdin",
+        "echo env | bash ../dev/$S",
+        "echo env | bash ../dev/${S}",
+        "echo env | bash ../{,}{,}{,}{,}{,}{,}{,}{dev,{x,y}}/stdin",
     ],
 )
 def test_runners_feeding_a_shell_or_printing_env_are_refused(command):
@@ -83,6 +86,7 @@ def test_runners_feeding_a_shell_or_printing_env_are_refused(command):
         # Brace choices that cannot name stdin run a script; the pipe is data.
         "echo hi | bash ../{scripts,tools}/stdin",
         "echo hi | bash ../{scripts,tools}/run.sh",
+        "echo hi | bash ../scripts/$NAME.sh",
     ],
 )
 def test_runners_running_non_shells_are_allowed(command):

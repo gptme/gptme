@@ -660,6 +660,8 @@ def _herestring_offsets(node: "Node") -> list[tuple[bytes, int]]:
 
 
 _BRACE_GROUP = re.compile(r"\{([^{}]*)\}")
+# Expansions the shell resolves at run time: any file name can come out of them.
+_EXPANSION = re.compile(r"\$\([^)]*\)|\$\{[^}]*\}|\$\w+|`[^`]*`")
 
 
 def _brace_choices(word: str, limit: int = 64) -> list[str]:
@@ -682,7 +684,10 @@ def _brace_choices(word: str, limit: int = 64) -> list[str]:
                 for option in options
             )
         if len(expanded) > limit:
-            return [_BRACE_GROUP.sub("*", word)]
+            flat = word
+            while _BRACE_GROUP.search(flat):  # nested groups need repeated passes
+                flat = _BRACE_GROUP.sub("*", flat)
+            return [flat]
         choices = expanded
     return choices
 
@@ -692,6 +697,8 @@ def glob_may_name_path(word: str, paths: Iterable[str]) -> bool:
 
     ``../{scripts,tools}/stdin`` is two paths and neither names stdin; one ``*``
     for the group would match ``/dev/stdin`` and refuse a harmless script.
+    ``../dev/$S`` can be stdin, so parameter expansions count as ``*``.
     """
-    patterns = [posixpath.normpath("/" + c.lstrip("/")) for c in _brace_choices(word)]
+    choices = _brace_choices(_EXPANSION.sub("*", word))
+    patterns = [posixpath.normpath("/" + c.lstrip("/")) for c in choices]
     return any(fnmatch.fnmatchcase(path, pat) for pat in patterns for path in paths)
