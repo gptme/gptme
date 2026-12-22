@@ -4100,6 +4100,13 @@ async def test_take_steer_prompts(tmp_path):
             "see https://example.com"
         ]
         assert app._confirmed_urls == {}
+        # approved URLs must be fetched, which happens off the loop in a turn
+        approved = Message("user", "see https://example.com", quiet=True)
+        app._confirmed_urls[id(approved)] = ["https://example.com"]
+        app.prompt_queue = [approved]
+        assert app._take_steer_prompts() == []
+        assert app.prompt_queue == [approved]
+        app._confirmed_urls.clear()
         app.prompt_queue = [Message("user", "skill prompt")]
         assert app._take_steer_prompts() == []
         app.prompt_queue = ["after interrupt"]

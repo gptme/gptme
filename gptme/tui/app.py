@@ -3799,16 +3799,18 @@ class GptmeApp(App):
         """Queued prompts that can join the running turn at its next step.
 
         Taken in order, stopping at the first that must wait for the turn to
-        end: a slash-command, a prompt with unconfirmed URLs, a queued skill
-        invocation (it starts its own turn), or a command-line prompt (those
-        run one turn each, like the CLI).
+        end: a slash-command, a prompt with unconfirmed or approved URLs, a
+        queued skill invocation (it starts its own turn), or a command-line
+        prompt (those run one turn each, like the CLI).
         """
         taken: list[Message] = []
         while self.prompt_queue and not self._interrupt_event.is_set():
             prompt = self.prompt_queue[0]
             if isinstance(prompt, Message):
-                # queued with its URLs confirmed, or a skill invocation
-                if id(prompt) not in self._confirmed_urls:
+                # queued with its URLs confirmed, or a skill invocation. Approved
+                # URLs still need fetching: that waits for its own turn, where
+                # the worker fetches off the event loop (#4771).
+                if self._confirmed_urls.get(id(prompt)) != []:
                     break
                 urls = self._confirmed_urls.pop(id(prompt))
             elif (
