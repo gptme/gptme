@@ -6,8 +6,11 @@ substitutions that copy the stdin a command inherited through ``cat``/``tac``/
 check decides whether the marker became code.
 """
 
+import fnmatch
+import posixpath
 import re
 import shlex
+from collections.abc import Iterable
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -654,3 +657,41 @@ def _herestring_offsets(node: "Node") -> list[tuple[bytes, int]]:
         ):
             offsets.append((text, index))
         search_from = index + 3
+
+
+_BRACE_GROUP = re.compile(r"\{([^{}]*)\}")
+
+
+def _brace_choices(word: str, limit: int = 64) -> list[str]:
+    """Spellings of ``word`` after brace expansion, so each is globbed on its own.
+
+    A group without a comma (``{1..3}``) becomes ``*``; a word that expands
+    past ``limit`` falls back to ``*`` for every group.
+    """
+    choices = [word]
+    while any(_BRACE_GROUP.search(c) for c in choices):
+        expanded: list[str] = []
+        for choice in choices:
+            match = _BRACE_GROUP.search(choice)
+            if match is None:
+                expanded.append(choice)
+                continue
+            options = match.group(1).split(",") if "," in match.group(1) else ["*"]
+            expanded.extend(
+                choice[: match.start()] + option + choice[match.end() :]
+                for option in options
+            )
+        if len(expanded) > limit:
+            return [_BRACE_GROUP.sub("*", word)]
+        choices = expanded
+    return choices
+
+
+def glob_may_name_path(word: str, paths: Iterable[str]) -> bool:
+    """True when some brace choice of ``word``, globbed from `/`, can match a path.
+
+    ``../{scripts,tools}/stdin`` is two paths and neither names stdin; one ``*``
+    for the group would match ``/dev/stdin`` and refuse a harmless script.
+    """
+    patterns = [posixpath.normpath("/" + c.lstrip("/")) for c in _brace_choices(word)]
+    return any(fnmatch.fnmatchcase(path, pat) for pat in patterns for path in paths)

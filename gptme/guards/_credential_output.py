@@ -5,7 +5,6 @@ arbitrary programs and expansion obfuscation can bypass it. Parse command
 positions so quoted documentation and ordinary heredoc data are not commands.
 """
 
-import fnmatch
 import posixpath
 import re
 import shlex
@@ -20,6 +19,7 @@ from ._credential_captured_stdin import (
     _names_new_descriptor,
     captured_redirect_reason,
     captured_stdin_reason,
+    glob_may_name_path,
     hoisted_operands,
     last_command_piped,
 )
@@ -1008,8 +1008,7 @@ def _is_stdin_operand(word: str) -> bool:
         # A glob may expand to stdin from the real cwd: `../dev/std?n`,
         # `../d?v/stdin`, `../{dev,x}/stdin`. A glob that cannot match a stdin
         # path (`dev/*.sh`) stays a script file.
-        pattern = re.sub(r"\{[^}]*\}", "*", posixpath.normpath("/" + word.lstrip("/")))
-        if any(fnmatch.fnmatchcase(path, pattern) for path in _STDIN_PATHS):
+        if glob_may_name_path(word, _STDIN_PATHS):
             return True
     # shlex preserves the `$` in ANSI-C quoted operands (`$'/dev/stdin'`).
     # Conservatively recognize that spelling too; do not evaluate expansions.

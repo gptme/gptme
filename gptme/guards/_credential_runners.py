@@ -129,6 +129,8 @@ def strace_output_commands(
                         if letter == "o":
                             value = option[pos + 1 :] or following
                         break
+            # shlex keeps the `$` of `$'|env'`; bash drops it before strace sees it.
+            value = value.lstrip("$")
             if value[:1] in {"|", "!"}:
                 commands.append(value[1:])
     return commands

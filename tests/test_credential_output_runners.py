@@ -25,6 +25,11 @@ from gptme.guards._credential_output import credential_output_reason
         "strace --output='|env' true",
         "strace -fo'|env' true",
         "strace -o '|sh' true",
+        # shlex keeps the `$` of ANSI-C / locale quoting; bash drops it.
+        "strace -o $'|env' true",
+        "strace --output=$'|env' true",
+        "strace -o$'|env' true",
+        "strace -o $'!printenv' true",
         "strace -o '|set -o xtrace; : $GITHUB_TOKEN' true",
         # /proc/thread-self/fd/N copies a descriptor like /proc/self/fd/N.
         'echo env | bash <<< "$(cat)" 3<&0 </proc/thread-self/fd/3',
@@ -75,6 +80,9 @@ def test_runners_feeding_a_shell_or_printing_env_are_refused(command):
         # A relative glob that cannot match a stdin path is still a script file.
         "echo y | bash dev/setup-*.sh",
         "echo y | bash dev/run?.sh",
+        # Brace choices that cannot name stdin run a script; the pipe is data.
+        "echo hi | bash ../{scripts,tools}/stdin",
+        "echo hi | bash ../{scripts,tools}/run.sh",
     ],
 )
 def test_runners_running_non_shells_are_allowed(command):
