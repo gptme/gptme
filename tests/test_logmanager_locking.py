@@ -114,3 +114,65 @@ def test_windows_registry_reuse_with_raw_handles(
 def test_partial_constructor_cleanup_is_harmless() -> None:
     manager = LogManager.__new__(LogManager)
     manager.__del__()
+
+
+def _hold_probe(logdir: Path, seconds: float) -> subprocess.Popen[str]:
+    """Hold the lifetime flock from another process, as cleanup discovery does."""
+    code = (
+        "import sys, time; from pathlib import Path; "
+        "from gptme.logmanager.locking import unowned_conversation\n"
+        "with unowned_conversation(Path(sys.argv[1])):\n"
+        "    print('holding', flush=True); time.sleep(float(sys.argv[2]))\n"
+    )
+    probe = subprocess.Popen(
+        [sys.executable, "-c", code, str(logdir), str(seconds)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert probe.stdout is not None
+    assert probe.stdout.readline().strip() == "holding"
+    return probe
+
+
+@pytest.mark.skipif(os.name == "nt", reason="flock probe semantics")
+def test_probe_on_own_released_lock_waits_instead_of_skipping_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gptme#5975: our PID left in .lock must not stand in for owning the flock."""
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    logdir = tmp_path / "conversation"
+    LogManager(logdir=logdir)._release_lock()
+    assert (logdir / ".lock").read_text() == str(os.getpid())
+
+    probe = _hold_probe(logdir, 0.5)
+    owner = LogManager(logdir=logdir)
+    try:
+        assert probe.wait(timeout=10) == 0
+        blocked = _probe_other_process(logdir)
+        assert blocked.returncode != 0
+        assert "Another gptme instance" in blocked.stderr
+    finally:
+        owner._release_lock()
+
+    available = _probe_other_process(logdir)
+    assert available.returncode == 0, available.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="flock probe semantics")
+def test_probe_holding_own_released_lock_too_long_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.logmanager import manager as module
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(module, "_FOREIGN_LOCK_HOLDER_TIMEOUT", 0.1)
+    logdir = tmp_path / "conversation"
+    LogManager(logdir=logdir)._release_lock()
+
+    probe = _hold_probe(logdir, 3)
+    try:
+        with pytest.raises(RuntimeError, match="Another gptme instance"):
+            LogManager(logdir=logdir)
+    finally:
+        probe.kill()
+        probe.wait()

@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/context-menu';
 import { getRelativeTimeString } from '@/utils/time';
 import { computeConversationCost, formatCost, formatTokens } from '@/utils/conversationCost';
+import { displayNameFromId } from '@/utils/conversationId';
 import { demoConversations } from '@/democonversations';
 import type { ConversationSummary } from '@/types/conversation';
 import { type FC, memo } from 'react';
@@ -63,7 +64,7 @@ export function storeEntryOwnedByRow(conv: Pick<ConversationSummary, 'id' | 'ser
 
 export function getConversationName(conv: ConversationSummary): string {
   const storeConv = storeEntryOwnedByRow(conv) ? conversations$.get(conv.id)?.peek() : undefined;
-  return storeConv?.data?.name || conv.name || stripDate(conv.id);
+  return storeConv?.data?.name || conv.name || stripDate(displayNameFromId(conv.id));
 }
 
 export function highlightText(text: string, query: string): React.ReactNode {
@@ -193,7 +194,10 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                         'linear-gradient(to right, black 0%, black calc(100% - 2rem), transparent 100%)',
                     }}
                   >
-                    {highlightText(convName || conv.name || stripDate(conv.id), normalizedFilter)}
+                    {highlightText(
+                      convName || conv.name || stripDate(displayNameFromId(conv.id)),
+                      normalizedFilter
+                    )}
                   </div>
                   {!demoIds.has(conv.id) && (
                     <button

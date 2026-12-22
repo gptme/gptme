@@ -418,7 +418,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
             if HAS_YAML:
                 try:
                     fm = yaml.safe_load(parts[1])
-                except yaml.YAMLError:
+                except (yaml.YAMLError, ValueError):
                     parse_errors.append(md_file.name)
                     continue
 

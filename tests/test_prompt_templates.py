@@ -313,6 +313,44 @@ class TestPromptGptme:
         assert "Do not write" in content
         assert "Ran command" in content
 
+    @pytest.mark.parametrize("compact", [False, True])
+    @pytest.mark.parametrize("interactive", [False, True])
+    def test_task_boundaries(self, compact: bool, interactive: bool) -> None:
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=interactive, compact=compact))[
+            0
+        ].content
+        assert "leave files unchanged" in content
+        assert "existing defaults" in content
+        assert "real implementation" in content
+        assert "skipped" in content and "&&" in content
+
+    @pytest.mark.parametrize("compact", [False, True])
+    def test_fence_guidance_present(self, compact):
+        """A block holding ``` fences must use a longer outer fence."""
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=True, compact=compact))[0].content
+        assert "````" in content
+        assert "more backticks than any fence inside it" in content
+
+    @pytest.mark.parametrize(
+        ("tool_format", "mentions_files"),
+        [("markdown", True), ("tool", False), ("xml", False)],
+    )
+    def test_fence_guidance_file_clause_only_for_markdown_tools(
+        self, tool_format, mentions_files
+    ):
+        """In tool/xml formats file content is an argument, not a fenced block."""
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=True, tool_format=tool_format))[
+            0
+        ].content
+        assert "more backticks than any fence inside it" in content
+        assert ("a file you save or write that has them" in content) is mentions_files
+
     def test_verification_guidance_present_when_compact(self):
         from gptme.prompts import prompt_gptme
 
@@ -826,7 +864,11 @@ class TestPromptProject:
         ):
             content = list(prompt_gptme(interactive=True))[0].content
         assert content.startswith("BASEPROMPT_MARKER custom.")
+        assert "leave files unchanged" in content
+        assert "existing defaults" in content
+        assert "successful rerun" in content
         assert "Only claim what you actually ran" in content
+        assert "more backticks than any fence inside it" in content
 
     def test_project_with_info(self):
         """Project with info shows project name and description."""
@@ -1334,6 +1376,7 @@ class TestPromptGptmeEditingGuidance:
         content = self._prompt_content(tools, compact=True)
         assert "patch tool" in content
         assert "save tool" in content
+        assert "When suggesting code changes" not in content
 
     def test_compact_mode_without_editing_tools(self):
         """Compact prompt shows generic editing hint when no editing tools are loaded."""

@@ -15,8 +15,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from ._credential_output import _unwrap
-from ._credential_words import _words
+from ..guards._credential_output import _unwrap
+from ..guards._credential_words import _split_words
 
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
@@ -989,7 +989,11 @@ def find_secret_reach(
         # `cat docs/*.md` as an unresolved operand. Within a command the budget
         # stays shared so no operand can starve another.
         budget = _Budget()
-        raw_words = _words(node)
+        raw_words = _split_words(node)
+        if raw_words is None:
+            # Not `[]`: an unsplittable command would pass unchecked, and so
+            # would any secret operand beside the word that defeated the split.
+            return (node.text or b"").decode(errors="replace")
         words = _unwrap(raw_words)
         if not words or Path(words[0]).name not in _READERS:
             continue

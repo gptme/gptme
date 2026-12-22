@@ -32,6 +32,8 @@ DENIED = [
     "diff <(tmux kill-server) /dev/null",
     "t'm'ux kill-server",
     "(( n = 1<<2 ))\ntmux kill-server",
+    # Step 2a: credential-output rule shared across harnesses.
+    "printenv",
 ]
 ALLOWED = [
     "tmux -L scratch kill-server",

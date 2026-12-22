@@ -6709,3 +6709,30 @@ class TestDegenerationDetectorRunawayCode:
             for i in range(500)
         )
         assert not self._feed_chunked(det, code)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "-inf"])
+def test_llm_api_timeout_rejects_non_positive_or_nan(monkeypatch, value):
+    """0 made every request time out instantly (11 retries with backoff); -1/nan
+    failed late with an opaque httpx error. Reject them at client init."""
+    from unittest.mock import patch
+
+    import gptme.llm.llm_openai as llm_openai
+    from gptme.config import get_config
+
+    monkeypatch.setenv("LLM_API_TIMEOUT", value)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    llm_openai.clients.clear()
+    with (
+        patch("openai.OpenAI"),
+        pytest.raises(ValueError, match="Invalid LLM_API_TIMEOUT"),
+    ):
+        llm_openai.init("openai", get_config())
+
+
+def test_parse_api_timeout_values():
+    from gptme.llm.constants import parse_api_timeout
+
+    assert parse_api_timeout("", None) is None
+    assert parse_api_timeout("300", None) == 300.0
+    assert parse_api_timeout("0.5", None) == 0.5
