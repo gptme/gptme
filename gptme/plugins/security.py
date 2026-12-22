@@ -556,9 +556,10 @@ class _ScanBudget:
         return True
 
 
-# Tokens that decide where a Python call closes, as ``_PY_LITERAL`` sees them.
-# A quote that does not start a complete literal is a token of its own.
-_PY_CALL_TOKENS = re.compile(rf"""[()\n]|{_PY_LITERAL}|["']""")
+# Characters that can start a token deciding where a Python call closes. A
+# quote is a token of its own only if ``_PY_LITERAL`` cannot match from it.
+_PY_CALL_STOPS = re.compile(r"""[()\n"']""")
+_PY_LITERAL_AT = re.compile(_PY_LITERAL)
 
 
 def _python_call_closings(haystack: str) -> dict[int, int]:
@@ -569,19 +570,38 @@ def _python_call_closings(haystack: str) -> dict[int, int]:
     matcher can cross: no alternative consumes an unmatched ``)``, a newline,
     or a quote that starts no complete literal. Such a newline or quote ends
     every call still open; those calls, and any ``(`` inside a literal, are
-    absent from the map. One linear pass over the tokens.
+    absent from the map.
+
+    Linear in the input: a quote whose literal fails has scanned to the end of
+    its line without meeting an unescaped quote of its kind, so every later
+    quote of that kind on the line, which can only be an escaped one, fails the
+    same way. Those are not retried, which would be quadratic on a line of
+    repeated ``\\'``.
     """
     closings: dict[int, int] = {}
     stack: list[int] = []
-    for token in _PY_CALL_TOKENS.finditer(haystack):
-        text = token.group()
-        if text == "(":
-            stack.append(token.start())
-        elif text == ")":
+    failed_until = {'"': -1, "'": -1}
+    pos = 0
+    while (stop := _PY_CALL_STOPS.search(haystack, pos)) is not None:
+        index = stop.start()
+        char = stop.group()
+        pos = index + 1
+        if char == "(":
+            stack.append(index)
+        elif char == ")":
             if stack:
-                closings[stack.pop()] = token.start()
-        elif len(text) == 1:
-            # A newline or an unterminated quote: nothing open can close.
+                closings[stack.pop()] = index
+        elif char == "\n":
+            stack.clear()
+        elif index >= failed_until[char] and (
+            literal := _PY_LITERAL_AT.match(haystack, index)
+        ):
+            pos = literal.end()
+        else:
+            if index >= failed_until[char]:
+                newline = haystack.find("\n", index)
+                failed_until[char] = len(haystack) if newline < 0 else newline
+            # An unterminated quote: nothing open can close.
             stack.clear()
     return closings
 

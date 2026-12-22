@@ -1504,6 +1504,56 @@ def test_nested_closed_calls_are_still_charged_quadratically(text):
     assert cost > security._SCAN_WORK_BUDGET
 
 
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_failed_quote_literals_are_not_retried_at_every_escaped_quote(quote):
+    """An unterminated quote does not make each later escaped quote rescan the line.
+
+    A triple-quoted string can hold a lone quote followed by many escaped ones.
+    Each failed literal scans to the end of the line, so retrying every escaped
+    quote is quadratic in the (file-size-bounded) line length, and the closing
+    pass runs before the scan budget is charged.
+    """
+    other = '"' if quote == "'" else "'"
+    text = (
+        "payload = "
+        + other * 4
+        + quote
+        + ("\\" + quote) * 100_000
+        + other * 3
+        + "\nread_text()\n"
+    )
+    start = time.monotonic()
+    closings = security._python_call_closings(text)
+    assert time.monotonic() - start < 2
+    assert closings == {text.index("read_text(") + len("read_text"): len(text) - 2}
+
+
+def test_python_call_closings_match_a_per_token_literal_retry():
+    """The linear quote handling agrees with retrying ``_PY_LITERAL`` at each quote."""
+    import random
+
+    tokens = re.compile(rf"""[()\n]|{security._PY_LITERAL}|["']""")
+
+    def reference(text: str) -> dict[int, int]:
+        closings: dict[int, int] = {}
+        stack: list[int] = []
+        for token in tokens.finditer(text):
+            if token.group() == "(":
+                stack.append(token.start())
+            elif token.group() == ")":
+                if stack:
+                    closings[stack.pop()] = token.start()
+            elif len(token.group()) == 1:
+                stack.clear()
+        return closings
+
+    atoms = ["(", ")", "\n", '"', "'", "\\", "\\'", '\\"', "a", " ", '"""']
+    for seed in range(20_000):
+        rng = random.Random(seed)
+        text = "".join(rng.choice(atoms) for _ in range(rng.randint(0, 30)))
+        assert security._python_call_closings(text) == reference(text), text
+
+
 def test_credential_scan_never_reads_past_the_closing_paren():
     """A closed call's match does not depend on text after its matching ``)``.
 
