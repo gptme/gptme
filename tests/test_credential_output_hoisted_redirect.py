@@ -73,6 +73,9 @@ POSITIONAL_ALLOWED = [
     """sh -c 'echo $1' _ 'a; env' """,
     # A length expansion prints a number, not the value.
     """sh -c 'echo "${#1}"' _ "$API_KEY\"""",
+    # A presence check prints its alternate word, on either side.
+    """sh -c 'echo "${1:+set}"' _ "$API_KEY\"""",
+    """sh -c 'echo "$1"' _ "${API_KEY:+set}\"""",
     """sh -c 'echo "$1"' _ "${#API_KEY}\"""",
 ]
 

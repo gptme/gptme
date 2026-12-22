@@ -794,8 +794,12 @@ def _csh_split(text: str) -> tuple[list[str] | None, bool]:
 # `${1:-x}`, `${API_KEY:-}`, `${1#p}`: a modifier after the name still expands it.
 _POSITIONAL = re.compile(r"\$(?:\{([0-9]+|[@*])[^}]*\}|([0-9@*]))")
 # Every variable an operand names, including one nested in a default:
-# `${UNSET:-$API_KEY}` yields both names.
-_VARIABLE = re.compile(r"\$\{?([A-Za-z_]\w*)")
+# `${UNSET:-$API_KEY}` yields both names. `${NAME:+word}` is a presence check
+# that prints `word`, not the value, so the braced form skips it (as
+# `_prints_secret_expansion` does); a name nested in `word` still matches.
+_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)(?!\w|:?\+)|([A-Za-z_]\w*))")
+# `${1:+x}` / `${1+x}`: the alternate form of a positional reference.
+_ALTERNATE = re.compile(r"\$\{[0-9@*]+:?\+")
 
 
 def positional_scripts(
@@ -822,13 +826,16 @@ def positional_scripts(
         return []
     script, words = args[start], args[start + 1 :]
     operands = [
-        " ".join(f"${{{name}}}" for name in _VARIABLE.findall(word)) or "x"
+        " ".join(f"${{{m.group(1) or m.group(2)}}}" for m in _VARIABLE.finditer(word))
+        or "x"
         for word in words
     ]
     if not any("$" in operand for operand in operands):
         return []
 
     def value(match: re.Match[str]) -> str:
+        if _ALTERNATE.match(match.group(0)):
+            return match.group(0)
         ref = match.group(1) or match.group(2)
         if ref in {"@", "*"}:
             return " ".join(operands[1:])
