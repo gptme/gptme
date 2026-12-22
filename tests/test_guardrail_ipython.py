@@ -49,6 +49,8 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         "%%script --bg python3\nprint(open('prod.env').read())",
         "%%script /usr/bin/env python3\nprint(open('prod.env').read())",
         "%%script ipython\nprint(open('prod.env').read())",
+        # nesting past the recursion limit cannot be checked, so it is refused
+        "%%capture\n%%capture\n%%capture\n%%capture\n%%capture\nopen('.env').read()",
         # file APIs accept bytes paths
         "open(b'.env').read()",
         "print(open(b'/home/u/.ssh/id_rsa').read())",

@@ -775,8 +775,11 @@ def _rag_index_secret_path_reason(
 _IPYTHON_PYTHON_MAGICS = frozenset(
     {"time", "timeit", "prun", "capture", "debug", "pdb", "memit", "lprun"}
 )
-# Cell magics that write their body as data: only the line (a path) is checked.
-_IPYTHON_DATA_MAGICS = frozenset({"writefile", "file"})
+# Cell magics whose body is data (written to a file, or only rendered): only the
+# line (a path) is checked.
+_IPYTHON_DATA_MAGICS = frozenset(
+    {"writefile", "file", "markdown", "html", "latex", "svg", "js", "javascript"}
+)
 _IPYTHON_SHELL_CALLS = frozenset({"system", "getoutput"})
 # Cell magics that run their body with a Python interpreter in a subprocess
 # (``%%python3``, ``%%script python3``): the body is Python, so it gets the
@@ -877,7 +880,11 @@ def _ipython_secret_path_reason(
     the result is valid Python for ``ast``.
     """
     if depth > 3:
-        return None
+        # ``%%capture`` nested past the limit: unverifiable, so not allowed.
+        return (
+            "Secret path access blocked: ipython cell magics nested too deeply "
+            "to check. Split the cell."
+        )
     try:
         from IPython.core.inputtransformer2 import TransformerManager
     except ImportError:
