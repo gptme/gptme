@@ -1,27 +1,18 @@
-"""POST /fork writes the forked transcript, then copies config.toml. If the
-config save fails, the 500 leaves a listed fork with the default config:
-its workspace is no longer the source's project directory."""
+"""POST /fork writes the forked transcript, then copies config.toml. A failure
+at any step used to leave a listed fork: with the default config (workspace no
+longer the source's project directory), or half-copied attachments/log."""
 
 import errno
 
+import pytest
+
 from gptme.config import ChatConfig
 from gptme.dirs import get_logs_dir
+from gptme.logmanager import LogManager
+from gptme.server import api_v2
 
 
-def test_failed_fork_leaves_no_partial_conversation(client, monkeypatch, tmp_path):
-    project = tmp_path / "project"
-    project.mkdir()
-    src = "hunt2a11-fork-src"
-    r = client.put(
-        f"/api/v2/conversations/{src}",
-        json={
-            "config": {"chat": {"workspace": str(project)}},
-            "messages": [{"role": "user", "content": "hello"}],
-        },
-    )
-    assert r.status_code == 200, r.get_json()
-    before = {p.name for p in get_logs_dir().iterdir()}
-
+def _fail_config_save(monkeypatch):
     real_save = ChatConfig.save
 
     def save(self):
@@ -30,13 +21,61 @@ def test_failed_fork_leaves_no_partial_conversation(client, monkeypatch, tmp_pat
         return real_save(self)
 
     monkeypatch.setattr(ChatConfig, "save", save)
-    n = len(client.get(f"/api/v2/conversations/{src}").get_json()["log"])
-    r = client.post(f"/api/v2/conversations/{src}/fork?after_message={n - 1}")
-    monkeypatch.setattr(ChatConfig, "save", real_save)
+
+
+def _fail_log_write(monkeypatch):
+    real_write = LogManager.write
+
+    def write(self, *args, **kwargs):
+        # The fork's log dir is created and the write fails part-way through.
+        self.logdir.mkdir(parents=True, exist_ok=True)
+        (self.logdir / "conversation.jsonl").write_text('{"partial":')
+        if self.logdir.name != _SRC:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(LogManager, "write", write)
+
+
+def _fail_attachment_copy(monkeypatch):
+    def copy(msgs, src_logdir, new_logdir):
+        # Attachments are copied into the new dir before the failure.
+        (new_logdir / "attachments").mkdir(parents=True)
+        (new_logdir / "attachments" / "a.txt").write_text("copied")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(api_v2, "_copy_messages_for_fork", copy)
+
+
+_SRC = "hunt2a11-fork-src"
+
+
+@pytest.mark.parametrize(
+    "inject", [_fail_config_save, _fail_log_write, _fail_attachment_copy]
+)
+def test_failed_fork_leaves_no_partial_conversation(
+    client, monkeypatch, tmp_path, inject
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    r = client.put(
+        f"/api/v2/conversations/{_SRC}",
+        json={
+            "config": {"chat": {"workspace": str(project)}},
+            "messages": [{"role": "user", "content": "hello"}],
+        },
+    )
+    assert r.status_code == 200, r.get_json()
+    before = {p.name for p in get_logs_dir().iterdir()}
+    n = len(client.get(f"/api/v2/conversations/{_SRC}").get_json()["log"])
+    generation = api_v2._conversations_cache_generation
+
+    with monkeypatch.context() as m:
+        inject(m)
+        r = client.post(f"/api/v2/conversations/{_SRC}/fork?after_message={n - 1}")
     assert r.status_code == 500
 
     new = {p.name for p in get_logs_dir().iterdir()} - before
-    for cid in new:
-        cfg = client.get(f"/api/v2/conversations/{cid}/config").get_json()
-        print("orphan fork", cid, cfg)
     assert not new, f"failed fork left conversation(s) behind: {new}"
+    # A concurrent listing that scanned the half-made fork must not publish it.
+    assert api_v2._conversations_cache_generation > generation

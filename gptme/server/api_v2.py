@@ -3744,6 +3744,9 @@ def api_conversation_fork(conversation_id: str):
             ).save()
         except BaseException:
             shutil.rmtree(new_logdir, ignore_errors=True)
+            # A cold-cache listing may have scanned the half-made fork; bump
+            # the generation so it cannot publish a phantom entry.
+            _invalidate_conversations_cache()
             raise
 
         session = SessionManager.create_session(new_conversation_id)
