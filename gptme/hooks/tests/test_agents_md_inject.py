@@ -495,16 +495,18 @@ def test_startup_instructions_dedup_after_log_reload(
 
     log = Log(messages=[*startup, Message("user", "Continue")])
     if scenario == "superseded":
-        log.messages.extend(
-            get_prompt(
-                [],
-                prompt="short",
-                interactive=False,
-                workspace=workspace,
-                include_user_context=False,
-                prompt_generation="replacement",
-            )
+        # A replacement prompt without the workspace, so it no longer carries
+        # the startup instructions. include_user_context=False is no longer
+        # enough: it keeps the workspace's own AGENTS.md (gptme/gptme#5980).
+        replacement = get_prompt(
+            [],
+            prompt="short",
+            interactive=False,
+            include_user_context=False,
+            prompt_generation="replacement",
         )
+        assert not any(rules in m.content for m in replacement)
+        log.messages.extend(replacement)
 
     destination = workspace / "src"
     destination.mkdir()
