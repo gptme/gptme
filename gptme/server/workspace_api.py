@@ -284,7 +284,7 @@ def _is_text_stream(fobj: BinaryIO, mime_type: str | None) -> bool:
     try:
         fobj.read(1024).decode("utf-8")
         return True
-    except UnicodeDecodeError:
+    except (UnicodeDecodeError, OSError):
         return False
     finally:
         fobj.seek(0)

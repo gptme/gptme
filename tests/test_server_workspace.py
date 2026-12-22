@@ -1614,6 +1614,18 @@ class TestServeSymlinkSwapRace:
 class TestProtectedOpenHelpers:
     """Unit tests for the safe-open helpers used by the file routes."""
 
+    def test_is_text_stream_treats_unreadable_handle_as_binary(self):
+        """The old by-name sniff caught OSError (EIO, EAGAIN on O_NONBLOCK)."""
+        import io
+
+        from gptme.server.workspace_api import _is_text_stream
+
+        class Flaky(io.BytesIO):
+            def read(self, size: int | None = -1) -> bytes:
+                raise BlockingIOError("EAGAIN")
+
+        assert _is_text_stream(Flaky(b"x"), None) is False
+
     @pytest.mark.parametrize("name", ["ELOOP", "EMLINK", "EFTYPE", "ENOTDIR", "ENOENT"])
     def test_symlink_swap_errnos_map_to_missing_file(self, name: str, tmp_path: Path):
         """O_NOFOLLOW on a symlink is EMLINK on FreeBSD and EFTYPE on NetBSD."""
