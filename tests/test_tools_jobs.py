@@ -240,6 +240,8 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "# foo\\\nkill 2",
         # a quoted here-doc body does not swallow the command after the delimiter
         "cat <<'EOF'\nfoo\\\nEOF\nkill 2",
+        # the command line that opens a here-doc is still spliced
+        "cat <<EOF && \\\nkill 2\nbody\nEOF",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
@@ -285,6 +287,8 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "# ki\\\nll 2",
         # `$'kill 2'` is one word: the command named "kill 2", not `kill`
         "$'\\x6b\\x69\\x6c\\x6c 2'",
+        # a here-doc body is data, not a command line
+        "cat <<'EOF'\nki\\\nll 2\nEOF",
     ],
 )
 def test_other_kill_commands_run(script):
@@ -304,7 +308,7 @@ def test_ansi_c_surrogate_does_not_crash_the_guard():
 
     assert find_self_kill("printf '%s' $'\\ud800'") is None
     assert find_self_kill("kill $'\\ud800'") is None
-    assert find_self_kill("$'\\ud800'kill 2") is None
+    assert find_self_kill("kill $'\\ud800' 2") is None
 
     # Pin the fallback: if the encode failure escaped, or the surrogate reached
     # shlex.split, the decoded word would be the surrogate character. The raw

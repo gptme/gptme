@@ -255,6 +255,54 @@ def _decode_word(node: Node) -> str:
 
 # Characters after which an unquoted `#` starts a comment (bash: start of word).
 _WORD_BREAK = " \t\n;|&()<>"
+# Characters that end an unquoted here-document delimiter word.
+_HEREDOC_STOP = " \t\n;|&()<>"
+
+
+def _heredoc_operator(cmd: str, i: int) -> tuple[str, bool, int] | None:
+    """Parse the ``<<`` operator at ``i`` into (delimiter, strip_tabs, end)."""
+    j = i + 2
+    strip_tabs = False
+    if j < len(cmd) and cmd[j] == "-":
+        strip_tabs = True
+        j += 1
+    while j < len(cmd) and cmd[j] in " \t":
+        j += 1
+    if j >= len(cmd) or cmd[j] == "\n":
+        return None
+    if cmd[j] in "'\"":
+        end = cmd.find(cmd[j], j + 1)
+        if end == -1:
+            return None
+        return cmd[j + 1 : end], strip_tabs, end + 1
+    chars: list[str] = []
+    k = j
+    while k < len(cmd) and cmd[k] not in _HEREDOC_STOP:
+        if cmd[k] == "\\" and k + 1 < len(cmd):
+            if cmd[k + 1] != "\n":  # a spliced delimiter, e.g. `<<EO\<newline>F`
+                chars.append(cmd[k + 1])
+            k += 2
+        else:
+            chars.append(cmd[k])
+            k += 1
+    if not chars:
+        return None
+    return "".join(chars), strip_tabs, k
+
+
+def _heredoc_body(cmd: str, pos: int, delim: str, strip_tabs: bool) -> tuple[str, int]:
+    """The body from ``pos`` up to and including its delimiter line, verbatim."""
+    while pos <= len(cmd):
+        nl = cmd.find("\n", pos)
+        end = len(cmd) if nl == -1 else nl
+        line = cmd[pos:end]
+        if (line.lstrip("\t") if strip_tabs else line) == delim:
+            stop = end if nl == -1 else end + 1
+            return cmd[pos:stop], stop
+        if nl == -1:
+            return cmd[pos:], len(cmd)
+        pos = nl + 1
+    return "", pos
 
 
 def _strip_line_continuations(cmd: str) -> str:
@@ -263,14 +311,15 @@ def _strip_line_continuations(cmd: str) -> str:
     Outside quotes and inside double quotes bash removes the pair before it
     splits words, so ``ki\\<newline>ll 2`` runs ``kill 2``. Inside single quotes
     and ``$'...'`` the pair is literal and stays, and bash does not splice lines
-    inside a comment. A command containing a here-document is left untouched:
-    the body's rules depend on whether the delimiter is quoted, so we do not
-    guess (and the body is not a command line anyway).
+    inside a comment. A here-document body is copied verbatim (its splicing
+    rules depend on whether the delimiter is quoted), while the command line
+    that opens it is still normalized.
     """
     out: list[str] = []
     i, n = 0, len(cmd)
     quote: str | None = None  # None, "'", '"', or "ansi"
     prev = ""  # last character emitted, to spot the start of a comment
+    pending: list[tuple[str, bool]] = []  # here-documents awaiting their body
     while i < n:
         c = cmd[i]
         if quote == "'":
@@ -300,11 +349,19 @@ def _strip_line_continuations(cmd: str) -> str:
             prev = "\n"
             i = end + 1
         elif quote is None and c == "<" and cmd[i + 1 : i + 2] == "<":
-            if cmd[i + 2 : i + 3] != "<":  # `<<<` is a here-string, not a heredoc
+            if cmd[i + 2 : i + 3] == "<":  # `<<<` is a here-string, not a heredoc
+                out.append(cmd[i : i + 3])
+                prev = "<"
+                i += 3
+                continue
+            parsed = _heredoc_operator(cmd, i)
+            if parsed is None:  # cannot read the delimiter: do not guess
                 return cmd
-            out.append(cmd[i : i + 3])
-            prev = "<"
-            i += 3
+            delim, strip_tabs, end = parsed
+            out.append(cmd[i:end])
+            prev = cmd[end - 1]
+            pending.append((delim, strip_tabs))
+            i = end
         elif c == "\\" and i + 1 < n:
             if cmd[i + 1] == "\n":
                 i += 2  # line continuation: drop the pair
@@ -317,6 +374,16 @@ def _strip_line_continuations(cmd: str) -> str:
             quote = "ansi"
             prev = "'"
             i += 2
+        elif quote is None and c == "\n":
+            out.append(c)
+            prev = "\n"
+            i += 1
+            while pending:
+                delim, strip_tabs = pending.pop(0)
+                body, i = _heredoc_body(cmd, i, delim, strip_tabs)
+                out.append(body)
+                if body:
+                    prev = body[-1]
         else:
             if c == "'" and quote is None:
                 quote = "'"
