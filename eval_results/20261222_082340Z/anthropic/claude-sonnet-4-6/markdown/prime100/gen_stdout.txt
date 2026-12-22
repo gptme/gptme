@@ -1,0 +1,13 @@
+
+--- Start of generation ---
+[08:22:45] Using model: anthropic/claude-sonnet-4-6                             
+[08:22:47] Using logdir:                                                        
+           ~/.local/share/gptme/logs/2026-12-22-gptme-evals-anthropic--claude-so
+           nnet-4-6-markdown-4c719622                                           
+           Using workspace:                                                     
+           ~/.local/share/gptme/logs/2026-12-22-gptme-evals-anthropic--claude-so
+           nnet-4-6-markdown-4c719622/workspace                                 
+Skipped 5 hidden system messages (/log --hidden to show)
+User: write a script prime.py that computes and prints the 100th prime number 
+when called, then call it
+Assistant: Thinking...                                                                                
