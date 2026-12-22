@@ -14,16 +14,10 @@ import subprocess
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from tree_sitter import Node
+    pass
 
 
-def _parse_bash(source: bytes) -> "Node":
-    """Parse lazily so shell grammar loading does not affect CLI startup."""
-    import tree_sitter_bash
-    from tree_sitter import Language, Parser
-
-    return Parser(Language(tree_sitter_bash.language())).parse(source).root_node
-
+from ..guards._bash_parse import _parse_bash
 
 _HEREDOC_EOF_WARNING_RE = re.compile(
     r"here-document at line \d+ delimited by end-of-file"
