@@ -499,7 +499,7 @@ def test_shell_tool_sends_the_workspace_cwd_not_the_live_cwd(monkeypatch, tmp_pa
         def session_cwd(self, session: str, default: str) -> str:
             return "/tmp/somewhere-else"
 
-        def run_shell(self, session, cwd, cmd, timeout):  # type: ignore[no-untyped-def]
+        def run_shell(self, session, cwd, cmd, timeout):
             captured.append(cwd)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -524,14 +524,16 @@ def test_session_end_hooks_skip_remote_release_when_server_managed(
 ):
     """Server cleanup releases executor state itself, after its liveness check."""
     from types import SimpleNamespace
+    from typing import cast
 
     import gptme.tools.remote_executor as remote_executor
+    from gptme.logmanager import LogManager
     from gptme.tools.python import _session_end_ipython_cleanup
     from gptme.tools.shell import _session_end_shell_cleanup
 
     released: list[str] = []
     monkeypatch.setattr(remote_executor, "release_remote_session", released.append)
-    manager = SimpleNamespace(logdir=tmp_path / "conv")
+    manager = cast(LogManager, SimpleNamespace(logdir=tmp_path / "conv"))
 
     list(_session_end_shell_cleanup(manager, server_managed=True))
     list(_session_end_ipython_cleanup(manager, server_managed=True))
@@ -755,7 +757,7 @@ def test_client_gone_detects_a_closed_socket():
         b.close()
 
 
-def _serve_once(handler) -> tuple[socket.socket, Path]:  # type: ignore[no-untyped-def]
+def _serve_once(handler) -> tuple[socket.socket, Path]:
     """Start a one-shot unix server that calls *handler* on the accepted conn."""
     sock_path = Path(f"/tmp/gptme-exec-fake-{os.getpid()}-{time.monotonic_ns()}.sock")
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -816,7 +818,7 @@ def test_handler_reports_an_executor_exception(tmp_path, monkeypatch):
 
     ex = remote_executor._Executor(tmp_path)
 
-    def boom(conn, req):  # type: ignore[no-untyped-def]
+    def boom(conn, req):
         raise RuntimeError("handler exploded")
 
     monkeypatch.setattr(ex, "handle", boom)
