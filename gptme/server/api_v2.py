@@ -2886,6 +2886,7 @@ def api_conversation_put(conversation_id: str):
         )
     # A reused id (e.g. a logdir removed outside the server) starts at Ask.
     clear_approval_policy(conversation_id)
+    discard_stranded_steers(logdir)
 
     normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
     if forbidden:

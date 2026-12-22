@@ -343,9 +343,9 @@ def append_steer_prompts(
     the undelivered steers are kept in process memory and delivered first by the
     next call for the same conversation branch.
     """
-    drained = _take_stranded_steers(logdir, branch) + drain_steer_prompts(
-        logdir, branch=branch
-    )
+    # Drain first: if it raises, the in-memory steers stay held for the next call.
+    from_disk = drain_steer_prompts(logdir, branch=branch)
+    drained = _take_stranded_steers(logdir, branch) + from_disk
     for index, message in enumerate(drained):
         try:
             append(message)

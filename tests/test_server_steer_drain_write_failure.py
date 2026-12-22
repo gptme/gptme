@@ -117,12 +117,12 @@ def test_steer_kept_in_memory_when_requeue_also_fails(client, monkeypatch):
     def failing_append(message):
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(pq, "requeue_prompts", failing_requeue)
-    try:
-        append_steer_prompts(logdir, failing_append)
-    except OSError:
-        pass
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(pq, "requeue_prompts", failing_requeue)
+        try:
+            append_steer_prompts(logdir, failing_append)
+        except OSError:
+            pass
 
     delivered: list = []
     assert append_steer_prompts(logdir, delivered.append) == 1
@@ -169,3 +169,27 @@ def test_stranded_steer_reaches_turn_end_delivery_and_dies_with_conversation(
     pq._stranded_steers[(str(logdir), "main")].append(object())  # type: ignore[arg-type]
     discard_stranded_steers(logdir)
     assert not has_stranded_steers(logdir, "main")
+
+
+def test_stranded_steer_survives_a_failing_drain(client, monkeypatch):
+    """A drain that raises (disk still full) must not drop in-memory steers."""
+    import gptme.prompt_queue as pq
+    from gptme.prompt_queue import append_steer_prompts, has_stranded_steers
+
+    conversation_id = "hunt2a11-steer-stranded-drain-fails"
+    logdir = _create(client, conversation_id)
+    pq._stranded_steers[(str(logdir), "main")] = [pq.Message("user", STEER)]
+
+    def failing_drain(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(pq, "drain_steer_prompts", failing_drain)
+        try:
+            append_steer_prompts(logdir, lambda message: None)
+        except OSError:
+            pass
+    assert has_stranded_steers(logdir, "main")
+    delivered: list = []
+    assert append_steer_prompts(logdir, delivered.append) == 1
+    assert [m.content for m in delivered] == [STEER]
