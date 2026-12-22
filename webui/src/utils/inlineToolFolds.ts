@@ -130,3 +130,34 @@ export function resolveToolFolds(
   }
   return { dropped, rowsAt, replaced, open, unitResults };
 }
+
+/**
+ * The choice map after the reader toggles `key`. A run that has no choice of its
+ * own is following its calls (see `resolveToolFolds`); pin its current state
+ * first, so closing one call doesn't fold the whole run away.
+ */
+export function toggleToolFold(
+  folds: readonly ToolFold[],
+  view: ToolFoldView,
+  choice: ReadonlyMap<string, boolean>,
+  key: string
+): Map<string, boolean> {
+  const next = new Map(choice);
+  const target = folds.find((fold) => fold.key === key);
+  if (target) {
+    for (const fold of folds) {
+      if (fold.kind === 'run' && !next.has(fold.key) && fold.indices.includes(target.indices[0]))
+        next.set(fold.key, view.open.get(fold.key) ?? false);
+    }
+  }
+  return next.set(key, !(view.open.get(key) ?? false));
+}
+
+/**
+ * The local index of the row that stands in for `index` while a fold covering
+ * it is closed (the outermost closed fold's start), or `index` when none is.
+ */
+export function foldStandIn(folds: readonly ToolFold[], view: ToolFoldView, index: number): number {
+  const closed = folds.find((fold) => fold.indices.includes(index) && !view.open.get(fold.key));
+  return closed && view.dropped.has(index) ? closed.indices[0] : index;
+}

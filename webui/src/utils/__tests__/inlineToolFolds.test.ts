@@ -1,5 +1,10 @@
 import type { Message } from '@/types/conversation';
-import { buildInlineToolFolds, resolveToolFolds } from '../inlineToolFolds';
+import {
+  buildInlineToolFolds,
+  foldStandIn,
+  resolveToolFolds,
+  toggleToolFold,
+} from '../inlineToolFolds';
 
 const user: Message = { role: 'user', content: 'go' };
 const assistant = (content: string): Message => ({ role: 'assistant', content });
@@ -105,5 +110,41 @@ describe('inline tool folds', () => {
     // The fork sits on the first call's result: that unit and the run are not folded.
     expect(atResult.map((f) => f.key)).toEqual(['unit:3', 'unit:6']);
     expect(buildInlineToolFolds(log, [members(log)], 0, () => true)).toEqual([]);
+  });
+
+  it('closing one call of an inherited-open run leaves the other call open', () => {
+    const two = log.slice(0, 5);
+    const twoFolds = buildInlineToolFolds(two, [members(two)], 0);
+    // The reader had unit:1 open, then a second call formed run:1 around it.
+    let choice: ReadonlyMap<string, boolean> = new Map([['unit:1', true]]);
+    let view = resolveToolFolds(twoFolds, choice);
+    expect(view.open.get('run:1')).toBe(true);
+    // They open the second call, then close the first.
+    choice = toggleToolFold(twoFolds, view, choice, 'unit:3');
+    view = resolveToolFolds(twoFolds, choice);
+    choice = toggleToolFold(twoFolds, view, choice, 'unit:1');
+    view = resolveToolFolds(twoFolds, choice);
+    expect(view.open.get('run:1')).toBe(true);
+    expect(view.open.get('unit:1')).toBe(false);
+    expect(view.open.get('unit:3')).toBe(true);
+    // The first call is the only one folded away; the second stays readable.
+    expect([...view.dropped]).toEqual([2]);
+  });
+
+  it('a jump to a message inside a closed fold lands on the row standing in for it', () => {
+    const view = resolveToolFolds(folds, none);
+    expect(view.dropped.has(4)).toBe(true);
+    expect(foldStandIn(folds, view, 4)).toBe(1);
+    expect(foldStandIn(folds, view, 2)).toBe(1);
+    expect(foldStandIn(folds, view, 5)).toBe(5); // prose is never folded
+    const opened = resolveToolFolds(
+      folds,
+      new Map([
+        ['run:1', true],
+        ['unit:1', true],
+        ['unit:3', true],
+      ])
+    );
+    expect(foldStandIn(folds, opened, 4)).toBe(4);
   });
 });

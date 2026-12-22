@@ -12,7 +12,14 @@ import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { describeToolResult } from '@/utils/toolResultRows';
-import { buildInlineToolFolds, resolveToolFolds } from '@/utils/inlineToolFolds';
+import {
+  buildInlineToolFolds,
+  foldStandIn,
+  resolveToolFolds,
+  toggleToolFold,
+  type ToolFold,
+  type ToolFoldView,
+} from '@/utils/inlineToolFolds';
 import { ToolFoldRow } from './ToolFoldRow';
 import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
@@ -427,8 +434,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   useEffect(() => {
     setFoldChoice(new Map());
   }, [conversationId, logRevisionValue]);
-  const toggleFold = useCallback((key: string, open: boolean) => {
-    setFoldChoice((prev) => new Map(prev).set(key, !open));
+  const toolFoldsRef = useRef<{ folds: ToolFold[]; view: ToolFoldView }>({
+    folds: [],
+    view: resolveToolFolds([], new Map()),
+  });
+  const toggleFold = useCallback((key: string) => {
+    const { folds, view } = toolFoldsRef.current;
+    setFoldChoice((prev) => toggleToolFold(folds, view, prev, key));
   }, []);
   const toolFolds = useMemo(() => {
     const roles = Object.entries(stepRolesValue);
@@ -461,6 +473,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     () => resolveToolFolds(toolFolds, foldChoice),
     [toolFolds, foldChoice]
   );
+  toolFoldsRef.current = { folds: toolFolds, view: toolFoldView };
 
   // Consecutive user messages render as one row (userRuns: the run's indices
   // by its first); the run's later messages get no row of their own.
@@ -883,6 +896,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       for (const [head, run] of userRunsRef.current) {
         if (run.includes(localIndex)) localIndex = head;
       }
+      // A message inside a closed fold is found at the row standing in for it.
+      localIndex = foldStandIn(toolFoldsRef.current.folds, toolFoldsRef.current.view, localIndex);
       const virtualIndex = visibleMessageIndicesRef.current.indexOf(localIndex);
       if (virtualIndex === -1) return;
       const rowIndex = logOff + localIndex;
