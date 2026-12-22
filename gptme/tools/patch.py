@@ -300,7 +300,16 @@ class Patch:
                         "could not be parsed. Use the same LF markers for every hunk."
                     )
                 yield Patch(original, modified)
-                for block in re.split(r"(?=<<<<<<< ORIGINAL(?:\r\n|\n))", rest):
+                first_trailing = re.search(r"<<<<<<< ORIGINAL(?:\r\n|\n)", rest)
+                if first_trailing is None:  # pragma: no cover
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
+                trailing_rest = rest[first_trailing.start() :]
+                for block in re.split(
+                    r"(?=<<<<<<< ORIGINAL(?:\r\n|\n))", trailing_rest
+                ):
                     if not block.strip():
                         continue
                     candidate = block.replace(

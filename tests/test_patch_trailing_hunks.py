@@ -35,6 +35,14 @@ def test_an_lf_hunk_followed_by_a_crlf_hunk_applies_both():
     )
 
 
+def test_text_between_an_lf_hunk_and_a_crlf_hunk_is_ignored():
+    # Text between two LF hunks is ignored as trailing text; text before a
+    # CRLF opener must not become a bogus prefix block that fails parsing.
+    assert apply(LF_HUNK + "then:\n" + CRLF_HUNK, FILE) == (
+        'def hello():\n    print("hi")\n\nx = 2\n'
+    )
+
+
 def test_an_empty_updated_hunk_followed_by_a_crlf_hunk_applies_both():
     # Same drop through the special case for an empty UPDATED block.
     empty_updated = (
