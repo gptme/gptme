@@ -241,3 +241,16 @@ def test_a_cr_only_original_does_not_match_a_blank_line_relaxed():
 
     with pytest.raises(ValueError, match="original chunk not found"):
         apply(patch, content)
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_the_retry_normalizes_a_lone_cr_in_updated(tmp_path, newline):
+    # ORIGINAL ending in a content CR takes the retry path, where UPDATED must
+    # be normalized the same way as the ordinary path so a lone CR becomes LF.
+    target = tmp_path / "target.txt"
+    target.write_bytes(newline.join([b"old", b"z", b""]))
+    patch = "<<<<<<< ORIGINAL\nold\r\n=======\nnew1\rnew2\n>>>>>>> UPDATED\n"
+
+    next(execute_patch(patch, [str(target)], None))
+
+    assert target.read_bytes() == newline.join([b"new1", b"new2", b"z", b""])

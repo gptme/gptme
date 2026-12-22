@@ -129,13 +129,13 @@ class Patch:
             # matches everywhere and would splice the update in at offset 0.
             if len(chunk) > 1 and chunk.endswith("\r"):
                 chunk = chunk[:-1]
-            # The file is LF-normalized here, so any CRLF left inside the
-            # chunk or updated must go: ORIGINAL can mix LF and CRLF (typed
+            # The file is LF-normalized here, so any CRLF or lone CR left inside
+            # the chunk or updated must go: ORIGINAL can mix LF and CRLF (typed
             # markers around pasted content), and UPDATED came from the same
             # paste, or the replacement would write a stray CRLF (or a doubled
             # CR on a CRLF target) into the file.
             chunk = chunk.replace("\r\n", "\n")
-            updated = updated.removesuffix("\r").replace("\r\n", "\n")
+            updated = normalize_patch_text(updated.removesuffix("\r"))
             first_match = content.find(chunk)
         if first_match != -1:
             # Start one character later, not after the chunk: matches can overlap.
