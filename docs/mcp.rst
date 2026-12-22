@@ -497,6 +497,31 @@ flow. Generation uses your Kling account's credits. Kling also publishes a
 `Claude plugin with a SKILL.md pack <https://github.com/klingai-tech/claude-plugin>`_ and a
 `setup guide <https://kling.ai/app/mcp/guide>`_; see :doc:`skills` for how gptme loads skills.
 
+Magic Hour Server (remote, API key)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`Magic Hour <https://magichour.ai/>`_ runs an official remote MCP server for making and
+editing videos, images and audio. It is a streamable-HTTP server, so it needs no local
+install. Create an API key at `magichour.ai/developer <https://magichour.ai/developer>`_
+and send it as a header:
+
+.. code-block:: toml
+
+    [[mcp.servers]]
+    name = "magic-hour"
+    enabled = true
+    url = "https://mcp.magichour.ai/?profile=core"
+    headers = { Authorization = "Bearer your-api-key" }
+
+Keep the key in your user config, not in a project's ``gptme.toml``. ``?profile=core``
+loads a core set of tools; leave it out to load all of them, including the ``estimate_*``
+tools that price a job without spending credits.
+
+The server lists its tools without checking the key, so ``gptme-util mcp test magic-hour``
+passes even when the key is wrong. Ask gptme to call ``get_account_info``, which is free, to
+confirm the key works. Generation uses your Magic Hour account's credits. See the
+`setup guide <https://docs.magichour.ai/integration/model-context-protocol>`_.
+
 Running MCP Servers
 -------------------
 
