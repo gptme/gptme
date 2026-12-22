@@ -1884,7 +1884,7 @@ def credential_output_reason(
             if _trace_env_operand(raw_words):
                 return _REASON
             for command in strace_output_commands(raw_words, _wrapper_command_index):
-                if reason := credential_output_reason(command, depth + 1, shell, True):
+                if reason := credential_output_reason(command, depth + 1, "sh", True):
                     return reason
             # A later statement-level here-string overrides this command's
             # captured operand; the raw recovery below judges that one.

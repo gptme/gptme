@@ -177,7 +177,7 @@ def _names_new_descriptor(redirect: "Node") -> bool:
 def _stdin_path_source(redirect: "Node") -> int | None:
     """The descriptor a `< path` redirect reopens, -1 if unknown, None for a file.
 
-    `/dev/stdin`, `/dev/fd/N` and `/proc/self/fd/N` name a descriptor this
+    `/dev/stdin`, `/dev/fd/N` and `/proc/(thread-)self/fd/N` name a descriptor this
     process already holds; a path that expands or globs may name one too.
     """
     import posixpath
@@ -212,7 +212,7 @@ def _stdin_path_source(redirect: "Node") -> int | None:
     path = posixpath.normpath("/" + path.lstrip("/"))
     if path in _STDIN_PATHS:
         return 0
-    match = re.fullmatch(r"/(?:dev|proc/self)/fd/(\d+)", path)
+    match = re.fullmatch(r"/(?:dev|proc/(?:self|thread-self))/fd/(\d+)", path)
     return int(match.group(1)) if match else None
 
 

@@ -25,6 +25,9 @@ from gptme.guards._credential_output import credential_output_reason
         "strace --output='|env' true",
         "strace -fo'|env' true",
         "strace -o '|sh' true",
+        "strace -o '|set -o xtrace; : $GITHUB_TOKEN' true",
+        # /proc/thread-self/fd/N copies a descriptor like /proc/self/fd/N.
+        'echo env | bash <<< "$(cat)" 3<&0 </proc/thread-self/fd/3',
         # An attached trace assignment (`-E VAR=x` spaced was already caught).
         "strace -Efish_trace=1 fish -c true",
         "strace -fEfish_trace=1 fish -c true",
@@ -96,3 +99,9 @@ def test_assignment_stripping_does_not_cost_nesting_depth():
     for _ in range(8):  # eight `sh -c` is the deepest the guard reads
         command = "sh -c " + shlex.quote(command)
     assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize("shell", ["fish", "tcsh"])
+def test_strace_output_command_is_read_as_sh_whatever_shell_launched_it(shell):
+    command = "strace -o '|set -o xtrace; : $GITHUB_TOKEN' true"
+    assert credential_output_reason(command, shell=shell)
