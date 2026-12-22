@@ -839,12 +839,22 @@ it('reports a final drop and offers Reconnect when the server is busy but no str
   expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
 
-  // A manual Reconnect that drops before any snapshot is reported too, so the
-  // click does not look like it did nothing.
   portPosted.length = 0;
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reconnect' })));
   expect(portPosted.find((m) => m.type === 'ATTACH')).toBeDefined();
+
+  // The re-attach is delivering the reply, so the button must go: a second click
+  // would close the port that is streaming it.
+  await worker({ type: 'TOKEN', token: 'Par' });
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+
+  // A drop after real progress spends a fresh re-attach, so it is reported but not
+  // final. A Reconnect that then drops before the server confirms is reported too,
+  // so the click does not look like it did nothing.
   await act(async () => fromDisconnect());
   expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(3);
+  await act(async () => fromDisconnect());
+  expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(4);
   expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
 });

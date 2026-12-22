@@ -191,17 +191,22 @@ function reducer(state: State, action: Action): State {
       };
     case 'HISTORY_ERROR':
       return { ...state, historyLoading: false, historyError: action.error };
+    // Live progress proves the panel is attached again: a re-attach that starts
+    // streaming must drop the Reconnect button, or a second click would close the
+    // port that is delivering the reply.
     case 'STREAM_START':
-      return { ...state, stream: { generating: true, buffer: '' } };
+      return { ...state, detached: false, stream: { generating: true, buffer: '' } };
     case 'STREAM_TOKEN':
       return {
         ...state,
+        detached: false,
         stream: { ...state.stream, generating: true, buffer: state.stream.buffer + action.token },
       };
     case 'STREAM_REPLY': {
       const content = action.content || state.stream.buffer;
       return {
         ...state,
+        detached: false,
         msgs: content ? [...state.msgs, { role: 'assistant', content }] : state.msgs,
         stream: { ...state.stream, buffer: '' },
       };
@@ -253,6 +258,7 @@ function reducer(state: State, action: Action): State {
     case 'TOOL_PENDING':
       return {
         ...state,
+        detached: false,
         pendingTools: [
           ...state.pendingTools.filter((t) => t.toolId !== action.tool.toolId),
           ...mergePending(state.pendingTools, [action.tool]),
@@ -267,6 +273,7 @@ function reducer(state: State, action: Action): State {
     case 'TOOL_RUNNING':
       return {
         ...state,
+        detached: false,
         pendingTools: state.pendingTools.filter((t) => t.toolId !== action.toolId),
         runningTools: state.runningTools.includes(action.toolId)
           ? state.runningTools
