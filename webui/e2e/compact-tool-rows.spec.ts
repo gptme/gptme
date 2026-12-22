@@ -134,56 +134,71 @@ for (const width of [1280, 390]) {
   });
 }
 
-test('an expanded turn in the transcript uses the same result rows', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto('/?demo=1');
-  await page.getByText('Introduction to gptme').first().click();
-  await expect(page.locator('[data-message-index]').first()).toBeVisible();
-  await page.evaluate(async (fixture) => {
-    const { replaceLog } = await import('/src/stores/conversations.ts');
-    replaceLog('introduction', fixture);
-  }, log);
-  // Shift keeps the turn inline instead of sending it to the side panel.
-  await page
-    .getByRole('button', { name: /steps?/ })
-    .first()
-    .click({ modifiers: ['Shift'] });
-  // The two consecutive single-call shell units fold into one run row; the
-  // failed read stays open under its own row; the call with prose around it and
-  // the unpaired result are not folded.
-  const run = page.locator('[data-tool-fold="run"][data-tool-fold-tool="shell"]');
-  await expect(run).toHaveCount(1);
-  await expect(run).toContainText('×2');
-  await expect(run).toHaveAttribute('aria-expanded', 'false');
-  // The folded calls leave no call row of their own behind.
-  await expect(page.locator('[data-tool-call-summary]').filter({ hasText: 'echo d' })).toHaveCount(
-    0
-  );
+for (const width of [1280, 390]) {
+  test(`an expanded turn in the transcript uses the same result rows (${width}px)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    // By URL: the conversation list is behind the drawer at phone width.
+    await page.goto('/chat/introduction?demo=1');
+    await expect(page.locator('[data-message-index]').first()).toBeVisible();
+    await page.evaluate(async (fixture) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', fixture);
+    }, log);
+    // Shift keeps the turn inline instead of sending it to the side panel.
+    await page
+      .getByRole('button', { name: /steps?/ })
+      .first()
+      .click({ modifiers: ['Shift'] });
+    // The two consecutive single-call shell units fold into one run row; the
+    // failed read stays open under its own row; the call with prose around it and
+    // the unpaired result are not folded.
+    const run = page.locator('[data-tool-fold="run"][data-tool-fold-tool="shell"]');
+    await expect(run).toHaveCount(1);
+    await expect(run).toContainText('×2');
+    await expect(run).toHaveAttribute('aria-expanded', 'false');
+    // The folded calls leave no call row of their own behind.
+    await expect(
+      page.locator('[data-tool-call-summary]').filter({ hasText: 'echo d' })
+    ).toHaveCount(0);
 
-  const failed = page.locator('[data-tool-fold="unit"][data-tool-fold-tool="read"]');
-  await expect(failed).toContainText('missing.txt');
-  await expect(failed).toContainText('failed');
-  await expect(failed).toHaveAttribute('aria-expanded', 'true');
+    const failed = page.locator('[data-tool-fold="unit"][data-tool-fold-tool="read"]');
+    await expect(failed).toContainText('missing.txt');
+    await expect(failed).toContainText('failed');
+    await expect(failed).toHaveAttribute('aria-expanded', 'true');
 
-  const rows = page.locator('[data-message-index] [data-tool-result-row]');
-  await expect(rows.nth(0)).toContainText('ls -la');
-  await expect(rows.nth(0)).toContainText('6 lines');
-  await expect(page.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
+    const rows = page.locator('[data-message-index] [data-tool-result-row]');
+    await expect(rows.nth(0)).toContainText('ls -la');
+    await expect(rows.nth(0)).toContainText('6 lines');
+    await expect(page.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
 
-  // Opening the run shows one closed row per call; opening a call shows both
-  // its call block and its output.
-  await run.click();
-  await expect(run).toHaveAttribute('aria-expanded', 'true');
-  const units = page.locator('[data-tool-fold="unit"][data-tool-fold-tool="shell"]');
-  await expect(units).toHaveCount(2);
-  await expect(units.first()).toContainText('echo d');
-  await expect(units.first()).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.getByText('Ran command').filter({ hasText: 'echo d' })).toHaveCount(0);
-  await units.first().click();
-  await expect(page.getByText('Ran command').filter({ hasText: 'echo d' })).toBeVisible();
-  await run.click();
-  await expect(units).toHaveCount(0);
-});
+    // Opening the run shows one closed row per call; opening a call shows both
+    // its call block and its output.
+    await run.click();
+    await expect(run).toHaveAttribute('aria-expanded', 'true');
+    const units = page.locator('[data-tool-fold="unit"][data-tool-fold-tool="shell"]');
+    await expect(units).toHaveCount(2);
+    await expect(units.first()).toContainText('echo d');
+    await expect(units.first()).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByText('Ran command').filter({ hasText: 'echo d' })).toHaveCount(0);
+    await units.first().click();
+    await expect(page.getByText('Ran command').filter({ hasText: 'echo d' })).toBeVisible();
+    await run.click();
+    await expect(units).toHaveCount(0);
+
+    // Neither the rows nor the opened output may push the transcript sideways.
+    const overflow = await page
+      .locator('[data-message-index]')
+      .first()
+      .evaluate((el) => {
+        let node: HTMLElement | null = el;
+        while (node && node.scrollWidth <= node.clientWidth + 1) node = node.parentElement;
+        return node ? node.scrollWidth - node.clientWidth : 0;
+      });
+    expect(overflow).toBeLessThanOrEqual(1);
+  });
+}
 
 test('a second same-tool call joining a run does not close an opened result', async ({ page }) => {
   const unit = (id: string, cmd: string, n: number) => [
