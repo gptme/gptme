@@ -486,9 +486,10 @@ class WorkspacePath(click.ParamType):
         if value == "@log":
             return value
         path = Path(value).expanduser()
-        if not path.exists():
+        # os.path, not Path: returns False on OSError (ENAMETOOLONG) instead of raising
+        if not os.path.exists(path):
             self.fail(f"directory '{value}' does not exist.", param, ctx)
-        if not path.is_dir():
+        if not os.path.isdir(path):
             self.fail(f"'{value}' is not a directory.", param, ctx)
         return str(path.resolve())
 
