@@ -202,6 +202,11 @@ def make_direct_call_tool(tool: ToolSpec) -> ToolSpec:
 
         confirm = get_confirmation()
         if confirm.action != ConfirmAction.CONFIRM:
+            # Keep the reason a hook gave for skipping (e.g. a subagent that
+            # cannot ask for confirmation), ahead of the DECLINED_CONTENT marker
+            # the chat loop and TUI match exactly to stop the turn (#6729).
+            if confirm.message:
+                yield Message("system", confirm.message)
             yield Message("system", DECLINED_CONTENT)
             return
         yield from _run(tf, call_args, call_kwargs)

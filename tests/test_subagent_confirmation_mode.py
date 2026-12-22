@@ -9,7 +9,14 @@ import pytest
 import gptme.chat as gptme_chat
 from gptme.config import ChatConfig
 from gptme.executor import prepare_execution_environment
-from gptme.hooks import HookType, clear_hooks, get_hooks, init_hooks, register_hook
+from gptme.hooks import (
+    HookType,
+    clear_hooks,
+    get_hooks,
+    get_registry,
+    init_hooks,
+    register_hook,
+)
 from gptme.hooks.confirm import (
     SUBAGENT_FAIL_CLOSED_HOOK,
     SUBAGENT_REQUIRE_CONFIRMATION_ENV,
@@ -32,9 +39,14 @@ class _Stop(Exception):
 
 @pytest.fixture(autouse=True)
 def _reset_mode():
+    # Some tests register confirmation hooks in the main context; restore the
+    # registry afterwards so later test modules are not affected.
+    registry = get_registry()
+    saved_hooks = {k: list(v) for k, v in registry.hooks.items()}
     set_session_requires_confirmation(False)
     yield
     set_session_requires_confirmation(False)
+    registry.hooks = saved_hooks
 
 
 def _run_parent_then_thread_subagent(
@@ -312,3 +324,168 @@ def test_fail_closed_hook_runs_after_approving_hooks(tmp_path):
         ).action.name
         == "SKIP"
     )
+
+
+def _run_init_then_thread_subagent(
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    interactive: bool,
+    no_confirm: bool,
+    call: ToolUse,
+) -> dict:
+    """Like a TUI session: init() directly, then step(), never chat()."""
+    from gptme.init import init
+
+    ws = tmp_path
+    (ws / "child").mkdir()
+    monkeypatch.chdir(ws)
+    tools = ["shell", "save", "read", "subagent"]
+    cfg = ChatConfig(tools=tools)
+    prepare_execution_environment(workspace=ws, tools=tools, chat_config=cfg)
+    init(None, interactive, tools, "markdown", no_confirm=no_confirm)
+
+    results: dict = {}
+
+    def run_child():
+        try:
+            subagent_execution._create_subagent_thread(
+                "task",
+                ws / "child",
+                None,
+                "full",
+                None,
+                ws,
+                parent_tool_allowlist=tools,
+            )
+        except BaseException as e:  # record failures instead of hanging
+            results["error"] = e
+
+    # Stop the child at SESSION_START and record its confirmation decision.
+    real_trigger = gptme_chat.trigger_hook
+
+    def probe(hook_type, *args, **kwargs):
+        if hook_type == HookType.SESSION_START:
+            results["subagent"] = (
+                [h.name for h in get_hooks(HookType.TOOL_CONFIRM)],
+                get_confirmation(call, workspace=ws),
+            )
+            raise _Stop
+        return real_trigger(hook_type, *args, **kwargs)
+
+    monkeypatch.setattr(gptme_chat, "trigger_hook", probe)
+    t = threading.Thread(target=run_child, name="subagent")
+    t.start()
+    t.join()
+    return results
+
+
+def test_tui_style_init_interactive_subagent_fails_closed(monkeypatch, tmp_path):
+    results = _run_init_then_thread_subagent(
+        monkeypatch, tmp_path, interactive=True, no_confirm=False, call=SHELL_CALL
+    )
+    assert "error" not in results or isinstance(results["error"], _Stop)
+    child_hooks, child_result = results["subagent"]
+    assert SUBAGENT_FAIL_CLOSED_HOOK in child_hooks
+    assert child_result.action.name == "SKIP"
+
+
+def test_tui_style_init_no_confirm_subagent_auto_confirms(monkeypatch, tmp_path):
+    results = _run_init_then_thread_subagent(
+        monkeypatch, tmp_path, interactive=True, no_confirm=True, call=SHELL_CALL
+    )
+    child_hooks, child_result = results["subagent"]
+    assert SUBAGENT_FAIL_CLOSED_HOOK not in child_hooks
+    assert child_result.action.name == "CONFIRM"
+
+
+def test_init_records_mode_on_reentry(monkeypatch):
+    """init() records the mode even when it returns early (_init_done)."""
+    from gptme import init as gptme_init
+
+    monkeypatch.delenv("GPTME_SUBAGENT_AGENT_ID", raising=False)
+    monkeypatch.setattr(gptme_init, "_init_done", True)
+    gptme_init.init(None, True, None, "markdown", no_confirm=False)
+    assert session_requires_confirmation()
+    gptme_init.init(None, True, None, "markdown", no_confirm=True)
+    assert not session_requires_confirmation()
+
+
+def test_chat_py_stays_under_line_limit():
+    chat_py = Path(gptme_chat.__file__ or "")
+    assert len(chat_py.read_text().splitlines()) < 2000
+
+
+def _skip_with(message):
+    def fake(*args, **kwargs):
+        return (
+            ConfirmationResult.skip(message)
+            if message
+            else ConfirmationResult(
+                action=__import__(
+                    "gptme.hooks.confirm", fromlist=["ConfirmAction"]
+                ).ConfirmAction.SKIP,
+                message=None,
+            )
+        )
+
+    return fake
+
+
+def test_ipython_skip_preserves_confirmation_message(monkeypatch):
+    from gptme.constants import DECLINED_CONTENT
+    from gptme.tools import python as python_tool
+
+    reason = "Skipped ipython: this call requires confirmation"
+    monkeypatch.setattr(python_tool, "get_confirmation", _skip_with(reason))
+    msgs = list(python_tool.execute_python("print(1)", [], None))
+    assert [m.content for m in msgs] == [reason, DECLINED_CONTENT]
+
+
+def test_ipython_skip_without_message_is_unchanged(monkeypatch):
+    from gptme.constants import DECLINED_CONTENT
+    from gptme.tools import python as python_tool
+
+    monkeypatch.setattr(python_tool, "get_confirmation", _skip_with(None))
+    msgs = list(python_tool.execute_python("print(1)", [], None))
+    assert [m.content for m in msgs] == [DECLINED_CONTENT]
+
+
+def _direct_tool():
+    from gptme.tools._direct_call import make_direct_call_tool
+    from gptme.tools.base import ToolFunction, ToolSpec
+
+    def fetch(url: str) -> str:
+        """Fetch a page."""
+        return url
+
+    return make_direct_call_tool(
+        ToolSpec(
+            name="webby6729",
+            desc="function-only",
+            functions=[ToolFunction.from_callable(fetch)],
+        )
+    )
+
+
+def test_direct_call_skip_preserves_confirmation_message(monkeypatch):
+    from gptme.constants import DECLINED_CONTENT
+    from gptme.tools import _direct_call
+
+    reason = "Skipped webby6729: this call requires confirmation"
+    monkeypatch.setattr(_direct_call, "get_confirmation", _skip_with(reason))
+    tool = _direct_tool()
+    assert tool.execute is not None
+    msgs = list(tool.execute('fetch("u")', [], None))
+    assert [m.content for m in msgs] == [reason, DECLINED_CONTENT]
+
+
+def test_direct_call_skip_without_message_is_unchanged(monkeypatch):
+    from gptme.constants import DECLINED_CONTENT
+    from gptme.tools import _direct_call
+
+    monkeypatch.setattr(_direct_call, "get_confirmation", _skip_with(None))
+    tool = _direct_tool()
+    assert tool.execute is not None
+    msgs = list(tool.execute('fetch("u")', [], None))
+    assert [m.content for m in msgs] == [DECLINED_CONTENT]

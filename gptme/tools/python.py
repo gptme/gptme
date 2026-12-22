@@ -1158,6 +1158,11 @@ def execute_python(
         confirmation_tool_use = ToolUse(tool=owner, args=[], content=code)
     confirm_result = get_confirmation(tool_use=confirmation_tool_use)
     if confirm_result.action != ConfirmAction.CONFIRM:
+        # Keep the reason a hook gave for skipping (e.g. a subagent that
+        # cannot ask for confirmation), ahead of the DECLINED_CONTENT marker
+        # the chat loop and TUI match exactly to stop the turn (#6729).
+        if confirm_result.message:
+            yield Message("system", confirm_result.message)
         # early return - use DECLINED_CONTENT so chat loop detects declined execution
         yield Message("system", DECLINED_CONTENT)
         return

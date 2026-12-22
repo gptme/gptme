@@ -346,9 +346,10 @@ def session_requires_confirmation() -> bool:
 
 
 def record_chat_confirmation_mode(*, interactive: bool, no_confirm: bool) -> None:
-    """Record the confirmation mode of a chat() session for its subagents.
+    """Record the confirmation mode of a session for its subagents.
 
-    Called at the start of every ``chat()``. Subagent sessions never overwrite
+    Called at the start of every ``init()``, which both the CLI ``chat()`` and
+    the TUI (``init()`` then ``step()``) go through. Subagent sessions never overwrite
     the mode: thread children are marked with ``subagent_thread()`` and run
     ``chat(interactive=False, no_confirm=True)``; a managed subprocess child is
     identified by ``GPTME_SUBAGENT_AGENT_ID`` and takes the mode its parent

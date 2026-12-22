@@ -354,12 +354,6 @@ def chat(
     # restore _prev_tokens even if pre-try setup code raises an exception.
     _prev_tokens = _session_tokens.get()
 
-    # Remember whether this session asks the user before running tools, so
-    # subagents it spawns can fail closed instead of auto-confirming (#6729).
-    from .hooks.confirm import record_chat_confirmation_mode
-
-    record_chat_confirmation_mode(interactive=interactive, no_confirm=no_confirm)
-
     # Set initial terminal title with conversation name
     conv_name = logdir.name
     set_current_conv_name(conv_name)
