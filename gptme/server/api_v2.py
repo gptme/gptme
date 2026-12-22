@@ -4542,6 +4542,11 @@ def api_conversation_config_patch(conversation_id: str):
                 validate_reasoning_effort(
                     get_model(effective_model), chat_config.reasoning_effort
                 )
+            # A saved unknown tool (the patch left `tools` alone) fails before
+            # the save, so the refused request changes nothing. Sending valid
+            # `tools` repairs the conversation.
+            if tool_allowlist is None and (error := _unknown_tool_error(chat_config)):
+                return error
             chat_config.save()
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
@@ -4549,8 +4554,12 @@ def api_conversation_config_patch(conversation_id: str):
         config.chat = chat_config
         set_config(config)
 
-        # Initialize tools in this thread
-        init_tools(chat_config.tools)
+        # Initialize tools in this thread. Tool files and MCP names are only
+        # resolved here, so a bad one is still a 400, not a 500.
+        try:
+            init_tools(chat_config.tools)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
 
         tools = get_tools()
 
