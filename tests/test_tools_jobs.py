@@ -250,6 +250,10 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         # a shift, not a here-document, so it must not swallow later lines
         "echo $((1 << 2))\nkill 2\n2",
         "((1 << 2))\nkill 2\n2",
+        # bob-ai-review on gptme/gptme#6712: a bare delimiter line after a shift
+        # must not turn the following lines into a here-doc body
+        "echo $((1 << 2))\nki\\\nll 2\n2",
+        "((1 << 2))\nki\\\nll 2\n2",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")

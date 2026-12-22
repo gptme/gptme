@@ -331,9 +331,24 @@ def _strip_line_continuations(cmd: str) -> str:
     quote: str | None = None  # None, "'", '"', or "ansi"
     prev = ""  # last character emitted, to spot the start of a comment
     pending: list[tuple[str, bool]] = []  # here-documents awaiting their body
+    arith = 0  # open parens inside `$((..))` / `((..))`: `<<` there is a shift
     while i < n:
         c = cmd[i]
-        if quote == "'":
+        if arith:
+            # Bash reads arithmetic as an expression, not as words: quotes do
+            # not open, `#` does not comment, and `<<` is a left shift. Only
+            # parens matter, plus the line continuations bash still splices.
+            if c == "\\" and cmd[i + 1 : i + 2] == "\n":
+                i += 2
+                continue
+            if c == "(":
+                arith += 1
+            elif c == ")":
+                arith -= 1
+            out.append(c)
+            prev = c
+            i += 1
+        elif quote == "'":
             out.append(c)
             if c == "'":
                 quote = None
@@ -359,6 +374,21 @@ def _strip_line_continuations(cmd: str) -> str:
             out.append(cmd[i : end + 1])
             prev = "\n"
             i = end + 1
+        elif quote is None and c == "$" and cmd[i + 1 : i + 3] == "((":
+            out.append("$((")
+            prev = "("
+            arith = 2
+            i += 3
+        elif (
+            quote is None
+            and c == "("
+            and cmd[i + 1 : i + 2] == "("
+            and (i == 0 or prev in _WORD_BREAK)
+        ):
+            out.append("((")
+            prev = "("
+            arith = 2
+            i += 2
         elif quote is None and c == "<" and cmd[i + 1 : i + 2] == "<":
             if cmd[i + 2 : i + 3] == "<":  # `<<<` is a here-string, not a heredoc
                 out.append(cmd[i : i + 3])
