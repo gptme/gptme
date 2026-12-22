@@ -249,7 +249,13 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
         .getChatConfig(conversationId)
         .then((config) => {
           if (requestId !== loadRequestIdRef.current) return;
-          if (cacheBelongsToOwner) updateConversation(conversationId, { chatConfig: config });
+          // An owner-less entry becomes the loading owner's, so later opens for
+          // another server do not trust this config.
+          if (cacheBelongsToOwner)
+            updateConversation(conversationId, {
+              chatConfig: config,
+              ...(storedOwner === undefined && ownerId ? { serverId: ownerId } : {}),
+            });
           else setOwnerConfig({ ownerId, config });
           setConfigError(null);
         })
@@ -282,6 +288,7 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
     isLoadingConfig,
     configError,
     cacheBelongsToOwner,
+    storedOwner,
     ownerId,
   ]);
 
@@ -325,7 +332,7 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
 
       if (toolsChanged || mcpChanged || mcpServersChanged || systemPromptChanged) {
         const conversationData = await api.getConversation(conversationId);
-        updateConversation(conversationId, { data: conversationData });
+        if (cacheBelongsToOwner) updateConversation(conversationId, { data: conversationData });
       }
       // Replace instead of merging: a merge keeps keys the saved config dropped
       // (such as inherited_mcp) and does not reset the form.

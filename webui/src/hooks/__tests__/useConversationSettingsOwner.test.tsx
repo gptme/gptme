@@ -118,6 +118,25 @@ describe('useConversationSettings owning server', () => {
       expect.objectContaining({ chat: expect.objectContaining({ name: 'secondary chat' }) })
     );
     expect(primary.updateChatConfig).not.toHaveBeenCalled();
+
+    // A save that changes tools refreshes B's transcript, which must not be
+    // written into the other server's cache entry either.
+    act(() => result.current.form.setValue('chat.system_prompt', 'new prompt'));
+    secondary.getConversation.mockResolvedValue({ id: 'c1', log: [{ role: 'user' }] });
+    await act(async () => {
+      await result.current.onSubmit(result.current.form.getValues());
+    });
+    expect(secondary.getConversation).toHaveBeenCalledWith('c1');
+    expect(conversations$.get('c1')?.data.peek()?.log).toEqual([]);
+  });
+
+  it('records the loading owner on an owner-less entry', async () => {
+    storeConversation(undefined, null);
+    renderHook(() => useConversationSettings('c1', 'srv-secondary'));
+    await waitFor(() =>
+      expect(conversations$.get('c1')?.chatConfig.peek()?.chat.name).toBe('secondary chat')
+    );
+    expect(conversations$.get('c1')?.serverId.peek()).toBe('srv-secondary');
   });
 
   it('drops a pending load when the owning server changes', async () => {
