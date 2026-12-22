@@ -1042,6 +1042,12 @@ def _handle_openai_transient_error(
             )
             raise e
 
+    from .recovery import is_deterministic_request_error
+
+    # Malformed URL / illegal header: every retry fails the same way.
+    if is_deterministic_request_error(e):
+        raise e
+
     # Check if this is a transient error we should retry
     should_retry = False
 
