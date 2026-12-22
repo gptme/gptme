@@ -140,6 +140,21 @@ def test_build_review_prompt_includes_review_summary():
     assert "> Please rename foo" in prompt
 
 
+def test_build_review_prompt_quotes_every_line_of_a_multiline_summary():
+    body = "Please fix:\n- rename foo\n\n- add a test"
+    prompt = cmd_review_watch._build_review_prompt(
+        owner="o",
+        repo="r",
+        pr_num=7,
+        pr_branch="feat/x",
+        inline_comments=[],
+        conversation_comments=[],
+        reviews=[_review(1, "CHANGES_REQUESTED", body)],
+    )
+    section = prompt.split("## Review summaries")[1]
+    assert "> Please fix:\n> - rename foo\n> \n> - add a test" in section
+
+
 def _run_once(monkeypatch, reviews: list[dict] | None) -> tuple[Result, list[str]]:
     prompts: list[str] = []
     monkeypatch.setattr(cmd_review_watch, "_gh_available", lambda: True)

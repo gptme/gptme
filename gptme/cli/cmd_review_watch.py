@@ -295,7 +295,7 @@ def _build_review_prompt(
             state = r.get("state", "")
             body = r.get("body", "").strip()
             lines.append(f"**{user}** ({state}):")
-            lines.append(f"> {body}")
+            lines.append("\n".join(f"> {ln}" for ln in body.splitlines()))
             lines.append("")
 
     if inline_comments:
