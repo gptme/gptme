@@ -2,6 +2,7 @@
 
 import importlib
 from concurrent.futures import CancelledError
+from concurrent.futures.process import BrokenProcessPool
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -20,20 +21,21 @@ def test_run_evals_interrupt_keeps_finished_results(tmp_path):
     """Ctrl-C mid-run returns the evals that finished (gptme/gptme#5902).
 
     One eval finished, one was running (its worker got the same SIGINT), one
-    was still queued. Only the finished one is a result.
+    was still queued, one failed with a broken pool. Only the finished one is a result.
     """
 
     class FakeFuture:
         """``running`` futures cannot be cancelled; on interrupt they finish
         with the worker's KeyboardInterrupt, as ProcessPoolExecutor reports it."""
 
-        def __init__(self, result: EvalResult, running: bool):
+        def __init__(self, result: EvalResult, running: bool, broken: bool = False):
             self._result = result
             self._running = running
+            self._broken = broken
             self._cancelled = False
 
         def cancel(self):
-            if self._running:
+            if self._running or self._broken:
                 return False
             self._cancelled = True
             return True
@@ -42,14 +44,18 @@ def test_run_evals_interrupt_keeps_finished_results(tmp_path):
             return self._cancelled
 
         def done(self):
-            return self._cancelled or self._running
+            return self._cancelled or self._running or self._broken
 
         def exception(self, timeout=None):
+            if self._broken:
+                return BrokenProcessPool("idle worker killed by SIGINT")
             return KeyboardInterrupt() if self._running else None
 
         def result(self, timeout=None):
             if self._cancelled:
                 raise CancelledError
+            if self._broken:
+                raise self.exception()
             if self._running:
                 raise KeyboardInterrupt
             return self._result
@@ -79,6 +85,7 @@ def test_run_evals_interrupt_keeps_finished_results(tmp_path):
                     workspace_dir=agent.workspace_dir,
                 ),
                 running=test["name"] == "running",
+                broken=test["name"] == "broken",
             )
 
     def fake_as_completed(futures, timeout):
@@ -89,6 +96,7 @@ def test_run_evals_interrupt_keeps_finished_results(tmp_path):
         {"name": "fast", "files": {}, "run": "", "prompt": "", "expect": {}},
         {"name": "running", "files": {}, "run": "", "prompt": "", "expect": {}},
         {"name": "queued", "files": {}, "run": "", "prompt": "", "expect": {}},
+        {"name": "broken", "files": {}, "run": "", "prompt": "", "expect": {}},
     ]
     model_config = ModelConfig(model="fake/model", tool_format="markdown")
     agent = SimpleNamespace(log_dir=tmp_path, workspace_dir=tmp_path)

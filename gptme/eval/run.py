@@ -17,6 +17,7 @@ from concurrent.futures import (
     TimeoutError,
     as_completed,
 )
+from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import Manager, Process
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
@@ -438,7 +439,11 @@ def run_evals(
             or not future.done()
             # A worker hit by the same SIGINT re-raises KeyboardInterrupt.
             or not isinstance(future.exception(), (Exception, type(None)))
-            or isinstance(future.exception(), _SkippedAfterInterrupt)
+            # Prefetched evals that skipped, or ones failed by a pool that broke
+            # because Ctrl-C killed an idle worker: neither ran to a result.
+            or isinstance(
+                future.exception(), (_SkippedAfterInterrupt, BrokenProcessPool)
+            )
         ):
             continue  # never ran, unfinished or interrupted: no result to record
         _handle_future(future)
