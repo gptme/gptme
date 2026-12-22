@@ -510,7 +510,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
         elif (
             not scan_closed_header
             and indent == header_indent
-            and header.rstrip().endswith("{")
+            and _strip_c_noise(header).rstrip().endswith("{")
             and line.lstrip().startswith("}")
         ):
             # The closing brace of a brace header whose bracket count the

@@ -72,6 +72,8 @@ from gptme.tools.hashline_edit import _resolve_block_end
             "void f() {\n  if (x) {\n    y();\n  } // done }\n  z();\n}\nafter();\n",
             6,
         ),
+        # A trailing `//` comment on the header must not hide its `{`.
+        ("fn f<'a>(x: &'a str) { // entry\n    use_x(x);\n}\nfn main() {}\n", 3),
         # A bare `)` line from a Rust multi-line header lowers the count to 0 but
         # closes no brace: the `impl`'s own `}` is still part of the block.
         (
