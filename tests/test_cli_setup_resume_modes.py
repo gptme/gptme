@@ -305,3 +305,19 @@ def test_noninteractive_preset_resume_keeps_boundary_without_complete(tmp_path):
     assert cfg.chat is not None
     assert cfg.chat.tools == ["read-only"]
     assert ChatConfig.from_logdir(logdir).tools == ["read-only"]
+
+
+def test_resume_on_unreadable_config_names_the_file(tmp_path):
+    """`gptme --resume` on a config.toml that is not valid TOML must name the
+    file. Resume saves a dataclasses.replace() copy of the chat config, so the
+    load failure has to survive that copy (SuperuserLabs/bob-orbit#231)."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    logdir = tmp_path / "logs" / "conv"
+    logdir.mkdir(parents=True)
+    broken = b"name = [broken\n"
+    (logdir / "config.toml").write_bytes(broken)
+
+    with pytest.raises(ValueError, match=r"could not read .*config\.toml"):
+        setup_config_from_cli(workspace=ws, logdir=logdir, interactive=True)
+    assert (logdir / "config.toml").read_bytes() == broken
