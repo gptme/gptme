@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 from gptme.hooks import ConfirmAction
@@ -134,3 +135,21 @@ def test_preview_names_dangling_symlink_target(tmp_path):
     assert "Write" in preview
     assert "Overwrite" not in preview
     assert str(real.resolve()) in preview
+
+
+def test_unstatable_destination_does_not_crash(tmp_path):
+    """exists() raising (e.g. EACCES) must not escape the tool."""
+    src = _png(tmp_path)
+    dest = tmp_path / "out.jpg"
+
+    real_exists = Path.exists
+
+    def exists(self, *args, **kwargs):
+        if self.name == dest.name:
+            raise PermissionError("denied")
+        return real_exists(self, *args, **kwargs)
+
+    with patch.object(Path, "exists", exists):
+        preview = _confirm_preview(src, dest)
+
+    assert "Write" in preview

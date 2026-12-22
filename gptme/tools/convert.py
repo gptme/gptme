@@ -1345,9 +1345,12 @@ def _execute_convert(
         # `dest`), so name that, not a symlink that points elsewhere.
         try:
             target = dest.resolve()
-        except (OSError, RuntimeError):  # symlink loop; convert will report it
-            target = dest
-        action = "Overwrite" if target.exists() else "Write"
+            exists = target.exists()
+        except (OSError, RuntimeError):
+            # Symlink loop or an unreadable parent: let convert_file report it
+            # as a normal tool message rather than crashing here.
+            target, exists = dest, False
+        action = "Overwrite" if exists else "Write"
         where = f"{dest} -> {target}" if target != dest else f"{dest}"
         confirm = get_confirmation(
             preview=f"Convert {src}\n{action} {where}",
