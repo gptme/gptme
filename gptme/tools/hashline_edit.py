@@ -417,6 +417,10 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
 
     end = start
     i = start  # file_lines[start] is the line AFTER the header (0-indexed)
+    # Set once the bracket scan itself reached depth 0 on a `}` at the header's
+    # indentation: that brace is the header's own, so a later same-indent `}`
+    # belongs to an enclosing scope (e.g. an unindented C++ namespace body).
+    scan_closed_header = False
     while i < total:
         line = file_lines[i]
         if bracket_depth > 0 or open_quote is not None:
@@ -424,6 +428,13 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # verbatim, indentation carries no meaning here.
             delta, open_quote = _scan_line(line, open_quote)
             bracket_depth += delta
+            if (
+                bracket_depth <= 0
+                and open_quote is None
+                and len(line) - len(line.lstrip()) == header_indent
+                and line.lstrip().startswith("}")
+            ):
+                scan_closed_header = True
             end = i + 1
             i += 1
             continue
@@ -450,7 +461,8 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             bracket_depth, open_quote = _scan_line(line)
             i += 1
         elif (
-            indent == header_indent
+            not scan_closed_header
+            and indent == header_indent
             and header.rstrip().endswith("{")
             and line.lstrip().startswith("}")
         ):
@@ -458,9 +470,13 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # Python-oriented scan got wrong, e.g. Rust lifetimes or a `}` in
             # a `//` comment (gptme#6160). Leaving it out strands an orphan `}`.
             end = i + 1
-            if not line.rstrip().endswith("{"):
+            # `} else {` / `} else if (` opens the next clause: scan what follows
+            # the `}` so its body (and any multi-line header) is consumed too. A
+            # bare `}` opens nothing, so the block is complete.
+            bracket_depth, open_quote = _scan_line(line.lstrip()[1:])
+            i += 1
+            if bracket_depth <= 0 and open_quote is None:
                 break
-            i += 1  # `} else {`: the next clause's body follows
         else:
             break  # same or lower indent, not a continuation clause: block is complete
 

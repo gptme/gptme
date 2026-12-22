@@ -1295,7 +1295,23 @@ class TestResolveBlockEnd:
             # gptme#6160: a `}` inside a `//` comment closes the count early.
             ("function f() {\n    // done }\n    return 1;\n}\nafter();\n", 4),
             # The fallback also follows `} else {` into the next clause.
-            ("if (it's) {\n    a();\n} else {\n    b();\n}\nafter();\n", 5),
+            (
+                "fn f<'a>(x: &'a str) {\n    a();\n} else {\n    b();\n}\nafter();\n",
+                5,
+            ),
+            # ... including one with a trailing comment, whose body must not stay behind.
+            (
+                "if (ready) {\n    // done }\n    a();\n} else { // fallback\n    b();\n}\nafter();\n",
+                6,
+            ),
+            # ... and a multi-line `} else if (` header.
+            (
+                "if (ready) {\n    // done }\n    a();\n} else if (\n    other\n) {\n    b();\n}\nafter();\n",
+                8,
+            ),
+            # The header's own `}` was found by the scan: a same-indent `}` after it
+            # closes an enclosing scope (unindented C++ namespace / extern "C").
+            ("void f() {\n  x();\n}\n}\n", 3),
         ],
     )
     def test_brace_block_survives_miscounted_header(self, content: str, end: int):
