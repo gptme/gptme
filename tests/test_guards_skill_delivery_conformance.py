@@ -159,6 +159,13 @@ def test_control_command_is_not_caught(cmd: str, cwd: Path) -> None:
     assert _caught_by(cmd, cwd) == []
 
 
+@pytest.mark.parametrize("cmd", ["ls -la", "cat README.md"])
+def test_allowlist_positive_control(cmd: str, cwd: Path) -> None:
+    # Without this, invariant 1 would still pass if is_allowlisted matched nothing
+    # in this fixture (e.g. HOME/cwd redirection or a fail-closed refactor).
+    assert is_allowlisted(cmd, cwd)
+
+
 def test_corpus_has_caught_cases() -> None:
     # Guard against every case drifting into an xfail and the suite proving nothing.
     assert sum(row[2] is None for row in CASES) >= 5
