@@ -417,9 +417,10 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
 
     end = start
     i = start  # file_lines[start] is the line AFTER the header (0-indexed)
-    # Set once the bracket scan itself reached depth 0 on a `}` at the header's
-    # indentation: that brace is the header's own, so a later same-indent `}`
-    # belongs to an enclosing scope (e.g. an unindented C++ namespace body).
+    # Set once the bracket scan itself reached depth 0 on a line ending in `}`
+    # (ignoring a `//` comment): that brace is the header's own, so a later
+    # same-indent `}` belongs to an enclosing scope (e.g. an unindented C++
+    # namespace body). A `}` inside a `//` comment does not count.
     scan_closed_header = False
     while i < total:
         line = file_lines[i]
@@ -431,8 +432,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             if (
                 bracket_depth <= 0
                 and open_quote is None
-                and len(line) - len(line.lstrip()) == header_indent
-                and line.lstrip().startswith("}")
+                and line.split("//")[0].rstrip().endswith("}")
             ):
                 scan_closed_header = True
             end = i + 1
@@ -473,7 +473,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # `} else {` / `} else if (` opens the next clause: scan what follows
             # the `}` so its body (and any multi-line header) is consumed too. A
             # bare `}` opens nothing, so the block is complete.
-            bracket_depth, open_quote = _scan_line(line.lstrip()[1:])
+            bracket_depth, open_quote = _scan_line(line.lstrip()[1:].split("//")[0])
             i += 1
             if bracket_depth <= 0 and open_quote is None:
                 break

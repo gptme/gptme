@@ -1312,6 +1312,10 @@ class TestResolveBlockEnd:
             # The header's own `}` was found by the scan: a same-indent `}` after it
             # closes an enclosing scope (unindented C++ namespace / extern "C").
             ("void f() {\n  x();\n}\n}\n", 3),
+            # ... also when the closing brace follows a statement on its line.
+            ("void f() {\n  work(); }\n}\n", 2),
+            # A `//` comment on the closing line must not open a phantom bracket.
+            ("fn f<'a>(x: &'a str) {\n    use_x(x);\n} // (\nfn main() {}\n", 3),
         ],
     )
     def test_brace_block_survives_miscounted_header(self, content: str, end: int):
