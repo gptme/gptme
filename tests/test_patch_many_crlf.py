@@ -15,6 +15,7 @@ import pytest
 from gptme.tools.patch import DIVIDER, ORIGINAL, UPDATED
 from gptme.tools.patch_many import (
     _parse_confirmation_payload,
+    _parse_patches_from_content,
     _serialize_confirmation_payload,
     execute_patch_many,
 )
@@ -166,6 +167,24 @@ def test_a_crlf_opener_line_inside_an_lf_updated_body_stays_literal(tmp_path):
 
     assert "atomically" in messages[0].content.lower(), messages
     assert target.read_bytes() == b"first\n<<<<<<< ORIGINAL\nsecond\n"
+
+
+def test_an_lf_framed_original_keeps_crlf_conflict_marker_lines():
+    # In an LF-framed hunk, trailing CRs are content. Lines that look like
+    # "=======\r" and ">>>>>>> UPDATED\r" inside ORIGINAL must not end the block.
+    patch = (
+        "<<<<<<< ORIGINAL\n"
+        "old\n"
+        "=======\r\n"
+        ">>>>>>> UPDATED\r\n"
+        "=======\n"
+        "new\n"
+        ">>>>>>> UPDATED\n"
+    )
+
+    parsed = _parse_patches_from_content(patch, [Path("target.txt")])
+
+    assert parsed == [(Path("target.txt"), patch.strip())]
 
 
 @pytest.mark.parametrize("patch_text", [PATCH, as_crlf(PATCH)])

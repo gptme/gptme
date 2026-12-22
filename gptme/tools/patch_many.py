@@ -113,6 +113,7 @@ def _split_simple_patch_blocks(content: str) -> list[str]:
             break
 
         block_start = pos
+        hunk_crlf = content[opener.start() : opener.end()].endswith("\r\n")
         pos = opener.end()
         first_line = True
         saw_divider = False
@@ -121,15 +122,17 @@ def _split_simple_patch_blocks(content: str) -> list[str]:
             line_end = content.find("\n", pos)
             next_pos = length if line_end == -1 else line_end + 1
             raw_line = content[pos:next_pos].removesuffix("\n")
-            bare_line = raw_line.removesuffix("\r")
+            # Match markers with the hunk's framing ending: in an LF-framed
+            # hunk a trailing CR is content, not a line-ending artifact.
+            marker_line = raw_line.removesuffix("\r") if hunk_crlf else raw_line
             if first_line:
                 # DIVIDER includes its leading newline, which the opener
                 # already consumed, so a marker-like first line is content.
                 first_line = False
             elif not saw_divider:
-                if bare_line == "=======":
+                if marker_line == "=======":
                     saw_divider = True
-            elif bare_line.startswith(">>>>>>> UPDATED"):
+            elif marker_line.startswith(">>>>>>> UPDATED"):
                 block_end = pos + len(">>>>>>> UPDATED")
                 break
             pos = next_pos
