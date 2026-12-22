@@ -778,6 +778,10 @@ _IPYTHON_PYTHON_MAGICS = frozenset(
 # Cell magics that write their body as data: only the line (a path) is checked.
 _IPYTHON_DATA_MAGICS = frozenset({"writefile", "file"})
 _IPYTHON_SHELL_CALLS = frozenset({"system", "getoutput"})
+# Cell magics that run their body with a Python interpreter in a subprocess
+# (``%%python3``, ``%%script python3``): the body is Python, so it gets the
+# literal rules rather than the shell's command-name skip.
+_IPYTHON_PYTHON_INTERPRETERS = re.compile(r"^pypy\d*$|^python[\d.]*$")
 _IPYTHON_MAGIC_OPTIONS = re.compile(r"^(?:\s*-\w+(?:\s+\d+)?)+\s*")
 
 
@@ -817,7 +821,10 @@ def _ipython_magic_block_reason(
             texts = [f"{name} {line}"]  # ``%cat``-style aliases, ``%run``, ``%load``
     elif func.attr == "run_cell_magic" and len(args) == 3:
         name, line, body = args
-        if name in _IPYTHON_PYTHON_MAGICS:
+        interpreter = line.split()[0] if name == "script" and line.split() else name
+        if name in _IPYTHON_PYTHON_MAGICS or _IPYTHON_PYTHON_INTERPRETERS.match(
+            interpreter.rsplit("/", 1)[-1]
+        ):
             nested = [body]
         else:
             parts = (line,) if name in _IPYTHON_DATA_MAGICS else (line, body)

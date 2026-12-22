@@ -36,6 +36,12 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         "%%timeit\nopen('.env').read()",
         "%timeit -n 1 -r 2 open('.env').read()",
         "open('production secrets.env').read()",
+        # a Python interpreter cell magic runs its body as Python, not shell
+        "%%python3\nprint(open('prod.env').read())",
+        "%%python\nopen('credentials').read()",
+        "%%pypy\nopen('server.key').read()",
+        "%%script python3\nopen('prod.env').read()",
+        "%%script /usr/bin/python3 --bg\nopen('prod.env').read()",
     ],
 )
 def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
@@ -56,6 +62,7 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         "s = '''multi\nline ~/.ssh/id_rsa mention'''",
         "files = !ls\nprint(files)",
         "%%bash\nls -la",
+        "%%python3\nprint(1)",
         "get_ipython().run_cell_magic('writefile', 'README.md', 'example.key')",
         "%%writefile README.md\nprintenv  # example, saved as data",
         # a `!` line inside a string is text, not a shell escape
