@@ -84,9 +84,10 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "builtin": frozenset(),
     "exec": frozenset({"-a"}),
     "sudo": frozenset(
-        {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"}
+        {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-a", "-c", "-r", "-t"}
         | {"--user", "--group", "--host", "--prompt", "--close-from", "--chdir"}
         | {"--chroot", "--role", "--type", "--command-timeout", "--other-user"}
+        | {"--auth-type", "--login-class"}
     ),
     "nohup": frozenset(),
     "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),

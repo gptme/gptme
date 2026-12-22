@@ -6,7 +6,7 @@ import threading
 import time
 from collections.abc import Generator
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -404,9 +404,13 @@ def test_promotion_message_names_job_control_commands(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
+    monkeypatch.delenv("GPTME_SANDBOX", raising=False)
     set_shell(ShellSession(cwd=str(tmp_path)))
 
-    content = _confirmed_shell("sleep 1")[-1].content
+    # The job calls are named only when `jobs` is callable; pin that rather
+    # than rely on the global tool registry (#6421).
+    with patch("gptme.tools.has_tool", return_value=True):
+        content = _confirmed_shell("sleep 1")[-1].content
 
     assert "Promoted to background shell job #1" in content
     for call in (

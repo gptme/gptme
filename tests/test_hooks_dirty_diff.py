@@ -685,3 +685,24 @@ def test_truncated_summary_keeps_complete_final_entry(git_repo, monkeypatch):
     result = dirty_diff._get_dirty_summary(git_repo)
 
     assert result == ("M\tfile.txt\nM\tuv.lock", True)
+
+
+@pytest.mark.parametrize("fmt", ["jsonl", "toml"])
+def test_hook_skips_conversation_started_without_workspace(git_repo, fmt):
+    """The marker must survive the log, so a resume skips too (gptme/gptme#6641)."""
+    from gptme.logmanager import Log
+    from gptme.message import msgs_to_toml, toml_to_msgs
+    from gptme.prompts.workspace import mark_no_workspace
+
+    (git_repo / "file.txt").write_text("changed\n")
+    marked = mark_no_workspace([Message("system", "identity")])
+    if fmt == "jsonl":
+        path = git_repo.parent / "conversation.jsonl"
+        Log(marked).write_jsonl(path)
+        reloaded = list(Log.read_jsonl(path).messages)
+    else:
+        reloaded = toml_to_msgs(msgs_to_toml(marked))
+
+    assert _run(reloaded, git_repo) == []
+    # Resume and TURN_PRE pass the history through the manager only.
+    assert _run([], git_repo, manager=_FakeManager(reloaded, git_repo)) == []

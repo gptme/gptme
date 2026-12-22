@@ -21,6 +21,15 @@ describe('processNestedCodeBlocks', () => {
     expect(result.langtags).toEqual(['gh', 'python']);
   });
 
+  it.each(['```', '````'])('is idempotent for nested %s fences', (marker) => {
+    const content = `${marker}markdown\n# Report\n\`\`\`python\nprint("inner")\n\`\`\`\n${marker}`;
+    const once = processNestedCodeBlocks(content);
+    // Tags describe each scan; preview reparsing uses only processedContent.
+    expect(processNestedCodeBlocks(once.processedContent).processedContent).toBe(
+      once.processedContent
+    );
+  });
+
   it('should not modify single code blocks', () => {
     const input = '```python\nprint("hello")\n```';
 
@@ -81,6 +90,13 @@ describe('processNestedCodeBlocks', () => {
     // Innermost stays at 3
     expect(lines[4]).toBe('```python');
     expect(lines[6]).toBe('```');
+  });
+
+  it('widens the opener of a still-open block that already has a nested child', () => {
+    // A streaming (or never closed) outer block must not be closed by its child.
+    const input = '```markdown\n# Title\n```python\nprint(1)\n```\nmore';
+    const result = processNestedCodeBlocks(input);
+    expect(result.processedContent).toBe('````markdown\n# Title\n```python\nprint(1)\n```\nmore');
   });
 
   it('handles already-widened 4-backtick fences from system prompts', () => {

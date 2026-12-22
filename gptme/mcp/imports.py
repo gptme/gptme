@@ -77,6 +77,7 @@ from .dsn import (
 from .launch_code import is_code_env, is_package_source_env
 from .pem import is_key_material as _is_key_material
 from .pem import is_pem_blocks as _is_pem_blocks
+from .repo_json import read_repo_json
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -511,26 +512,22 @@ def _read_project_mcp(
     Disabled, unapproved and unimportable repository entries do not claim a
     name: a cloned repository must not hide a user's same-named server.
     """
+    enabled = _str_list(project.get("enabledMcpjsonServers"))
+    enable_all = project.get("enableAllProjectMcpServers") is True
+    if not enabled and not enable_all:
+        return []  # nothing approved, so do not touch repository content
     path = directory / ".mcp.json"
-    # Repository content is adversarial: preserving mtime/size must not preserve
-    # an old trusted definition. User-owned client files still use the cache.
-    try:
-        payload = json.loads(path.read_bytes())
-    except (OSError, ValueError, RecursionError):
-        return []
+    payload = read_repo_json(path)
     table = payload.get("mcpServers") if isinstance(payload, dict) else None
     if not isinstance(table, dict):
         return []
-    enabled = _str_list(project.get("enabledMcpjsonServers"))
     skipped = set(disabled) | set(_str_list(project.get("disabledMcpjsonServers")))
     found: _Found = []
     for name, entry in table.items():
         if (
             not _PROJECT_NAME_RE.fullmatch(name)
             or name in skipped
-            or not (
-                project.get("enableAllProjectMcpServers") is True or name in enabled
-            )
+            or not (enable_all or name in enabled)
             or not isinstance(entry, dict)
             or entry.get("disabled") is True
             or entry.get("enabled") is False
@@ -1372,7 +1369,6 @@ def _userinfo_re(slashes: str) -> re.Pattern[str]:
 
 _URL_USERINFO_RE = _userinfo_re("/")
 _URL_SPECIAL_USERINFO_RE = _userinfo_re("/\\\\")
-_URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
 # signature and OAuth code parameters: whole names only ("zipcode" stays visible)
 _URL_SECRET_PARAMS = frozenset({"sig", "code"})
 
@@ -1380,6 +1376,50 @@ _URL_SECRET_PARAMS = frozenset({"sig", "code"})
 def _mask(value: str) -> str:
     """``***``, unless ``value`` may be code, which has to stay visible."""
     return value if _may_be_code(value) else "***"
+
+
+def _mask_url_params(url: str) -> str:
+    """Mask credential values; scan names directly to allow any number of ``?``.
+    Values may hold ``?``/``=``; a raw fragment route ends at its first ``?``.
+    """
+    out: list[str] = []
+    last = 0
+    i = 0
+    n = len(url)
+    fragment = url.find("#")
+    while i < n:
+        if url[i] not in "?&#":
+            i += 1
+            continue
+        eq = i + 1
+        while eq < n and url[eq] not in "=&#":
+            eq += 1
+        if eq >= n or url[eq] != "=":
+            i = eq  # no "name=value" here: skip the whole segment
+            continue
+        name = url[i + 1 : eq]
+        # Split the raw route at its first "?"; encoded separators are key data.
+        path, sep, tail = name.partition("?")
+        if url[i] == "#" and sep and "/" in path:
+            name = tail
+        name = unquote(name)
+        # "code?x" is a code parameter; "zipcode" is a whole name of its own
+        if _CREDENTIAL_NAME_RE.search(name) or (
+            set(re.split(r"\?", name.lower())) & _URL_SECRET_PARAMS
+        ):
+            # past the first "#" a later "#" is content, not a new fragment
+            stop = "&" if 0 <= fragment <= i else "&#"
+            end = eq + 1
+            while end < n and url[end] not in stop:
+                end += 1
+            out.append(url[last : eq + 1])
+            out.append(_mask(url[eq + 1 : end]))
+            last = i = end
+        else:
+            # keep scanning inside the value: a "?" may start another parameter
+            i = eq
+    out.append(url[last:])
+    return "".join(out)
 
 
 def _mask_url(url: str) -> str:
@@ -1390,16 +1430,7 @@ def _mask_url(url: str) -> str:
         if userinfo := pattern.match(url, scheme.end()):
             url = url[: userinfo.start()] + _mask(userinfo[0]) + url[userinfo.end() :]
             break
-    return _URL_PARAM_RE.sub(
-        lambda m: (
-            f"{m[1]}{m[2]}={_mask(m[3])}"
-            if _CREDENTIAL_NAME_RE.search(unquote(m[2]))
-            # a hash route puts its own "?" before the name: "#/cb?code="
-            or unquote(m[2]).rpartition("?")[2].lower() in _URL_SECRET_PARAMS
-            else m[0]
-        ),
-        url,
-    )
+    return _mask_url_params(url)
 
 
 def _mask_value(value: str, *, pem_shape: bool = True) -> str:

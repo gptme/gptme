@@ -29,9 +29,58 @@ export function isKnownTool(name: string): boolean {
   return GPTME_TOOL_ALLOWLIST.has(name.toLowerCase());
 }
 
+/**
+ * Every core gptme tool name (`name=` of each ToolSpec in gptme/tools/).
+ * Native `@name(call_id): {` headers are specific enough to accept any of
+ * them, whereas fence detection keeps the shorter allowlist above so a
+ * ```todo or ```memory example in prose stays an ordinary code block.
+ */
+const CORE_TOOL_NAMES = new Set([
+  'append',
+  'autocommit',
+  'autocompact',
+  'browser',
+  'chats',
+  'choice',
+  'clarify',
+  'complete',
+  'computer',
+  'convert',
+  'elicit',
+  'feedback',
+  'form',
+  'gh',
+  'hashline_edit',
+  'ipython',
+  'jobs',
+  'lessons',
+  'mcp',
+  'memory',
+  'morph',
+  'patch',
+  'patch_many',
+  'precommit',
+  'progress',
+  'rag',
+  'read',
+  'recall',
+  'request_tool_change',
+  'restart',
+  'save',
+  'screenshot',
+  'shell',
+  'subagent',
+  'tmux',
+  'todo',
+  'vent',
+  'vision',
+  'watch',
+  'yield',
+]);
+
 /** Native transcripts: gptme tools, or MCP names (`server.tool`, `docs/team.search`). */
 export function isNativeToolName(name: string): boolean {
-  return isKnownTool(name) || /[./]/.test(name);
+  return isKnownTool(name) || CORE_TOOL_NAMES.has(name.toLowerCase()) || /[./]/.test(name);
 }
 
 /**
@@ -41,11 +90,11 @@ export function isNativeToolName(name: string): boolean {
  * where the "language" tag is the tool name, the first line(s) of
  * content are args, and the rest is the code/command body.
  */
-export function parseToolCalls(content: string): ToolUse[] {
+export function parseToolCalls(content: string, knownCallIds?: ReadonlySet<string>): ToolUse[] {
   const results: ToolUse[] = [];
   const codeblockRegex = /```(\w+)(?:\s+([^\n]*))?\n([\s\S]*?)```/g;
 
-  const native = nativeToolCalls(content);
+  const native = nativeToolCalls(content, knownCallIds);
   let match: RegExpExecArray | null;
   while ((match = codeblockRegex.exec(content)) !== null) {
     // File/patch payloads may themselves contain fenced tool examples.

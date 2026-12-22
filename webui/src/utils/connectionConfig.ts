@@ -6,7 +6,7 @@ import {
   setActiveServer,
   updateServer,
   sameOriginServer$,
-  getBundledLoopbackOrigin,
+  getBundledServerUrl,
 } from '@/stores/servers';
 import { isViteDev } from '@/utils/viteEnv';
 import { isTauriEnvironment } from '@/utils/tauri';
@@ -281,9 +281,9 @@ export function getConnectionConfigFromSources(hash?: string): ConnectionConfig 
   // Only a discovered API (or the existing bundled-loopback contract) makes
   // token-only links origin-bound. Failed discovery cannot distinguish a LAN
   // server from a custom static frontend; retain selected-server routing there.
-  const pageOrigin = !isTauriEnvironment() ? getBundledLoopbackOrigin() : null;
+  const pageServer = !isTauriEnvironment() ? getBundledServerUrl() : null;
   let fragmentBaseUrl =
-    params.get('baseUrl') || (fragmentUserToken ? (sameOriginServer$.peek() ?? pageOrigin) : null);
+    params.get('baseUrl') || (fragmentUserToken ? (sameOriginServer$.peek() ?? pageServer) : null);
 
   // A link naming a server the user has never added could point the UI (and any
   // prompts typed into it) at someone else's server. Ask first; the page's own
@@ -293,7 +293,7 @@ export function getConnectionConfigFromSources(hash?: string): ConnectionConfig 
     explicitBaseUrl &&
     !findServerByUrl(explicitBaseUrl) &&
     explicitBaseUrl !== sameOriginServer$.peek() &&
-    explicitBaseUrl !== pageOrigin &&
+    explicitBaseUrl !== pageServer &&
     typeof window !== 'undefined';
   const approvedBaseUrl = needsConfirmation ? confirmUnregisteredBaseUrl(explicitBaseUrl) : null;
   if (approvedBaseUrl) {

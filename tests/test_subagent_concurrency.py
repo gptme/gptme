@@ -1,5 +1,6 @@
 """Unit tests for subagent concurrency limiter."""
 
+import os
 import threading
 import time
 
@@ -115,6 +116,56 @@ class TestMaxConcurrent:
         monkeypatch.setenv("GPTME_SUBAGENT_MAX_CONCURRENT", "2")
         monkeypatch.setenv("GPTME_DELEGATE", "5")
         assert _max_concurrent() == 2
+
+    @pytest.mark.parametrize("bad", [1.5, 2.9, 2.0, True, "3", "false", [2]])
+    def test_config_wrong_type_warns_and_falls_back(self, monkeypatch, caplog, bad):
+        """A non-integer config value must not reach the semaphore.
+
+        A float made BoundedSemaphore effectively unlimited (1.5 -> 0.5 -> -0.5,
+        never 0), and a string fell back silently with no warning.
+        """
+        monkeypatch.delenv("GPTME_SUBAGENT_MAX_CONCURRENT", raising=False)
+        from unittest.mock import MagicMock, patch
+
+        mock_project = MagicMock()
+        mock_project.subagent.max_concurrent = bad
+        mock_config = MagicMock()
+        mock_config.project = mock_project
+        with (
+            patch("gptme.config.get_config", return_value=mock_config),
+            caplog.at_level("WARNING", logger="gptme.tools.subagent.concurrency"),
+        ):
+            val = _max_concurrent()
+        assert type(val) is int and val >= 1
+        assert val == min(8, os.cpu_count() or 2)
+        assert "must be an integer >= 1" in caplog.text
+
+    def test_config_float_semaphore_stays_bounded(self, monkeypatch):
+        """End to end: max_concurrent=1.5 must yield a semaphore that blocks."""
+        monkeypatch.delenv("GPTME_SUBAGENT_MAX_CONCURRENT", raising=False)
+        from unittest.mock import MagicMock, patch
+
+        mock_project = MagicMock()
+        mock_project.subagent.max_concurrent = 1.5
+        mock_config = MagicMock()
+        mock_config.project = mock_project
+        with patch("gptme.config.get_config", return_value=mock_config):
+            sem = get_slot_sem()
+        acquired = 0
+        while acquired < 50 and sem.acquire(blocking=False):
+            acquired += 1
+        assert acquired < 50, "semaphore must enforce a finite cap"
+
+    def test_config_valid_int_is_used(self, monkeypatch):
+        monkeypatch.delenv("GPTME_SUBAGENT_MAX_CONCURRENT", raising=False)
+        from unittest.mock import MagicMock, patch
+
+        mock_project = MagicMock()
+        mock_project.subagent.max_concurrent = 3
+        mock_config = MagicMock()
+        mock_config.project = mock_project
+        with patch("gptme.config.get_config", return_value=mock_config):
+            assert _max_concurrent() == 3
 
 
 class TestGetSlotSem:

@@ -24,7 +24,7 @@ from concurrent.futures import wait as futures_wait
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Literal, cast, get_args
 
 import flask
@@ -128,6 +128,7 @@ from .api_v2_common import (
     _validate_conversation_id,
     client_file_hashes,
     msg2dict,
+    uploaded_file_size,
 )
 from .api_v2_sessions import (
     SessionManager,
@@ -1243,8 +1244,6 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
             for srv in data["servers"]
         ]
     mcp = MCPConfig.from_dict(data)
-    if not isinstance(mcp.enabled, bool) or not isinstance(mcp.auto_start, bool):
-        raise ValueError("enabled and auto_start must be booleans")
     on_disk = {srv.name: srv for srv in current.servers}
     seen: set[str] = set()
     for srv in mcp.servers:
@@ -2673,11 +2672,26 @@ def api_conversation(conversation_id: str):
     return resp
 
 
+def _path_component_len(part: str) -> int:
+    """Length of a path component in the unit the host's NAME_MAX limits.
+
+    NTFS limits names to 255 UTF-16 code units; POSIX filesystems to 255 bytes.
+    Count POSIX names with the filesystem codec, including surrogateescaped
+    bytes. Other lone surrogates still reach the later 400 rather than raising.
+    """
+    if os.name == "nt":
+        return len(part.encode("utf-16-le", errors="surrogatepass")) // 2
+    try:
+        return len(os.fsencode(part))
+    except UnicodeEncodeError:
+        return len(part.encode(errors="surrogatepass"))
+
+
 def _validate_chat_config_types(chat: dict) -> str | None:
     """Reject wrongly typed config.chat fields that would otherwise 500.
 
-    ChatConfig.from_dict does not type-check these, so a bad type surfaces
-    later as a TypeError/OSError inside model or tool resolution.
+    ChatConfig.from_dict also rejects wrong-typed model/tools, but checking
+    here first returns a field-specific 400 naming the request field.
     """
     model = chat.get("model")
     if model is not None and not isinstance(model, str):
@@ -2687,11 +2701,22 @@ def _validate_chat_config_types(chat: dict) -> str | None:
         isinstance(tools, list) and all(isinstance(t, str) for t in tools)
     ):
         return "'config.chat.tools' must be a list of strings"
-    workspace = chat.get("workspace")
-    if workspace is not None and (
-        not isinstance(workspace, str) or "\x00" in workspace or len(workspace) > 4096
+    return _validate_chat_workspace(chat.get("workspace"))
+
+
+def _validate_chat_workspace(workspace: object) -> str | None:
+    """Reject a workspace value that would break every later path operation."""
+    if workspace is None:
+        return None
+    if (
+        not isinstance(workspace, str)
+        or "\x00" in workspace
+        or len(workspace) > 4096
+        # A component over NAME_MAX makes every later stat() raise ENAMETOOLONG,
+        # which Path.exists() does not swallow, so prompt building 500s.
+        or any(_path_component_len(part) > 255 for part in PurePath(workspace).parts)
     ):
-        return "'config.chat.workspace' must be a path string (max 4096 chars)"
+        return "'config.chat.workspace' must be a path string (max 4096 chars, 255 bytes per component)"
     return None
 
 
@@ -3823,7 +3848,7 @@ def api_conversation_delete(conversation_id: str):
         cost_session_id = session_id_for_logdir(logdir)
         _leave_dir_before_delete(logdir)
         try:
-            shutil.rmtree(logdir)
+            conversations_module.remove_conversation_dir(logdir)
         except OSError as e:
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500
@@ -3831,11 +3856,12 @@ def api_conversation_delete(conversation_id: str):
 
         # Evict before releasing the lock. If this runs after the lock
         # drops, a recreate of the same id can bind a new window that this
-        # delayed end_session then deletes.
+        # delayed end_session then deletes. Session removal looks sessions up
+        # by id at call time, so it would also take the recreated session.
+        # Lock order is conversation_lock then step_lock, as elsewhere.
         SessionManager.clear_pending_continuations(conversation_id)
         CostTracker.end_session(cost_session_id)
-
-    SessionManager.remove_all_sessions_for_conversation(conversation_id)
+        SessionManager.remove_all_sessions_for_conversation(conversation_id)
 
     _invalidate_conversations_cache()
     return flask.jsonify({"status": "ok"})
@@ -4262,6 +4288,13 @@ def api_conversation_config(conversation_id: str):
     )
 
 
+# Chat fields a config PATCH applies whenever the key is present, including an
+# explicit null or the default value.
+_PATCH_RESETTABLE_CHAT_FIELDS = frozenset(
+    {"temperature", "top_p", "max_tokens", "tool_format", "stream", "interactive"}
+)
+
+
 @v2_api.route(
     "/api/v2/conversations/<string:conversation_id>/config", methods=["PATCH"]
 )
@@ -4319,6 +4352,17 @@ def api_conversation_config_patch(conversation_id: str):
         if isinstance(chat_patch.get("model"), str):
             # Save the same trimmed value that is validated under the lock.
             chat_patch["model"] = patch_model = chat_patch["model"].strip()
+        # The workspace guard must run before any side effects: containment
+        # alone passes for an over-long component nested inside the logdir,
+        # and persisting one breaks prompt building on every later request.
+        if chat_patch.get("workspace") is not None and not isinstance(
+            chat_patch["workspace"], str
+        ):
+            return flask.jsonify({"error": "chat.workspace must be a string path"}), 400
+        if (
+            workspace_error := _validate_chat_workspace(chat_patch.get("workspace"))
+        ) is not None:
+            return flask.jsonify({"error": workspace_error}), 400
 
     normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
     if forbidden:
@@ -4420,6 +4464,16 @@ def api_conversation_config_patch(conversation_id: str):
         # `elif _logdir and (_logdir / "workspace").exists()` branch).
         workspace_in_patch = isinstance(chat_patch, dict) and "workspace" in chat_patch
         agent_in_patch = isinstance(chat_patch, dict) and "agent" in chat_patch
+        # load_or_create treats None or a default value as "not supplied", so a
+        # settings form clearing a field (null = model default) or re-enabling
+        # streaming would be dropped with a 200 (gptme/gptme#6173). Fields
+        # whose null has its own meaning (tools, reasoning_effort) stay out.
+        reset_fields = (
+            _PATCH_RESETTABLE_CHAT_FIELDS & chat_patch.keys()
+            if isinstance(chat_patch, dict)
+            else set()
+        )
+        env_in_patch = "env" in req_json
 
         try:
             _restore_conversation_mcp_secrets(
@@ -4429,8 +4483,9 @@ def api_conversation_config_patch(conversation_id: str):
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
 
-        # Read-only in responses; a client may echo it back with the config.
+        # Read-only in responses; a client may echo them back with the config.
         req_json.pop("inherited_mcp", None)
+        req_json.pop("workspace_path", None)
 
         # Create and set config
         req_json["_logdir"] = logdir  # Pass logdir for "@log" workspace resolution
@@ -4478,6 +4533,13 @@ def api_conversation_config_patch(conversation_id: str):
 
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
+            if reset_fields:
+                chat_config = replace(
+                    chat_config,
+                    **{f: getattr(request_config, f) for f in reset_fields},
+                )
+            if env_in_patch:
+                chat_config = replace(chat_config, env=request_config.env)
             effective_model = _effective_model_for_effort_validation(chat_config)
             # Keep a saved model/effort pair as is when neither changes: its
             # model may no longer be known, and that must not block other edits.
@@ -5904,17 +5966,21 @@ def api_audio_transcriptions():
     if audio_file is None or not audio_file.filename:
         return flask.jsonify({"error": "No audio file provided"}), 400
 
-    audio_bytes = audio_file.read()
-    if not audio_bytes:
+    # Check the size on the spooled stream before reading: an oversize part
+    # must be rejected without loading it (the request cap is 256 MiB).
+    audio_size = uploaded_file_size(audio_file)
+    if not audio_size:
         return flask.jsonify({"error": "Audio file is empty"}), 400
-    if len(audio_bytes) > _MAX_TRANSCRIPTION_AUDIO_BYTES:
-        size_mb = len(audio_bytes) / 1024 / 1024
+    if audio_size > _MAX_TRANSCRIPTION_AUDIO_BYTES:
+        size_mb = audio_size / 1024 / 1024
         return (
             flask.jsonify(
                 {"error": (f"Audio file exceeds 25MB limit ({size_mb:.1f}MB)")}
             ),
             413,
         )
+
+    audio_bytes = audio_file.read()
 
     requested_format = request.form.get("format")
     audio_format = (requested_format or "").strip().lower() or _guess_audio_format(

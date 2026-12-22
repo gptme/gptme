@@ -179,14 +179,21 @@ code-loading or package-source key:
   ``CONNECTION`` or ``DB``, unless the last word says the value is something
   else. The whole value has to be ``name=value`` fields, separated either by
   ``;`` (``Server=db;Password=...``) or by spaces (``host=db password=...``),
-  with no newline, backtick or one of ``| & $ ( ) < >``. The string is shown if
-  its password may be code: quoted or in braces and looking like a path
-  (``password="./run.sh"``), or holding a character other than letters, digits
-  and ``. _ - + / = @ : ! % ^ * ~``. With ``;``, that last limit applies only to
-  a quoted or braced password; an unquoted one is shown if it contains
-  whitespace. Quotes in any other field can also leave the whole string visible,
-  password included, if they hold anything outside that set
-  (``Server="my db";Password=...``).
+  with no newline, backtick or one of ``| & $ ( ) < >``. A quoted or braced
+  password is shown if it may be code: if it holds a character other than
+  letters, digits and ``. _ - + / = @ : ! % ^ * ~ # , ? [ ]`` (spaces are allowed
+  inside quotes, ``,`` is not allowed inside braces). A single word is also
+  shown if it starts with ``-`` or looks like a path a shell would run: it
+  starts with ``./``, ``/`` or ``~/`` (``password="./run.sh"``), except an
+  absolute value holding ``+`` or ``=``, which is taken as base64.
+  ``password="abc/def"`` and ``password="secret.txt"`` are masked. A quoted
+  value with several words is shown if any word starts with ``-``, contains a
+  ``/`` or ends in a short file extension (``password="sh evil.sh"``); other
+  passphrases are masked (``password="sek rit"``). With ``;``, an unquoted
+  password is masked whatever characters it holds (``Password=p#ss,word``) and
+  shown if it contains whitespace. Quotes in any other field leave the whole
+  string visible, password included, if they hold anything outside that set
+  (``Server="it's";Password=...``); ``Server="my db";Password=...`` is masked.
 
 An argument that is a connection string as a whole is masked too, whatever its
 name, unless the name says the value is run or it is the operand of a code flag.
@@ -238,7 +245,8 @@ connection prompt.
 
 Only the ``.mcp.json`` in the directory named by the nearest matching Claude
 Code project record is read. A nested repository file cannot inherit a parent
-record's approval. Unapproved, disabled or unsupported project entries do not
+record's approval. The file must be a regular file of at most 1 MiB; anything else
+is ignored. Unapproved, disabled or unsupported project entries do not
 hide your same-named user servers. Names must be 1–64 plain ASCII letters,
 digits, dots, underscores or hyphens, starting with a letter or digit. Environment
 references in repository commands, URLs or headers are rejected rather than

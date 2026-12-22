@@ -652,7 +652,7 @@ Besides the configuration files, gptme supports several environment variables to
 
 .. rubric:: API Configuration
 
-- ``LLM_API_TIMEOUT`` - Set the timeout in seconds for LLM API requests (default: 600). Must be a valid numeric string (e.g., "600", "1800"). Useful for local LLMs that may take longer to respond.
+- ``LLM_API_TIMEOUT`` - Set the timeout in seconds for LLM API requests (default: 600). Must be a positive number of seconds (e.g., "600", "1800"); ``0``, negative values and ``nan`` are rejected at startup, and ``inf`` disables the timeout. Useful for local LLMs that may take longer to respond.
 - ``ANTHROPIC_BASE_URL`` - Override the Anthropic API host (shell or ``[env]`` in config). Does not prefix the model name. ``LLM_PROXY_URL`` wins when both are set, and prefixes ``anthropic/`` for generic proxies.
 - ``LLM_PROXY_URL`` - Send requests for supported providers through an LLM proxy. See :ref:`endpoint-overrides` for which providers honour it.
 - ``LLM_PROXY_API_KEY`` - API key for the proxy. When set, gptme sends it instead of the provider's own key (``OPENAI_API_KEY``, ``ANTHROPIC_API_KEY``, ...).
@@ -727,7 +727,9 @@ itself. The budget is not enforced as a hard limit: a run that never calls
 conversations) and subagents (thread or subprocess mode) are never pushed back,
 even when they inherit the variable, so a human or a delegated task can finish. Pushback
 needs the session log to record its attempts; when none is available it is
-skipped.
+skipped. An unparseable ``GPTME_PERSIST`` (for example ``soon``) is ignored with
+a warning so it cannot break unrelated commands; ``--persist`` on the command
+line still rejects a bad duration.
 
 .. rubric:: CLI Options via Environment Variables
 

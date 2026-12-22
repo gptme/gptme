@@ -184,9 +184,12 @@ def _lenient_load(raw: str) -> dict[str, Any]:
 def parse_frontmatter(raw: str, *, strict: bool = False) -> dict[str, Any]:
     import yaml  # fmt: skip
 
+    from ..util.frontmatter_yaml import load_frontmatter_yaml  # fmt: skip
+
     try:
-        loaded = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
+        # PyYAML raises ValueError for impossible dates such as 2026-02-30
+        loaded = yaml.safe_load(raw) if strict else load_frontmatter_yaml(raw)
+    except (yaml.YAMLError, ValueError) as exc:
         if strict:
             raise MemoryFrontmatterError(f"invalid YAML: {exc}") from exc
         return _lenient_load(raw)

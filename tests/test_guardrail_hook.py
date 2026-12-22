@@ -1111,6 +1111,15 @@ class TestFileToolSecretPaths:
         assert _is_secret_path("/proc/self/environ", Path("/proc"))
         assert _is_secret_path("/etc/ssh/sshd_config", Path("/etc/ssh"))
 
+    @pytest.mark.parametrize(
+        "path",
+        ["~/.config/gh/hosts.yml", "~/.config/hub", "~/.cargo/credentials.toml"],
+    )
+    def test_cli_token_files_are_secret(self, path):
+        from gptme.hooks.guardrails import _is_secret_path
+
+        assert _is_secret_path(path)
+
     def test_deleted_cwd_does_not_break_the_guard(self, tmp_path, monkeypatch):
         """A removed process cwd must not raise out of the hook."""
         from gptme.hooks.guardrails import guardrail_hook

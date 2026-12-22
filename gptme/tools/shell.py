@@ -376,6 +376,7 @@ def examples(tool_format):
         ).to_output(tool_format)
     }
 
+{{% if tools: jobs, ipython %}}
 #### Long-running commands become background jobs
 
 > User: run the training script
@@ -411,6 +412,7 @@ def examples(tool_format):
 > epoch 10/10 loss=0.107
 > saved model.pt
 > ```
+{{% endif %}}
 """.strip()
 
 

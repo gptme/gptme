@@ -46,6 +46,24 @@ describe('buildStepRoles', () => {
     }
   });
 
+  it('summarizes a bare plugin tool name matched by a following tool-result call_id', () => {
+    const content = '@feedback-extra(call_plugin_1): {"rating":5}';
+    const roles = buildStepRoles(
+      [
+        msg('user', 'go'),
+        msg('assistant', content),
+        { role: 'system', content: 'recorded', call_id: 'call_plugin_1' },
+        msg('assistant', 'done'),
+      ],
+      neverHidden
+    );
+    const start = roles.get(1);
+    expect(start?.type).toBe('group-start');
+    if (start?.type === 'group-start') {
+      expect(start.steps?.map((step) => step.tool)).toEqual(['feedback-extra']);
+    }
+  });
+
   it('keeps native MCP payloads whose kwargs are only url/input', () => {
     const content = '@goldfish.navigate(call_1): {"url":"https://gptme.org"}';
     const roles = buildStepRoles(
@@ -548,6 +566,7 @@ describe('groupMemberIndices', () => {
       10
     );
     expect(groupMemberIndices(roles)).toEqual({ 11: [11, 12, 13, 14] });
+    expect(roles.get(11)).toMatchObject({ responseIndex: 15 });
   });
 
   it('accepts the plain-record form stored in the step-roles observable', () => {
