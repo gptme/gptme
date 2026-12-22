@@ -234,7 +234,7 @@ def _logical_statements(code_lines: list[str]) -> list[tuple[str, list[int]]]:
 
 
 _CREDENTIAL_MARKER = (
-    r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
+    r"(?:\.ssh|\.gnupg|\.netrc|\.env(?!\.(?:example|sample|template|dist|default))|"
     r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
 )
 # How many levels of *closed* nested groups the matcher can cross. At the
