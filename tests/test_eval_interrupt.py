@@ -372,6 +372,28 @@ def test_ctrl_c_after_unwinding_does_not_cancel_a_pending_sigterm():
     exit_.assert_called_once_with(128 + signal.SIGTERM)
 
 
+def test_repeated_ctrl_c_while_unwinding_is_ignored():
+    """A second SIGINT during the eval's cleanup must not raise again."""
+    import signal
+
+    with (
+        patch.object(eval_run, "_in_eval", True),
+        patch.object(eval_run, "_unwinding", True),
+    ):
+        assert eval_run._on_worker_sigint(signal.SIGINT, None) is None
+
+
+def test_stop_process_kills_a_worker_that_ignores_terminate():
+    process = Mock()
+    process.is_alive.return_value = True
+
+    assert eval_run._stop_process(process, grace_period=0) is False
+
+    process.terminate.assert_called_once_with()
+    process.kill.assert_called_once_with()
+    assert process.join.call_count == 2
+
+
 def test_ctrl_c_during_submission_keeps_finished_results(tmp_path):
     """Ctrl-C while later evals are still being submitted must not skip
     ``write_results``: workers already finished the first one (gptme/gptme#6815).
