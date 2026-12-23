@@ -546,7 +546,13 @@ class ChatConfig:
                         f"Could not create workspace dir {workspace} (permission denied); "
                         "log dir may be owned by another user"
                     )
-            return cls(_logdir=path, workspace=workspace.resolve())
+            try:
+                workspace = workspace.resolve()
+            except RuntimeError:
+                # Symlink loop on Python < 3.13; keep the path as given, which is
+                # what resolve() returns on later versions.
+                pass
+            return cls(_logdir=path, workspace=workspace)
         try:
             # `_read_config_text` decodes as UTF-8 per the TOML spec, with a
             # fallback for configs an older gptme wrote in the platform encoding.

@@ -42,7 +42,7 @@ except ImportError:  # pragma: no cover - POSIX
 
 from .._providers import PROVIDERS
 from ..context.config import parse_context_budget as _parse_context_budget
-from ..util import path_with_tilde
+from ..util import path_with_tilde, resolve_path
 from ._plugins_migration import warn_legacy_empty_enabled
 from .models import (
     ContextConfig,
@@ -1260,7 +1260,7 @@ def _config_write_lock(path: str | Path) -> Iterator[None]:
     config (e.g. a dotfiles symlink) shares it. Re-entrant within one thread;
     other threads and processes wait.
     """
-    target = Path(path).resolve()
+    target = resolve_path(path)
     held: set[str] = _held_config_locks.__dict__.setdefault("paths", set())
     if str(target) in held:
         yield
@@ -1414,7 +1414,7 @@ def _write_config_text(path: str | Path, text: str, *, exclusive: bool = False) 
     With ``exclusive``, the file is only created if absent; returns False (and
     writes nothing) when it already exists.
     """
-    target = Path(path).resolve()
+    target = resolve_path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     # A symlinked config.local.toml is private whatever its target is called.
     private = _is_private_config(Path(path)) or _is_private_config(target)
@@ -1546,7 +1546,7 @@ def _initial_config_data(path: str) -> dict[str, Any]:
     freeze users on old code defaults. The local override layer and a main
     config beneath a pre-existing runtime layer always start empty.
     """
-    if _is_private_config(Path(path)) or _is_private_config(Path(path).resolve()):
+    if _is_private_config(Path(path)) or _is_private_config(resolve_path(path)):
         return {}
     if get_user_config_runtime_path(path).exists():
         return {}
