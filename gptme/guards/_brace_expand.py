@@ -56,19 +56,15 @@ class _Unverifiable(Exception):
     """The word has a brace list that is not written out."""
 
 
-def _has_open_alternation(word: str) -> bool:
-    """True if ``word`` ends inside a brace list that already has a comma."""
+def _ends_inside_list(word: str) -> bool:
+    """True if ``word`` ends inside a brace group it opened and did not close."""
     depth = 0
-    comma = False
     for atom in _ATOM.findall(word):
         if atom == "{":
             depth += 1
         elif atom == "}" and depth:
             depth -= 1
-            comma = comma and depth > 0
-        elif atom == "," and depth:
-            comma = True
-    return depth > 0 and comma
+    return depth > 0
 
 
 def _expand_range(body: str, limit: int) -> list[str] | None:
@@ -161,11 +157,12 @@ def expand_braces(cmd: str) -> tuple[str, str | None]:
         if "}" not in word:
             # Bash reads a list through a whole `$(...)`, but the word ends early
             # here when the substitution has parens or quotes the pattern cannot
-            # follow (`$((1+(2*3)))`, `$(echo ")")`, a case pattern). An open
-            # list cut short by one is not written out, so refuse it if path-shaped.
+            # follow (`$((1+(2*3)))`, `$(echo ")")`, a case pattern), whether it
+            # is the first alternative or a later one. An open list cut short by
+            # one is not written out, so refuse it if path-shaped.
             if (
                 _PATH_SHAPED.search(word)
-                and _has_open_alternation(word)
+                and _ends_inside_list(word)
                 and (
                     "$(" in word
                     or "`" in word

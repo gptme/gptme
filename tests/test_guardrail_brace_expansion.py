@@ -149,6 +149,10 @@ def test_refuses_expanded_link_to_secret(operand: str, linked: Path) -> None:
         "cat ~/.{aws,$(case a in a) echo y;; esac)}/config",
         'echo "$(cat ~/.{aws,$((1+(2*3)))}/config)"',
         "cat ~/.{aws,`echo x y`}/config",
+        # ... as the first alternative
+        "cat ~/.{$((1+(2*3))),aws}/config",
+        'cat ~/.{$(echo ")"),aws}/config',
+        'echo "$(cat ~/.{$((1+(2*3))),aws}/config)"',
         # Over budget
         f"cat ./dir/{{1..{MAX_BRACE_WORDS + 1}}}.txt",
         "cat ~/{a..z}{a..z}{a..z}/config",
