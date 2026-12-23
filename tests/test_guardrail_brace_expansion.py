@@ -82,6 +82,12 @@ def test_confirmation_boundary(
         "echo $(echo ')'; cat ~/.{aws,x}/config)",
         "echo $(echo \\); cat ~/.{aws,x}/config)",
         'echo $(echo "$(echo ")")"; cat ~/.{aws,x}/config)',
+        # A quote or backtick inside single quotes is literal, so it neither
+        # pairs with a later backtick nor hides the substitution that follows
+        "echo 'x`'; echo `cat ~/.{aws,x}/config`",
+        "echo 'it'\\''s `'; echo `cat ~/.{aws,x}/config`",
+        "echo '$(' ; echo $(cat ~/.{aws,x}/config)",
+        'echo "it\'s `cat ~/.{aws,x}/config`"',
     ],
 )
 def test_refuses_expanded_secret_path(cmd: str, tmp_path: Path) -> None:
@@ -153,6 +159,9 @@ def test_refuses_unverifiable_word(cmd: str, tmp_path: Path) -> None:
         "echo `uname -s`",
         'cat "$(printf %s config)"',
         'echo "$(echo ")")" ~/notes.{md,txt}',
+        # Single-quoted text is literal: bash only prints it
+        "echo '$(cat ~/.{aws,x}/config)'",
+        "echo '`cat ~/.{aws,x}/config`'",
     ],
 )
 def test_allows_benign_command(cmd: str, linked: Path) -> None:

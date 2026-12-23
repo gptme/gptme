@@ -389,10 +389,19 @@ def _substitution_bodies(cmd: str) -> list[str]:
     """
     bodies: list[str] = []
     index = 0
+    in_double = False
     while index < len(cmd):
         char = cmd[index]
         if char == "\\":
             index += 2
+        elif char == "'" and not in_double:
+            # Single-quoted text is literal, so a backtick or ``$(`` inside it
+            # starts nothing. An unclosed quote is read as a plain character.
+            close = cmd.find("'", index + 1)
+            index = close + 1 if close >= 0 else index + 1
+        elif char == '"':
+            in_double = not in_double
+            index += 1
         elif cmd.startswith("$(", index):
             end = _substitution_end(cmd, index + 2)
             if end < 0:
@@ -401,8 +410,10 @@ def _substitution_bodies(cmd: str) -> list[str]:
             bodies.append(cmd[index + 2 : end])
             index = end + 1
         elif char == "`":
-            end = cmd.find("`", index + 1)
-            if end < 0:
+            end = index + 1
+            while end < len(cmd) and cmd[end] != "`":
+                end += 2 if cmd[end] == "\\" else 1
+            if end >= len(cmd):
                 index += 1
                 continue
             bodies.append(cmd[index + 1 : end])
