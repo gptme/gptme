@@ -18,38 +18,44 @@ _eval_main_module = importlib.import_module("gptme.eval.main")
 
 
 @pytest.mark.parametrize(
-    ("loop_ctrl_c", "second_ctrl_c", "broken_consumed"),
+    ("loop_ctrl_c", "second_ctrl_c", "consumed_before_ctrl_c"),
     [
-        (True, False, False),
+        (True, False, None),
         # Ctrl-C only lands in the executor's shutdown, outside the handler.
-        (False, True, False),
+        (False, True, None),
         # A second Ctrl-C lands in the shutdown after the handler already ran.
-        (True, True, False),
+        (True, True, None),
         # as_completed handed over a BrokenProcessPool future before the interrupt.
-        (True, False, True),
+        (True, False, "broken"),
+        # as_completed handed over a prefetched eval that a worker hit by Ctrl-C
+        # skipped, before the parent's own KeyboardInterrupt (gptme/gptme#6809).
+        (True, False, "skipped"),
     ],
 )
 def test_run_evals_interrupt_keeps_finished_results(
-    tmp_path, loop_ctrl_c, second_ctrl_c, broken_consumed
+    tmp_path, loop_ctrl_c, second_ctrl_c, consumed_before_ctrl_c
 ):
     """Ctrl-C mid-run returns the evals that finished (gptme/gptme#5902).
 
     One eval finished, one was running (its worker got the same SIGINT), one
-    was still queued, one failed with a broken pool. Only the finished one is a result.
+    was still queued, one failed with a broken pool, one was prefetched and
+    skipped after the interrupt. Only the finished one is a result.
     """
 
     class FakeFuture:
         """``running`` futures cannot be cancelled; on interrupt they finish
         with the worker's KeyboardInterrupt, as ProcessPoolExecutor reports it."""
 
-        def __init__(self, result: EvalResult, running: bool, broken: bool = False):
+        def __init__(
+            self, result: EvalResult, running: bool, error: Exception | None = None
+        ):
             self._result = result
             self._running = running
-            self._broken = broken
+            self._error = error
             self._cancelled = False
 
         def cancel(self):
-            if self._running or self._broken:
+            if self._running or self._error:
                 return False
             self._cancelled = True
             return True
@@ -58,18 +64,18 @@ def test_run_evals_interrupt_keeps_finished_results(
             return self._cancelled
 
         def done(self):
-            return self._cancelled or self._running or self._broken
+            return self._cancelled or self._running or self._error is not None
 
         def exception(self, timeout=None):
-            if self._broken:
-                return BrokenProcessPool("idle worker killed by SIGINT")
+            if self._error:
+                return self._error
             return KeyboardInterrupt() if self._running else None
 
         def result(self, timeout=None):
             if self._cancelled:
                 raise CancelledError
-            if self._broken:
-                raise self.exception()
+            if self._error:
+                raise self._error
             if self._running:
                 raise KeyboardInterrupt
             return self._result
@@ -87,6 +93,10 @@ def test_run_evals_interrupt_keeps_finished_results(
             return False
 
         def submit(self, fn, test, agent, *args, **kwargs) -> FakeFuture:
+            errors: dict[str, Exception] = {
+                "broken": BrokenProcessPool("idle worker killed by SIGINT"),
+                "skipped": eval_run._SkippedAfterInterrupt(),
+            }
             return FakeFuture(
                 EvalResult(
                     name=test["name"],
@@ -101,13 +111,13 @@ def test_run_evals_interrupt_keeps_finished_results(
                     workspace_dir=agent.workspace_dir,
                 ),
                 running=test["name"] == "running",
-                broken=test["name"] == "broken",
+                error=errors.get(test["name"]),
             )
 
     def fake_as_completed(futures, timeout):
         yield futures[0]
-        if broken_consumed:
-            yield futures[3]
+        if consumed_before_ctrl_c:
+            yield futures[[e["name"] for e in evals].index(consumed_before_ctrl_c)]
         if loop_ctrl_c:
             raise KeyboardInterrupt
 
@@ -116,6 +126,7 @@ def test_run_evals_interrupt_keeps_finished_results(
         {"name": "running", "files": {}, "run": "", "prompt": "", "expect": {}},
         {"name": "queued", "files": {}, "run": "", "prompt": "", "expect": {}},
         {"name": "broken", "files": {}, "run": "", "prompt": "", "expect": {}},
+        {"name": "skipped", "files": {}, "run": "", "prompt": "", "expect": {}},
     ]
     model_config = ModelConfig(model="fake/model", tool_format="markdown")
     agent = SimpleNamespace(log_dir=tmp_path, workspace_dir=tmp_path)
@@ -276,3 +287,105 @@ def test_terminated_worker_runs_execute_cleanup(tmp_path):
         while not cleaned.exists() and time.time() < deadline:
             time.sleep(0.05)
     assert cleaned.read_text() == "ok"
+
+
+def test_ctrl_c_during_submission_keeps_finished_results(tmp_path):
+    """Ctrl-C while later evals are still being submitted must not skip
+    ``write_results``: workers already finished the first one (gptme/gptme#6815).
+
+    The first eval is submitted and still running when the second ``GPTMe``
+    construction (the parent building the next agent) is hit by Ctrl-C; it
+    finishes while the executor shuts down, and must still be recorded.
+    """
+    from concurrent.futures import Future
+
+    class FakeExecutor:
+        def __init__(self, max_workers, **kwargs):
+            self.pending: list[tuple[Future, EvalResult]] = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            # Shutdown waits for running work, so it finishes only now.
+            for future, result in self.pending:
+                future.set_result(result)
+            return False
+
+        def submit(self, fn, test, agent, *args, **kwargs) -> Future:
+            future: Future = Future()
+            future.set_running_or_notify_cancel()
+            self.pending.append(
+                (
+                    future,
+                    EvalResult(
+                        name=test["name"],
+                        status="success",
+                        results=[CaseResult(name="ok", passed=True, duration=0.0)],
+                        timings={"gen": 0.0, "run": 0.0, "eval": 0.0},
+                        gen_stdout="",
+                        gen_stderr="",
+                        run_stdout="",
+                        run_stderr="",
+                        log_dir=agent.log_dir,
+                        workspace_dir=agent.workspace_dir,
+                    ),
+                )
+            )
+            return future
+
+    evals: list[EvalSpec] = [
+        {"name": name, "files": {}, "run": "", "prompt": "", "expect": {}}
+        for name in ("done", "interrupted-while-submitting", "never-submitted")
+    ]
+    model_config = ModelConfig(model="fake/model", tool_format="markdown")
+    agent = SimpleNamespace(log_dir=tmp_path, workspace_dir=tmp_path)
+
+    with (
+        patch("gptme.eval.run.ProcessPoolExecutor", FakeExecutor),
+        patch("gptme.eval.run.tqdm", side_effect=lambda iterable, **kwargs: iterable),
+        patch("gptme.eval.run.GPTMe", side_effect=[agent, KeyboardInterrupt]),
+        patch("gptme.eval.run.is_claude_code_model", return_value=False),
+        patch("gptme.eval.run.load_pass_rate_data", return_value=None),
+        patch(
+            "gptme.eval.run.apply_gate",
+            side_effect=lambda model, eval_name, no_lessons, data: (
+                no_lessons,
+                "default",
+            ),
+        ),
+        patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
+        pytest.raises(EvalInterrupted) as ei,
+    ):
+        run_evals(evals=evals, model_configs=[model_config], timeout=1, parallel=2)
+
+    results = ei.value.results[model_config]
+    assert [(r.name, r.status) for r in results] == [("done", "success")]
+
+
+def test_skip_is_raised_before_execute_runs():
+    """``_SkippedAfterInterrupt`` is the worker's first statement, so a row it
+    produced never had a started eval; a failure inside ``execute`` is not one."""
+    import multiprocessing
+
+    event = multiprocessing.Event()
+    started: list[str] = []
+
+    def failing_execute(test, *args, **kwargs):
+        started.append(test["name"])
+        raise RuntimeError("eval blew up mid-run")
+
+    eval_run._init_worker(event)
+    try:
+        event.set()
+        with patch.object(eval_run, "execute", failing_execute):
+            with pytest.raises(eval_run._SkippedAfterInterrupt):
+                eval_run._run_eval_worker({"name": "skipped"}, None)
+            assert started == []
+
+            event.clear()
+            with pytest.raises(RuntimeError):
+                eval_run._run_eval_worker({"name": "ran"}, None)
+            assert started == ["ran"]
+    finally:
+        eval_run._interrupt_event = None
