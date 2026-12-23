@@ -2357,8 +2357,8 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
                                 f"The scan of {ep_name!r} exceeded its fixed work "
                                 "budget, so its source was not fully inspected; "
                                 "there is no setting to raise the budget. Reduce "
-                                "repeated open(/write( calls in the package, or "
-                                "remove it"
+                                "the repetitive code at the file and line in the "
+                                "details, or remove it"
                             )
                             if all(
                                 finding.category == "scan-budget"

@@ -84,8 +84,8 @@ def _discover_entrypoint_plugins_cached(
                         "Skipping plugin %r: %s. The scan could not finish within "
                         "its fixed work budget, so the plugin is not loaded; there "
                         "is no setting to raise the budget or trust the plugin. "
-                        "Reduce repeated open(/write( calls in its source, or "
-                        "uninstall the package",
+                        "Reduce the repetitive code at the file and line the "
+                        "finding names, or uninstall the package",
                         ep.name,
                         blocked,
                     )

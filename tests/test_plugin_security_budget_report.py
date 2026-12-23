@@ -158,3 +158,41 @@ def test_real_finding_keeps_the_audit_message(tmp_path, monkeypatch, caplog):
     hit = [r for r in doctor._check_plugins(verbose=False) if r.name == "Plugin: pkg"]
     assert hit and "work budget" not in (hit[0].fix_hint or "")
     assert "Remove or audit" in (hit[0].fix_hint or "")
+
+
+def test_budget_advice_does_not_name_calls_the_plugin_may_not_use(
+    tmp_path, monkeypatch, caplog
+):
+    """Exhaustion through a non-open( pattern must not be told to trim open( calls."""
+    import logging
+
+    from gptme.cli import doctor
+    from gptme.plugins import entrypoints
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        'payload = "' + "subprocess.run(" * 20_000 + '"\n', encoding="utf-8"
+    )
+    ep = _ep("pkg", _dist(tmp_path, ["pkg/__init__.py"]))
+    monkeypatch.setattr(entrypoints, "entry_points", lambda group=None: [ep])
+    monkeypatch.setattr(
+        "importlib.metadata.entry_points", lambda group=None: [ep], raising=False
+    )
+    entrypoints.clear_entrypoint_cache()
+    try:
+        with caplog.at_level(logging.WARNING, logger="gptme.plugins.entrypoints"):
+            assert entrypoints.discover_entrypoint_plugins() == ()
+    finally:
+        entrypoints.clear_entrypoint_cache()
+    warning = next(
+        r.getMessage()
+        for r in caplog.records
+        if "Skipping plugin 'pkg'" in r.getMessage()
+    )
+    assert "[scan-budget]" in warning and "fixed work budget" in warning
+    assert "open(" not in warning.split("fixed work budget", 1)[1]
+
+    hit = [r for r in doctor._check_plugins(verbose=False) if r.name == "Plugin: pkg"]
+    assert hit and "work budget" in (hit[0].fix_hint or "")
+    assert "open(" not in (hit[0].fix_hint or "")
