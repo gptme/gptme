@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import errno
 import json
 import logging
 import os
@@ -247,3 +248,57 @@ def test_denial_overwrites_earlier_approval_when_config_dir_is_read_only(
 
     assert is_trusted(h, ws) is False
     assert _is_denied(h, ws) is True
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 0555 does not block writes on Windows or for root",
+)
+def test_approval_persists_when_config_dir_is_read_only(tmp_path, monkeypatch):
+    """An approval is written in place too when the dir blocks the atomic rename."""
+    db_dir = tmp_path / "cfg" / "gptme"
+    db_dir.mkdir(parents=True)
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    monkeypatch.setattr(
+        trust_mod, "_trust_db_path", lambda: db_dir / "project-trust.toml"
+    )
+
+    h = compute_shell_hash("echo hi", [])
+    h_other = compute_shell_hash("echo other", [])
+    _record(h_other, approved=True, workspace=ws)  # creates the file
+
+    db_dir.chmod(0o555)
+    try:
+        _record(h, approved=True, workspace=ws)
+    finally:
+        db_dir.chmod(0o755)
+
+    assert is_trusted(h, ws) is True
+    assert is_trusted(h_other, ws) is True
+
+
+def test_torn_in_place_write_fails_closed(tmp_path, monkeypatch):
+    """A write cut off mid-way must not leave valid TOML with a stale approval."""
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    db = tmp_path / "project-trust.toml"
+    monkeypatch.setattr(trust_mod, "_trust_db_path", lambda: db)
+
+    h = compute_shell_hash("echo hi", [])
+    _record(h, approved=True, workspace=ws)
+    assert is_trusted(h, ws) is True
+
+    # The denial's in-place write dies right after the body is on disk, before
+    # the first byte is restored.
+    def _die(fd: int) -> None:
+        raise OSError(errno.EIO, "simulated crash")
+
+    monkeypatch.setattr(trust_mod.os, "fsync", _die)
+    with pytest.raises(OSError, match="simulated crash"):
+        trust_mod._write_in_place(db, "[workspaces]\n")
+    monkeypatch.undo()
+    monkeypatch.setattr(trust_mod, "_trust_db_path", lambda: db)
+
+    assert is_trusted(h, ws) is False
+    assert _is_denied(h, ws) is False  # no db content survives to be misread

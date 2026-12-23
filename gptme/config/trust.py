@@ -251,32 +251,55 @@ def _log_save_failure(p: Path, exc: Exception, *, records_denial: bool) -> None:
         logger.warning("Could not write project trust db %s: %s", p, exc)
 
 
-def _publish(p: Path, text: str, *, records_denial: bool) -> None:
-    """Atomically replace the trust db; for a denial, fall back to an in-place write.
+def _write_in_place(p: Path, text: str) -> None:
+    """Overwrite *p* in place so that a torn write is never a valid, partial db.
+
+    A plain truncate-and-write can be cut off at a table boundary, leaving valid
+    TOML that holds an earlier approval but not the later denial that overrides
+    it. So the file is written with its first byte replaced by NUL, which TOML
+    rejects (and ``_load_db`` then reads as an empty db, which fails closed),
+    flushed to disk, and only then given its real first byte back.
+    """
+    data = text.encode("utf-8")
+    if not data:
+        p.write_bytes(data)
+        return
+    with open(p, "r+b" if p.exists() else "w+b") as f:
+        f.truncate(0)
+        f.write(b"\x00" + data[1:])
+        f.flush()
+        os.fsync(f.fileno())
+        f.seek(0)
+        f.write(data[:1])
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _publish(p: Path, text: str) -> None:
+    """Atomically replace the trust db, falling back to an in-place write.
 
     The atomic write stages a temp file beside the db and renames it over, which
     needs write access to the directory (and a file that is not bind-mounted on
     its own). An in-place write needs only the file. When the file is writable but
-    the rename is refused, a *denial* is still written in place: dropping it would
-    leave an earlier approval standing for the next unattended run. A torn
-    in-place write is acceptable here because a malformed db fails closed.
+    the rename is refused, the db is written in place: dropping a denial would
+    leave an earlier approval standing for the next unattended run, and dropping
+    an approval would make every run ask again. The in-place write is poisoned
+    until complete (see ``_write_in_place``), so a torn write fails closed.
     """
     from .user import _write_config_text
 
     try:
         _write_config_text(p, text)
     except OSError as exc:
-        if not records_denial or not (
-            isinstance(exc, PermissionError) or exc.errno == errno.EBUSY
-        ):
+        if not (isinstance(exc, PermissionError) or exc.errno == errno.EBUSY):
             raise
         logger.warning(
             "Could not atomically replace project trust db %s (%s); writing "
-            "your denial in place.",
+            "it in place.",
             p,
             exc,
         )
-        p.write_text(text, encoding="utf-8")
+        _write_in_place(p, text)
 
 
 def _save_db(db: dict, *, records_denial: bool = False) -> None:
@@ -315,12 +338,12 @@ def _save_db(db: dict, *, records_denial: bool = False) -> None:
                 p,
                 exc,
             )
-            _publish(p, tomlkit.dumps(db), records_denial=records_denial)
+            _publish(p, tomlkit.dumps(db))
             # The file is UTF-8 now; there are no unpreserved bytes left to
             # protect, so later saves in this process need not retry the backup.
             _encoding_unverified.discard(str(p.resolve()))
             return
-        _publish(p, tomlkit.dumps(db), records_denial=records_denial)
+        _publish(p, tomlkit.dumps(db))
     except Exception as exc:
         _log_save_failure(p, exc, records_denial=records_denial)
 
