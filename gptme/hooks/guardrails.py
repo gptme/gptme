@@ -541,22 +541,26 @@ def _magic_runner_args(call: ast.Call, func: ast.Attribute) -> list[str]:
     return texts
 
 
-def _python_import_aliases(tree: ast.AST) -> dict[str, str]:
-    """Names a cell binds to a shell-runner module or function, by import.
+def _python_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
+    """Every shell-runner module or function a cell may bind a name to, by import.
 
-    ``import subprocess as sp`` maps ``sp`` to ``subprocess``; ``from os import
-    system`` maps ``system`` to ``os.system``. A later rebinding is not tracked:
-    resolving it anyway can only make the check stricter.
+    ``import subprocess as sp`` maps ``sp`` to ``{"subprocess"}``; ``from os import
+    system`` maps ``system`` to ``{"os.system"}``. A name keeps all its bindings,
+    and ``_call_qualnames`` also keeps the name itself, so a rebinding later in
+    the cell (``from os import path as subprocess``) adds a reading of an earlier
+    call instead of replacing it.
     """
-    aliases: dict[str, str] = {}
+    aliases: dict[str, set[str]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 if a.asname and a.name in _PYTHON_SHELL_MODULES:
-                    aliases[a.asname] = a.name
+                    aliases.setdefault(a.asname, set()).add(a.name)
         elif isinstance(node, ast.ImportFrom) and node.module in _PYTHON_SHELL_MODULES:
             for a in node.names:
-                aliases[a.asname or a.name] = f"{node.module}.{a.name}"
+                aliases.setdefault(a.asname or a.name, set()).add(
+                    f"{node.module}.{a.name}"
+                )
     return aliases
 
 
@@ -577,17 +581,20 @@ def _imported_module(node: ast.expr) -> str | None:
     )
 
 
-def _call_qualname(func: ast.expr, aliases: dict[str, str]) -> str | None:
-    """``module.function`` for a call target, through the cell's import aliases."""
+def _call_qualnames(func: ast.expr, aliases: dict[str, set[str]]) -> list[str]:
+    """``module.function`` readings of a call target, through the cell's import
+    aliases. The unaliased name is always one of them, since an import later in
+    the cell does not change what an earlier call resolved to."""
     if isinstance(func, ast.Name):
-        return aliases.get(func.id)
+        return sorted(aliases.get(func.id, ()))
     if not isinstance(func, ast.Attribute):
-        return None
+        return []
     if isinstance(func.value, ast.Name):
-        module: str | None = aliases.get(func.value.id, func.value.id)
+        modules: set[str] = {func.value.id, *aliases.get(func.value.id, ())}
     else:
         module = _imported_module(func.value)
-    return f"{module}.{func.attr}" if module else None
+        modules = {module} if module else set()
+    return sorted(f"{m}.{func.attr}" for m in modules)
 
 
 def _positional_args(call: ast.Call) -> list[ast.expr]:
@@ -602,7 +609,7 @@ def _positional_args(call: ast.Call) -> list[ast.expr]:
 
 
 def _python_shell_call_text(
-    call: ast.Call, aliases: dict[str, str] | None = None
+    call: ast.Call, aliases: dict[str, set[str]] | None = None
 ) -> str | None:
     """The command of ``os.system("...")``-style calls, if it is a literal."""
     func = call.func
@@ -611,10 +618,14 @@ def _python_shell_call_text(
     if isinstance(func, ast.Attribute) and func.attr in _IPYTHON_SHELL_CALLS:
         start, variadic = 0, False
     else:
-        spec = _PYTHON_SHELL_CALLS.get(_call_qualname(func, aliases or {}) or "")
-        if spec is None:
+        specs = [
+            _PYTHON_SHELL_CALLS[q]
+            for q in _call_qualnames(func, aliases or {})
+            if q in _PYTHON_SHELL_CALLS
+        ]
+        if not specs:
             return None
-        start, variadic = spec
+        start, variadic = specs[0]
     args = _positional_args(call)
     if len(args) > start:
         # A positional argument wins, because that is the one the call binds.
@@ -659,7 +670,7 @@ def _ipython_magic_block_reason(
     call: ast.Call,
     workspace: Path | None,
     depth: int,
-    aliases: dict[str, str] | None = None,
+    aliases: dict[str, set[str]] | None = None,
 ) -> str | None:
     """Reason for an IPython-transformed ``get_ipython().<call>(...)`` node,
     or for a Python call that hands a literal string to a shell."""

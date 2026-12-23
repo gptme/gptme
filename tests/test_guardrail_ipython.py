@@ -77,6 +77,11 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'from subprocess import run as r; r("cat ~/.netrc", shell=True)',
         '__import__("subprocess").run("cat ~/.netrc", shell=True)',
         'import importlib; importlib.import_module("os").popen("cat ~/.netrc")',
+        # a later import binding the same name does not unhide the earlier call
+        'import os; os.system("cat ~/.netrc")\nfrom subprocess import os',
+        'import subprocess as sp; sp.run("cat ~/.netrc", shell=True)\nfrom os import getcwd as sp',
+        'import subprocess; subprocess.run("cat ~/.netrc", shell=True)\nfrom os import path as subprocess',
+        'from os import system; system("cat ~/.netrc")\nfrom subprocess import run as system',
         # a command spelled as bytes, a placeholder-free f-string, or ``*[...]``
         'import os; os.system(f"cat ~/.netrc")',
         'import os; os.system(b"cat ~/.netrc")',
