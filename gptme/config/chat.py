@@ -689,7 +689,7 @@ class ChatConfig:
                 # Python 3.11/3.12 raise for symlink loops even in non-strict
                 # mode. A broken old link must not prevent selecting a new one.
                 linked_workspace = None
-            if linked_workspace == self.workspace.resolve():
+            if linked_workspace == _resolve_workspace(self.workspace):
                 yield
                 return
         if exists and not is_link and workspace_path.is_dir():

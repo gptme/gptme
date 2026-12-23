@@ -4,6 +4,7 @@
 the path on later versions, so an ``except OSError`` around it misses the former.
 """
 
+import contextlib
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,30 @@ def test_new_conversation_with_looping_workspace_loads_and_saves(tmp_path):
 
     config.save()
     assert (tmp_path / "config.toml").exists()
+
+
+def test_resuming_linked_workspace_with_looping_workspace_saves(tmp_path):
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+    old = tmp_path / "old"
+    old.mkdir()
+    (logdir / "workspace").symlink_to(old, target_is_directory=True)
+    config = ChatConfig(_logdir=logdir, workspace=_loop(tmp_path / "loop"))
+
+    config.save()
+
+    assert (logdir / "workspace").readlink() == tmp_path / "loop"
+
+
+def test_chat_config_save_with_looping_config_raises_no_runtimeerror(tmp_path):
+    logdir = tmp_path / "logs"
+    logdir.mkdir()
+    _loop(logdir / "config.toml")
+    config = ChatConfig(_logdir=logdir, workspace=tmp_path)
+
+    # 3.13+ replaces the link, earlier versions report OSError; never RuntimeError.
+    with contextlib.suppress(OSError):
+        config.save()
 
 
 def test_tool_file_raises_valueerror(tmp_path):
