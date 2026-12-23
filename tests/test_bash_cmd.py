@@ -64,8 +64,12 @@ def test_windows_ignores_bash_in_the_working_directory(tmp_path, monkeypatch):
     (tmp_path / "bash.exe").touch()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", rf".;{tmp_path};C:\Windows\System32")
-    found = find_bash()
-    assert found is None or not found.lower().startswith(str(tmp_path).lower())
+    # No installed Git to fall back to: only the planted file and WSL are left.
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "none"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "none"))
+    assert find_bash() is None
+    with pytest.raises(RuntimeError, match="Install Git for Windows"):
+        bash_cmd()
 
 
 @windows_only

@@ -32,8 +32,8 @@ def _find_windows_bash() -> str | None:
         # As in git_cmd: never pick up a binary from the working directory.
         if d and os.path.normcase(os.path.abspath(d)) != cwd
     ]
-    # One directory at a time: on Windows, which() also searches the cwd first
-    # for a bare name, so join the name onto each directory instead.
+    # Not shutil.which(): on Windows it searches the cwd first for a bare name,
+    # whatever ``path`` it is given.
     for directory in dirs:
         candidate = os.path.join(directory, "bash.exe")
         if not _is_wsl_launcher(directory) and os.path.isfile(candidate):
@@ -53,8 +53,9 @@ def _find_windows_bash() -> str | None:
         if root.is_absolute() and os.path.isfile(candidate):
             return candidate
 
-    # Only the WSL launcher is left. It works when a distribution is installed.
-    return shutil.which("bash", path=os.pathsep.join(dirs))
+    # Not the WSL launcher, even with a distribution installed: it reports
+    # directories as /mnt/c/..., which the shell tool cannot use.
+    return None
 
 
 def find_bash() -> str | None:
@@ -66,6 +67,12 @@ def find_bash() -> str | None:
 
 def bash_cmd() -> str:
     """Return the argv[0] that starts bash."""
-    if sys.platform == "win32":
-        return _find_windows_bash() or "bash"
-    return "bash"
+    if sys.platform != "win32":
+        return "bash"
+    if bash := _find_windows_bash():
+        return bash
+    # Never a bare "bash": CreateProcess would search the working directory.
+    raise RuntimeError(
+        "The shell tool needs bash, and none was found. Install Git for Windows"
+        " (https://git-scm.com/download/win), which includes it."
+    )

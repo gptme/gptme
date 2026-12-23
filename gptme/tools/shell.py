@@ -879,15 +879,9 @@ class ShellSession:
         if getattr(self, "_closed", False):
             return
         if getattr(self, "_starting", False):
-            hint = (
-                " Install Git for Windows (https://git-scm.com/download/win),"
-                " which includes bash."
-                if _is_windows
-                else ""
-            )
             raise RuntimeError(
                 f"bash exited while starting ({_describe_exit_status(status)})"
-                f" and cannot run commands: {self.process.args!r}.{hint}"
+                f" and cannot run commands: {self.process.args!r}"
             )
         logger.warning(
             "Warning: shell process died (%s, %s), restarting",
@@ -1419,7 +1413,8 @@ class ShellSession:
                 'eval "${__gptme_old_debug:-trap - DEBUG}"; unset __gptme_old_debug; '
             )
         # Git Bash's own form (/c/Users/me) is not a path Python can open.
-        pwd = "{ pwd -W 2>/dev/null || pwd -P; }" if _is_windows else "pwd -P"
+        # Cygwin's bash has no ``pwd -W``, but it has cygpath.
+        pwd = "{ pwd -W 2>/dev/null || cygpath -am .; }" if _is_windows else "pwd -P"
         full_command += snapshot_trap
         full_command += f"{command}\n"
         full_command += (
