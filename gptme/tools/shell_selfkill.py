@@ -205,17 +205,51 @@ _POSIX_CLASSES = {
 }
 
 
+def _bracket_to_fnmatch(pattern: str, start: int) -> tuple[str, int] | None:
+    """Read the bracket expression opening at ``pattern[start]``; return its
+    ``fnmatch`` spelling and the index after it, or ``None`` if it never closes
+    (then ``[`` is a literal)."""
+    i = start + 1
+    out = "["
+    if pattern[i : i + 1] in ("!", "^"):
+        out += "!"
+        i += 1
+    first = True
+    while i < len(pattern):
+        if pattern[i] == "]" and not first:
+            return out + "]", i + 1
+        m = _POSIX_CLASS_RE.match(pattern, i)
+        if m:
+            out += (
+                _POSIX_CLASSES.get(m.group(1), "")
+                if m.group(1) is not None
+                else m.group(3)
+            )
+            i = m.end()
+        else:
+            out += "[" if pattern[i] == "[" else pattern[i]
+            i += 1
+        first = False
+    return None
+
+
 def _glob_matches(name: str, pattern: str) -> bool:
     """Whether bash's glob ``pattern`` can match ``name`` (a glob character in
-    the pattern may be quoted, which is read as a glob: that only refuses more)."""
+    the pattern may be quoted, which is read as a glob: that only refuses more).
 
-    def expand(m: re.Match[str]) -> str:
-        if m.group(1) is not None:
-            return _POSIX_CLASSES.get(m.group(1), "")
-        return m.group(3)
-
-    pattern = _POSIX_CLASS_RE.sub(expand, pattern.replace("[^", "[!"))
-    return fnmatch.fnmatchcase(name, pattern)
+    ``[:alpha:]`` is a class only inside a bracket expression (``[[:alpha:]]``);
+    on its own, ``[:i:]`` is the set of ``:`` and ``i``.
+    """
+    out, i = "", 0
+    while i < len(pattern):
+        converted = _bracket_to_fnmatch(pattern, i) if pattern[i] == "[" else None
+        if converted is None:
+            out += pattern[i]
+            i += 1
+        else:
+            text, i = converted
+            out += text
+    return fnmatch.fnmatchcase(name, out)
 
 
 def _is_kill_word(word: str) -> bool:

@@ -386,6 +386,8 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "/bin/k[[=i=]]ll 2",
         "/bin/k[[.i.]]ll 2",
         "/bin/k[![:digit:]]ll 2",
+        "/bin/k[:i:]ll 2",  # a plain set of `:` and `i`, not a class
+        "/bin/ki[:l:]l 2",
         # A glob can spell a wrapper too: `/usr/bin/e?v` is env.
         "/usr/bin/e?v kill 2",
         "/usr/bin/sud? kill 2",
@@ -506,6 +508,7 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill {10..20}",
         "/bin/k?ll 3",
         "/bin/k[[:digit:]]ll 2",
+        "/bin/k[:x:]ll 2",
         "/bin/k[[:upper:]]ll 2",
         "/usr/bin/e?v echo 2",
         "/usr/bin/e?v kill 3",
