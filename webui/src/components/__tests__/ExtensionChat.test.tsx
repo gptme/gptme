@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import ExtensionChat from '../ExtensionChat';
 
 type Listener = (msg: Record<string, unknown>) => void;
@@ -825,6 +825,58 @@ it('offers Reconnect on the same conversation after a final drop while the serve
   expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
   expect(screen.getByRole('textbox')).toBeEnabled();
   expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+});
+
+it('keeps Reconnect after a Run that fails while detached', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('run it');
+
+  const call = { toolId: 't1', title: 'save a.txt', body: '' };
+  await worker({ type: 'TOOL_STATE', pendingTools: [call], runningTools: [], generating: true });
+  // The first drop spends the automatic re-attach; the next one is final.
+  await act(async () => fromDisconnect());
+  await worker({ type: 'TOOL_STATE', pendingTools: [call], runningTools: [], generating: true });
+  await act(async () => fromDisconnect());
+  expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+
+  // The decision fails before anything re-attached: the server is still busy, so
+  // Reconnect must come back instead of leaving the panel stuck.
+  confirmResp = { ok: false, error: 'boom' };
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Run' })));
+  expect(screen.getByText('Error: boom')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+});
+
+it('does not bring Reconnect back for an earlier failure while a later decision is attaching', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('run both');
+
+  const a = { toolId: 'a', title: 'save a.txt', body: '' };
+  const b = { toolId: 'b', title: 'save b.txt', body: '' };
+  await worker({ type: 'TOOL_STATE', pendingTools: [a, b], runningTools: [], generating: true });
+  await act(async () => fromDisconnect());
+  await worker({ type: 'TOOL_STATE', pendingTools: [a, b], runningTools: [], generating: true });
+  await act(async () => fromDisconnect());
+  expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+
+  // `a` is still in flight when `b` succeeds and opens an ATTACH port.
+  let failA: (value: Record<string, unknown>) => void = () => {};
+  confirmResp = new Promise((resolve) => {
+    failA = resolve;
+  });
+  const runIn = (title: string) =>
+    within(screen.getByRole('group', { name: `Approve ${title}` })).getByRole('button', {
+      name: 'Run',
+    });
+  await act(async () => fireEvent.click(runIn('save a.txt')));
+  confirmResp = { ok: true };
+  await act(async () => fireEvent.click(runIn('save b.txt')));
+
+  await act(async () => failA({ ok: false, error: 'boom' }));
+  expect(screen.getByText('Error: boom')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
 });
 
 it('reports a final drop and offers Reconnect when the server is busy but no stream is open', async () => {
