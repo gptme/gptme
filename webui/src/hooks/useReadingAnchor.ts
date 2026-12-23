@@ -270,7 +270,9 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
       // container in the same pass, so the width change would hold that stale
       // bottom and snap a reader at the top down to it (gptme/gptme#6663). Take
       // the new geometry first, as a reader who has not scrolled is not at the bottom.
+      // A streaming reply is different: its reader follows it down, so the bottom stays.
       const leftVacuousBottom = () =>
+        !isStreamingRef.current() &&
         atBottom &&
         scrollHeight - container.clientHeight <= 1 &&
         container.scrollHeight - container.clientHeight > 1 &&
