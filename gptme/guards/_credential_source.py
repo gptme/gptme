@@ -551,11 +551,16 @@ def _printf_string_output(words: list[str]) -> str | None:
                     if not _PLAIN_QUOTED.fullmatch(value):
                         raise _UnrenderableOutputError
                     rendered = _pad_printf(value, flags, width)
+                elif conv in "xXeEfgG":
+                    # Hex digits and float words (`%x` of 14 is `e`, `%f` of
+                    # `inf` is `inf`) are letters: `printf 'print%xnv' 14`
+                    # prints `printenv`. Numeric formatting is not modelled,
+                    # so the output cannot be read; fail closed.
+                    raise _UnrenderableOutputError
                 else:
-                    # A numeric conversion only prints digits and signs, so it
-                    # can never extend a literal word into `printenv`; leave it
-                    # to the conservative fragment readings instead of
-                    # modelling C's numeric formatting.
+                    # `%d %i %o %u` print only digits and signs, so they can
+                    # never extend a literal word into `printenv`; leave them
+                    # to the conservative fragment readings.
                     return None
             result.append(literal + rendered)
             total += len(literal) + len(rendered)

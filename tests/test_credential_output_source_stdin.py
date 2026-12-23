@@ -140,6 +140,10 @@ from gptme.guards._credential_output import credential_output_reason
         "source <(echo $'print''env')",
         "source <(echo $'\\x70rintenv')",
         "source <(echo $'printenv' | cat)",
+        # hex digits and float words are letters: `%x` of 14 prints `e`
+        "source <(printf 'print%xnv' 14)",
+        "source <(printf '%xnv' 14)",
+        "source <(printf 'print%Xnv' 14)",
         # a producer word the guard cannot decode may be any text
         "source <(echo $'\\cé')",
     ],
