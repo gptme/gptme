@@ -483,12 +483,14 @@ def run_evals(
     interrupted = interrupted or pool_guard.interrupted
     if interrupted:
         # Ctrl-C reaches every pool worker. An idle one dies, the executor fails
-        # all pending evals with BrokenProcessPool, and ``as_completed`` may have
-        # handed some of them over before the parent saw KeyboardInterrupt. Those
-        # evals never ran, so drop the "error" rows recorded for them.
+        # all pending evals with BrokenProcessPool; a busy one sets the interrupt
+        # event, so its next prefetched eval raises _SkippedAfterInterrupt.
+        # ``as_completed`` may have handed either over before the parent saw
+        # KeyboardInterrupt. Those evals never ran, so drop the "error" rows
+        # recorded for them (gptme/gptme#6809).
         for future in completed:
             if not future.cancelled() and isinstance(
-                future.exception(), BrokenProcessPool
+                future.exception(), (_SkippedAfterInterrupt, BrokenProcessPool)
             ):
                 config, test, _ = future_to_model_test[future]
                 model_results[config].pop(test["name"], None)
