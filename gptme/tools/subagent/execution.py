@@ -1167,6 +1167,7 @@ def _run_subagent_subprocess(
     writer_lease: BinaryIO | None = None,
     parent_tool_allowlist: list[str] | None = None,
     tools_arg: str | None = None,
+    parent_allow_hosts: list[str] | None = None,
 ) -> subprocess.Popen:
     """Run a subagent in a subprocess for output isolation.
 
@@ -1245,6 +1246,13 @@ def _run_subagent_subprocess(
             else _subprocess_tools_arg(profile_tools, parent_tool_allowlist),
         ]
     )
+
+    # Forward the parent's web host allowlist. The child is a fresh process, so
+    # a list given only on the parent's command line or in its chat config
+    # would not reach it. An empty list joins to "", which the CLI parses as
+    # "block every host"; None leaves the child unrestricted (or on its env).
+    if parent_allow_hosts is not None:
+        cmd.append(f"--allow-hosts={','.join(parent_allow_hosts)}")
 
     # Map context_window/context_mode/context_include to CLI flags.
     if context_window == 0:

@@ -44,6 +44,7 @@ def _without_inprocess_cwd_pin(fn: _F) -> _F:
 
 from ...util.workspace import current_workspace, resolve_in_workspace
 from .. import get_session_allowlist, set_session_allowlist
+from .._url_safety import _get_allow_hosts
 from . import execution as _exec
 from .concurrency import get_slot_sem
 from .control import append_control_op, discard_control_ops
@@ -1062,6 +1063,9 @@ def _spawn_subagent(
         if use_subprocess and not use_acp
         else None
     )
+    # The launcher thread starts with a fresh context, where the host allowlist
+    # reads as None (unrestricted); capture the parent's here.
+    parent_allow_hosts = _get_allow_hosts()
 
     # Preserve the pre-isolation workspace so clarification replies can recreate
     # isolation even when the original workspace was not a Git repository.
@@ -1319,6 +1323,7 @@ def _spawn_subagent(
                     process = _exec._run_subagent_subprocess(
                         tools_arg=tools_arg,
                         parent_tool_allowlist=parent_tool_allowlist,
+                        parent_allow_hosts=parent_allow_hosts,
                         prompt=prompt,
                         logdir=logdir,
                         model=model_name,
@@ -2301,6 +2306,7 @@ def subagent_continue(
         if sa.execution_mode == "subprocess"
         else None
     )
+    parent_allow_hosts = _get_allow_hosts()
 
     # Take the cross-process writer lease BEFORE publishing the new attempt, so a
     # rejected parent never overwrites the active writer's durable metadata or
@@ -2368,6 +2374,7 @@ def subagent_continue(
                     process = _exec._run_subagent_subprocess(
                         tools_arg=tools_arg,
                         parent_tool_allowlist=parent_tool_allowlist,
+                        parent_allow_hosts=parent_allow_hosts,
                         prompt=message,
                         logdir=sa.logdir,
                         model=sa.model,
