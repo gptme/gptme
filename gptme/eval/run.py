@@ -157,12 +157,29 @@ class _WorkerTerminated(BaseException):
 
 
 _in_eval = False
+# The current eval is already unwinding from a stop signal. Raising again would
+# cut ``execute``'s cleanup short and orphan its eval and Manager processes.
+_unwinding = False
+_terminated = False
+
+
+def _on_worker_sigint(signum: int, frame) -> None:
+    global _unwinding
+    if _in_eval:
+        if _unwinding:
+            return
+        _unwinding = True
+    raise KeyboardInterrupt
 
 
 def _on_worker_sigterm(signum: int, frame) -> None:
-    if _in_eval:
+    global _unwinding, _terminated
+    if not _in_eval:
+        os._exit(128 + signum)
+    _terminated = True  # ``_run_eval_worker`` exits once the eval has unwound
+    if not _unwinding:
+        _unwinding = True
         raise _WorkerTerminated
-    os._exit(128 + signum)
 
 
 def _init_worker(event: "MpEvent") -> None:
@@ -173,6 +190,7 @@ def _init_worker(event: "MpEvent") -> None:
         # SIGTERM would skip ``execute``'s ``finally`` and orphan its eval
         # process group, which keeps making paid model calls.
         signal.signal(signal.SIGTERM, _on_worker_sigterm)
+        signal.signal(signal.SIGINT, _on_worker_sigint)
 
 
 def _run_eval_worker(*args, **kwargs) -> "EvalResult":
@@ -183,9 +201,10 @@ def _run_eval_worker(*args, **kwargs) -> "EvalResult":
     Ctrl-C a worker would otherwise unwind and start the next prefetched eval
     with no pending SIGINT (gptme/gptme#5902).
     """
-    global _in_eval
+    global _in_eval, _unwinding
     if _interrupt_event is not None and _interrupt_event.is_set():
         raise _SkippedAfterInterrupt
+    _unwinding = False
     _in_eval = True
     try:
         return execute(*args, **kwargs)
@@ -193,11 +212,33 @@ def _run_eval_worker(*args, **kwargs) -> "EvalResult":
         if _interrupt_event is not None:
             _interrupt_event.set()
         raise
-    except _WorkerTerminated:
-        # ``execute`` has cleaned up; exit rather than let the pool loop on.
-        os._exit(128 + signal.SIGTERM)
     finally:
         _in_eval = False
+        if _terminated:
+            # ``execute`` has cleaned up; exit rather than let the pool loop on.
+            os._exit(128 + signal.SIGTERM)
+
+
+def _stop_process(process, grace_period: float = 10) -> bool:
+    """Terminate ``process``, killing it after ``grace_period`` seconds.
+
+    Returns whether Ctrl-C arrived meanwhile. ``run_evals`` still holds the
+    finished results at that point, so it must not escape as a bare
+    ``KeyboardInterrupt`` (gptme/gptme#5902). Keep waiting instead of killing
+    early, which would skip the worker's cleanup.
+    """
+    interrupted = False
+    deadline = time.monotonic() + grace_period
+    while True:
+        try:
+            process.terminate()
+            process.join(timeout=max(0, deadline - time.monotonic()))
+            if process.is_alive():
+                process.kill()
+                process.join()
+            return interrupted
+        except KeyboardInterrupt:
+            interrupted = True
 
 
 class ProcessSuccess(TypedDict):
@@ -531,11 +572,7 @@ def run_evals(
     # Ensure all processes are terminated. Workers unwind ``execute`` on SIGTERM
     # (see ``_init_worker``), so give them time to stop their eval processes.
     for process in multiprocessing.active_children():
-        process.terminate()
-        process.join(timeout=10)
-        if process.is_alive():
-            process.kill()
-            process.join()
+        interrupted = _stop_process(process) or interrupted
 
     model_results_final: dict[ModelConfig, list[EvalResult]] = defaultdict(list)
     for config in sorted(model_results, key=str):
@@ -971,6 +1008,8 @@ def act_process(
         cleanup_process_group()
 
     signal.signal(signal.SIGTERM, sigterm_handler)
+    # Don't inherit the pool worker's handler, which ignores repeated SIGINTs.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 
     subprocess_logger.info("Started")
     try:

@@ -4,7 +4,7 @@ import importlib
 from concurrent.futures import CancelledError
 from concurrent.futures.process import BrokenProcessPool
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from click.testing import CliRunner
@@ -17,6 +17,8 @@ from gptme.eval.types import CaseResult, EvalResult, EvalSpec, ModelConfig
 _eval_main_module = importlib.import_module("gptme.eval.main")
 
 
+# Another Ctrl-C while ``run_evals`` waits for a leftover worker to stop.
+@pytest.mark.parametrize("ctrl_c_while_stopping", [False, True])
 @pytest.mark.parametrize(
     ("loop_ctrl_c", "second_ctrl_c", "consumed_before_ctrl_c"),
     [
@@ -33,7 +35,11 @@ _eval_main_module = importlib.import_module("gptme.eval.main")
     ],
 )
 def test_run_evals_interrupt_keeps_finished_results(
-    tmp_path, loop_ctrl_c, second_ctrl_c, consumed_before_ctrl_c
+    tmp_path,
+    loop_ctrl_c,
+    second_ctrl_c,
+    consumed_before_ctrl_c,
+    ctrl_c_while_stopping,
 ):
     """Ctrl-C mid-run returns the evals that finished (gptme/gptme#5902).
 
@@ -130,6 +136,10 @@ def test_run_evals_interrupt_keeps_finished_results(
     ]
     model_config = ModelConfig(model="fake/model", tool_format="markdown")
     agent = SimpleNamespace(log_dir=tmp_path, workspace_dir=tmp_path)
+    worker = Mock()
+    worker.join.side_effect = [KeyboardInterrupt, None]
+    worker.is_alive.return_value = False
+    leftover = [worker] if ctrl_c_while_stopping else []
 
     with (
         patch("gptme.eval.run.ProcessPoolExecutor", FakeExecutor),
@@ -145,12 +155,13 @@ def test_run_evals_interrupt_keeps_finished_results(
                 "default",
             ),
         ),
-        patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
-        pytest.raises(EvalInterrupted) as ei,
+        patch("gptme.eval.run.multiprocessing.active_children", return_value=leftover),
+        # A bare KeyboardInterrupt would abort pytest instead of failing the test.
+        pytest.raises(KeyboardInterrupt) as ei,
     ):
         run_evals(evals=evals, model_configs=[model_config], timeout=1, parallel=2)
 
-    assert isinstance(ei.value, KeyboardInterrupt)
+    assert isinstance(ei.value, EvalInterrupted)
     results = ei.value.results[model_config]
     assert [(r.name, r.status) for r in results] == [("fast", "success")]
 
@@ -287,6 +298,64 @@ def test_terminated_worker_runs_execute_cleanup(tmp_path):
         while not cleaned.exists() and time.time() < deadline:
             time.sleep(0.05)
     assert cleaned.read_text() == "ok"
+
+
+def test_repeated_stop_signals_do_not_cut_worker_cleanup_short(tmp_path):
+    """More Ctrl-Cs and the parent's SIGTERM land while a worker unwinds the
+    first Ctrl-C. Its cleanup must still finish (or eval processes are orphaned)
+    and it must then exit, not swallow the SIGTERM and idle in the pool loop."""
+    import multiprocessing
+    import os
+    import signal
+    import time
+
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("needs fork to inherit the patched execute")
+    started, cleaning, cleaned = (
+        tmp_path / name for name in ("started", "cleaning", "cleaned")
+    )
+
+    def slow_execute(test, agent, *args, **kwargs):
+        try:
+            started.touch()
+            time.sleep(60)
+        finally:
+            cleaning.touch()
+            time.sleep(1)
+            cleaned.touch()
+
+    def worker(event):
+        eval_run._init_worker(event)
+        try:
+            eval_run._run_eval_worker({"name": "e"}, None)
+        except BaseException:
+            pass  # the pool reports the error and waits for the next eval
+        time.sleep(60)
+
+    def wait_for(path):
+        deadline = time.time() + 20
+        while not path.exists() and time.time() < deadline:
+            time.sleep(0.02)
+        assert path.exists()
+
+    ctx = multiprocessing.get_context("fork")
+    with patch.object(eval_run, "execute", slow_execute):
+        process = ctx.Process(target=worker, args=(ctx.Event(),))
+        process.start()
+    assert process.pid is not None
+    try:
+        wait_for(started)
+        os.kill(process.pid, signal.SIGINT)
+        wait_for(cleaning)
+        os.kill(process.pid, signal.SIGINT)
+        time.sleep(0.1)
+        os.kill(process.pid, signal.SIGTERM)
+        process.join(timeout=20)
+        assert cleaned.exists()
+        assert process.exitcode == 128 + signal.SIGTERM
+    finally:
+        process.kill()
+        process.join()
 
 
 def test_ctrl_c_during_submission_keeps_finished_results(tmp_path):
