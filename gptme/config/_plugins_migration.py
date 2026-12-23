@@ -83,7 +83,7 @@ def warn_plugins_kept_out(config: Config) -> None:
 
 @lru_cache
 def _warn_once(names: str, files: str) -> None:
-    """The CLI initializes plugins twice, before and after the trust check."""
+    """The CLI initializes plugins twice, both times after the trust check."""
     logger.warning(
         "Plugins not loaded: %s. `enabled = []` under [plugins] used to load all "
         "plugins and now loads none. An older gptme wrote that line into %s. Remove it "

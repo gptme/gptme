@@ -202,7 +202,7 @@ def notice(env, monkeypatch, caplog):
         _plugins_migration._warn_once.cache_clear()
         with caplog.at_level("WARNING", logger=_plugins_migration.__name__):
             _init_plugins()
-            _init_plugins()  # like the CLI, before and after the trust check
+            _init_plugins()  # like the CLI
         return "\n".join(m for m in caplog.messages if "Plugins not loaded" in m)
 
     env.installed = [("gptme", "auto_snapshots"), ("gptme-tts", "tts")]
@@ -353,6 +353,52 @@ def test_project_notice_names_the_deciding_file(env, notice, directory, local):
         assert said == ""
     else:
         assert f"into {override if local == 'generated' else main}." in said
+
+
+@pytest.mark.parametrize("approve", [True, False])
+@pytest.mark.parametrize("project", ['[plugins]\nenabled = ["tts"]\n', GENERATED])
+def test_the_notice_waits_for_the_trust_decision(
+    env, notice, monkeypatch, caplog, approve, project
+):
+    """The real startup: what the project says counts once it is approved, not before."""
+    from gptme import init as init_mod
+    from gptme.config import setup_config_from_cli, trust
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_, **__):
+        raise Stop
+
+    asked = []
+    monkeypatch.setattr(trust, "_launcher_trusts_all", False)
+    monkeypatch.setattr(trust, "_can_prompt", lambda interactive: True)
+    monkeypatch.setattr(
+        trust, "_prompt_user", lambda *a, **kw: asked.append(1) or approve
+    )
+    monkeypatch.setattr(init_mod, "_init_done", False)
+    monkeypatch.setattr(init_mod, "init_model", stop)
+    env.user_cfg.write_text(GENERATED)
+    (env.ws / "gptme.toml").write_text(project)
+    _plugins_migration._warn_once.cache_clear()
+
+    with caplog.at_level("WARNING", logger=_plugins_migration.__name__):
+        setup_config_from_cli(
+            workspace=env.ws,
+            logdir=env.ws / "log",
+            interactive=True,
+            discover_plugins=True,
+        )
+        with pytest.raises(Stop):
+            init_mod.init(None, True, None, "markdown")
+
+    said = [m for m in caplog.messages if "Plugins not loaded" in m]
+    assert asked
+    if approve and project != GENERATED:
+        assert said == []
+    else:
+        assert len(said) == 1
+        assert (str(env.ws / "gptme.toml") in said[0]) is approve
 
 
 def test_new_agent_config_does_not_turn_plugins_off(env):
