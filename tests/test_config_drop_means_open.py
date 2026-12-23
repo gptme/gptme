@@ -148,22 +148,50 @@ def test_user_context_selector_malformed_flags_rejected(
 
 
 @pytest.mark.parametrize(
-    "base",
+    "bad",
     [
         '[context.selector]\nenabled = "false"\n',
         '[context]\nselector = "bad"\n',
     ],
 )
 def test_user_context_selector_error_names_the_layer_with_the_bad_value(
-    tmp_path: Path, base: str
+    tmp_path: Path, bad: str
 ):
+    # The bad value lives in the *local* layer while a plain [context] table
+    # sits in config.toml. Only the dotted-path walk in _blame resolves this to
+    # the local file; the old fallback blamed config.toml. Putting the bad value
+    # in config.toml (the old direction) passes under both, so it gave no signal.
     cfg = tmp_path / "config.toml"
-    cfg.write_text(base, encoding="utf-8")
-    (tmp_path / "config.local.toml").write_text(
-        "[context]\nenabled = true\n", encoding="utf-8"
-    )
+    cfg.write_text("[context]\nenabled = true\n", encoding="utf-8")
+    local = tmp_path / "config.local.toml"
+    local.write_text(bad, encoding="utf-8")
     with pytest.raises(InvalidConfigError) as exc_info:
         load_user_config(str(cfg))
     message = str(exc_info.value)
-    assert "config.toml" in message
-    assert "config.local.toml" not in message
+    assert str(local) in message
+    assert str(cfg) not in message
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        '[context]\nbudget = "abc"\n',
+        "[context]\nkeep_recent_tokens = -1\n",
+    ],
+)
+def test_user_context_from_dict_error_names_the_layer_with_the_bad_value(
+    tmp_path: Path, bad: str
+):
+    # ContextConfig.from_dict validates several keys in one call; the wrapper
+    # must blame the layer that set the offending key, not the highest-precedence
+    # layer that merely has a [context] table. A plain [context] in the local
+    # layer used to steal the blame from the bad value in config.toml.
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(bad, encoding="utf-8")
+    local = tmp_path / "config.local.toml"
+    local.write_text("[context]\nenabled = true\n", encoding="utf-8")
+    with pytest.raises(InvalidConfigError) as exc_info:
+        load_user_config(str(cfg))
+    message = str(exc_info.value)
+    assert str(cfg) in message
+    assert str(local) not in message

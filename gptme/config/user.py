@@ -1016,7 +1016,17 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     try:
         context = ContextConfig.from_dict(context_data)
     except ValueError as exc:
-        raise InvalidConfigError(f"Invalid config {_blame('context')}: {exc}") from exc
+        # ``from_dict`` prefixes each error with the offending dotted key path
+        # (e.g. ``context.budget``). Blame the layer that actually set that key
+        # rather than the highest-precedence layer with any ``[context]`` table,
+        # which misattributes a bad value from a lower-precedence file.
+        key_path = str(exc).split(" ", 1)[0].split(".")
+        layer = (
+            _blame(key_path[0], *key_path[1:])
+            if len(key_path) >= 2 and all(part.isidentifier() for part in key_path)
+            else _blame("context")
+        )
+        raise InvalidConfigError(f"Invalid config {layer}: {exc}") from exc
 
     # Parse [plugins] (search paths + enabled allowlist). pop() may change `layers`.
     note_generated_empty_enabled(None, layers, has_runtime=runtime_doc is not None)
