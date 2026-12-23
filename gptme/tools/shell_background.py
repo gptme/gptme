@@ -31,6 +31,7 @@ from ..hooks._policy_block import policy_block_message
 from ..hooks.types import StopPropagation
 from ..message import Message
 from ..sandbox import apply_memory_limit, sandbox_shell_cmd
+from ..util.bash_cmd import bash_cmd
 from ..util.context import md_codeblock
 from ..util.output_storage import (
     TOOL_OUTPUTS_DIRNAME,
@@ -1993,7 +1994,7 @@ def start_background_job(
 
     # Start process with separate stdout/stderr pipes
     popen_kwargs: dict = {}
-    shell_cmd: list[str] = ["bash", "-c", command]
+    shell_cmd: list[str] = [bash_cmd(), "-c", command]
     if not _is_windows:
         popen_kwargs["start_new_session"] = True
         if memory_limit is not None:

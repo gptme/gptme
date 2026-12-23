@@ -117,6 +117,7 @@ jobs:
             - 'gptme/**'
             # conftest and the shared helpers it loads
             - 'tests/!(test_)*.py'
+            - 'tests/test_bash_cmd.py'
             - 'tests/test_dirs.py'
             - 'tests/test_cmd_init_junctions.py'
             - 'tests/test_logmanager_locking.py'
@@ -581,6 +582,7 @@ jobs:
         MODEL: local/test
       run: |
         uv run pytest -v `
+          tests/test_bash_cmd.py `
           tests/test_dirs.py `
           tests/test_cmd_init_junctions.py `
           tests/test_logmanager_locking.py `

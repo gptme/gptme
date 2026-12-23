@@ -93,6 +93,7 @@ from ..sandbox import (
 )
 from ..util import get_installed_programs
 from ..util.ask_execute import execute_with_confirmation
+from ..util.bash_cmd import bash_cmd
 from ..util.context import md_codeblock
 from ..util.context_savings import record_context_savings
 from ..util.output_storage import save_large_output
@@ -627,6 +628,7 @@ class ShellSession:
     _state_path: str | None  # cwd + exported-env snapshot, restored on restart
     _restart_notice: str | None  # pending note for the model about a restart
     _restarting: bool
+    _starting: bool
     _closed: bool
     _active_output: tuple[list[str], list[str]] | None
     # Every command's (stdout, stderr) chunk lists for the ``run()`` in flight,
@@ -644,6 +646,7 @@ class ShellSession:
         self._memory_limit = _get_memory_limit()
         self._restart_notice = None
         self._restarting = False
+        self._starting = False
         self._closed = False
         self._prior_jobs: dict[int, int] = {}
         self._prior_pgids: set[int] = set()
@@ -660,7 +663,12 @@ class ShellSession:
         # server-session flag and ``os.chdir`` the whole process.
         self._skip_os_chdir = get_workspace_cwd() is not None
         self._state_path = self._create_state_file()
-        self._init()
+        try:
+            self._init()
+        except BaseException:
+            if hasattr(self, "process"):
+                self.close()
+            raise
 
         # close on exit
         atexit.register(self.close)
@@ -703,7 +711,7 @@ class ShellSession:
     def _init(self):
         # Choose shell and process group settings based on platform
         if _is_windows:
-            shell_cmd = ["bash"]  # Expect MSYS2/Git Bash on Windows
+            shell_cmd = [bash_cmd()]  # Git Bash or MSYS2, not the WSL launcher
             popen_kwargs: dict = {}  # No start_new_session on Windows
         else:
             shell_cmd = ["bash"]
@@ -757,22 +765,27 @@ class ShellSession:
         self.delimiter = "END_OF_COMMAND_OUTPUT"
         self.start_marker = "START_OF_COMMAND_OUTPUT"
 
-        # After a restart, restore cwd and exported variables from the snapshot
-        # taken after the last command the previous shell completed. Must run
-        # first: the setup command below rewrites the snapshot with the new state.
-        if self._restarting and self._has_state_snapshot():
-            assert self._state_path is not None
-            self._run(
-                f"source {shlex.quote(self._state_path)} >/dev/null 2>&1 || true",
-                output=False,
-            )
+        # A shell that dies here cannot be fixed by restarting it.
+        self._starting = True
+        try:
+            # After a restart, restore cwd and exported variables from the snapshot
+            # taken after the last command the previous shell completed. Must run
+            # first: the setup command below rewrites the snapshot with the new state.
+            if self._restarting and self._has_state_snapshot():
+                assert self._state_path is not None
+                self._run(
+                    f"source {shlex.quote(self._state_path)} >/dev/null 2>&1 || true",
+                    output=False,
+                )
 
-        # suppress pagers, prevent editors from opening, unbuffer Python output
-        self._run(
-            "export PAGER= GH_PAGER= GIT_PAGER=cat"
-            " EDITOR=true GIT_EDITOR=true VISUAL=true"
-            " PYTHONUNBUFFERED=1"
-        )
+            # suppress pagers, prevent editors from opening, unbuffer Python output
+            self._run(
+                "export PAGER= GH_PAGER= GIT_PAGER=cat"
+                " EDITOR=true GIT_EDITOR=true VISUAL=true"
+                " PYTHONUNBUFFERED=1"
+            )
+        finally:
+            self._starting = False
 
     @staticmethod
     def _create_state_file() -> str | None:
@@ -865,6 +878,17 @@ class ShellSession:
         """
         if getattr(self, "_closed", False):
             return
+        if getattr(self, "_starting", False):
+            hint = (
+                " Install Git for Windows (https://git-scm.com/download/win),"
+                " which includes bash."
+                if _is_windows
+                else ""
+            )
+            raise RuntimeError(
+                f"bash exited while starting ({_describe_exit_status(status)})"
+                f" and cannot run commands: {self.process.args!r}.{hint}"
+            )
         logger.warning(
             "Warning: shell process died (%s, %s), restarting",
             _describe_exit_status(status),
