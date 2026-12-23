@@ -886,6 +886,11 @@ class SessionManager:
                 ):
                     return False
                 config = ChatConfig.load_or_create(get_logs_dir() / conversation_id)
+                # Recovery defaults (degraded or unreadable config.toml) cannot
+                # run a step; defer before draining queued progress or mutating
+                # the log so events deliver once config.toml is repaired.
+                if config._degraded is True or config._logdir is None:
+                    return False
                 if config.watch_autowake is False:
                     return False
                 model = _resolve_watch_wake_model(config.model)
@@ -1077,6 +1082,11 @@ class SessionManager:
                 ):
                     return False
                 config = ChatConfig.load_or_create(logdir)
+                # Recovery defaults (degraded or unreadable config.toml) cannot
+                # run a step; defer before draining prompt-queue.jsonl so peer
+                # inputs stay intact until config.toml is repaired.
+                if config._degraded is True or config._logdir is None:
+                    return False
                 # Same autowake policy as watch wake and the TUI: an explicit
                 # opt-out disables automatic peer wakes too.
                 if config.watch_autowake is False:

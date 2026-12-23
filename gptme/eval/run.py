@@ -157,12 +157,32 @@ class _WorkerTerminated(BaseException):
 
 
 _in_eval = False
+# The current eval is already unwinding from a stop signal. Raising again would
+# cut ``execute``'s cleanup short and orphan its eval and Manager processes.
+_unwinding = False
+_terminated = False
+
+
+def _on_worker_sigint(signum: int, frame) -> None:
+    global _unwinding
+    if _in_eval:
+        if _unwinding:
+            return
+        _unwinding = True
+    elif _terminated:
+        # Between the eval unwinding and ``_run_eval_worker`` acting on SIGTERM.
+        os._exit(128 + signal.SIGTERM)
+    raise KeyboardInterrupt
 
 
 def _on_worker_sigterm(signum: int, frame) -> None:
-    if _in_eval:
+    global _unwinding, _terminated
+    if not _in_eval:
+        os._exit(128 + signum)
+    _terminated = True  # ``_run_eval_worker`` exits once the eval has unwound
+    if not _unwinding:
+        _unwinding = True
         raise _WorkerTerminated
-    os._exit(128 + signum)
 
 
 def _init_worker(event: "MpEvent") -> None:
@@ -173,6 +193,10 @@ def _init_worker(event: "MpEvent") -> None:
         # SIGTERM would skip ``execute``'s ``finally`` and orphan its eval
         # process group, which keeps making paid model calls.
         signal.signal(signal.SIGTERM, _on_worker_sigterm)
+        # A caller that started the run with SIGINT ignored (``nohup``, a
+        # background job in a non-interactive shell) shielded it from Ctrl-C.
+        if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN:
+            signal.signal(signal.SIGINT, _on_worker_sigint)
 
 
 def _run_eval_worker(*args, **kwargs) -> "EvalResult":
@@ -183,9 +207,10 @@ def _run_eval_worker(*args, **kwargs) -> "EvalResult":
     Ctrl-C a worker would otherwise unwind and start the next prefetched eval
     with no pending SIGINT (gptme/gptme#5902).
     """
-    global _in_eval
+    global _in_eval, _unwinding
     if _interrupt_event is not None and _interrupt_event.is_set():
         raise _SkippedAfterInterrupt
+    _unwinding = False
     _in_eval = True
     try:
         return execute(*args, **kwargs)
@@ -193,11 +218,33 @@ def _run_eval_worker(*args, **kwargs) -> "EvalResult":
         if _interrupt_event is not None:
             _interrupt_event.set()
         raise
-    except _WorkerTerminated:
-        # ``execute`` has cleaned up; exit rather than let the pool loop on.
-        os._exit(128 + signal.SIGTERM)
     finally:
         _in_eval = False
+        if _terminated:
+            # ``execute`` has cleaned up; exit rather than let the pool loop on.
+            os._exit(128 + signal.SIGTERM)
+
+
+def _stop_process(process, grace_period: float = 10) -> bool:
+    """Terminate ``process``, killing it after ``grace_period`` seconds.
+
+    Returns whether Ctrl-C arrived meanwhile. ``run_evals`` still holds the
+    finished results at that point, so it must not escape as a bare
+    ``KeyboardInterrupt`` (gptme/gptme#5902). Keep waiting instead of killing
+    early, which would skip the worker's cleanup.
+    """
+    interrupted = False
+    deadline = time.monotonic() + grace_period
+    while True:
+        try:
+            process.terminate()
+            process.join(timeout=max(0, deadline - time.monotonic()))
+            if process.is_alive():
+                process.kill()
+                process.join()
+            return interrupted
+        except KeyboardInterrupt:
+            interrupted = True
 
 
 class ProcessSuccess(TypedDict):
@@ -339,71 +386,83 @@ def run_evals(
     with pool_guard as executor:
         futures = []
         future_to_model_test: dict[Future, tuple[ModelConfig, EvalSpec, Agent]] = {}
-        for config in model_configs:
-            for test in evals:
-                tools = test.get(
-                    "tools"
-                )  # Get tools from test spec, None if not specified
-                agent: Agent
-                if is_claude_code_model(config.model):
-                    agent = ClaudeCodeAgent(
+        submit_interrupted = False
+        try:
+            for config in model_configs:
+                for test in evals:
+                    tools = test.get(
+                        "tools"
+                    )  # Get tools from test spec, None if not specified
+                    agent: Agent
+                    if is_claude_code_model(config.model):
+                        agent = ClaudeCodeAgent(
+                            model=config.model,
+                            tools=tools,
+                            timeout=timeout,
+                            include_user_context=include_user_context,
+                            use_docker=use_docker,
+                        )
+                    else:
+                        agent = GPTMe(
+                            model=config.model,
+                            tool_format=config.tool_format,
+                            tools=tools,
+                            system_prompt=system_prompt,
+                            include_user_context=include_user_context,
+                            use_docker=use_docker,
+                        )
+                    # Conditional lesson injection by task type (Phase 2, idea #228).
+                    # Suppress lessons for creative-restructuring tasks (they are harmed
+                    # by lesson context per crossover-effect analysis). Structured-process
+                    # tasks use the global no_lessons flag as-is.
+                    eval_no_lessons = no_lessons
+                    task_type = test.get("task_type")
+                    if task_type == "creative_restructuring":
+                        eval_no_lessons = True
+                        logger.debug(
+                            "Suppressing lessons for %s (task_type=creative_restructuring)",
+                            test["name"],
+                        )
+                    # Natural pass-rate gate (Phase 3, idea #228).
+                    # When per-(model,eval) holdout data says lessons help/hurt with
+                    # statistical confidence, override the task_type default. Falls back
+                    # to ``eval_no_lessons`` from above when no recommendation exists.
+                    eval_no_lessons, pr_decision = apply_gate(
                         model=config.model,
-                        tools=tools,
-                        timeout=timeout,
-                        include_user_context=include_user_context,
-                        use_docker=use_docker,
+                        eval_name=test["name"],
+                        no_lessons=eval_no_lessons,
+                        data=pass_rate_data,
                     )
-                else:
-                    agent = GPTMe(
-                        model=config.model,
-                        tool_format=config.tool_format,
-                        tools=tools,
-                        system_prompt=system_prompt,
-                        include_user_context=include_user_context,
-                        use_docker=use_docker,
+                    if pr_decision != "default":
+                        logger.debug(
+                            "Pass-rate gate %s lessons for %s (model=%s)",
+                            pr_decision,
+                            test["name"],
+                            config.model,
+                        )
+                    future = executor.submit(
+                        _run_eval_worker,
+                        test,
+                        agent,
+                        timeout,
+                        parallel > 1,
+                        use_docker,
+                        adversarial=adversarial,
+                        no_lessons=eval_no_lessons,
+                        cli_logging=cli_logging,
                     )
-                # Conditional lesson injection by task type (Phase 2, idea #228).
-                # Suppress lessons for creative-restructuring tasks (they are harmed
-                # by lesson context per crossover-effect analysis). Structured-process
-                # tasks use the global no_lessons flag as-is.
-                eval_no_lessons = no_lessons
-                task_type = test.get("task_type")
-                if task_type == "creative_restructuring":
-                    eval_no_lessons = True
-                    logger.debug(
-                        "Suppressing lessons for %s (task_type=creative_restructuring)",
-                        test["name"],
-                    )
-                # Natural pass-rate gate (Phase 3, idea #228).
-                # When per-(model,eval) holdout data says lessons help/hurt with
-                # statistical confidence, override the task_type default. Falls back
-                # to ``eval_no_lessons`` from above when no recommendation exists.
-                eval_no_lessons, pr_decision = apply_gate(
-                    model=config.model,
-                    eval_name=test["name"],
-                    no_lessons=eval_no_lessons,
-                    data=pass_rate_data,
-                )
-                if pr_decision != "default":
-                    logger.debug(
-                        "Pass-rate gate %s lessons for %s (model=%s)",
-                        pr_decision,
-                        test["name"],
-                        config.model,
-                    )
-                future = executor.submit(
-                    _run_eval_worker,
-                    test,
-                    agent,
-                    timeout,
-                    parallel > 1,
-                    use_docker,
-                    adversarial=adversarial,
-                    no_lessons=eval_no_lessons,
-                    cli_logging=cli_logging,
-                )
-                futures.append(future)
-                future_to_model_test[future] = (config, test, agent)
+                    future_to_model_test[future] = (config, test, agent)
+                    futures.append(future)
+        except KeyboardInterrupt:
+            # Ctrl-C while agents are still being created and evals submitted:
+            # workers may already have finished earlier ones. Collect those
+            # below instead of letting a bare KeyboardInterrupt skip
+            # ``write_results`` (gptme/gptme#6815 review).
+            logger.warning("Interrupted while submitting evals; cancelling...")
+            submit_interrupted = True
+            interrupt_event.set()
+            for future in futures:
+                future.cancel()
 
         def _handle_future(future: Future):
             config, test, agent = future_to_model_test[future]
@@ -444,10 +503,12 @@ def run_evals(
         # `n_runs` accounts for all model×eval combinations, not just evals.
         max_timeout = timeout * n_runs / parallel + 10
         completed = set()
-        interrupted = False
+        interrupted = submit_interrupted
         try:
             for future in tqdm(
-                as_completed(futures, timeout=max_timeout),
+                # Already interrupted: skip the drain; the leftover loop below
+                # records whatever finished.
+                as_completed([] if interrupted else futures, timeout=max_timeout),
                 total=n_runs,
                 unit="eval",
                 desc="Progress",
@@ -483,12 +544,14 @@ def run_evals(
     interrupted = interrupted or pool_guard.interrupted
     if interrupted:
         # Ctrl-C reaches every pool worker. An idle one dies, the executor fails
-        # all pending evals with BrokenProcessPool, and ``as_completed`` may have
-        # handed some of them over before the parent saw KeyboardInterrupt. Those
-        # evals never ran, so drop the "error" rows recorded for them.
+        # all pending evals with BrokenProcessPool; a busy one sets the interrupt
+        # event, so its next prefetched eval raises _SkippedAfterInterrupt.
+        # ``as_completed`` may have handed either over before the parent saw
+        # KeyboardInterrupt. Those evals never ran, so drop the "error" rows
+        # recorded for them (gptme/gptme#6809).
         for future in completed:
             if not future.cancelled() and isinstance(
-                future.exception(), BrokenProcessPool
+                future.exception(), (_SkippedAfterInterrupt, BrokenProcessPool)
             ):
                 config, test, _ = future_to_model_test[future]
                 model_results[config].pop(test["name"], None)
@@ -515,11 +578,7 @@ def run_evals(
     # Ensure all processes are terminated. Workers unwind ``execute`` on SIGTERM
     # (see ``_init_worker``), so give them time to stop their eval processes.
     for process in multiprocessing.active_children():
-        process.terminate()
-        process.join(timeout=10)
-        if process.is_alive():
-            process.kill()
-            process.join()
+        interrupted = _stop_process(process) or interrupted
 
     model_results_final: dict[ModelConfig, list[EvalResult]] = defaultdict(list)
     for config in sorted(model_results, key=str):
@@ -955,6 +1014,10 @@ def act_process(
         cleanup_process_group()
 
     signal.signal(signal.SIGTERM, sigterm_handler)
+    # Don't inherit the pool worker's handler, which ignores repeated SIGINTs.
+    # A SIGINT that was ignored from the start stays ignored.
+    if signal.getsignal(signal.SIGINT) is _on_worker_sigint:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
 
     subprocess_logger.info("Started")
     try:

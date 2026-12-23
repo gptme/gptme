@@ -16,7 +16,7 @@ from functools import partial
 from pathlib import Path
 
 from ._credential_output import _unwrap
-from ._credential_words import _split_words
+from ._credential_words import _split_words, argument_word
 
 _LIMIT = 256
 # Names a command's globs may list after the entry budget runs out. Every
@@ -116,7 +116,7 @@ def _parse_grep(
         for child in node.children_by_field_name("argument"):  # type: ignore[attr-defined]
             raw = (child.text or b"").decode()
             try:
-                raw_by_word.setdefault(shlex.split(raw)[0], []).append(raw)
+                raw_by_word.setdefault(argument_word(child), []).append(raw)
             except (ValueError, IndexError):
                 continue
     # Keep each occurrence's quoting, including identical decoded arguments.
@@ -1039,7 +1039,7 @@ def find_secret_reach(
             expanded_patterns = _glob_patterns(raw, include_literal=True)
             if expanded_patterns:
                 try:
-                    patterns.setdefault(shlex.split(raw)[0], []).extend(
+                    patterns.setdefault(argument_word(child), []).extend(
                         expanded_patterns
                     )
                 except (ValueError, IndexError):

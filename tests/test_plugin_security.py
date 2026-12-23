@@ -571,6 +571,21 @@ def test_python_read_match_preserves_baseline_only_when_uncertain(
         (r"open(r'C:\Users\alice\.ssh\id_rsa')", True),
         ("open('~/.gnupg/private-keys-v1.d/key')", True),
         ("open('~/.aws/credentials')", True),
+        ("open(os.path.expanduser('~/.netrc'))", True),
+        ("open('/home/alice/.netrc')", True),
+        ("open('C:/Users/alice/_netrc')", True),
+        ("open('config/my_netrc.txt')", False),
+        ("open(f'{home}/.netrc')", True),
+        (r"open('/root/\x2f.netrc')", True),
+        (r"open('/root/\057.netrc')", True),
+        # Python octal escapes take one to three digits: ``\57`` and ``\7`` end
+        # in a digit but still spell a separator right before the name.
+        (r"open('/root/\57.netrc')", True),
+        (r"open(f'/root/\57.netrc')", True),
+        (r"open('/root/\0.netrc')", True),
+        (r"open('C:\\Users\\alice\\_netrc')", True),
+        ("open(opts.netrc)", False),
+        ("open('config/parse_netrc.py')", False),
         ("open('config/credentials.yaml')", True),
         ("read_text('config/credentials.ini')", True),
         ("open('/home/' + user + '/.ssh/id_rsa')", True),
@@ -721,7 +736,10 @@ def test_javascript_credential_pattern_retains_baseline(
         "fs.readFileSync('fixtures/appCredentials.csv');\n"
         "fs.readFileSync('fixtures/app.prod.env.local');\n"
         "fs.readFileSync('fixtures/app.prod.env.example');\n"
-        "fs.readFileSync(fixtureCredentialsPath);\n",
+        "fs.readFileSync(fixtureCredentialsPath);\n"
+        "fs.readFileSync(opts.netrcPath);\n"
+        "fs.readFileSync(config.netrc, 'utf8');\n"
+        "fs.readFileSync('/root/.netrc');\n",
         encoding="utf-8",
     )
 
@@ -741,6 +759,7 @@ def test_javascript_credential_pattern_retains_baseline(
         ("credential-harvest", 8),
         ("credential-harvest", 9),
         ("credential-harvest", 11),
+        ("credential-harvest", 14),
     ]
 
 

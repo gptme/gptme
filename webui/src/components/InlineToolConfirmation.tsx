@@ -76,6 +76,11 @@ export function InlineToolConfirmation({
   // Track which tool was being confirmed so reconnect restoring the same tool doesn't
   // prematurely clear the lock (Greptile: "Reconnect releases confirmation lock").
   const confirmedToolId = React.useRef<string | null>(null);
+  // The tool whose content the editor was last reset to. Reconnect and
+  // tool_state snapshots re-deliver the same pending tool (often after a
+  // transient null); comparing against this, not only confirmedToolId, keeps
+  // an in-progress edit instead of silently reverting to the original (#6167).
+  const shownToolId = React.useRef<string | null>(null);
   // Safety timeout ref — releases the lock if tool_executing SSE is missed after a
   // successful POST (Greptile: "Missed SSE leaves controls locked").
   const lockTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -103,22 +108,41 @@ export function InlineToolConfirmation({
     setIsConfirmed(true);
   }, []);
 
+  // Arm the safety timeout once a request resolves — but only if that request still
+  // owns the lock. A null/restore of the same tool while the request was in flight
+  // releases the lock; arming then would later swap the action buttons of a still-pending
+  // tool for the "Confirmed" banner.
+  const armLockTimeout = React.useCallback(
+    (requestedId: string | null) => {
+      if (confirmedToolId.current !== requestedId) return;
+      if (lockTimeoutRef.current !== null) clearTimeout(lockTimeoutRef.current);
+      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+    },
+    [releaseOnTimeout]
+  );
+
   // Reset state when the pending tool changes (including when it becomes null after confirmation)
   React.useEffect(() => {
     if (pendingTool) {
-      // Only release the lock when a genuinely new tool arrives (different ID).
-      // If reconnect restores the same pending tool with a fresh object reference,
-      // pendingTool.id matches confirmedToolId — retain the lock to prevent a
-      // duplicate submission on that already-confirmed tool.
-      const isNewTool =
-        confirmedToolId.current === null || pendingTool.id !== confirmedToolId.current;
+      // Only reset when a genuinely new tool arrives (different ID). If reconnect
+      // restores the same pending tool with a fresh object reference, keep both the
+      // lock (no duplicate submission of a confirmed tool) and any in-progress edit.
+      const isNewTool = pendingTool.id !== shownToolId.current;
       if (isNewTool) {
+        shownToolId.current = pendingTool.id;
         setEditedContent(pendingTool.tooluse.content ?? '');
         setIsEditing(false);
         setShowCustomInput(false);
         releaseLock();
+      } else if (confirmedToolId.current !== pendingTool.id) {
+        // Same tool restored, but no confirmation of it is outstanding: the null
+        // in between released the lock, and a request still in flight (e.g. a
+        // failed Skip) may have armed a safety timeout since. Clear it, or it
+        // later swaps the action buttons for the "Confirmed" banner.
+        releaseLock();
       }
-      // else: same tool restored by reconnect — lock retained intentionally
+      // else: same tool restored while its confirmation is outstanding — keep the
+      // lock so it cannot be submitted twice.
     } else {
       // pendingTool became null — tool_executing SSE arrived, canonical release point.
       releaseLock();
@@ -131,7 +155,8 @@ export function InlineToolConfirmation({
     // Block re-submission when the same tool was already confirmed but SSE was missed
     if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
     isConfirmingRef.current = true;
-    confirmedToolId.current = pendingTool?.id ?? null;
+    const requestedId = pendingTool?.id ?? null;
+    confirmedToolId.current = requestedId;
     setConfirmLoading(true);
     try {
       await onConfirm();
@@ -139,12 +164,12 @@ export function InlineToolConfirmation({
       // Safety timeout: if tool_executing SSE is missed during a disconnect, use
       // releaseOnTimeout (not releaseLock) so confirmedToolId is retained and blocks
       // re-submission of the already-confirmed tool.
-      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+      armLockTimeout(requestedId);
     } catch (error) {
       console.error('Error confirming tool:', error);
       releaseLock();
     }
-  }, [onConfirm, pendingTool, releaseLock, releaseOnTimeout]);
+  }, [onConfirm, pendingTool, releaseLock, armLockTimeout]);
 
   // Add keyboard handler for Enter key
   React.useEffect(() => {
@@ -182,11 +207,12 @@ export function InlineToolConfirmation({
     if (isConfirmingRef.current) return;
     if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
     isConfirmingRef.current = true;
-    confirmedToolId.current = pendingTool?.id ?? null;
+    const requestedId = pendingTool?.id ?? null;
+    confirmedToolId.current = requestedId;
     setConfirmLoading(true);
     try {
       await onEdit(editedContent);
-      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+      armLockTimeout(requestedId);
     } catch (error) {
       console.error('Error confirming edited tool:', error);
       releaseLock();
@@ -198,11 +224,12 @@ export function InlineToolConfirmation({
     if (isConfirmingRef.current) return;
     if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
     isConfirmingRef.current = true;
-    confirmedToolId.current = pendingTool?.id ?? null;
+    const requestedId = pendingTool?.id ?? null;
+    confirmedToolId.current = requestedId;
     setConfirmLoading(true);
     try {
       await onSkip();
-      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+      armLockTimeout(requestedId);
     } catch (error) {
       console.error('Error skipping tool:', error);
       releaseLock();
@@ -214,11 +241,12 @@ export function InlineToolConfirmation({
     if (isConfirmingRef.current) return;
     if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
     isConfirmingRef.current = true;
-    confirmedToolId.current = pendingTool?.id ?? null;
+    const requestedId = pendingTool?.id ?? null;
+    confirmedToolId.current = requestedId;
     setConfirmLoading(true);
     try {
       await onAuto(999999);
-      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+      armLockTimeout(requestedId);
     } catch (error) {
       console.error('Error accepting all tools:', error);
       releaseLock();
@@ -230,11 +258,12 @@ export function InlineToolConfirmation({
     if (isConfirmingRef.current) return;
     if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
     isConfirmingRef.current = true;
-    confirmedToolId.current = pendingTool?.id ?? null;
+    const requestedId = pendingTool?.id ?? null;
+    confirmedToolId.current = requestedId;
     setConfirmLoading(true);
     try {
       await onAcceptSession();
-      lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+      armLockTimeout(requestedId);
     } catch (error) {
       console.error('Error accepting tools for this session:', error);
       releaseLock();
@@ -247,17 +276,18 @@ export function InlineToolConfirmation({
       if (isConfirmingRef.current) return;
       if (confirmedToolId.current !== null && confirmedToolId.current === pendingTool?.id) return;
       isConfirmingRef.current = true;
-      confirmedToolId.current = pendingTool?.id ?? null;
+      const requestedId = pendingTool?.id ?? null;
+      confirmedToolId.current = requestedId;
       setConfirmLoading(true);
       try {
         await onAuto(count);
-        lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
+        armLockTimeout(requestedId);
       } catch (error) {
         console.error('Error auto-confirming tools:', error);
         releaseLock();
       }
     },
-    [onAuto, pendingTool, releaseLock, releaseOnTimeout]
+    [onAuto, pendingTool, releaseLock, armLockTimeout]
   );
 
   // Format args for display
