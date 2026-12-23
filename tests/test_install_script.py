@@ -58,12 +58,12 @@ def machine(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
 
-    def run(*args: str) -> subprocess.CompletedProcess[str]:
+    def run(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
         # On stdin, as in `curl ... | sh`.
         return subprocess.run(
             [str(bin_dir / "sh"), "-s", "--", "--yes", *args],
             input=SCRIPT.read_text(),
-            env={"PATH": str(bin_dir), "HOME": str(home)},
+            env={"PATH": str(bin_dir), "HOME": str(home), **env},
             capture_output=True,
             text=True,
             timeout=30,
@@ -91,6 +91,20 @@ def test_installs_uv_when_no_installer_exists(machine):
     assert "gptme installed: 1.2.3" in result.stdout
     # The script's own PATH change does not reach the user's shell, so say so.
     assert f'export PATH="{home}/.local/bin:$PATH"' in result.stderr
+
+
+def test_finds_uv_installed_next_to_xdg_data_home(machine):
+    bin_dir, home, run = machine
+    (home / "data" / "share").mkdir(parents=True)
+    _write(home / "uv-stub", UV_STUB)
+    _write(
+        bin_dir / "curl", BOOTSTRAP_CURL.replace("$HOME/.local/bin", "$HOME/data/bin")
+    )
+
+    result = run(XDG_DATA_HOME=str(home / "data" / "share"))
+
+    assert result.returncode == 0, result.stderr
+    assert "gptme installed: 1.2.3" in result.stdout
 
 
 def test_failed_uv_bootstrap_is_an_error(machine):

@@ -155,7 +155,8 @@ USER_PATH="$PATH"
 if [ "$BOOTSTRAP_UV" -eq 1 ]; then
   say "Installing uv..."
   curl -LsSf "$UV_INSTALL_URL" | sh
-  PATH="${UV_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}:$PATH"
+  # Every directory the uv installer may choose.
+  PATH="${UV_INSTALL_DIR:+$UV_INSTALL_DIR:}${XDG_BIN_HOME:+$XDG_BIN_HOME:}${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin:}$HOME/.local/bin:$PATH"
   export PATH
   has uv || die "Could not install uv. Install it (https://docs.astral.sh/uv/) and retry."
 fi
