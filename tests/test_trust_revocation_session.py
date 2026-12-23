@@ -42,7 +42,6 @@ from gptme.plugins.registry import (
     clear_registry,
     get_active_plugins,
 )
-from gptme.server.api_v2_common import _init_request_tools
 from gptme.tools import (
     clear_tools,
     get_available_tools,
@@ -405,6 +404,10 @@ def test_same_name_project_mcp_server_in_another_workspace_does_not_reach_client
 def test_reused_thread_tool_caches_cleared_after_revocation(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    # The server extra is optional; the other leak paths here do not need it.
+    pytest.importorskip("flask")
+    from gptme.server.api_v2_common import _init_request_tools
+
     ws_a = isolated_env / "ws_a"
     ws_a.mkdir()
     _write_demo_plugin(ws_a)
