@@ -70,6 +70,9 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'import os; os.system(command="cat ~/.netrc")',
         'ip = get_ipython(); ip.system(cmd="cat ~/.netrc")',
         'get_ipython().system(cmd="cat ~/.netrc")',
+        # the command as a list, as ``release``-style callers pass it
+        'import subprocess; subprocess.run(["sh", "-c", "cat ~/.netrc"])',
+        'import subprocess; subprocess.run(args=["sh", "-c", "cat ~/.netrc"])',
         'get_ipython().system_raw(cmd="cat ~/.netrc")',
         'get_ipython().system_piped(cmd="cat ~/.netrc")',
         'get_ipython().getoutput(cmd="cat ~/.netrc")',
@@ -107,6 +110,7 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         "ip = get_ipython(); ip.run_cell_magic('writefile', 'README.md', 'example.key')",
         "get_ipython().run_cell_magic(magic_name='writefile', line='README.md', cell='example.key')",
         'get_ipython().system(cmd="ls -la")',
+        "ip: object = get_ipython(); ip.run_cell_magic('writefile', 'README.md', 'example.key')",
         "ip = get_ipython(); ip.run_line_magic('sx', 'ls -la')",
         "%%writefile README.md\nprintenv  # example, saved as data",
         # a `!` line inside a string is text, not a shell escape

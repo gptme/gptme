@@ -878,21 +878,30 @@ def _python_shell_call_text(call: ast.Call) -> str | None:
         or func.attr in _PYTHON_SHELL_CALLS.get(module or "", ())
     ):
         return None
-    for arg in call.args[:1]:
-        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-            return arg.value
+    if call.args:
+        # A positional argument wins, because that is the one the call binds.
+        return _literal_command(call.args[0])
     # The same command is often spelled as a keyword: ``subprocess.run(
     # args="cat ~/.netrc", shell=True)``, ``os.system(command=...)``,
-    # ``subprocess.getoutput(cmd=...)``. A positional argument wins, because
-    # that is the one the call binds.
-    if not call.args:
-        for keyword in call.keywords:
-            if keyword.arg in _PYTHON_SHELL_CALL_KEYWORDS and isinstance(
-                keyword.value, ast.Constant
-            ):
-                value = keyword.value.value
-                if isinstance(value, str):
-                    return value
+    # ``subprocess.getoutput(cmd=...)``.
+    for keyword in call.keywords:
+        if keyword.arg in _PYTHON_SHELL_CALL_KEYWORDS:
+            return _literal_command(keyword.value)
+    return None
+
+
+def _literal_command(node: ast.expr) -> str | None:
+    """A command given as a string, or as a list/tuple of strings
+    (``subprocess.run(["sh", "-c", "cat ~/.netrc"])``), joined by spaces."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, (ast.List, ast.Tuple)):
+        parts = [
+            e.value
+            for e in node.elts
+            if isinstance(e, ast.Constant) and isinstance(e.value, str)
+        ]
+        return " ".join(parts) if parts else None
     return None
 
 
@@ -1024,11 +1033,11 @@ def _ipython_secret_path_reason(
     shell_names = {
         target.id
         for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
+        if isinstance(node, (ast.Assign, ast.AnnAssign))
         and isinstance(node.value, ast.Call)
         and isinstance(node.value.func, ast.Name)
         and node.value.func.id == "get_ipython"
-        for target in node.targets
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
         if isinstance(target, ast.Name)
     }
     for node in ast.walk(tree):
