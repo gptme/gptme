@@ -2978,6 +2978,12 @@ def _parse_conversation_create(
             403,
         )
     request_config.tools = normalized_tools
+    # Same reason: an unknown tool name is a 400, so checking it after the lock
+    # would leave a permanent entry for a request that never creates anything.
+    if error := _unknown_tool_error(
+        request_config, fresh_workspace=config_raw_workspace_is_log
+    ):
+        return error
     # The workspace-escape check runs again against the created workspace in
     # _create_conversation, which builds the attachment paths.
     for *_, files_raw in validated_msgs:
@@ -3021,10 +3027,8 @@ def _create_conversation(
     clear_approval_policy(conversation_id)
     discard_stranded_steers(logdir)
 
+    # Unknown tool names were rejected before the lock, in _parse_conversation_create.
     chat_config = ChatConfig.load_or_create(logdir, request_config)
-    if error := _unknown_tool_error(chat_config):
-        shutil.rmtree(logdir, ignore_errors=True)
-        return error
 
     # Honor the TOOL_FORMAT env/config setting like the CLI does when the
     # request leaves it unset; persisted below so steps use the same format.

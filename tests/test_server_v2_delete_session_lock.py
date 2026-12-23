@@ -115,6 +115,20 @@ def test_put_rejects_invalid_body_without_allocating_lock(
     assert conversation_id not in SessionManager._conversation_locks
 
 
+def test_put_rejects_unknown_tool_without_allocating_lock(client: FlaskClient):
+    # An unknown tool name is a 400 that never creates anything, so it must be
+    # rejected before the lock for the same reason as the checks above.
+    conversation_id = f"test-put-unknown-tool-{random.randint(0, 10**9)}"
+    resp = client.put(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"config": {"chat": {"tools": ["shell", "nosuch"]}}},
+    )
+
+    assert resp.status_code == 400, resp.get_json()
+    assert "'nosuch' not found" in resp.get_json()["error"]
+    assert conversation_id not in SessionManager._conversation_locks
+
+
 @pytest.mark.parametrize(
     ("files", "explicit_workspace"),
     [
