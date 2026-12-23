@@ -114,6 +114,10 @@ from gptme.tools.hashline_edit import _resolve_block_end
         # Nor does a shell glob.
         ("clean() {\n  rm -f build/*\n}\n}\n", 3),
         ("clean() {\n  rm -f ${dir}/*\n}\n}\n", 3),
+        ("clean() {\n  rm -f /*\n}\n}\n", 3),
+        ("void f() {\n  work()/*\n   * }\n   */;\n}\nafter();\n", 5),
+        # A bare rescued `}` does not end the statement before its `else`.
+        ("if (ready) {\n  // done }\n  a();\n}\nelse {\n  b();\n}\nafter();\n", 7),
     ],
 )
 def test_brace_block_survives_miscounted_header(content: str, end: int):

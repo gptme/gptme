@@ -387,7 +387,7 @@ _RE_C_NOISE = re.compile(
 )
 _RE_C_SINGLE_QUOTED = re.compile(r"'(?:\\.|[^'\\])*'")
 # Noise in a span of several lines. Strings stay on one line; a block comment may
-# cross lines, or still be open where the span ends.
+# cross lines, but only counts as one when it closes, so a lone `/*` is code.
 _RE_C_SPAN_NOISE = re.compile(
     r"\"(?:\\.|[^\"\\\n])*\""  # double-quoted string
     # One character between quotes, such as `'{'`. A Rust lifetime never closes
@@ -401,7 +401,7 @@ _RE_C_SPAN_NOISE = re.compile(
     r"|/\*.*?\*/"  # single-line block comment
     # Multi-line block comment. The opener must not follow a word or path
     # character, so shell globs such as `dir/*` or `${dir}/*` do not start one.
-    r"|(?<![^\s{;(,=])/\*(?s:.*?)(?:\*/|\Z)"
+    r"|(?<![^\s{;(),=])/\*(?s:.*?)\*/"
 )
 
 
@@ -431,25 +431,28 @@ def _c_bracket_delta(line: str) -> int:
     return sum(text.count(c) for c in "([{") - sum(text.count(c) for c in ")]}")
 
 
-def _opens_c_brace(line: str) -> bool:
-    """True when *line* leaves a ``{`` open, ignoring strings and comments."""
-    text = _RE_C_SPAN_NOISE.sub("", line)
-    return text.count("{") > text.count("}")
+def _code_lines(lines: list[str]) -> list[str]:
+    """*lines* without strings and comments, one entry per input line."""
+    return _RE_C_SPAN_NOISE.sub(
+        lambda m: "\\n" * m.group().count("\\n"), "\\n".join(lines)
+    ).split("\\n")
 
 
-def _closes_header_brace(lines: list[str]) -> bool:
-    """True when *lines* (header through the current line) net-close the header's ``{``.
+def _opens_c_brace(code: str) -> bool:
+    """True when the line of code leaves a ``{`` open."""
+    return code.count("{") > code.count("}")
 
-    Counts braces only, over the whole span, so a ``}`` in a comment (even a
-    multi-line one) does not count and an inner block's ``}`` leaves the header's
-    own brace open. Parentheses
-    and quote pairing are what the Python-oriented scan gets wrong, and a bare
-    ``)`` line (a Rust ``) -> &'a str`` header continuation) closes no brace.
+
+def _closes_header_brace(code: list[str]) -> bool:
+    """True when *code* (header through the current line) net-closes the header's ``{``.
+
+    Counts braces only, over the whole span, so an inner block's ``}`` leaves the
+    header's own brace open. Parentheses and quote pairing are what the
+    Python-oriented scan gets wrong, and a bare ``)`` line (a Rust
+    ``) -> &'a str`` header continuation) closes no brace.
     """
-    text = _RE_C_SPAN_NOISE.sub(
-        lambda m: "\n" * m.group().count("\n"), "\n".join(lines)
-    )
-    return "}" in text.rsplit("\n", 1)[-1] and text.count("{") <= text.count("}")
+    text = "\\n".join(code)
+    return "}" in code[-1] and text.count("{") <= text.count("}")
 
 
 def _resolve_block_end(file_lines: list[str], start: int) -> int:
@@ -491,6 +494,8 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
         header
     ).rstrip().endswith("{")
 
+    # Stripped to the end of the file so that a comment's closing `*/` is seen.
+    code = _code_lines(file_lines[start - 1 :])
     end = start
     i = start  # file_lines[start] is the line AFTER the header (0-indexed)
     # Set once the bracket scan reached depth 0 on a line that genuinely closes
@@ -507,12 +512,12 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             delta, open_quote = _scan_line(line, open_quote)
             bracket_depth += delta
             # A later clause's `{` may follow a multi-line condition.
-            if _opens_c_brace(line):
+            if _opens_c_brace(code[i - start + 1]):
                 scan_closed_header = False
             if (
                 bracket_depth <= 0
                 and open_quote is None
-                and _closes_header_brace(file_lines[start - 1 : i + 1])
+                and _closes_header_brace(code[: i - start + 2])
             ):
                 scan_closed_header = True
             end = i + 1
@@ -541,7 +546,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             bracket_depth, open_quote = _scan_line(line)
             # A clause that opens its own brace gets its own closing `}`. A
             # brace-less one does not: a later `}` belongs to an enclosing scope.
-            if _opens_c_brace(line):
+            if _opens_c_brace(code[i - start + 1]):
                 scan_closed_header = False
             i += 1
         elif (
@@ -556,11 +561,10 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             end = i + 1
             # `} else {` / `} else if (` opens the next clause: scan what follows
             # the `}` so its body (and any multi-line header) is consumed too. A
-            # bare `}` opens nothing, so the block is complete.
+            # bare `}` closes the header's brace; an `else` may still follow.
             bracket_depth, open_quote = _c_bracket_delta(line.lstrip()[1:]), None
+            scan_closed_header = bracket_depth <= 0
             i += 1
-            if bracket_depth <= 0:
-                break
         else:
             break  # same or lower indent, not a continuation clause: block is complete
 
