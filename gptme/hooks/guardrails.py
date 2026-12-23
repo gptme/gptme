@@ -54,6 +54,7 @@ TOOL_EXECUTE_PRE (priority 200) for ``read``'s secret-path rule.
 import ast
 import logging
 import os
+import re
 from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
