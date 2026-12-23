@@ -406,6 +406,12 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "# don't stop the server\n{kill,2}",
         # Many alternatives in one word must not push the kill out.
         "{kill,2,{a..z}{a..z}}",
+        # A `#` an alternative produces is a literal, not a comment.
+        "echo {a,#} ; kill {1,2}",
+        # Bash reads a command substitution inside braces as one unit.
+        "kill {$(echo 3),2}",
+        "kill {`echo 3`,2}",
+        "kill {${X:-a b},2}",
         "echo " + "{,x}" * 30 + "; kill {1,2}",
         "echo ok # it's fine\nkill {1,2}",
     ],

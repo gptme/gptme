@@ -701,10 +701,22 @@ _BRACE_WORD_MAX = 4096
 
 
 def _skip_quoted(cmd: str, i: int) -> int:
-    """Index just past the escape or quoted span at ``cmd[i]``, or ``i``."""
+    """Index just past the escape, quoted span, ``$(...)``, ``${...}`` or
+    backtick span at ``cmd[i]``, or ``i``. Bash reads each as one unit when it
+    looks for the end of a brace expression."""
     ch = cmd[i]
     if ch == "\\":
         return i + 2
+    if ch == "`":
+        end = cmd.find("`", i + 1)
+        return len(cmd) if end < 0 else end + 1
+    if ch == "$" and cmd[i + 1 : i + 2] in ("(", "{"):
+        close = ")" if cmd[i + 1] == "(" else "}"
+        j = i + 2
+        while j < len(cmd) and cmd[j] != close:
+            k = _skip_quoted(cmd, j)
+            j = k if k != j else j + 1
+        return j + 1
     ansi = ch == "$" and cmd[i + 1 : i + 2] == "'"
     if ch in "'\"" or ansi:
         quote = "'" if ansi else ch
@@ -851,7 +863,14 @@ def _expand_braces(cmd: str, protected: _Protected) -> str:
 
     def flush(end: int) -> None:
         word = cmd[word_start:end]
-        out.append(" ".join(_expand_word(word, protected)) if "{" in word else word)
+        if "{" not in word:
+            out.append(word)
+            return
+        # A `#` that opens a word would read as a comment once re-parsed.
+        words = [
+            f"\\{w}" if w.startswith("#") else w for w in _expand_word(word, protected)
+        ]
+        out.append(" ".join(words))
 
     while i < n:
         if i == word_start and cmd[i] == "#":  # a comment: quotes in it are text
