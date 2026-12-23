@@ -89,7 +89,11 @@ def test_windows_anchored_attachment_is_rejected_before_the_lock(
     monkeypatch.setattr(api_v2, "Path", PureWindowsPath)
     with flask.Flask("t").app_context():
         for workspace in (None, PureWindowsPath("C:/ws")):
-            result = api_v2._resolve_message_file_reference(reference, workspace)
+            # Path is the Windows flavour here, so this is the declared type at runtime.
+            result = api_v2._resolve_message_file_reference(
+                reference,
+                workspace,  # type: ignore[arg-type]
+            )
             assert isinstance(result, tuple), (reference, workspace)
             assert result[1] == 400
 
