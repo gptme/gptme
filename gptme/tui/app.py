@@ -95,7 +95,11 @@ from ..lessons.skill_events import (
     skill_invocation_owner,
 )
 from ..llm.models import ModelMeta, get_default_model
-from ..llm.recovery import RetryNotice, recovery_notifications
+from ..llm.recovery import (
+    RetryNotice,
+    describe_connection_failure,
+    recovery_notifications,
+)
 from ..logmanager import LogManager
 from ..message import Message
 from ..prompt_queue import drain_peer_prompts, drain_prompt_queue
@@ -5370,10 +5374,11 @@ class GptmeApp(App):
             if self.inline and notice.partial_output
             else ""
         )
+        reason = describe_connection_failure(notice.error)
         self._show_info(
             f"{detail}Retrying after failed attempt "
             f"{notice.attempt}/{notice.max_attempts} "
-            f"in {notice.delay:g}s: {type(notice.error).__name__}"
+            f"in {notice.delay:g}s: {reason or type(notice.error).__name__}"
         )
         self._begin_stream()
 

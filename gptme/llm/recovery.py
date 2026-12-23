@@ -12,6 +12,7 @@ Server session_step uses its own stream loop and is not covered by this boundary
 import logging
 import math
 import os
+import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -423,6 +424,44 @@ def is_deterministic_request_error(error: BaseException) -> bool:
     return False
 
 
+def describe_connection_failure(error: BaseException) -> str | None:
+    """Say which server could not be reached and why, or None for other errors.
+
+    The SDKs report every failed connection as a bare "Connection error." and
+    keep the reason in the cause chain. Only scheme, host and port of the URL
+    are named: the rest can carry credentials.
+    """
+    if not any(c.__name__ == "APIConnectionError" for c in type(error).__mro__):
+        return None
+    seen: set[int] = set()
+    err: BaseException | None = error
+    while err is not None and id(err) not in seen:
+        seen.add(id(err))
+        if any(
+            c.__name__ == "ConnectError"
+            and (c.__module__ or "").split(".", 1)[0] in _TRANSPORT_MODULE_ROOTS
+            for c in type(err).__mro__
+        ):
+            break
+        err = err.__cause__ or err.__context__
+    else:
+        return None
+    url = getattr(getattr(error, "request", None), "url", None)
+    if url is None or not url.host:
+        return None
+    host = str(url.host)
+    netloc = f"[{host}]" if ":" in host else host
+    if url.port is not None:
+        netloc += f":{url.port}"
+    reason = re.sub(r"^\[Errno -?\d+\] ", "", str(err)).strip()
+    text = f"Could not connect to {url.scheme}://{netloc}"
+    if reason:
+        text += f" ({reason})"
+    if host in ("localhost", "127.0.0.1", "::1"):
+        text += ". Is the local server running?"
+    return text
+
+
 def is_transient_provider_error(error: BaseException) -> bool:
     """Allowlist actual tagged transport/status failures, not arbitrary SDK errors."""
     if not getattr(error, "_gptme_from_llm_reply", False):
@@ -578,13 +617,15 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     delay,
                     bool(getattr(error, "_gptme_llm_reply_output_emitted", False)),
                 )
+                reason = describe_connection_failure(error)
                 logger.warning(
-                    "Discarding %sLLM attempt %d/%d after %s; retrying in %.1fs",
+                    "Discarding %sLLM attempt %d/%d after %s; retrying in %.1fs%s",
                     "partial " if notice.partial_output else "failed ",
                     notice.attempt,
                     notice.max_attempts,
                     type(error).__name__,
                     delay,
+                    f". {reason}" if reason else "",
                 )
                 callback = _notification.get()
                 if callback is not None:
