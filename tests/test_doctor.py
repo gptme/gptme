@@ -252,6 +252,25 @@ class TestCheckBrowser:
             assert "no browsers" in results[0].message.lower()
             assert results[0].fix_hint is not None
 
+    @pytest.mark.parametrize(
+        ("engine", "browser"),
+        [("firefox", "firefox"), ("chromium", "chromium-headless-shell")],
+    )
+    @patch(
+        "gptme.cli.doctor._expected_playwright_browsers",
+        return_value=["chromium-1200", "firefox-1500"],
+    )
+    @patch("importlib.util.find_spec", return_value=True)
+    def test_repair_installs_the_configured_engine(
+        self, mock_find, mock_expected, tmp_path, monkeypatch, engine, browser
+    ):
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+        monkeypatch.setenv("GPTME_BROWSER_ENGINE", engine)
+        (tmp_path / "firefox-1460").mkdir()
+        (result,) = _check_browser()
+        assert result.fix_hint is not None
+        assert result.fix_hint.endswith(f"playwright install {browser}")
+
     @patch("importlib.util.find_spec", return_value=True)
     def test_playwright_with_browsers(self, mock_find, tmp_path):
         """Test OK when playwright has browsers installed."""

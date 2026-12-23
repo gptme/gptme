@@ -118,7 +118,7 @@ def installed_with(monkeypatch, tmp_path):
         if method == "uv":
             requirement = f'{{ name = "gptme", extras = [{extras}] }}'
             (prefix / "uv-receipt.toml").write_text(
-                f'[tool]\nrequirements = [{requirement}, {{ name = "extra-tool" }}]\n'
+                f"[tool]\nrequirements = [{requirement}]\n"
             )
         monkeypatch.setattr(sys, "prefix", str(prefix))
         base = str(prefix) if method == "pip --user" else "/usr"
@@ -153,6 +153,41 @@ def test_adding_an_extra_with_uv_keeps_the_others(installed_with):
     installed_with("uv", extras='"browser", "server"')
     command = 'uv tool install "gptme[acp,browser,server,tui]"'
     assert get_extras_install_command("tui", "acp") == command
+
+
+# Receipts as written by uv 0.13.7.
+@pytest.mark.parametrize(
+    ("requirements", "arguments"),
+    [
+        ('{ name = "gptme", specifier = "==0.39.0" }', '"gptme[server]==0.39.0"'),
+        (
+            '{ name = "gptme", extras = ["browser"], editable = "/src/gptme" }',
+            '--editable "/src/gptme[browser,server]"',
+        ),
+        ('{ name = "gptme", directory = "/src/gptme" }', '"/src/gptme[server]"'),
+        (
+            '{ name = "gptme", git = "https://github.com/gptme/gptme" }',
+            '"gptme[server] @ git+https://github.com/gptme/gptme"',
+        ),
+        (
+            '{ name = "gptme", git = "https://github.com/gptme/gptme?rev=master" }',
+            '"gptme[server] @ git+https://github.com/gptme/gptme@master"',
+        ),
+        (
+            '{ name = "gptme" }, { name = "tomli", specifier = ">=2" },'
+            ' { name = "gptme-plug", editable = "/src/plug" }',
+            '--with "tomli>=2" --with-editable "/src/plug" "gptme[server]"',
+        ),
+    ],
+)
+def test_adding_an_extra_with_uv_keeps_the_source(
+    installed_with, requirements, arguments
+):
+    """A checkout, a pinned version or a plugin must survive following the hint."""
+    installed_with("uv")
+    receipt = Path(sys.prefix) / "uv-receipt.toml"
+    receipt.write_text(f"[tool]\nrequirements = [{requirements}]\n")
+    assert get_extras_install_command("server") == f"uv tool install {arguments}"
 
 
 @pytest.mark.parametrize("receipt", [None, "not toml", "[tool]\n", "tool = 1\n"])
