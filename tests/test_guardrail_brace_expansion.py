@@ -184,13 +184,12 @@ def test_many_substitutions_cost_linear_time_and_memory(tmp_path: Path) -> None:
     assert peak < 50_000_000
 
 
-def test_secret_read_among_many_substitutions_is_found(tmp_path: Path) -> None:
+def test_brace_read_among_many_substitutions_is_found(tmp_path: Path) -> None:
     many = " ".join(["$(date)"] * 80)
-    for read in ('"$(cat ~/.aws/credentials)"', "`cat ~/.ssh/id_rsa`"):
+    for read in ('"$(cat ~/.{aws,x}/config)"', "`cat ~/.{ssh,x}/id_rsa`"):
         assert _find_secret_path_in_cmd(f"echo {many} {read}", tmp_path)
         assert _find_secret_path_in_cmd(f"echo {read} {many}", tmp_path)
-    assert _find_secret_path_in_cmd(f"echo {many} ~/.{{aws,x}}/config", tmp_path)
-    assert _find_secret_path_in_cmd(f"echo {many} ./notes.txt", tmp_path) is None
+    assert _find_secret_path_in_cmd(f"echo {many} ./notes.{{md,txt}}", tmp_path) is None
 
 
 def _bash5() -> str | None:

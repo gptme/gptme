@@ -350,7 +350,8 @@ def _without_substitution_syntax(cmd: str) -> str:
     parsing shell quoting (``$'it\\'s'``, ``'x`'``, nested ``")"``), and each
     heuristic for that has been one spelling short of hiding a read. With the
     syntax gone there is nothing left to misread: every body becomes plain words,
-    in one linear pass, and a misread can only add a finding.
+    in one linear pass, and a misread can only add a finding. Only commands
+    with a brace list get this: it blanks quoting that other checks rely on.
     """
     return _SUBSTITUTION_SYNTAX.sub(" ", cmd)
 
@@ -377,6 +378,8 @@ def _find_secret_path_in_cmd(
     if expanded != cmd:
         if secret := _scan_secret_path(expanded, workspace, exempt):
             return secret
+    if "{" not in cmd:
+        return None
     flat = _without_substitution_syntax(cmd)
     flat_expanded, unverifiable = expand_braces(flat)
     if unverifiable:
