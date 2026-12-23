@@ -552,7 +552,25 @@ def _python_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
     """
     aliases: dict[str, set[str]] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _IPYTHON_MAGIC_RUNNERS
+        ):
+            # ``%time from os import system``: a Python magic runs in the user
+            # namespace, so its imports bind names for the rest of the cell.
+            args = _magic_runner_args(node, node.func)
+            if len(args) in (2, 3) and args[0] in _IPYTHON_PYTHON_MAGICS:
+                code = _IPYTHON_MAGIC_OPTIONS.sub(
+                    "", args[-1] if len(args) == 3 else args[1]
+                )
+                try:
+                    inner = _python_import_aliases(ast.parse(code))
+                except SyntaxError:
+                    continue
+                for name, targets in inner.items():
+                    aliases.setdefault(name, set()).update(targets)
+        elif isinstance(node, ast.Import):
             for a in node.names:
                 if a.asname and a.name.split(".")[0] in _PYTHON_SHELL_MODULES:
                     aliases.setdefault(a.asname, set()).add(a.name)
