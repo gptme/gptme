@@ -237,8 +237,21 @@ def _load_db() -> dict:
         return {}
 
 
+def _log_save_failure(p: Path, exc: Exception, *, records_denial: bool) -> None:
+    if records_denial:
+        logger.error(
+            "Could not save your denial to project trust db %s: %s. It "
+            "applies to this session only; an unattended run may still use "
+            "an earlier approval stored there.",
+            p,
+            exc,
+        )
+    else:
+        logger.warning("Could not write project trust db %s: %s", p, exc)
+
+
 def _save_db(db: dict, *, records_denial: bool = False) -> None:
-    """Write the trust db, logging (not raising) if it cannot be written.
+    """Write the trust db atomically, logging (not raising) if it cannot be written.
 
     ``_load_db`` reads through ``_read_config_text``, which may have guessed a
     legacy codec, so the original bytes are backed up before the db is
@@ -253,7 +266,11 @@ def _save_db(db: dict, *, records_denial: bool = False) -> None:
     """
     import tomlkit
 
-    from .user import _back_up_before_reencoding, _encoding_unverified
+    from .user import (
+        _back_up_before_reencoding,
+        _encoding_unverified,
+        _write_config_text,
+    )
 
     p = _trust_db_path()
     try:
@@ -270,44 +287,71 @@ def _save_db(db: dict, *, records_denial: bool = False) -> None:
                 p,
                 exc,
             )
-            p.write_text(tomlkit.dumps(db), encoding="utf-8")
+            _write_config_text(p, tomlkit.dumps(db))
             # The file is UTF-8 now; there are no unpreserved bytes left to
             # protect, so later saves in this process need not retry the backup.
             _encoding_unverified.discard(str(p.resolve()))
             return
-        p.write_text(tomlkit.dumps(db), encoding="utf-8")
+        _write_config_text(p, tomlkit.dumps(db))
     except Exception as exc:
-        if records_denial:
-            logger.error(
-                "Could not save your denial to project trust db %s: %s. It "
-                "applies to this session only; an unattended run may still use "
-                "an earlier approval stored there.",
-                p,
-                exc,
-            )
-        else:
-            logger.warning("Could not write project trust db %s: %s", p, exc)
+        _log_save_failure(p, exc, records_denial=records_denial)
+
+
+def _lookup_entry(db: dict, workspace: Path | None, trust_hash: str) -> dict | None:
+    """Return the stored trust entry dict for *(workspace, trust_hash)*, or None."""
+    workspaces = db.get("workspaces")
+    if not isinstance(workspaces, dict):
+        return None
+    ws_entries = workspaces.get(_workspace_key(workspace))
+    if not isinstance(ws_entries, dict):
+        return None
+    entry = ws_entries.get(trust_hash)
+    return entry if isinstance(entry, dict) else None
 
 
 def is_trusted(shell_hash: str, workspace: Path | None) -> bool:
     """Return True iff *shell_hash* is approved for *workspace*."""
-    db = _load_db()
-    ws_key = _workspace_key(workspace)
-    entry = db.get("workspaces", {}).get(ws_key, {}).get(shell_hash, {})
-    return bool(entry.get("approved"))
+    entry = _lookup_entry(_load_db(), workspace, shell_hash)
+    return entry is not None and entry.get("approved") is True
 
 
 def _record(shell_hash: str, approved: bool, workspace: Path | None) -> None:
     import datetime
 
-    db = _load_db()
-    workspaces = db.setdefault("workspaces", {})
-    entries = workspaces.setdefault(_workspace_key(workspace), {})
-    entries[shell_hash] = {
-        "approved": approved,
-        "at": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
-    }
-    _save_db(db, records_denial=not approved)
+    from .user import _config_write_lock
+
+    p = _trust_db_path()
+    records_denial = not approved
+    try:
+        with _config_write_lock(p):
+            db = _load_db()
+            workspaces = db.get("workspaces")
+            if not isinstance(workspaces, dict):
+                if workspaces is not None:
+                    logger.warning(
+                        "Ignoring malformed [workspaces] table in project trust db %s",
+                        p,
+                    )
+                workspaces = {}
+                db["workspaces"] = workspaces
+            ws_key = _workspace_key(workspace)
+            entries = workspaces.get(ws_key)
+            if not isinstance(entries, dict):
+                if entries is not None:
+                    logger.warning(
+                        "Ignoring malformed workspace entry %r in project trust db %s",
+                        ws_key,
+                        p,
+                    )
+                entries = {}
+                workspaces[ws_key] = entries
+            entries[shell_hash] = {
+                "approved": approved,
+                "at": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+            }
+            _save_db(db, records_denial=records_denial)
+    except Exception as exc:
+        _log_save_failure(p, exc, records_denial=records_denial)
 
 
 def _prompt_user(
@@ -394,11 +438,8 @@ def _is_denied(trust_hash: str, workspace: Path | None) -> bool:
     cache_key = (_workspace_key(workspace), trust_hash)
     if cache_key in _session_decisions:
         return _session_decisions[cache_key] is False
-    db = _load_db()
-    entry = db.get("workspaces", {}).get(_workspace_key(workspace), {}).get(trust_hash)
-    if not isinstance(entry, dict):
-        return False
-    return entry.get("approved") is False
+    entry = _lookup_entry(_load_db(), workspace, trust_hash)
+    return entry is not None and entry.get("approved") is False
 
 
 def _is_approved(trust_hash: str, workspace: Path | None) -> bool:

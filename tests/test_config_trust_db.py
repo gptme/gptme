@@ -1,0 +1,207 @@
+"""Tests for malformed project-trust.toml handling and atomic/locked persistence."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import logging
+import os
+from typing import TYPE_CHECKING
+
+import pytest
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+from gptme.config import trust as trust_mod
+from gptme.config import user as user_mod
+from gptme.config.models import ProjectConfig
+from gptme.config.trust import (
+    _is_denied,
+    _record,
+    _save_db,
+    check_project_trust,
+    compute_project_hash,
+    compute_shell_hash,
+    is_trusted,
+)
+
+
+@pytest.fixture(autouse=True)
+def _exercise_trust_gate(monkeypatch):
+    """Test the gate itself — do not inherit the suite-wide bypass."""
+    monkeypatch.delenv("GPTME_TRUST_PROJECT_SHELL", raising=False)
+    monkeypatch.setattr(trust_mod, "_launcher_trusts_all", False)
+    trust_mod._session_decisions.clear()
+    yield
+    trust_mod._session_decisions.clear()
+
+
+def _write_db(text: str) -> Path:
+    db_path = trust_mod._trust_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db_path.write_text(text, encoding="utf-8")
+    return db_path
+
+
+@pytest.mark.parametrize(
+    "approved_toml",
+    [
+        '"false"',
+        '"no"',
+        '"0"',
+        "1",
+        "[false]",
+        "{ value = false }",
+    ],
+)
+def test_is_trusted_rejects_non_bool_approved(tmp_path, approved_toml):
+    """Non-boolean truthy values for approved must fail closed, not open."""
+    ws = tmp_path / "repo"
+    ws.mkdir()
+
+    project = ProjectConfig(_workspace=ws, context_cmd="echo hi")
+    h = compute_project_hash(project)
+    ws_key = str(ws.resolve())
+    _write_db(
+        f'[workspaces."{ws_key}"]\n"{h}" = {{ approved = {approved_toml} }}\n',
+    )
+
+    assert is_trusted(h, ws) is False
+    assert _is_denied(h, ws) is False
+    assert check_project_trust(project, ws, interactive=False) is False
+
+
+@pytest.mark.parametrize(
+    "db_template",
+    [
+        'workspaces = "bad"\n',
+        "workspaces = []\n",
+        "workspaces = 42\n",
+        '[workspaces]\n"{ws}" = "bad"\n',
+        '[workspaces]\n"{ws}" = []\n',
+        '[workspaces."{ws}"]\n"{h}" = true\n',
+        '[workspaces."{ws}"]\n"{h}" = "yes"\n',
+    ],
+)
+def test_malformed_db_structure_fails_closed(tmp_path, db_template):
+    """Malformed table shapes in project-trust.toml must fail closed, not raise."""
+    ws = tmp_path / "repo"
+    ws.mkdir()
+
+    project = ProjectConfig(_workspace=ws, context_cmd="echo hi")
+    h = compute_project_hash(project)
+    ws_key = str(ws.resolve())
+    _write_db(db_template.format(ws=ws_key, h=h))
+
+    assert is_trusted(h, ws) is False
+    assert _is_denied(h, ws) is False
+    assert check_project_trust(project, ws, interactive=False) is False
+
+
+def test_record_recovers_from_malformed_workspaces_table(tmp_path, caplog):
+    """Recording a decision replaces a non-table [workspaces] instead of crashing."""
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    _write_db('workspaces = "bad"\n')
+
+    h = compute_shell_hash("echo hi", [])
+    with caplog.at_level(logging.WARNING, logger="gptme.config.trust"):
+        _record(h, approved=False, workspace=ws)
+
+    assert _is_denied(h, ws) is True
+    assert is_trusted(h, ws) is False
+    assert any("malformed [workspaces]" in rec.message for rec in caplog.records)
+
+
+def test_record_recovers_from_malformed_workspace_entry_preserving_siblings(
+    tmp_path, caplog
+):
+    """Replacing one malformed workspace entry must preserve other workspaces."""
+    ws_bad = tmp_path / "repo-bad"
+    ws_ok = tmp_path / "repo-ok"
+    ws_bad.mkdir()
+    ws_ok.mkdir()
+
+    h_bad = compute_shell_hash("echo bad", [])
+    h_ok = compute_shell_hash("echo ok", [])
+    _write_db(
+        f"[workspaces]\n"
+        f'"{ws_bad.resolve()}" = "corrupt"\n'
+        f'[workspaces."{ws_ok.resolve()}"]\n'
+        f'"{h_ok}" = {{ approved = true }}\n',
+    )
+
+    with caplog.at_level(logging.WARNING, logger="gptme.config.trust"):
+        _record(h_bad, approved=False, workspace=ws_bad)
+
+    assert _is_denied(h_bad, ws_bad) is True
+    assert is_trusted(h_ok, ws_ok) is True
+    assert any("malformed workspace entry" in rec.message for rec in caplog.records)
+
+
+def test_save_db_is_atomic_on_replace_failure(tmp_path, monkeypatch):
+    """A failed atomic publish must leave the existing trust db intact and clean up."""
+    ws = tmp_path / "repo"
+    ws.mkdir()
+
+    h1 = compute_shell_hash("echo keep", [])
+    _record(h1, approved=True, workspace=ws)
+    db_path = trust_mod._trust_db_path()
+    before = db_path.read_bytes()
+
+    def _boom(src: Path, dst: Path) -> None:
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(user_mod, "_replace_with_retry", _boom)
+    _save_db({"workspaces": {}}, records_denial=False)
+
+    assert db_path.read_bytes() == before
+    assert is_trusted(h1, ws) is True
+    leftovers = [p for p in db_path.parent.iterdir() if p.name.endswith(".tmp")]
+    assert leftovers == []
+
+
+def test_concurrent_record_does_not_lose_updates(tmp_path):
+    """Concurrent _record() calls must serialize rather than dropping entries."""
+    ws = tmp_path / "repo"
+    ws.mkdir()
+
+    items = [(compute_shell_hash(f"echo {i}", []), i % 2 == 0) for i in range(16)]
+
+    def _worker(item: tuple[str, bool]) -> None:
+        trust_hash, approved = item
+        _record(trust_hash, approved=approved, workspace=ws)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(_worker, items))
+
+    for trust_hash, approved in items:
+        assert is_trusted(trust_hash, ws) is approved
+        assert _is_denied(trust_hash, ws) is (not approved)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 0555 does not block writes on Windows or for root",
+)
+def test_record_logs_without_raising_on_readonly_config_dir(
+    tmp_path, monkeypatch, caplog
+):
+    """Read-only config parent must not raise out of _record when taking the lock."""
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    monkeypatch.setattr(
+        trust_mod, "_trust_db_path", lambda: cfg_dir / "gptme" / "project-trust.toml"
+    )
+
+    h = compute_shell_hash("echo hi", [])
+    cfg_dir.chmod(0o555)
+    try:
+        with caplog.at_level(logging.ERROR, logger="gptme.config.trust"):
+            _record(h, approved=False, workspace=ws)
+    finally:
+        cfg_dir.chmod(0o755)
+
+    assert any("Could not save your denial" in rec.message for rec in caplog.records)
