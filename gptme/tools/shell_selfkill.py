@@ -174,26 +174,44 @@ def _strip_wrappers(words: list[str]) -> list[str]:
     return words
 
 
-def _signal_zero(args: list[str]) -> bool:
-    """``kill -0`` and ``kill -s 0`` only test whether a process exists.
+def _effective_signal(args: list[str]) -> str | None:
+    """Return the last signal selection in ``args``, or ``None``.
 
-    The signal can only sit in the first slot: in ``kill -9 -0 2`` the signal is
-    already ``-9``, so ``-0`` is a process group target, and ``kill -- -0 2``
-    starts with ``--``. Anything later is a target, never a signal.
+    A bare ``-N`` only counts in the leading option slot: in ``kill -9 -0 2``
+    the signal is ``-9``, so ``-0`` is a process group target. ``-s``/``-n``
+    re-enter signal parsing wherever they appear, and the last one wins:
+    ``kill -0 -s KILL 2`` sends KILL, while ``kill -0 -s 0 2`` still probes.
+    ``--`` ends option parsing, so ``kill -0 -- -s 2`` only probes PID 2.
     """
+    signal: str | None = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            break
+        if arg in _KILL_VALUE_OPTS:
+            if i + 1 >= len(args):
+                break
+            signal = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--signal="):
+            signal = arg.split("=", 1)[1]
+        elif i == 0 and re.fullmatch(r"-[0-9]+", arg):
+            signal = arg[1:]
+        i += 1
+    return signal
+
+
+def _signal_zero(args: list[str]) -> bool:
+    """``kill -0`` and ``kill -s 0`` only test whether a process exists."""
     if not args:
         return False
-    # bash re-enters the `-s`/`-n` branch for every occurrence, so a later
-    # `-s SIG` / `-n N` overrides: `kill -0 -s KILL 2` and `kill -s 0 -s KILL 2`
-    # both send KILL.
-    # `--` ends option parsing, so `kill -0 -- -s 2` only probes PID 2 (`-s` is
-    # a bad operand); an option-looking word after it is not an override.
-    end = args.index("--") if "--" in args else len(args)
-    if args[0] == "-0":
-        return not any(a in ("-s", "-n", "--signal") for a in args[1:end])
-    if args[0] in ("-s", "-n", "--signal") and args[1:2] == ["0"]:
-        return not any(a in ("-s", "-n", "--signal") for a in args[2:end])
-    return False
+    signal = _effective_signal(args)
+    if signal is None:
+        return False
+    signal_num = _legal_pid(signal)
+    return signal_num == 0
 
 
 def _unquote(text: str) -> str:

@@ -288,6 +288,12 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         # `--` ends option parsing: these only probe PID 2 for existence.
         "kill -0 -- -s 2",
         "kill -s 0 -- -n 2",
+        # A later `-s`/`-n` that re-selects signal 0 is still an existence probe.
+        "kill -0 -s 0 2",
+        "kill -0 -n 0 2",
+        "kill -s 0 -s 0 2",
+        "kill -s 0 --signal 0 2",
+        "kill --signal=0 2",
     ],
 )
 def test_other_kill_commands_run(script):
