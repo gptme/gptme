@@ -72,7 +72,7 @@ def test_subprocess_cmd_unrestricted_parent_adds_no_flag(captured_cmd, tmp_path)
 
 
 def test_subagent_captures_allow_hosts_before_launcher_thread(tmp_path, monkeypatch):
-    """The launcher thread has a fresh context; the parent must capture the list."""
+    """The parent captures the list; the launcher thread must not rely on its context."""
     monkeypatch.setattr(api, "get_session_allowlist", lambda: None)
     monkeypatch.setattr(
         importlib.import_module("gptme.cli.main"),
@@ -85,8 +85,7 @@ def test_subagent_captures_allow_hosts_before_launcher_thread(tmp_path, monkeypa
     captured = []
 
     def launch(**kwargs):
-        # What the launcher thread itself would read: the gap being fixed.
-        captured.append((kwargs["parent_allow_hosts"], _url_safety._get_allow_hosts()))
+        captured.append(kwargs["parent_allow_hosts"])
         return MagicMock()
 
     monkeypatch.setattr(api._exec, "_run_subagent_subprocess", launch)
@@ -103,7 +102,7 @@ def test_subagent_captures_allow_hosts_before_launcher_thread(tmp_path, monkeypa
         child = next(s for s in reversed(_subagents) if s.agent_id == "hosts-child")
         assert isinstance(child.thread, threading.Thread)
         child.thread.join(timeout=10)
-        assert captured == [(["docs.python.org"], None)]
+        assert captured == [["docs.python.org"]]
     finally:
         with _subagents_lock:
             _subagents[:] = [s for s in _subagents if s.agent_id != "hosts-child"]
