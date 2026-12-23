@@ -383,6 +383,29 @@ def test_repeated_ctrl_c_while_unwinding_is_ignored():
         eval_run._on_worker_sigint(signal.SIGINT, None)  # must not raise
 
 
+def test_init_worker_keeps_sigint_ignored_when_caller_ignored_it():
+    """A run started with SIGINT ignored (``nohup``) must stay shielded."""
+    import signal
+
+    event = Mock()
+    old_int = signal.getsignal(signal.SIGINT)
+    old_term = signal.getsignal(signal.SIGTERM)
+    try:
+        with patch.object(
+            eval_run.multiprocessing, "parent_process", return_value=object()
+        ):
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            eval_run._init_worker(event)
+            assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+            eval_run._init_worker(event)
+            assert signal.getsignal(signal.SIGINT) is eval_run._on_worker_sigint
+    finally:
+        signal.signal(signal.SIGINT, old_int)
+        signal.signal(signal.SIGTERM, old_term)
+        eval_run._interrupt_event = None
+
+
 def test_stop_process_kills_a_worker_that_ignores_terminate():
     process = Mock()
     process.is_alive.return_value = True

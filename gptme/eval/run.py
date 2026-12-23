@@ -193,7 +193,10 @@ def _init_worker(event: "MpEvent") -> None:
         # SIGTERM would skip ``execute``'s ``finally`` and orphan its eval
         # process group, which keeps making paid model calls.
         signal.signal(signal.SIGTERM, _on_worker_sigterm)
-        signal.signal(signal.SIGINT, _on_worker_sigint)
+        # A caller that started the run with SIGINT ignored (``nohup``, a
+        # background job in a non-interactive shell) shielded it from Ctrl-C.
+        if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN:
+            signal.signal(signal.SIGINT, _on_worker_sigint)
 
 
 def _run_eval_worker(*args, **kwargs) -> "EvalResult":
@@ -1012,7 +1015,9 @@ def act_process(
 
     signal.signal(signal.SIGTERM, sigterm_handler)
     # Don't inherit the pool worker's handler, which ignores repeated SIGINTs.
-    signal.signal(signal.SIGINT, signal.default_int_handler)
+    # A SIGINT that was ignored from the start stays ignored.
+    if signal.getsignal(signal.SIGINT) is _on_worker_sigint:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
 
     subprocess_logger.info("Started")
     try:
