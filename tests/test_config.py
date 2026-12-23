@@ -4804,12 +4804,14 @@ def test_project_null_mcp_and_hooks_values_are_omitted(override, caplog):
     assert "must be true or false" not in caplog.text
 
 
-def test_project_bare_hooks_table_still_clears_inherited_hooks():
-    """A bare ``[hooks]`` header is an explicit empty table: it clears the base
-    hooks, as before. Only a table emptied by a null scripts value is omitted."""
+def test_project_bare_hooks_table_keeps_inherited_hooks():
+    """Section tables layer per key, so a bare ``[hooks]`` header sets nothing and
+    keeps the base hooks. Only an explicit ``scripts = []`` clears them."""
     base = _project_base_with_mcp_and_hooks()
     merged = base.merge(ProjectConfig.from_dict({"hooks": {}}))
-    assert merged.hooks.scripts == []
+    assert [h.command for h in merged.hooks.scripts] == ["echo hi"]
+    cleared = base.merge(ProjectConfig.from_dict({"hooks": {"scripts": []}}))
+    assert cleared.hooks.scripts == []
 
 
 def test_project_null_scripts_with_unknown_sibling_key_keeps_inherited_hooks():
