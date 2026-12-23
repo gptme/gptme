@@ -330,7 +330,9 @@ def _deliver(watch: Watch, text: str, *, status: str = "fired") -> None:
             )
             woke = SessionManager.request_watch_wake(
                 conversation_id,
-                Message("system", f"Watch {watch.id} ({watch.kind}) {status}: {screened}"),
+                Message(
+                    "system", f"Watch {watch.id} ({watch.kind}) {status}: {screened}"
+                ),
                 branch=watch.branch,
             )
             if woke:
@@ -341,7 +343,9 @@ def _deliver(watch: Watch, text: str, *, status: str = "fired") -> None:
         except Exception:
             logger.debug("server delivery failed for %s", watch.id, exc_info=True)
     with _pending_lock:
-        _pending_deliveries.append((watch.logdir, watch.id, screened, watch.branch, status))
+        _pending_deliveries.append(
+            (watch.logdir, watch.id, screened, watch.branch, status)
+        )
     from ..util.notification_ready import signal
 
     signal(watch.logdir)
