@@ -204,7 +204,14 @@ function reducer(state: State, action: Action): State {
     // The click is the state change: the button must go before the first event
     // arrives, or a second click would close the port it just attached.
     case 'REATTACH_START':
-      return { ...state, detached: false };
+      // A port is attaching now: no earlier decision's failure may bring Reconnect back.
+      return {
+        ...state,
+        detached: false,
+        pendingTools: state.pendingTools.map((t) =>
+          t.detachedAtSubmit ? { ...t, detachedAtSubmit: false } : t
+        ),
+      };
     case 'STREAM_START':
       return { ...state, detached: false, stream: { generating: true, buffer: '' } };
     case 'STREAM_TOKEN':
@@ -828,6 +835,7 @@ export default function ExtensionChat() {
           // the busy flag the decision set. Attach once more; if that fails it is final.
           reattachRef.current = 1;
           recoveringRef.current = true;
+          dispatch({ type: 'REATTACH_START' });
           openStream(convId, { type: 'ATTACH' });
         }
       } catch (e) {
