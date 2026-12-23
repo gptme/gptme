@@ -399,6 +399,8 @@ def _safe_read(
             if len(text) < CONTENT_SIZE_WARN_THRESHOLD:
                 logger.debug("context-scout: skipping non-UTF-8 file: %s", path)
                 return None
+        # Match the previous text-mode read: universal newlines.
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         text = text[:CONTENT_SIZE_WARN_THRESHOLD]
         if "\x00" in text:
             logger.debug("context-scout: skipping binary file (NUL bytes): %s", path)

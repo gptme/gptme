@@ -994,6 +994,13 @@ class TestScoutHardening:
         assert _safe_read(big.resolve(), tmp_path) == "a" * CONTENT_SIZE_WARN_THRESHOLD
 
     @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    def test_safe_read_normalizes_newlines(self, tmp_path):
+        """CRLF and bare CR read as LF, as the previous text-mode read did."""
+        f = tmp_path / "win.txt"
+        f.write_bytes(b"a\r\nb\rc\n")
+        assert _safe_read(f.resolve(), tmp_path) == "a\nb\nc\n"
+
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
     def test_safe_read_rejects_bad_byte_inside_returned_window(self, tmp_path):
         f = tmp_path / "log.txt"
         f.write_bytes(b"a" * 50 + b"\xe9" + b"b" * (CONTENT_SIZE_WARN_THRESHOLD * 2))
