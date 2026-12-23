@@ -587,6 +587,19 @@ class ChatConfig:
                     )
                     chat["allow_hosts"] = []
                     preserved[("chat", "allow_hosts")] = []
+                # Dropping an invalid watch_autowake would leave None, which
+                # means default-on. Fail closed to notification-only (False);
+                # the saved line survives a later save unless replaced.
+                if (
+                    "watch_autowake" in chat
+                    and chat["watch_autowake"] is not None
+                    and not isinstance(chat["watch_autowake"], bool)
+                ):
+                    logger.warning(
+                        "Invalid saved watch_autowake in %s; disabling autowake", path
+                    )
+                    chat["watch_autowake"] = False
+                    preserved[("chat", "watch_autowake")] = False
                 from ..tools.base import ToolFormat
 
                 if chat.get("tool_format") not in (None, *get_args(ToolFormat)):

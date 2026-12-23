@@ -42,7 +42,6 @@ BAD_SAVED_VALUES = [
     "max_tokens = 0",
     'reasoning_effort = "ultra"',
     'context_budget = "lots"',
-    'watch_autowake = "yes"',
     "system_prompt = 5",
     "agent_profile = 5",
     "workspace = 5",
@@ -572,3 +571,68 @@ def test_degraded_step_helper_does_not_steal_the_step_trace_decorator():
 
     assert hasattr(session_step.step, "__wrapped__")
     assert not hasattr(session_step._refuse_degraded_step, "__wrapped__")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        'watch_autowake = "false"',
+        'watch_autowake = "yes"',
+        "watch_autowake = 0",
+        "watch_autowake = []",
+    ],
+)
+def test_from_logdir_invalid_watch_autowake_disables_autowake(logs, bad):
+    """Dropping an invalid watch_autowake would leave None, which is default-on."""
+    d = _mkconv(logs, "c", f'[chat]\nmodel = "openai/gpt-4o"\n{bad}\n'.encode())
+    cfg = ChatConfig.from_logdir(d, create_workspace=False)
+    assert cfg.watch_autowake is False
+    assert not cfg._degraded
+
+
+def test_invalid_watch_autowake_survives_resave_until_replaced(logs):
+    d = _mkconv(
+        logs,
+        "c",
+        b'[chat]\nmodel = "openai/gpt-4o"\nwatch_autowake = "false"\n',
+    )
+    cfg = ChatConfig.from_logdir(d, create_workspace=False)
+    cfg.name = "renamed"
+    cfg.save()
+    text = (d / "config.toml").read_text(encoding="utf-8")
+    assert 'watch_autowake = "false"' in text
+    assert 'name = "renamed"' in text
+
+    cfg.watch_autowake = True
+    cfg.save()
+    text2 = (d / "config.toml").read_text(encoding="utf-8")
+    assert "watch_autowake = true" in text2
+    assert 'watch_autowake = "false"' not in text2
+
+
+@pytest.mark.parametrize("raw", _DEGRADED_STEP_CONFIGS)
+def test_acp_step_refuses_degraded_config(logs, raw):
+    """_acp_step must refuse degraded configs just like in-process step()."""
+    import asyncio
+    from unittest.mock import MagicMock, patch
+
+    from gptme.server import session_step
+    from gptme.server.session_models import SessionManager
+
+    d = _mkconv(logs, "c", raw)
+    assert ChatConfig.load_or_create(d, ChatConfig())._degraded
+    session = SessionManager.create_session("c")
+    session.acp_runtime = MagicMock()
+    session.generating = True
+    seq = session.step_seq
+
+    with patch.object(session_step, "prepare_execution_environment") as prepare:
+        asyncio.run(session_step._acp_step("c", session, logs, step_seq=seq))
+
+    prepare.assert_not_called()
+    assert session.generating is False
+    assert "degraded" in (session.last_error or "")
+    events = session.get_events_since(0)
+    assert all(e.get("type") != "generation_started" for e in events)
+    assert any(e.get("type") == "error" for e in events)
+    assert (d / "config.toml").read_bytes() == raw
