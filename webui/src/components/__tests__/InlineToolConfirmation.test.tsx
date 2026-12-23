@@ -639,4 +639,45 @@ describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () =
       errorSpy.mockRestore();
     }
   });
+
+  it('a stale resolved request does not arm the safety timeout for a newer request', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveFirst: () => void = () => {};
+      const onConfirm = jest
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveFirst = resolve;
+            })
+        )
+        .mockImplementation(() => new Promise(() => {}));
+      const { pendingTool$ } = renderConfirmation({ onConfirm });
+      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
+      // Transient null + same-tool restore releases request 1's lock.
+      act(() => {
+        pendingTool$.set(null);
+      });
+      act(() => {
+        pendingTool$.set(makePendingTool());
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
+      expect(onConfirm).toHaveBeenCalledTimes(2);
+
+      // Request 1 succeeds late while request 2 is still pending.
+      await act(async () => {
+        resolveFirst();
+        await Promise.resolve();
+      });
+      act(() => {
+        jest.advanceTimersByTime(15_000);
+      });
+
+      expect(screen.queryByText(/confirmed.*waiting for server/i)).toBeNull();
+      expect(screen.getByRole('button', { name: /Execute/ })).toBeDisabled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
