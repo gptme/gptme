@@ -602,6 +602,39 @@ def test_brace_word_too_large_to_check_is_refused(script):
         assert "too many to check" in (find_self_kill(script) or "")
 
 
+def test_nested_substitutions_with_braces_are_parsed_once_per_level():
+    """`echo {a,b} $(echo {a,b} $(...))` re-parsed each level once per enclosing
+    level, 2**n parses (consensus finding on gptme/gptme#6861)."""
+    from gptme.tools import shell
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    def nested(depth: int, innermost: str) -> str:
+        cmd = innermost
+        for _ in range(depth):
+            cmd = f"echo {{a,b}} $({cmd})"
+        return cmd
+
+    parses = 0
+    parse = shell._parse_bash
+
+    def counting_parse(src):
+        nonlocal parses
+        parses += 1
+        return parse(src)
+
+    with (
+        patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}),
+        patch.object(shell, "_parse_bash", counting_parse),
+    ):
+        assert find_self_kill(nested(30, "echo ok")) is None
+        assert parses < 100  # was 2**30
+        # The kill at the bottom is still found, through every level's copy.
+        assert find_self_kill(nested(30, "kill 2")) is not None
+        assert find_self_kill(nested(30, "kill {1,2}")) is not None
+        assert find_self_kill(nested(30, "kill {1,2}; echo ok")) is not None
+        assert find_self_kill(nested(30, "echo ok; kill 2 {a,b}")) is not None
+
+
 def test_brace_sequence_command_word_runs_its_first_word():
     """`{j..l}ill 2` is `jill kill lill 2`: bash runs `jill`, not kill."""
     from gptme.tools.shell_selfkill import find_self_kill

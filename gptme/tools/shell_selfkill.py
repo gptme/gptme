@@ -1061,7 +1061,19 @@ def _command_words(node: Node, src: bytes) -> list[str]:
     return words
 
 
+# Nodes whose body is a script of its own, visited when the walk reaches them.
+_SUBSTITUTION_NODE_TYPES = frozenset({"command_substitution", "process_substitution"})
+
+
 def _find_self_kill_in(cmd: str, protected: _Protected, depth: int = 0) -> str | None:
+    """``cmd``'s self-kill refusal, or ``None``.
+
+    ``depth > 0`` is a brace-expanded copy of one command. Its ``$(...)`` bodies
+    are copied verbatim (braces are not expanded in them), and the walk of the
+    text it came from already visits them, so they are not entered again:
+    ``echo {a,b} $(echo {a,b} $(...))`` would otherwise re-parse each level once
+    per enclosing level, 2^n parses.
+    """
     from .shell import _parse_bash
 
     src = cmd.encode(errors="surrogateescape")
@@ -1107,6 +1119,8 @@ def _find_self_kill_in(cmd: str, protected: _Protected, depth: int = 0) -> str |
                                 f"{what}, which would kill gptme itself. No part of "
                                 f"this script was run.\n\n{_job_stop_hint()}"
                             )
+        if depth and node.type in _SUBSTITUTION_NODE_TYPES:
+            continue
         stack.extend(reversed(node.children))
     return None
 
