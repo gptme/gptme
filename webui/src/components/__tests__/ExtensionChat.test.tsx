@@ -686,6 +686,23 @@ it.each(['generating', 'approval', 'running tool'])(
   }
 );
 
+it("keeps the displaced panel's partial reply visible after a terminal takeover", async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('hello');
+  await worker({ type: 'TOKEN', token: 'Hel' });
+  await worker({ type: 'TOKEN', token: 'lo there' });
+  await worker({
+    type: 'ERROR',
+    error: 'Another panel took over this conversation stream',
+    terminal: true,
+  });
+  expect(screen.getByText('Hello there')).toBeInTheDocument();
+  expect(
+    screen.getByText('Error: Another panel took over this conversation stream')
+  ).toBeInTheDocument();
+});
+
 it.each(['new', 'history'])(
   'does not send an unowned runtime CANCEL when opening %s after takeover',
   async (navigation) => {

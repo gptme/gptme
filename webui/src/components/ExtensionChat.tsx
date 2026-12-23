@@ -253,7 +253,15 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         ownershipLost: state.ownershipLost || action.ownershipLost === true,
-        msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
+        msgs: [
+          ...state.msgs,
+          // A takeover cuts this panel off mid-reply and never reloads the saved log,
+          // so the tokens already shown are the only copy it will see: keep them.
+          ...(action.ownershipLost && state.stream.buffer
+            ? [{ role: 'assistant' as const, content: state.stream.buffer }]
+            : []),
+          { role: 'system' as const, content: `Error: ${action.error}` },
+        ],
         stream: { generating: false, buffer: '' },
         pendingTools: [],
         runningTools: [],
