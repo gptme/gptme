@@ -571,21 +571,24 @@ def _python_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
     return aliases
 
 
-def _imported_module(node: ast.expr) -> str | None:
-    """``__import__("subprocess")`` / ``importlib.import_module("subprocess")``."""
+def _imported_modules(node: ast.expr) -> list[str]:
+    """Modules ``__import__("subprocess")`` / ``importlib.import_module(
+    "subprocess")`` may return.
+
+    ``__import__("os.path")`` returns the top-level ``os`` (unless ``fromlist``
+    is given), so a dotted name is read as both the full name and its package.
+    """
     if not (isinstance(node, ast.Call) and node.args):
-        return None
+        return []
     func, arg = node.func, node.args[0]
     if not (
         (isinstance(func, ast.Name) and func.id == "__import__")
         or (isinstance(func, ast.Attribute) and func.attr == "import_module")
     ):
-        return None
-    return (
-        arg.value
-        if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
-        else None
-    )
+        return []
+    if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+        return []
+    return sorted({arg.value, arg.value.split(".")[0]})
 
 
 def _call_qualnames(func: ast.expr, aliases: dict[str, set[str]]) -> list[str]:
@@ -599,8 +602,7 @@ def _call_qualnames(func: ast.expr, aliases: dict[str, set[str]]) -> list[str]:
     if isinstance(func.value, ast.Name):
         modules: set[str] = {func.value.id, *aliases.get(func.value.id, ())}
     else:
-        module = _imported_module(func.value)
-        modules = {module} if module else set()
+        modules = set(_imported_modules(func.value))
     return sorted(f"{m}.{func.attr}" for m in modules)
 
 
@@ -615,13 +617,14 @@ def _positional_args(call: ast.Call) -> list[ast.expr]:
     return args
 
 
-def _python_shell_call_text(
+def _python_shell_call_texts(
     call: ast.Call, aliases: dict[str, set[str]] | None = None
-) -> str | None:
-    """The command of ``os.system("...")``-style calls, if it is a literal.
+) -> list[str]:
+    """The literal commands of ``os.system("...")``-style calls, one per reading.
 
     A callee that may resolve to several runners (a name imported twice) is
-    read under each spec, and the commands are joined: the check sees every one.
+    read under each spec. The commands stay separate: joined, one reading's
+    operands would change how the shell rules read another's.
     """
     func = call.func
     # ``ip = get_ipython(); ip.system(...)``: IPython's shell runners on any
@@ -636,8 +639,7 @@ def _python_shell_call_text(
                 if q in _PYTHON_SHELL_CALLS
             }
         )
-    texts = [t for t in (_call_text_for_spec(call, *spec) for spec in specs) if t]
-    return " ".join(texts) if texts else None
+    return [t for t in (_call_text_for_spec(call, *spec) for spec in specs) if t]
 
 
 def _call_text_for_spec(call: ast.Call, start: int, variadic: bool) -> str | None:
@@ -703,17 +705,19 @@ def _ipython_magic_block_reason(
         isinstance(func, ast.Attribute)
         and (_is_get_ipython_method(func) or is_magic_runner)
     ):
-        text = _python_shell_call_text(call, aliases)
-        if text is None or not text.strip():
-            return None
-        return _shell_text_block_reason(
-            text, "ipython shell command", workspace, workspace
-        )
+        for text in _python_shell_call_texts(call, aliases):
+            if not text.strip():
+                continue
+            reason = _shell_text_block_reason(
+                text, "ipython shell command", workspace, workspace
+            )
+            if reason is not None:
+                return reason
+        return None
     args = _magic_runner_args(call, func) if is_magic_runner else _str_args(call)
     if not args and func.attr in _IPYTHON_SHELL_CALLS:
         # ``get_ipython().system(cmd="...")``: the keyword spelling of the command.
-        shell_text = _python_shell_call_text(call)
-        args = [shell_text] if shell_text is not None else []
+        args = _python_shell_call_texts(call)[:1]
     texts: list[str] = []
     nested: list[str] = []
     if func.attr in _IPYTHON_SHELL_CALLS and args:

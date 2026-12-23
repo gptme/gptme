@@ -93,6 +93,9 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'from subprocess import *; run("cat ~/.netrc", shell=True)',
         # a starred argument of unknown length shifts the command's position
         'import os; a = (os.P_WAIT, "/bin/sh"); os.spawnv(*a, ["sh", "-c", "cat ~/.netrc"])',
+        # ``__import__("os.path")`` returns ``os``: a dotted name reads as its package
+        '__import__("os.path").system("cat ~/.netrc")',
+        '__import__("asyncio.subprocess").create_subprocess_shell("cat ~/.netrc")',
         # a command spelled as bytes, a placeholder-free f-string, or ``*[...]``
         'import os; os.system(f"cat ~/.netrc")',
         'import os; os.system(b"cat ~/.netrc")',
@@ -138,6 +141,32 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
     result = guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path)
     assert result is not None
     assert "secret path access blocked" in (result.message or "").lower()
+
+
+def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
+    """A name bound to two runners is read under each, not as one joined command:
+    ``printenv`` alone dumps the environment, ``printenv printenv`` does not."""
+    code = (
+        'from os import spawnv as s; s(0, "/usr/bin/printenv", ["printenv"])\n'
+        "from os import execv as s"
+    )
+    result = guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path)
+    assert result is not None
+    assert "credential output blocked" in (result.message or "").lower()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        # ``__import__("os.path")`` returns ``os``, so this runs ``os.system``
+        '__import__("os.path").system("printenv")',
+        '__import__("asyncio.subprocess").create_subprocess_shell("printenv")',
+    ],
+)
+def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -> None:
+    result = guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path)
+    assert result is not None
+    assert "credential output blocked" in (result.message or "").lower()
 
 
 @pytest.mark.parametrize(
