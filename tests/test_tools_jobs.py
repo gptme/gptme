@@ -200,6 +200,15 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "sudo -t sysadm_t kill 2",
         "sudo --login-class staff kill 2",
         "sudo --auth-type passwd kill 2",
+        # Grouped short options: the value letter is last, so the next word is
+        # the value and the word after it is the command.
+        "sudo -Ec staff kill 2",
+        "sudo -Eu root kill 2",
+        "env -iu FOO kill 2",
+        # Attached values leave the next word as the command.
+        "sudo -uroot kill 2",
+        "sudo -Euroot kill 2",
+        "sudo -cstaff kill 2",
         "env -u FOO kill 2",
         "exec -a name kill 2",
         "timeout 5 kill 2",
