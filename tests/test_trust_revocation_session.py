@@ -53,7 +53,7 @@ from gptme.tools.mcp_adapter import (
     _dynamic_servers,
     _mcp_clients,
     _project_mcp_servers,
-    clear_mcp_clients,
+    close_mcp_clients,
     create_mcp_tools,
     list_mcp_resources,
     load_mcp_server,
@@ -202,9 +202,9 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     clear_registry()
     clear_tools()
     clear_hooks()
-    clear_mcp_clients()
+    close_mcp_clients()
     yield tmp_path
-    clear_mcp_clients()
+    close_mcp_clients()
     clear_hooks()
     clear_tools()
     clear_registry()
@@ -330,7 +330,9 @@ def test_revoked_project_mcp_static_and_dynamic_do_not_leak(
     assert "demo://revokable_proj_mcp/secret" in list_mcp_resources(
         "revokable_proj_mcp"
     )
-    assert "# Resources from revokable_dyn_mcp" in list_mcp_resources("revokable_dyn_mcp")
+    assert "# Resources from revokable_dyn_mcp" in list_mcp_resources(
+        "revokable_dyn_mcp"
+    )
     assert "demo://user_global_mcp/secret" in list_mcp_resources("user_global_mcp")
 
     # Cross-workspace: ws_b must NOT access ws_a's project MCP servers,
@@ -348,6 +350,56 @@ def test_revoked_project_mcp_static_and_dynamic_do_not_leak(
     assert "not loaded" in list_mcp_resources("revokable_proj_mcp")
     assert "not loaded" in list_mcp_resources("revokable_dyn_mcp")
     assert "demo://user_global_mcp/secret" in list_mcp_resources("user_global_mcp")
+
+
+def test_same_name_project_mcp_server_in_another_workspace_does_not_reach_client(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A trusted ws_b defining a server with ws_a's name must not use ws_a's client.
+
+    The registries are keyed by server name only, so "is this name defined and
+    trusted here" is not enough: the live client must also belong to the
+    workspace asking for it.
+    """
+    ws_a = isolated_env / "ws_a"
+    ws_b = isolated_env / "ws_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    _write_project_toml(ws_a)
+    _write_project_toml(ws_b)
+    for ws in (ws_a, ws_b):
+        (ws / "plugins").mkdir()
+
+    monkeypatch.setattr(
+        "gptme.mcp.client.MCPClient",
+        lambda config=None, *a, **kw: _make_fake_mcp_client("revokable_proj_mcp"),
+    )
+
+    _trust_workspace(ws_a)
+    _trust_workspace(ws_b)
+    cfg_a = Config.from_workspace(ws_a)
+    set_config(cfg_a)
+    create_mcp_tools(cfg_a)
+    set_discovery_workspace(ws_a)
+    assert "Successfully loaded server" in load_mcp_server("revokable_dyn_mcp")
+    assert "demo://revokable_proj_mcp/secret" in list_mcp_resources(
+        "revokable_proj_mcp"
+    )
+
+    # ws_b is trusted and defines both names, but has started neither server.
+    cfg_b = Config.from_workspace(ws_b)
+    assert any(s.name == "revokable_proj_mcp" for s in cfg_b.mcp.servers)
+    set_config(cfg_b)
+    set_discovery_workspace(ws_b)
+    assert "not loaded" in list_mcp_resources("revokable_proj_mcp")
+    assert "not loaded" in list_mcp_resources("revokable_dyn_mcp")
+
+    # ws_a still reaches its own servers.
+    set_config(cfg_a)
+    set_discovery_workspace(ws_a)
+    assert "demo://revokable_proj_mcp/secret" in list_mcp_resources(
+        "revokable_proj_mcp"
+    )
 
 
 def test_reused_thread_tool_caches_cleared_after_revocation(
