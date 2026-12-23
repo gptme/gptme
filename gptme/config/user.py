@@ -1573,8 +1573,7 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
             for parent in Path(path).parents:
                 if parent.is_symlink():
                     parent.stat()
-    except PermissionError as exc:
-        # An unsearchable config directory (sudo left it root-owned), like an unreadable file below.
+    except PermissionError as exc:  # unsearchable dir, e.g. root-owned by sudo
         raise InvalidConfigError(
             f"Invalid config {path}: cannot read it ({exc.strerror or exc})"
         ) from exc
@@ -1600,10 +1599,7 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
         # Another process created it after our check; read theirs instead.
     try:
         text = _read_config_text(path)
-    except OSError as exc:
-        # A directory at the config path, or a file this user cannot read (one
-        # left root-owned by a sudo run), is a config problem, not a crash: name
-        # the file like the parse error below and the runtime layer already do.
+    except OSError as exc:  # a directory at the path, or a file sudo left root-owned
         raise InvalidConfigError(
             f"Invalid config {path}: cannot read it ({exc.strerror or exc})"
         ) from exc
