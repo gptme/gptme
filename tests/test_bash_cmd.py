@@ -80,12 +80,18 @@ def test_windows_resolved_bash_runs_a_script():
 
 
 @windows_only
-def test_windows_shell_session_runs_commands():
+def test_windows_shell_session_runs_commands(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # restores the cwd that the shell changes
+    (tmp_path / "sub dir").mkdir()
     shell = ShellSession()
     try:
         code, out, _ = shell.run("echo $((40 + 2))", output=False)
         assert (code, out.strip()) == (0, "42")
         code, out, _ = shell.run("FOO=kept; echo $FOO | tr a-z A-Z", output=False)
         assert (code, out.strip()) == (0, "KEPT")
+        code, _, _ = shell.run("cd 'sub dir' && echo hi > file.txt", output=False)
+        assert code == 0
+        assert shell.get_cwd().samefile(tmp_path / "sub dir")
+        assert (shell.get_cwd() / "file.txt").read_text().strip() == "hi"
     finally:
         shell.close()

@@ -1418,13 +1418,15 @@ class ShellSession:
             restore_trap = (
                 'eval "${__gptme_old_debug:-trap - DEBUG}"; unset __gptme_old_debug; '
             )
+        # Git Bash's own form (/c/Users/me) is not a path Python can open.
+        pwd = "{ pwd -W 2>/dev/null || pwd -P; }" if _is_windows else "pwd -P"
         full_command += snapshot_trap
         full_command += f"{command}\n"
         full_command += (
             "__gptme_rc=$?; "
             f"{restore_trap}"
             f"{snapshot}"
-            "__gptme_pwd=$(pwd -P | od -An -v -tx1 | "
+            f"__gptme_pwd=$({pwd} | od -An -v -tx1 | "
             "tr -d ' \n'); __gptme_pwd=${__gptme_pwd%0a}; printf "
             f'"ReturnCode:%s PWDHEX:%s {delimiter_pattern}\\n" '
             '"$__gptme_rc" "$__gptme_pwd"\n'
