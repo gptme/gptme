@@ -438,6 +438,48 @@ def _record_usage(
     return metadata
 
 
+# Models whose cut prompts were reported already, so that it is said once.
+_cut_prompt_reported: set[str] = set()
+
+
+def _warn_if_prompt_was_cut(
+    usage: Any,
+    provider: Provider,
+    model: str,
+    messages: list[Message],
+    tools_dict: Any,
+) -> None:
+    """Say so when a local server read less than gptme's own instructions.
+
+    Ollama cuts a prompt that exceeds its context window from the start, where the
+    instructions are, and answers what is left without an error. Its default window is
+    4096 tokens below 24 GB of VRAM; gptme's first message takes about 11000.
+    """
+    if provider != "local" and not is_custom_provider(provider):
+        return
+    read = _obj_get(usage, "prompt_tokens", None)
+    if not isinstance(read, int) or read <= 0 or model in _cut_prompt_reported:
+        return
+    from ..util.tokens import len_tokens  # fmt: skip
+
+    instructions = len_tokens([m for m in messages if m.role == "system"], model)
+    # The server counts with its own tokenizer, so leave some room.
+    if read >= 0.7 * instructions:
+        return
+    _cut_prompt_reported.add(model)
+    sent = len_tokens(messages, model)
+    if tools_dict:
+        sent += len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
+    logger.warning(
+        "The model server read only %s of about %s tokens. It cut off the start, "
+        "where gptme's instructions are, so expect odd answers. Give the model a "
+        "context window of 32768 tokens or more. Ollama's default is 4096, see "
+        "https://docs.ollama.com/context-length",
+        f"{read:,}",
+        f"{round(sent, -2):,}",
+    )
+
+
 ALLOWED_FILE_EXTS = ["jpg", "jpeg", "png", "gif", "webp"]
 
 
@@ -1667,6 +1709,7 @@ def chat(
         reasoning_effort=reasoning_effort,
         served_model=served_model_from(response),
     )
+    _warn_if_prompt_was_cut(response.usage, provider, model, messages, tools_dict)
     if not response.choices:
         raise ValueError("OpenAI API returned empty choices list")
     choice = response.choices[0]
@@ -2708,6 +2751,9 @@ def _stream_with_client(
                     reasoning_effort=reasoning_effort,
                     served_model=served_model,
                     success=not stream_failed,
+                )
+                _warn_if_prompt_was_cut(
+                    last_usage, provider, model, messages, tools_dict
                 )
 
         if not _degen_detected and native_pending is not None:
