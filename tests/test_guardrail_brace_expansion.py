@@ -106,10 +106,12 @@ def test_refuses_expanded_link_to_secret(operand: str, linked: Path) -> None:
         f"cat ./dir/{{1..{MAX_BRACE_WORDS + 1}}}.txt",
         "cat ~/{a..z}{a..z}{a..z}/config",
         "cat ./{1.." + "9" * 5000 + "}",
-        f"echo {{1..{MAX_BRACE_WORDS}}}; cat ./{{a,b}}",
+        # Earlier words spent the budget: refused even if not path-shaped
+        f"echo {{1..{MAX_BRACE_WORDS}}}; cat {{notes,other}}.txt",
+        f"echo {{1..{MAX_BRACE_WORDS - 1}}}; cat {{notes,other}}.txt",
     ],
 )
-def test_refuses_unverifiable_path_word(cmd: str, tmp_path: Path) -> None:
+def test_refuses_unverifiable_word(cmd: str, tmp_path: Path) -> None:
     assert _find_secret_path_in_cmd(cmd, tmp_path) is not None
 
 

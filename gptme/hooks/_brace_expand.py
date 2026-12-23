@@ -68,7 +68,7 @@ def _expand_range(body: str, limit: int) -> list[str] | None:
     return [f"{value:0{width}d}" for value in values]
 
 
-def _expand_word(word: str, limit: int) -> list[str]:
+def _expand_word(word: str, limit: int = MAX_BRACE_WORDS) -> list[str]:
     """Return the words bash makes of ``word``; just ``[word]`` if none."""
     variants = [""]
     group: list[str] | None = None  # alternatives of the open brace, if any
@@ -114,7 +114,9 @@ def expand_braces(cmd: str) -> tuple[str, str | None]:
     """Return ``cmd`` with its brace lists written out, and an unverifiable word.
 
     The second value is the first path-shaped word whose expansion could not be
-    written out, or None. Such words stay as they are in the returned command.
+    written out, or None. A word that only fails because earlier ones spent the
+    budget is reported whatever its shape, so padding cannot switch the check off.
+    Such words stay as they are in the returned command.
     """
     if "{" not in cmd or "}" not in cmd:
         return cmd, None
@@ -125,15 +127,18 @@ def expand_braces(cmd: str) -> tuple[str, str | None]:
     def write_out(match: re.Match[str]) -> str:
         nonlocal remaining, unverifiable
         word = match.group()
-        if "{" not in word or "}" not in word:
+        if unverifiable or "{" not in word or "}" not in word:
             return word
         try:
-            variants = _expand_word(word, remaining)
+            variants = _expand_word(word)
         except _Unverifiable:
-            if unverifiable is None and _PATH_SHAPED.search(word):
+            if _PATH_SHAPED.search(word):
                 unverifiable = word
             return word
         if len(variants) > 1:
+            if len(variants) > remaining:
+                unverifiable = word
+                return word
             remaining -= len(variants)
         return " ".join(variants)
 
