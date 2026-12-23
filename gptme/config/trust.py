@@ -230,9 +230,16 @@ def _load_db() -> dict:
     if not p.exists():
         return {}
     try:
-        from .user import _read_config_text
+        from .user import _config_write_lock, _read_config_text
 
-        return tomllib.loads(_read_config_text(p))
+        text = _read_config_text(p)
+        if not text or text.startswith("\x00"):
+            # ``_write_in_place`` is halfway through, or a crash cut it off.
+            # Wait for the writer and read once more; a file that is still
+            # torn then fails to parse below.
+            with _config_write_lock(p):
+                text = _read_config_text(p)
+        return tomllib.loads(text)
     except Exception as exc:  # pragma: no cover
         logger.warning("Could not read project trust db %s: %s", p, exc)
         return {}
