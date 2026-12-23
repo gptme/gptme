@@ -435,7 +435,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // stored with that log's scope and ignored during render once it changes, so
   // the first render of a new log never applies the old log's choices (#6883).
   const logRevisionValue = use$(() => conversation$?.logRevision?.get() ?? 0);
-  const foldScope = `${conversationId}:${logRevisionValue}`;
+  const foldScope = `${serverId ?? ''}:${conversationId}:${logRevisionValue}`;
   const [foldChoiceState, setFoldChoiceState] = useState<{
     scope: string;
     choices: ReadonlyMap<string, boolean>;
