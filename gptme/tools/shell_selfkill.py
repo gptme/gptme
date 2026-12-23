@@ -6,17 +6,21 @@ controls differently does not prevent that whole class, so the shell tool
 refuses a ``kill`` that statically targets gptme, one of its ancestors, or PID 1.
 
 Only literal PIDs are checked: ``kill $PID``, ``xargs kill`` and indirect forms
-are not resolved. ``pkill`` and ``killall`` are already denylisted by
+are not resolved. An expansion beside a literal may be empty or split into
+words, so ``kill 2$X`` is checked as ``kill 2``. ``pkill`` and ``killall`` are already denylisted by
 ``shell_validation``.
 """
 
 from __future__ import annotations
 
+import fnmatch
+import functools
 import os
 import re
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -181,8 +185,44 @@ _WORD_NODE_TYPES = frozenset(
 
 
 def _is_kill_word(word: str) -> bool:
-    """``kill``, ``/bin/kill`` and ``/usr/bin/kill`` all run kill."""
-    return word == "kill" or word.endswith("/kill")
+    """``kill``, ``/bin/kill`` and ``/usr/bin/kill`` all run kill.
+
+    So can a glob: ``/bin/k?ll`` and ``/bin/kil[l]`` expand to ``/bin/kill``.
+    A quoted glob character stays literal in bash, but the decoded word no
+    longer shows the quotes, so it is read as a glob too.
+    """
+    if word == "kill" or word.endswith("/kill"):
+        return True
+    name = word.rsplit("/", 1)[-1]
+    return any(c in name for c in "*?[") and fnmatch.fnmatchcase(
+        "kill", name.replace("[^", "[!")
+    )
+
+
+class _Word(str):
+    """A decoded word, plus the other literal words bash can make of it.
+
+    An unresolved expansion can be empty or split into several words, so
+    ``2$X`` can be ``2`` and ``$'\\x32'$X`` can too. ``alternatives`` holds
+    the word with every expansion empty, and each literal run between
+    expansions on its own.
+    """
+
+    alternatives: tuple[str, ...] = ()
+
+
+def _spellings(word: str) -> tuple[str, ...]:
+    return (word, *getattr(word, "alternatives", ()))
+
+
+def _join_words(left: str, right: str) -> str:
+    """Two word nodes that bash reads as one word (``k\\<newline>ill``)."""
+    joined = _Word(left + right)
+    if len(_spellings(left)) > 1 or len(_spellings(right)) > 1:
+        joined.alternatives = tuple(
+            a + b for a in _spellings(left) for b in _spellings(right)
+        )[1:]
+    return joined
 
 
 def _takes_next_word(option: str, valued: frozenset[str]) -> bool:
@@ -579,89 +619,281 @@ def _has_expansion(node: Node) -> bool:
     return False
 
 
+# Stands in for an unresolved expansion while the literal parts are decoded.
+_HOLE = "\x00"
+
+
+def _shlex_literal(node: Node, hole: str | None) -> list[str]:
+    """Split ``node``'s source the way bash reads it, as shlex words.
+
+    ANSI-C strings are spelled out. If ``hole`` is given, each expansion is
+    replaced by it; otherwise expansions must not occur. Raises ``ValueError``
+    for unbalanced quotes or a ``$'..'`` we refuse to emulate.
+    """
+    from ..hooks._credential_words import _decode_ansi_c
+
+    raw = node.text or b""
+    edits: list[tuple[int, int, bytes]] = []
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        if hole is not None and n.type in _EXPANSION_TYPES:
+            edits.append((n.start_byte, n.end_byte, hole.encode()))
+        elif n.type == "ansi_c_string":
+            body = (n.text or b"").decode(errors="surrogateescape")[2:-1]
+            quoted = shlex.quote(_decode_ansi_c(body))
+            edits.append(
+                (n.start_byte, n.end_byte, quoted.encode(errors="surrogateescape"))
+            )
+        else:
+            kids = n.children
+            for i, c in enumerate(kids[:-1]):
+                nxt = kids[i + 1]
+                # `k$"i"ll`: a `$"..."` locale string inside a word is the plain
+                # string; drop the `$` so shlex does not keep it as a character.
+                if (
+                    c.type == "$"
+                    and nxt.type == "string"
+                    and c.end_byte == nxt.start_byte
+                ):
+                    edits.append((c.start_byte, c.end_byte, b""))
+            stack.extend(kids)
+    for start, end, replacement in sorted(edits, reverse=True):
+        offset = node.start_byte
+        raw = raw[: start - offset] + replacement + raw[end - offset :]
+    return shlex.split(raw.decode(errors="surrogateescape"))
+
+
 def _decode_word(node: Node) -> str:
     """The literal word bash makes of ``node``: ``\\kill``, ``k'i'll`` and
     ``$'\\x6b'ill`` are all ``kill``.
 
     A word that expands (``$X``, ``$(...)``) is not resolved: it keeps its
-    source text, so it still occupies an argument position.
+    source text, so it still occupies an argument position. Its literal parts
+    are decoded into ``_Word.alternatives``.
     """
-    raw = node.text or b""
-    text = raw.decode(errors="surrogateescape")
+    text = (node.text or b"").decode(errors="surrogateescape")
     if _has_expansion(node):
-        return _unquote(text)
-    from ..hooks._credential_words import _decode_ansi_c
-
-    edits: list[tuple[int, int, bytes]] = []
-    stack = [node]
+        word = _Word(_unquote(text))
+        try:
+            parts = _shlex_literal(node, _HOLE)
+        except ValueError:
+            return word
+        if len(parts) == 1:
+            word.alternatives = (parts[0].replace(_HOLE, ""), *parts[0].split(_HOLE))
+        return word
     try:
-        while stack:
-            n = stack.pop()
-            if n.type == "ansi_c_string":
-                body = (n.text or b"").decode(errors="surrogateescape")[2:-1]
-                quoted = shlex.quote(_decode_ansi_c(body))
-                edits.append(
-                    (n.start_byte, n.end_byte, quoted.encode(errors="surrogateescape"))
-                )
-            else:
-                kids = n.children
-                for i, c in enumerate(kids[:-1]):
-                    nxt = kids[i + 1]
-                    # `k$"i"ll`: a `$"..."` locale string inside a word is the plain
-                    # string; drop the `$` so shlex does not keep it as a character.
-                    if (
-                        c.type == "$"
-                        and nxt.type == "string"
-                        and c.end_byte == nxt.start_byte
-                    ):
-                        edits.append((c.start_byte, c.end_byte, b""))
-                stack.extend(kids)
-        for start, end, replacement in sorted(edits, reverse=True):
-            offset = node.start_byte
-            raw = raw[: start - offset] + replacement + raw[end - offset :]
-        parts = shlex.split(raw.decode(errors="surrogateescape"))
+        parts = _shlex_literal(node, None)
     except ValueError:  # unbalanced quotes, or a `$'..'` we refuse to emulate
         return _unquote(text)
     return parts[0] if len(parts) == 1 else _unquote(text)
 
 
-def find_self_kill(cmd: str) -> str | None:
-    """Return a refusal message if ``cmd`` runs a ``kill`` that hits gptme."""
-    # Cheap prefilter. Quotes and backslashes can split the word (`k'i'll`), and
-    # an ANSI-C string can spell it (`$'\\x6b'ill`).
-    if "kill" not in re.sub(r"[\\'\"$]", "", cmd) and "$'" not in cmd:
+# The protected PID set, computed on first use.
+_Protected = Callable[[], set[int]]
+# Unquoted characters that end a word for brace expansion.
+_BRACE_BREAK = frozenset(" \t\n;&|()<>")
+# A longer sequence keeps only its ends and the protected PIDs inside it.
+_BRACE_SEQ_MAX = 256
+# Bounds on repeated expansion (`{a,b}{c,d}...` doubles each round).
+_BRACE_ROUNDS = 32
+_BRACE_MAX_LEN = 1 << 16
+
+
+def _skip_quoted(cmd: str, i: int) -> int:
+    """Index just past the escape or quoted span at ``cmd[i]``, or ``i``."""
+    ch = cmd[i]
+    if ch == "\\":
+        return i + 2
+    ansi = ch == "$" and cmd[i + 1 : i + 2] == "'"
+    if ch in "'\"" or ansi:
+        quote = "'" if ansi else ch
+        escapes = ansi or quote == '"'  # a plain '...' has no escapes
+        j = i + (2 if ansi else 1)
+        while j < len(cmd) and cmd[j] != quote:
+            j += 2 if escapes and cmd[j] == "\\" else 1
+        return j + 1
+    return i
+
+
+def _brace_sequence(body: str, protected: _Protected) -> list[str] | None:
+    """The words of a ``{x..y[..step]}`` sequence, or ``None`` if it is not one."""
+    try:
+        if m := re.fullmatch(r"([-+]?\d+)\.\.([-+]?\d+)(?:\.\.([-+]?\d+))?", body):
+            lo, hi, step = int(m[1]), int(m[2]), abs(int(m[3] or 1)) or 1
+            vals = range(lo, hi + 1, step) if lo <= hi else range(lo, hi - 1, -step)
+            if len(vals) > _BRACE_SEQ_MAX:
+                # Only which PIDs appear matters, not how many others do.
+                keep = {vals[0], vals[-1]}
+                keep |= {p for q in protected() for p in (q, -q) if p in vals}
+                return [str(v) for v in sorted(keep)]
+            return [str(v) for v in vals]
+    except (ValueError, OverflowError):  # past Python's int or range limits
         return None
+    if m := re.fullmatch(r"([^\\])\.\.([^\\])(?:\.\.([-+]?\d+))?", body):
+        lo, hi, step = ord(m[1]), ord(m[2]), abs(int(m[3] or 1)) or 1
+        chars = range(lo, hi + 1, step) if lo <= hi else range(lo, hi - 1, -step)
+        return [chr(c) for c in chars[:_BRACE_SEQ_MAX]]
+    return None
+
+
+def _brace_parts(
+    cmd: str, start: int, protected: _Protected
+) -> tuple[int, list[str]] | None:
+    """Read the brace expression at ``cmd[start]``.
+
+    Returns the index of its closing brace and its alternatives, or ``None``
+    when bash keeps the braces literal (no top-level comma or sequence, or an
+    unquoted space inside).
+    """
+    depth, i, commas = 0, start + 1, []
+    while i < len(cmd):
+        j = _skip_quoted(cmd, i)
+        if j != i:
+            i = j
+            continue
+        ch = cmd[i]
+        if ch in _BRACE_BREAK:
+            return None
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == "," and depth == 0:
+            commas.append(i)
+        i += 1
+    else:
+        return None
+    if commas:
+        bounds = [start, *commas, i]
+        return i, [cmd[a + 1 : b] for a, b in zip(bounds, bounds[1:])]
+    seq = _brace_sequence(cmd[start + 1 : i], protected)
+    return (i, seq) if seq else None
+
+
+def _expand_one_brace(cmd: str, protected: _Protected) -> str | None:
+    """Expand the first unquoted brace expression in ``cmd``, or return ``None``.
+
+    The word holding it becomes one word per alternative, with the text
+    before and after the braces attached: ``k{i,}ll`` is ``kill kll``.
+    """
+    i, n, word_start = 0, len(cmd), 0
+    while i < n:
+        j = _skip_quoted(cmd, i)
+        if j != i:
+            i = j
+            continue
+        ch = cmd[i]
+        if ch in _BRACE_BREAK:
+            word_start = i + 1
+        elif ch == "{" and (i == 0 or cmd[i - 1] != "$"):
+            found = _brace_parts(cmd, i, protected)
+            if found is not None:
+                close, parts = found
+                end = close + 1
+                while end < n:
+                    k = _skip_quoted(cmd, end)
+                    if k != end:
+                        end = k
+                    elif cmd[end] in _BRACE_BREAK:
+                        break
+                    else:
+                        end += 1
+                end = min(end, n)
+                pre, post = cmd[word_start:i], cmd[close + 1 : end]
+                words = " ".join(pre + part + post for part in parts)
+                return cmd[:word_start] + words + cmd[end:]
+        i += 1
+    return None
+
+
+def _expand_braces(cmd: str, protected: _Protected) -> str:
+    """``cmd`` with its unquoted brace expressions expanded, like bash does
+    before anything else: ``{kill,1}`` is ``kill 1``."""
+    for _ in range(_BRACE_ROUNDS):
+        expanded = _expand_one_brace(cmd, protected)
+        if expanded is None or len(expanded) > _BRACE_MAX_LEN:
+            break
+        cmd = expanded
+    return cmd
+
+
+# Word nodes separated only by backslash-newlines are one word in bash.
+_CONTINUATION_RE = re.compile(rb"(?:\\\n)+")
+
+
+def _command_words(node: Node, src: bytes) -> list[str]:
+    words: list[str] = []
+    prev_end: int | None = None
+    for c in node.named_children:
+        if c.text is None or c.type not in _WORD_NODE_TYPES:
+            continue
+        word = _decode_word(c)
+        # tree-sitter splits `k\<newline>ill` into `k` and `ill`; bash removes
+        # the backslash-newline first and runs `kill`. Comments are not
+        # command words, so a backslash ending a comment is never joined.
+        if (
+            words
+            and prev_end is not None
+            and _CONTINUATION_RE.fullmatch(src[prev_end : c.start_byte])
+        ):
+            word = _join_words(words.pop(), word)
+        words.append(word)
+        prev_end = c.end_byte
+    return words
+
+
+def _find_self_kill_in(cmd: str, protected: _Protected) -> str | None:
     from .shell import _parse_bash
 
-    protected = protected_pids()
-    stack = [_parse_bash(cmd.encode())]
+    src = cmd.encode(errors="surrogateescape")
+    stack = [_parse_bash(src)]
     while stack:
         node = stack.pop()
         if node.type == "command":
-            words = [
-                _decode_word(c)
-                for c in node.named_children
-                if c.text is not None and c.type in _WORD_NODE_TYPES
-            ]
+            words = _command_words(node, src)
             stripped = _strip_wrappers(words)
-            if stripped and _is_kill_word(stripped[0]):
+            if stripped and any(_is_kill_word(w) for w in _spellings(stripped[0])):
                 args = stripped[1:]
                 probe = _signal_zero(args, binary=_runs_kill_binary(words))
                 for target in [] if probe else _kill_targets(args):
                     # bash's kill accepts surrounding whitespace and a leading
                     # `+`, so `kill +2` and `kill ' 2'` signal PID 2.
-                    target_pid = _legal_pid(target)
-                    if target_pid is not None and abs(target_pid) in protected:
-                        pid = abs(target_pid)
-                        what = (
-                            "PID 1"
-                            if pid == 1
-                            else f"PID {pid} (gptme or an ancestor of it)"
-                        )
-                        return (
-                            f"Not run: `kill {' '.join(args)}` would signal {what}, "
-                            "which would kill gptme itself. No part of this script was "
-                            f"run.\n\n{_job_stop_hint()}"
-                        )
+                    for spelling in _spellings(target):
+                        target_pid = _legal_pid(spelling)
+                        if target_pid is not None and abs(target_pid) in protected():
+                            pid = abs(target_pid)
+                            what = (
+                                "PID 1"
+                                if pid == 1
+                                else f"PID {pid} (gptme or an ancestor of it)"
+                            )
+                            return (
+                                f"Not run: `kill {' '.join(args)}` would signal "
+                                f"{what}, which would kill gptme itself. No part of "
+                                f"this script was run.\n\n{_job_stop_hint()}"
+                            )
         stack.extend(reversed(node.children))
     return None
+
+
+def find_self_kill(cmd: str) -> str | None:
+    """Return a refusal message if ``cmd`` runs a ``kill`` that hits gptme."""
+    # Cheap prefilter. Quotes, backslashes and backslash-newlines can split the
+    # word (`k'i'll`), an ANSI-C string can spell it (`$'\\x6b'ill`), and a glob
+    # or brace expression can produce it (`/bin/k?ll`, `{kill,1}`).
+    plain = re.sub(r"\\\n|[\\'\"$]", "", cmd)
+    if not re.search(r"kill|[*?\[{]", plain) and "$'" not in cmd:
+        return None
+    # Looked up only once a kill target or a long brace sequence needs it: on
+    # macOS each ancestor costs a `ps` call, and the prefilter now lets every
+    # glob or brace through.
+    protected: _Protected = functools.cache(protected_pids)
+    found = _find_self_kill_in(cmd, protected)
+    if found is None and "{" in cmd:
+        expanded = _expand_braces(cmd, protected)
+        if expanded != cmd:
+            found = _find_self_kill_in(expanded, protected)
+    return found

@@ -375,6 +375,30 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill -0 -n9 2",
         "kill -s 0 -n9 2",
         "kill -s 0 -sKILL 2",
+        # gptme/gptme#6840: globs and braces can spell the command word.
+        "/bin/k?ll 2",
+        "/bin/kil[l] 2",
+        "/bin/k*ll 2",
+        "/bin/k[^x]ll 2",
+        "{kill,2}",
+        "k{i,}ll 2",
+        "/bin/{kill,x} 2",
+        # Brace expansion in the targets.
+        "kill {1,2}",
+        "kill {0..9}",
+        "kill -- {-3..-1}",
+        "kill {1..100000}",  # past the sequence cap: protected PIDs are kept
+        # A backslash-newline inside a word joins it, outside a comment.
+        "k\\\nill 2",
+        "ki\\\nll 2",
+        "kill \\\n2",
+        # An expansion beside a literal can be empty or split into words.
+        "kill $'\\x32'$SIG",
+        "kill 2$SIG",
+        "kill ${X}2",
+        'kill "2$X"',
+        "kill -9 1$(true)",
+        "${X}kill 2",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
@@ -438,6 +462,20 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "/bin/kill -0 --sig 0 2",  # a prefix of --signal 0 is still a probe
         "/bin/kill -s0 2",
         "/bin/kill --signal=0 2 3",
+        # gptme/gptme#6840: braces and globs that do not produce a protected kill.
+        "echo {kill,2}",
+        "echo '{kill,2}'",
+        "kill '{1,2}'",
+        "{ kill 3; }",
+        "kill {3,4}",
+        "kill {10..20}",
+        "/bin/k?ll 3",
+        "ls *.py",
+        "find . -exec echo {} \\;",
+        "echo ${X,,}",
+        "kill 1\\\n2",  # one word: PID 12
+        "kill $PID",
+        "kill -9 $!",
     ],
 )
 def test_other_kill_commands_run(script):
@@ -445,6 +483,14 @@ def test_other_kill_commands_run(script):
         messages, bash = _run_shell(script)
     assert messages == []
     bash.assert_called_once()
+
+
+def test_brace_sequence_command_word_runs_its_first_word():
+    """`{j..l}ill 2` is `jill kill lill 2`: bash runs `jill`, not kill."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert find_self_kill("{j..l}ill 2") is None
 
 
 def test_non_ascii_digit_is_not_a_pid():
