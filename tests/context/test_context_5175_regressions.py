@@ -18,10 +18,12 @@ from gptme.context.adaptive_compressor import (
     extractive_compress,
 )
 from gptme.context.task_analyzer import (
+    TaskClassification,
     TaskFeatures,
     _extract_prompt_signals,
     classify_task,
     extract_features,
+    select_compression_ratio,
 )
 
 FILLER = " ".join(f"This is filler sentence {i} about nothing." for i in range(12))
@@ -367,7 +369,12 @@ class TestFenceNewlineAfterDroppedSentence:
             + " Use ```py\nx = 1\n``` here. More prose follows. End here."
         )
         out = extractive_compress(content, target_ratio=0.5)
-        assert isinstance(out, str)
+        # The oversized sentence before the inline block is dropped ...
+        assert long not in out, repr(out)
+        # ... but the inline block stays inline, on the same line as "Use"
+        assert "Use ```py" in out, repr(out)
+        assert "\n```py" not in out, repr(out)
+        assert "x = 1" in out, repr(out)
 
 
 class TestMixedInlineAndLineStartingFences:
@@ -463,3 +470,112 @@ class TestInflectedKeywordMatching:
     )
     def test_false_substring_matches_still_rejected(self, prompt, key):
         assert _extract_prompt_signals(prompt)[key] == 0.0
+
+
+# ──────────── Review follow-ups on PR #6779 (second round) ────────────
+
+
+class TestLongerClosingFence:
+    def test_three_backtick_opener_closed_by_six_backticks(self):
+        content = (
+            "```\ncode_a = 1\n``````\n"
+            "Prose between the blocks. More prose here. "
+            "Even more prose follows. And a final sentence.\n"
+            "```python\ncode_b = 2\n```\nDone."
+        )
+        cleaned, blocks = extract_code_blocks(content)
+        assert [b for _, b in blocks] == [
+            "```\ncode_a = 1\n``````",
+            "```python\ncode_b = 2\n```",
+        ]
+        assert "Prose between the blocks." in cleaned
+        assert "`" not in cleaned
+
+    def test_four_backtick_opener_closed_by_seven_backticks(self):
+        content = (
+            "````markdown\ncode_a\n```````\n"
+            "Prose between the blocks. More prose here. "
+            "Even more prose follows. And a final sentence.\n"
+            "```python\ncode_b = 2\n```\nDone."
+        )
+        cleaned, blocks = extract_code_blocks(content)
+        assert [b for _, b in blocks] == [
+            "````markdown\ncode_a\n```````",
+            "```python\ncode_b = 2\n```",
+        ]
+        assert "Prose between the blocks." in cleaned
+        assert "`" not in cleaned
+
+    def test_longer_close_does_not_swallow_following_inline_block(self):
+        content = "```\ncode\n``````\nProse. More ```x``` here."
+        cleaned, blocks = extract_code_blocks(content)
+        assert [b for _, b in blocks] == ["```\ncode\n``````", "```x```"]
+        assert cleaned == "__CODE_BLOCK_0__\nProse. More __CODE_BLOCK_1__ here."
+
+    def test_tilde_opener_closed_by_longer_tilde_fence(self):
+        content = "~~~\ncode\n~~~~~\nProse. More ```x``` here."
+        cleaned, blocks = extract_code_blocks(content)
+        assert [b for _, b in blocks] == ["~~~\ncode\n~~~~~", "```x```"]
+        assert cleaned == "__CODE_BLOCK_0__\nProse. More __CODE_BLOCK_1__ here."
+
+    def test_prose_between_blocks_can_be_compressed(self):
+        prose = " ".join(f"Prose sentence number {i} here." for i in range(12))
+        content = "```\ncode_a = 1\n``````\n" + prose + "\n```python\ncode_b = 2\n```"
+        out = extractive_compress(content, target_ratio=0.5)
+        assert "code_a = 1" in out
+        assert "code_b = 2" in out
+        assert len(out) < len(content), repr(out)
+
+    def test_round_trip_longer_closing_fence(self):
+        content = "```\ncode_a = 1\n``````\nProse.\n````\nx\n```````\nEnd."
+        cleaned, blocks = extract_code_blocks(content)
+        for marker, block in blocks:
+            cleaned = cleaned.replace(marker, block, 1)
+        assert cleaned == content
+
+
+class TestCompressionRatioConfidenceScale:
+    def test_implementation_prompt_keeps_implementation_ratio(self):
+        f = extract_features(prompt="implement a new feature to create the API")
+        c = classify_task(f)
+        assert c.primary_type == "implementation"
+        assert c.confidence < 0.6  # share-based confidence is below old threshold
+        assert select_compression_ratio(c, f) == pytest.approx(0.35)
+
+    def test_diagnostic_prompt_keeps_diagnostic_ratio(self):
+        f = extract_features(prompt="Debug the failing test in parser.py")
+        c = classify_task(f)
+        assert c.primary_type == "diagnostic"
+        assert c.confidence < 0.6
+        assert select_compression_ratio(c, f) == pytest.approx(0.12)
+
+    def test_fix_prompt_keeps_fix_ratio(self):
+        f = extract_features(prompt="fix the bug")
+        c = classify_task(f)
+        assert c.primary_type == "fix"
+        assert select_compression_ratio(c, f) == pytest.approx(0.17)
+
+    @pytest.mark.parametrize("prompt", ["", "hello there"])
+    def test_no_keyword_prompt_falls_back_to_moderate_ratio(self, prompt):
+        f = extract_features(prompt=prompt)
+        c = classify_task(f)
+        assert select_compression_ratio(c, f) == pytest.approx(0.25)
+
+    def test_low_confidence_with_primary_keyword_support_keeps_default(self):
+        c = TaskClassification(primary_type="implementation", confidence=0.45)
+        f = TaskFeatures(prompt_signals={"implementation_score": 0.9})
+        assert select_compression_ratio(c, f) == pytest.approx(0.35)
+
+    def test_low_confidence_without_primary_keyword_support_is_moderate(self):
+        c = TaskClassification(primary_type="diagnostic", confidence=0.45)
+        f = TaskFeatures(prompt_signals={"fix_score": 0.9})
+        assert select_compression_ratio(c, f) == pytest.approx(0.25)
+
+    def test_adaptive_compressor_uses_type_ratio_for_clear_prompt(self, tmp_path):
+        comp = AdaptiveCompressor(workspace_root=tmp_path, enable_logging=False)
+        result = comp.compress(
+            prompt="implement a new feature to create the API",
+            context_files=["a.py"],
+        )
+        assert result.task_classification.primary_type == "implementation"
+        assert result.compression_ratio == pytest.approx(0.35)

@@ -454,12 +454,21 @@ def select_compression_ratio(
         # Use higher ratio (less compression) to preserve references
         ratio = ratios["max"]
 
-    # Adjust for confidence
+    # Adjust for confidence. Confidence is the primary type's share of the
+    # total score, so with five task types even a clear winner usually scores
+    # well below the 0.9 that meant "high confidence" when confidence was
+    # normalised by the max score. A low share only triggers the conservative
+    # moderate ratio when the prompt itself gives no keyword evidence for the
+    # primary type (no keywords at all, or keywords for other types only);
+    # otherwise the per-type default is kept.
+    primary_signal = features.prompt_signals.get(
+        f"{classification.primary_type}_score", 0.0
+    )
     if classification.confidence >= 0.9:
         # High confidence → use default
         pass
-    elif classification.confidence < 0.6:
-        # Low confidence → use moderate compression (safer)
+    elif classification.confidence < 0.6 and primary_signal <= 0.0:
+        # Low confidence without prompt support → moderate compression (safer)
         ratio = 0.25
 
     # Adjust for workspace size

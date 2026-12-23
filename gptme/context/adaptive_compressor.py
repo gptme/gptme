@@ -161,12 +161,11 @@ def _find_block_end(content: str, start: int) -> int | None:
             le = len(content) if le == -1 else le
             line = content[ls:le]
             if _is_fence_close(line, fence):
-                close_end = le
-                # Prefer the CommonMark close when the next ``` run would end
-                # the block earlier, inside it (nested fences)
-                if regex_end is None or regex_end < ls or regex_end > close_end:
-                    return close_end
-                break
+                # The closing fence line ends the block completely, even if it
+                # is longer than the next ``` run found on it (e.g. ``` closed
+                # by ``````); otherwise leftover fence characters would be
+                # treated as a new fence and flip fence pairing afterwards.
+                return le
             if le >= len(content):
                 break
             pos = le + 1
