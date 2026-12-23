@@ -629,7 +629,9 @@ def _resolve_message_file_reference(
         return uri
 
     f = Path(f_str)
-    if f.is_absolute():
+    # ``anchor`` also catches the Windows drive-relative (``D:x``) and rooted (``\x``)
+    # forms: not absolute, but a join with them discards the workspace.
+    if f.is_absolute() or f.anchor:
         return (
             flask.jsonify({"error": f"Absolute file paths are not supported: {f}"}),
             400,
