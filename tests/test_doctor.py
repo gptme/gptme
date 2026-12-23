@@ -272,6 +272,23 @@ class TestCheckBrowser:
         assert result.fix_hint.endswith(f"playwright install {browser}")
 
     @patch("importlib.util.find_spec", return_value=True)
+    def test_repair_uses_the_engine_of_the_project(
+        self, mock_find, tmp_path, monkeypatch
+    ):
+        """Standalone doctor has no active project; it reads the cwd's gptme.toml."""
+        (tmp_path / "gptme.toml").write_text('[env]\nBROWSER_ENGINE = "firefox"\n')
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("GPTME_BROWSER_ENGINE", raising=False)
+        monkeypatch.delenv("BROWSER_ENGINE", raising=False)
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "none"))
+        monkeypatch.setattr(
+            "gptme.cli.doctor.get_config", lambda: Config(user=UserConfig())
+        )
+        (result,) = _check_browser()
+        assert result.fix_hint is not None
+        assert result.fix_hint.endswith("playwright install firefox")
+
+    @patch("importlib.util.find_spec", return_value=True)
     def test_playwright_with_browsers(self, mock_find, tmp_path):
         """Test OK when playwright has browsers installed."""
         # Create fake browser directories
@@ -290,9 +307,10 @@ class TestCheckBrowser:
     )
     @patch("importlib.util.find_spec", return_value=True)
     def test_playwright_revision_mismatch_warns(
-        self, mock_find, mock_expected, tmp_path
+        self, mock_find, mock_expected, tmp_path, monkeypatch
     ):
         """A stale browser cache is WARNING: the library expects another revision."""
+        monkeypatch.setenv("GPTME_BROWSER_ENGINE", "chromium")
         (tmp_path / "chromium-1148").mkdir()
 
         with patch.dict("os.environ", {"PLAYWRIGHT_BROWSERS_PATH": str(tmp_path)}):
