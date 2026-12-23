@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, cast
 
 from ...message import Message
 from ...util.git_cmd import GIT_CMD
+from .base import check_cap
 from .file_config import FileSelectorConfig
 from .file_integration import FileItem
 from .hybrid import HybridSelector
@@ -158,6 +159,11 @@ def select_relevant_files(
     config = config or FileSelectorConfig()
     if max_files is None:
         max_files = config.max_selected
+    # Validate before the try below: its fallback slices with max_files too.
+    check_cap("max_files", max_files)
+    if max_files == 0:
+        # Nothing to select, so skip the disk scan, git and any LLM call.
+        return []
 
     if not use_selector or not config.enabled:
         # Fallback: return top N by mention count + recency (existing behavior)
