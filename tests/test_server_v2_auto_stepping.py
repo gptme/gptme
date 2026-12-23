@@ -157,6 +157,7 @@ def test_auto_stepping(
     ],
 )
 def test_early_error_status_keeps_caller_actionable_provider_status(error, status):
+    pytest.importorskip("flask")
     from gptme.server.session_step import _early_error_status
 
     assert _early_error_status(error) == status
