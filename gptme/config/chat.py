@@ -71,14 +71,24 @@ logger = logging.getLogger(__name__)
 
 
 def _resolve_workspace(path: Path) -> Path:
-    """Resolve *path*, keeping its last component if that is a symlink loop.
+    """Resolve *path*, keeping the components from a symlink loop onward as given.
 
     ``Path.resolve()`` does this from Python 3.13; before, it raises RuntimeError.
+    The loop may be in any component, so resolve the nearest ancestor that can be.
     """
     try:
         return path.resolve()
     except RuntimeError:
-        return path.parent.resolve() / path.name
+        tail = [path.name]
+        parent = path.parent
+        while True:
+            try:
+                base = parent.resolve()
+            except RuntimeError:
+                tail.append(parent.name)
+                parent = parent.parent
+                continue
+            return base.joinpath(*reversed(tail))
 
 
 try:
@@ -301,7 +311,7 @@ class ChatConfig:
             if workspace_value == "@log":
                 if not _logdir:
                     raise ValueError("Cannot use '@log' workspace without logdir")
-                chat_data["workspace"] = (_logdir / "workspace").resolve()
+                chat_data["workspace"] = _resolve_workspace(_logdir / "workspace")
                 if create_workspace:
                     # Same tolerance as the no-config branch below: a workspace
                     # dir we cannot create (permissions, ENOSPC) is an

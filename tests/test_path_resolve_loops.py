@@ -138,3 +138,20 @@ def test_memory_root_reports_error(tmp_path, monkeypatch):
 
     msgs = list(execute_memory("hello", ["note"], None))
     assert msgs[-1].content.startswith("Error")
+
+
+def test_saved_workspace_under_a_looping_ancestor_is_kept(tmp_path):
+    workspace = _loop(tmp_path.resolve() / "loop") / "sub"
+    config = ChatConfig.from_dict(
+        {"chat": {"workspace": str(workspace)}}, create_workspace=False
+    )
+    assert config.workspace == workspace
+
+
+def test_at_log_workspace_with_looping_link_loads(tmp_path):
+    logdir = tmp_path.resolve()
+    workspace = _loop(logdir / "workspace")
+    config = ChatConfig.from_dict(
+        {"_logdir": logdir, "chat": {"workspace": "@log"}}, create_workspace=False
+    )
+    assert config.workspace == workspace
