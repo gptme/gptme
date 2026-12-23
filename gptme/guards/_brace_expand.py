@@ -31,7 +31,9 @@ _OPAQUE = (
     r"|\$\{[^{}]*\}"
 )
 _ATOM = re.compile(rf"{_OPAQUE}|{_SUBST}|[\s\S]")
-_WORD = re.compile(rf"(?:{_OPAQUE}|{_SUBST}|[^\s;&|<>()])+")
+# Bash separates words on space, tab and newline only; `\s` would also split at
+# \v, \f, \r, NBSP and NEL, which bash keeps inside the word.
+_WORD = re.compile(rf"(?:{_OPAQUE}|{_SUBST}|[^ \t\n;&|<>()])+")
 
 _RANGE = re.compile(
     r"(?:([-+]?\d+)\.\.([-+]?\d+)|([A-Za-z])\.\.([A-Za-z]))(?:\.\.([-+]?\d+))?",

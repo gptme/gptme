@@ -98,6 +98,13 @@ def test_confirmation_boundary(
         "echo 'it'\\''s `'; echo `cat ~/.{aws,x}/config`",
         "echo '$(' ; echo $(cat ~/.{aws,x}/config)",
         'echo "it\'s `cat ~/.{aws,x}/config`"',
+        # Bash keeps these inside the word; only space, tab and newline split it
+        "cat {\v,~/.aws/credentials}",
+        "cat {\f,~/.aws/credentials}",
+        "cat {\r,~/.aws/credentials}",
+        "cat {\u00a0,~/.aws/credentials}",
+        "cat {\x85,~/.ssh/id_rsa}",
+        "cat ~/.{aws,\v}/config",
     ],
 )
 def test_refuses_expanded_secret_path(cmd: str, tmp_path: Path) -> None:
@@ -238,6 +245,9 @@ def _bash5() -> str | None:
         "$'\\'{a,b}'{c,d}",
         "${X}{a,b}",
         "${X,,}{a}",
+        "{\v,b}",
+        "{a,\u00a0}x",
+        "{\r,b}",
     ],
 )
 def test_matches_bash(word: str) -> None:
