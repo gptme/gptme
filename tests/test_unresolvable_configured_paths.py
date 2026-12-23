@@ -4,6 +4,7 @@ Symlink loop -> RuntimeError (py<3.13), over-long component -> OSError ENAMETOOL
 NUL byte -> ValueError from Path.resolve()/exists().
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -223,3 +224,59 @@ def test_project_files_glob_skips_symlink_loop(tmp_path):
     files = [Path(str(f)).name for m in msgs for f in m.files]
     assert "ok.md" in files
     assert "a" not in files
+
+
+@pytest.fixture
+def exists_swallows_eacces(monkeypatch):
+    """Make ``Path.exists``/``is_dir`` behave as on Python >= 3.14.
+
+    There they return False on ``EACCES`` instead of raising, so an unreadable
+    entry looks missing. Patching them reproduces that on every interpreter.
+    """
+    from pathlib import Path as _Path
+
+    monkeypatch.setattr(_Path, "exists", lambda self, **kw: os.path.exists(self))
+    monkeypatch.setattr(_Path, "is_dir", lambda self, **kw: os.path.isdir(self))
+
+
+def _skip_if_perms_unenforced():
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("permission bits are not enforced here")
+
+
+@pytest.mark.parametrize("what", ["child", "hooks", "search_path_parent"])
+def test_unreadable_entry_is_not_cached_when_exists_swallows_eacces(
+    tmp_path, monkeypatch, exists_swallows_eacces, what
+):
+    """An unreadable entry that probes as "missing" must still not be cached.
+
+    Uses real mode-000 directories (no stub raising ``PermissionError``): the
+    path that matters on Python >= 3.14 is a probe that returns False, not one
+    that raises (gptme/gptme#6873).
+    """
+    from gptme import plugins as plugins_mod
+
+    _skip_if_perms_unenforced()
+    monkeypatch.setattr(plugins_mod, "_plugin_cache", {})
+    search_path, blocked = _make_search_path_with_blocked_child(tmp_path)
+    (blocked / "hooks").mkdir()
+    (blocked / "hooks" / "my_hook.py").write_text("")
+
+    target = {
+        "child": blocked,
+        "hooks": blocked / "hooks",
+        "search_path_parent": search_path.parent,
+    }[what]
+    configured = search_path
+
+    target.chmod(0)
+    try:
+        discover_plugins([configured])
+        assert plugins_mod._plugin_cache == {}
+    finally:
+        target.chmod(0o700)
+
+    found = {p.name: p for p in discover_plugins([configured])}
+    assert set(found) == {"blocked", "good_plugin"}
+    assert found["blocked"].hook_modules == ["blocked.hooks.my_hook"]
+    assert len(plugins_mod._plugin_cache) == 1

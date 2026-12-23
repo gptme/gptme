@@ -15,8 +15,10 @@ custom tools currently work via TOOL_MODULES.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
+import stat
 import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -72,6 +74,42 @@ class Plugin:
     command_modules: list[str] = field(default_factory=list)
 
 
+# Errors that mean "this entry is not there" rather than "could not look".
+_MISSING_ERRNOS = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG}
+
+
+def _stat(path: Path) -> os.stat_result | None:
+    """``os.stat`` that returns None only when the entry is truly missing.
+
+    Any other ``OSError`` (``EACCES``, ``EIO``, a stale mount) propagates so the
+    caller can skip the entry *and* decline to cache the result. ``Path.exists()``
+    and ``Path.is_dir()`` cannot be used for that: on Python >= 3.14 they return
+    False on ``EACCES`` instead of raising, which looks like a missing entry.
+    """
+    try:
+        return os.stat(path)
+    except ValueError:  # embedded NUL
+        return None
+    except OSError as e:
+        if e.errno in _MISSING_ERRNOS:
+            return None
+        raise
+
+
+def _exists(path: Path) -> bool:
+    return _stat(path) is not None
+
+
+def _is_dir(path: Path) -> bool:
+    st = _stat(path)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+
+def _py_files(directory: Path) -> list[Path]:
+    """``directory.glob("*.py")`` that raises on an unreadable directory."""
+    return [f for f in directory.iterdir() if f.name.endswith(".py")]
+
+
 def discover_plugins(
     plugin_paths: list[Path], *, config: Config | None = None
 ) -> list[Plugin]:
@@ -120,14 +158,20 @@ def discover_plugins(
     complete = True
 
     for search_path in plugin_paths:
-        # os.path.exists is False for any OSError (EACCES, ENAMETOOLONG, loops)
-        # where Path.exists() would raise and abort startup.
-        if not os.path.exists(search_path):
-            logger.debug(f"Plugin search path does not exist: {search_path}")
-            continue
-
-        if not os.path.isdir(search_path):
-            logger.warning(f"Plugin search path is not a directory: {search_path}")
+        try:
+            if not _exists(search_path):
+                logger.debug(f"Plugin search path does not exist: {search_path}")
+                continue
+            if not _is_dir(search_path):
+                logger.warning(f"Plugin search path is not a directory: {search_path}")
+                continue
+        except OSError as e:
+            # Could not even stat it (EACCES on a parent, a stale mount): skip it
+            # without aborting startup, and without caching the empty result.
+            complete = False
+            logger.warning(
+                f"Plugin search path is not readable, skipping: {search_path} ({e})"
+            )
             continue
 
         logger.debug(f"Searching for plugins in: {search_path}")
@@ -175,7 +219,7 @@ def _discover_plugins_in(search_path: Path) -> tuple[list[Plugin], bool]:
         return plugins, True
 
     # Strategy 2: Check for src/ layout (pyproject.toml + src/ directory)
-    if (search_path / "pyproject.toml").exists() and (search_path / "src").exists():
+    if _exists(search_path / "pyproject.toml") and _exists(search_path / "src"):
         logger.debug(f"Detected src/ layout in {search_path}")
         for package in _src_layout_packages(search_path):
             plugin = _load_plugin(package)
@@ -193,7 +237,7 @@ def _discover_plugins_in(search_path: Path) -> tuple[list[Plugin], bool]:
         # its siblings.
         plugin = None
         try:
-            if not plugin_dir.is_dir():
+            if not _is_dir(plugin_dir):
                 continue
             if _is_plugin_dir(plugin_dir):
                 plugin = _load_plugin(plugin_dir)
@@ -218,7 +262,7 @@ def _is_plugin_dir(path: Path) -> bool:
     A valid plugin must be a Python package (__init__.py exists).
     Component directories (tools/, hooks/, commands/) are optional.
     """
-    return (path / "__init__.py").exists()
+    return _exists(path / "__init__.py")
 
 
 def _src_layout_packages(path: Path) -> list[Path]:
@@ -228,12 +272,12 @@ def _src_layout_packages(path: Path) -> list[Path]:
     (``pyproject.toml`` + ``src/<package>/__init__.py``).
     """
     src_dir = path / "src"
-    if not (path / "pyproject.toml").exists() or not src_dir.is_dir():
+    if not _exists(path / "pyproject.toml") or not _is_dir(src_dir):
         return []
     return [
         child
         for child in sorted(src_dir.iterdir())
-        if child.is_dir() and (child / "__init__.py").exists()
+        if _is_dir(child) and _exists(child / "__init__.py")
     ]
 
 
@@ -300,12 +344,12 @@ def _load_plugin(plugin_path: Path) -> Plugin | None:
 
     # Discover tools
     tools_dir = plugin_path / "tools"
-    if tools_dir.exists() and tools_dir.is_dir():
-        if (tools_dir / "__init__.py").exists():
+    if _is_dir(tools_dir):
+        if _exists(tools_dir / "__init__.py"):
             # tools/ is a package, check if it contains any tool files
             tool_files = [
                 f
-                for f in tools_dir.glob("*.py")
+                for f in _py_files(tools_dir)
                 if f.name != "__init__.py" and not f.name.startswith("_")
             ]
             if tool_files:
@@ -316,7 +360,7 @@ def _load_plugin(plugin_path: Path) -> Plugin | None:
                 logger.debug(f"  Skipping empty tools package: {plugin_name}.tools")
         else:
             # tools/ is a directory with individual modules
-            for tool_file in tools_dir.glob("*.py"):
+            for tool_file in _py_files(tools_dir):
                 if tool_file.name.startswith("_"):
                     continue
                 module_name = f"{plugin_name}.tools.{tool_file.stem}"
@@ -325,12 +369,12 @@ def _load_plugin(plugin_path: Path) -> Plugin | None:
 
     # Discover hooks
     hooks_dir = plugin_path / "hooks"
-    if hooks_dir.exists() and hooks_dir.is_dir():
-        if (hooks_dir / "__init__.py").exists():
+    if _is_dir(hooks_dir):
+        if _exists(hooks_dir / "__init__.py"):
             # hooks/ is a package, check if it contains any hook files
             hook_files = [
                 f
-                for f in hooks_dir.glob("*.py")
+                for f in _py_files(hooks_dir)
                 if f.name != "__init__.py" and not f.name.startswith("_")
             ]
             if hook_files:
@@ -341,7 +385,7 @@ def _load_plugin(plugin_path: Path) -> Plugin | None:
                 logger.debug(f"  Skipping empty hooks package: {plugin_name}.hooks")
         else:
             # hooks/ is a directory with individual modules
-            for hook_file in hooks_dir.glob("*.py"):
+            for hook_file in _py_files(hooks_dir):
                 if hook_file.name.startswith("_"):
                     continue
                 module_name = f"{plugin_name}.hooks.{hook_file.stem}"
@@ -350,12 +394,12 @@ def _load_plugin(plugin_path: Path) -> Plugin | None:
 
     # Discover commands
     commands_dir = plugin_path / "commands"
-    if commands_dir.exists() and commands_dir.is_dir():
-        if (commands_dir / "__init__.py").exists():
+    if _is_dir(commands_dir):
+        if _exists(commands_dir / "__init__.py"):
             # commands/ is a package, check if it contains any command files
             command_files = [
                 f
-                for f in commands_dir.glob("*.py")
+                for f in _py_files(commands_dir)
                 if f.name != "__init__.py" and not f.name.startswith("_")
             ]
             if command_files:
@@ -368,7 +412,7 @@ def _load_plugin(plugin_path: Path) -> Plugin | None:
                 )
         else:
             # commands/ is a directory with individual modules
-            for command_file in commands_dir.glob("*.py"):
+            for command_file in _py_files(commands_dir):
                 if command_file.name.startswith("_"):
                     continue
                 module_name = f"{plugin_name}.commands.{command_file.stem}"
