@@ -1195,6 +1195,51 @@ def test_conditional_or_pipeline_export_is_unverifiable(command):
     assert "cannot tell which repository" in reason
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "export -f GIT_DIR=/repo/other/.git GIT_WORK_TREE=/repo/other; git reset --hard",
+        "export -p GIT_DIR=/repo/other/.git; git reset --hard",
+        "unset -f GIT_DIR; git reset --hard",
+    ],
+)
+def test_function_or_print_flags_do_not_model_repo_variables(command):
+    """`export -f` / `unset -f` act on functions, so the guard cannot follow them."""
+    reason = detect(command, SHARED)
+    assert reason is not None, command
+    assert "cannot tell which repository" in reason
+
+
+def test_unset_f_does_not_drop_an_inherited_repo_variable():
+    found = guard.detect(
+        "unset -f GIT_DIR; git reset --hard",
+        SHARED,
+        env={"GIT_DIR": "/repo/other/.git"},
+        shared_checkout=lambda p: SHARED in (p, *p.parents),
+        stash_stack_shared=lambda p: False,
+        autostash=lambda p, sub: False,
+        broad_staging=lambda p: False,
+    )
+    assert found is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "true | cd /repo/other && git reset --hard",
+        "echo x | cd /repo/other; git reset --hard",
+        "true | cd /repo/other && git -C . reset --hard",
+    ],
+)
+def test_cd_in_a_pipeline_leaves_the_parent_directory(command):
+    """Bash runs the cd in a pipeline subshell; the reset still hits SHARED."""
+    assert detect(command, SHARED) is not None, command
+
+
+def test_cd_outside_a_pipeline_still_moves_the_directory():
+    assert detect("cd /repo/other && git reset --hard", SHARED) is None
+
+
 def test_unconditional_export_still_moves_the_repository():
     assert (
         detect("export GIT_DIR=/repo/other/.git; git reset --hard", SHARED) is not None

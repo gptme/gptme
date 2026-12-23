@@ -842,6 +842,22 @@ def _touches_repo_env(argv: list[str]) -> bool:
     return False
 
 
+def _unsupported_export_option(argv: list[str]) -> bool:
+    """True for ``export``/``unset`` options other than the variable forms.
+
+    ``export -f`` / ``unset -f`` act on functions, not variables, and ``-p`` /
+    ``unset -n`` change what the operands mean. Only ``export [-n]`` and
+    ``unset [-v]`` are modelled; every other form is unverifiable.
+    """
+    allowed = "v" if argv[0] == "unset" else "n"
+    for word in argv[1:]:
+        if word == "--" or not word.startswith("-") or word == "-":
+            break
+        if set(word[1:]) - set(allowed):
+            return True
+    return False
+
+
 def _export_repo_unverifiable(argv: list[str]) -> bool:
     """True when export/unset of a repo var cannot be applied without a shell model.
 
@@ -850,6 +866,8 @@ def _export_repo_unverifiable(argv: list[str]) -> bool:
     ``export "$X"`` / ``unset "$X"`` could name GIT_DIR.
     """
     remove = argv[0] == "unset" or "-n" in argv[1:]
+    if _unsupported_export_option(argv):
+        return True
     for word in argv[1:]:
         if word.startswith("-"):
             continue
@@ -1039,7 +1057,9 @@ def detect(
                 cd_target = rest[0] if rest else "~"
                 new = list(dict.fromkeys(_resolve(cd_target, d) for d in dirs))
                 seen.update(d for d in new if d != UNKNOWN_DIR)
-                if separator == "&&" and not skipped_cd:
+                # A cd in a pipeline runs in a subshell: the parent keeps its
+                # directory, so `true | cd X && git ...` may run in either.
+                if separator == "&&" and not skipped_cd and not in_pipeline:
                     fallback = list(dict.fromkeys(fallback + dirs))
                     dirs = new
                 else:
@@ -1047,9 +1067,9 @@ def detect(
             elif word == "popd":
                 popped = dir_stack.pop() if dir_stack else dirs + [UNKNOWN_DIR]
                 # Like cd: a popd that may be skipped keeps the current dirs.
-                if not conditional:
+                if not conditional and not in_pipeline:
                     dirs = popped
-                elif separator == "&&" and not skipped_cd:
+                elif separator == "&&" and not skipped_cd and not in_pipeline:
                     fallback = list(dict.fromkeys(fallback + dirs))
                     dirs = popped
                 else:
