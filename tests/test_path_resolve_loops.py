@@ -221,4 +221,7 @@ def test_doctor_counts_looping_lesson_once_in_overlapping_dirs(tmp_path, monkeyp
     check_lessons(tmp_path, report)
 
     text = " ".join(str(r) for r in report.results)
+    # _loop() creates two looping files: a.md and its partner other-a.md.
+    # Both are counted once despite the three overlapping lesson dirs.
+    text = " ".join(str(r) for r in report.results)
     assert "2 file(s) with YAML errors: a.md, other-a.md" in text, text
