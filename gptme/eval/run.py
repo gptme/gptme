@@ -17,6 +17,7 @@ from concurrent.futures import (
     TimeoutError,
     as_completed,
 )
+from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import Manager, Process
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
@@ -39,6 +40,8 @@ from .types import (
 )
 
 if TYPE_CHECKING:
+    from multiprocessing.synchronize import Event as MpEvent
+
     from ..message import Message
     from ..tools import ToolFormat
 
@@ -107,6 +110,94 @@ def count_tool_calls(
         return count()
 
     return contextvars.copy_context().run(count_isolated)
+
+
+class EvalInterrupted(KeyboardInterrupt):
+    """Ctrl-C stopped ``run_evals``; ``results`` holds the evals that finished."""
+
+    def __init__(self, results: dict[ModelConfig, list[EvalResult]]) -> None:
+        super().__init__("eval run interrupted")
+        self.results = results
+
+
+class _SkippedAfterInterrupt(Exception):
+    """A prefetched eval was not started because the run was interrupted."""
+
+
+class _KeepResultsOnExitInterrupt:
+    """Wrap an executor so Ctrl-C while ``__exit__`` waits for workers is recorded.
+
+    A second Ctrl-C (the cancel banner invites one) lands in the executor's
+    ``shutdown(wait=True)``, outside ``run_evals``' handler. Without this it would
+    skip the collection step and discard every finished result (gptme/gptme#5902).
+    """
+
+    def __init__(self, executor: ProcessPoolExecutor) -> None:
+        self.executor = executor
+        self.interrupted = False
+
+    def __enter__(self) -> ProcessPoolExecutor:
+        return self.executor.__enter__()
+
+    def __exit__(self, *exc_info) -> bool | None:
+        try:
+            return self.executor.__exit__(*exc_info)
+        except KeyboardInterrupt:
+            self.interrupted = True
+            return False
+
+
+# Set in ``run_evals`` and in every worker (via the pool initializer). Workers
+# raise it when their eval is hit by Ctrl-C, and check it before starting one.
+_interrupt_event: "MpEvent | None" = None
+
+
+class _WorkerTerminated(BaseException):
+    """SIGTERM reached a worker mid-eval; unwind so ``execute``'s cleanup runs."""
+
+
+_in_eval = False
+
+
+def _on_worker_sigterm(signum: int, frame) -> None:
+    if _in_eval:
+        raise _WorkerTerminated
+    os._exit(128 + signum)
+
+
+def _init_worker(event: "MpEvent") -> None:
+    global _interrupt_event
+    _interrupt_event = event
+    if multiprocessing.parent_process() is not None:
+        # ``run_evals`` terminates leftover workers after Ctrl-C. The default
+        # SIGTERM would skip ``execute``'s ``finally`` and orphan its eval
+        # process group, which keeps making paid model calls.
+        signal.signal(signal.SIGTERM, _on_worker_sigterm)
+
+
+def _run_eval_worker(*args, **kwargs) -> "EvalResult":
+    """Run ``execute`` unless Ctrl-C already stopped the run.
+
+    ``ProcessPoolExecutor`` moves ``max_workers + 1`` queued evals into its call
+    queue and marks them running, so ``Future.cancel()`` cannot stop them. After
+    Ctrl-C a worker would otherwise unwind and start the next prefetched eval
+    with no pending SIGINT (gptme/gptme#5902).
+    """
+    global _in_eval
+    if _interrupt_event is not None and _interrupt_event.is_set():
+        raise _SkippedAfterInterrupt
+    _in_eval = True
+    try:
+        return execute(*args, **kwargs)
+    except KeyboardInterrupt:
+        if _interrupt_event is not None:
+            _interrupt_event.set()
+        raise
+    except _WorkerTerminated:
+        # ``execute`` has cleaned up; exit rather than let the pool loop on.
+        os._exit(128 + signal.SIGTERM)
+    finally:
+        _in_eval = False
 
 
 class ProcessSuccess(TypedDict):
@@ -239,7 +330,13 @@ def run_evals(
         )
     model_results: dict[ModelConfig, dict[str, EvalResult]] = defaultdict(dict)
     parallel = min(n_runs, parallel)
-    with ProcessPoolExecutor(parallel) as executor:
+    interrupt_event = multiprocessing.Event()
+    pool_guard = _KeepResultsOnExitInterrupt(
+        ProcessPoolExecutor(
+            parallel, initializer=_init_worker, initargs=(interrupt_event,)
+        )
+    )
+    with pool_guard as executor:
         futures = []
         future_to_model_test: dict[Future, tuple[ModelConfig, EvalSpec, Agent]] = {}
         for config in model_configs:
@@ -295,7 +392,7 @@ def run_evals(
                         config.model,
                     )
                 future = executor.submit(
-                    execute,
+                    _run_eval_worker,
                     test,
                     agent,
                     timeout,
@@ -347,6 +444,7 @@ def run_evals(
         # `n_runs` accounts for all model×eval combinations, not just evals.
         max_timeout = timeout * n_runs / parallel + 10
         completed = set()
+        interrupted = False
         try:
             for future in tqdm(
                 as_completed(futures, timeout=max_timeout),
@@ -358,6 +456,16 @@ def run_evals(
             ):
                 _handle_future(future)
                 completed.add(future)
+        except KeyboardInterrupt:
+            # Keep what already finished (gptme/gptme#5902). Queued evals are
+            # cancelled; prefetched ones that cannot be cancelled see the event
+            # and skip. Shutdown waits for the running ones, which receive the
+            # same terminal SIGINT.
+            logger.warning("Interrupted; cancelling evals that have not started...")
+            interrupted = True
+            interrupt_event.set()
+            for future in futures:
+                future.cancel()
         except TimeoutError:
             logger.warning(
                 "Top-level future drain timeout reached after per-eval timeouts; "
@@ -372,16 +480,46 @@ def run_evals(
                 if future not in completed:
                     future.cancel()
 
+    interrupted = interrupted or pool_guard.interrupted
+    if interrupted:
+        # Ctrl-C reaches every pool worker. An idle one dies, the executor fails
+        # all pending evals with BrokenProcessPool, and ``as_completed`` may have
+        # handed some of them over before the parent saw KeyboardInterrupt. Those
+        # evals never ran, so drop the "error" rows recorded for them.
+        for future in completed:
+            if not future.cancelled() and isinstance(
+                future.exception(), BrokenProcessPool
+            ):
+                config, test, _ = future_to_model_test[future]
+                model_results[config].pop(test["name"], None)
+
     # Record futures left over from a drain timeout now that executor shutdown
     # has waited for running work to finish (or cancelled the queued work).
     for future in futures:
-        if future not in completed:
-            _handle_future(future)
+        if future in completed:
+            continue
+        if interrupted and (
+            future.cancelled()
+            or not future.done()
+            # A worker hit by the same SIGINT re-raises KeyboardInterrupt.
+            or not isinstance(future.exception(), (Exception, type(None)))
+            # Prefetched evals that skipped, or ones failed by a pool that broke
+            # because Ctrl-C killed an idle worker: neither ran to a result.
+            or isinstance(
+                future.exception(), (_SkippedAfterInterrupt, BrokenProcessPool)
+            )
+        ):
+            continue  # never ran, unfinished or interrupted: no result to record
+        _handle_future(future)
 
-    # Ensure all processes are terminated
+    # Ensure all processes are terminated. Workers unwind ``execute`` on SIGTERM
+    # (see ``_init_worker``), so give them time to stop their eval processes.
     for process in multiprocessing.active_children():
         process.terminate()
-        process.join()
+        process.join(timeout=10)
+        if process.is_alive():
+            process.kill()
+            process.join()
 
     model_results_final: dict[ModelConfig, list[EvalResult]] = defaultdict(list)
     for config in sorted(model_results, key=str):
@@ -391,6 +529,8 @@ def run_evals(
             key=lambda result: [test["name"] for test in evals].index(result.name),
         )
 
+    if interrupted:
+        raise EvalInterrupted(model_results_final)
     return model_results_final
 
 

@@ -473,3 +473,59 @@ test('tagged unpaired results have no extra disclosure control', async ({ page }
   await expect(summary).toBeHidden();
   await expect(summary).toBeEmpty();
 });
+
+// An unbroken long command and output line must wrap or scroll inside its own block,
+// not widen the Turn details panel or the transcript (Radix's table-sized wrapper
+// grows to the widest line).
+const LONG = 'x'.repeat(400);
+const longLog = [
+  { role: 'user', content: 'Inspect long output.', timestamp: ts(0) },
+  {
+    role: 'assistant',
+    content: `@shell(call_l): {"command": "echo ${LONG}"}`,
+    timestamp: ts(1),
+  },
+  {
+    role: 'system',
+    content: `Ran command: \`echo ${LONG}\`\n\n\`\`\`stdout\n${LONG}\n${out(40)}\n\`\`\``,
+    call_id: 'call_l',
+    timestamp: ts(2),
+  },
+  { role: 'assistant', content: 'FINAL REPLY: long.', timestamp: ts(3) },
+];
+
+for (const inline of [false, true]) {
+  test(`a long unbroken output line stays inside a 390px ${inline ? 'transcript' : 'panel'}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.goto('/chat/introduction?demo=1');
+    await expect(page.locator('[data-message-index]').first()).toBeVisible();
+    await page.evaluate(async (fixture) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', fixture);
+    }, longLog);
+    await page
+      .getByRole('button', { name: /steps?/ })
+      .first()
+      .click({ modifiers: inline ? ['Shift'] : [] });
+
+    // The single call and its output are one row; open it so the long line is rendered.
+    const row = inline
+      ? page.locator('[data-tool-fold="unit"][data-tool-fold-tool="shell"]')
+      : page.getByTestId('step-panel').locator('[data-tool-unit="shell"]');
+    await expect(row).toContainText('41 lines');
+    await row.click();
+    await expect(page.getByText('Ran command').first()).toBeVisible();
+
+    const overflow = await page
+      .locator(inline ? '[data-message-index]' : '[data-testid="turn-details-scroll"]')
+      .first()
+      .evaluate((el) => {
+        let node: HTMLElement | null = el;
+        while (node && node.scrollWidth <= node.clientWidth + 1) node = node.parentElement;
+        return node ? node.scrollWidth - node.clientWidth : 0;
+      });
+    expect(overflow).toBeLessThanOrEqual(1);
+  });
+}

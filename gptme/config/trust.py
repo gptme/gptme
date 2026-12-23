@@ -490,6 +490,7 @@ def check_project_shell_trust(
 
 def _project_denied(project: ProjectConfig, workspace: Path | None) -> bool:
     """Honor pre-upgrade denials too, unless the new full config was approved."""
+    project = trust_source(project)
     current_hash = compute_project_hash(project)
     if _is_approved(current_hash, workspace):
         return False
@@ -521,9 +522,17 @@ def _approved_without_empty_allowlist(
     rest = dataclasses.replace(
         project, plugins=dataclasses.replace(project.plugins, enabled=None)
     )
-    if not is_project_trusted(rest, workspace):
+    rest_content = project_trust_content(rest)
+    if not _needs_trust(rest_content) or not _is_approved(
+        _hash_content(rest_content), workspace
+    ):
         return None
-    return dataclasses.replace(rest, _untrusted_original=project)
+    explicit = rest._explicit_fields
+    if explicit is not None and not rest.plugins.paths:
+        explicit = explicit - {"plugins"}
+    return dataclasses.replace(
+        rest, _explicit_fields=explicit, _untrusted_original=project
+    )
 
 
 def check_project_trust(
@@ -537,6 +546,7 @@ def check_project_trust(
     Covers ``context_cmd``, hook commands, MCP servers, plugin paths, ``[env]``
     and RAG enablement under one approval. May prompt.
     """
+    project = trust_source(project)
     content = project_trust_content(project)
     if not _needs_trust(content):
         return True
@@ -658,18 +668,37 @@ def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
     if mcp is not None and mcp.enabled is False and mcp.enabled_declared:
         # Keep an explicit enabled=false so it still overrides the user's
         # global MCP. Drop servers and auto-start; those are the extras.
-        mcp = dataclasses.replace(mcp, servers=[], auto_start=False)
+        mcp = dataclasses.replace(
+            mcp,
+            servers=[],
+            auto_start=False,
+            auto_start_declared=False if mcp.auto_start else mcp.auto_start_declared,
+            servers_declared=False if mcp.servers else mcp.servers_declared,
+        )
     else:
         # An untrusted enablement or server list must not leak. mcp=None
         # means this layer does not override the user's MCP config.
         mcp = None
+    explicit = project._explicit_fields
+    if explicit is not None:
+        withheld_fields: set[str] = set()
+        if project.env:
+            withheld_fields.add("env")
+        if mcp is None:
+            withheld_fields.add("mcp")
+        if project.plugins.paths or project.plugins.enabled is not None:
+            withheld_fields.add("plugins")
+        if project.rag.enabled:
+            withheld_fields.add("rag")
+        explicit = explicit - withheld_fields
     return dataclasses.replace(
         project,
         env={},
         mcp=mcp,
         plugins=dataclasses.replace(project.plugins, paths=[], enabled=None),
         rag=dataclasses.replace(project.rag, enabled=False),
-        _untrusted_original=project,
+        _explicit_fields=explicit,
+        _untrusted_original=trust_source(project),
     )
 
 

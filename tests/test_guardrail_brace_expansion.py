@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from gptme.hooks._brace_expand import MAX_BRACE_WORDS, expand_braces
+from gptme.guards._brace_expand import MAX_BRACE_WORDS, expand_braces
 from gptme.hooks.confirm import ConfirmAction
 from gptme.hooks.guardrails import _find_secret_path_in_cmd, guardrail_hook
 from gptme.tools.base import ToolUse
