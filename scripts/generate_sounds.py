@@ -317,16 +317,17 @@ def _resample(samples: list[float], cutoff_hz: int) -> list[float]:
 
 def voice_samples(samples: list[float], *, cue: str | None = None) -> list[float]:
     """Give recorded sounds a phone mix before converting to PCM16."""
-    if cue in ("read", "camera"):
-        samples = _filter(samples, 350, highpass=True)
-        if cue == "read":
-            # Remove the book's low thump. Keep just a trace of the upper
-            # rustle so that the sheet still sounds like paper through μ-law.
+    if cue == "read":
+        # Two high-pass stages tame the book's low thump (−6 dB at 350 Hz).
+        for _ in range(2):
             samples = _filter(samples, 350, highpass=True)
-            body = _resample(samples, 1200)
-            edge = _resample(samples, 3250)
-            result = [x + 0.09 * y for x, y in zip(body, edge)]
-            return _level(_soften(result), 0.0224, 0.126)
+        # Keep a trace of the upper rustle so it sounds like paper through μ-law.
+        body = _resample(samples, 1200)
+        edge = _resample(samples, 3250)
+        result = [x + 0.09 * y for x, y in zip(body, edge)]
+        return _level(_soften(result), 0.0224, 0.126)
+    if cue == "camera":
+        samples = _filter(samples, 350, highpass=True)
         return _level(_soften(_resample(samples, 3250)), 0.0235, 0.126)
 
     result = _resample(samples, 3350)
