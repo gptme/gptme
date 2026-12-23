@@ -922,10 +922,11 @@ _STATUS_LABEL_RE = re.compile(
 
 
 # The prose after a 402 label, as in ``Error code: 402 - Daily limit reached.``
-# Braces mean a serialized payload, which is a dump rather than a reason.
+# Braces, brackets and angle brackets mean a serialized payload or a raw HTML/XML
+# body, which is a dump rather than a reason.
 _PAYMENT_REASON_RE = re.compile(
     r"^(?:error:\s*)?(?:error code|http(?: status)?)\s*:?\s*402\s*[-:]\s*"
-    r"([^\s{}\[\]][^{}\[\]\n]{0,399})$",
+    r"([^\s{}\[\]<>][^{}\[\]<>\n]{0,399})$",
     re.IGNORECASE,
 )
 
