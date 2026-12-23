@@ -610,9 +610,17 @@ def _imported_modules(node: ast.expr) -> list[str]:
     ``__import__("os.path")`` returns the top-level ``os`` (unless ``fromlist``
     is given), so a dotted name is read as both the full name and its package.
     """
-    if not (isinstance(node, ast.Call) and node.args):
+    if not isinstance(node, ast.Call):
         return []
-    func, arg = node.func, node.args[0]
+    func = node.func
+    # ``import_module(name="os")`` spells the module as a keyword.
+    named = [k.value for k in node.keywords if k.arg == "name"]
+    if node.args:
+        arg = node.args[0]
+    elif named:
+        arg = named[0]
+    else:
+        return []
     if not (
         (isinstance(func, ast.Name) and func.id in ("__import__", "import_module"))
         or (isinstance(func, ast.Attribute) and func.attr == "import_module")
@@ -703,7 +711,11 @@ def _python_shell_call_texts(
                 kw.value for kw in call.keywords if kw.arg == "args"
             ]
             lst = argv[0] if argv else None
-            rest = lst.elts[1:] if isinstance(lst, (ast.List, ast.Tuple)) else []
+            if isinstance(lst, (ast.List, ast.Tuple)):
+                rest = lst.elts[1:]
+            else:
+                # ``create_subprocess_exec("ls", "-c", ..., executable=...)``
+                rest = _positional_args(call)[1:]
             tail = [t for t in (_literal_command(a) for a in rest) if t]
             texts += [exe, " ".join([exe, *tail])]
     return [t for t in texts if t]

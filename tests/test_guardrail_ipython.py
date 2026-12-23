@@ -145,6 +145,8 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'import subprocess; subprocess.run(["ls", "-c", "cat ~/.netrc"], executable="/bin/sh")',
         'import subprocess; subprocess.run(["x", "-c", "cat ~/.netrc"], executable="/bin/sh")',
         'from importlib import import_module; import_module("os").system("cat ~/.netrc")',
+        'import asyncio; asyncio.create_subprocess_exec("x", "-c", "cat ~/.netrc", executable="/bin/sh")',
+        'import importlib; importlib.import_module(name="os").popen("cat ~/.netrc")',
         # %%script with a non-Python interpreter: the body is not parseable as Python
         "%%script ruby\nprint File.read('/home/u/.ssh/id_rsa')",
         '%%script perl\nopen(F, "prod.env")',
