@@ -192,7 +192,12 @@ def _check_content_size(content: str, source: str) -> str:
 
 
 def _read_head(f: Path, encoding: str) -> tuple[str, int]:
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    # O_NONBLOCK: opening a FIFO must not wait for a writer. O_NOCTTY: never
+    # adopt a terminal device as the controlling tty. O_BINARY: on Windows,
+    # os.open defaults to CRT text mode, which stops reading at Ctrl-Z.
+    flags = os.O_RDONLY
+    for name in ("O_NONBLOCK", "O_NOCTTY", "O_BINARY"):
+        flags |= getattr(os, name, 0)
     fd = os.open(f, flags)
     try:
         st = os.fstat(fd)

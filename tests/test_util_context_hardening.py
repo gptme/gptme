@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import multiprocessing
 import os
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -29,14 +29,6 @@ requires_posix_fifo = pytest.mark.skipif(
 requires_symlinks = pytest.mark.skipif(
     sys.platform == "win32", reason="symlink semantics differ on Windows"
 )
-
-
-def _read_text_capped_worker(path_str: str, q: multiprocessing.Queue) -> None:
-    try:
-        res = _read_text_capped(Path(path_str))
-        q.put(("returned", res[:40]))
-    except BaseException as exc:
-        q.put(("raised", f"{type(exc).__name__}: {exc}"))
 
 
 def _make_symlink_loop(tmp_path: Path) -> Path:
@@ -96,19 +88,25 @@ class TestNonRegularFileGuard:
     def test_read_text_capped_does_not_hang_on_fifo(self, tmp_path: Path):
         fifo = tmp_path / "pipe.txt"
         os.mkfifo(fifo)
-        q: multiprocessing.Queue = multiprocessing.Queue()
-        proc = multiprocessing.Process(
-            target=_read_text_capped_worker, args=(str(fifo), q)
-        )
-        proc.start()
-        proc.join(timeout=2.0)
-        if proc.is_alive():
-            proc.terminate()
-            proc.join(timeout=1.0)
-            pytest.fail("_read_text_capped hung on FIFO")
-        kind, detail = q.get_nowait()
-        assert kind == "raised"
-        assert "OSError" in detail
+        outcome: list[BaseException | str] = []
+
+        def read() -> None:
+            try:
+                outcome.append(_read_text_capped(fifo))
+            except BaseException as exc:
+                outcome.append(exc)
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(timeout=2.0)
+        if reader.is_alive():
+            # Unblock the reader: a writer that opens and closes gives it EOF.
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            reader.join(timeout=2.0)
+            pytest.fail("_read_text_capped blocked on a FIFO")
+        assert len(outcome) == 1
+        assert isinstance(outcome[0], OSError)
+        assert "Not a regular file" in str(outcome[0])
 
     def test_read_text_capped_rejects_char_device(self):
         dev_zero = Path("/dev/zero")
