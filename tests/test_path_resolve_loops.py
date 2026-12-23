@@ -200,15 +200,22 @@ def test_doctor_counts_looping_lesson_once_in_overlapping_dirs(tmp_path, monkeyp
     import gptme.agent.doctor as doctor
     from gptme.agent.doctor import DoctorReport, check_lessons
 
+    real = doctor.resolve_path
+
     def eloop(path):  # what resolve_path raises for a loop on Python < 3.13
-        raise OSError(40, "Too many levels of symbolic links", str(path))
+        if Path(path).suffix == ".md":
+            raise OSError(40, "Too many levels of symbolic links", str(path))
+        return real(path)
 
     monkeypatch.setattr(doctor, "resolve_path", eloop)
 
     tools = tmp_path / "lessons" / "tools"
     tools.mkdir(parents=True)
     _loop(tools / "a.md")
-    (tmp_path / "gptme.toml").write_text('[lessons]\ndirs = ["lessons/tools"]\n')
+    (tmp_path / "alias").symlink_to(tools)
+    (tmp_path / "gptme.toml").write_text(
+        '[lessons]\ndirs = ["lessons/tools", "alias", "lessons/../lessons/tools"]\n'
+    )
 
     report = DoctorReport()
     check_lessons(tmp_path, report)
