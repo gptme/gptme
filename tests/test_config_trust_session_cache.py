@@ -482,3 +482,60 @@ def test_unsaved_approval_yields_to_external_denial(
 
     assert trust_mod.check_project_trust(project, ws, interactive=False) is False
     assert trust_mod.is_project_trusted(project, ws) is False
+
+
+def _store_denial(project: ProjectConfig, ws: Path, at: str, save) -> None:
+    db = trust_mod._load_db()
+    db.setdefault("workspaces", {})[trust_mod._workspace_key(ws)] = {
+        trust_mod.compute_project_hash(project): {"approved": False, "at": at}
+    }
+    save(db, records_denial=True)
+
+
+def test_unsaved_approval_outranks_older_stored_denial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An earlier session's denial of this config is not a revocation of a new yes.
+
+    The approval could not be saved, so the old denial is still in the db. A
+    later in-place denial of something else changes the fingerprint; the sync
+    must tell the stale denial from a new one rather than drop the approval.
+    """
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo z"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo z", env={"K": "v"})
+    real_save = trust_mod._save_db
+    _store_denial(project, ws, "2026-12-01T00:00:00+00:00", real_save)
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    _refuse_approval_saves(monkeypatch)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is True
+
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: False)
+    assert (
+        trust_mod.check_project_shell_trust("echo other", [], ws, interactive=True)
+        is False
+    )
+
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is True
+    assert trust_mod.is_project_trusted(project, ws) is True
+
+
+def test_unsaved_approval_yields_to_newer_denial_over_older_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A denial written after the approval still revokes it, stale one or not."""
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo w"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo w", env={"K": "v"})
+    real_save = trust_mod._save_db
+    _store_denial(project, ws, "2026-12-01T00:00:00+00:00", real_save)
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    _refuse_approval_saves(monkeypatch)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is True
+
+    _store_denial(project, ws, "2026-12-23T23:00:00+00:00", real_save)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+    assert trust_mod.is_project_trusted(project, ws) is False
