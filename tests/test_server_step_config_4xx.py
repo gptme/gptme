@@ -3,6 +3,7 @@
 from pathlib import Path
 from unittest.mock import patch
 
+import flask
 import pytest
 
 from gptme.config import ChatConfig
@@ -151,6 +152,34 @@ def test_step_broken_syntax_tool_file_returns_400(tmp_path, step_client):
     assert resp.status_code == 400
     assert "Failed to load tool" in resp.get_json()["error"]
     assert _line_count(logdir) == before
+
+
+def test_step_tool_file_reading_saved_env_at_import_passes_precheck(tmp_path):
+    """A custom tool may read the conversation's saved [env] while being imported.
+
+    The worker sets config.chat before importing tools; the precheck must too,
+    or it 400s a step that would have run.
+    """
+    from gptme.server.api_v2_common import _step_config_error
+
+    ws = tmp_path / "ws_env_tool"
+    ws.mkdir()
+    tool_py = tmp_path / "env_tool.py"
+    tool_py.write_text(
+        "from gptme.config import get_config\n"
+        "get_config().get_env_required('CUSTOM_STEP_KEY')\n"
+        "from gptme.tools.base import ToolSpec\n"
+        "tool = ToolSpec(name='env_tool', desc='env tool')\n",
+        encoding="utf-8",
+    )
+    cfg = ChatConfig(
+        workspace=ws,
+        model="openai/gpt-4o",
+        tools=[str(tool_py)],
+        env={"CUSTOM_STEP_KEY": "saved-value"},
+    )
+    with flask.Flask(__name__).app_context():
+        assert _step_config_error(cfg) is None
 
 
 @pytest.mark.parametrize(

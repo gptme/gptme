@@ -122,23 +122,32 @@ def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | 
     except (FileNotFoundError, NotADirectoryError) as exc:
         return flask.jsonify({"error": str(exc)}), 400
     try:
-        Config.from_workspace(workspace=chat_config.workspace)
+        config = Config.from_workspace(workspace=chat_config.workspace)
     except InvalidConfigError as exc:
         return flask.jsonify({"error": str(exc)}), 400
-    if error := _unknown_tool_error(chat_config):
-        return error
-    from ..tools._allowlist import is_tool_file_path
-    from ..tools.base import load_from_file
+    # The worker sets the conversation's config before importing tools, so a
+    # custom tool reading get_config().chat or its saved [env] at import time
+    # must see it here too.
+    config.chat = chat_config
+    previous = get_config()
+    set_config(config)
+    try:
+        if error := _unknown_tool_error(chat_config):
+            return error
+        from ..tools._allowlist import is_tool_file_path
+        from ..tools.base import load_from_file
 
-    for entry in chat_config.tools or []:
-        if not is_tool_file_path(entry):
-            continue
-        try:
-            load_from_file(Path(entry).expanduser())
-        except ValueError as exc:
-            return flask.jsonify({"error": str(exc)}), 400
-        except Exception as exc:
-            return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+        for entry in chat_config.tools or []:
+            if not is_tool_file_path(entry):
+                continue
+            try:
+                load_from_file(Path(entry).expanduser())
+            except ValueError as exc:
+                return flask.jsonify({"error": str(exc)}), 400
+            except Exception as exc:
+                return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+    finally:
+        set_config(previous)
     return None
 
 
