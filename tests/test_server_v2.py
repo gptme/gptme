@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import random
 import time
 import unittest.mock
@@ -5870,13 +5871,23 @@ def test_v2_edit_message_rejects_invalid_files_payload(
     assert "files" not in conversation["log"][user_index]
 
 
+# Windows encodes a lone surrogate with surrogatepass, so os.fsencode accepts it.
+_SKIP_SURROGATE_PATH_ON_WINDOWS = pytest.mark.skipif(
+    os.name == "nt", reason="lone surrogates are encodable on Windows"
+)
+
+
 @pytest.mark.parametrize(
     ("files_payload", "expected_error"),
     [
         (["/etc/passwd"], "Absolute file paths are not supported"),
         (["../outside.txt"], "File path escapes workspace"),
         (["a\x00b.txt"], "must not contain NUL bytes"),
-        (["\ud800.txt"], "unencodable characters"),
+        pytest.param(
+            ["\ud800.txt"],
+            "unencodable characters",
+            marks=_SKIP_SURROGATE_PATH_ON_WINDOWS,
+        ),
     ],
 )
 def test_v2_edit_message_rejects_files_outside_workspace(
@@ -5907,7 +5918,10 @@ def test_v2_edit_message_rejects_files_outside_workspace(
     assert "files" not in conversation["log"][user_index]
 
 
-@pytest.mark.parametrize("bad_path", ["a\x00b.txt", "\ud800.txt"])
+@pytest.mark.parametrize(
+    "bad_path",
+    ["a\x00b.txt", pytest.param("\ud800.txt", marks=_SKIP_SURROGATE_PATH_ON_WINDOWS)],
+)
 def test_v2_put_rejects_nul_attachment_before_lock(client: FlaskClient, bad_path: str):
     """A NUL or lone surrogate in an attachment path is a 400, no lock entry (#6844)."""
     from gptme.server.session_models import SessionManager  # fmt: skip
