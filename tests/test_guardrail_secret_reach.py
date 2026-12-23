@@ -254,6 +254,23 @@ def test_attached_short_option_path_value(
     assert _find_secret_path_in_cmd(command) == found
 
 
+def test_attached_short_values_is_linear_in_token_length() -> None:
+    """gptme#6842: a long dash-prefixed token must not cost O(n^2).
+
+    The quadratic scan took ~0.8 s at 50k characters; 200k would take ~13 s.
+    The value after a long cluster is still found.
+    """
+    import time
+
+    from gptme.guards.secret_path import _attached_short_values
+
+    letters = "a" * 200_000
+    start = time.perf_counter()
+    assert list(_attached_short_values("-" + letters)) == []
+    assert list(_attached_short_values("-" + letters + ".env")) == [".env"]
+    assert time.perf_counter() - start < 0.5
+
+
 @pytest.mark.parametrize(
     "command",
     [
