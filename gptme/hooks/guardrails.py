@@ -558,9 +558,16 @@ def _python_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
                     aliases.setdefault(a.asname, set()).add(a.name)
         elif isinstance(node, ast.ImportFrom) and node.module in _PYTHON_SHELL_MODULES:
             for a in node.names:
-                aliases.setdefault(a.asname or a.name, set()).add(
-                    f"{node.module}.{a.name}"
-                )
+                if a.name == "*":
+                    # ``from os import *`` binds every runner of the module by name.
+                    for qual in _PYTHON_SHELL_CALLS:
+                        mod, _, fn = qual.rpartition(".")
+                        if mod == node.module:
+                            aliases.setdefault(fn, set()).add(qual)
+                else:
+                    aliases.setdefault(a.asname or a.name, set()).add(
+                        f"{node.module}.{a.name}"
+                    )
     return aliases
 
 
@@ -636,6 +643,9 @@ def _python_shell_call_text(
 def _call_text_for_spec(call: ast.Call, start: int, variadic: bool) -> str | None:
     """The literal command of ``call`` when its command starts at ``start``."""
     args = _positional_args(call)
+    if any(isinstance(a, ast.Starred) for a in args[: start + 1]):
+        # ``*a`` of unknown length shifts every later position: read them all.
+        start, variadic = 0, True
     if len(args) > start:
         # A positional argument wins, because that is the one the call binds.
         parts = [
@@ -772,7 +782,7 @@ def _ipython_magic_block_reason(
         if reason is not None:
             return reason
     for text in nested:
-        reason = _ipython_secret_path_reason(text, workspace, depth + 1)
+        reason = _ipython_secret_path_reason(text, workspace, depth + 1, aliases)
         if reason is not None:
             return reason
     return None
@@ -838,7 +848,10 @@ def _ipython_shell_names(tree: ast.AST) -> set[str]:
 
 
 def _ipython_secret_path_reason(
-    code: str, workspace: Path | None = None, depth: int = 0
+    code: str,
+    workspace: Path | None = None,
+    depth: int = 0,
+    outer_aliases: dict[str, set[str]] | None = None,
 ) -> str | None:
     """Return the block reason if an ``ipython`` cell names a secret path.
 
@@ -879,6 +892,9 @@ def _ipython_secret_path_reason(
     data_bodies: set[int] = set()
     shell_names = _ipython_shell_names(tree)
     aliases = _python_import_aliases(tree)
+    # A magic body (``%time``, ``%%capture``) runs in the cell's namespace.
+    for name, targets in (outer_aliases or {}).items():
+        aliases.setdefault(name, set()).update(targets)
     for node in ast.walk(tree):
         # IPython's own runner, directly or through a name bound to it, by
         # position or keyword. Another object's method is ordinary code.

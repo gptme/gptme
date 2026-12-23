@@ -86,6 +86,13 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'from os import system as s; s("cat ~/.netrc")\nfrom os import execv as s',
         'from os import execv as s; s("sh", ["sh", "-c", "cat ~/.netrc"])\nfrom os import system as s',
         'import pty; pty.spawn(argv=["sh", "-c", "cat ~/.netrc"])',
+        # imports reach a magic body, and a star import binds the runners by name
+        'from os import system\n%time system("cat ~/.netrc")',
+        'import subprocess as sp\n%timeit sp.run("cat ~/.netrc", shell=True)',
+        'from os import *; system("cat ~/.netrc")',
+        'from subprocess import *; run("cat ~/.netrc", shell=True)',
+        # a starred argument of unknown length shifts the command's position
+        'import os; a = (os.P_WAIT, "/bin/sh"); os.spawnv(*a, ["sh", "-c", "cat ~/.netrc"])',
         # a command spelled as bytes, a placeholder-free f-string, or ``*[...]``
         'import os; os.system(f"cat ~/.netrc")',
         'import os; os.system(b"cat ~/.netrc")',
