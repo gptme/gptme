@@ -336,6 +336,50 @@ def _substitution_read_secret(
 
 
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
+# Option letters whose attached value is a pattern, delimiter or replace
+# string, not a file: grep/sed -e, xargs -d/-I. Not -i (`ssh -i~/.ssh/key`) and
+# not -E (`curl -E./client.pem` reads a client certificate; `xargs -E.env` is
+# a false block we accept). Only the letter directly before the value counts:
+# `grep -If~/x` is a boolean -I then `-f`, so an earlier exempt letter never
+# hides a later one. Fail closed: `grep -ef.env` (a pattern glued to -e) is
+# blocked too.
+_SHORT_NON_PATH_OPTIONS = frozenset("edI")
+_OPTION_LETTERS = re.compile(r"[A-Za-z0-9]+\Z")
+
+
+def _attached_short_values(word: str) -> Iterator[str]:
+    """Candidate file values glued to a short option or cluster (gptme#5954).
+
+    The option's arity is unknown, so every plausible split is a candidate:
+    `-a.env` (value right after the first letter), and `-ra.env` (value after
+    a cluster). A value must be path-shaped, as in the spaced form, where
+    `xargs -a prod.env` is a bare name that only a link check can flag: this
+    keeps `curl -oserver.key out` from reading as `.key`.
+    """
+    glued = ""
+    for i in range(2, len(word)):
+        letters = word[1:i]
+        if not _OPTION_LETTERS.match(letters):
+            break
+        if letters[-1] in _SHORT_NON_PATH_OPTIONS:
+            continue
+        value = word[i:]
+        # `/`, `~` and `$` start a path anywhere. A `.` is also a file
+        # extension, so it only counts after a short cluster (`-0rta.env`),
+        # unless it is unmistakably a path (`./x`) or an env file (`.env*`),
+        # which a longer cluster must not hide (`xargs -0prta.env`).
+        if value[0] in "/~$" or (
+            value[0] == "."
+            and (i <= 5 or value.startswith("./") or value[:4].lower() == ".env")
+        ):
+            yield value
+        elif i == 2 and "/" in value:
+            glued = value
+    # The whole remainder after the first letter (`-asub/.env`) comes last: in a
+    # cluster it is a run of switches plus the path, so a real split names the
+    # file the command opens (`-rnHf~/.ssh/id_rsa` -> `~/.ssh/id_rsa`).
+    if glued:
+        yield glued
 
 
 def _find_secret_path_in_cmd(
@@ -397,6 +441,14 @@ def _find_secret_path_in_cmd(
                 linked = cluster.group(1)
                 if _links_to_secret(linked, workspace):
                     return linked
+            # The plain attached form reads the file the same way as the
+            # spaced one (`xargs -a.env`, `grep -f.env`, gptme#5954).
+            if not is_operand and token.startswith("-") and not token.startswith("--"):
+                for value in _attached_short_values(token):
+                    if _is_secret_path(value, workspace, exempt) or _links_to_secret(
+                        value, workspace
+                    ):
+                        return value
             # After `--` or a redirect, a leading dash is part of a file name.
             if not is_operand:
                 # A separate option value can name a file

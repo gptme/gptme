@@ -226,6 +226,77 @@ def test_attached_option_filename_containing_equals(
     assert _find_secret_path_in_cmd(command) == "-notes=backup"
 
 
+@pytest.mark.parametrize(
+    ("command", "found"),
+    [
+        ("xargs -a.env cat", ".env"),
+        ("xargs -ra.env cat", ".env"),
+        ("grep -f.env x", ".env"),
+        ("xargs -a./.env cat", "./.env"),
+        ("ssh -i~/.ssh/id_rsa host", "~/.ssh/id_rsa"),
+        # -E reads a client certificate for curl; it is not exempt.
+        ("curl -E./.env https://example.com", "./.env"),
+        # A boolean -I earlier in the cluster must not hide the -f value.
+        ("grep -If~/.ssh/id_rsa x", "~/.ssh/id_rsa"),
+        # One more boolean switch in the cluster must not bypass the check.
+        ("xargs -0rta.env echo", ".env"),
+        # ... however many: a longer cluster must not hide an env file or ./path.
+        ("xargs -0prta.env echo", ".env"),
+        ("xargs -0prta./.env cat", "./.env"),
+        ("grep -rnHif.env x", ".env"),
+        ("grep -rnHf~/.ssh/id_rsa .", "~/.ssh/id_rsa"),
+    ],
+)
+def test_attached_short_option_path_value(
+    secret_tree: Path, command: str, found: str
+) -> None:
+    """gptme#5954: `-a.env` reads the file just like `-a .env`."""
+    assert _find_secret_path_in_cmd(command) == found
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls -la",
+        "head -n5 notes.txt",
+        "tar -xf archive",
+        # A pattern, delimiter or replace string, not a file read.
+        "grep -e.env .gitignore",
+        "xargs -d.env echo",
+        "xargs -I.env echo .gitignore",
+        # A bare attached name is allowed like the spaced `curl -o server.key`.
+        "curl -oserver.key out",
+    ],
+)
+def test_attached_short_option_without_path_value(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command) is None
+
+
+def test_attached_short_option_link_value(secret_tree: Path) -> None:
+    """An innocuously named link attached to a short option resolves like the spaced form."""
+    (secret_tree / "notes.txt").symlink_to(".env")
+    assert _find_secret_path_in_cmd("xargs -a ./notes.txt cat") == "./notes.txt"
+    assert _find_secret_path_in_cmd("xargs -a./notes.txt cat") == "./notes.txt"
+
+
+@pytest.mark.parametrize("flag", ["-a", "-a "])
+def test_attached_short_option_honours_workspace_exemption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """A root container's workspace under /root stays readable after a cd.
+
+    The spaced form honours ``exempt``; the attached form must too.
+    """
+    monkeypatch.setenv("HOME", "/root")
+    exempt = Path("/root/project")
+    cmd = f"xargs {flag}/root/project/list.txt cat"
+    assert _find_secret_path_in_cmd(cmd, tmp_path, exempt) is None
+    # Without the exemption a path under /root is still blocked.
+    assert _find_secret_path_in_cmd(cmd, tmp_path) is not None
+
+
 @pytest.mark.parametrize("filename", ["-notes\n", "-no\ntes", "-\n"])
 @pytest.mark.parametrize("option", ["-a", "-ra", "-0a"])
 def test_attached_option_preserves_newlines(
