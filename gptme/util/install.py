@@ -5,6 +5,8 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import tomllib
 
@@ -41,29 +43,63 @@ def detect_install_environment() -> str:
     return "system"
 
 
-def _uv_tool_extras() -> set[str]:
-    """The extras gptme was installed with, from the receipt that `uv tool` keeps."""
+def _uv_tool_requirements() -> list[dict[str, Any]]:
+    """What gptme was installed with, from the receipt that `uv tool` keeps."""
     try:
         receipt = tomllib.loads((Path(sys.prefix) / "uv-receipt.toml").read_text())
-        return {
-            extra
-            for requirement in receipt["tool"]["requirements"]
-            if requirement["name"] == "gptme"
-            for extra in requirement.get("extras", [])
-        }
+        requirements = receipt["tool"]["requirements"]
+        return [r for r in requirements if isinstance(r["name"], str)]
     except (OSError, ValueError, KeyError, TypeError):
-        return set()
+        return []
+
+
+def _uv_requirement(requirement: dict[str, Any]) -> str:
+    """Write a requirement from the receipt the way `uv tool install` takes it."""
+    extras = ",".join(sorted(requirement.get("extras", [])))
+    extras = f"[{extras}]" if extras else ""
+    for key in ("editable", "directory", "path"):
+        if key in requirement:
+            return f"{requirement[key]}{extras}"
+    name = f"{requirement['name']}{extras}"
+    if "git" in requirement:
+        url = urlsplit(requirement["git"])
+        query = dict(parse_qsl(url.query))
+        ref = query.get("rev") or query.get("tag") or query.get("branch")
+        source = urlunsplit(url._replace(query="", fragment=""))
+        subdirectory = query.get("subdirectory")
+        return (
+            f"{name} @ git+{source}"
+            + (f"@{ref}" if ref else "")
+            + (f"#subdirectory={subdirectory}" if subdirectory else "")
+        )
+    if "url" in requirement:
+        return f"{name} @ {requirement['url']}"
+    return f"{name}{requirement.get('specifier', '')}"
+
+
+def _uv_install_command(extras: tuple[str, ...]) -> str:
+    """`uv tool install` replaces everything, so repeat what is there already."""
+    gptme: dict[str, Any] = {"name": "gptme"}
+    command = "uv tool install"
+    for requirement in _uv_tool_requirements():
+        if requirement["name"] == "gptme":
+            gptme = requirement
+        else:
+            option = "--with-editable" if "editable" in requirement else "--with"
+            command += f' {option} "{_uv_requirement(requirement)}"'
+    if "editable" in gptme:
+        command += " --editable"
+    gptme = {**gptme, "extras": {*extras, *gptme.get("extras", [])}}
+    return f'{command} "{_uv_requirement(gptme)}"'
 
 
 def get_extras_install_command(*extras: str) -> str:
     """The command that adds extras such as "server" to this installation of gptme."""
     env = detect_install_environment()
     if env == "uvx":
-        # `uv tool install` replaces the list, so repeat the extras that are there.
-        extras = tuple(sorted({*extras, *_uv_tool_extras()}))
+        return _uv_install_command(extras)
     prefix = {
         "pipx": "pipx inject gptme",
-        "uvx": "uv tool install",
         "venv": "pip install",
     }.get(env, "pip install --user")
     return f'{prefix} "gptme[{",".join(extras)}]"'

@@ -227,7 +227,7 @@ launcher. To improve success on sites that detect headless Chromium, try Firefox
 
 .. code-block:: bash
 
-    pipx run playwright==$PW_VERSION install firefox
+    # the command from gptme-doctor, with firefox instead of chromium-headless-shell
     export GPTME_BROWSER_ENGINE=firefox
 
 You can also connect to an existing Chromium-compatible browser over Chrome

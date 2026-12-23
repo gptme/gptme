@@ -1565,6 +1565,10 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
         else:
             browsers_path = str(Path.home() / ".cache" / "ms-playwright")
 
+    engine = (get_config().get_env("BROWSER_ENGINE") or "").strip().lower()
+    install_command = get_browser_install_command(
+        *(["firefox"] if engine == "firefox" else [])
+    )
     browsers_dir = Path(browsers_path)
     if browsers_dir.exists():
         # Count installed browser directories (e.g., chromium-1148, firefox-1460)
@@ -1584,7 +1588,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                     message="Installed browsers do not match the Playwright "
                     f"library's expected revision ({expected[0]})",
                     details=", ".join(sorted(browser_dirs)) if verbose else None,
-                    fix_hint=get_browser_install_command(),
+                    fix_hint=install_command,
                 )
             )
         elif browser_dirs:
@@ -1602,7 +1606,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                     name="Browser: Playwright",
                     status=CheckStatus.WARNING,
                     message="Playwright installed but no browsers found",
-                    fix_hint=get_browser_install_command(),
+                    fix_hint=install_command,
                 )
             )
     else:
@@ -1611,7 +1615,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                 name="Browser: Playwright",
                 status=CheckStatus.WARNING,
                 message="Playwright installed but no browsers found",
-                fix_hint=get_browser_install_command(),
+                fix_hint=install_command,
             )
         )
 
