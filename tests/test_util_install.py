@@ -1,5 +1,6 @@
 """Tests for util/install.py - installation environment detection and command generation."""
 
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -188,6 +189,30 @@ def test_adding_an_extra_with_uv_keeps_the_source(
     receipt = Path(sys.prefix) / "uv-receipt.toml"
     receipt.write_text(f"[tool]\nrequirements = [{requirements}]\n")
     assert get_extras_install_command("server") == f"uv tool install {arguments}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="quoting for POSIX shells")
+def test_uv_hint_survives_the_shell(installed_with):
+    """The shell must hand uv the paths as they are, not expand them."""
+    installed_with("uv")
+    (Path(sys.prefix) / "uv-receipt.toml").write_text(
+        "[tool]\nrequirements = ["
+        "{ name = 'gptme', editable = '/src/$work/`id`/gptme' },"
+        " { name = 'plug', directory = '/src/$HOME/plug' }]\n"
+    )
+    command = get_extras_install_command("server").replace("uv tool install", "")
+    printed = subprocess.run(
+        ["sh", "-c", f"printf '%s\\n' {command}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert printed.stdout.splitlines() == [
+        "--with",
+        "/src/$HOME/plug",
+        "--editable",
+        "/src/$work/`id`/gptme[server]",
+    ]
 
 
 @pytest.mark.parametrize("receipt", [None, "not toml", "[tool]\n", "tool = 1\n"])

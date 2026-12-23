@@ -53,6 +53,13 @@ def _uv_tool_requirements() -> list[dict[str, Any]]:
         return []
 
 
+def _quote(argument: str) -> str:
+    """Quote one argument for the shell the user pastes the command into."""
+    if os.name != "nt" and any(c in argument for c in '$`"\\!'):
+        return shlex.quote(argument)
+    return f'"{argument}"'
+
+
 def _uv_requirement(requirement: dict[str, Any]) -> str:
     """Write a requirement from the receipt the way `uv tool install` takes it."""
     extras = ",".join(sorted(requirement.get("extras", [])))
@@ -86,11 +93,11 @@ def _uv_install_command(extras: tuple[str, ...]) -> str:
             gptme = requirement
         else:
             option = "--with-editable" if "editable" in requirement else "--with"
-            command += f' {option} "{_uv_requirement(requirement)}"'
+            command += f" {option} {_quote(_uv_requirement(requirement))}"
     if "editable" in gptme:
         command += " --editable"
     gptme = {**gptme, "extras": {*extras, *gptme.get("extras", [])}}
-    return f'{command} "{_uv_requirement(gptme)}"'
+    return f"{command} {_quote(_uv_requirement(gptme))}"
 
 
 def get_extras_install_command(*extras: str) -> str:
