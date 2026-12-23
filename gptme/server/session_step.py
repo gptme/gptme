@@ -921,6 +921,15 @@ _STATUS_LABEL_RE = re.compile(
 )
 
 
+# The prose after a 402 label, as in ``Error code: 402 - Daily limit reached.``
+# Braces mean a serialized payload, which is a dump rather than a reason.
+_PAYMENT_REASON_RE = re.compile(
+    r"^(?:error:\s*)?(?:error code|http(?: status)?)\s*:?\s*402\s*[-:]\s*"
+    r"([^\s{}\[\]][^{}\[\]\n]{0,399})$",
+    re.IGNORECASE,
+)
+
+
 def _has_provider_error_hint(error_message: str, hints: tuple[str, ...]) -> bool:
     """Match error labels, Responses stream codes, or quoted type/code fields."""
     labels = "|".join(re.escape(hint) for hint in hints)
@@ -960,6 +969,11 @@ def classify_generation_error(error_message: str) -> str:
         or re.match(r"^(?:error:\s*)?payment required\b", lowered)
         or _has_provider_error_hint(lowered, _PAYMENT_ERROR_HINTS)
     ):
+        # The provider's own sentence can carry what the user needs next (when a
+        # daily limit resets, where to add credits), so prefer it to a guess.
+        reason = _PAYMENT_REASON_RE.match(error_message.strip())
+        if reason:
+            return f"Payment required — {reason.group(1).strip()}"
         return (
             "Payment required — the model account has no credits left. "
             "Add credits or switch models, then retry."
