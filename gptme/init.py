@@ -414,6 +414,10 @@ def _record_selection_trace(
         # Installed, but does not export lookup_model — a version mismatch.
         # A missing *name* raises plain ImportError, not ModuleNotFoundError.
         log_warn_once(f"model_capability_registry import failed: {e}")
+    except Exception as e:
+        # Installed, but its import raises: the registry is optional, so warn
+        # and degrade instead of failing startup.
+        log_warn_once(f"model_capability_registry import failed: {e}")
     else:
         try:
             ref = lookup_model(model_meta.model)
