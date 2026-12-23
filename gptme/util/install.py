@@ -1,5 +1,6 @@
 """Utilities for detecting installation environment and generating install commands."""
 
+import importlib.util
 import os
 import shlex
 import subprocess
@@ -84,10 +85,13 @@ def _uv_requirement(requirement: dict[str, Any]) -> str:
     return f"{name}{requirement.get('specifier', '')}"
 
 
-def _uv_install_command(extras: tuple[str, ...]) -> str:
-    """`uv tool install` replaces everything, so repeat what is there already."""
+def _uv_install_command(extras: tuple[str, ...], upgrade: bool = False) -> str:
+    """`uv tool install` replaces everything, so repeat what is there already.
+
+    With ``upgrade``, a pinned version of gptme is the one thing left out.
+    """
     gptme: dict[str, Any] = {"name": "gptme"}
-    command = "uv tool install"
+    command = "uv tool install" + (" --upgrade" if upgrade else "")
     for requirement in _uv_tool_requirements():
         if requirement["name"] == "gptme":
             gptme = requirement
@@ -97,28 +101,62 @@ def _uv_install_command(extras: tuple[str, ...]) -> str:
     if "editable" in gptme:
         command += " --editable"
     gptme = {**gptme, "extras": {*extras, *gptme.get("extras", [])}}
+    if upgrade:
+        gptme.pop("specifier", None)
     return f"{command} {_quote(_uv_requirement(gptme))}"
+
+
+def _pip_install_command() -> str:
+    """Install into the Python that runs gptme, not into the first pip on the PATH."""
+    if importlib.util.find_spec("pip") is None:  # uv makes venvs without pip
+        return _shell_join(["uv", "pip", "install", "--python", sys.executable])
+    return _shell_join([sys.executable, "-m", "pip", "install"])
 
 
 def get_extras_install_command(*extras: str) -> str:
     """The command that adds extras such as "server" to this installation of gptme."""
+    package = f'"gptme[{",".join(extras)}]"'
     env = detect_install_environment()
     if env == "uvx":
-        return _uv_install_command(extras)
-    prefix = {
-        "pipx": "pipx inject gptme",
-        "venv": "pip install",
-    }.get(env, "pip install --user")
-    return f'{prefix} "gptme[{",".join(extras)}]"'
+        try:
+            return _uv_install_command(extras)
+        except (TypeError, ValueError, AttributeError):  # a receipt we can't read
+            return f"uv tool install {package}"
+    if env == "pipx":
+        # Without --force, some versions of pipx (1.7) skip a package that is there.
+        return f"pipx inject --force gptme {package}"
+    user = "" if env == "venv" else " --user"
+    return f"{_pip_install_command()}{user} {package}"
+
+
+def _is_pinned(requirement: dict[str, Any]) -> bool:
+    """Whether the version asked for at install time keeps `uv tool upgrade` back."""
+    specifier = str(requirement.get("specifier", ""))
+    return any(operator in specifier for operator in ("==", "~=", "<"))
 
 
 def get_upgrade_command() -> str:
     """The command that upgrades this installation of gptme."""
-    return {
-        "pipx": "pipx upgrade gptme",
-        "uvx": "uv tool upgrade gptme",
-        "venv": "pip install --upgrade gptme",
-    }.get(detect_install_environment(), "pip install --user --upgrade gptme")
+    env = detect_install_environment()
+    if env == "uvx":
+        if "archive-v" in sys.prefix:  # run with uvx from uv's cache, not installed
+            return "uvx gptme@latest"
+        try:
+            if any(
+                r["name"] == "gptme" and _is_pinned(r) for r in _uv_tool_requirements()
+            ):
+                return _uv_install_command((), upgrade=True)
+        except (TypeError, ValueError, AttributeError):  # a receipt we can't read
+            pass
+        return "uv tool upgrade gptme"
+    if env == "pipx":
+        return "pipx upgrade gptme"
+    user = "" if env == "venv" else " --user"
+    return f"{_pip_install_command()}{user} --upgrade gptme"
+
+
+def _shell_join(command: list[str]) -> str:
+    return subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
 
 
 def get_browser_install_command(browser: str = "chromium-headless-shell") -> str:
@@ -127,5 +165,4 @@ def get_browser_install_command(browser: str = "chromium-headless-shell") -> str
     It goes through gptme's own Python: after a pipx or uv install, `playwright` is not
     on the PATH, and every version of it needs its own build of the browser.
     """
-    command = [sys.executable, "-m", "playwright", "install", browser]
-    return subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
+    return _shell_join([sys.executable, "-m", "playwright", "install", browser])

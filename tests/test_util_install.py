@@ -131,20 +131,26 @@ def installed_with(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     ("method", "add_server", "upgrade"),
     [
-        ("pipx", 'pipx inject gptme "gptme[server]"', "pipx upgrade gptme"),
+        ("pipx", 'pipx inject --force gptme "gptme[server]"', "pipx upgrade gptme"),
         ("uv", 'uv tool install "gptme[server]"', "uv tool upgrade gptme"),
-        ("venv", 'pip install "gptme[server]"', "pip install --upgrade gptme"),
+        (
+            "venv",
+            '/its/python -m pip install "gptme[server]"',
+            "/its/python -m pip install --upgrade gptme",
+        ),
         (
             "pip --user",
-            'pip install --user "gptme[server]"',
-            "pip install --user --upgrade gptme",
+            '/its/python -m pip install --user "gptme[server]"',
+            "/its/python -m pip install --user --upgrade gptme",
         ),
     ],
 )
 def test_commands_fit_how_gptme_was_installed(
-    installed_with, method, add_server, upgrade
+    installed_with, monkeypatch, method, add_server, upgrade
 ):
     installed_with(method)
+    monkeypatch.setattr(sys, "executable", "/its/python")
+    monkeypatch.setattr("importlib.util.find_spec", lambda _: object())
     assert get_extras_install_command("server") == add_server
     assert get_upgrade_command() == upgrade
 
@@ -232,3 +238,49 @@ def test_browser_is_installed_through_gptmes_own_python(monkeypatch):
         get_browser_install_command() == f"{python} {install} chromium-headless-shell"
     )
     assert get_browser_install_command("firefox") == f"{python} {install} firefox"
+
+
+def test_a_venv_without_pip_gets_a_uv_command(installed_with, monkeypatch):
+    installed_with("venv")
+    monkeypatch.setattr(sys, "executable", "/its/python")
+    monkeypatch.setattr("importlib.util.find_spec", lambda _: None)
+    assert (
+        get_extras_install_command("server")
+        == 'uv pip install --python /its/python "gptme[server]"'
+    )
+
+
+@pytest.mark.parametrize(
+    ("specifier", "command"),
+    [
+        ("==0.39.0", 'uv tool install --upgrade --with "rich" "gptme[server]"'),
+        ("<0.40", 'uv tool install --upgrade --with "rich" "gptme[server]"'),
+        (">=0.39", "uv tool upgrade gptme"),
+    ],
+)
+def test_upgrade_with_uv_gets_past_a_pinned_version(installed_with, specifier, command):
+    """`uv tool upgrade` keeps the pin and says "Nothing to upgrade"."""
+    installed_with("uv")
+    (Path(sys.prefix) / "uv-receipt.toml").write_text(
+        '[tool]\nrequirements = [{ name = "gptme", extras = ["server"], '
+        f'specifier = "{specifier}" }}, {{ name = "rich" }}]\n'
+    )
+    assert get_upgrade_command() == command
+
+
+def test_upgrade_when_run_with_uvx(monkeypatch):
+    """uvx runs from uv's cache: there is no installed tool to upgrade."""
+    monkeypatch.delenv("PIPX_HOME", raising=False)
+    monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
+    assert get_upgrade_command() == "uvx gptme@latest"
+
+
+@pytest.mark.parametrize("wrong", ["extras = [1]", "extras = 1", "git = 1"])
+def test_unexpected_types_in_the_uv_receipt(installed_with, wrong):
+    """The hint is built while another error is reported, and must not hide it."""
+    installed_with("uv")
+    (Path(sys.prefix) / "uv-receipt.toml").write_text(
+        f'[tool]\nrequirements = [{{ name = "gptme", {wrong} }}]\n'
+    )
+    assert get_extras_install_command("server") == 'uv tool install "gptme[server]"'
+    assert get_upgrade_command() == "uv tool upgrade gptme"

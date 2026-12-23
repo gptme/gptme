@@ -1572,7 +1572,10 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
         else:
             browsers_path = str(Path.home() / ".cache" / "ms-playwright")
 
-    engine = (_doctor_config().get_env("BROWSER_ENGINE") or "").strip().lower()
+    try:
+        engine = (_doctor_config().get_env("BROWSER_ENGINE") or "").strip().lower()
+    except Exception:  # a broken config has its own check; only the hint needs it here
+        engine = ""
     install_command = get_browser_install_command(
         *(["firefox"] if engine == "firefox" else [])
     )
