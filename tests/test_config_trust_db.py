@@ -417,9 +417,12 @@ def test_read_only_trust_db_is_not_overwritten_in_place(tmp_path, monkeypatch):
     before = db.read_bytes()
     opened: list[object] = []
     real = trust_mod._write_in_place
-    monkeypatch.setattr(
-        trust_mod, "_write_in_place", lambda *a: (opened.append(a), real(*a))
-    )
+
+    def spy(*a):
+        opened.append(a)
+        return real(*a)
+
+    monkeypatch.setattr(trust_mod, "_write_in_place", spy)
     try:
         _record(h, approved=False, workspace=ws)
     finally:
