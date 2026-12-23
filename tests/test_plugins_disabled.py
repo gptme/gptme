@@ -282,6 +282,12 @@ def test_only_folders_with_plugins_are_named(env, notice, tmp_path, layout):
     assert (str(folder) in notice()) is has_plugin
 
 
+def test_an_impossible_path_does_not_stop_startup(env, notice):
+    env.user_cfg.write_text('[plugins]\npaths = ["/no\\u0000where"]\nenabled = []\n')
+    env.installed = [("gptme-provider-minimax", "minimax")]
+    assert "Plugins not loaded: minimax." in notice()
+
+
 def test_plugin_folders_and_providers_are_named(env, notice):
     env.write_user("enabled = []\n")
     env.installed = [("gptme-provider-minimax", "minimax")]

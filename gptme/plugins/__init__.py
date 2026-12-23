@@ -204,7 +204,7 @@ def contains_plugins(search_path: Path) -> bool:
         if _is_plugin_dir(search_path) or _is_src_layout_plugin(search_path):
             return True
         children = list(search_path.iterdir())
-    except OSError:
+    except (OSError, ValueError):  # ValueError: NUL in the path
         return False
     for child in children:
         try:
