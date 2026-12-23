@@ -11,7 +11,7 @@ import shutil
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from stat import S_ISREG
+from stat import S_ISDIR, S_ISREG
 from typing import TYPE_CHECKING, BinaryIO, Literal, NoReturn, TypedDict
 
 import flask
@@ -162,15 +162,19 @@ class WorkspaceFile:
         """
         if stat is None:
             stat = self.path.stat()
+        is_dir = S_ISDIR(stat.st_mode)
         return {
             "name": self.path.name,
             "path": self.relative_path,
-            "type": "directory" if self.is_dir else "file",
+            "type": "directory" if is_dir else "file",
             "size": stat.st_size,
             "modified": datetime.fromtimestamp(
                 stat.st_mtime, tz=timezone.utc
             ).isoformat(),
-            "mime_type": self.mime_type,
+            # Guess from the name only: that needs no by-name stat of
+            # ``self.path``, so the metadata describes the opened handle even
+            # if the path was swapped after containment was checked.
+            "mime_type": None if is_dir else mimetypes.guess_type(self.path.name)[0],
         }
 
 

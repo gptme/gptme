@@ -243,6 +243,24 @@ class TestWorkspaceFile:
         assert "modified" in d
         assert "T" in d["modified"]  # ISO format
 
+    def test_to_dict_stat_wins_over_swapped_path(self, tmp_path: Path):
+        """Metadata describes the passed stat, not a by-name re-resolution.
+
+        The preview route opens the file once and passes ``os.fstat`` of that
+        handle. If the path is swapped after the containment check, deriving
+        type/mime from ``self.path`` would describe the swapped-in object.
+        """
+        f = tmp_path / "file.json"
+        f.write_text("{}")
+        wf = WorkspaceFile(f, tmp_path)
+        with open(f, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            f.unlink()
+            f.symlink_to(tmp_path, target_is_directory=True)
+            d = wf.to_dict(st)
+        assert d["type"] == "file"
+        assert d["mime_type"] == "application/json"
+
     def test_to_dict_directory(self, tmp_path: Path):
         """Test to_dict for a directory."""
         d = tmp_path / "subdir"
