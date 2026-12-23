@@ -659,16 +659,21 @@ def _check_trust(
 
     approved = _prompt_user(lines, workspace, **prompt_kwargs)
     saved = _record(trust_hash, approved, workspace)
-    if approved and saved and not _adopt_saved_approval(cache_key, workspace):
-        # Another process revoked or replaced the db between our write and now.
-        # Caching the approval would pin it to the revoked file's fingerprint.
-        logger.warning(
-            "Project trust db changed while saving your approval for %s; "
-            "it was not kept.",
-            workspace or "unknown workspace",
-        )
-        return False
-    _set_session_decision(cache_key, approved)
+    if approved and saved:
+        if not _adopt_saved_approval(cache_key, workspace):
+            # Another process revoked or replaced the db between our write and
+            # now. Caching the approval would pin it to the revoked file's
+            # fingerprint.
+            logger.warning(
+                "Project trust db changed while saving your approval for %s; "
+                "it was not kept.",
+                workspace or "unknown workspace",
+            )
+            return False
+        # Adopting already cached it. Writing it again would re-sync to a
+        # fingerprint a revocation just changed and then store True over it.
+    else:
+        _set_session_decision(cache_key, approved)
 
     if not approved:
         logger.info("%s denied by user; it will not be used this session.", what)

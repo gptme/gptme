@@ -349,6 +349,32 @@ def test_approval_revoked_between_record_and_cache_is_not_adopted(
     assert trust_mod.check_project_trust(project, ws, interactive=False) is False
 
 
+def test_approval_revoked_after_adoption_is_not_cached_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A revocation landing right after the approval was adopted is not overwritten.
+
+    ``_check_trust`` must not write the decision to the cache a second time:
+    that second write re-syncs to the revoked fingerprint and then stores True.
+    """
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo a"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo a", env={"K": "v"})
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    real_adopt = trust_mod._adopt_saved_approval
+
+    def adopt_then_revoke(*args, **kwargs):
+        adopted = real_adopt(*args, **kwargs)
+        trust_mod._trust_db_path().unlink()  # another process revokes
+        return adopted
+
+    monkeypatch.setattr(trust_mod, "_adopt_saved_approval", adopt_then_revoke)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is True
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+
+
 def test_unsaved_approval_is_still_cached_for_the_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
