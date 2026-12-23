@@ -179,7 +179,7 @@ def test_layers_union_declared_allowlists(user, project, expected):
 def notice(env, monkeypatch, caplog):
     """Start gptme's plugins; returns the notice about those that stay off, if any.
 
-    ``notice.installed`` holds the installed plugins as ``(package, name)``.
+    ``env.installed`` holds the installed plugins as ``(package, name)``.
     """
     monkeypatch.setattr(_plugins_migration, "_generated", {})
     monkeypatch.setattr("gptme.plugins.discover_all_plugins", lambda **_: [])
@@ -189,7 +189,7 @@ def notice(env, monkeypatch, caplog):
     def _installed(group):
         return [
             SimpleNamespace(name=name, dist=SimpleNamespace(name=package))
-            for package, name in start.installed
+            for package, name in env.installed
             if group
             == ("gptme.providers" if "provider" in package else "gptme.plugins")
         ]
@@ -205,7 +205,7 @@ def notice(env, monkeypatch, caplog):
             _init_plugins()  # like the CLI, before and after the trust check
         return "\n".join(m for m in caplog.messages if "Plugins not loaded" in m)
 
-    start.installed = [("gptme", "auto_snapshots"), ("gptme-tts", "tts")]
+    env.installed = [("gptme", "auto_snapshots"), ("gptme-tts", "tts")]
     return start
 
 
@@ -234,14 +234,14 @@ def test_generated_empty_enabled_names_what_is_not_loaded(env, notice, body, war
 def test_nothing_is_said_to_users_without_plugins(env, notice):
     """gptme <= 0.39 wrote the two lines for everybody, few have plugins."""
     env.user_cfg.write_text(GENERATED)
-    notice.installed = [("gptme", "auto_snapshots"), ("gptme", "aw_watcher_agent")]
+    env.installed = [("gptme", "auto_snapshots"), ("gptme", "aw_watcher_agent")]
     assert notice() == ""
 
 
 @pytest.mark.parametrize("switched_on_by", ["user", "project", "environment"])
 def test_a_bundled_plugin_in_use_is_named(env, notice, monkeypatch, switched_on_by):
     env.user_cfg.write_text(GENERATED)
-    notice.installed = [("gptme", "auto_snapshots"), ("gptme", "aw_watcher_agent")]
+    env.installed = [("gptme", "auto_snapshots"), ("gptme", "aw_watcher_agent")]
     if switched_on_by == "user":
         env.user_cfg.write_text(GENERATED + "[plugin.auto_snapshots]\n")
     elif switched_on_by == "project":
@@ -253,7 +253,7 @@ def test_a_bundled_plugin_in_use_is_named(env, notice, monkeypatch, switched_on_
 
 def test_plugin_folders_and_providers_are_named(env, notice):
     env.write_user("enabled = []\n")
-    notice.installed = [("gptme-provider-minimax", "minimax")]
+    env.installed = [("gptme-provider-minimax", "minimax")]
     assert f"Plugins not loaded: {env.plugdir}, minimax." in notice()
     env.user_cfg.write_text('[plugins]\npaths = ["/nowhere"]\nenabled = []\n')
     assert "Plugins not loaded: minimax." in notice()
