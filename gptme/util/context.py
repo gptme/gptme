@@ -26,6 +26,7 @@ from ..constants import (
 )
 from ..message import Message, attachment_hash_key
 from ..tools import has_tool
+from ..util import resolve_path
 from ..util.workspace import current_workspace
 from .gh import (
     get_github_issue_content,
@@ -189,21 +190,21 @@ def _check_content_size(content: str, source: str) -> str:
     return content
 
 
-def _read_head(f: Path, encoding: str) -> tuple[str, int]:
+def _read_head(f: Path, encoding: str, max_chars: int) -> tuple[str, int]:
     with f.open(encoding=encoding) as fh:
-        head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
+        head = fh.read(max_chars + 1)
         # fstat the open handle: the path may be rotated/deleted after the read
         size = os.fstat(fh.fileno()).st_size
     return head, size
 
 
-def _read_text_capped(f: Path) -> str:
-    """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
+def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
+    """Read at most ``max_chars`` characters from a text file.
 
-    ``Path.read_text()`` loads the whole file before ``_check_content_size``
-    truncates it, so a multi-GB log named in a prompt costs GBs of memory to
-    produce ~100KB of context. Read one char past the cap instead, to tell
-    "exactly at the cap" from "truncated".
+    Returns ``(head, size_bytes, truncated)`` where ``truncated`` is True when
+    the file exceeds ``max_chars`` characters. Raises ``UnicodeDecodeError``
+    for definitively binary MIME types, undecodable files, or prefixes
+    containing a NUL byte.
     """
     mime, _ = mimetypes.guess_type(str(f))
     # Block only MIME types that are definitively non-text and whose prefix may
@@ -222,19 +223,27 @@ def _read_text_capped(f: Path) -> str:
     # file really may be in the locale encoding — hence the fallback rather
     # than a hard-coded UTF-8.
     try:
-        head, size = _read_head(f, "utf-8")
+        head, size = _read_head(f, "utf-8", max_chars)
     except UnicodeDecodeError:
-        head, size = _read_head(f, locale.getpreferredencoding(False))
-        if "\x00" in head:
-            # cp1252 and friends decode nearly any byte, so the codec stops
-            # telling text from binary; a NUL still does.
-            raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte") from None
-    if len(head) <= CONTENT_SIZE_WARN_THRESHOLD:
-        return head
+        head, size = _read_head(f, locale.getpreferredencoding(False), max_chars)
     if "\x00" in head:
-        # The prefix decodes, but a NUL byte means binary; whole-file reads
-        # would usually have hit invalid UTF-8 further in.
-        raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte in truncated prefix")
+        # cp1252 and friends decode nearly any byte, and ASCII-with-NUL
+        # prefixes decode as UTF-8; a NUL byte still marks binary content.
+        raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte")
+    return head, size, len(head) > max_chars
+
+
+def _read_text_capped(f: Path) -> str:
+    """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
+
+    ``Path.read_text()`` loads the whole file before ``_check_content_size``
+    truncates it, so a multi-GB log named in a prompt costs GBs of memory to
+    produce ~100KB of context. Read one char past the cap instead, to tell
+    "exactly at the cap" from "truncated".
+    """
+    head, size, truncated = read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+    if not truncated:
+        return head
     logger.warning(
         f"Content from {f} is very large ({size:,} bytes), "
         f"truncating to {CONTENT_SIZE_WARN_THRESHOLD:,} chars"
@@ -554,7 +563,12 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
         Dict mapping file paths to mention counts,
         ordered by (mention_count, mtime) descending.
     """
-    workspace_abs = workspace.resolve() if workspace else None
+    workspace_abs: Path | None = None
+    if workspace:
+        try:
+            workspace_abs = resolve_path(workspace)
+        except (OSError, ValueError):
+            workspace_abs = None
     files: Counter[Path] = Counter()
     for msg in msgs:
         for f in msg.files:
@@ -562,11 +576,14 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
             if isinstance(f, URI):
                 continue
             # If path is relative and we have a workspace, make it absolute relative to workspace
-            if workspace_abs and not f.is_absolute():
-                f = (workspace_abs / f).resolve()
-            else:
-                f = f.resolve()
-            files[f] += 1
+            candidate = (
+                workspace_abs / f if workspace_abs and not f.is_absolute() else f
+            )
+            try:
+                resolved = resolve_path(candidate)
+            except (OSError, ValueError):
+                continue
+            files[resolved] += 1
 
     if files:
         logger.info(f"Files mentioned: {dict(files)}")
@@ -576,7 +593,7 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
         try:
             mtime = f.stat().st_mtime
             return (files[f], mtime)
-        except FileNotFoundError:
+        except OSError:
             return (files[f], 0)
 
     return {f: files[f] for f in sorted(files.keys(), key=file_score, reverse=True)}

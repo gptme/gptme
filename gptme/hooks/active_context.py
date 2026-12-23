@@ -1,4 +1,3 @@
-import locale
 import logging
 from collections.abc import Generator
 
@@ -10,6 +9,7 @@ from ..util.context import (
     get_mentioned_files,
     git_status,
     md_codeblock,
+    read_text_prefix,
 )
 from . import HookType, StopPropagation, register_hook
 
@@ -107,8 +107,8 @@ def context_hook(
     # Read contents of selected files, respecting skip lists and token budget
     total_chars = 0
     for f in files:
-        if not f.exists():
-            logger.info(f"File not found: {f}")
+        if not f.is_file():
+            logger.info(f"Skipping non-regular or missing file: {f}")
             continue
 
         # Skip known useless files (lockfiles, minified assets, etc.)
@@ -118,15 +118,11 @@ def context_hook(
 
         try:
             display_path = file_to_display_path(f, workspace)
-            # UTF-8 first, whatever the machine locale; fall back to the locale
-            # for a file that really is in that encoding (as #5679).
-            try:
-                with open(f, encoding="utf-8") as file:
-                    content = file.read()
-            except UnicodeDecodeError:
-                with open(f, encoding=locale.getpreferredencoding(False)) as file:
-                    content = file.read()
-            if len(content) > 100_000:
+            # Read at most one char past the 100k limit so large files are
+            # skipped without loading them into memory, and binary files are
+            # rejected even under permissive locales (cp1252/latin-1).
+            content, _size, truncated = read_text_prefix(f, 100_000)
+            if truncated:
                 logger.info(f"Skipping large file: {display_path}")
                 continue
             # Check token budget before adding
