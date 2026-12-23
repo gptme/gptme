@@ -348,7 +348,21 @@ class TestSystemdManager:
             result = manager.run("test")
 
         assert result is True
-        assert ("start", "gptme-agent-test.service") in calls
+        # Without --no-block, systemctl waits for the whole run and times out.
+        assert ("start", "--no-block", "gptme-agent-test.service") in calls
+
+    @pytest.mark.parametrize(
+        ("state", "running"),
+        [("activating", True), ("active", True), ("inactive", False)],
+    )
+    def test_status_of_a_oneshot_run(self, manager, state, running):
+        """A oneshot service stays "activating" until its run is over."""
+        shown = MagicMock(returncode=0, stdout=f"ActiveState={state}\nMainPID=0\n")
+        with patch.object(manager, "_run_systemctl", return_value=shown):
+            status = manager.status("test")
+
+        assert status is not None
+        assert status.running is running
 
     def test_uninstall_removes_files(self, manager, tmp_path):
         """Test that uninstall removes service and timer files."""
