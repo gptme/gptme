@@ -12,6 +12,7 @@ flask = pytest.importorskip(
 from gptme.config import ChatConfig
 from gptme.logmanager import LogManager
 from gptme.message import Message
+from gptme.server import auth as _auth_mod
 from gptme.server.api_v2_sessions import SessionManager
 from gptme.server.app import create_app
 
@@ -22,6 +23,10 @@ def step_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     logs_dir.mkdir()
     monkeypatch.setenv("GPTME_LOGS_HOME", str(logs_dir))
     monkeypatch.setenv("GPTME_SERVER_TOKEN", "test-step-config-token")
+    # The token is a module-level singleton cached by earlier tests in the same
+    # process; reset it so the env var above is the one the app checks.
+    monkeypatch.setattr(_auth_mod, "_server_token", None)
+    monkeypatch.setattr(_auth_mod, "_auth_enabled", True)
     monkeypatch.delenv("MODEL", raising=False)
     monkeypatch.delenv("GPTME_MODEL", raising=False)
     monkeypatch.delenv("GPTME_TRUST_PROJECT_SHELL", raising=False)
