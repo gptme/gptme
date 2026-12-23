@@ -233,9 +233,24 @@ def _logical_statements(code_lines: list[str]) -> list[tuple[str, list[int]]]:
     return statements
 
 
-_CREDENTIAL_MARKER = (
-    r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
-    r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
+def _credential_marker(netrc_start: str) -> str:
+    """Credential-path marker; ``netrc_start`` is the lookbehind for ``.netrc``."""
+    return (
+        rf"(?:\.ssh|\.gnupg|{netrc_start}[._]netrc|"
+        r"\.env(?!\.(?:example|sample|template|dist|default))|"
+        r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
+    )
+
+
+# ``.netrc``/``_netrc`` must start a name: ``opts.netrcPath`` and
+# ``parse_netrc.py`` are identifiers, not the credential file. JS/TS have no
+# literal matcher to rely on, so they judge the source characters directly.
+_JS_CREDENTIAL_MARKER = _credential_marker(r"(?<![A-Za-z0-9_])")
+# Python reads the path a literal spells, so an escape that ends right before
+# the name (``'/root/\x2f.netrc'`` is ``/root//.netrc``) starts it too.
+_CREDENTIAL_MARKER = _credential_marker(
+    r"(?:(?<![A-Za-z0-9_])|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\[0-7]{3})|(?<=\\[0-7]{2})"
+    r"|(?<=\\[0-7])|(?<=\\u[0-9A-Fa-f]{4})|(?<=\\U[0-9A-Fa-f]{8}))"
 )
 # How many levels of *closed* nested groups the matcher can cross. At the
 # limit, keep the original scan up to the next ``)``: extra opening parentheses
@@ -280,6 +295,11 @@ _READ_CALL_RE = re.compile(_READ_CALL, re.IGNORECASE)
 _BASELINE_CREDENTIAL_READ = (
     rf"{_READ_CALL}(?P<prefix>"
     + _call_args_reaching(_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH)
+    + ")"
+)
+_JS_BASELINE_CREDENTIAL_READ = (
+    rf"{_READ_CALL}(?P<prefix>"
+    + _call_args_reaching(_JS_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH)
     + ")"
 )
 # One complete single-line Python string literal, as an opaque unit.
@@ -423,7 +443,7 @@ _PATTERNS = (
         # (``open(f'{home}/.ssh/id_rsa')``, ``open('/home/' + u + '/.ssh/x')``)
         # and nested calls (``open(Path.home() / '.ssh' / 'id_rsa')``) are
         # caught, not just a bare quoted literal right after the call.
-        _BASELINE_CREDENTIAL_READ,
+        _JS_BASELINE_CREDENTIAL_READ,
         "credential-harvest",
         "reads SSH or credential files",
         {".js", ".ts"},
