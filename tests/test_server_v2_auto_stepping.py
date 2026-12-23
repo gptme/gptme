@@ -138,6 +138,63 @@ def test_auto_stepping(
         assert messages[8]["role"] == "assistant"
 
 
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (
+            "Error code: 402 - Your free daily allowance is used up. "
+            "It resets at midnight UTC.",
+            402,
+        ),
+        ("Error code: 429 - Rate limit exceeded", 429),
+        ("HTTP 402: Payment Required", 402),
+        # Our own provider key is bad: a server fault, not the caller's.
+        ("Error code: 401 - invalid_api_key", 500),
+        ("Error code: 400 - prompt is too long", 500),
+        ("provider quota exceeded", 500),
+        ("", 500),
+        (None, 500),
+    ],
+)
+def test_early_error_status_keeps_caller_actionable_provider_status(error, status):
+    from gptme.server.session_step import _early_error_status
+
+    assert _early_error_status(error) == status
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
+def test_step_returns_402_when_provider_refuses_for_credits(
+    setup_conversation, event_listener, wait_for_event, auth_headers
+):
+    """A quota refusal must not read as a server fault (500) on the step call."""
+    port, conversation_id, session_id = setup_conversation
+
+    requests.post(
+        f"http://localhost:{port}/api/v2/conversations/{conversation_id}",
+        json={"role": "user", "content": "Say hello"},
+        headers=auth_headers,
+    )
+
+    message = "Error code: 402 - Your free daily allowance is used up."
+    with unittest.mock.patch(
+        "gptme.server.session_step._stream",
+        side_effect=RuntimeError(message),
+    ):
+        response = requests.post(
+            f"http://localhost:{port}/api/v2/conversations/{conversation_id}/step",
+            json={"session_id": session_id, "model": "openai/mock-model"},
+            headers=auth_headers,
+        )
+        assert wait_for_event(event_listener, "error")
+
+    assert response.status_code == 402
+    body = response.json()
+    assert body["status"] == "error"
+    assert "free daily allowance" in body["error"]
+    assert body["session_id"] == session_id
+
+
 @pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_generation_error_persists_system_message(

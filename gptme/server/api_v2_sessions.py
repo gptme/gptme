@@ -86,6 +86,7 @@ from .session_step import (  # noqa: F401
     _append_steer_prompts,
     _close_revoked_calls,
     _continue_after_tools,
+    _early_error_status,
     _get_use_acp_default,
     _repair_dangling_calls,
     _run_health_check,
@@ -930,7 +931,7 @@ def api_conversation_step(conversation_id: str):
                         "error": event.get("error", "Unknown error"),
                         "session_id": session_id,
                     }
-                ), 500
+                ), _early_error_status(event.get("error"))
             if event_type == "generation_progress":
                 # First token received — LLM call succeeded
                 return flask.jsonify(
