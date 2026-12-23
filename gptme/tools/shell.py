@@ -1414,7 +1414,9 @@ class ShellSession:
             )
         # Git Bash's own form (/c/Users/me) is not a path Python can open.
         # Cygwin's bash has no ``pwd -W``, but it has cygpath.
-        pwd = "{ pwd -W 2>/dev/null || cygpath -am .; }" if _is_windows else "pwd -P"
+        pwd = "pwd -P"
+        if _is_windows:
+            pwd = "{ pwd -W || cygpath -am . || pwd -P; } 2>/dev/null"
         full_command += snapshot_trap
         full_command += f"{command}\n"
         full_command += (
