@@ -275,7 +275,7 @@ def _write_in_place(p: Path, text: str) -> None:
         os.fsync(f.fileno())
 
 
-def _publish(p: Path, text: str) -> None:
+def _publish(p: Path, text: str, *, records_denial: bool = False) -> None:
     """Atomically replace the trust db, falling back to an in-place write.
 
     The atomic write stages a temp file beside the db and renames it over, which
@@ -285,13 +285,32 @@ def _publish(p: Path, text: str) -> None:
     leave an earlier approval standing for the next unattended run, and dropping
     an approval would make every run ask again. The in-place write is poisoned
     until complete (see ``_write_in_place``), so a torn write fails closed.
+
+    An approval is written in place only while this thread holds a real
+    cross-process lock. Without one, two processes can read the same db and the
+    one saving an unrelated approval can overwrite a denial the other just wrote,
+    reviving an earlier approval. The atomic path never has that problem (a failed
+    rename leaves the file untouched), so a refused approval is just not saved.
+    A denial is still written in place: losing it is the worse failure.
     """
-    from .user import _write_config_text
+    from .user import _held_config_locks, _write_config_text
 
     try:
         _write_config_text(p, text)
     except OSError as exc:
         if not (isinstance(exc, PermissionError) or exc.errno == errno.EBUSY):
+            raise
+        # ``_config_write_lock`` registers a target only once the lock is really
+        # taken; a save that degraded to unlocked is not registered.
+        held = _held_config_locks.__dict__.get("paths", set())
+        if not records_denial and str(p.resolve()) not in held:
+            logger.warning(
+                "Could not atomically replace project trust db %s (%s), and "
+                "no cross-process lock is held; not writing the approval in "
+                "place, where it could overwrite a concurrent denial.",
+                p,
+                exc,
+            )
             raise
         logger.warning(
             "Could not atomically replace project trust db %s (%s); writing "
@@ -338,12 +357,12 @@ def _save_db(db: dict, *, records_denial: bool = False) -> None:
                 p,
                 exc,
             )
-            _publish(p, tomlkit.dumps(db))
+            _publish(p, tomlkit.dumps(db), records_denial=records_denial)
             # The file is UTF-8 now; there are no unpreserved bytes left to
             # protect, so later saves in this process need not retry the backup.
             _encoding_unverified.discard(str(p.resolve()))
             return
-        _publish(p, tomlkit.dumps(db))
+        _publish(p, tomlkit.dumps(db), records_denial=records_denial)
     except Exception as exc:
         _log_save_failure(p, exc, records_denial=records_denial)
 

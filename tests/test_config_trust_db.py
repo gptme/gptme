@@ -279,6 +279,82 @@ def test_approval_persists_when_config_dir_is_read_only(tmp_path, monkeypatch):
     assert is_trusted(h_other, ws) is True
 
 
+def _read_only_dir_without_lock(tmp_path, monkeypatch):
+    """A writable trust db in a read-only dir that has no sidecar lock to open."""
+    db_dir = tmp_path / "cfg" / "gptme"
+    db_dir.mkdir(parents=True)
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    monkeypatch.setattr(
+        trust_mod, "_trust_db_path", lambda: db_dir / "project-trust.toml"
+    )
+    return db_dir, ws
+
+
+def test_approval_not_written_in_place_without_a_lock(tmp_path, monkeypatch):
+    """No lock means no in-place approval write: it could overwrite a denial.
+
+    Two processes read the same db; one records a denial in place, the other
+    then saves an unrelated approval from its stale copy. With no lock held the
+    approval is dropped instead, so the denial on disk survives.
+    """
+    db_dir, ws = _read_only_dir_without_lock(tmp_path, monkeypatch)
+    h = compute_shell_hash("echo hi", [])
+    h_other = compute_shell_hash("echo other", [])
+    _record(h, approved=True, workspace=ws)
+    (db_dir / ".project-trust.toml.lock").unlink()
+    before = (db_dir / "project-trust.toml").read_bytes()
+
+    db_dir.chmod(0o555)
+    try:
+        _record(h_other, approved=True, workspace=ws)
+    finally:
+        db_dir.chmod(0o755)
+
+    assert (db_dir / "project-trust.toml").read_bytes() == before
+    assert is_trusted(h_other, ws) is False
+
+
+def test_approval_not_written_in_place_when_the_fs_cannot_lock(tmp_path, monkeypatch):
+    """A lock that degraded to unlocked (flock unsupported) is not a held lock."""
+    if user_mod.fcntl is None:
+        pytest.skip("flock is POSIX-only")
+    db_dir, ws = _read_only_dir_without_lock(tmp_path, monkeypatch)
+    h = compute_shell_hash("echo hi", [])
+    h_other = compute_shell_hash("echo other", [])
+    _record(h, approved=True, workspace=ws)
+    before = (db_dir / "project-trust.toml").read_bytes()
+
+    def no_flock(fd, operation):
+        raise OSError(errno.ENOLCK, "locking unsupported")
+
+    monkeypatch.setattr(user_mod.fcntl, "flock", no_flock)
+    db_dir.chmod(0o555)
+    try:
+        _record(h_other, approved=True, workspace=ws)
+    finally:
+        db_dir.chmod(0o755)
+
+    assert (db_dir / "project-trust.toml").read_bytes() == before
+
+
+def test_denial_still_written_in_place_without_a_lock(tmp_path, monkeypatch):
+    """A denial is written in place even with no lock: losing it fails open."""
+    db_dir, ws = _read_only_dir_without_lock(tmp_path, monkeypatch)
+    h = compute_shell_hash("echo hi", [])
+    _record(h, approved=True, workspace=ws)
+    (db_dir / ".project-trust.toml.lock").unlink()
+
+    db_dir.chmod(0o555)
+    try:
+        _record(h, approved=False, workspace=ws)
+    finally:
+        db_dir.chmod(0o755)
+
+    assert is_trusted(h, ws) is False
+    assert _is_denied(h, ws) is True
+
+
 def test_torn_in_place_write_fails_closed(tmp_path, monkeypatch):
     """A write cut off mid-way must not leave valid TOML with a stale approval."""
     ws = tmp_path / "repo"

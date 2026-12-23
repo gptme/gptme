@@ -1323,7 +1323,8 @@ def _config_write_lock(path: str | Path) -> Iterator[None]:
                     if e.errno not in (errno.EACCES, errno.EDEADLK):
                         raise
                 time.sleep(0.05)
-        held.add(str(target))
+        if locked or msvcrt is not None:
+            held.add(str(target))
         try:
             yield
         finally:
