@@ -21,6 +21,7 @@ from gptme.tools.shell import (
     _matches_gh_list,
     _matches_git_log_oneline,
     _shorten_stdout,
+    execute_shell_impl,
     get_path_fn,
     is_denylisted,
     split_commands,
@@ -867,6 +868,31 @@ def test_format_shell_output_lower_threshold_records_savings(monkeypatch, tmp_pa
     assert "output truncated" in output or "lines truncated" in output
     ledger = tmp_path / "context-savings.jsonl"
     assert ledger.exists()
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["# plain", "# a`b", "# a```b", "\ntrue"],
+    ids=["inline", "backtick", "fence", "multiline"],
+)
+def test_query_pruned_detail_reaches_terminal_display(tmp_path, suffix):
+    cmd = f"printf 'keep 1\\ndrop 2\\n' {suffix}"
+    plan = PrunePlan(
+        ranges=((1, 1),),
+        total_lines=2,
+        kept_lines=1,
+        original_tokens=400,
+        kept_tokens=10,
+        model="mock/echo",
+    )
+
+    with patch("gptme.tools.shell.plan_tool_output_prune", return_value=plan):
+        (msg,) = execute_shell_impl(cmd, tmp_path)
+
+    display = msg.terminal_display_content
+    assert display is not None
+    assert "Pruned to 1 of 2 lines" in display
+    assert "Full output saved to " in display
 
 
 def test_format_query_pruned_output_records_savings(tmp_path):
