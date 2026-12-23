@@ -4566,6 +4566,10 @@ def test_classify_generation_error_keeps_the_payment_reason(reason):
         "Error code: 402 - Payment Required (402)",
         "Error code: 402 - 402 Payment Required error",
         "Error code: 402 - Status code 402: payment required",
+        # Versioned status lines tokenize the protocol as digits
+        # (``HTTP/1.1`` → http, 1, 1).
+        "Error code: 402 - HTTP/1.1 402 Payment Required",
+        "Error code: 402 - HTTP/2 402 Payment Required",
         # SDKs render a non-JSON gateway body verbatim after the label.
         "Error code: 402 - <html><head><title>402 Payment Required</title></head>"
         "<body>Payment Required</body></html>",
