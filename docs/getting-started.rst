@@ -148,23 +148,29 @@ To run gptme without an API key, use a local model via `Ollama <https://ollama.c
 .. code-block:: bash
 
     # Install Ollama (see https://ollama.com), then pull a model
-    ollama pull llama3.2:1b
-    ollama serve  # run in background or separate terminal
+    ollama pull llama3.1:8b
+
+    # Run the server in the background or a separate terminal, with a context
+    # window that gptme's instructions fit in (Ollama's default is too small)
+    OLLAMA_CONTEXT_LENGTH=32768 ollama serve
 
     # Check that gptme can see the local server (probes /v1/models)
     gptme providers list
 
     # Use with gptme (OPENAI_BASE_URL is required by the local provider)
     export OPENAI_BASE_URL="http://127.0.0.1:11434/v1"
-    gptme "hello" -m local/llama3.2:1b
+    gptme "hello" -m local/llama3.1:8b
 
-For better results on coding tasks, use a larger model:
+.. important::
 
-.. code-block:: bash
+   **Raise the context window.** gptme's instructions and tools take about 11,000
+   tokens. With less than 24 GB of VRAM, Ollama gives a model 4,096 and cuts off the
+   rest without an error, so the model answers without having read the instructions.
+   If Ollama already runs as an app or a service, set the window
+   `there <https://docs.ollama.com/context-length>`_.
 
-    ollama pull llama3.1:8b
-    export OPENAI_BASE_URL="http://127.0.0.1:11434/v1"
-    gptme -m local/llama3.1:8b
+Very small models such as ``llama3.2:1b`` run on almost any machine, but they can't
+handle gptme's tools: use one to check the connection, not to work with.
 
 .. tip::
 
