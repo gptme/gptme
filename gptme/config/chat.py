@@ -7,6 +7,7 @@ tool configuration, workspace paths, and agent settings.
 import copy
 import importlib
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -353,10 +354,21 @@ class ChatConfig:
         # (at the API boundary) instead of silently storing bad types that crash later.
         for field_name in ("temperature", "top_p"):
             val = chat_data.get(field_name)
-            if val is not None and not isinstance(val, int | float):
+            # bool is an int subclass, and NaN/inf pass isinstance: both used to
+            # save with 200 and only fail later in the provider call.
+            if val is not None and (
+                not isinstance(val, int | float) or isinstance(val, bool)
+            ):
                 raise ValueError(
                     f"chat.{field_name} must be a number, got {type(val).__name__}"
                 )
+            if val is not None:
+                try:
+                    finite = math.isfinite(val)
+                except OverflowError:  # int too large for a float
+                    finite = False
+                if not finite:
+                    raise ValueError(f"chat.{field_name} must be finite")
         # Same for non-numeric scalars: a hand-edited `tools = "shell"` or
         # `model = 5` used to load as-is and then crash later (iterating the
         # string as tool names "s", "h", ...; AttributeError on an int model).
