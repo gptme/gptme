@@ -115,12 +115,19 @@ def _spawn_thread_subagent(
     return seen
 
 
+_OMIT_PARENT_ALLOW_HOSTS = object()
+
+
 def _run_create_subagent_thread(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    parent_allow_hosts: list[str] | None,
+    parent_allow_hosts: list[str] | None | object = _OMIT_PARENT_ALLOW_HOSTS,
 ) -> dict[str, Any]:
-    """Call ``_create_subagent_thread`` on a real Thread, as production does."""
+    """Call ``_create_subagent_thread`` on a real Thread, as production does.
+
+    When ``parent_allow_hosts`` is omitted, bind on this (parent) thread so
+    the sentinel is resolved before ``Thread.start``.
+    """
     _patch_child_offline(monkeypatch)
     seen: dict[str, Any] = {}
     _install_chat_observer(monkeypatch, seen)
@@ -128,17 +135,25 @@ def _run_create_subagent_thread(
     logdir.mkdir()
     errors: list[BaseException] = []
 
+    kwargs: dict[str, Any] = {
+        "prompt": "work",
+        "logdir": logdir,
+        "model": "mock/echo",
+        "context_mode": "full",
+        "context_include": None,
+        "workspace": tmp_path,
+    }
+    if parent_allow_hosts is _OMIT_PARENT_ALLOW_HOSTS:
+        target = execution._bind_create_subagent_thread(**kwargs)
+    else:
+        kwargs["parent_allow_hosts"] = parent_allow_hosts
+
+        def target() -> None:
+            execution._create_subagent_thread(**kwargs)
+
     def run() -> None:
         try:
-            execution._create_subagent_thread(
-                prompt="work",
-                logdir=logdir,
-                model="mock/echo",
-                context_mode="full",
-                context_include=None,
-                workspace=tmp_path,
-                parent_allow_hosts=parent_allow_hosts,
-            )
+            target()
         except BaseException as exc:
             errors.append(exc)
 
@@ -259,6 +274,45 @@ def test_create_subagent_thread_none_parent_stays_unrestricted(tmp_path, monkeyp
     assert seen["blocked_raised"] is False
 
 
+def test_create_subagent_thread_omitted_parent_allow_hosts_enforces(tmp_path, monkeypatch):
+    """Omitting parent_allow_hosts still inherits the parent allowlist.
+
+    The unset sentinel is resolved on the parent thread before Thread.start,
+    so a caller that does not pass parent_allow_hosts cannot fail open.
+    """
+    set_session_allow_hosts(["github.com"])
+    seen = _run_create_subagent_thread(monkeypatch, tmp_path)
+
+    assert seen["hosts"] == ["github.com"]
+    assert seen["blocked_raised"] is True
+    assert seen["allowed_raised"] is False
+
+
+def test_create_subagent_thread_omitted_arg_captures_in_calling_thread(
+    tmp_path, monkeypatch
+):
+    """Direct ``_create_subagent_thread(...)`` without the kwarg still enforces."""
+    _patch_child_offline(monkeypatch)
+    seen: dict[str, Any] = {}
+    _install_chat_observer(monkeypatch, seen)
+    logdir = tmp_path / "child-log"
+    logdir.mkdir()
+    set_session_allow_hosts(["github.com"])
+
+    execution._create_subagent_thread(
+        prompt="work",
+        logdir=logdir,
+        model="mock/echo",
+        context_mode="full",
+        context_include=None,
+        workspace=tmp_path,
+    )
+
+    assert seen["hosts"] == ["github.com"]
+    assert seen["blocked_raised"] is True
+    assert seen["allowed_raised"] is False
+
+
 def test_nested_thread_subagent_inherits_allow_hosts(tmp_path, monkeypatch):
     """A child that itself spawns a thread-mode subagent keeps the restriction."""
     _patch_child_offline(monkeypatch)
@@ -317,3 +371,83 @@ def test_nested_thread_subagent_inherits_allow_hosts(tmp_path, monkeypatch):
 
     assert nested.get("hosts") == ["github.com"]
     assert nested.get("blocked_raised") is True
+
+
+def test_allow_hosts_cli_args_matches_cli_parser():
+    """Subprocess argv must match ``--allow-hosts`` comma-separated parsing."""
+    from gptme.tools._url_safety import parse_allow_hosts
+
+    assert execution._allow_hosts_cli_args(None) == []
+    assert execution._allow_hosts_cli_args([]) == ["--allow-hosts", ""]
+    assert execution._allow_hosts_cli_args(["github.com"]) == [
+        "--allow-hosts",
+        "github.com",
+    ]
+    assert execution._allow_hosts_cli_args(["github.com", "example.com"]) == [
+        "--allow-hosts",
+        "github.com,example.com",
+    ]
+    assert parse_allow_hosts("github.com,example.com") == [
+        "github.com",
+        "example.com",
+    ]
+    assert parse_allow_hosts("") == []
+
+
+def test_run_subagent_subprocess_includes_allow_hosts(tmp_path, monkeypatch):
+    """Child gptme command forwards the parent ``--allow-hosts`` list."""
+    from unittest.mock import MagicMock
+
+    popen = MagicMock()
+    monkeypatch.setattr(execution.subprocess, "Popen", popen)
+    monkeypatch.setattr(execution, "_load_agent_memory", lambda profile: ("", None))
+    logdir = tmp_path / "subagent-allow-hosts"
+    logdir.mkdir()
+
+    execution._run_subagent_subprocess(
+        "task",
+        logdir,
+        "mock/echo",
+        tmp_path,
+        parent_allow_hosts=["github.com", "example.com"],
+    )
+
+    command = popen.call_args.args[0]
+    assert "--allow-hosts" in command
+    assert command[command.index("--allow-hosts") + 1] == "github.com,example.com"
+
+
+def test_run_subagent_subprocess_omits_allow_hosts_when_unrestricted(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    popen = MagicMock()
+    monkeypatch.setattr(execution.subprocess, "Popen", popen)
+    monkeypatch.setattr(execution, "_load_agent_memory", lambda profile: ("", None))
+    logdir = tmp_path / "subagent-unrestricted"
+    logdir.mkdir()
+
+    execution._run_subagent_subprocess(
+        "task", logdir, "mock/echo", tmp_path, parent_allow_hosts=None
+    )
+
+    command = popen.call_args.args[0]
+    assert "--allow-hosts" not in command
+
+
+def test_run_subagent_subprocess_forwards_empty_allowlist(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    popen = MagicMock()
+    monkeypatch.setattr(execution.subprocess, "Popen", popen)
+    monkeypatch.setattr(execution, "_load_agent_memory", lambda profile: ("", None))
+    logdir = tmp_path / "subagent-empty-allow"
+    logdir.mkdir()
+
+    execution._run_subagent_subprocess(
+        "task", logdir, "mock/echo", tmp_path, parent_allow_hosts=[]
+    )
+
+    command = popen.call_args.args[0]
+    assert command[command.index("--allow-hosts") + 1] == ""
