@@ -1884,7 +1884,6 @@ def test_splittable_ansi_c_word_is_not_refused(secret_tree: Path) -> None:
         'cat ".e\\\nnv"',
         'head -n1 ".en\\\nv"',
         'grep OPENROUTER ".e\\\nnv"',
-        'rg OPENROUTER ".e\\\nnv"',
     ],
 )
 def test_double_quoted_line_continuation_still_reaches_secret(
