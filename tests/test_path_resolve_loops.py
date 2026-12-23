@@ -44,9 +44,17 @@ def test_config_save_raises_oserror(tmp_path, monkeypatch, via_parent):
     assert config.is_symlink()
 
 
-def test_new_conversation_with_looping_workspace_loads(tmp_path):
-    workspace = _loop(tmp_path / "workspace")
-    assert ChatConfig.from_logdir(tmp_path).workspace == workspace
+def test_new_conversation_with_looping_workspace_loads_and_saves(tmp_path):
+    workspace = _loop(tmp_path.resolve() / "workspace")
+    # Through a symlinked parent, which must still be resolved.
+    logdir = tmp_path / "alias"
+    logdir.symlink_to(tmp_path, target_is_directory=True)
+
+    config = ChatConfig.from_logdir(logdir)
+    assert config.workspace == workspace
+
+    config.save()
+    assert (tmp_path / "config.toml").exists()
 
 
 def test_tool_file_raises_valueerror(tmp_path):

@@ -69,6 +69,18 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def _resolve_workspace(path: Path) -> Path:
+    """Resolve *path*, keeping its last component if that is a symlink loop.
+
+    ``Path.resolve()`` does this from Python 3.13; before, it raises RuntimeError.
+    """
+    try:
+        return path.resolve()
+    except RuntimeError:
+        return path.parent.resolve() / path.name
+
+
 try:
     fcntl: Any = importlib.import_module("fcntl")
 except ImportError:  # pragma: no cover - Windows
@@ -546,13 +558,7 @@ class ChatConfig:
                         f"Could not create workspace dir {workspace} (permission denied); "
                         "log dir may be owned by another user"
                     )
-            try:
-                workspace = workspace.resolve()
-            except RuntimeError:
-                # Symlink loop on Python < 3.13; keep the path as given, which is
-                # what resolve() returns on later versions.
-                pass
-            return cls(_logdir=path, workspace=workspace)
+            return cls(_logdir=path, workspace=_resolve_workspace(workspace))
         try:
             # `_read_config_text` decodes as UTF-8 per the TOML spec, with a
             # fallback for configs an older gptme wrote in the platform encoding.
@@ -669,7 +675,9 @@ class ChatConfig:
         exists = is_link or workspace_path.exists()
         # Canonicalize the parent, not the entry: resolving workspace_path would
         # follow an external workspace symlink and confuse it with a local dir.
-        local = self.workspace.resolve() == self._logdir.resolve() / "workspace"
+        local = (
+            _resolve_workspace(self.workspace) == self._logdir.resolve() / "workspace"
+        )
         if local and exists:
             ensure_workspace_dir(workspace_path)
             yield
