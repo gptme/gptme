@@ -808,6 +808,21 @@ class TestBuiltinCommands:
         assert str(output) in out
         assert "Exported conversation" not in out
 
+    def test_export_command_reports_unknown_home(
+        self,
+        mock_manager: MagicMock,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A ~user that does not exist is reported instead of raised."""
+        with (
+            patch.object(Path, "expanduser", side_effect=RuntimeError("no home")),
+            patch("gptme.util.export.export_chat_to_html") as mock_export,
+        ):
+            list(handle_cmd("/export ~nosuchuser/chat.html", mock_manager))
+
+        mock_export.assert_not_called()
+        assert "Export failed: no home" in capsys.readouterr().out
+
     def test_checkpoint_create_command(self, mock_manager, capsys):
         """The /checkpoint create command should call create_checkpoint."""
 

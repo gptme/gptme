@@ -187,13 +187,14 @@ def cmd_export(ctx: CommandContext) -> None:
 
     # The whole argument is the path, so that it may contain spaces
     path_arg = ctx.full_args.strip()
-    output_path = (
-        Path(path_arg).expanduser()
-        if path_arg
-        else Path(f"{ctx.manager.logfile.parent.name}.html")
-    )
-    # Export the chat. An unwritable path or an unreachable CDN must not end the session.
+    # Export the chat. An unknown ~user, an unwritable path or an unreachable CDN
+    # must not end the session.
     try:
+        output_path = (
+            Path(path_arg).expanduser()
+            if path_arg
+            else Path(f"{ctx.manager.logfile.parent.name}.html")
+        )
         export_chat_to_html(ctx.manager.name, ctx.manager.log, output_path)
     except (OSError, RuntimeError) as exc:
         print(f"❌ Export failed: {exc}")
