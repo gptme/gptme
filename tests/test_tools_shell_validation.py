@@ -1630,6 +1630,258 @@ class TestSensitiveArgs:
         """
         assert not is_allowlisted(f"{reader} {path}")
 
+    @pytest.mark.parametrize("reader", ["cat", "grep KEY", "head", "tail"])
+    @pytest.mark.parametrize(
+        "path",
+        [
+            ".env",
+            "./.env",
+            "app/.env.production",
+            "prod.env.local",
+            "deploy/server.pem",
+        ],
+    )
+    def test_secret_basenames_not_allowlisted(self, reader: str, path: str):
+        """Guardrails blocks these by name, but the allowlist auto-approved them.
+
+        Both checks now share ``guards.secret_path._is_secret_basename``.
+        """
+        assert not is_allowlisted(f"{reader} {path}")
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            ".env*",
+            ".e?v",
+            ".env.*",
+            "id_rs?",
+            "id_*",
+            "server.pe?",
+            "*.pem",
+            "cred*",
+            "{.env,notes.txt}",
+            "[.]env*",
+            ".e*",
+            "*pem",
+            "*key",
+            "*env",
+            ".en*",
+            "prod*env",
+            ".[^a]nv",
+            "id_[^x]sa",
+            "deploy/.env*",
+            "*_rsa",
+            "*entials",
+            "c*ls",
+            "i*_ed25519",
+            "*sa",
+            "*",
+            "**",
+            "[w]eb.key",
+            "[S]erver.pem",
+            "ID_RS[A]",
+            "ID_RS[A-Z]",
+            ".en?",
+            ".en[v]",
+            ".e[n]v",
+            ".env?",
+            # A wildcard that spans the marker's separator expands to a live
+            # secret name: `.e*local` reads `.env.local`.
+            ".e*local",
+            ".en*local",
+            ".e*.l*al",
+            "*v.local",
+            # A literal before the wildcard can already commit it to the marker
+            # even when the suffix is unlisted: `.e*r` reads `.env`,
+            # `.e*docker` reads `.env.docker`, `.en*qa` reads `.env.qa`
+            # (maintainer review, 2026-12-23).
+            ".e*r",
+            ".e*docker",
+            ".en*qa",
+        ],
+    )
+    @pytest.mark.parametrize("reader", ["cat", "grep KEY"])
+    def test_secret_name_globs_not_allowlisted(self, reader: str, path: str):
+        """The shell expands these to the secret after validation (P1 review)."""
+        assert not is_allowlisted(f"{reader} {path}")
+        # Same answer when a cwd is known.
+        assert not is_allowlisted(f"cd /tmp && {reader} {path}")
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "*.py",
+            "*.md",
+            "test_*.py",
+            "README?",
+            "{a,b}.txt",
+            # A trailing wildcard only reaches a key extension by inventing the
+            # dot (`log*` -> `log.pem`); that is a false positive, while
+            # `cred*` -> `credentials` stays sensitive.
+            "log*",
+            "test_*",
+        ],
+    )
+    def test_ordinary_globs_still_allowlisted(self, path: str):
+        assert is_allowlisted(f"cat {path}")
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "ls .env",
+            "ls test_*",
+            "ls *",
+            "stat .env",
+            "du .env",
+            "tree .env",
+            "which .env",
+            "type .env",
+            "echo 'edit your .env'",
+        ],
+    )
+    def test_metadata_only_commands_do_not_ask_for_secret_names(self, cmd: str):
+        """These never print file contents, so the name/glob rule is noise."""
+        assert is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["ls .env", "stat .env", "du .env", "tree .env", "echo .env", "ls *.env"],
+    )
+    def test_metadata_only_commands_with_cwd_do_not_ask(self, cmd: str, tmp_path: Path):
+        """The shell tool always passes the workspace; the joined path must not
+        bring the name rule back for a command that never prints contents."""
+        assert is_allowlisted(cmd, cwd=tmp_path)
+
+    @pytest.mark.parametrize("cmd", ["cat .env", "wc .env", "file .env"])
+    def test_content_commands_still_ask_for_secret_names(self, cmd: str):
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "grep -rn .env src",
+            "grep api.key config.py",
+            "rg credentials src",
+            "grep id_rsa notes.txt",
+        ],
+    )
+    def test_unquoted_literal_search_pattern_allowlisted(self, cmd: str):
+        """A pattern word with no glob metacharacter reaches grep unchanged."""
+        assert is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["grep 'api.key' config.py", "grep -rn '\\.env' src", "grep id_rsa notes.txt"],
+    )
+    def test_search_pattern_allowlisted_with_cwd(self, cmd: str):
+        """Production passes the workspace as cwd; patterns must still pass."""
+        assert is_allowlisted(cmd, cwd=Path("/tmp/ws"))
+
+    def test_unquoted_glob_search_pattern_still_checked(self):
+        assert not is_allowlisted("grep KEY .en* src")
+
+    def test_regex_with_spaces_not_mistaken_for_glob(self):
+        assert is_allowlisted("grep 'import .*' src.py")
+
+    @pytest.mark.parametrize(
+        "cmd",
+        ["cat 'prod '*.pe?", "cat 'my '*.pe?", "head 'prod '*.pem"],
+    )
+    def test_quoted_space_glob_not_allowlisted(self, cmd: str):
+        """A space from a quoted segment is a filename character, not a regex.
+
+        The shell concatenates ``'prod '`` with the glob, so this reads
+        ``prod server.pem``; the old whitespace guard fail-opened on it.
+        """
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "grep 'TODO.*' notes.txt",
+            "grep -rn 'import.*' .",
+            "rg 'error.*' src",
+            "ag 'foo.*bar' src",
+            "grep -e 'TODO.*' notes.txt",
+            "grep --regexp 'TODO.*' notes.txt",
+            'grep "TODO.*" notes.txt',
+            # Pattern text that merely looks like a secret name reads no file.
+            "grep -rn '\\.env' src",
+            "grep 'api.key' config.py",
+            "grep -e '.pem' notes.txt",
+            "grep -n -e 'TODO.*' -e 'FIXME.*' notes.txt",
+        ],
+    )
+    def test_search_pattern_not_mistaken_for_glob(self, cmd: str):
+        """A regex like ``TODO.*`` is matched by grep, never expanded to TODO.env."""
+        assert is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "grep KEY .env*",
+            "grep 'TODO.*' .env*",
+            "grep -e KEY .en?",
+            "grep -f .env* notes.txt",
+            "rg 'x.*' .e[n]v",
+            # An unquoted pattern word is glob-expanded by bash before grep runs.
+            "grep .e* notes.txt",
+            "grep .env* notes.txt",
+            "grep -e .en? notes.txt",
+            # Quoted pattern text must not exempt a same-spelled file operand.
+            "grep '.env*' .env*",
+            "grep -e '.en?' .en?",
+            "grep .env* '.env*'",
+            # Partly quoted words still glob.
+            "grep -e'.e*' notes.txt",
+            "grep .e'*' notes.txt",
+        ],
+    )
+    def test_search_file_operand_glob_still_confirmed(self, cmd: str):
+        """Only the pattern is exempt; file operands still expand to secrets."""
+        assert not is_allowlisted(cmd)
+
+    def test_glob_may_name_secret_edges(self):
+        """Direct checks of the helper's bail-outs (not reachable via a reader)."""
+        from gptme.guards.secret_path import _brace_expand, _glob_may_name_secret
+
+        assert sorted(_brace_expand("{a,b}{c,d}") or []) == ["ac", "ad", "bc", "bd"]
+        assert _brace_expand("{a,{b,c}}") == ["a", "b", "a", "c"]  # nested
+        assert _brace_expand("a{b") is None  # unbalanced
+        assert _brace_expand("{1,2,3}{1,2,3}{1,2,3}{1,2,3}", limit=8) is None
+        assert not _glob_may_name_secret("notes.txt")  # no metacharacters
+        assert _glob_may_name_secret("***")  # expands to every visible file
+        assert _glob_may_name_secret("a{b*")  # unbalanced brace: confirm
+        assert _glob_may_name_secret("????????")  # too wide to enumerate
+        # Wide braces share one candidate budget instead of one each.
+        # Each alternative alone (625 candidates) fits; together (40000) do not.
+        assert _glob_may_name_secret("{a,b,c,d,e,f,g,h}{a,b,c,d,e,f,g,h}??")
+        assert not _glob_may_name_secret("{a,b}{c,d}??")
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # A lone escaped quote lexes under POSIX rules only; the unquoting
+            # fallback must not drop the redirect or leave quotes on a path.
+            'cat "\\"" <~/.ssh/id_rsa',
+            'cat "\\"" "/etc/shadow"',
+        ],
+    )
+    def test_escaped_quote_does_not_hide_a_read(self, cmd: str):
+        assert not is_allowlisted(cmd)
+
+    @pytest.mark.parametrize(
+        "path", [".e[]n]v", ".en[[:alpha:]]", ".en[[.v.]]", ".en[[=v=]]", "[^]x]env"]
+    )
+    def test_unreadable_bracket_forms_confirm(self, path: str):
+        """``[]n]`` and POSIX classes are not tokenized; they fail closed."""
+        assert not is_allowlisted(f"cat {path}")
+
+    @pytest.mark.parametrize("path", [".env.example", ".envrc", "environment.md"])
+    def test_env_templates_and_lookalikes_still_allowlisted(self, path: str):
+        """Templates and .envrc are not live secrets."""
+        assert is_allowlisted(f"cat {path}")
+
     def test_git_credentials_sibling_still_allowlisted(self):
         """Prefix boundary: ~/.git-credentials-backup is not the credential file."""
         assert is_allowlisted("cat ~/.git-credentials-backup")
