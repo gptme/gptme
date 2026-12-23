@@ -530,7 +530,9 @@ def test_replaced_client_is_never_reachable_by_the_previous_owner_while_closing(
 
 
 def test_plugin_command_stops_running_once_its_plugin_is_inactive(
-    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ):
     """Plugin commands register once per process; dispatch must follow the session.
 
@@ -542,6 +544,7 @@ def test_plugin_command_stops_running_once_its_plugin_is_inactive(
         _command_enabled_in_session,
         _command_plugin_owners,
         command,
+        handle_cmd,
         unregister_command,
     )
     from gptme.plugins.plugin import GptmePlugin
@@ -561,6 +564,10 @@ def test_plugin_command_stops_running_once_its_plugin_is_inactive(
 
         active.clear()  # trust revoked, or another workspace's config
         assert not _command_enabled_in_session("revokable_cmd")
+
+        # Dispatch reports the plugin, instead of raising KeyError.
+        assert list(handle_cmd("/revokable_cmd", MagicMock())) == []
+        assert "its plugin is not enabled" in capsys.readouterr().out
 
         active.append(plugin)
         assert _command_enabled_in_session("revokable_cmd")

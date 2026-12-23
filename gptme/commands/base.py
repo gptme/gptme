@@ -140,6 +140,11 @@ def register_command(
             for alias in aliases:
                 _command_completers[alias] = completer
 
+    # A new registration replaces any plugin attribution; init_commands()
+    # records the plugin again after its register_commands() returns.
+    for cmd_name in names:
+        _command_plugin_owners.pop(cmd_name, None)
+
     if owner_tool is not None:
         for cmd_name in names:
             _command_owners[cmd_name] = owner_tool
@@ -313,12 +318,17 @@ def handle_cmd(
     # Check if command is registered
     if name in _command_registry:
         if not _command_enabled_in_session(name):
-            owner = _command_owners[name]
             manager.undo(1, quiet=True)
-            msg = (
-                f"Command /{name} is unavailable because tool '{owner}' "
-                "is not enabled in this session."
-            )
+            if name in _command_owners:
+                msg = (
+                    f"Command /{name} is unavailable because tool "
+                    f"'{_command_owners[name]}' is not enabled in this session."
+                )
+            else:
+                msg = (
+                    f"Command /{name} is unavailable because its plugin "
+                    "is not enabled in this session."
+                )
             if is_output_json():
                 _emit_json_command_output(msg)
             else:
