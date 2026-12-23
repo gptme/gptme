@@ -796,6 +796,36 @@ def test_client_gone_detects_a_closed_socket():
         b.close()
 
 
+def test_client_gone_works_for_fds_above_fd_setsize():
+    """A long-lived daemon's connections get fds >= 1024; select() would raise there."""
+    import resource
+
+    from gptme.tools.remote_executor import _client_gone
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = 1100
+    if soft < target + 1:
+        if hard != resource.RLIM_INFINITY and hard < target + 1:
+            pytest.skip("RLIMIT_NOFILE too low to exceed FD_SETSIZE")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target + 1, hard))
+    a, b = socket.socketpair()
+    high = os.dup2(a.fileno(), target)
+    a.close()
+    conn = socket.socket(fileno=high)
+    try:
+        assert conn.fileno() >= 1024
+        assert _client_gone(conn) is False  # live peer, nothing pending
+        b.sendall(b"x")
+        assert _client_gone(conn) is False  # pending data is not a disconnect
+        b.close()
+        conn.recv(1)
+        assert _client_gone(conn) is True  # peer closed
+    finally:
+        conn.close()
+        b.close()
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
 def _serve_once(handler) -> tuple[socket.socket, Path]:
     """Start a one-shot unix server that calls *handler* on the accepted conn."""
     sock_path = Path(f"/tmp/gptme-exec-fake-{os.getpid()}-{time.monotonic_ns()}.sock")

@@ -31,7 +31,6 @@ import base64
 import json
 import logging
 import os
-import select
 import socket
 import socketserver
 import struct
@@ -474,10 +473,12 @@ class _Sessions:
 def _client_gone(conn: socket.socket) -> bool:
     """True once the peer closed its end (the request was already read)."""
     try:
-        readable, _, _ = select.select([conn], [], [], 0)
-        if not readable:
-            return False
-        return conn.recv(1, socket.MSG_PEEK) == b""
+        # A non-blocking peek instead of select(): select() raises ValueError for
+        # fds >= FD_SETSIZE (1024), which a long-lived daemon routinely reaches and
+        # which would read as "client gone" for every later connection.
+        return conn.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+    except BlockingIOError:
+        return False  # connected, nothing to read
     except (OSError, ValueError):
         # A socket closed under us reports OSError or ValueError (closed fd).
         return True
