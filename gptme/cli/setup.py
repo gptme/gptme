@@ -20,7 +20,7 @@ from ..config.user import get_user_config_paths
 from ..llm import get_model_from_api_key, list_available_providers
 from ..llm.models import PROVIDERS, get_default_model, get_recommended_model
 from ..util import console, path_with_tilde
-from ..util.install import get_browser_install_command, get_extras_install_command
+from ..util.install import get_browser_setup_commands
 
 
 def setup():
@@ -483,7 +483,7 @@ def _check_optional_dependencies():
             "name": "playwright",
             "check_type": "python",
             "purpose": "Advanced web browsing with browser automation",
-            "install": f"{get_extras_install_command('browser')}\n{get_browser_install_command()}",
+            "install": get_browser_setup_commands(),
         },
         {
             "name": "lynx",

@@ -17,7 +17,11 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 from ..dirs import get_logs_dir
-from ..util.install import get_browser_install_command, get_extras_install_command
+from ..util.install import (
+    get_browser_install_command,
+    get_browser_setup_commands,
+    get_extras_install_command,
+)
 
 if TYPE_CHECKING:
     from ..message import Message
@@ -1723,9 +1727,7 @@ def demo_cmd(text: str, milestone: str | None, run_all: bool, as_json: bool):
     if sync_playwright is None:
         msg = (
             "playwright is not installed — browser demo unavailable.\n"
-            "Install it with:\n"
-            f"  {get_extras_install_command('browser')}\n"
-            f"  {get_browser_install_command('chromium')}"
+            "Install it with:\n" + get_browser_setup_commands("chromium")
         )
         if as_json:
             click.echo(

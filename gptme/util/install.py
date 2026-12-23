@@ -173,3 +173,16 @@ def get_browser_install_command(browser: str = "chromium-headless-shell") -> str
     on the PATH, and every version of it needs its own build of the browser.
     """
     return _shell_join([sys.executable, "-m", "playwright", "install", browser])
+
+
+def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:
+    """The commands, one a line, that add the browser extra and download a browser."""
+    extra = get_extras_install_command("browser")
+    if detect_install_environment() == "uvx" and _runs_from_uv_cache():
+        # Nothing to install into: the extra comes with the command that starts gptme,
+        # and this Python never gets Playwright, so the download needs its own uvx.
+        return (
+            'uvx --from "gptme[browser]" python -m playwright install '
+            f"{browser}\n{extra}  # start gptme like this from now on"
+        )
+    return f"{extra}\n{get_browser_install_command(browser)}"
