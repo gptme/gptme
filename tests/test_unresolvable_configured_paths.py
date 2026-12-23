@@ -174,6 +174,41 @@ def test_discover_plugins_skips_child_that_raises_oserror(tmp_path, monkeypatch)
     assert names == ["good_plugin"]
 
 
+@pytest.mark.parametrize("level", ["path", "child"])
+def test_skipped_plugin_path_is_not_cached(tmp_path, monkeypatch, level):
+    """A result built while a path or child was skipped must not be cached.
+
+    Otherwise a briefly unreadable plugin directory hides its plugins until the
+    process restarts (gptme/gptme#6873).
+    """
+    from gptme import plugins as plugins_mod
+
+    monkeypatch.setattr(plugins_mod, "_plugin_cache", {})
+    search_path, blocked = _make_search_path_with_blocked_child(tmp_path)
+    (blocked / "tools").mkdir()
+    (blocked / "tools" / "__init__.py").write_text("")
+    target = search_path if level == "path" else blocked
+    real_is_plugin_dir = plugins_mod._is_plugin_dir
+    unreadable = True
+
+    def flaky_is_plugin_dir(path: Path) -> bool:
+        if unreadable and path == target:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_is_plugin_dir(path)
+
+    monkeypatch.setattr(plugins_mod, "_is_plugin_dir", flaky_is_plugin_dir)
+
+    first = sorted(p.name for p in discover_plugins([search_path]))
+    assert first == ([] if level == "path" else ["good_plugin"])
+    assert plugins_mod._plugin_cache == {}
+
+    unreadable = False
+    names = sorted(p.name for p in discover_plugins([search_path]))
+    assert names == ["blocked", "good_plugin"]
+    # A complete result is cached as before.
+    assert len(plugins_mod._plugin_cache) == 1
+
+
 def test_project_files_glob_skips_symlink_loop(tmp_path):
     """A glob matching a symlink loop must skip it, not raise from f.resolve()."""
     from gptme.prompts.workspace import prompt_workspace

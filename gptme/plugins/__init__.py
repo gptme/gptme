@@ -115,6 +115,9 @@ def discover_plugins(
         return _plugin_cache[cache_key]
 
     plugins: list[Plugin] = []
+    # Set when a path or child is skipped as unreadable: such a result may be
+    # transient, so it is not cached (gptme/gptme#6873).
+    complete = True
 
     for search_path in plugin_paths:
         # os.path.exists is False for any OSError (EACCES, ENAMETOOLONG, loops)
@@ -130,8 +133,11 @@ def discover_plugins(
         logger.debug(f"Searching for plugins in: {search_path}")
 
         try:
-            plugins.extend(_discover_plugins_in(search_path))
+            found, path_complete = _discover_plugins_in(search_path)
+            plugins.extend(found)
+            complete = complete and path_complete
         except OSError as e:
+            complete = False
             # A directory can be stat-able but not searchable (mode 000, no
             # execute bit): os.path.exists/isdir succeed on the directory
             # itself, while listing it or stat-ing a child raises EACCES.
@@ -139,13 +145,18 @@ def discover_plugins(
                 f"Plugin search path is not readable, skipping: {search_path} ({e})"
             )
 
-    # Cache for subsequent calls
-    _plugin_cache[cache_key] = plugins
+    # Cache for subsequent calls, unless an unreadable path was skipped: caching
+    # that would hide its plugins until restart once it becomes readable again.
+    if complete:
+        _plugin_cache[cache_key] = plugins
     return plugins
 
 
-def _discover_plugins_in(search_path: Path) -> list[Plugin]:
+def _discover_plugins_in(search_path: Path) -> tuple[list[Plugin], bool]:
     """Discover plugins inside one configured search path.
+
+    Returns the plugins and whether the search was complete (no child was
+    skipped as unreadable).
 
     The caller has already checked that ``search_path`` exists and is a
     directory. Raises ``OSError`` (e.g. ``EACCES``) if the path itself cannot
@@ -161,7 +172,7 @@ def _discover_plugins_in(search_path: Path) -> list[Plugin]:
         if plugin:
             plugins.append(plugin)
             logger.debug(f"Discovered plugin: {plugin.name}")
-        return plugins
+        return plugins, True
 
     # Strategy 2: Check for src/ layout (pyproject.toml + src/ directory)
     if (search_path / "pyproject.toml").exists() and (search_path / "src").exists():
@@ -172,9 +183,10 @@ def _discover_plugins_in(search_path: Path) -> list[Plugin]:
                 plugin.tool_modules = _src_package_tool_modules(package, plugin)
                 plugins.append(plugin)
                 logger.debug(f"Discovered plugin: {plugin.name}")
-        return plugins
+        return plugins, True
 
     # Strategy 3: Search for plugin directories in the path
+    complete = True
     for plugin_dir in search_path.iterdir():
         # A child can be stat-able but not searchable (mode 000, no execute
         # bit): skip only that entry, so one bad directory does not discard
@@ -190,12 +202,13 @@ def _discover_plugins_in(search_path: Path) -> list[Plugin]:
                 plugin = _load_src_layout_plugin(plugin_dir)
         except OSError as e:
             logger.warning(f"Skipping unreadable plugin directory {plugin_dir}: {e}")
+            complete = False
             continue
         if plugin:
             plugins.append(plugin)
             logger.debug(f"Discovered plugin: {plugin.name}")
 
-    return plugins
+    return plugins, complete
 
 
 def _is_plugin_dir(path: Path) -> bool:
