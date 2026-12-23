@@ -794,12 +794,16 @@ def _decode_word(node: Node) -> str:
         if len(parts) == 1:
             # An unquoted hole can split the word, so each literal piece may be
             # a word of its own; a quoted one never does (`"1${X}23"` is 123).
+            quoted_hole = _QHOLE in parts[0]
             text = parts[0].replace(_QHOLE, "")
             # An empty piece (a hole at the word's edge) is not a word that can
             # vanish: `${X}echo` is `echo` however `X` expands. Only the whole
-            # joined text can be empty.
+            # joined text can be empty, and not when a quoted expansion is part
+            # of it: `"$X" kill 2` runs the empty command name, it does not
+            # drop to `kill 2`.
+            joined = text.replace(_HOLE, "")
             word.alternatives = (
-                text.replace(_HOLE, ""),
+                *([] if quoted_hole and not joined else [joined]),
                 *(piece for piece in text.split(_HOLE) if piece),
             )
         return word

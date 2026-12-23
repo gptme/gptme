@@ -656,6 +656,24 @@ def test_brace_expanded_copy_keeps_the_kill_in_view(script, refused):
         assert (find_self_kill(script) is not None) is refused
 
 
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        # A quoted empty expansion is an empty command name, not a vanished word.
+        ('"$X" kill 2', False),
+        ('"${SUDO}" kill 2', False),
+        ('"$X"$Y kill 2', False),
+        ('"$X"kill 2', True),
+        ("$X kill 2", True),
+    ],
+)
+def test_quoted_empty_expansion_does_not_vanish_from_command_position(script, refused):
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert (find_self_kill(script) is not None) is refused
+
+
 def test_brace_sequence_command_word_runs_its_first_word():
     """`{j..l}ill 2` is `jill kill lill 2`: bash runs `jill`, not kill."""
     from gptme.tools.shell_selfkill import find_self_kill
