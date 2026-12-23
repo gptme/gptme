@@ -177,6 +177,19 @@ def test_many_substitutions_with_a_brace_list_are_refused(tmp_path: Path) -> Non
     assert _find_secret_path_in_cmd(f"echo {many} ./notes.txt", tmp_path) is None
 
 
+def test_many_backticks_cost_no_quadratic_copies(tmp_path: Path) -> None:
+    import tracemalloc
+
+    cmd = "echo '" + "`" * 60_000 + "'"
+    tracemalloc.start()
+    try:
+        assert _find_secret_path_in_cmd(cmd, tmp_path) is None
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 50_000_000
+
+
 def _bash5() -> str | None:
     bash = shutil.which("bash")
     if bash is None:

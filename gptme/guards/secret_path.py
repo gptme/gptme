@@ -342,8 +342,8 @@ _BRACE_LIST = re.compile(r"\{[^{}]*(?:,|\.\.)")
 _MAX_SUBSTITUTION_TAILS = 64
 
 
-def _substitution_tails(cmd: str) -> list[str]:
-    """Return ``cmd`` from just after every ``$(`` and backtick in it.
+def _substitution_tails(cmd: str) -> Iterator[str]:
+    """Yield ``cmd`` from just after every ``$(`` and backtick in it, one at a time.
 
     A substitution runs as a command of its own, so its braces expand too, but its
     span is opaque to the outer scan (a quoted ``"$(cat ~/.{a,b}/x)"`` reads as
@@ -353,11 +353,11 @@ def _substitution_tails(cmd: str) -> list[str]:
     candidate counts, whatever quotes surround it, and its body is everything
     after it: the real body is a prefix, and a misread can only add a finding.
     """
-    return [
-        cmd[index + (2 if cmd.startswith("$(", index) else 1) :]
-        for index, char in enumerate(cmd)
-        if char == "`" or cmd.startswith("$(", index)
-    ]
+    for index, char in enumerate(cmd):
+        if char == "`":
+            yield cmd[index + 1 :]
+        elif cmd.startswith("$(", index):
+            yield cmd[index + 2 :]
 
 
 def _find_secret_path_in_cmd(
@@ -382,12 +382,12 @@ def _find_secret_path_in_cmd(
     if expanded != cmd:
         if secret := _scan_secret_path(expanded, workspace, exempt):
             return secret
-    tails = _substitution_tails(cmd)
-    if len(tails) > _MAX_SUBSTITUTION_TAILS:
+    # Count first: every tail is a copy, so building them all would cost O(n^2).
+    if cmd.count("`") + cmd.count("$(") > _MAX_SUBSTITUTION_TAILS:
         # Too many to scan one by one; refuse only when a brace list could hide
         # something, since the literal scan above already covered the rest.
         return "$(" if _BRACE_LIST.search(cmd) else None
-    for tail in tails:
+    for tail in _substitution_tails(cmd):
         expanded_tail, unverifiable = expand_braces(tail)
         if unverifiable:
             return unverifiable
