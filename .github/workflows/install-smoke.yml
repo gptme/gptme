@@ -62,8 +62,31 @@ jobs:
           gptme --help > /dev/null
           gptme-util --help > /dev/null
 
+      - name: First tool call without an API key
+        # mock/echo is gptme's built-in offline model: it repeats the prompt, so
+        # the tool blocks below come back as the assistant's tool calls and run
+        # for real. --no-stream, because streaming stops at the first tool call.
+        timeout-minutes: 3
+        run: |
+          cd "$(mktemp -d)"
+          prompt=$(cat <<'PROMPT'
+          First tool call.
+          ```save hello.txt
+          hello from gptme
+          ```
+          ```shell
+          echo "shell ran $((40 + 2))" > shell.txt
+          ```
+          ```complete
+          ```
+          PROMPT
+          )
+          gptme --non-interactive --no-stream --model mock/echo "$prompt" < /dev/null
+          grep "hello from gptme" hello.txt
+          grep "shell ran 42" shell.txt
+
       - name: gptme-doctor (informational)
         # Without a provider the doctor is expected to report missing keys;
-        # print its output for the record but judge the install by the step above.
+        # print its output for the record but judge the install by the steps above.
         continue-on-error: true
         run: gptme-doctor
