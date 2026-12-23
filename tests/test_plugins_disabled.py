@@ -283,6 +283,20 @@ def test_only_folders_with_plugins_are_named(env, notice, tmp_path, layout):
     assert (str(folder) in notice()) is has_plugin
 
 
+def test_a_src_folder_without_a_package_hides_its_siblings(env, notice, tmp_path):
+    """Discovery looks no further than ``src/`` in a Python project."""
+    project = tmp_path / "project"
+    (project / "src").mkdir(parents=True)
+    (project / "pyproject.toml").write_text("")
+    (project / "tests").mkdir()
+    (project / "tests" / "__init__.py").write_text("")
+    env.plugdir = project
+    env.write_user("enabled = []\n")
+    env.installed = []
+    assert discover_plugins([project]) == []
+    assert notice() == ""
+
+
 def test_an_impossible_path_does_not_stop_startup(env, notice):
     env.user_cfg.write_text('[plugins]\npaths = ["/no\\u0000where"]\nenabled = []\n')
     env.installed = [("gptme-provider-minimax", "minimax")]
@@ -295,6 +309,14 @@ def test_plugin_folders_and_providers_are_named(env, notice):
     assert f"Plugins not loaded: {env.plugdir}, minimax." in notice()
     env.user_cfg.write_text('[plugins]\npaths = ["/nowhere"]\nenabled = []\n')
     assert "Plugins not loaded: minimax." in notice()
+
+
+def test_runtime_defaults_are_never_taken_for_generated(env, notice):
+    """An operator wrote that file, so its empty allowlist is deliberate."""
+    env.user_cfg.write_text("")
+    (env.user_cfg.parent / "config.runtime.toml").write_text(GENERATED)
+    assert notice() == ""
+    assert Config.from_workspace(env.ws).user.plugins.enabled == []
 
 
 @pytest.mark.parametrize("other", ["config.runtime.toml", "config.toml"])

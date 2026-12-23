@@ -21,9 +21,17 @@ _generated: dict[Path | None, str] = {}
 
 
 def note_generated_empty_enabled(
-    workspace: Path | None, layers: list[tuple[str, dict[str, Any]]]
+    workspace: Path | None,
+    layers: list[tuple[str, dict[str, Any]]],
+    has_runtime: bool = False,
 ) -> None:
-    """Find and remember in one go, for a config that is parsed on every load."""
+    """Find and remember in one go, for a config that is parsed on every load.
+
+    ``has_runtime`` says that the first layer is the runtime defaults. An operator
+    wrote those, never gptme, so they don't count.
+    """
+    if has_runtime:
+        layers = layers[1:]
     remember_generated(workspace, find_generated_empty_enabled(layers))
 
 

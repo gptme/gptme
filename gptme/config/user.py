@@ -1013,8 +1013,8 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     _bools("context", context_data, ("enabled",))
     context = ContextConfig.from_dict(context_data)
 
-    # Parse [plugins] section (search paths + enabled allowlist)
-    note_generated_empty_enabled(None, layers)  # before pop(): may share the dict
+    # Parse [plugins] (search paths + enabled allowlist). pop() may change `layers`.
+    note_generated_empty_enabled(None, layers, has_runtime=runtime_doc is not None)
     plugins_data = config.pop("plugins", {})
     if not isinstance(plugins_data, dict):
         # Strict, unlike hooks/context: defaulting drops the allowlist.
