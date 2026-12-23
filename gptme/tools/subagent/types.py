@@ -521,6 +521,8 @@ class Subagent:
     # Captured operator boundary; persist it so continuation in another context
     # cannot turn a restricted child into an unrestricted one.
     parent_tool_allowlist: list[str] | None = None
+    # Same for the web host allowlist (--allow-hosts); None = unrestricted.
+    parent_allow_hosts: list[str] | None = None
     output_schema: "type | dict | None" = None
     use_acp: bool = False
     # Per-call reasoning effort override (e.g. "low"/"medium"/"high"), forwarded

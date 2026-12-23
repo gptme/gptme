@@ -6,6 +6,7 @@ parent's command line (or in its chat config) must be forwarded as a flag.
 
 import importlib
 import threading
+import time
 from contextvars import copy_context
 from unittest.mock import MagicMock
 
@@ -106,3 +107,121 @@ def test_subagent_captures_allow_hosts_before_launcher_thread(tmp_path, monkeypa
     finally:
         with _subagents_lock:
             _subagents[:] = [s for s in _subagents if s.agent_id != "hosts-child"]
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        (None, None, None),
+        (None, ["a.com"], ["a.com"]),
+        (["a.com"], None, ["a.com"]),
+        (["a.com", "b.com"], ["b.com", "c.com"], ["b.com"]),
+        (["*.example.com"], ["docs.example.com", "other.org"], ["docs.example.com"]),
+        (["docs.example.com"], ["*.example.com"], ["docs.example.com"]),
+        (["a.com"], [], []),
+        (["a.com"], ["b.com"], []),
+    ],
+)
+def test_intersect_allow_hosts(a, b, expected):
+    assert _url_safety._intersect_allow_hosts(a, b) == expected
+
+
+def test_planner_subprocess_executor_forwards_allow_hosts(tmp_path, monkeypatch):
+    """A role="verify" planner subtask runs as a subprocess from a fresh thread."""
+    monkeypatch.setattr(api, "get_session_allowlist", lambda: None)
+    monkeypatch.setattr(
+        importlib.import_module("gptme.cli.main"),
+        "get_logdir",
+        lambda name: tmp_path / name,
+    )
+    monkeypatch.setattr(
+        importlib.import_module("gptme.llm.models"), "get_default_model", lambda: None
+    )
+    seen: list = []
+
+    def launch(**kwargs):
+        seen.append(kwargs.get("parent_allow_hosts", "MISSING"))
+        return MagicMock()
+
+    monkeypatch.setattr(subagent_execution, "_run_subagent_subprocess", launch)
+    monkeypatch.setattr(subagent_execution, "_monitor_subprocess", lambda *a: None)
+
+    def run_parent():
+        _url_safety.set_session_allow_hosts(["docs.python.org"])
+        api.subagent(
+            "hosts-planner",
+            "plan",
+            mode="planner",
+            subtasks=[{"id": "v", "description": "check it", "role": "verify"}],
+            use_subprocess=False,
+        )
+
+    try:
+        copy_context().run(run_parent)
+        deadline = time.time() + 10
+        while not seen and time.time() < deadline:
+            time.sleep(0.05)
+        assert seen == [["docs.python.org"]]
+    finally:
+        with _subagents_lock:
+            _subagents[:] = [
+                s for s in _subagents if not s.agent_id.startswith("hosts-planner")
+            ]
+
+
+@pytest.mark.parametrize(
+    ("saved", "current", "expected"),
+    [
+        # Continuation from a context where the ContextVar is unset must not
+        # lose the original restriction.
+        (["docs.python.org"], None, ["docs.python.org"]),
+        # A narrower current restriction still applies.
+        (None, ["a.com"], ["a.com"]),
+        # The continuation cannot widen the saved list.
+        (["a.com"], ["a.com", "b.com"], ["a.com"]),
+    ],
+)
+def test_continue_keeps_saved_allow_hosts(
+    tmp_path, monkeypatch, saved, current, expected
+):
+    from gptme.tools.subagent.types import Subagent
+
+    child = Subagent(
+        "hosts-continue",
+        "task",
+        None,
+        tmp_path,
+        None,
+        execution_mode="subprocess",
+        parent_allow_hosts=saved,
+    )
+    monkeypatch.setattr(api, "_find_subagent", lambda *a, **kw: child)
+    monkeypatch.setattr(Subagent, "continuation_blocker", lambda *a, **kw: None)
+    monkeypatch.setattr(api, "get_session_allowlist", lambda: None)
+    captured = []
+
+    def launch(**kwargs):
+        captured.append(kwargs["parent_allow_hosts"])
+        return MagicMock()
+
+    monkeypatch.setattr(api._exec, "_run_subagent_subprocess", launch)
+    monkeypatch.setattr(api._exec, "_monitor_subprocess", lambda *a: None)
+    with _subagents_lock:
+        _subagents.append(child)
+
+    def run_parent():
+        _url_safety.set_session_allow_hosts(current)
+        api.subagent_continue("hosts-continue", "continue")
+
+    try:
+        copy_context().run(run_parent)
+        continued = next(
+            s for s in reversed(_subagents) if s.agent_id == "hosts-continue"
+        )
+        assert continued.thread is not None
+        continued.thread.join(timeout=10)
+        assert captured == [expected]
+        assert continued.parent_allow_hosts == expected
+    finally:
+        with _subagents_lock:
+            _subagents[:] = [s for s in _subagents if s.agent_id != "hosts-continue"]

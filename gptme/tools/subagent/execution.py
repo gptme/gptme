@@ -49,6 +49,7 @@ from .._allowlist import (
     matching_allowlist_tools,
     tool_matches_allowlist,
 )
+from .._url_safety import _get_allow_hosts
 from ..base import (
     ToolFormat,
     ToolSpec,
@@ -2070,6 +2071,9 @@ def _run_planner(
     # Executors run in threads that start with an empty tool context; capture
     # the operator allowlist here so they cannot widen it (#3974, #5192).
     parent_tool_allowlist = get_session_allowlist()
+    # Same for the web host allowlist: subprocess executors are launched from
+    # fresh threads where it reads as None (unrestricted).
+    parent_allow_hosts = _get_allow_hosts()
     from gptme.cli.main import get_logdir
 
     from .types import (
@@ -2193,6 +2197,7 @@ def _run_planner(
                 logdir,
                 model,
                 parent_tool_allowlist=parent_tool_allowlist,
+                parent_allow_hosts=parent_allow_hosts,
                 context_mode=context_mode,
                 context_include=context_include,
                 profile=resolved_profile,
@@ -2237,6 +2242,7 @@ def _run_planner(
                         process = _run_subagent_subprocess(
                             tools_arg=_tools_arg,
                             parent_tool_allowlist=parent_tool_allowlist,
+                            parent_allow_hosts=parent_allow_hosts,
                             prompt=_sa.prompt,
                             logdir=_sa.logdir,
                             model=_sa.model,
