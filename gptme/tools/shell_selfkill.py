@@ -112,7 +112,7 @@ def _kill_targets(args: list[str]) -> list[str]:
                 targets.append(arg)
                 continue
             have_signal = True
-            skip = arg in _KILL_VALUE_OPTS
+            skip = arg in _KILL_VALUE_OPTS or _signal_long_opt(arg) == (True, None)
         else:
             in_targets = True
             targets.append(arg)

@@ -388,6 +388,8 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "/bin/kill -0 2",
         "echo /bin/kill 2",
         "kill --signal 1 12345",  # long-form signal option takes the `1` as its value
+        "/bin/kill --sig 1 12345",  # a getopt prefix of --signal takes its value too
+        "/bin/kill --si 2 12345",
         "\\kill 99999",  # decoding finds kill, but the target is not protected
         "kill $'\\x33'",
         "echo \\kill 2",
