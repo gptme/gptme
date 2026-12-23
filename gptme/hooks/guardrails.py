@@ -554,19 +554,26 @@ def _python_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
-                if a.asname and a.name in _PYTHON_SHELL_MODULES:
+                if a.asname and a.name.split(".")[0] in _PYTHON_SHELL_MODULES:
                     aliases.setdefault(a.asname, set()).add(a.name)
-        elif isinstance(node, ast.ImportFrom) and node.module in _PYTHON_SHELL_MODULES:
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.module
+            and node.module.split(".")[0] in _PYTHON_SHELL_MODULES
+        ):
+            # ``from asyncio.subprocess import create_subprocess_shell`` is the
+            # package's runner under a submodule spelling.
+            package = node.module.split(".")[0]
             for a in node.names:
                 if a.name == "*":
                     # ``from os import *`` binds every runner of the module by name.
                     for qual in _PYTHON_SHELL_CALLS:
                         mod, _, fn = qual.rpartition(".")
-                        if mod == node.module:
+                        if mod == package:
                             aliases.setdefault(fn, set()).add(qual)
                 else:
-                    aliases.setdefault(a.asname or a.name, set()).add(
-                        f"{node.module}.{a.name}"
+                    aliases.setdefault(a.asname or a.name, set()).update(
+                        {f"{node.module}.{a.name}", f"{package}.{a.name}"}
                     )
     return aliases
 
@@ -591,19 +598,39 @@ def _imported_modules(node: ast.expr) -> list[str]:
     return sorted({arg.value, arg.value.split(".")[0]})
 
 
+def _dotted_name(node: ast.expr) -> str | None:
+    """``a.b.c`` for a chain of attribute accesses on a name, else ``None``."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    return ".".join([node.id, *reversed(parts)])
+
+
 def _call_qualnames(func: ast.expr, aliases: dict[str, set[str]]) -> list[str]:
     """``module.function`` readings of a call target, through the cell's import
     aliases. The unaliased name is always one of them, since an import later in
-    the cell does not change what an earlier call resolved to."""
+    the cell does not change what an earlier call resolved to. A submodule
+    (``asyncio.subprocess.create_subprocess_exec``) is also read as its package's
+    runner, which is where the table keys it."""
     if isinstance(func, ast.Name):
         return sorted(aliases.get(func.id, ()))
     if not isinstance(func, ast.Attribute):
         return []
-    if isinstance(func.value, ast.Name):
-        modules: set[str] = {func.value.id, *aliases.get(func.value.id, ())}
+    base = _dotted_name(func.value)
+    if base is not None:
+        root, _, rest = base.partition(".")
+        modules: set[str] = {base}
+        for target in aliases.get(root, ()):
+            modules.add(f"{target}.{rest}" if rest else target)
     else:
         modules = set(_imported_modules(func.value))
-    return sorted(f"{m}.{func.attr}" for m in modules)
+    return sorted(
+        {f"{m}.{func.attr}" for m in modules}
+        | {f"{m.split('.')[0]}.{func.attr}" for m in modules}
+    )
 
 
 def _positional_args(call: ast.Call) -> list[ast.expr]:

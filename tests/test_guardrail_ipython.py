@@ -161,6 +161,12 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         # ``__import__("os.path")`` returns ``os``, so this runs ``os.system``
         '__import__("os.path").system("printenv")',
         '__import__("asyncio.subprocess").create_subprocess_shell("printenv")',
+        # ... and the submodule spellings of an ordinary import
+        'from asyncio.subprocess import create_subprocess_shell; create_subprocess_shell("printenv")',
+        'import asyncio.subprocess as asp; asp.create_subprocess_shell("printenv")',
+        'from asyncio import subprocess as s; s.create_subprocess_shell("printenv")',
+        'import asyncio.subprocess; asyncio.subprocess.create_subprocess_shell("printenv")',
+        'import asyncio; asyncio.subprocess.create_subprocess_exec("printenv")',
     ],
 )
 def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -> None:
