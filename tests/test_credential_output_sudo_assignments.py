@@ -96,6 +96,10 @@ def test_command_behind_sudo_assignments_is_refused(command: str) -> None:
         "sudo -c staff FOO=1 env",
         "echo env | sudo -a passwd -s",
         "doas -a passwd printenv",
+        # Attached value: the next word is still the command.
+        "sudo -apasswd printenv",
+        "sudo -cstaff printenv",
+        "doas -apasswd printenv",
     ],
 )
 def test_command_behind_auth_type_and_login_class_is_refused(command: str) -> None:

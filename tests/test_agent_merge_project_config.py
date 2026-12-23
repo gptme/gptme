@@ -276,10 +276,14 @@ def test_empty_mcp_table_keeps_template_mcp(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "section", ["hooks", "context", "rag", "lessons", "plugins", "subagent", "shell"]
+    "section", ["context", "rag", "lessons", "plugins", "subagent", "shell"]
 )
 def test_empty_section_table_keeps_template_section(tmp_path: Path, section: str):
-    """``{"<section>": {}}`` declares no keys, so it clears nothing (like ``mcp``)."""
+    """``{"<section>": {}}`` declares no keys, so it clears nothing (like ``mcp``).
+
+    ``hooks`` is excluded: a bare ``[hooks]`` clears the inherited scripts
+    (gptme/gptme#6827, tests/test_config.py).
+    """
     template = (
         HOOKED_TEMPLATE_TOML
         + "\n[context]\nenabled = true\n\n[rag]\nenabled = true\n"
@@ -477,10 +481,10 @@ def test_partial_agent_table_keeps_template_name():
 
 
 @pytest.mark.parametrize(
-    "section", ["rag", "env", "hooks", "plugin", "context", "plugins", "lessons"]
+    "section", ["rag", "env", "plugin", "context", "plugins", "lessons"]
 )
 def test_empty_table_changes_nothing(section: str):
-    """``{"mcp": {}}`` clears nothing; every other section now agrees."""
+    """``{"mcp": {}}`` clears nothing; every other section but ``hooks`` agrees."""
     base = _template()
 
     merged = base.merge(ProjectConfig.from_dict({section: {}}))

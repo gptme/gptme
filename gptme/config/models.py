@@ -142,6 +142,25 @@ def _require_bool(key: str, value):
     return value
 
 
+_MCP_NULLABLE_KEYS = ("enabled", "auto_start", "servers")
+
+
+def _drop_null_keys(table: Any, keys: tuple[str, ...]) -> bool:
+    """Remove ``keys`` whose value is null, so a null reads as omitted.
+
+    A partial config that sets a key to null declares nothing; the key then
+    inherits from the lower layer instead of overriding it or failing.
+    Returns whether any key was dropped.
+    """
+    dropped = False
+    if isinstance(table, dict):
+        for key in keys:
+            if key in table and table[key] is None:
+                del table[key]
+                dropped = True
+    return dropped
+
+
 def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> None:
     """Set non-boolean ``[mcp]`` activation flags from a config file to ``false``.
 
@@ -150,6 +169,7 @@ def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> None:
     """
     if not isinstance(mcp, dict):
         return
+    _drop_null_keys(mcp, _MCP_NULLABLE_KEYS)
     for key in ("enabled", "auto_start"):
         if key in mcp and not isinstance(mcp[key], bool):
             logger.warning(
@@ -933,6 +953,10 @@ def _explicit_project_fields(config_data: dict) -> frozenset[str]:
     # from_dict builds plain defaults for it, which must not clear the
     # inherited section.
     for section in _SECTION_FIELDS:
+        if section == "hooks":
+            # A bare ``[hooks]`` stays an explicit clear (gptme/gptme#6827); a null
+            # ``scripts`` is dropped from the record by ``from_dict``.
+            continue
         if not any(
             config_data.get(key)
             for key, name in _PROJECT_KEY_FIELDS.items()
@@ -995,6 +1019,9 @@ def _explicit_project_keys(config_data: dict) -> dict[str, frozenset[str]]:
         table = config_data.get(key)
         if isinstance(table, dict):
             explicit[key] = _declared_keys(table)
+            if key == "hooks" and not table:
+                # ``scripts`` is hooks' only key: a bare ``[hooks]`` clears it.
+                explicit[key] = frozenset({"scripts"})
     context = config_data.get("context")
     legacy_selector = config_data.get("context_selector")
     if isinstance(context, dict) and context:
@@ -1136,7 +1163,16 @@ class ProjectConfig:
     @classmethod
     def from_dict(cls, config_data: dict, workspace: Path | None = None) -> Self:
         """Create a ProjectConfig instance from a dictionary. Warns about unknown keys."""
+        # Before the presence record: a null declares nothing (it is omitted).
+        _drop_null_keys(config_data.get("mcp"), _MCP_NULLABLE_KEYS)
+        # ``scripts`` is the only recognised ``hooks`` key, so a null there
+        # declares nothing and keeps the inherited hooks, whatever unknown keys
+        # sit beside it. A bare ``[hooks]`` (empty from the start) stays
+        # explicit and still clears them.
+        hooks_scripts_null = _drop_null_keys(config_data.get("hooks"), ("scripts",))
         explicit_fields = _explicit_project_fields(config_data)
+        if hooks_scripts_null:
+            explicit_fields = explicit_fields - {"hooks"}
         explicit_keys = _explicit_project_keys(config_data)
         # Support new "prompt" section or old-style base_prompt + files + context_cmd
         prompt_data = config_data.pop("prompt", None)
@@ -1402,10 +1438,13 @@ class ProjectConfig:
         # ``to_dict`` skips private fields, so the withheld source pointer would
         # be dropped and a withheld config would look like its own full config
         # (the trust prompt would then disclose only the shell surfaces).
-        if other._untrusted_original is not None:
-            merged._untrusted_original = other._untrusted_original
-        elif self._untrusted_original is not None:
-            merged._untrusted_original = self._untrusted_original
+        if (
+            self._untrusted_original is not None
+            or other._untrusted_original is not None
+        ):
+            merged._untrusted_original = (self._untrusted_original or self).merge(
+                other._untrusted_original or other
+            )
         return merged
 
     def to_dict(self) -> dict:

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -35,13 +36,29 @@ def _proc_ppid(pid: int) -> int | None:
         return None
 
 
+def _ps_ppid(pid: int) -> int | None:
+    """Parent PID via ``ps``, for platforms without ``/proc`` (macOS, BSD)."""
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "ppid=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        ).stdout
+        return int(out.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def protected_pids() -> set[int]:
     """gptme's own PID, its ancestors, and PID 1."""
     pids = {1, os.getpid()}
     pid = os.getppid()
+    on_linux = sys.platform.startswith("linux")
     while pid > 1 and pid not in pids:
         pids.add(pid)
-        parent = _proc_ppid(pid) if sys.platform.startswith("linux") else None
+        parent = _proc_ppid(pid) if on_linux else _ps_ppid(pid)
         if parent is None:
             break
         pid = parent
@@ -125,6 +142,24 @@ def _is_kill_word(word: str) -> bool:
     return word == "kill" or word.endswith("/kill")
 
 
+def _takes_next_word(option: str, valued: frozenset[str]) -> bool:
+    """Whether ``option`` consumes the following word as its value.
+
+    A grouped short option keeps its value letter last (``sudo -Ec staff``,
+    ``env -iu FOO``), so the next word is the value. If any text follows the
+    first value-taking letter the value is attached (``-uroot``, ``-cstaff``)
+    and the next word is the command, not a value.
+    """
+    if option in valued:
+        return True
+    if not option.startswith("-") or option.startswith("--"):
+        return False
+    for pos, letter in enumerate(option[1:], start=1):
+        if f"-{letter}" in valued:
+            return pos == len(option) - 1
+    return False
+
+
 def _strip_wrappers(words: list[str]) -> list[str]:
     """Drop leading ``command``/``sudo``/``timeout``... with their options and values."""
     while words and os.path.basename(words[0]) in _WRAPPERS:
@@ -132,7 +167,7 @@ def _strip_wrappers(words: list[str]) -> list[str]:
         valued = _WRAPPERS[wrapper]
         words = words[1:]
         while words and (words[0].startswith("-") or "=" in words[0]):
-            takes_value = words[0] in valued
+            takes_value = _takes_next_word(words[0], valued)
             words = words[1:]
             if takes_value and words:
                 words = words[1:]
@@ -161,6 +196,20 @@ def _unquote(text: str) -> str:
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
         return text[1:-1]
     return text
+
+
+def _job_stop_hint() -> str:
+    from .shell_background import jobs_controls_reachable
+
+    if jobs_controls_reachable():
+        return (
+            "To stop a managed background job use `job_stop(N)` from the jobs "
+            "tool: job IDs are not PIDs."
+        )
+    return (
+        "Managed background job IDs are not PIDs, and no job controls are "
+        "reachable in this session, so a managed job cannot be stopped from here."
+    )
 
 
 def find_self_kill(cmd: str) -> str | None:
@@ -193,8 +242,7 @@ def find_self_kill(cmd: str) -> str | None:
                         return (
                             f"Not run: `kill {' '.join(args)}` would signal {what}, "
                             "which would kill gptme itself. No part of this script was "
-                            "run.\n\nTo stop a managed background job use `job_stop(N)` "
-                            "from the jobs tool: job IDs are not PIDs."
+                            f"run.\n\n{_job_stop_hint()}"
                         )
         stack.extend(reversed(node.children))
     return None

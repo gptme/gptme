@@ -12,6 +12,16 @@ import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
 import { describeToolResult } from '@/utils/toolResultRows';
+import {
+  buildInlineToolFolds,
+  foldStandIn,
+  resolveToolFolds,
+  runsWatchedLive,
+  toggleToolFold,
+  type ToolFold,
+  type ToolFoldView,
+} from '@/utils/inlineToolFolds';
+import { ToolFoldRow } from './ToolFoldRow';
 import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
 import { useReadingAnchor } from '@/hooks/useReadingAnchor';
@@ -416,6 +426,87 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   });
   const forkPointsValue = use$(forkPoints$);
 
+  // Expanded turns fold each completed call (and run of same-tool calls) behind
+  // one row. The reader's open/closed choice per fold survives re-renders; a
+  // failed or unrun call starts open. Keys carry the absolute start index, so
+  // they are reset when the log is replaced (edit, branch switch, conversation).
+  const [foldChoice, setFoldChoice] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const logRevisionValue = use$(() => conversation$?.logRevision?.get() ?? 0);
+  useEffect(() => {
+    setFoldChoice(new Map());
+  }, [conversationId, logRevisionValue]);
+  const toolFoldsRef = useRef<{ folds: ToolFold[]; view: ToolFoldView }>({
+    folds: [],
+    view: resolveToolFolds([], new Map()),
+  });
+  const toggleFold = useCallback((key: string) => {
+    const { folds, view } = toolFoldsRef.current;
+    setFoldChoice((prev) => toggleToolFold(folds, view, prev, key));
+  }, []);
+  const toolFolds = useMemo(() => {
+    const roles = Object.entries(stepRolesValue);
+    if (roles.length === 0 || expandedGroups.size === 0) return [];
+    const byGroup = new Map<number, number[]>();
+    for (const [absolute, role] of roles) {
+      if (role.type === 'response' || !expandedGroups.has(role.groupId)) continue;
+      const members = byGroup.get(role.groupId) ?? [];
+      members.push(Number(absolute) - logOffsetValue);
+      byGroup.set(role.groupId, members);
+    }
+    const messages = (conversation$?.data.log.peek() ?? []) as Message[];
+    return buildInlineToolFolds(
+      messages,
+      [...byGroup.values()].map((members) => members.sort((a, b) => a - b)),
+      logOffsetValue,
+      (local) => forkPointsValue.has(logOffsetValue + local)
+    );
+    // messageCount tracks pairing: a call folds only once its result exists; a
+    // log replacement at the same length (edit, branch switch) bumps the revision.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    conversation$,
+    expandedGroups,
+    forkPointsValue,
+    logOffsetValue,
+    logRevisionValue,
+    messageCount,
+    stepRolesValue,
+  ]);
+  // A call that was on screen while it ran folds to its row when its result
+  // arrives; the run it forms stays open (as in Turn details) so the output
+  // being read doesn't collapse. Only a recompute with the same expanded turns
+  // counts: expanding a turn must not open every run it already holds.
+  const watched = useRef({
+    scope: '',
+    seen: null as Set<string> | null,
+    groups: new Set<number>(),
+    open: new Set<string>(),
+  });
+  const watchedRuns = useMemo(() => {
+    const state = watched.current;
+    // Keys are absolute, so a window shift (loading older messages) keeps them.
+    const scope = `${conversationId}:${logRevisionValue}`;
+    if (state.scope !== scope) {
+      state.scope = scope;
+      state.seen = null;
+      state.open = new Set();
+    }
+    const sameGroups =
+      state.groups.size === expandedGroups.size &&
+      [...expandedGroups].every((g) => state.groups.has(g));
+    if (state.seen && sameGroups) {
+      for (const key of runsWatchedLive(toolFolds, state.seen)) state.open.add(key);
+    }
+    state.seen = new Set(toolFolds.filter((fold) => fold.kind === 'unit').map((fold) => fold.key));
+    state.groups = new Set(expandedGroups);
+    return new Set(state.open);
+  }, [toolFolds, expandedGroups, conversationId, logRevisionValue]);
+  const toolFoldView = useMemo(
+    () => resolveToolFolds(toolFolds, foldChoice, watchedRuns),
+    [toolFolds, foldChoice, watchedRuns]
+  );
+  toolFoldsRef.current = { folds: toolFolds, view: toolFoldView };
+
   // Consecutive user messages render as one row (userRuns: the run's indices
   // by its first); the run's later messages get no row of their own.
   const { rows: visibleMessageIndices, runs: userRuns } = useMemo(() => {
@@ -437,6 +528,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         !expandedGroups.has(stepRole.groupId)
       )
         continue;
+      if (toolFoldView.dropped.has(index)) continue;
       indices.push(index);
     }
     const failed = new Set(failedPromptsKey.split(',').filter(Boolean).map(Number));
@@ -457,6 +549,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     settings.showHiddenMessages,
     settings.showInitialSystem,
     stepRolesValue,
+    toolFoldView,
   ]);
 
   // Virtualizer: renders only visible messages, dramatically reducing DOM nodes
@@ -787,7 +880,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   }, [scrollContainerRef]);
 
   const isMessageHidden = useCallback(
-    (idx: number) => {
+    // `ignoreFolds`: search still matches output behind a closed fold row (the
+    // jump lands on that row).
+    (idx: number, ignoreFolds = false) => {
       // idx is a LOCAL index (array position in the current log window).
       const messages = conversation$.data.log.get();
       const msg = messages?.[idx];
@@ -811,9 +906,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         return true;
       }
 
-      return false;
+      return !ignoreFolds && toolFoldView.dropped.has(idx);
     },
     [
+      toolFoldView,
       conversation$,
       expandedGroups$,
       firstNonSystemIndex$,
@@ -834,6 +930,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       for (const [head, run] of userRunsRef.current) {
         if (run.includes(localIndex)) localIndex = head;
       }
+      // A message inside a closed fold is found at the row standing in for it.
+      localIndex = foldStandIn(toolFoldsRef.current.folds, toolFoldsRef.current.view, localIndex);
       const virtualIndex = visibleMessageIndicesRef.current.indexOf(localIndex);
       if (virtualIndex === -1) return;
       const rowIndex = logOff + localIndex;
@@ -899,7 +997,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         .map((msg, i) => {
           const content = typeof msg.content === 'string' ? msg.content.toLowerCase() : '';
           // Return ABSOLUTE index so highlightSearchMatch finds the right data-message-index.
-          return !isMessageHidden(i) && content.includes(q) ? logOffset + i : -1;
+          return !isMessageHidden(i, true) && content.includes(q) ? logOffset + i : -1;
         })
         .filter((i) => i >= 0);
     },
@@ -1401,6 +1499,35 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               );
             }
 
+            // Fold rows for a completed call or run starting here. While one is
+            // closed it stands in for the message, so only the rows render.
+            const foldRows = toolFoldView.rowsAt
+              .get(index)
+              ?.map((fold) => (
+                <ToolFoldRow
+                  key={fold.key}
+                  fold={fold}
+                  open={toolFoldView.open.get(fold.key) ?? false}
+                  onToggle={toggleFold}
+                />
+              ));
+            if (toolFoldView.replaced.has(index)) {
+              return (
+                <div
+                  key={virtualItem.key}
+                  data-index={virtualItem.index}
+                  data-step-group={groupSummary ? '' : undefined}
+                  ref={virtualizer.measureElement}
+                  style={wrapperStyle}
+                >
+                  <div data-message-index={absoluteIndex}>
+                    {groupSummary}
+                    {foldRows}
+                  </div>
+                </div>
+              );
+            }
+
             const baseUrl = connectionConfig.baseUrl.replace(/\/+$/, '');
             const agentAvatarUrl = conversation$.data.agent?.avatar?.peek()
               ? `${baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/agent/avatar`
@@ -1418,7 +1545,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             );
             // A tool result inside an expanded turn sits behind one row naming its call.
             const toolResult =
-              stepRole?.type === 'tool-result'
+              stepRole?.type === 'tool-result' && !toolFoldView.unitResults.has(index)
                 ? describeToolResult((conversation$.data.log.peek() ?? []) as Message[], index)
                 : null;
             const messageProps = {
@@ -1466,6 +1593,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                 <div data-message-index={absoluteIndex}>
                   {/* Show summary bar above first message when group is expanded */}
                   {groupSummary}
+                  {foldRows}
                   {run ? (
                     // one message for the run; editing or deleting it would
                     // need to change several log messages, so it's not offered
