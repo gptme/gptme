@@ -21,6 +21,7 @@ from ._credential_captured_stdin import (
     captured_stdin_reason,
     last_command_piped,
 )
+from ._credential_positionals import _SECRET_NAME, positional_secret_reason
 from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
@@ -50,10 +51,6 @@ _SU_SHELLS = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
 # so it follows the same secret-name rule as echo "$NAME"; compgen -e (names
 # only) is not a value dump.
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
-_SECRET_NAME = re.compile(
-    r"(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)",
-    re.IGNORECASE,
-)
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # GNU timeout DURATION: a number (`.5`, `0.5`, `5`, `+5`) with optional unit
 # suffixes (`5s`, `.5s`, `1h30m`), or the unbounded spellings `inf`/`infinity`.
@@ -1582,6 +1579,8 @@ def _command_reason(
         if stdin_code is None:
             return _SHELL_OPTION_REASON
         if name in _SHELLS:
+            if reason := positional_secret_reason(name, args, scripts, stdin_code):
+                return reason
             for script in scripts:
                 if reason := credential_output_reason(
                     script, depth + 1, shell=name, piped=piped
