@@ -399,11 +399,14 @@ _RE_C_SPAN_NOISE = re.compile(
     r"|`(?:\\.|[^`\\\n])*`"  # single-line template literal
     r"|//.*"  # line comment
     r"|/\*.*?\*/"  # single-line block comment
-    # Multi-line block comment. The opener must start its line or follow one of
-    # `{;(),=` (spaces allowed between), so shell globs such as `dir/*`,
-    # `${dir}/*` or an argument `ls /*` do not start one, even when a later
-    # line holds a `*/` glob.
-    r"|(?<![^\n{;(),=])[ \t]*/\*(?s:.*?)\*/"
+    # Multi-line block comment. The opener must start its line or follow code
+    # that cannot end a shell argument (spaces allowed between): one of
+    # `{;(),=`, an operator (`+ & | ? : } ] ! < > ^ % ~`), a number, or `return`/`else`.
+    # Shell globs such as `dir/*`, `${dir}/*` or an argument `ls /*` do not
+    # start one, even when a later line holds a `*/` glob. Lexically a shell word
+    # and a C identifier look alike, so a comment after one (`int x /*`) is the
+    # price of that guard.
+    r"|(?:(?<![^\n{;(),=+&|?:}\]!<>^%~0-9])|(?<=\breturn)|(?<=\belse))[ \t]*/\*(?s:.*?)\*/"
 )
 
 
