@@ -338,26 +338,21 @@ def _substitution_read_secret(
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 
 
-_BRACE_LIST = re.compile(r"\{[^{}]*(?:,|\.\.)")
-_MAX_SUBSTITUTION_TAILS = 64
+_SUBSTITUTION_SYNTAX = re.compile(r"""[`'"]|\$\(|\)""")
 
 
-def _substitution_tails(cmd: str) -> Iterator[str]:
-    """Yield ``cmd`` from just after every ``$(`` and backtick in it, one at a time.
+def _without_substitution_syntax(cmd: str) -> str:
+    """Return ``cmd`` with quotes, backticks, ``$(`` and ``)`` blanked out.
 
     A substitution runs as a command of its own, so its braces expand too, but its
     span is opaque to the outer scan (a quoted ``"$(cat ~/.{a,b}/x)"`` reads as
     one quoted word). Finding where a substitution really starts and ends means
     parsing shell quoting (``$'it\\'s'``, ``'x`'``, nested ``")"``), and each
-    heuristic for that has been one spelling short of hiding a read. So every
-    candidate counts, whatever quotes surround it, and its body is everything
-    after it: the real body is a prefix, and a misread can only add a finding.
+    heuristic for that has been one spelling short of hiding a read. With the
+    syntax gone there is nothing left to misread: every body becomes plain words,
+    in one linear pass, and a misread can only add a finding.
     """
-    for index, char in enumerate(cmd):
-        if char == "`":
-            yield cmd[index + 1 :]
-        elif cmd.startswith("$(", index):
-            yield cmd[index + 2 :]
+    return _SUBSTITUTION_SYNTAX.sub(" ", cmd)
 
 
 def _find_secret_path_in_cmd(
@@ -382,18 +377,13 @@ def _find_secret_path_in_cmd(
     if expanded != cmd:
         if secret := _scan_secret_path(expanded, workspace, exempt):
             return secret
-    # Count first: every tail is a copy, so building them all would cost O(n^2).
-    if cmd.count("`") + cmd.count("$(") > _MAX_SUBSTITUTION_TAILS:
-        # Too many to scan one by one; refuse only when a brace list could hide
-        # something, since the literal scan above already covered the rest.
-        return "$(" if _BRACE_LIST.search(cmd) else None
-    for tail in _substitution_tails(cmd):
-        expanded_tail, unverifiable = expand_braces(tail)
-        if unverifiable:
-            return unverifiable
-        if secret := _scan_secret_path(expanded_tail, workspace, exempt):
-            return secret
-    return None
+    flat = _without_substitution_syntax(cmd)
+    flat_expanded, unverifiable = expand_braces(flat)
+    if unverifiable:
+        return unverifiable
+    if flat_expanded != flat:
+        return _scan_secret_path(flat_expanded, workspace, exempt)
+    return _scan_secret_path(flat, workspace, exempt)
 
 
 def _scan_secret_path(

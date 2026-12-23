@@ -171,13 +171,7 @@ def test_allows_benign_command(cmd: str, linked: Path) -> None:
     assert _find_secret_path_in_cmd(cmd, linked) is None
 
 
-def test_many_substitutions_with_a_brace_list_are_refused(tmp_path: Path) -> None:
-    many = " ".join(["$(date)"] * 80)
-    assert _find_secret_path_in_cmd(f"echo {many} ~/.{{aws,x}}/config", tmp_path)
-    assert _find_secret_path_in_cmd(f"echo {many} ./notes.txt", tmp_path) is None
-
-
-def test_many_backticks_cost_no_quadratic_copies(tmp_path: Path) -> None:
+def test_many_substitutions_cost_linear_time_and_memory(tmp_path: Path) -> None:
     import tracemalloc
 
     cmd = "echo '" + "`" * 60_000 + "'"
@@ -188,6 +182,15 @@ def test_many_backticks_cost_no_quadratic_copies(tmp_path: Path) -> None:
     finally:
         tracemalloc.stop()
     assert peak < 50_000_000
+
+
+def test_secret_read_among_many_substitutions_is_found(tmp_path: Path) -> None:
+    many = " ".join(["$(date)"] * 80)
+    for read in ('"$(cat ~/.aws/credentials)"', "`cat ~/.ssh/id_rsa`"):
+        assert _find_secret_path_in_cmd(f"echo {many} {read}", tmp_path)
+        assert _find_secret_path_in_cmd(f"echo {read} {many}", tmp_path)
+    assert _find_secret_path_in_cmd(f"echo {many} ~/.{{aws,x}}/config", tmp_path)
+    assert _find_secret_path_in_cmd(f"echo {many} ./notes.txt", tmp_path) is None
 
 
 def _bash5() -> str | None:
