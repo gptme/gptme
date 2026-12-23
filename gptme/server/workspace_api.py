@@ -11,7 +11,8 @@ import shutil
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypedDict
+from stat import S_ISDIR, S_ISREG
+from typing import TYPE_CHECKING, BinaryIO, Literal, NoReturn, TypedDict
 
 import flask
 from flask import request
@@ -153,22 +154,152 @@ class WorkspaceFile:
         except (UnicodeDecodeError, OSError):
             return False
 
-    def to_dict(self) -> FileType:
-        """Convert to dictionary representation."""
-        stat = self.path.stat()
+    def to_dict(self, stat: os.stat_result | None = None) -> FileType:
+        """Convert to dictionary representation.
+
+        Pass ``stat`` (e.g. ``os.fstat`` of an already-open handle) to describe
+        that file instead of re-resolving ``self.path`` by name.
+        """
+        if stat is None:
+            stat = self.path.stat()
+        is_dir = S_ISDIR(stat.st_mode)
         return {
             "name": self.path.name,
             "path": self.relative_path,
-            "type": "directory" if self.is_dir else "file",
+            "type": "directory" if is_dir else "file",
             "size": stat.st_size,
             "modified": datetime.fromtimestamp(
                 stat.st_mtime, tz=timezone.utc
             ).isoformat(),
-            "mime_type": self.mime_type,
+            # Guess from the name only: that needs no by-name stat of
+            # ``self.path``, so the metadata describes the opened handle even
+            # if the path was swapped after containment was checked.
+            "mime_type": None if is_dir else mimetypes.guess_type(self.path.name)[0],
         }
 
 
-def _send_raw(path: Path, **kwargs) -> flask.Response:
+# Errnos that mean "the file changed under us" rather than a server fault.
+# Anything else (EACCES, EMFILE, EIO, ...) is a real error and must not be
+# reported as a missing file.
+# ``O_NOFOLLOW`` on a symlink reports ELOOP on Linux/macOS, EMLINK on FreeBSD
+# and EFTYPE on NetBSD.
+_SWAP_ERRNOS = frozenset(
+    {errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.EMLINK}
+    | ({errno.EFTYPE} if hasattr(errno, "EFTYPE") else set())
+)
+
+
+# Directory handles only need to be walked through, not listed. O_PATH (Linux),
+# O_SEARCH or O_EXEC (where Python exposes them) keep that working for
+# search-only (``--x``) directories; plain O_RDONLY would need read permission
+# on every component and break files that used to open. Where none exists
+# (macOS) the walk falls back to O_RDONLY and such directories are not served.
+_SEARCH_ONLY_DIR_FLAG = (
+    getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0) or getattr(os, "O_EXEC", 0)
+)
+_DIR_OPEN_FLAGS = (
+    (_SEARCH_ONLY_DIR_FLAG or os.O_RDONLY)
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+)
+
+
+def _raise_swapped(path: Path, e: OSError) -> NoReturn:
+    """Re-raise a swapped-component error as FileNotFoundError, keep real faults."""
+    if e.errno not in _SWAP_ERRNOS:
+        raise e
+    raise FileNotFoundError(path) from e
+
+
+def _open_beneath(root: Path, path: Path) -> BinaryIO | None:
+    """Open ``path`` (already resolved inside ``root``) without following symlinks.
+
+    ``safe_workspace_path`` resolves symlinks and checks containment, but the
+    file is opened later. Anything that can write into the workspace could swap
+    a component for a symlink in between (check/use race) and make the server
+    read a file outside it. ``path`` is symlink-free when checked, so each
+    component is opened with ``O_NOFOLLOW`` relative to its parent's fd: a
+    symlink found now is a swap and raises ``FileNotFoundError``, as does
+    anything that is not a regular file (a FIFO swapped in would block the
+    worker), or a ``path`` outside ``root``. Returns None only where the
+    platform lacks ``dir_fd``/``O_NOFOLLOW``; the caller then opens by path.
+    """
+    if not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd:
+        return None
+    real_root = root.resolve()
+    try:
+        parts = path.relative_to(real_root).parts
+    except ValueError:
+        raise FileNotFoundError(path) from None  # never fall back outside root
+    if not parts:
+        raise FileNotFoundError(path)
+    try:
+        # ``real_root`` is fully resolved, so no component is a symlink. Open
+        # the final component with O_NOFOLLOW: if the root itself was swapped
+        # for a symlink after ``resolve()``, this is the swap, not the checked
+        # directory, and must not become the base for the walk below.
+        dir_fd = os.open(real_root, _DIR_OPEN_FLAGS)
+    except OSError as e:
+        _raise_swapped(path, e)
+    try:
+        for name in parts[:-1]:
+            try:
+                next_fd = os.open(name, _DIR_OPEN_FLAGS, dir_fd=dir_fd)
+            except OSError as e:
+                _raise_swapped(path, e)
+            os.close(dir_fd)
+            dir_fd = next_fd
+        try:
+            fd = os.open(
+                parts[-1],
+                os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0),
+                dir_fd=dir_fd,
+            )
+        except OSError as e:
+            _raise_swapped(path, e)
+    finally:
+        os.close(dir_fd)
+    if not S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise FileNotFoundError(path)
+    return os.fdopen(fd, "rb")
+
+
+def _open_preview(root: Path, path: Path) -> BinaryIO:
+    """Open a file for preview, raising ``FileNotFoundError`` if it is not servable."""
+    fobj = _open_beneath(root, path)
+    if fobj is not None:
+        return fobj
+    # Platform without dir_fd/O_NOFOLLOW: no protected open is available.
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    return open(path, "rb")
+
+
+def _is_text_stream(fobj: BinaryIO, mime_type: str | None) -> bool:
+    """Whether an already-open file looks like text, without reopening it.
+
+    ``WorkspaceFile.is_text`` opens the path by name, which follows a symlink
+    swapped in after the containment check and blocks on a FIFO. Sniffing the
+    handle the route already opened safely avoids both.
+    """
+    if mime_type and (mime_type.startswith("text/") or mime_type == "application/json"):
+        return True
+    try:
+        fobj.read(1024).decode("utf-8")
+        return True
+    except (UnicodeDecodeError, OSError):
+        return False
+    finally:
+        fobj.seek(0)
+
+
+def _send_raw(
+    path: Path,
+    root: Path | None = None,
+    fobj: BinaryIO | None = None,
+    **kwargs,
+) -> flask.Response:
     """Serve a workspace or conversation file as raw bytes, isolated from the API origin.
 
     These files are written by the agent (or by whatever a tool call fetched),
@@ -177,8 +308,33 @@ def _send_raw(path: Path, **kwargs) -> flask.Response:
     opaque origin with scripts disabled; images, models and downloads still work.
     PDFs are exempt: browsers refuse to open their PDF viewer in a sandboxed
     document, and that viewer does not run script on the page origin.
+
+    With ``root``, the file is opened through ``_open_beneath`` so a symlink
+    swapped in after the containment check is not followed. Pass ``fobj`` to
+    serve an already-open handle (e.g. one whose content was just validated)
+    instead of reopening the path by name; ownership of the handle moves to
+    the response.
     """
-    response = flask.send_file(path, **kwargs)
+    if fobj is None and root is not None:
+        fobj = _open_beneath(root, path)
+    if fobj is None:
+        response = flask.send_file(path, **kwargs)
+    else:
+        try:
+            st = os.fstat(fobj.fileno())
+            kwargs.setdefault("download_name", path.name)
+            kwargs.setdefault("last_modified", st.st_mtime)
+            kwargs.setdefault("etag", f"{st.st_mtime_ns}-{st.st_size}-{st.st_ino}")
+            # send_file cannot size a file object, which would drop
+            # Content-Length and Range support; apply both from fstat.
+            response = flask.send_file(fobj, conditional=False, **kwargs)
+            response.content_length = st.st_size
+            response.make_conditional(  # in place
+                request.environ, accept_ranges=True, complete_length=st.st_size
+            )
+        except BaseException:
+            fobj.close()
+            raise
     if response.mimetype != "application/pdf":
         response.headers["Content-Security-Policy"] = "sandbox"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -401,16 +557,16 @@ def browse_workspace(
             # (e.g. sibling buffers and textures referenced by .gltf files).
             ext = path.suffix.lower()
             if ext in _MODEL3D_MIME:
-                return _send_raw(path, mimetype=_MODEL3D_MIME[ext])
+                return _send_raw(path, workspace, mimetype=_MODEL3D_MIME[ext])
             # Also serve images and binary buffers (.bin) as raw bytes.
             # model-viewer resolves glTF sibling assets (textures, geometry
             # buffers) via relative URIs against the model's workspace URL,
             # so they must return bytes here, not JSON metadata.
             mime = mimetypes.guess_type(path.name)[0]
             if mime and mime.startswith("image/"):
-                return _send_raw(path, mimetype=mime)
+                return _send_raw(path, workspace, mimetype=mime)
             if ext == ".bin":
-                return _send_raw(path, mimetype="application/octet-stream")
+                return _send_raw(path, workspace, mimetype="application/octet-stream")
             # Return single file metadata for other files
             return flask.jsonify(WorkspaceFile(path, workspace).to_dict())
         if not path.exists():
@@ -666,7 +822,11 @@ def serve_conversation_file(conversation_id: str, filepath: str):
             return flask.jsonify({"error": "File not found"}), 404
 
         mime_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-        return _send_raw(path, mimetype=mime_type)
+        serve_root = next(
+            (r for r in (logdir, workspace) if path.is_relative_to(r.resolve())),
+            None,
+        )
+        return _send_raw(path, serve_root, mimetype=mime_type)
 
     except FileNotFoundError:
         return flask.jsonify({"error": "File not found"}), 404
@@ -728,37 +888,45 @@ def preview_file(conversation_id: str, filepath: str):
             return flask.jsonify({"error": "Workspace not found"}), 404
 
         path = safe_workspace_path(workspace, filepath)
-        if not path.is_file():
-            return flask.jsonify({"error": "File not found"}), 404
 
         wfile = WorkspaceFile(path, workspace)
         mime_type = wfile.mime_type
 
         # glTF is JSON text, so model dispatch must precede text sniffing.
+        # Open through _open_preview first: on a platform without dir_fd or
+        # O_NOFOLLOW, _send_raw falls back to send_file(), which raises on a
+        # directory named e.g. ``scene.gltf`` instead of returning 404.
         ext = path.suffix.lower()
         if ext in _MODEL3D_MIME:
-            return _send_raw(path, mimetype=_MODEL3D_MIME[ext])
+            return _send_raw(
+                path,
+                workspace,
+                fobj=_open_preview(workspace, path),
+                mimetype=_MODEL3D_MIME[ext],
+            )
 
-        # Handle different file types
-        if wfile.is_text:
-            # Text files — cap preview to avoid OOM on huge files.
-            # Read in binary mode so MAX_PREVIEW_BYTES is a hard byte limit,
-            # not a character limit (which would be up to 4× larger for UTF-8).
-            file_size = path.stat().st_size
-            truncated = file_size > MAX_PREVIEW_BYTES
-            with open(path, "rb") as fb:
+        # Open once, without following symlinks: the text/binary decision and
+        # the bytes returned then come from the file that passed containment.
+        # A swapped symlink or a FIFO is a 404 instead of an escape or a hang.
+        with _open_preview(workspace, path) as fb:
+            st = os.fstat(fb.fileno())
+            if _is_text_stream(fb, mime_type):
+                # Text files — cap preview to avoid OOM on huge files.
+                # Read in binary mode so MAX_PREVIEW_BYTES is a hard byte limit,
+                # not a character limit (which would be up to 4× larger for UTF-8).
                 raw = fb.read(MAX_PREVIEW_BYTES)
-            content = raw.decode("utf-8", errors="replace")
-            resp: dict = {"type": "text", "content": content}
-            if truncated:
-                resp["truncated"] = True
-                resp["total_size"] = file_size
-            return flask.jsonify(resp)
+                content = raw.decode("utf-8", errors="replace")
+                resp: dict = {"type": "text", "content": content}
+                if st.st_size > MAX_PREVIEW_BYTES:
+                    resp["truncated"] = True
+                    resp["total_size"] = st.st_size
+                return flask.jsonify(resp)
+
         if mime_type and mime_type.startswith("image/"):
             # Images
-            return _send_raw(path, mimetype=mime_type)
+            return _send_raw(path, workspace, mimetype=mime_type)
         # Binary files - return only metadata
-        return flask.jsonify({"type": "binary", "metadata": wfile.to_dict()})
+        return flask.jsonify({"type": "binary", "metadata": wfile.to_dict(st)})
 
     except ValueError as e:
         return flask.jsonify({"error": str(e)}), 400
@@ -821,6 +989,7 @@ def download_file(conversation_id: str, filepath: str):
 
         return _send_raw(
             path,
+            workspace,
             mimetype=WorkspaceFile(path, workspace).mime_type
             or "application/octet-stream",
             as_attachment=True,

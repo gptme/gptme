@@ -25,7 +25,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Literal, cast, get_args
+from typing import TYPE_CHECKING, BinaryIO, Literal, cast, get_args
 
 import flask
 import tomlkit
@@ -198,6 +198,7 @@ from .openapi_docs import (
     api_doc,
     api_doc_simple,
 )
+from .workspace_api import _open_beneath, _send_raw
 
 if TYPE_CHECKING:
     from .session_catalog import ExternalScanCache, ExternalSessionInput, RuntimeState
@@ -379,18 +380,28 @@ def _get_webui_deploy_inputs() -> dict[str, object] | None:
     return inputs
 
 
-def _is_valid_image_content(path: "Path") -> bool:
+def _is_valid_image_content(path: "Path", fobj: "BinaryIO | None" = None) -> bool:
     """Validate file content is a recognised image format using Pillow.
 
     Extension checks can be bypassed by renaming a file; this validates the
     actual content via magic-byte / header parsing.  Pillow is already a hard
     runtime dependency (needed for vision support), so no extra install cost.
+
+    Pass ``fobj`` to validate an already-open handle instead of reopening the
+    path by name (which follows symlinks and blocks on a FIFO). The caller's
+    handle is never closed here, and is rewound for the caller to serve.
     """
     try:
         from PIL import Image, UnidentifiedImageError
 
-        with Image.open(path) as img:
+        img = Image.open(fobj if fobj is not None else path)
+        try:
             _ = img.format  # triggers format detection from file content
+        finally:
+            if fobj is None:  # never close the caller's handle
+                img.close()
+        if fobj is not None:
+            fobj.seek(0)
         return True
     except (UnidentifiedImageError, FileNotFoundError, IsADirectoryError, OSError):
         return False
@@ -4779,7 +4790,8 @@ def api_conversation_agent_avatar(conversation_id: str):
 
     # Validate the path is within agent workspace (security) - do this BEFORE existence check
     try:
-        full_path.resolve().relative_to(chat_config.agent.resolve())
+        resolved = full_path.resolve()
+        resolved.relative_to(chat_config.agent.resolve())
     except ValueError:
         return flask.jsonify({"error": "Invalid avatar path"}), 400
 
@@ -4789,10 +4801,28 @@ def api_conversation_agent_avatar(conversation_id: str):
     if not full_path.exists():
         return flask.jsonify({"error": "Avatar file not found"}), 404
 
-    if not _is_valid_image_content(full_path):
+    # Open once without following symlinks, then validate that handle: the
+    # agent can swap the file after the containment check, and Pillow opening
+    # the path by name would follow the new symlink (and block on a FIFO).
+    try:
+        fobj = _open_beneath(chat_config.agent, resolved)
+        if fobj is None:  # platform without dir_fd/O_NOFOLLOW
+            fobj = open(full_path, "rb")
+    except FileNotFoundError:  # swapped or removed since the checks above
+        return flask.jsonify({"error": "Avatar file not found"}), 404
+    except OSError:  # e.g. EACCES on the avatar or its parent directory
+        logger.warning("Could not open avatar %s", full_path, exc_info=True)
         return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    if not _is_valid_image_content(full_path, fobj):
+        fobj.close()
+        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    fobj.seek(0)
 
-    return flask.send_file(full_path)
+    # Serve the handle that was validated, not a fresh open by name: a rename
+    # between validation and the reopen could swap in a non-image file. Name
+    # the response from the requested path so the MIME type matches the
+    # extension that passed the allow-list, not the symlink target's name.
+    return _send_raw(resolved, fobj=fobj, download_name=full_path.name)
 
 
 def _serve_agent_avatar(agent_path_str: str):
@@ -4815,7 +4845,8 @@ def _serve_agent_avatar(agent_path_str: str):
     # Otherwise, serve the file from agent workspace
     full_path = agent_path / avatar
     try:
-        full_path.resolve().relative_to(agent_path.resolve())
+        resolved = full_path.resolve()
+        resolved.relative_to(agent_path.resolve())
     except ValueError:
         return flask.jsonify({"error": "Invalid avatar path"}), 400
 
@@ -4825,10 +4856,23 @@ def _serve_agent_avatar(agent_path_str: str):
     if not full_path.exists():
         return flask.jsonify({"error": "Avatar file not found"}), 404
 
-    if not _is_valid_image_content(full_path):
+    # Validate the handle we will serve, not a fresh open by name.
+    try:
+        fobj = _open_beneath(agent_path, resolved)
+        if fobj is None:  # platform without dir_fd/O_NOFOLLOW
+            fobj = open(full_path, "rb")
+    except FileNotFoundError:  # swapped or removed since the checks above
+        return flask.jsonify({"error": "Avatar file not found"}), 404
+    except OSError:  # e.g. EACCES on the avatar or its parent directory
+        logger.warning("Could not open avatar %s", full_path, exc_info=True)
         return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    if not _is_valid_image_content(full_path, fobj):
+        fobj.close()
+        return flask.jsonify({"error": "Avatar must be a valid image file"}), 400
+    fobj.seek(0)
 
-    return flask.send_file(full_path)
+    # Serve the validated handle (see api_conversation_agent_avatar).
+    return _send_raw(resolved, fobj=fobj, download_name=full_path.name)
 
 
 @v2_api.route("/api/v2/agents", methods=["GET"])
