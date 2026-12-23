@@ -99,11 +99,21 @@ from gptme.tools.hashline_edit import _resolve_block_end
             "function f() {\n  /*\n   * returns }\n   */\n  return 1;\n}\nafter();\n",
             6,
         ),
+        # A brace-less clause with a multi-line condition also opens nothing.
+        ("if (ready) {\n  a();\n}\nelse if (\n  other\n)\n  b();\n}\nafter();\n", 7),
+        # ... but one whose `{` follows the condition does.
+        (
+            "if (ready) {\n  a();\n}\nelse if (\n  other\n) {\n  // done }\n  b();\n}\nafter();\n",
+            9,
+        ),
+        # A comment may open right after an operator.
+        ("void f() {\n  int x =/*\n   * }\n   */ 1;\n}\nafter();\n", 5),
         # `/*` inside a string opens no comment, so the braces after it still count.
-        ("void f() {\n  glob('src/*');\n}\n}\n/* end */\n", 3),
-        ("void f() {\n  glob(`${dir}/*`);\n}\n}\n/* end */\n", 3),
+        ("function f() {\n  const s = 'a /*';\n}\n}\nafter();\n", 3),
+        ("function f() {\n  const s = `a /*`;\n}\n}\nafter();\n", 3),
         # Nor does a shell glob.
         ("clean() {\n  rm -f build/*\n}\n}\n", 3),
+        ("clean() {\n  rm -f ${dir}/*\n}\n}\n", 3),
     ],
 )
 def test_brace_block_survives_miscounted_header(content: str, end: int):

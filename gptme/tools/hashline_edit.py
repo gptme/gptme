@@ -393,13 +393,15 @@ _RE_C_SPAN_NOISE = re.compile(
     # One character between quotes, such as `'{'`. A Rust lifetime never closes
     # with a quote, so this cannot eat code between two lifetimes.
     r"|'(?:\\.|[^'\\\n])'"
-    r"|'(?:\\.|[^'\\\s{}])*'"  # quoted word such as `'src/*'`
+    # Single-quoted string. Not after `&` or `<`, where Rust writes lifetimes, and
+    # never across a brace, so two other lifetimes cannot swallow one.
+    r"|(?<![&<])'(?:\\.|[^'\\\n{}])*'"
     r"|`(?:\\.|[^`\\\n])*`"  # single-line template literal
     r"|//.*"  # line comment
     r"|/\*.*?\*/"  # single-line block comment
     # Multi-line block comment. The opener must not follow a word or path
-    # character, so a shell glob such as `dir/*` does not start one.
-    r"|(?<![^\s{};(),])/\*(?s:.*?)(?:\*/|\Z)"
+    # character, so shell globs such as `dir/*` or `${dir}/*` do not start one.
+    r"|(?<![^\s{;(,=])/\*(?s:.*?)(?:\*/|\Z)"
 )
 
 
@@ -427,6 +429,12 @@ def _c_bracket_delta(line: str) -> int:
     """
     text = _strip_c_noise(line, single_quotes=True)
     return sum(text.count(c) for c in "([{") - sum(text.count(c) for c in ")]}")
+
+
+def _opens_c_brace(line: str) -> bool:
+    """True when *line* leaves a ``{`` open, ignoring strings and comments."""
+    text = _RE_C_SPAN_NOISE.sub("", line)
+    return text.count("{") > text.count("}")
 
 
 def _closes_header_brace(lines: list[str]) -> bool:
@@ -498,6 +506,9 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # verbatim, indentation carries no meaning here.
             delta, open_quote = _scan_line(line, open_quote)
             bracket_depth += delta
+            # A later clause's `{` may follow a multi-line condition.
+            if _opens_c_brace(line):
+                scan_closed_header = False
             if (
                 bracket_depth <= 0
                 and open_quote is None
@@ -530,7 +541,7 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             bracket_depth, open_quote = _scan_line(line)
             # A clause that opens its own brace gets its own closing `}`. A
             # brace-less one does not: a later `}` belongs to an enclosing scope.
-            if _c_bracket_delta(line) > 0:
+            if _opens_c_brace(line):
                 scan_closed_header = False
             i += 1
         elif (
