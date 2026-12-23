@@ -237,6 +237,9 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill -9 --signal=0 2",
         "kill -9 --signal 0 2",
         "kill -s 9 --signal=0 2",
+        "kill -KILL --signal=0 2",
+        "kill -TERM --signal 0 2",
+        "kill -SIGKILL --signal=0 2",
         "kill -n 0 -n 9 2",
         "kill -9 2 -s 0",  # the first target ends option parsing: signal stays 9
         "kill 2 -s 0",

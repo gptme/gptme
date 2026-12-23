@@ -207,6 +207,14 @@ def _effective_signal(args: list[str]) -> str | None:
             signal = arg.split("=", 1)[1]
         elif i == 0 and re.fullmatch(r"-[0-9]+", arg):
             signal = arg[1:]
+        elif (
+            i == 0
+            and re.fullmatch(r"-[A-Za-z][A-Za-z0-9+]*", arg)
+            and arg not in _KILL_LIST_OPTS
+        ):
+            # A leading named signal (`-KILL`, `-TERM`, `-SIGKILL`) selects the
+            # signal like `-9` does, so a later `--signal=0` is a bad operand.
+            signal = arg[1:]
         elif not arg.startswith("-") or arg == "-" or re.fullmatch(r"-[0-9]+", arg):
             # The first target ends option parsing, like `--`: in
             # `kill -9 2 -s 0` the signal is already fixed at 9 and `-s`, `0` are
