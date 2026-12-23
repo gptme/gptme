@@ -106,8 +106,9 @@ def _kill_targets(args: list[str]) -> list[str]:
             # `kill -l 9 2` prints signal names for every number: no signal is sent.
             return []
         elif arg.startswith("-") and len(arg) > 1:
-            if have_signal and re.fullmatch(r"-\d+", arg):
+            if have_signal and _legal_pid(arg) is not None:
                 # `kill -9 -1`: the signal is already given, so this is a group.
+                # legal_number() also takes trailing whitespace: `kill -9 '-2 '`.
                 in_targets = True
                 targets.append(arg)
                 continue

@@ -356,6 +356,11 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "/bin/kill -0 -q -- --signal 9 2",
         "/bin/kill -0 --queue -- --signal 9 2",
         "/bin/kill -0 --qu -- --signal 9 2",
+        # Cases from gptme/gptme#6819 not covered above.
+        "kill $'\\t1'",
+        "kill -9 -- ' 2'",
+        "kill -9 '-2 '",
+        "kill -s 9 '-2 '",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
