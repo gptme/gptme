@@ -962,7 +962,8 @@ class TestScoutHardening:
     def test_safe_read_rejects_binary_nul_file(self, tmp_path):
         """Binary files containing NUL bytes (e.g. PNG) are skipped, not injected."""
         png = tmp_path / "logo.png"
-        png.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\xff\xfe")
+        # Valid UTF-8 apart from the NULs, so only the NUL check can reject it.
+        png.write_bytes(b"PNG header\x00\x00\x00IHDR\x00\x00\x00\x01")
         assert _safe_read(png.resolve(), tmp_path) is None
 
     @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
