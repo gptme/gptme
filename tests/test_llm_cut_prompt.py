@@ -20,6 +20,7 @@ CONVERSATION = [Message("system", INSTRUCTIONS), Message("user", "hello")]
 def ask(monkeypatch, caplog):
     """Send the conversation; returns what was logged when the server read N tokens."""
     monkeypatch.setattr(llm_openai, "_cut_prompt_reported", set())
+    monkeypatch.setattr(llm_openai, "_most_tokens_read", {})
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
     # Count 4 characters as a token, whether or not tiktoken can be downloaded.
     monkeypatch.setattr("gptme.util.tokens.get_tokenizer", lambda model: None)
@@ -97,6 +98,19 @@ def test_cut_tool_descriptions_are_reported(ask):
 @pytest.mark.parametrize("read", [8000, 7000, 9500, 0, None])
 def test_nothing_is_said_when_the_instructions_were_read(ask, read):
     assert ask(read) == ""
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_a_cached_turn_is_not_mistaken_for_a_cut_one(ask, stream):
+    """Some servers count only what they had not cached from the turn before."""
+    assert ask(9000, stream=stream) == ""
+    assert ask(600, stream=stream) == ""
+
+
+def test_a_short_prompt_before_does_not_hide_a_cut(ask):
+    short = [Message("system", "Be brief."), Message("user", "hello")]
+    assert ask(20, messages=short) == ""
+    assert "read only 2,050 of" in ask(2050)
 
 
 @pytest.mark.parametrize("role", ["user", "system"])  # tool output is "system"

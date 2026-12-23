@@ -441,6 +441,8 @@ def _record_usage(
 
 # Models whose cut prompts were reported already, so that it is said once.
 _cut_prompt_reported: set[str] = set()
+# The most tokens each model's server has read at once.
+_most_tokens_read: dict[str, int] = {}
 
 
 def _warn_if_prompt_was_cut(
@@ -470,8 +472,12 @@ def _warn_if_prompt_was_cut(
     instructions = len_tokens(leading, model)
     if tools_dict:
         instructions += len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
+    # Ollama counts the whole prompt on every turn, but a server may leave out what it
+    # had cached. If it read enough before, its window is large enough.
+    most_read = max(read, _most_tokens_read.get(model, 0))
+    _most_tokens_read[model] = most_read
     # The server counts with its own tokenizer, so leave some room.
-    if read >= 0.7 * instructions:
+    if most_read >= 0.7 * instructions:
         return
     _cut_prompt_reported.add(model)
     sent = instructions + len_tokens(messages[len(leading) :], model)
