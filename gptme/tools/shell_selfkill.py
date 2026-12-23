@@ -695,9 +695,9 @@ _Protected = Callable[[], set[int]]
 _BRACE_BREAK = frozenset(" \t\n;&|()<>")
 # A longer sequence keeps only its ends and the protected PIDs inside it.
 _BRACE_SEQ_MAX = 256
-# Bounds on repeated expansion (`{a,b}{c,d}...` doubles each round).
-_BRACE_ROUNDS = 32
-_BRACE_MAX_LEN = 1 << 16
+# One word keeps at most this many distinct expansions (`{a,b}{c,d}...` doubles
+# with each group). The shortest are kept: a protected PID or a `kill` is short.
+_BRACE_WORD_MAX = 512
 
 
 def _skip_quoted(cmd: str, i: int) -> int:
@@ -722,18 +722,29 @@ def _brace_sequence(body: str, protected: _Protected) -> list[str] | None:
         if m := re.fullmatch(r"([-+]?\d+)\.\.([-+]?\d+)(?:\.\.([-+]?\d+))?", body):
             lo, hi, step = int(m[1]), int(m[2]), abs(int(m[3] or 1)) or 1
             vals = range(lo, hi + 1, step) if lo <= hi else range(lo, hi - 1, -step)
+            # bash pads every word to the wider endpoint when one has a leading zero.
+            width = 0
+            if any(re.fullmatch(r"[-+]?0\d+", e) for e in (m[1], m[2])):
+                width = max(len(m[1]), len(m[2]))
             if len(vals) > _BRACE_SEQ_MAX:
-                # Only which PIDs appear matters, not how many others do.
+                # Only which PIDs appear matters, not how many others do. A value
+                # can be a middle piece of one (`kill {1..300}2` hits 42 via 4).
                 keep = {vals[0], vals[-1]}
-                keep |= {p for q in protected() for p in (q, -q) if p in vals}
-                return [str(v) for v in sorted(keep)]
-            return [str(v) for v in vals]
+                for q in protected():
+                    digits = str(q)
+                    for i in range(len(digits)):
+                        for j in range(i + 1, len(digits) + 1):
+                            piece = int(digits[i:j])
+                            keep |= {v for v in (piece, -piece) if v in vals}
+                return [f"{v:0{width}d}" for v in sorted(keep)]
+            return [f"{v:0{width}d}" for v in vals]
+        # Bash only reads `{a..e}` as a character sequence when neither end is a digit.
+        if m := re.fullmatch(r"([^\\\d])\.\.([^\\\d])(?:\.\.([-+]?\d+))?", body):
+            lo, hi, step = ord(m[1]), ord(m[2]), abs(int(m[3] or 1)) or 1
+            chars = range(lo, hi + 1, step) if lo <= hi else range(lo, hi - 1, -step)
+            return [chr(c) for c in chars[:_BRACE_SEQ_MAX]]
     except (ValueError, OverflowError):  # past Python's int or range limits
         return None
-    if m := re.fullmatch(r"([^\\])\.\.([^\\])(?:\.\.([-+]?\d+))?", body):
-        lo, hi, step = ord(m[1]), ord(m[2]), abs(int(m[3] or 1)) or 1
-        chars = range(lo, hi + 1, step) if lo <= hi else range(lo, hi - 1, -step)
-        return [chr(c) for c in chars[:_BRACE_SEQ_MAX]]
     return None
 
 
@@ -773,51 +784,81 @@ def _brace_parts(
     return (i, seq) if seq else None
 
 
-def _expand_one_brace(cmd: str, protected: _Protected) -> str | None:
-    """Expand the first unquoted brace expression in ``cmd``, or return ``None``.
+def _cap_words(words: list[str]) -> list[str]:
+    """``words`` without repeats, cut to the shortest ``_BRACE_WORD_MAX``."""
+    unique = list(dict.fromkeys(words))
+    if len(unique) > _BRACE_WORD_MAX:
+        unique = sorted(unique, key=len)[:_BRACE_WORD_MAX]
+    return unique
 
-    The word holding it becomes one word per alternative, with the text
-    before and after the braces attached: ``k{i,}ll`` is ``kill kll``.
-    """
-    i, n, word_start = 0, len(cmd), 0
-    while i < n:
-        j = _skip_quoted(cmd, i)
+
+# Brace expressions nested deeper than this stay literal (and recursion stays bounded).
+_BRACE_DEPTH_MAX = 32
+
+
+def _expand_word(word: str, protected: _Protected, depth: int = 0) -> list[str]:
+    """The words bash makes of one word with unquoted braces: ``k{i,}ll`` is
+    ``kill kll``, and ``{a,b}{c,d}`` is ``ac ad bc bd``."""
+    words, done, i = [""], 0, 0
+    while i < len(word):
+        j = _skip_quoted(word, i)
         if j != i:
             i = j
             continue
-        ch = cmd[i]
-        if ch in _BRACE_BREAK:
-            word_start = i + 1
-        elif ch == "{" and (i == 0 or cmd[i - 1] != "$"):
-            found = _brace_parts(cmd, i, protected)
+        if (
+            word[i] == "{"
+            and (i == 0 or word[i - 1] != "$")
+            and depth < _BRACE_DEPTH_MAX
+        ):
+            found = _brace_parts(word, i, protected)
             if found is not None:
                 close, parts = found
-                end = close + 1
-                while end < n:
-                    k = _skip_quoted(cmd, end)
-                    if k != end:
-                        end = k
-                    elif cmd[end] in _BRACE_BREAK:
-                        break
-                    else:
-                        end += 1
-                end = min(end, n)
-                pre, post = cmd[word_start:i], cmd[close + 1 : end]
-                words = " ".join(pre + part + post for part in parts)
-                return cmd[:word_start] + words + cmd[end:]
+                alts = _cap_words(
+                    [
+                        w
+                        for part in parts
+                        for w in _expand_word(part, protected, depth + 1)
+                    ]
+                )
+                words = _cap_words([w + word[done:i] + a for w in words for a in alts])
+                i = done = close + 1
+                continue
         i += 1
-    return None
+    return _cap_words([w + word[done:] for w in words])
 
 
 def _expand_braces(cmd: str, protected: _Protected) -> str:
     """``cmd`` with its unquoted brace expressions expanded, like bash does
-    before anything else: ``{kill,1}`` is ``kill 1``."""
-    for _ in range(_BRACE_ROUNDS):
-        expanded = _expand_one_brace(cmd, protected)
-        if expanded is None or len(expanded) > _BRACE_MAX_LEN:
-            break
-        cmd = expanded
-    return cmd
+    before anything else: ``{kill,1}`` is ``kill 1``.
+
+    Each word is expanded on its own, so braces in one word never use up the
+    budget for another: ``echo {a,b} ... ; kill {1,2}`` still sees the kill.
+    """
+    out: list[str] = []
+    i, n, word_start = 0, len(cmd), 0
+
+    def flush(end: int) -> None:
+        word = cmd[word_start:end]
+        out.append(" ".join(_expand_word(word, protected)) if "{" in word else word)
+
+    while i < n:
+        if i == word_start and cmd[i] == "#":  # a comment: quotes in it are text
+            j = cmd.find("\n", i)
+            j = n if j < 0 else j
+            out.append(cmd[i:j])
+            i = word_start = j
+            continue
+        j = _skip_quoted(cmd, i)
+        if j != i:
+            i = min(j, n)
+            continue
+        if cmd[i] in _BRACE_BREAK:
+            flush(i)
+            out.append(cmd[i])
+            word_start = i + 1
+        i += 1
+    flush(n)
+    return "".join(out)
 
 
 # Word nodes separated only by backslash-newlines are one word in bash.

@@ -399,6 +399,12 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         'kill "2$X"',
         "kill -9 1$(true)",
         "${X}kill 2",
+        # Braces in an earlier word do not use up the expansion budget.
+        "echo " + "{a,b} " * 40 + "; kill {1,2}",
+        "echo " + "{a,b,c,d} " * 20 + "; {kill,2}",
+        # A comment's apostrophe does not open a quote for the lines after it.
+        "# don't stop the server\n{kill,2}",
+        "echo ok # it's fine\nkill {1,2}",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
@@ -476,6 +482,11 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill 1\\\n2",  # one word: PID 12
         "kill $PID",
         "kill -9 $!",
+        # Bash leaves a mixed numeric and letter sequence literal.
+        "kill {1..a}",
+        "echo # {kill,2}\nkill 3",
+        # A step past Python's int-string limit is no sequence, and must not raise.
+        "echo {a..z.." + "9" * 5000 + "}",
     ],
 )
 def test_other_kill_commands_run(script):
@@ -483,6 +494,27 @@ def test_other_kill_commands_run(script):
         messages, bash = _run_shell(script)
     assert messages == []
     bash.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("protected", "script", "refused"),
+    [
+        # Zero padding is kept: `1{01..02}` is 101 102, not 11 12.
+        ({1, 102}, "kill 1{01..02}", True),
+        ({11}, "kill 1{01..02}", False),
+        # A long sequence keeps the middle pieces of a protected PID.
+        ({1, 42}, "kill {1..300}2", True),
+        ({1, 99}, "kill {1..300}2", False),
+        ({1, 42}, "kill -{1..300}", True),
+        ({1, 42}, "kill {1..300}0", False),
+        ({1, 42}, "kill {1..300}", True),
+    ],
+)
+def test_brace_sequence_words_match_bash(protected, script, refused):
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value=protected):
+        assert (find_self_kill(script) is not None) is refused
 
 
 def test_brace_sequence_command_word_runs_its_first_word():
