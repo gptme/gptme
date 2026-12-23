@@ -931,6 +931,21 @@ _PAYMENT_REASON_RE = re.compile(
 )
 
 
+def _is_uninformative_payment_reason(reason: str) -> bool:
+    """True for a status phrase, a bare machine code, or a null scalar."""
+    text = reason.strip().rstrip(".").strip("'\"")
+    if re.fullmatch(
+        r"(?:402 )?payment required",
+        re.sub(r"\W+", " ", text).strip().lower(),
+    ):
+        return True
+    return bool(
+        re.fullmatch(
+            r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+|none|null|nil", text, re.IGNORECASE
+        )
+    )
+
+
 def _has_provider_error_hint(error_message: str, hints: tuple[str, ...]) -> bool:
     """Match error labels, Responses stream codes, or quoted type/code fields."""
     labels = "|".join(re.escape(hint) for hint in hints)
@@ -974,11 +989,10 @@ def classify_generation_error(error_message: str) -> str:
         # daily limit resets, where to add credits), so prefer it to a guess.
         reason = _PAYMENT_REASON_RE.match(error_message.strip())
         # A bare "Payment Required" (or "402 Payment Required") is the status
-        # phrase, not a reason: repeating it would drop the generic line's guidance.
-        if reason and not re.fullmatch(
-            r"(?:402 )?payment required",
-            re.sub(r"\W+", " ", reason.group(1)).strip().lower(),
-        ):
+        # phrase, and a lone machine code (``insufficient_credits``) or null
+        # scalar (``None``) says nothing a user can act on: repeating either
+        # would drop the generic line's guidance.
+        if reason and not _is_uninformative_payment_reason(reason.group(1)):
             return f"Payment required — {reason.group(1).strip()}"
         return (
             "Payment required — the model account has no credits left. "

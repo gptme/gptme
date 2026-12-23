@@ -4563,6 +4563,12 @@ def test_classify_generation_error_keeps_the_payment_reason(reason):
         "Error code: 402 - <html><head><title>402 Payment Required</title></head>"
         "<body>Payment Required</body></html>",
         "Error code: 402 - Refused <!-- upstream -->",
+        # A bare provider code or a null body is not a reason a user can act on.
+        "Error code: 402 - insufficient_credits",
+        "Error code: 402 - payment_required",
+        "HTTP status: 402: no_subscription.",
+        "Error code: 402 - None",
+        "Error code: 402 - null",
         "Error code: 402 - " + "x" * 401,
     ],
 )
