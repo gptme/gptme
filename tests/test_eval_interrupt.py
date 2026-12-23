@@ -358,6 +358,20 @@ def test_repeated_stop_signals_do_not_cut_worker_cleanup_short(tmp_path):
         process.join()
 
 
+def test_ctrl_c_after_unwinding_does_not_cancel_a_pending_sigterm():
+    """A SIGINT just after the eval unwound must not skip the SIGTERM exit."""
+    import signal
+
+    with (
+        patch.object(eval_run, "_in_eval", False),
+        patch.object(eval_run, "_terminated", True),
+        patch.object(eval_run.os, "_exit", side_effect=SystemExit) as exit_,
+        pytest.raises(SystemExit),
+    ):
+        eval_run._on_worker_sigint(signal.SIGINT, None)
+    exit_.assert_called_once_with(128 + signal.SIGTERM)
+
+
 def test_ctrl_c_during_submission_keeps_finished_results(tmp_path):
     """Ctrl-C while later evals are still being submitted must not skip
     ``write_results``: workers already finished the first one (gptme/gptme#6815).

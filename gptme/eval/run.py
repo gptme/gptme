@@ -169,6 +169,9 @@ def _on_worker_sigint(signum: int, frame) -> None:
         if _unwinding:
             return
         _unwinding = True
+    elif _terminated:
+        # Between the eval unwinding and ``_run_eval_worker`` acting on SIGTERM.
+        os._exit(128 + signal.SIGTERM)
     raise KeyboardInterrupt
 
 
