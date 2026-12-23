@@ -57,6 +57,10 @@ class LogForwarding(NamedTuple):
     # Any: the manager proxy type is not exposed (typeshed: _QueueLike)
     queue: Any
     level: int
+    # Explicit per-logger levels set in the parent (e.g. httpx=WARNING): spawn
+    # and forkserver workers do not inherit them, and the listener replays
+    # records without re-checking the parent's logger levels.
+    logger_levels: dict[str, int] = {}
 
 
 def _configure_worker_logging(
@@ -76,6 +80,8 @@ def _configure_worker_logging(
         root = logging.getLogger()
         root.handlers[:] = [logging.handlers.QueueHandler(log_forwarding.queue)]
         root.setLevel(log_forwarding.level)
+        for name, level in log_forwarding.logger_levels.items():
+            logging.getLogger(name).setLevel(level)
         return
 
     if not cli_logging:
@@ -269,6 +275,9 @@ def run_evals(
         )
     model_results: dict[ModelConfig, dict[str, EvalResult]] = defaultdict(dict)
     parallel = min(n_runs, parallel)
+    # Children that exist before the run belong to the caller (e.g. the
+    # log-forwarding SyncManager); the final sweep must leave them alone.
+    preexisting_children = set(multiprocessing.active_children())
     with ProcessPoolExecutor(parallel) as executor:
         futures = []
         future_to_model_test: dict[Future, tuple[ModelConfig, EvalSpec, Agent]] = {}
@@ -411,6 +420,8 @@ def run_evals(
 
     # Ensure all processes are terminated
     for process in multiprocessing.active_children():
+        if process in preexisting_children:
+            continue
         process.terminate()
         process.join()
 

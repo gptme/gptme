@@ -986,7 +986,12 @@ def _forward_worker_logs() -> Generator[LogForwarding | None, None, None]:
         )
         listener.start()
         try:
-            yield LogForwarding(listener.queue, root.getEffectiveLevel())
+            logger_levels = {
+                name: lg.level
+                for name, lg in logging.root.manager.loggerDict.items()
+                if isinstance(lg, logging.Logger) and lg.level != logging.NOTSET
+            }
+            yield LogForwarding(listener.queue, root.getEffectiveLevel(), logger_levels)
         finally:
             # Drains records already queued before the sentinel, then joins.
             listener.stop()

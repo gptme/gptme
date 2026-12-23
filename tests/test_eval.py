@@ -21,6 +21,7 @@ from gptme.eval.agents import Agent, GPTMe
 from gptme.eval.cost import CostSummary
 from gptme.eval.main import main, resolve_eval_names, results_to_json
 from gptme.eval.run import (
+    LogForwarding,
     ProcessError,
     SyncedDict,
     _write_result_unless_success,
@@ -508,7 +509,7 @@ def test_eval_cli_leaves_root_log_handlers_untouched():
     tests running in the same pytest worker.
     """
     root = logging.getLogger()
-    seen_during_run: list[object] = []
+    seen_during_run: list[tuple[list[logging.Handler], LogForwarding | None]] = []
 
     def fake_run_evals(evals, *args, **kwargs):
         seen_during_run.append((list(root.handlers), kwargs["log_forwarding"]))
@@ -525,7 +526,7 @@ def test_eval_cli_leaves_root_log_handlers_untouched():
         result = runner.invoke(main, ["hello", "--model", "anthropic"])
     assert result.exit_code == 0, result.output
     assert len(seen_during_run) == 1
-    handlers_during, log_forwarding = seen_during_run[0]  # type: ignore[misc]
+    handlers_during, log_forwarding = seen_during_run[0]
     assert handlers_during == handlers_before
     assert log_forwarding is not None
     assert root.handlers == handlers_before
