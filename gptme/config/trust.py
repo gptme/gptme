@@ -62,6 +62,8 @@ _prompts_disabled = False
 _session_decisions: dict[tuple[str, str], bool] = {}
 _session_decisions_lock = threading.RLock()
 _session_decisions_db_sig: tuple | None = None
+# Approvals ``_record`` could not write; they exist only in ``_session_decisions``.
+_unsaved_approvals: set[tuple[str, str]] = set()
 _MAX_DB_FINGERPRINT_BYTES = 1_048_576  # 1 MiB; real trust dbs are tens of KB
 
 
@@ -94,15 +96,35 @@ def _sync_session_decisions() -> tuple:
     that ``_save_db`` could not write exists only here. Clearing it would let
     an older approval in the db (such as a pre-upgrade shell approval) run
     what the user just refused.
+
+    An approval that could not be saved also stays, unless the db now denies
+    it. It was never in the db, so no edit there can revoke it except an
+    explicit denial, and dropping it on any write (including this process's
+    own in-place denial) would withhold what the user approved mid-session.
     """
     global _session_decisions_db_sig
     sig = _db_fingerprint()
     with _session_decisions_lock:
+        # Callers (and tests) may clear ``_session_decisions`` directly.
+        _unsaved_approvals.intersection_update(
+            k for k, v in _session_decisions.items() if v
+        )
         if sig != _session_decisions_db_sig:
+            db = _load_db() if _unsaved_approvals else {}
             for key in [k for k, v in _session_decisions.items() if v]:
+                if key in _unsaved_approvals and not _db_denies(db, key):
+                    continue
                 del _session_decisions[key]
+                _unsaved_approvals.discard(key)
             _session_decisions_db_sig = sig
     return sig
+
+
+def _db_denies(db: dict, cache_key: tuple[str, str]) -> bool:
+    workspaces = db.get("workspaces")
+    entries = workspaces.get(cache_key[0]) if isinstance(workspaces, dict) else None
+    entry = entries.get(cache_key[1]) if isinstance(entries, dict) else None
+    return isinstance(entry, dict) and entry.get("approved") is False
 
 
 def _get_session_decision(cache_key: tuple[str, str]) -> bool | None:
@@ -112,9 +134,14 @@ def _get_session_decision(cache_key: tuple[str, str]) -> bool | None:
 
 
 def _set_session_decision(cache_key: tuple[str, str], decision: bool) -> None:
+    """Cache a decision ``_record`` could not save (or a denial it did save)."""
     with _session_decisions_lock:
         _sync_session_decisions()
         _session_decisions[cache_key] = decision
+        if decision:
+            _unsaved_approvals.add(cache_key)
+        else:
+            _unsaved_approvals.discard(cache_key)
 
 
 def _adopt_saved_approval(cache_key: tuple[str, str], workspace: Path | None) -> bool:
@@ -514,6 +541,7 @@ def _record(shell_hash: str, approved: bool, workspace: Path | None) -> bool:
     # cached approval from the db; denials survive that.
     with _session_decisions_lock:
         _session_decisions.pop((ws_key, shell_hash), None)
+        _unsaved_approvals.discard((ws_key, shell_hash))
     return saved
 
 
