@@ -567,7 +567,7 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
     if workspace:
         try:
             workspace_abs = resolve_path(workspace)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             workspace_abs = None
     files: Counter[Path] = Counter()
     for msg in msgs:

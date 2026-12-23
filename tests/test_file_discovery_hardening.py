@@ -247,6 +247,7 @@ class TestActiveContextHookHardening:
         )
         assert res.returncode == 0, res.stderr
 
+    @requires_symlinks
     def test_unreadable_selected_file_is_skipped_not_fatal(self, tmp_path: Path):
         if os.geteuid() == 0:
             pytest.skip("root bypasses chmod 000")
