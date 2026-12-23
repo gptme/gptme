@@ -156,3 +156,48 @@ def test_unsupported_set_session_model_is_visible_only_mid_session(
     levels = {r.levelname for r in caplog.records if "set_session_model" in r.message}
     assert levels == {level}
     assert applied is False
+
+
+def test_unsupported_start_model_is_not_recorded_as_applied(monkeypatch, caplog):
+    """A start-time model the client could not apply must not count as applied.
+
+    Otherwise a later switch back to that model is skipped silently, and the
+    agent keeps whatever model it resolved itself.
+    """
+    import asyncio
+    import logging
+
+    import gptme.server.acp_session_runtime as rt_mod
+    from gptme.server.acp_session_runtime import AcpSessionRuntime
+
+    class _NoSwitchClient(_Client):
+        async def set_session_model(self, session_id: str, model_id: str) -> None:
+            self.set_model_calls.append((session_id, model_id))
+            raise NotImplementedError
+
+    monkeypatch.setattr(rt_mod, "GptmeAcpClient", _NoSwitchClient)
+    runtime = AcpSessionRuntime(workspace=".", model="openai/gpt-4o")
+
+    async def _run() -> None:
+        await runtime.start()
+        # Switch away and back; both must be attempted, none skipped.
+        for model in ("openai/gpt-4o-mini", "openai/gpt-4o", "openai/gpt-4o"):
+            runtime.model = model
+            await runtime.prompt("hi")
+
+    try:
+        with caplog.at_level(
+            logging.WARNING, logger="gptme.server.acp_session_runtime"
+        ):
+            asyncio.run(_run())
+    finally:
+        runtime.terminate_subprocess_sync(timeout=1.0)
+        runtime._stop_loop()
+
+    assert runtime._session_model is None
+    warned = [
+        r.getMessage() for r in caplog.records if "set_session_model" in r.getMessage()
+    ]
+    # One warning per requested model change (-mini, then back to gpt-4o); the
+    # repeated gpt-4o turn does not warn again.
+    assert len(warned) == 2, warned
