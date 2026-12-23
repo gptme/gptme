@@ -384,6 +384,13 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "k{i,}ll 2",
         "/bin/{kill,x} 2",
         # Brace expansion in the targets.
+        # A repeated word still counts: `kill -s 2 2` signals PID 2 (6861 review).
+        "kill -s {2,2}",
+        # A heredoc apostrophe or a comment is not a quote; a `$(...)` body expands.
+        "cat <<EOF\ndon't\nEOF\nkill {1,2}",
+        "# don't\nkill {1,2}",
+        "echo $(kill {1,2})",
+        'x="$(kill {1,2})"',
         "kill {1,2}",
         "kill {0..9}",
         "kill -- {-3..-1}",
@@ -412,7 +419,6 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill {$(echo 3),2}",
         "kill {`echo 3`,2}",
         "kill {${X:-a b},2}",
-        "echo " + "{,x}" * 30 + "; kill {1,2}",
         "echo ok # it's fine\nkill {1,2}",
     ],
 )
@@ -488,6 +494,10 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "ls *.py",
         "find . -exec echo {} \\;",
         "echo ${X,,}",
+        # A quoted word is never split around an expansion: it is PID 123.
+        'kill "1${X}23"',
+        "kill -s {3,3}",
+        "cat <<EOF\ndon't\nEOF\nkill {3,4}",
         "kill 1\\\n2",  # one word: PID 12
         "kill $PID",
         "kill -9 $!",
@@ -530,6 +540,7 @@ def test_brace_sequence_words_match_bash(protected, script, refused):
     "script",
     [
         "echo " + "{a,b}" * 13,
+        "echo " + "{,x}" * 30,  # 2**30 words, repeats kept
         "echo {a..z}{a..z}{a..z}",
         "{kill,2}" + "{a,b}" * 13,
     ],

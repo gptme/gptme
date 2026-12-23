@@ -621,6 +621,8 @@ def _has_expansion(node: Node) -> bool:
 
 # Stands in for an unresolved expansion while the literal parts are decoded.
 _HOLE = "\x00"
+# The same inside a double-quoted string: it never splits the word.
+_QHOLE = "\x01"
 
 
 def _shlex_literal(node: Node, hole: str | None) -> list[str]:
@@ -634,16 +636,18 @@ def _shlex_literal(node: Node, hole: str | None) -> list[str]:
 
     raw = node.text or b""
     edits: list[tuple[int, int, bytes]] = []
-    stack = [node]
+    stack = [(node, False)]
     while stack:
-        n = stack.pop()
+        n, quoted = stack.pop()
         if hole is not None and n.type in _EXPANSION_TYPES:
-            edits.append((n.start_byte, n.end_byte, hole.encode()))
+            edits.append(
+                (n.start_byte, n.end_byte, (_QHOLE if quoted else hole).encode())
+            )
         elif n.type == "ansi_c_string":
             body = (n.text or b"").decode(errors="surrogateescape")[2:-1]
-            quoted = shlex.quote(_decode_ansi_c(body))
+            spelled = shlex.quote(_decode_ansi_c(body))
             edits.append(
-                (n.start_byte, n.end_byte, quoted.encode(errors="surrogateescape"))
+                (n.start_byte, n.end_byte, spelled.encode(errors="surrogateescape"))
             )
         else:
             kids = n.children
@@ -657,7 +661,7 @@ def _shlex_literal(node: Node, hole: str | None) -> list[str]:
                     and c.end_byte == nxt.start_byte
                 ):
                     edits.append((c.start_byte, c.end_byte, b""))
-            stack.extend(kids)
+            stack.extend((k, quoted or n.type == "string") for k in kids)
     for start, end, replacement in sorted(edits, reverse=True):
         offset = node.start_byte
         raw = raw[: start - offset] + replacement + raw[end - offset :]
@@ -680,7 +684,10 @@ def _decode_word(node: Node) -> str:
         except ValueError:
             return word
         if len(parts) == 1:
-            word.alternatives = (parts[0].replace(_HOLE, ""), *parts[0].split(_HOLE))
+            # An unquoted hole can split the word, so each literal piece may be
+            # a word of its own; a quoted one never does (`"1${X}23"` is 123).
+            text = parts[0].replace(_QHOLE, "")
+            word.alternatives = (text.replace(_HOLE, ""), *text.split(_HOLE))
         return word
     try:
         parts = _shlex_literal(node, None)
@@ -709,7 +716,7 @@ def _skip_quoted(cmd: str, i: int) -> int:
         return i + 2
     if ch == "`":
         end = cmd.find("`", i + 1)
-        return len(cmd) if end < 0 else end + 1
+        return i if end < 0 else end + 1
     if ch == "$" and cmd[i + 1 : i + 2] in ("(", "{"):
         close = ")" if cmd[i + 1] == "(" else "}"
         j = i + 2
@@ -724,7 +731,9 @@ def _skip_quoted(cmd: str, i: int) -> int:
         j = i + (2 if ansi else 1)
         while j < len(cmd) and cmd[j] != quote:
             j += 2 if escapes and cmd[j] == "\\" else 1
-        return j + 1
+        # No closing quote (an apostrophe in prose): bash would not read a quoted
+        # span either, so treat the character as a literal.
+        return i if j >= len(cmd) else j + 1
     return i
 
 
@@ -748,7 +757,8 @@ def _brace_sequence(body: str, protected: _Protected) -> list[str] | None:
                         for j in range(i + 1, len(digits) + 1):
                             piece = int(digits[i:j])
                             keep |= {v for v in (piece, -piece) if v in vals}
-                return [f"{v:0{width}d}" for v in sorted(keep)]
+                # Keep bash's order: `kill -{300..0}` reads `-300` first.
+                return [f"{v:0{width}d}" for v in sorted(keep, reverse=lo > hi)]
             return [f"{v:0{width}d}" for v in vals]
         # Bash only reads `{a..e}` as a character sequence when neither end is a digit.
         if m := re.fullmatch(r"([^\\\d])\.\.([^\\\d])(?:\.\.([-+]?\d+))?", body):
@@ -803,15 +813,16 @@ class _BraceOverflow(Exception):
 def _product(
     heads: list[str], mids: list[str], tails: list[str] | None = None
 ) -> list[str]:
-    """Distinct ``head + mid [+ tail]`` words; raises ``_BraceOverflow`` early."""
-    out: dict[str, None] = {}
+    """``head + mid [+ tail]`` words, repeats kept (``kill -s {2,2}`` signals PID
+    2); raises ``_BraceOverflow`` early."""
+    out: list[str] = []
     for h in heads:
         for m in mids:
             for t in tails or [""]:
-                out[h + m + t] = None
+                out.append(h + m + t)
                 if len(out) > _BRACE_WORD_MAX:
                     raise _BraceOverflow
-    return list(out)
+    return out
 
 
 # Brace expressions nested deeper than this stay literal (and recursion stays bounded).
@@ -835,13 +846,11 @@ def _expand_word(word: str, protected: _Protected, depth: int = 0) -> list[str]:
             found = _brace_parts(word, i, protected)
             if found is not None:
                 close, parts = found
-                alts = list(
-                    dict.fromkeys(
-                        w
-                        for part in parts
-                        for w in _expand_word(part, protected, depth + 1)
-                    )
-                )
+                alts = [
+                    w
+                    for part in parts
+                    for w in _expand_word(part, protected, depth + 1)
+                ]
                 if len(alts) > _BRACE_WORD_MAX:
                     raise _BraceOverflow
                 words = _product(words, [word[done:i]], alts)
@@ -917,13 +926,26 @@ def _command_words(node: Node, src: bytes) -> list[str]:
     return words
 
 
-def _find_self_kill_in(cmd: str, protected: _Protected) -> str | None:
+def _find_self_kill_in(cmd: str, protected: _Protected, depth: int = 0) -> str | None:
     from .shell import _parse_bash
 
     src = cmd.encode(errors="surrogateescape")
     stack = [_parse_bash(src)]
     while stack:
         node = stack.pop()
+        # A leading brace (`{kill,2}`) does not parse as a command: it is an ERROR.
+        if node.type in ("command", "ERROR"):
+            # Braces expand per command, before the command is read: `{kill,2}`
+            # is `kill 2`. Doing it per parsed command (not over the script text)
+            # keeps heredoc bodies, comments and `$(...)` bodies out of the
+            # quote scan: each command inside a substitution is visited below.
+            text = (node.text or b"").decode(errors="surrogateescape")
+            if depth < _BRACE_DEPTH_MAX and "{" in text:
+                expanded = _expand_braces(text, protected)
+                if expanded != text and (
+                    found := _find_self_kill_in(expanded, protected, depth + 1)
+                ):
+                    return found
         if node.type == "command":
             words = _command_words(node, src)
             stripped = _strip_wrappers(words)
@@ -963,17 +985,12 @@ def find_self_kill(cmd: str) -> str | None:
     # macOS each ancestor costs a `ps` call, and the prefilter now lets every
     # glob or brace through.
     protected: _Protected = functools.cache(protected_pids)
-    found = _find_self_kill_in(cmd, protected)
-    if found is None and "{" in cmd:
-        try:
-            expanded = _expand_braces(cmd, protected)
-        except _BraceOverflow:
-            return (
-                "Not run: a brace expression in this script expands to more than "
-                f"{_BRACE_WORD_MAX} words, too many to check for a `kill` of gptme "
-                "itself. Split it into smaller expressions. No part of this script "
-                "was run."
-            )
-        if expanded != cmd:
-            found = _find_self_kill_in(expanded, protected)
-    return found
+    try:
+        return _find_self_kill_in(cmd, protected)
+    except _BraceOverflow:
+        return (
+            "Not run: a brace expression in this script expands to more than "
+            f"{_BRACE_WORD_MAX} words, too many to check for a `kill` of gptme "
+            "itself. Split it into smaller expressions. No part of this script "
+            "was run."
+        )
