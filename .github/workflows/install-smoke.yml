@@ -26,11 +26,12 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         method: [pipx, uv]
     env:
-      # A first-time user has no provider configured.
+      # A first-time user has no provider configured. PYTHONUTF8 is deliberately
+      # not set: a new Windows user does not have UTF-8 mode, and forcing it
+      # would hide the cp1252 crashes this job exists to catch.
       OPENAI_API_KEY: ""
       ANTHROPIC_API_KEY: ""
       OPENROUTER_API_KEY: ""
-      PYTHONUTF8: "1"
     defaults:
       run:
         shell: bash
