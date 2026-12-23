@@ -30,6 +30,7 @@ import {
   removeMessage,
   replaceLog,
   updateBranches,
+  selectBranch,
   setCurrentBranch,
   initConversation,
   selectedConversation$,
@@ -1092,8 +1093,7 @@ export function useConversation(conversationId: string, serverId?: string) {
             },
             onConversationEdited: (data) => {
               updateBranches(conversationId, data.branches);
-              // Reset to main branch (setCurrentBranch also replaces data.log)
-              setCurrentBranch(conversationId, 'main');
+              setCurrentBranch(conversationId, 'main'); // also replaces data.log
             },
           })
           .catch((err) => {
@@ -1913,7 +1913,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   };
 
   const switchBranch = (branchName: string) => {
-    setCurrentBranch(conversationId, branchName);
+    selectBranch(conversationId, branchName);
   };
 
   // Re-attempt loading the conversation after a load failure. Bumping the nonce
