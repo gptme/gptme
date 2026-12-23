@@ -37,7 +37,12 @@ _LEGAL_PID_RE = re.compile(r"[ \t\n\v\f\r]*([-+]?[0-9]+)[ \t\n\v\f\r]*")
 def _legal_pid(word: str) -> int | None:
     """Parse a ``kill`` target the way bash's ``legal_number()`` does."""
     match = _LEGAL_PID_RE.fullmatch(word)
-    return int(match.group(1)) if match else None
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except ValueError:  # beyond sys.set_int_max_str_digits; bash overflows too
+        return None
 
 
 def _proc_ppid(pid: int) -> int | None:
@@ -197,6 +202,15 @@ def _effective_signal(args: list[str]) -> str | None:
         if arg == "--signal" or arg.startswith("--signal="):
             if signal is not None:
                 break
+        # After a selection every other dash word (`--bogus`, `-KILL`) is a bad
+        # operand that ends option parsing: `kill -9 --bogus -s 0 2` sends KILL.
+        if (
+            signal is not None
+            and arg.startswith("-")
+            and arg not in _KILL_VALUE_OPTS
+            and arg not in _KILL_LIST_OPTS
+        ):
+            break
         if arg in _KILL_VALUE_OPTS:
             if i + 1 >= len(args):
                 break

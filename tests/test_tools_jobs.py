@@ -238,6 +238,8 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill -9 --signal 0 2",
         "kill -s 9 --signal=0 2",
         "kill -KILL --signal=0 2",
+        "kill -9 --bogus -s 0 2",
+        "kill -KILL -TERM -s 0 2",
         "kill -TERM --signal 0 2",
         "kill -SIGKILL --signal=0 2",
         "kill -n 0 -n 9 2",
@@ -333,6 +335,14 @@ def test_non_ascii_whitespace_target_does_not_raise_in_the_guard():
 
     with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
         assert find_self_kill("kill $'\\x1c2' || true") is None
+
+
+def test_oversized_digit_target_does_not_raise_in_the_guard():
+    """A digit string past Python's int limit overflows bash too: not a PID."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert find_self_kill("kill " + "9" * 5000 + " || true") is None
 
 
 def test_protected_pids_cover_self_ancestors_and_init():
