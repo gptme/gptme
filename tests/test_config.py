@@ -4842,6 +4842,15 @@ def test_project_invalid_top_level_system_is_ignored_not_fatal(caplog):
     assert "Invalid top-level system" in caplog.text
 
 
+def test_project_invalid_top_level_system_keeps_inherited_system_on_merge():
+    """An ignored bad ``system`` in the override layer must not reset the base's
+    valid ``system`` (review finding on the "ignored" warning)."""
+    base = ProjectConfig.from_dict({"system": "short"})
+    override = ProjectConfig.from_dict({"system": "compact"})
+    assert base.system == "short"
+    assert base.merge(override).system == "short"
+
+
 def test_project_null_mcp_flag_in_local_layer_inherits(tmp_path):
     """A JSON null never comes from TOML, but the layer helper must not disable."""
     from gptme.config.models import _disable_malformed_mcp_flags

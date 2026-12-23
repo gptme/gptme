@@ -1211,6 +1211,9 @@ class ProjectConfig:
                     f"Invalid top-level system {system!r} in project config (ignored)"
                 )
                 system = None
+                # An ignored value declares nothing, so it must not clear the
+                # ``system`` inherited from a lower layer on merge.
+                explicit_fields = explicit_fields - {"system"}
             base_prompt = _require_str(
                 "base_prompt", config_data.pop("base_prompt", None)
             )
