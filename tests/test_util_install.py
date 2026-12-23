@@ -273,6 +273,7 @@ def test_commands_when_run_with_uvx(monkeypatch):
     """uvx runs from uv's cache: there is no installed tool to upgrade or add to."""
     monkeypatch.delenv("PIPX_HOME", raising=False)
     monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
+    monkeypatch.setattr("gptme.info.get_complete_extras", list)
     assert get_upgrade_command() == "uvx gptme@latest"
     assert get_extras_install_command("server") == 'uvx --from "gptme[server]" gptme'
     # The download must not go through this Python: it never gets Playwright.
@@ -281,6 +282,18 @@ def test_commands_when_run_with_uvx(monkeypatch):
         'uvx --from "gptme[browser]" python -m playwright install chromium-headless-shell'
     )
     assert start.startswith('uvx --from "gptme[browser]" gptme  #')
+
+
+def test_uvx_commands_keep_the_extras_in_use(monkeypatch):
+    """`uvx --from` starts from nothing: an extra that isn't named is gone."""
+    monkeypatch.delenv("PIPX_HOME", raising=False)
+    monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
+    monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["server", "tui"])
+    assert (
+        get_extras_install_command("browser")
+        == 'uvx --from "gptme[browser,server,tui]" gptme'
+    )
+    assert get_upgrade_command() == 'uvx --from "gptme[server,tui]@latest" gptme'
 
 
 def test_browser_setup_after_an_install(installed_with):
