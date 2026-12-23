@@ -1367,7 +1367,10 @@ class ShellSession:
                     except BlockingIOError:
                         break
                 os.set_blocking(self.stderr_fd, True)
-            except OSError:
+            except (
+                OSError,
+                AttributeError,
+            ):  # set_blocking on pipes needs 3.12+ on Windows
                 pass
         else:
             assert select is not None
@@ -1564,7 +1567,10 @@ class ShellSession:
         def read_stream(fd: int, queue: Queue[str]) -> None:
             try:
                 os.set_blocking(fd, False)
-            except OSError:
+            except (
+                OSError,
+                AttributeError,
+            ):  # set_blocking on pipes needs 3.12+ on Windows
                 pass
             # A background process can keep a pipe continuously readable, so
             # `os.read` never raises BlockingIOError and a stop_event check only

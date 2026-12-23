@@ -2969,6 +2969,42 @@ def test_windows_reader_restarts_after_shell_eof(monkeypatch):
     restart.assert_called_once_with()
 
 
+def test_windows_reader_without_pipe_set_blocking(monkeypatch):
+    """Python < 3.12 on Windows has no pipe os.set_blocking (AttributeError)."""
+    shell = _mock_windows_eof_shell(monkeypatch)
+    shell.process.wait.return_value = 3
+    monkeypatch.setattr(
+        shell.__class__.__module__
+        and __import__("gptme.tools.shell", fromlist=["os"]).os,
+        "set_blocking",
+        Mock(side_effect=AttributeError("set_blocking")),
+    )
+
+    import threading
+
+    thread_errors: list = []
+    monkeypatch.setattr(threading, "excepthook", thread_errors.append)
+
+    with patch.object(shell, "restart"):
+        rc, _stdout, stderr = shell._read_output_windows(
+            "exit 3",
+            False,
+            [],
+            [],
+            None,
+            False,
+            "START_123",
+            "END_OF_COMMAND_OUTPUT",
+            None,
+            20.0,
+        )
+
+    assert rc == 3
+    assert "shell exited" in stderr
+    # The reader threads must survive set_blocking being unavailable.
+    assert not thread_errors
+
+
 def test_windows_reader_does_not_replace_unreaped_shell(monkeypatch):
     """Windows EOF must retain an old process that cannot be reaped."""
     shell = _mock_windows_eof_shell(monkeypatch)
