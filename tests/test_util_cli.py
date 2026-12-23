@@ -2228,7 +2228,9 @@ def test_models_startup_noise_goes_to_stderr(
 
     monkeypatch.setattr(
         "gptme.init.get_config",
-        lambda: SimpleNamespace(get_plugin_config=lambda: (None, None)),
+        lambda: SimpleNamespace(
+            get_plugin_config=lambda: (None, None), plugins_disabled=lambda: False
+        ),
     )
     monkeypatch.setattr(registry, "discover_entrypoint_plugins", noisy_discover)
     monkeypatch.setattr(registry, "_discover_legacy_provider_plugins", lambda: [])
