@@ -67,6 +67,9 @@ jobs:
         # the tool blocks below come back as the assistant's tool calls and run
         # for real. --no-stream, because streaming stops at the first tool call.
         timeout-minutes: 3
+        # Published 0.39.0 cannot run shell commands on Windows, and a PR cannot
+        # change what is on PyPI. Report it on PR runs; the nightly run fails.
+        continue-on-error: ${{ github.event_name == 'pull_request' && matrix.os == 'windows-latest' }}
         run: |
           cd "$(mktemp -d)"
           prompt=$(cat <<'PROMPT'
