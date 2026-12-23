@@ -4851,10 +4851,24 @@ def test_project_invalid_top_level_system_keeps_inherited_system_on_merge():
     assert base.merge(override).system == "short"
 
 
-def test_project_null_mcp_flag_in_local_layer_inherits(tmp_path):
-    """A JSON null never comes from TOML, but the layer helper must not disable."""
+def test_project_from_dict_leaves_callers_nested_tables_untouched():
+    """The nulls are dropped from a copy: a caller that kept a reference to the
+    ``mcp``/``hooks`` tables it passed still sees what it wrote."""
+    mcp = {"enabled": None, "servers": None}
+    hooks = {"scripts": None}
+    ProjectConfig.from_dict({"mcp": mcp, "hooks": hooks})
+    assert mcp == {"enabled": None, "servers": None}
+    assert hooks == {"scripts": None}
+
+
+def test_malformed_mcp_flag_helper_still_disables_a_null_flag(tmp_path, caplog):
+    """The shared helper also reads saved chat configs, where a null flag has
+    always meant a warning and ``false``. Null-as-omitted is a project-config
+    rule and lives in ``ProjectConfig.from_dict`` only."""
     from gptme.config.models import _disable_malformed_mcp_flags
 
     mcp = {"enabled": None, "auto_start": "yes"}
-    _disable_malformed_mcp_flags(mcp, tmp_path / "gptme.local.toml")
-    assert mcp == {"auto_start": False}
+    with caplog.at_level(logging.WARNING):
+        _disable_malformed_mcp_flags(mcp, tmp_path / "config.toml")
+    assert mcp == {"enabled": False, "auto_start": False}
+    assert "must be true or false" in caplog.text

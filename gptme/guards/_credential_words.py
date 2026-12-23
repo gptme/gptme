@@ -42,11 +42,33 @@ def _glued_descriptors(node: "Node") -> list[tuple[int, int]]:
 
 def _hoisted_words(redirects: list["Node"]) -> list[str]:
     """Argv words tree-sitter folded into a hoisted redirect (`bash 2>&1 -c env`)."""
-    text = b" ".join(c.text or b"" for c in hoisted_operands(redirects)).decode()
+    operands = hoisted_operands(redirects)
+    text = b" ".join(_unescape_double_quotes(c) for c in operands).decode()
     try:
         return shlex.split(text)
     except ValueError:
         return text.split()
+
+
+def _unescape_double_quotes(node: "Node") -> bytes:
+    """`node`'s source with the edits of `double_quote_edits` applied."""
+    text = node.text or b""
+    edits = double_quote_edits(node, [], node.start_byte)
+    for span_start, span_end, replacement in sorted(edits, reverse=True):
+        offset = node.start_byte
+        text = text[: span_start - offset] + replacement + text[span_end - offset :]
+    return text
+
+
+def argument_word(node: "Node") -> str:
+    """The first word of `node`'s source, read as `_split_words` reads it.
+
+    Callers that key a table by an argument's raw text and look it up with a
+    word from `_split_words` need both spelled alike: plain `shlex.split` keeps
+    the backslash in `".e\\<newline>nv"` that `_split_words` drops. Raises
+    `ValueError`/`IndexError` as `shlex.split(...)[0]` does.
+    """
+    return shlex.split(_unescape_double_quotes(node).decode())[0]
 
 
 def _words(node: "Node") -> list[str]:
@@ -76,7 +98,8 @@ def _split_words(node: "Node") -> list[str] | None:
         except ValueError:
             return None
 
-    words = split([(s, e, b"") for s, e in removed])
+    base = [(s, e, b"") for s, e in removed] + double_quote_edits(node, removed, start)
+    words = split(base)
     if words is not None:
         return words
     # shlex does not know `$'...'`, where `\\'` is a quote character rather
@@ -85,7 +108,57 @@ def _split_words(node: "Node") -> list[str] | None:
         ansi_edits = ansi_c_edits(node, removed, start)
     except _UnsplittableWord:
         return None
-    return split([(s, e, b"") for s, e in removed] + ansi_edits)
+    return split(base + ansi_edits)
+
+
+# Inside double quotes bash drops a backslash before `$`, a backtick, `"`, `\`
+# and a newline (the newline goes too). POSIX shlex handles `"` and `\` but
+# keeps the backslash before the others.
+_DQ_DROP_BACKSLASH = frozenset(b"$`")
+
+
+def double_quote_edits(
+    node: "Node", removed: list[tuple[int, int]], start: int
+) -> list[tuple[int, int, bytes]]:
+    """Edits that remove the backslashes bash removes inside `"..."` in `node`.
+
+    shlex keeps `\\$` in `"echo \\$KEY"`, so a nested `-c` script would read
+    an escaped dollar where bash hands the inner shell `echo $KEY`. Removing a
+    backslash can only reveal an expansion, never hide one, so this fails
+    closed for shells (csh) where the backslash would not escape at all.
+    Spans are filtered as in `ansi_c_edits`.
+    """
+    edits = []
+    for content in _double_quoted_contents(node):
+        if content.start_byte < start:
+            continue
+        if any(s <= content.start_byte and content.end_byte <= e for s, e in removed):
+            continue
+        text = content.text or b""
+        i = 0
+        while i < len(text) - 1:
+            if text[i] != ord("\\"):
+                i += 1
+                continue
+            at = content.start_byte + i
+            if text[i + 1] == ord("\n"):
+                edits.append((at, at + 2, b""))
+            elif text[i + 1] in _DQ_DROP_BACKSLASH:
+                edits.append((at, at + 1, b""))
+            i += 2
+    return edits
+
+
+def _double_quoted_contents(node: "Node") -> list["Node"]:
+    """The literal text runs of every `"..."` string inside `node`."""
+    found, pending = [], list(node.children)
+    while pending:
+        child = pending.pop()
+        parent = child.parent
+        if child.type == "string_content" and parent and parent.type == "string":
+            found.append(child)
+        pending.extend(child.children)
+    return found
 
 
 _ANSI_C_ESCAPES = {

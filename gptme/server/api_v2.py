@@ -597,6 +597,24 @@ def _get_optional_string_list_field(
     return value
 
 
+_BAD_FILE_PATH_ERROR = "File paths must not contain NUL bytes or unencodable characters"
+
+
+def _is_unresolvable_path_str(f_str: str) -> bool:
+    """True if ``Path(f_str).resolve()`` would raise ``ValueError`` (not ``OSError``).
+
+    A NUL byte raises "embedded null byte"; a lone surrogate (JSON ``"\\ud800"``)
+    raises ``UnicodeEncodeError`` from ``os.lstat``. Both are a 500 unless screened.
+    """
+    if "\x00" in f_str:
+        return True
+    try:
+        os.fsencode(f_str)
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
 def _validate_message_file_references(
     files: list[str],
     workspace: Path,
@@ -619,6 +637,8 @@ def _validate_message_file_references(
         if keep and f_str in keep:
             file_paths.append(keep[f_str])
             continue
+        if _is_unresolvable_path_str(f_str):
+            return flask.jsonify({"error": _BAD_FILE_PATH_ERROR}), 400
         if is_uri(f_str):
             uri = parse_file_reference(f_str)
             assert isinstance(uri, URI)
@@ -645,7 +665,15 @@ def _validate_message_file_references(
         if logdir is not None and f.parts[:1] == ("attachments",):
             attachments_root = (logdir / "attachments").resolve()
             uploaded = (logdir / f).resolve()
-            if uploaded.is_relative_to(attachments_root) and uploaded.is_file():
+            try:
+                is_upload = (
+                    uploaded.is_relative_to(attachments_root) and uploaded.is_file()
+                )
+            except OSError:
+                # Python <3.14 Path.is_file() re-raises ENAMETOOLONG for an
+                # over-long component; treat that as "not an upload".
+                is_upload = False
+            if is_upload:
                 file_paths.append(uploaded)
                 continue
 
@@ -2848,6 +2876,10 @@ def api_conversation_put(conversation_id: str):
             return flask.jsonify(
                 {"error": "Message 'files' must be a list of strings"}
             ), 400
+        # Reject before the conversation lock, which allocates a per-id entry:
+        # a NUL or lone surrogate makes path resolution raise: a 500 (#6844).
+        if any(_is_unresolvable_path_str(f) for f in files_raw):
+            return flask.jsonify({"error": _BAD_FILE_PATH_ERROR}), 400
         validated_msgs.append(
             (cast(_RoleType, msg["role"]), msg["content"], ts, files_raw)
         )

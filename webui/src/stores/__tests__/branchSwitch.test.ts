@@ -5,6 +5,8 @@ import {
   setCurrentBranch,
   selectBranch,
   addMessage,
+  setMessageStatus,
+  removeMessage,
 } from '@/stores/conversations';
 import type { Message } from '@/types/conversation';
 
@@ -77,5 +79,39 @@ describe('branch switching keeps messages added after load (gptme#6148)', () => 
     conversations$.get('c6')!.data.log[1].content.set('X [INTERRUPTED]');
     expect(contents(conversations$.get('c6')!.data.log.get())).toEqual(['A', 'X [INTERRUPTED]']);
     expect(contents(conversations$.get('c6')!.data.branches.get()!.backup)).toEqual(['A', 'X']);
+  });
+});
+
+describe('status and removal writers return to main first (gptme#6800)', () => {
+  // hasLiveLogWrites() is a proxy for "something may still write to data.log".
+  // The writers must not depend on it being complete: a write that lands while
+  // a backup is shown would look its row up in the wrong branch and be lost.
+  const pending = m('user', 'P', '2026-01-01T00:01:00Z');
+
+  function loadWithBackupShown(id: string) {
+    load(id);
+    addMessage(id, { ...pending, _status: 'pending' });
+    // Settle the turn so the branch switch is allowed, then re-arm a late write.
+    setMessageStatus(id, pending.timestamp!, 'sent');
+    setCurrentBranch(id, 'backup');
+    expect(conversations$.get(id)!.currentBranch.get()).toBe('backup');
+  }
+
+  it('setMessageStatus shows main and updates the main row', () => {
+    loadWithBackupShown('w1');
+    setMessageStatus('w1', pending.timestamp!, 'failed', 'boom');
+    const conv = conversations$.get('w1')!;
+    expect(conv.currentBranch.get()).toBe('main');
+    const row = conv.data.log.get().find((x) => x.timestamp === pending.timestamp);
+    expect(row?._status).toBe('failed');
+    expect(row?._error).toBe('boom');
+  });
+
+  it('removeMessage shows main and removes the main row', () => {
+    loadWithBackupShown('w2');
+    removeMessage('w2', pending.timestamp!);
+    const conv = conversations$.get('w2')!;
+    expect(conv.currentBranch.get()).toBe('main');
+    expect(contents(conv.data.log.get())).toEqual(['A', 'B']);
   });
 });

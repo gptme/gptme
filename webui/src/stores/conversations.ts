@@ -297,6 +297,9 @@ export function setMessageStatus(
 ) {
   const conv = conversations$.get(id);
   if (!conv) return;
+  // Rows are looked up in the shown log, and live rows belong to main. Do not
+  // rely on hasLiveLogWrites() having kept the user off a backup branch.
+  showMainForLiveEvent(id);
   const log = conv.data.log.get();
   // Find the message by timestamp (searching from end since it's usually the latest)
   for (let i = log.length - 1; i >= 0; i--) {
@@ -314,6 +317,7 @@ export function setMessageStatus(
 export function removeMessage(id: string, timestamp: string) {
   const conv = conversations$.get(id);
   if (!conv) return;
+  showMainForLiveEvent(id); // same reason as setMessageStatus
   const log = conv.data.log.get();
   const idx = log.findIndex((m) => m.timestamp === timestamp);
   if (idx !== -1) {
