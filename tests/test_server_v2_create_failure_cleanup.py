@@ -88,6 +88,39 @@ def test_create_holds_the_conversation_lock_until_saved(client, monkeypatch):
     assert held_by_other_thread == [True]
 
 
+def test_failed_create_drops_a_cached_listing(client, monkeypatch):
+    """A list request can cache the logdir between the log write and the failure,
+    so the failed id must be invalidated out of the conversations cache."""
+    conversation_id = "hunt2a11-put-cache"
+    real_save = ChatConfig.save
+
+    def save(self, *args, **kwargs):
+        # The log exists on disk here; a concurrent client lists and caches it.
+        listed: list[list[str]] = []
+
+        def list_concurrently() -> None:
+            with client.application.test_client() as other:
+                r = other.get("/api/v2/conversations?paginated=1")
+                listed.append([c["id"] for c in r.get_json()["conversations"]])
+
+        t = threading.Thread(target=list_concurrently)
+        t.start()
+        t.join()
+        assert conversation_id in listed[0], listed
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(ChatConfig, "save", save)
+    assert (
+        client.put(f"/api/v2/conversations/{conversation_id}", json={}).status_code
+        == 500
+    )
+    monkeypatch.setattr(ChatConfig, "save", real_save)
+
+    listing = client.get("/api/v2/conversations?paginated=1")
+    ids = [c["id"] for c in listing.get_json()["conversations"]]
+    assert conversation_id not in ids, ids
+
+
 def test_failed_create_releases_the_log_file_lock(client, monkeypatch):
     """On Windows an open ``.lock`` makes the cleanup rmtree a silent no-op, so the
     logdir would stay and every retry would 409. Assert the lock is released

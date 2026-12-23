@@ -3020,6 +3020,10 @@ def api_conversation_put(conversation_id: str):
             chat_config.save()
         except BaseException:
             shutil.rmtree(logdir, ignore_errors=True)
+            # A concurrent list request can have cached the logdir between the
+            # write above and this cleanup; drop it so the failed id does not
+            # keep showing up as a conversation.
+            _invalidate_conversations_cache()
             raise
 
     # Create a session for this conversation
