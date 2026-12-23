@@ -583,6 +583,13 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
                 resolved = resolve_path(candidate)
             except (OSError, ValueError):
                 continue
+            # Python >= 3.13 resolves a symlink loop without raising; stat reports
+            # it. A missing file or other stat failure keeps the entry.
+            try:
+                resolved.stat()
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    continue
             files[resolved] += 1
 
     if files:

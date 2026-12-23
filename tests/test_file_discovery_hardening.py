@@ -49,6 +49,20 @@ class TestGetMentionedFilesHardening:
         assert loop_a not in res
 
     @requires_symlinks
+    def test_symlink_loop_skipped_and_missing_file_kept(self, tmp_path: Path):
+        # Python >= 3.13 resolves a loop without raising; it must still be dropped.
+        loop_a = tmp_path / "loop_a"
+        loop_b = tmp_path / "loop_b"
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+        missing = tmp_path / "gone.py"
+
+        res = get_mentioned_files(
+            [Message("user", "hi", files=[loop_a, loop_b, missing])], tmp_path
+        )
+        assert set(res) == {missing.resolve()}
+
+    @requires_symlinks
     def test_symlink_loop_workspace_does_not_crash(self, tmp_path: Path):
         good = tmp_path / "good.py"
         good.write_text("x = 1\n")
@@ -153,9 +167,9 @@ class TestFileItemHardening:
         pdf.write_bytes(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")
         assert FileItem(pdf).content == "<.pdf file>"
 
-        nul_bin = tmp_path / "data.bin"
+        nul_bin = tmp_path / "data.txt"
         nul_bin.write_bytes(b"HEADER\x00\x01\x02PAYLOAD")
-        assert FileItem(nul_bin).content == "<.bin file>"
+        assert FileItem(nul_bin).content == "<.txt file>"
 
 
 class TestActiveContextHookHardening:
@@ -241,7 +255,7 @@ class TestActiveContextHookHardening:
         png.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x80\xff\xfe")
         pdf = tmp_path / "doc.pdf"
         pdf.write_bytes(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")
-        nul_bin = tmp_path / "data.bin"
+        nul_bin = tmp_path / "data.txt"
         nul_bin.write_bytes(b"HEADER\x00\x01\x02PAYLOAD")
 
         with (
