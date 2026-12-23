@@ -580,22 +580,21 @@ def _probe_session_start(monkeypatch, results: dict, call: ToolUse, ws: Path) ->
     monkeypatch.setattr(gptme_chat, "trigger_hook", probe)
 
 
-def _deferred_threads(monkeypatch) -> list:
+_REAL_THREAD_START = threading.Thread.start
+
+
+def _deferred_threads(monkeypatch) -> list[threading.Thread]:
     """Hold subagent threads until the test starts them."""
-    pending: list = []
-    monkeypatch.setattr(
-        _deferred_threads, "real_start", threading.Thread.start, raising=False
-    )
+    pending: list[threading.Thread] = []
     monkeypatch.setattr(threading.Thread, "start", lambda self: pending.append(self))
     return pending
 
 
-def _run_deferred(pending: list) -> None:
-    real_start = _deferred_threads.real_start
+def _run_deferred(pending: list[threading.Thread]) -> None:
     threads = list(pending)
     pending.clear()
     for t in threads:
-        real_start(t)
+        _REAL_THREAD_START(t)
     for t in threads:
         t.join(30)
 
