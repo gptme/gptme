@@ -320,6 +320,26 @@ class TestCheckBrowser:
             assert "expected revision" in results[0].message
             assert results[0].fix_hint == get_browser_install_command()
 
+    def test_the_suggested_browser_clears_the_mismatch(self, tmp_path, monkeypatch):
+        """Playwright writes the hyphens of a browser's name as underscores on disk."""
+        package = tmp_path / "playwright"
+        driver = package / "driver" / "package"
+        driver.mkdir(parents=True)
+        (driver / "browsers.json").write_text(
+            '{"browsers": [{"name": "chromium", "revision": "1200"},'
+            ' {"name": "chromium-headless-shell", "revision": "1200"}]}'
+        )
+        spec = SimpleNamespace(origin=str(package / "__init__.py"))
+        monkeypatch.setattr("importlib.util.find_spec", lambda _: spec)
+        cache = tmp_path / "cache"
+        (cache / "chromium-1148").mkdir(parents=True)
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(cache))
+        monkeypatch.setenv("GPTME_BROWSER_ENGINE", "chromium")
+        assert [r.status for r in _check_browser()] == [CheckStatus.WARNING]
+
+        (cache / "chromium_headless_shell-1200").mkdir()
+        assert [r.status for r in _check_browser()] == [CheckStatus.OK]
+
     @patch(
         "gptme.cli.doctor._expected_playwright_browsers",
         return_value=["chromium-1200", "firefox-1400", "webkit-2000"],

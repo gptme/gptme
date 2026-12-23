@@ -1544,7 +1544,8 @@ def _expected_playwright_browsers() -> list[str]:
         name, revision = entry.get("name"), entry.get("revision")
         if not name or not revision or entry.get("installByDefault") is False:
             continue
-        expected.append(f"{name}-{revision}")
+        # The folder of chromium-headless-shell is called chromium_headless_shell-<revision>
+        expected.append(f"{name.replace('-', '_')}-{revision}")
     return expected
 
 
