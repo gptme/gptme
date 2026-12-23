@@ -64,6 +64,27 @@ def test_data_tables_and_layout_tables():
     assert html_to_markdown(page) == f"Top\n\n{markdown}"
 
 
+def test_code_in_a_table_keeps_its_lines():
+    code = "def f():\n    if x:\n        return 1"
+    row = f"<tr><td>Example</td><td><pre>{code}</pre></td></tr>"
+    assert html_to_markdown(f"<table>{row}</table>") == f"Example\n\n```\n{code}\n```"
+    # One line fits in a cell, so the table stays.
+    one_line = "<table><tr><th>Run</th></tr><tr><td><pre>ls</pre></td></tr></table>"
+    assert html_to_markdown(one_line).startswith("| Run |\n| --- |\n|")
+
+
+def test_tables_nested_deeply_are_walked_once(monkeypatch):
+    from bs4 import BeautifulSoup
+
+    from gptme.tools import _browser_markdown
+
+    depth = 2000
+    soup = BeautifulSoup("<table><tr><td>" * depth + "x", "html.parser")
+    monkeypatch.setattr(BeautifulSoup, "select", None)  # searches below every table
+    _browser_markdown._unwrap_layout_tables(soup)
+    assert len(soup.find_all("table")) == 1  # the innermost holds no table
+
+
 def test_deeply_nested_page_still_gives_its_text():
     depth = 3 * sys.getrecursionlimit()
     html = "<div>" * depth + "<p>Deep</p> down" + "</div>" * depth

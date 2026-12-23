@@ -23,18 +23,50 @@ def _code_language(pre: Any) -> str:
     return ""
 
 
+_TABLE_PARTS = {"caption", "thead", "tbody", "tfoot", "tr", "td", "th"}
+
+
+def _unwrap_layout_tables(soup: BeautifulSoup) -> None:
+    """Turn tables that can't be Markdown tables into plain blocks.
+
+    A table with tables inside arranges the page; it doesn't hold data. And a cell
+    is one line in Markdown, which would destroy code of several lines.
+    """
+    # One walk, parents first: nested tables must not be searched again and again.
+    table_of: dict[int, Any] = {}  # the table each tag is in
+    in_code: set[int] = set()
+    parts = []
+    layout = {}
+    for tag in soup.find_all(True):
+        parent = tag.parent
+        table = parent if parent.name == "table" else table_of.get(id(parent))
+        table_of[id(tag)] = table
+        if id(parent) in in_code:
+            in_code.add(id(tag))
+        elif tag.name == "pre":
+            in_code.add(id(tag))
+            if table is not None and (
+                "\n" in tag.get_text().strip("\n") or tag.find("br")
+            ):
+                layout[id(table)] = table
+        if table is not None and tag.name == "table":
+            layout[id(table)] = table
+        elif table is not None and tag.name in _TABLE_PARTS:
+            parts.append((tag, table))
+    for tag, table in parts:
+        if id(table) in layout:
+            tag.name = "div"
+    for table in layout.values():
+        table.name = "div"
+
+
 def convert(html: str) -> str:
     """Convert HTML to Markdown, keeping code literal and dropping presentation."""
     soup = BeautifulSoup(html, "html.parser")
     for image in soup.select('img[src^="data:" i]'):
         image.decompose()
 
-    # A table with tables inside arranges the page; it doesn't hold data.
-    for table in soup.select("table:has(table)"):
-        cells = table.select("caption, thead, tbody, tfoot, tr, td, th")
-        for part in [c for c in cells if c.find_parent("table") is table]:
-            part.name = "div"
-        table.name = "div"
+    _unwrap_layout_tables(soup)
 
     try:
         return _Converter(
