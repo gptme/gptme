@@ -893,8 +893,8 @@ def _ipython_secret_path_reason(
     shell_names = _ipython_shell_names(tree)
     aliases = _python_import_aliases(tree)
     # A magic body (``%time``, ``%%capture``) runs in the cell's namespace.
-    for name, targets in (outer_aliases or {}).items():
-        aliases.setdefault(name, set()).update(targets)
+    for bound_name, targets in (outer_aliases or {}).items():
+        aliases.setdefault(bound_name, set()).update(targets)
     for node in ast.walk(tree):
         # IPython's own runner, directly or through a name bound to it, by
         # position or keyword. Another object's method is ordinary code.
