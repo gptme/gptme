@@ -596,3 +596,47 @@ describe('InlineToolConfirmation — re-delivery of the same tool (gptme#6167)',
     expect(screen.queryByPlaceholderText(placeholder)).toBeNull();
   });
 });
+
+describe('InlineToolConfirmation — stale request ownership (gptme#6887)', () => {
+  it('a stale rejected request does not release a newer request lock', async () => {
+    let rejectFirst: (e: Error) => void = () => {};
+    const onConfirm = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject;
+          })
+      )
+      .mockImplementation(() => new Promise(() => {}));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { pendingTool$ } = renderConfirmation({ onConfirm });
+      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
+      // Transient null + same-tool restore releases request 1's lock.
+      act(() => {
+        pendingTool$.set(null);
+      });
+      act(() => {
+        pendingTool$.set(makePendingTool());
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
+      await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(2));
+
+      await act(async () => {
+        rejectFirst(new Error('stale'));
+        await Promise.resolve();
+      });
+
+      // Request 2 is still in flight and still owns the lock.
+      expect(screen.getByRole('button', { name: /Execute/ })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: /Execute/ }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(onConfirm).toHaveBeenCalledTimes(2);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
