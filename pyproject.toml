@@ -75,7 +75,7 @@ browser = [
 ]
 docs = [  # enhanced HTML/XML parsing + PDF extraction; not required for basic use
     "lxml",  # HTML/XML parsing; optional — falls back to stdlib xml.etree.ElementTree
-    "pypdf>=6.21.4",  # PDF extraction; fixes PDF parsing denial-of-service advisories through 6.21.4
+    "pypdf>=7.2.0",  # PDF extraction; fixes PDF parsing denial-of-service advisories through 7.2.0
 ]
 minimal = []  # no native extensions beyond pydantic-core; works on ARM/musl/Termux/Lambda
 datascience = ["matplotlib", "pandas", "numpy"]  # pillow (non-opt)
@@ -130,7 +130,7 @@ all = [
     "textual>=8,<9",
     "playwright==1.65.1",
     "lxml",
-    "pypdf>=6.21.4",
+    "pypdf>=7.2.0",
     "matplotlib",
     "pandas",
     "numpy",
@@ -285,6 +285,11 @@ ignore = ["E741", "E402", "E501", "B905", "PERF203"]  # PERF203: try-except-in-l
 # Soup Sieve <4 is vulnerable to GHSA-mmhr-3c5m-f64f (selector DoS).
 # Fixed releases require Python>=3.11.5, matching our patched Python floor.
 constraint-dependencies = ["filelock>=4.3.0", "soupsieve>=4"]
+# Sphinx 8 caps docutils below 0.22, but docutils <0.23.1 has GHSA-c3cf-rq9c-2hg9
+# and GHSA-v94f-35v7-v735. Sphinx 9.1+ accepts 0.23 but needs Python 3.12, so it
+# can't cover our 3.11 floor. Docs-only (dev group); `make docs` (-W) checks the
+# combination. Remove when the sphinx pin below 9 goes away.
+override-dependencies = ["docutils>=0.23.1,<0.24"]
 
 [tool.mypy]
 check_untyped_defs = true
