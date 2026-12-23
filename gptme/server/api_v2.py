@@ -591,14 +591,16 @@ def _get_optional_string_list_field(
     return value
 
 
-def _message_file_reference_error(
+def _resolve_message_file_reference(
     f_str: str, workspace: Path | None
-) -> tuple[flask.Response, int] | None:
-    """The 400 for an attachment that is a file:// URI, absolute, or escapes ``workspace``.
+) -> FilePath | tuple[flask.Response, int]:
+    """Resolve an attachment, or the 400 for a file:// URI, an absolute path, or
+    a path escaping ``workspace``.
 
-    ``workspace=None`` stands for a workspace that doesn't exist yet. An "@log"
+    The path is resolved once, so the checked path is the one returned.
+    ``workspace=None`` stands for a workspace that doesn't exist yet: an "@log"
     one is created empty, so nothing in it can be a link and only a lexical
-    ``..`` escapes it.
+    ``..`` escapes it. The result is then the normalized relative path.
     """
     if is_uri(f_str):
         uri = parse_file_reference(f_str)
@@ -611,7 +613,7 @@ def _message_file_reference_error(
                 ),
                 400,
             )
-        return None
+        return uri
 
     f = Path(f_str)
     if f.is_absolute():
@@ -620,12 +622,14 @@ def _message_file_reference_error(
             400,
         )
     if workspace is None:
-        escapes = Path(os.path.normpath(f)).parts[:1] == ("..",)
+        full = Path(os.path.normpath(f))
+        escapes = full.parts[:1] == ("..",)
     else:
-        escapes = not (workspace / f).resolve().is_relative_to(workspace)
+        full = (workspace / f).resolve()
+        escapes = not full.is_relative_to(workspace)
     if escapes:
         return flask.jsonify({"error": f"File path escapes workspace: {f}"}), 400
-    return None
+    return full
 
 
 def _validate_message_file_references(
@@ -634,12 +638,10 @@ def _validate_message_file_references(
     """Validate local message attachments stay within the conversation workspace."""
     file_paths: list[FilePath] = []
     for f_str in files:
-        if error := _message_file_reference_error(f_str, workspace):
-            return error
-        if is_uri(f_str):
-            file_paths.append(parse_file_reference(f_str))
-        else:
-            file_paths.append((workspace / f_str).resolve())
+        resolved = _resolve_message_file_reference(f_str, workspace)
+        if isinstance(resolved, tuple):
+            return resolved
+        file_paths.append(resolved)
     return file_paths
 
 
@@ -2955,10 +2957,11 @@ def _parse_conversation_create(
     # _create_conversation, which builds the attachment paths.
     for *_, files_raw in validated_msgs:
         for f_str in files_raw:
-            if error := _message_file_reference_error(
+            checked = _resolve_message_file_reference(
                 f_str, None if config_raw_workspace_is_log else request_config.workspace
-            ):
-                return error
+            )
+            if isinstance(checked, tuple):
+                return checked
 
     return _ConversationCreate(
         request_config,
