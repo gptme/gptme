@@ -973,10 +973,11 @@ def classify_generation_error(error_message: str) -> str:
         # The provider's own sentence can carry what the user needs next (when a
         # daily limit resets, where to add credits), so prefer it to a guess.
         reason = _PAYMENT_REASON_RE.match(error_message.strip())
-        # A bare "Payment Required" is the status phrase, not a reason: repeating
-        # it would drop the generic line's guidance.
-        if reason and re.sub(r"\W+", " ", reason.group(1)).strip().lower() != (
-            "payment required"
+        # A bare "Payment Required" (or "402 Payment Required") is the status
+        # phrase, not a reason: repeating it would drop the generic line's guidance.
+        if reason and not re.fullmatch(
+            r"(?:402 )?payment required",
+            re.sub(r"\W+", " ", reason.group(1)).strip().lower(),
         ):
             return f"Payment required — {reason.group(1).strip()}"
         return (
