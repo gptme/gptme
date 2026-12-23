@@ -835,6 +835,28 @@ def _is_get_ipython_method(func: ast.expr) -> bool:
     )
 
 
+# IPython's magic runners and their parameter names, in call order.
+_IPYTHON_MAGIC_RUNNERS = {
+    "run_line_magic": ("magic_name", "line"),
+    "run_cell_magic": ("magic_name", "line", "cell"),
+}
+
+
+def _magic_runner_args(call: ast.Call, func: ast.Attribute) -> list[str]:
+    """Literal arguments of ``<x>.run_line_magic``/``run_cell_magic``, by position
+    or keyword; empty unless every parameter is a string literal."""
+    params = _IPYTHON_MAGIC_RUNNERS[func.attr]
+    bound: dict[str, ast.expr] = dict(zip(params, call.args))
+    bound.update({k.arg: k.value for k in call.keywords if k.arg in params})
+    texts: list[str] = []
+    for name in params:
+        node = bound.get(name)
+        if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+            return []
+        texts.append(node.value)
+    return texts
+
+
 def _python_shell_call_text(call: ast.Call) -> str | None:
     """The shell text of ``os.system("...")``-style calls, if it is a literal."""
     func = call.func
@@ -872,14 +894,22 @@ def _ipython_magic_block_reason(
     """Reason for an IPython-transformed ``get_ipython().<call>(...)`` node,
     or for a Python call that hands a literal string to a shell."""
     func = call.func
-    if not (isinstance(func, ast.Attribute) and _is_get_ipython_method(func)):
+    # ``ip = get_ipython(); ip.run_cell_magic(...)``: the magic runners on any
+    # reference to the shell, as for ``ip.system_raw`` below.
+    is_magic_runner = (
+        isinstance(func, ast.Attribute) and func.attr in _IPYTHON_MAGIC_RUNNERS
+    )
+    if not (
+        isinstance(func, ast.Attribute)
+        and (_is_get_ipython_method(func) or is_magic_runner)
+    ):
         text = _python_shell_call_text(call)
         if text is None or not text.strip():
             return None
         return _shell_text_block_reason(
             text, "ipython shell command", workspace, workspace
         )
-    args = _str_args(call)
+    args = _magic_runner_args(call, func) if is_magic_runner else _str_args(call)
     texts: list[str] = []
     nested: list[str] = []
     if func.attr in _IPYTHON_SHELL_CALLS and args:
