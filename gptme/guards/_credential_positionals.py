@@ -151,7 +151,9 @@ def _inert_command(node: "Node") -> bool:
         name = words[0]
         if "$" in name or "`" in name:
             return False  # a computed name may be any builtin
-        if name in {"command", "builtin", "exec"}:
+        if name in {"command", "builtin", "exec", "time"}:
+            # `time` is a reserved word that tree-sitter reads as a command: it
+            # times a builtin in the current shell (`time eval 'echo $1'`).
             words = words[1:]
             while words and words[0].startswith("-"):
                 words = words[2:] if words[0] == "-a" else words[1:]

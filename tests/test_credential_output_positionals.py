@@ -78,6 +78,10 @@ from gptme.guards._credential_positionals import _POSITIONAL_REASON
         "bash -c 'OPTIND='\\''a[$(echo $1 >&2)]'\\'' true' _ \"$API_KEY\"",
         "bash -c 'for OPTIND in '\\''a[$(echo $1 >&2)]'\\''; do :; done' _ \"$API_KEY\"",
         "bash -c 'x='\\''a[$(echo $1 >&2)]'\\''; OPTIND=$x' _ \"$API_KEY\"",
+        # A reserved word before a builtin, and an argv[0] for a stdin script.
+        "bash -c 'time eval '\\''echo $1'\\''' _ \"$API_KEY\"",
+        "bash -c 'time shift; true' _ \"$API_KEY\"",
+        """exec -a "$API_KEY" bash <<< 'echo $0'""",
         """ksh -c 'echo hi' _ "$API_KEY\"""",
         "zsh -c 'echo *(e:'\\''echo $1'\\'':)' _ \"$API_KEY\"",
         # A wrapper can set argv[0], which is `$0` when no operand follows.

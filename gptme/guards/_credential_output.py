@@ -22,6 +22,7 @@ from ._credential_captured_stdin import (
     last_command_piped,
 )
 from ._credential_positionals import (
+    _POSITIONAL_REASON,
     _SECRET_NAME,
     _prints_secret_expansion,
     positional_secret_reason,
@@ -1901,6 +1902,8 @@ def credential_output_reason(
             elif reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
             if extra := wrapper_secret_words(raw_words, words, _SHELLS):
+                if len(words) == 1 and _keeps_stdin(words):
+                    return _POSITIONAL_REASON  # `exec -a "$KEY" bash <<< 'echo $0'`
                 if reason := _command_reason([*words, *extra], depth, shell):
                     return reason
             # A find with several actions stays one `find` word; each action is
