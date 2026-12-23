@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Sequence
 
-from .base import ContextItem, ContextSelector
+from .base import ContextItem, ContextSelector, check_cap
 from .config import ContextSelectorConfig
 from .llm_based import LLMSelector
 from .rule_based import RuleBasedSelector
@@ -37,6 +37,9 @@ class HybridSelector(ContextSelector):
         max_results: int = 5,
     ) -> list[ContextItem]:
         """Select using hybrid approach: rule pre-filter + LLM refinement."""
+        check_cap("max_results", max_results)
+        if max_results == 0:
+            return []
 
         # Phase 1: Rule-based pre-filter
         max_candidates = self.config.max_candidates
