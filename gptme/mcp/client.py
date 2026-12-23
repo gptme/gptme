@@ -631,6 +631,15 @@ class _StdioServerErrlog:
                 )
             return None
 
+    @staticmethod
+    def _close_log(out: BinaryIO) -> None:
+        # Buffered close can fail while flushing but still close the file.
+        # Reopening and draining the pipe must continue regardless.
+        try:
+            out.close()
+        except OSError:
+            logger.debug("MCP stderr log close failed", exc_info=True)
+
     def _pump(self) -> None:
         out = self._open()
         try:
@@ -661,20 +670,20 @@ class _StdioServerErrlog:
                         continue
                 try:
                     if self._stale(out):
-                        out.close()
+                        self._close_log(out)
                         out = self._open()
                         if out is None:
                             continue
                     out.write(chunk)
                     out.flush()
                     if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
-                        out.close()
+                        self._close_log(out)
                         out = self._open()
                 except OSError:
                     logger.debug("MCP stderr log write failed", exc_info=True)
         finally:
             if out is not None:
-                out.close()
+                self._close_log(out)
             self._reader.close()
 
 

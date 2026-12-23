@@ -504,6 +504,53 @@ def test_failed_scan_retries_exactly_one_ttl_after_failure() -> None:
     assert cache.get(owner, 7, scan, background=True)[0] == ["recovered"]
 
 
+def test_queued_foreground_requests_share_cold_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Lock
+
+    started, queued, release = Event(), Event(), Event()
+    lock = Lock()
+
+    class ObservedLock:
+        def __enter__(self) -> None:
+            if lock.locked():
+                queued.set()
+            lock.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            lock.release()
+
+    cache: ExternalScanCache[str] = ExternalScanCache()
+    monkeypatch.setitem(cache._scan_locks, 7, ObservedLock())
+    owner = object()
+    scan = _Scanner(OSError("offline"), ["duplicate"])
+
+    def blocked_scan() -> list[str]:
+        started.set()
+        assert release.wait(5)
+        return scan()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(cache.get, owner, 7, blocked_scan)
+        try:
+            assert started.wait(5)
+            second = workers.submit(cache.get, owner, 7, scan)
+            assert queued.wait(5)
+        finally:
+            release.set()
+
+        with pytest.raises(OSError, match="offline"):
+            first.result(timeout=5)
+        items, meta = second.result(timeout=5)
+
+    assert items == []
+    assert meta["refresh_error"] == "OSError"
+    assert scan.calls == 1
+    assert cache.get(object(), 7, scan)[0] == ["duplicate"]
+
+
 def test_failed_scan_does_not_delay_a_new_provider() -> None:
     cache: ExternalScanCache[str] = ExternalScanCache(spawn=lambda fn: fn())
     scan = _Scanner(RuntimeError("failed"), ["fresh"])
@@ -713,13 +760,32 @@ def test_scan_cache_keeps_previous_scan_when_refresh_fails():
     assert items == ["new"] and meta["refresh_error"] is None
 
 
-def test_scan_cache_does_not_cache_failed_first_scan():
-    cache: ExternalScanCache[str] = ExternalScanCache(ttl=60, clock=_Clock())
+def test_foreground_cold_failure_is_shared_until_retry() -> None:
+    clock = _Clock()
+    pending: list[Callable[[], None]] = []
+    cache: ExternalScanCache[str] = ExternalScanCache(
+        clock=clock, ttl=60, spawn=pending.append
+    )
     owner = object()
-    scan = _Scanner(RuntimeError("boom"), ["ok"])
-    with pytest.raises(RuntimeError):
+    scan = _Scanner(OSError("offline"), ["recovered"])
+
+    with pytest.raises(OSError, match="offline"):
         cache.get(owner, 7, scan)
-    assert cache.get(owner, 7, scan)[0] == ["ok"]
+
+    clock.now += 59
+    for background in (False, True):
+        items, meta = cache.get(owner, 7, scan, background=background)
+        assert items == []
+        assert meta["refresh_error"] == "OSError"
+        assert not meta["loading"]
+    assert scan.calls == 1
+    assert not pending
+
+    clock.now += 1
+    items, meta = cache.get(owner, 7, scan)
+    assert items == ["recovered"]
+    assert meta["refresh_error"] is None
+    assert scan.calls == 2
 
 
 def test_scan_cache_isolates_windows_and_providers():
@@ -808,10 +874,11 @@ def test_endpoint_reports_cli_discovery_failure_without_dropping_native(
             _native("active", None, modified=datetime.now(timezone.utc).timestamp())
         ],
     )
-    data = client.get("/api/v2/session-catalog").get_json()
-    assert data["providers"][0]["status"] == "error"
-    assert data["providers"][0]["reason"]
-    assert [s["source"]["key"] for s in data["sessions"]] == ["gptme:active"]
+    for _ in range(2):
+        data = client.get("/api/v2/session-catalog").get_json()
+        assert data["providers"][0]["status"] == "error"
+        assert data["providers"][0]["reason"]
+        assert [s["source"]["key"] for s in data["sessions"]] == ["gptme:active"]
 
 
 @pytest.mark.parametrize("activity", ["tools", "command"])

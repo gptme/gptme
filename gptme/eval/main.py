@@ -921,20 +921,28 @@ def main(
 
     if not json_output:
         print("=== Running evals ===")
-    with _multiprocessing_logging():
-        model_results = run_evals(
-            evals_to_run,
-            model_configs,
-            timeout,
-            parallel,
-            use_docker,
-            include_user_context=user_context,
-            adversarial=adversarial,
-            no_lessons=no_lessons,
-            system_prompt=system_prompt,
-            cli_logging=cli_logging,
-        )
-    if not json_output:
+    from .run import EvalInterrupted  # deferred
+
+    exit_code = 0
+    try:
+        with _multiprocessing_logging():
+            model_results = run_evals(
+                evals_to_run,
+                model_configs,
+                timeout,
+                parallel,
+                use_docker,
+                include_user_context=user_context,
+                adversarial=adversarial,
+                no_lessons=no_lessons,
+                system_prompt=system_prompt,
+                cli_logging=cli_logging,
+            )
+    except EvalInterrupted as e:
+        # Write the evals that finished; they were already paid for (#5902).
+        model_results, exit_code = e.results, 130
+        print("=== Interrupted: writing finished results ===", file=sys.stderr)
+    if not json_output and not exit_code:
         print("=== Finished ===")
 
     if json_output:
@@ -952,7 +960,7 @@ def main(
     # Write results to CSV (and JSON if flag set)
     write_results(model_results, write_json=json_output, json_data=json_data)
 
-    sys.exit(0)
+    sys.exit(exit_code)
 
 
 @contextmanager

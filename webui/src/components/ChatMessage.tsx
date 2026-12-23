@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
   memo,
   type FC,
+  type ReactNode,
 } from 'react';
 import type { Message, MessageMetadata, StreamingMessage } from '@/types/conversation';
 import { MessageAvatar } from './MessageAvatar';
@@ -45,6 +46,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { ChatInput } from '@/components/ChatInput';
+import { useWorkspacePathLinks } from '@/hooks/useWorkspacePathLinks';
 import { workspaceNavigateTo$ } from '@/stores/workspaceExplorer';
 import {
   speakTextNow,
@@ -287,7 +289,98 @@ interface Props {
    * panel, so opening a block there doesn't replace the panel's own content.
    */
   inlineToolBlocks?: boolean;
+  /** Sidebar layout: no transcript gutters or viewport-based indentation. */
+  compact?: boolean;
+  /**
+   * Set when this is a tool result paired with its call (see `describeToolResult`):
+   * the output sits behind one summary row. Flat primitives keep `memo` effective.
+   */
+  resultTool?: string;
+  resultSummary?: string;
+  resultLines?: number;
+  resultFailed?: boolean;
+  resultDenied?: boolean;
+  /**
+   * Set on a result row so the side panel can carry the reader's open/closed
+   * choice across the plain-row → folded-unit transition. The key is a flat
+   * primitive, so `memo` stays effective.
+   */
+  resultOpenKey?: string;
+  onResultOpenChange?: (key: string, open: boolean) => void;
 }
+
+/**
+ * One summary row over a tool result paired with its call. It wraps the content
+ * `<Memo>` from outside: `Memo` ignores prop changes, so pairing that arrives
+ * after mount (step roles, a later call) must be read out here. The children
+ * stay mounted inside the closed `<details>`, so the result renders as before.
+ *
+ * A result that may pair later (`stable`) keeps the same element tree paired
+ * and unpaired: only classes and the summary change, so React keeps the
+ * content `<Memo>` (and any expanded inner block) mounted. Unpaired stable
+ * rows are open and `display: contents`, laying their children out as before.
+ */
+const ResultRow: FC<{
+  /** The message carries tool provenance, so pairing may still arrive. */
+  stable?: boolean;
+  tool?: string;
+  summary?: string;
+  lines?: number;
+  failed?: boolean;
+  denied?: boolean;
+  /** Report the reader's disclosure choice, so a later fold can keep it. */
+  openKey?: string;
+  onOpenChange?: (key: string, open: boolean) => void;
+  children: ReactNode;
+}> = ({
+  stable = false,
+  tool,
+  summary,
+  lines,
+  failed,
+  denied,
+  openKey,
+  onOpenChange,
+  children,
+}) => {
+  if (!stable && tool === undefined) return <>{children}</>;
+  const paired = tool !== undefined;
+  return (
+    <details
+      className={paired ? 'group/result min-w-0' : 'contents'}
+      data-tool-result-row={tool}
+      open={paired ? failed || denied || undefined : true}
+      onToggle={
+        paired && openKey !== undefined && onOpenChange
+          ? (event) => onOpenChange(openKey, event.currentTarget.open)
+          : undefined
+      }
+    >
+      {/* Unpaired, the summary stays as an empty hidden element: a `<details>` with
+          none makes Chromium paint its default "Details" label even under
+          `display: contents`. */}
+      <summary
+        className={
+          paired
+            ? 'flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground'
+            : 'hidden'
+        }
+      >
+        {paired && (
+          <>
+            <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{tool}</code>
+            <span className="truncate">{summary}</span>
+            <span className={`shrink-0 ${failed ? 'text-destructive' : ''}`}>
+              {failed ? 'failed · ' : denied ? 'not run · ' : '→ '}
+              {lines} line{lines === 1 ? '' : 's'}
+            </span>
+          </>
+        )}
+      </summary>
+      <div className={paired ? 'pt-2' : 'contents'}>{children}</div>
+    </details>
+  );
+};
 
 const ChatMessageComponent: FC<Props> = ({
   message$,
@@ -311,6 +404,14 @@ const ChatMessageComponent: FC<Props> = ({
   hideAvatar,
   isToolResult,
   inlineToolBlocks,
+  compact = false,
+  resultTool,
+  resultSummary,
+  resultLines,
+  resultFailed,
+  resultDenied,
+  resultOpenKey,
+  onResultOpenChange,
 }) => {
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
@@ -358,6 +459,14 @@ const ChatMessageComponent: FC<Props> = ({
     knownCallIds$.set(knownCallIds);
   }, [knownCallIds, knownCallIds$]);
 
+  const linkWorkspacePaths = useWorkspacePathLinks({
+    message$,
+    knownCallIds$,
+    contentRef,
+    conversationId,
+    serverId,
+  });
+
   // Callback ref: initializes the parser whenever the content div mounts.
   // This fires inside <Memo> when the div appears (e.g. after exiting edit mode),
   // unlike useEffect which only fires on outer component re-render.
@@ -394,15 +503,18 @@ const ChatMessageComponent: FC<Props> = ({
           renderer$.set(null);
           parser$.set(null);
         }
+        previousSource$.set(message$.content.peek() || '');
         previousContent$.set(existingContent);
         previousProcessed$.set(processedContent);
       }
+      linkWorkspacePaths();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [settings.blocksDefaultOpen]
   );
 
   // Send any new content to the parser
+  const previousSource$ = useObservable(''); // message text behind previousContent$
   const previousContent$ = useObservable('');
   const previousProcessed$ = useObservable('');
   useObserveEffect(() => {
@@ -430,6 +542,9 @@ const ChatMessageComponent: FC<Props> = ({
       previousContent.length > 0 &&
       (!content.startsWith(previousContent) || !processedContent.startsWith(previousProcessed))
     ) {
+      // Appended tokens and parser-only rewrites keep the message text as a
+      // prefix; anything else (e.g. a regenerated answer) is a different reply.
+      const sameReply = (value || '').startsWith(previousSource$.peek());
       previousContent$.set('');
       previousProcessed$.set('');
       if (contentRef.current) {
@@ -437,6 +552,7 @@ const ChatMessageComponent: FC<Props> = ({
         // once its tool result arrives changes only the tail. Either way everything
         // before the first changed line renders the same blocks again, so keep the
         // user's open/collapsed choices for those instead of resetting to defaults.
+        // A replaced reply starts from defaults even if some lines match.
         let stablePrefix = 0;
         let openStates: boolean[] = [];
         {
@@ -444,7 +560,7 @@ const ChatMessageComponent: FC<Props> = ({
           let diff = 0;
           while (diff < limit && processedContent[diff] === previousProcessed[diff]) diff++;
           stablePrefix = processedContent.lastIndexOf('\n', diff - 1) + 1;
-          if (stablePrefix > 0) {
+          if (sameReply && stablePrefix > 0) {
             openStates = Array.from(
               contentRef.current.querySelectorAll('details'),
               (el) => el.open
@@ -491,6 +607,7 @@ const ChatMessageComponent: FC<Props> = ({
           renderer$.set(null);
           parser$.set(null);
         }
+        previousSource$.set(value || '');
         previousContent$.set(content);
         previousProcessed$.set(processedContent);
       }
@@ -501,6 +618,7 @@ const ChatMessageComponent: FC<Props> = ({
     // Keep the trackers when nothing was appended (e.g. content cleared to ''),
     // so the next non-empty value is detected as a replacement and rebuilt.
     if (!newChars) return;
+    previousSource$.set(value || '');
     previousContent$.set(content);
     previousProcessed$.set(processedContent);
     if (!contentRef.current) return;
@@ -661,6 +779,10 @@ const ChatMessageComponent: FC<Props> = ({
                             workspaceNavigateTo$.set({
                               path: explorerPath,
                               root: isAttachment ? 'attachments' : 'workspace',
+                              selectName: sanitizedPath.substring(
+                                sanitizedPath.lastIndexOf('/') + 1
+                              ),
+                              source: { conversationId, serverId },
                             });
                             rightSidebarVisible$.set(true);
                             rightSidebarActiveTab$.set('workspace');
@@ -822,7 +944,7 @@ const ChatMessageComponent: FC<Props> = ({
         if (message$.role.get() === undefined) return null;
         return (
           <div className={`role-${message$.role.get()} ${wrapperClasses$.get()}`}>
-            <div className="mx-auto max-w-3xl px-4">
+            <div className={compact ? 'min-w-0' : 'mx-auto max-w-3xl px-4'}>
               <div className="relative">
                 {!hideAvatar && (
                   // Render the avatar only on medium+ screens. On small screens, the avatar is hidden to save space.
@@ -846,7 +968,11 @@ const ChatMessageComponent: FC<Props> = ({
                 )}
 
                 <div
-                  className={`md:px-12 ${isToolResult ? 'md:ml-4 md:border-l-2 md:border-border/40' : ''}`}
+                  className={
+                    compact
+                      ? 'min-w-0'
+                      : `md:px-12 ${isToolResult ? 'md:ml-4 md:border-l-2 md:border-border/40' : ''}`
+                  }
                 >
                   <div
                     className={`group/message relative flex flex-col ${messageClasses$.get()}`}
@@ -1011,49 +1137,60 @@ const ChatMessageComponent: FC<Props> = ({
                         />
                       ) : (
                         <>
-                          <Memo>
-                            {() => {
-                              const role = message$.role.get();
-                              const content = message$.content.get() ?? '';
-                              // Tool results may embed a third-party 402 body;
-                              // only a step-level error is a provider refusal.
-                              if (
-                                role === 'system' &&
-                                !hasToolProvenance(message$.get()) &&
-                                isSystemErrorContent(content)
-                              ) {
-                                const presentation = getApiErrorPresentation(content);
-                                if (presentation.details) {
-                                  return (
-                                    <div className="space-y-2 text-sm">
-                                      <p>{presentation.description}</p>
-                                      <details className="rounded border border-black/10 dark:border-white/20">
-                                        <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
-                                          Technical details
-                                        </summary>
-                                        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
-                                          {presentation.details}
-                                        </pre>
-                                      </details>
-                                    </div>
-                                  );
+                          <ResultRow
+                            stable={hasToolProvenance(message$.get())}
+                            tool={resultTool}
+                            summary={resultSummary}
+                            lines={resultLines}
+                            failed={resultFailed}
+                            denied={resultDenied}
+                            openKey={resultOpenKey}
+                            onOpenChange={onResultOpenChange}
+                          >
+                            <Memo>
+                              {() => {
+                                const role = message$.role.get();
+                                const content = message$.content.get() ?? '';
+                                // Tool results may embed a third-party 402 body;
+                                // only a step-level error is a provider refusal.
+                                if (
+                                  role === 'system' &&
+                                  !hasToolProvenance(message$.get()) &&
+                                  isSystemErrorContent(content)
+                                ) {
+                                  const presentation = getApiErrorPresentation(content);
+                                  if (presentation.details) {
+                                    return (
+                                      <div className="space-y-2 text-sm">
+                                        <p>{presentation.description}</p>
+                                        <details className="rounded border border-black/10 dark:border-white/20">
+                                          <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
+                                            Technical details
+                                          </summary>
+                                          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
+                                            {presentation.details}
+                                          </pre>
+                                        </details>
+                                      </div>
+                                    );
+                                  }
                                 }
-                              }
 
-                              const isEmptyAssistantMessage = role === 'assistant' && !content;
+                                const isEmptyAssistantMessage = role === 'assistant' && !content;
 
-                              return (
-                                <div
-                                  ref={contentCallbackRef}
-                                  className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
-                                >
-                                  {isEmptyAssistantMessage && (
-                                    <span className="text-muted-foreground">Thinking...</span>
-                                  )}
-                                </div>
-                              );
-                            }}
-                          </Memo>
+                                return (
+                                  <div
+                                    ref={contentCallbackRef}
+                                    className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
+                                  >
+                                    {isEmptyAssistantMessage && (
+                                      <span className="text-muted-foreground">Thinking...</span>
+                                    )}
+                                  </div>
+                                );
+                              }}
+                            </Memo>
+                          </ResultRow>
                           {renderFiles()}
                         </>
                       )}

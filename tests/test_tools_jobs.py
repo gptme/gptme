@@ -31,6 +31,14 @@ def _clean_jobs():
     _legacy_pointer_shown.clear()
 
 
+@pytest.fixture
+def jobs_reachable(monkeypatch):
+    """Pin `jobs` as callable instead of relying on the global tool registry (#6421)."""
+    monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+    with patch("gptme.tools.has_tool", return_value=True):
+        yield
+
+
 def _run_shell(command: str):
     """Run through the public entry point; return (messages, bash executions)."""
     with (
@@ -93,6 +101,7 @@ def test_unknown_job_is_reported():
     assert "No job with ID #999" in job_stop(999).content
 
 
+@pytest.mark.usefixtures("jobs_reachable")
 @pytest.mark.parametrize("command", ["job-kill 1", "job-kill 999"])
 def test_job_kill_text_is_never_run_as_bash(command):
     messages, bash = _run_shell(command)
@@ -111,6 +120,7 @@ def test_job_kill_text_is_never_run_as_bash(command):
         ("jobs", "jobs_list()"),
     ],
 )
+@pytest.mark.usefixtures("jobs_reachable")
 def test_legacy_control_naming_a_managed_job_gets_one_pointer_then_runs(
     monkeypatch, command, use
 ):
@@ -128,10 +138,31 @@ def test_legacy_control_naming_a_managed_job_gets_one_pointer_then_runs(
     assert bash.call_args.args[0] == command
 
 
-@pytest.mark.parametrize("command", ["kill 7", "wait 7", "output 7", "jobs"])
-def test_legacy_control_without_a_matching_job_is_plain_bash(command):
+@pytest.mark.usefixtures("jobs_reachable")
+@pytest.mark.parametrize(
+    "command", ["wait 1 2", "wait 1 2 3", "wait 1 %2", "wait 1 $!"]
+)
+def test_legacy_wait_with_several_pids_is_plain_bash(monkeypatch, command):
+    """`wait 1 2` is Bash waiting on two PIDs, not a timeout for job #1 (#6421 item 9)."""
+    monkeypatch.setattr("gptme.tools.shell_selfkill.protected_pids", lambda: {999999})
+    start_background_job("sleep 30")
     messages, bash = _run_shell(command)
     bash.assert_called_once()
+    assert bash.call_args.args[0] == command
+    assert messages == []
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+@pytest.mark.parametrize("command", ["kill 7", "wait 7", "output 7", "jobs"])
+def test_legacy_control_without_a_matching_job_is_plain_bash(
+    monkeypatch, command, reachable
+):
+    """No managed job #7: plain Bash, whether or not `jobs` is loaded."""
+    monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+    with patch("gptme.tools.has_tool", return_value=reachable):
+        messages, bash = _run_shell(command)
+    bash.assert_called_once()
+    assert bash.call_args.args[0] == command
     assert messages == []
 
 
@@ -169,6 +200,60 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(command):
         "sudo -t sysadm_t kill 2",
         "sudo --login-class staff kill 2",
         "sudo --auth-type passwd kill 2",
+        # Grouped short options: the value letter is last, so the next word is
+        # the value and the word after it is the command.
+        "sudo -Ec staff kill 2",
+        "sudo -Eu root kill 2",
+        "env -iu FOO kill 2",
+        # Attached values leave the next word as the command.
+        "sudo -uroot kill 2",
+        "sudo -Euroot kill 2",
+        "sudo -cstaff kill 2",
+        # `env -S` re-splits its value into the command line it runs (gptme#6829).
+        "env -a foo kill 2",  # `-a` takes a value; kill is the command
+        "env --argv0 foo kill 2",
+        "env -aSx kill 2",  # `-a` takes the attached `Sx`
+        "env -S 'kill 2'",
+        "env -S 'nice -n 5' kill 2",
+        "env -Skill 2",
+        "env '-Skill 2'",
+        'env "--split-string=kill 2"',
+        "env --split-string 'sudo -u root' kill 2",
+        "env -iS 'kill 2'",
+        "env -S 'kill\\_2'",  # `\_` is a word separator inside an env -S value
+        "env -S 'kill 2\\c junk'",  # `\c` ends the command line; the kill is before it
+        "env -S 'FOO=1 kill 2'",
+        # A comment or `\\c` ends the split string; the outer words still run.
+        "env -S '#x' kill 2",
+        "env -S '\\c ignored' kill 2",
+        "env -S 'FOO=a#b kill 2'",  # `#` inside a word is not a comment
+        # Quotes and backslashes can also split the command word itself.
+        'k"i"ll 2',
+        "k$'i'll 2",
+        "k\\ill 2",
+        """env -S "k'i'll 2" """,
+        # Quotes inside an option word do not hide it from the option tables.
+        'sudo -E"u" root kill 2',
+        'sudo --us"er" root kill 2',
+        'env -"u" FOO kill 2',
+        'env --un"set" FOO kill 2',
+        'exec -"a" name kill 2',
+        'nice -"n" 5 kill 2',
+        'timeout -"s" KILL 5 kill 2',
+        # getopt_long accepts an unambiguous prefix of a long option.
+        "sudo --us root kill 2",
+        "timeout --sig KILL 5 kill 2",
+        "nice --adj 5 kill 2",
+        "env --uns FOO kill 2",
+        "env --sp 'kill 2'",
+        "env --split='kill 2'",
+        "sudo --login kill 2",  # a flag, although `--login-class` takes a value
+        "sudo -- kill 2",
+        # Whitespace and quote characters inside quotes stay literal: sudo's
+        # prompt is `-p ` (a space), so `kill 2` is the command that follows.
+        "sudo '-p ' kill 2",
+        'sudo -p"\'" kill 2',
+        "sudo -p'x y' kill 2",
         "env -u FOO kill 2",
         "exec -a name kill 2",
         "timeout 5 kill 2",
@@ -188,8 +273,53 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(command):
         "kill -9 -0 2",  # bob-ai-review on gptme/gptme#6413: signal is -9, so -0 is a group target
         "kill -TERM -0 2",
         "kill -KILL -0 2",
+        "\\kill 2",  # gptme/gptme#6421 item 6: bash decodes the command word
+        "k'i'll 2",
+        'k"i"ll 2',
+        "/bin/k\\ill 2",
+        "command \\kill 2",
+        "$'\\x6b'ill 2",
+        "kill $'\\x32'",  # gptme/gptme#6421 round 6: ANSI-C escapes in the PID
+        "kill $'\\062'",
+        "kill -9 $'\\x2d\\x32'",
+        "kill \\2",
+        "kill -0 -s KILL 2",  # a later -s overrides the -0 probe
+        "kill -0 -n 9 2",
+        "kill -s 0 -s KILL 2",  # the -s 0 probe is overridden the same way
+        # bash's builtin has no long options: after a selection these are bad
+        # operands that end option parsing, so the earlier signal still fires.
+        "kill -9 --signal=0 2",
+        "kill -9 --signal 0 2",
+        "kill -s 9 --signal=0 2",
+        "kill -KILL --signal=0 2",
+        "kill -9 --bogus -s 0 2",
+        "kill -KILL -TERM -s 0 2",
+        "kill -TERM --signal 0 2",
+        "kill -SIGKILL --signal=0 2",
+        "kill -n 0 -n 9 2",
+        "kill -9 2 -s 0",  # the first target ends option parsing: signal stays 9
+        "kill 2 -s 0",
+        "kill -9 -1 -s 0",
+        'kill 2$""',  # locale strings inside a word: bash drops the `$`
+        'k$"i"ll 2',
+        'kill -9 -- $"-"1',
+        # Reviewer inputs from gptme/gptme#6712: scripts the word decoder must
+        # not hide. Multiline continuation splicing stays deferred to #6421.
+        "cat <<EOF\n$(kill 2)\nEOF",
+        "echo $((1 << 2))\nkill 2\n",
+        "echo $((1 << 2))\nkill 2\n2",
+        "echo $(( $(printf 1; : '(') ))\n# comment\\\nkill 2",
+        # bash's legal_number(): a leading `+` and surrounding whitespace are
+        # accepted, so these all signal PID 2.
+        "kill +2",
+        "kill ' 2'",
+        "kill '2 '",
+        "kill $'\\x202'",
+        "kill -9 +1",
+        "kill -9 ' -2'",
     ],
 )
+@pytest.mark.usefixtures("jobs_reachable")
 def test_bash_kill_of_gptme_itself_is_refused(script):
     with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
         messages, bash = _run_shell(script)
@@ -219,6 +349,28 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "/bin/kill -0 2",
         "echo /bin/kill 2",
         "kill --signal 1 12345",  # long-form signal option takes the `1` as its value
+        "\\kill 99999",  # decoding finds kill, but the target is not protected
+        "kill $'\\x33'",
+        "echo \\kill 2",
+        # `--` ends option parsing: these only probe PID 2 for existence.
+        "kill -0 -- -s 2",
+        "kill -s 0 -- -n 2",
+        # A later `-s`/`-n` that re-selects signal 0 is still an existence probe.
+        "kill -0 -s 0 2",
+        "kill -0 -n 0 2",
+        "kill -s 0 -s 0 2",
+        "kill -s 0 --signal 0 2",
+        "kill -0 2 -s KILL",  # the trailing -s is an operand: still only a probe
+        "kill --signal=0 2",
+        "env -S 'echo kill 2'",  # the split command is echo, not kill
+        "env -S 'FOO=kill 2' true",
+        "env -S 'echo #' kill 2",  # echo runs; `kill 2` is its argument
+        "env -S 'true \\c' kill 2",
+        "sudo --us kill echo 2",  # `kill` is the user name
+        "sudo -cu root kill 2",  # login class `u`; the command is `root`
+        "env -u S echo kill 2",  # `S` is the value of -u, not split-string
+        "sudo '-p kill' echo 2",  # the quoted value swallows `kill`; echo runs
+        'sudo -p"\'" echo kill 2',
     ],
 )
 def test_other_kill_commands_run(script):
@@ -226,6 +378,36 @@ def test_other_kill_commands_run(script):
         messages, bash = _run_shell(script)
     assert messages == []
     bash.assert_called_once()
+
+
+def test_non_ascii_digit_is_not_a_pid():
+    """A fullwidth digit is not a number for bash's strtoimax."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert find_self_kill("kill $'\\xef\\xbc\\x92'") is None
+
+
+def test_non_ascii_whitespace_target_does_not_raise_in_the_guard():
+    """`\\x1c` is not whitespace for bash's strtoimax, so it is not a PID.
+
+    The guard must return no refusal instead of raising `ValueError` on the
+    operand (greptile-apps on gptme/gptme#6712).
+    """
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert find_self_kill("kill $'\\x1c2' || true") is None
+
+
+def test_oversized_digit_target_does_not_raise_in_the_guard():
+    """A digit string past Python's int limit overflows bash too: not a PID."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert find_self_kill("kill " + "9" * 5000 + " || true") is None
+        # Leading zeros are not an overflow in bash: still PID 2.
+        assert find_self_kill("kill " + "0" * 5000 + "2") is not None
 
 
 def test_protected_pids_cover_self_ancestors_and_init():
@@ -372,3 +554,71 @@ def test_legacy_pointer_bookkeeping_takes_the_job_lock():
         t.join()
         c.join()
     assert done.is_set()
+
+
+@pytest.mark.parametrize(
+    ("loaded", "shown"),
+    [
+        (None, True),  # docs rendering assumes every tool is loaded
+        ({"shell", "jobs", "ipython"}, True),
+        ({"shell", "ipython"}, False),  # instructions say "No job controls"
+        ({"shell", "jobs"}, False),  # the example's ipython calls do not exist
+    ],
+)
+def test_shell_examples_show_job_controls_only_when_callable(loaded, shown):
+    """gptme/gptme#6421 item 5: the examples must not contradict the instructions."""
+    from gptme.tools.shell import tool as shell_tool
+
+    with patch("gptme.tools.base._loaded_tool_names", return_value=loaded):
+        text = shell_tool.get_examples("markdown")
+    assert ("job_output(1)" in text) is shown
+    assert ('job_wait(1, timeout="20m")' in text) is shown
+    assert "Create a new vue project" in text  # the rest of the examples stay
+    assert "{%" not in text
+
+
+def test_self_kill_refusal_does_not_name_unreachable_job_controls(monkeypatch):
+    """Without a callable `jobs` tool the refusal must not point at job_stop (#6421 item 8)."""
+    monkeypatch.delenv("GPTME_SANDBOX", raising=False)
+    with (
+        patch("gptme.tools.has_tool", return_value=False),
+        patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}),
+    ):
+        messages, bash = _run_shell("kill 2")
+    bash.assert_not_called()
+    assert "would signal" in messages[-1].content
+    assert "job_stop" not in messages[-1].content
+
+
+def test_protected_pids_walks_ancestors_without_proc(monkeypatch):
+    """Off Linux the ancestor chain comes from `ps`, not just the parent (#6421 item 7)."""
+    import os
+
+    from gptme.tools import shell_selfkill
+
+    parents = {os.getppid(): 4242, 4242: 4141, 4141: 1}
+    monkeypatch.setattr(shell_selfkill.sys, "platform", "darwin")
+    monkeypatch.setattr(shell_selfkill, "_ps_ppid", parents.get)
+    assert {os.getppid(), 4242, 4141, 1, os.getpid()} <= shell_selfkill.protected_pids()
+
+
+def test_ps_ppid_reads_the_parent_from_ps():
+    import os
+    import shutil
+    import subprocess
+
+    from gptme.tools.shell_selfkill import _ps_ppid
+
+    if shutil.which("ps") is None:
+        pytest.skip("no ps binary")
+    # BusyBox ps (Alpine) has no `-p`; skip when this host's ps rejects the form.
+    probe = subprocess.run(
+        ["ps", "-o", "ppid=", "-p", str(os.getpid())],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0 or not probe.stdout.strip():
+        pytest.skip("ps here does not support `-o ppid= -p PID`")
+    assert _ps_ppid(os.getpid()) == os.getppid()
+    assert _ps_ppid(2**22 + 12345) is None  # no such process

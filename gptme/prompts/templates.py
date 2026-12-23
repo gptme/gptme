@@ -174,6 +174,25 @@ Do not end with an offer to elaborate ("I can give you a patch if you want") or 
 If you could only check helper functions, simulate state by hand, or skip a step, say so plainly in your summary and list the parts that were not exercised. Do not call a task complete or "all passing" on the strength of tests that do not run the behaviour in question, and report discrepancies you notice (e.g. the program cannot do what the user asked). Do not write "Ran command" or command output yourself; wait for the system result."""
     )
 
+    # Applied uniformly: a bare ``` inside a ``` block cannot be told apart from
+    # the outer closer, so renderers and the tool-call parser cut the block short
+    # (seen with Markdown reports holding code examples). A longer outer fence
+    # is unambiguous everywhere.
+    # Only markdown tool calls delimit file content with a fence; in the tool and
+    # xml formats the content is an argument, so a wider fence there would be
+    # written into the file.
+    fenced_files = (
+        ", or a file you save or write that has them"
+        if tool_format == "markdown"
+        else ""
+    )
+    fence_guidance = (
+        "Fence a code block that contains ``` fences with ```` (more backticks "
+        "than any fence inside it)."
+        if compact
+        else f"""When a code block contains other fenced code blocks (Markdown with code examples{fenced_files}), fence the outer block with more backticks than any fence inside it: ````markdown around content with ``` blocks, and ````` around content with ```` blocks."""
+    )
+
     # Determine which editing tools are active in this session.
     # Tool names are the registered .name values: "patch" (gptme/tools/patch.py)
     # and "save" (gptme/tools/save.py). Not "write" — that is an alias in some docs.
@@ -353,6 +372,8 @@ Proceed directly with the most appropriate actions to complete the task.
         "When adding a mode, preserve existing defaults and arguments. "
         "When testing, compare both modes on the same input."
     )
+    # next_step_guidance, verification_guidance and fence_guidance are applied uniformly even when
+    # a project overrides base_prompt, so these instructions are not silently dropped.
     full_prompt += "\n\n" + next_step_guidance
     full_prompt += "\n\n" + task_scope
     verification_guidance += (
@@ -361,6 +382,7 @@ Proceed directly with the most appropriate actions to complete the task.
         "after &&). Only report a pass after a successful rerun."
     )
     full_prompt += "\n\n" + verification_guidance
+    full_prompt += "\n\n" + fence_guidance
     if (
         tool_format == "tool"
         and model_meta

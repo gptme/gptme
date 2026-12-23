@@ -416,7 +416,7 @@ jobs:
         done
         gh release upload "$TAG" "dist/${ASSET_BASE}"* --clobber
 
-  # gptme.org/downloads/ serves a releases.json snapshot taken at docs build
+  # gptme.org/downloads/ is prerendered with the releases known at docs build
   # time; rebuild it once this release's server binaries are uploaded. Same
   # job as refresh-downloads in tauri.yml (see there).
   refresh-downloads:

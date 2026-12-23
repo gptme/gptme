@@ -49,6 +49,7 @@ from .._allowlist import (
     matching_allowlist_tools,
     tool_matches_allowlist,
 )
+from .._url_safety import _get_allow_hosts
 from ..base import (
     ToolFormat,
     ToolSpec,
@@ -802,6 +803,7 @@ def _create_subagent_thread(
         # the parent history, so context_window=0 is ignored and the fork branch
         # below handles it (with a warning).
         from ...prompts import prompt_gptme, prompt_tools
+        from ...prompts.workspace import mark_no_workspace
 
         if (
             context_mode == "selective"
@@ -827,6 +829,8 @@ def _create_subagent_thread(
                 examples=include_examples,
             )
         )
+        # Also keeps session-start hooks from adding workspace content.
+        initial_msgs = mark_no_workspace(initial_msgs)
     elif context_mode == "fork":
         # Independent copy of the parent's full log (identity, tools, every
         # turn so far). The copy is a plain list of the same Message objects —
@@ -1164,6 +1168,7 @@ def _run_subagent_subprocess(
     writer_lease: BinaryIO | None = None,
     parent_tool_allowlist: list[str] | None = None,
     tools_arg: str | None = None,
+    parent_allow_hosts: list[str] | None = None,
 ) -> subprocess.Popen:
     """Run a subagent in a subprocess for output isolation.
 
@@ -1242,6 +1247,13 @@ def _run_subagent_subprocess(
             else _subprocess_tools_arg(profile_tools, parent_tool_allowlist),
         ]
     )
+
+    # Forward the parent's web host allowlist. The child is a fresh process, so
+    # a list given only on the parent's command line or in its chat config
+    # would not reach it. An empty list joins to "", which the CLI parses as
+    # "block every host"; None leaves the child unrestricted (or on its env).
+    if parent_allow_hosts is not None:
+        cmd.append(f"--allow-hosts={','.join(parent_allow_hosts)}")
 
     # Map context_window/context_mode/context_include to CLI flags.
     if context_window == 0:
@@ -2059,6 +2071,9 @@ def _run_planner(
     # Executors run in threads that start with an empty tool context; capture
     # the operator allowlist here so they cannot widen it (#3974, #5192).
     parent_tool_allowlist = get_session_allowlist()
+    # Same for the web host allowlist: subprocess executors are launched from
+    # fresh threads where it reads as None (unrestricted).
+    parent_allow_hosts = _get_allow_hosts()
     from gptme.cli.main import get_logdir
 
     from .types import (
@@ -2182,6 +2197,7 @@ def _run_planner(
                 logdir,
                 model,
                 parent_tool_allowlist=parent_tool_allowlist,
+                parent_allow_hosts=parent_allow_hosts,
                 context_mode=context_mode,
                 context_include=context_include,
                 profile=resolved_profile,
@@ -2226,6 +2242,7 @@ def _run_planner(
                         process = _run_subagent_subprocess(
                             tools_arg=_tools_arg,
                             parent_tool_allowlist=parent_tool_allowlist,
+                            parent_allow_hosts=parent_allow_hosts,
                             prompt=_sa.prompt,
                             logdir=_sa.logdir,
                             model=_sa.model,

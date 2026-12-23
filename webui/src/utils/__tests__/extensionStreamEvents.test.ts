@@ -23,6 +23,73 @@ describe('parseExtensionStreamLine', () => {
     });
   });
 
+  it('reports the session and tool requests', () => {
+    const line = (event: object) => parseExtensionStreamLine(`data: ${JSON.stringify(event)}`);
+    expect(
+      line({
+        type: 'connected',
+        session_id: 's1',
+        pending_tools: [{ tool_id: 't0', tooluse: { tool: 'save', content: 'x' } }],
+      })
+    ).toEqual({
+      type: 'connected',
+      sessionId: 's1',
+      generating: false,
+      executingTools: [],
+      pendingTools: [{ toolId: 't0', title: 'save', body: 'x' }],
+    });
+    expect(
+      line({
+        type: 'connected',
+        session_id: 's1',
+        generating: true,
+        executing_tools: ['t9'],
+      })
+    ).toEqual({
+      type: 'connected',
+      sessionId: 's1',
+      generating: true,
+      executingTools: ['t9'],
+      pendingTools: [],
+    });
+    // Native calls carry their arguments in kwargs, which take precedence over content.
+    expect(
+      line({
+        type: 'tool_pending',
+        tool_id: 't1',
+        tooluse: { tool: 'shell', content: 'ignored', kwargs: { command: 'ls' } },
+      })
+    ).toEqual({
+      type: 'tool_pending',
+      tool: { toolId: 't1', title: 'shell', body: JSON.stringify({ command: 'ls' }, null, 2) },
+    });
+    expect(line({ type: 'tool_pending', tool_id: 't1', auto_confirm: true })).toEqual({
+      type: 'tool_running',
+      toolId: 't1',
+    });
+    expect(line({ type: 'tool_complete', tool_id: 't1' })).toEqual({
+      type: 'tool_complete',
+      toolId: 't1',
+    });
+    // The server's snapshot replaces the panel's cards, including calls skipped elsewhere.
+    expect(
+      line({
+        type: 'tool_state',
+        generating: false,
+        pending_tools: [
+          { tool_id: 'p1', tooluse: { tool: 'save', args: ['save a'], content: 'x' } },
+          { tool_id: 'auto', auto_confirm: true },
+        ],
+        executing_tools: ['e1'],
+      })
+    ).toEqual({
+      type: 'tool_state',
+      generating: false,
+      executingTools: ['e1'],
+      pendingTools: [{ toolId: 'p1', title: 'save a', body: 'x' }],
+    });
+  });
+
   it('ignores non-data and malformed lines', () => {
     expect(parseExtensionStreamLine('event: ping')).toBeNull();
     expect(parseExtensionStreamLine('data: not-json')).toBeNull();

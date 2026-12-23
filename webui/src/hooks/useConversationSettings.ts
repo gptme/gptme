@@ -150,10 +150,39 @@ export const formValuesToChatConfig = (
   return result;
 };
 
-export const useConversationSettings = (conversationId: string) => {
-  const { api } = useApi();
+export const useConversationSettings = (conversationId: string, serverId?: string) => {
+  const { api: primaryApi, getClient } = useApi();
   const conversation$ = conversations$.get(conversationId);
-  const chatConfig = use$(conversation$?.chatConfig);
+  // Load and save through the server that owns the conversation, as
+  // useConversation does. The primary client would 404, or overwrite a
+  // same-id conversation's config on the primary server (#6149).
+  const storedOwner = use$(conversation$?.serverId);
+  const ownerId = serverId ?? storedOwner;
+  const api = ownerId ? getClient(ownerId) : primaryApi;
+  // The connection that matters is the owning server's: waiting on the primary's
+  // would stall the load while the owner is reachable and the primary is not.
+  const isConnected = use$(api.isConnected$);
+  const storedConfig = use$(conversation$?.chatConfig);
+  // The conversation cache is keyed by ID alone, so its config belongs to
+  // whichever server last wrote the entry. A same-ID conversation on another
+  // server must not be shown, or saved over, with that config.
+  // An owner-less entry is trusted only when no owner is requested either;
+  // otherwise its config may have come from any server.
+  const cacheBelongsToOwner = storedOwner === ownerId;
+  // Writes re-read the live owner instead of reusing the render's answer: a load
+  // or save can resolve after the entry moved to a same-ID conversation on
+  // another server, and the entry is keyed by ID alone, so a captured decision
+  // would write that server's config or transcript into the wrong entry.
+  const ownsCacheEntry = () => conversation$?.serverId.peek() === ownerId;
+  // A config loaded for an owner the cache entry does not belong to stays local.
+  const [ownerConfig, setOwnerConfig] = useState<{ ownerId?: string; config: ChatConfig } | null>(
+    null
+  );
+  const chatConfig = cacheBelongsToOwner
+    ? storedConfig
+    : ownerConfig && ownerConfig.ownerId === ownerId
+      ? ownerConfig.config
+      : undefined;
   const [configError, setConfigError] = useState<string | null>(null);
   const [isLoadingConfig, setIsLoadingConfig] = useState(false);
   const loadRequestIdRef = useRef(0);
@@ -184,21 +213,43 @@ export const useConversationSettings = (conversationId: string) => {
     form.reset(chatConfigToFormValues(chatConfig));
   }, [chatConfig, conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Reset error and loading state when conversation changes. The hook instance
-  // survives switches, so an in-flight load for the previous conversation must
-  // not keep the next one from loading its own config.
+  // Reset error and loading state when the conversation or its owning server
+  // changes. The hook instance survives switches, so an in-flight load for the
+  // previous conversation or server must not keep the next one from loading its
+  // own config, or fill it with the old owner's response.
   useEffect(() => {
     loadRequestIdRef.current += 1;
     setConfigError(null);
     setIsLoadingConfig(false);
-  }, [conversationId]);
+    setOwnerConfig(null);
+  }, [conversationId, ownerId]);
+
+  // A config that arrived by another path (e.g. useConversation) supersedes an
+  // earlier failed load; otherwise the panel keeps showing the stale error.
+  // Depend on configError too: both hooks may request the same config, and a
+  // failure that lands after the other path supplied it must not latch.
+  useEffect(() => {
+    if (chatConfig && configError) setConfigError(null);
+  }, [chatConfig, configError]);
+
+  // A request issued on a previous connection can fail or hang once it drops,
+  // and the load below only runs while configError is null and nothing is in
+  // flight. On every connection change, invalidate the in-flight request (its
+  // late result is ignored) and clear a stale error, so a (re)connect retries.
+  useEffect(() => {
+    loadRequestIdRef.current += 1;
+    setIsLoadingConfig(false);
+    if (isConnected) setConfigError(null);
+  }, [isConnected]);
 
   // Load the chat config if it's not already loaded
   useEffect(() => {
     // Skip loading config for demo conversations
     const isDemo = demoConversations.some((conv) => conv.id === conversationId);
 
-    if (!chatConfig && !isLoadingConfig && !isDemo && !configError) {
+    // Wait for the API connection: getChatConfig throws "Not connected to API"
+    // before it, and the error would latch until the conversation changes.
+    if (isConnected && !chatConfig && !isLoadingConfig && !isDemo && !configError) {
       const requestId = ++loadRequestIdRef.current;
       setIsLoadingConfig(true);
       setConfigError(null);
@@ -207,11 +258,20 @@ export const useConversationSettings = (conversationId: string) => {
         .getChatConfig(conversationId)
         .then((config) => {
           if (requestId !== loadRequestIdRef.current) return;
-          updateConversation(conversationId, { chatConfig: config });
+          if (ownsCacheEntry()) updateConversation(conversationId, { chatConfig: config });
+          else setOwnerConfig({ ownerId, config });
           setConfigError(null);
         })
         .catch((error) => {
           if (requestId !== loadRequestIdRef.current) return;
+          // Another path (e.g. useConversation) may have supplied the config
+          // while this request was in flight. A late failure must not hide
+          // valid settings behind "Failed to Load Configuration". Read the live
+          // value: the effect's `chatConfig` closure may predate that update.
+          // A cached config that belongs to another server is not this owner's
+          // config: ignoring the error for it would leave neither a config nor
+          // an error, and the load would retry forever.
+          if (ownsCacheEntry() && conversation$?.chatConfig.peek()) return;
           console.error('Failed to load chat config:', error);
           const errorMessage =
             error instanceof Error ? error.message : 'Failed to load configuration';
@@ -222,7 +282,20 @@ export const useConversationSettings = (conversationId: string) => {
           setIsLoadingConfig(false);
         });
     }
-  }, [api, chatConfig, conversationId, isLoadingConfig, configError]);
+    // `chatConfig` mirrors `conversation$?.chatConfig`; the catch reads the
+    // observable live to avoid a stale closure, and re-running the whole load
+    // on that node's identity is not wanted.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    api,
+    isConnected,
+    chatConfig,
+    conversationId,
+    isLoadingConfig,
+    configError,
+    cacheBelongsToOwner,
+    ownerId,
+  ]);
 
   const onSubmit = async (values: FormSchema) => {
     const originalConfig = chatConfig;
@@ -264,11 +337,12 @@ export const useConversationSettings = (conversationId: string) => {
 
       if (toolsChanged || mcpChanged || mcpServersChanged || systemPromptChanged) {
         const conversationData = await api.getConversation(conversationId);
-        updateConversation(conversationId, { data: conversationData });
+        if (ownsCacheEntry()) updateConversation(conversationId, { data: conversationData });
       }
       // Replace instead of merging: a merge keeps keys the saved config dropped
       // (such as inherited_mcp) and does not reset the form.
-      conversations$.get(conversationId)?.chatConfig.set(savedConfig);
+      if (ownsCacheEntry()) conversations$.get(conversationId)?.chatConfig.set(savedConfig);
+      else setOwnerConfig({ ownerId, config: savedConfig });
       toast.success('Settings updated successfully!');
     } catch (error) {
       console.error('Failed to update chat config:', error);

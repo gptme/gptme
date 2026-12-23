@@ -19,6 +19,8 @@ export type StepRole =
       groupId: number;
       count: number;
       tools: string[];
+      /** Final reply in this turn, when present (absolute log index). */
+      responseIndex?: number;
       /** Rich detail for each tool call step (in order). Present when we have assistant
        *  messages with codeblock content to parse. */
       steps?: ToolStepDetail[];
@@ -237,6 +239,7 @@ export function buildStepRoles(
         groupId: stableGroupId,
         count: toolCallCount || stepIndices.length,
         tools: Array.from(toolSet),
+        ...(responseIdx >= 0 ? { responseIndex: logOffset + responseIdx } : {}),
       };
 
       // Only include steps when we have useful detail (don't bloat the object)

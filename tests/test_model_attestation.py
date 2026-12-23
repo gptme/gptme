@@ -617,6 +617,53 @@ def test_record_runtime_selection_without_registry(monkeypatch):
     assert trace.identity.attestation_level == "selection_only"
 
 
+def test_record_runtime_selection_absent_registry_does_not_warn(monkeypatch, caplog):
+    """The registry is optional, so its absence must not log a WARNING per step."""
+    import logging
+    import sys
+
+    import gptme.model_attestation as ma
+
+    monkeypatch.setitem(sys.modules, "model_capability_registry", None)
+
+    with caplog.at_level(logging.DEBUG, logger="gptme.model_attestation"):
+        ma.record_runtime_selection(
+            "anthropic/claude-sonnet-4-6", source_kind="api_request"
+        )
+
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_record_runtime_selection_broken_registry_install_warns(monkeypatch, caplog):
+    """An installed registry missing its own dependency stays visible."""
+    import builtins
+    import logging
+    import sys
+
+    import gptme.model_attestation as ma
+
+    monkeypatch.delitem(sys.modules, "model_capability_registry", raising=False)
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "model_capability_registry":
+            raise ModuleNotFoundError("No module named 'yaml'", name="yaml")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+    with caplog.at_level(logging.DEBUG, logger="gptme.model_attestation"):
+        trace = ma.record_runtime_selection(
+            "anthropic/claude-sonnet-4-6", source_kind="api_request"
+        )
+
+    assert trace.identity is not None
+    assert trace.identity.attestation_level == "selection_only"
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    assert "yaml" in warnings[0].getMessage()
+
+
 def test_record_selection_trace_init_path_with_registry(monkeypatch):
     """Test that _record_selection_trace (init.py) enriches the trace when registry is available.
 
