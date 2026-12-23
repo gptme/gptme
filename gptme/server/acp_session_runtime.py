@@ -842,6 +842,10 @@ class AcpSessionRuntime:
                 # Switch before the send is recorded: a failed switch must not
                 # leave a prompt counted as sent on the old model.
                 model = self.model
+                if model == self._session_model:
+                    # Back on the applied model: a refused one must warn again
+                    # when it is requested later.
+                    self._unsupported_model = None
                 if model and model not in (
                     self._session_model,
                     self._unsupported_model,

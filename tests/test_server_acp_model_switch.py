@@ -203,3 +203,52 @@ def test_unsupported_start_model_is_not_recorded_as_applied(
     # One warning per requested model change (-mini, then back to gpt-4o); the
     # repeated gpt-4o turn does not warn again.
     assert len(warned) == 2, warned
+
+
+def test_refused_model_warns_again_after_returning_to_the_applied_one(
+    monkeypatch, caplog, tmp_path
+):
+    """A: applied at start, B: refused. B -> A -> B must warn for both Bs.
+
+    A stale refused-model memory would skip the second B silently, running that
+    turn on A while the caller asked for B.
+    """
+    import asyncio
+    import logging
+
+    import gptme.server.acp_session_runtime as rt_mod
+    from gptme.server.acp_session_runtime import AcpSessionRuntime
+
+    class _OnlyGpt4oClient(_Client):
+        async def set_session_model(self, session_id: str, model_id: str) -> None:
+            self.set_model_calls.append((session_id, model_id))
+            if model_id != "openai/gpt-4o":
+                raise NotImplementedError
+
+    monkeypatch.setattr(rt_mod, "GptmeAcpClient", _OnlyGpt4oClient)
+    runtime = AcpSessionRuntime(workspace=tmp_path, model="openai/gpt-4o")
+
+    async def _run() -> None:
+        await runtime.start()
+        for model in (
+            "openai/gpt-4o-mini",
+            "openai/gpt-4o",
+            "openai/gpt-4o-mini",
+        ):
+            runtime.model = model
+            await runtime.prompt("hi")
+
+    try:
+        with caplog.at_level(
+            logging.WARNING, logger="gptme.server.acp_session_runtime"
+        ):
+            asyncio.run(_run())
+    finally:
+        runtime.terminate_subprocess_sync(timeout=1.0)
+        runtime._stop_loop()
+
+    assert runtime._session_model == "openai/gpt-4o"
+    warned = [
+        r.getMessage() for r in caplog.records if "set_session_model" in r.getMessage()
+    ]
+    assert len(warned) == 2, warned
