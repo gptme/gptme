@@ -389,16 +389,21 @@ def _safe_read(
         with os.fdopen(fd, "rb") as fh:
             fd = -1
             raw = fh.read(max_bytes)
-        if b"\x00" in raw:
-            logger.debug("context-scout: skipping binary file (NUL bytes): %s", path)
-            return None
         decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
         try:
             text = decoder.decode(raw, final=len(raw) < max_bytes)
-        except UnicodeDecodeError:
-            logger.debug("context-scout: skipping non-UTF-8 file: %s", path)
+        except UnicodeDecodeError as e:
+            # Only the returned window decides rejection: keep the valid
+            # prefix and reject only if the bad byte falls inside it.
+            text = raw[: e.start].decode("utf-8")
+            if len(text) < CONTENT_SIZE_WARN_THRESHOLD:
+                logger.debug("context-scout: skipping non-UTF-8 file: %s", path)
+                return None
+        text = text[:CONTENT_SIZE_WARN_THRESHOLD]
+        if "\x00" in text:
+            logger.debug("context-scout: skipping binary file (NUL bytes): %s", path)
             return None
-        return text[:CONTENT_SIZE_WARN_THRESHOLD]
+        return text
     except OSError:
         return None
     finally:

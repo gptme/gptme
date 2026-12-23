@@ -873,6 +873,7 @@ def test_register_reads_scout_model_from_config(
 
 
 class TestScoutHardening:
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
     def test_build_file_tree_and_hook_with_symlinked_workspace(self, tmp_path):
         """Symlinked workspace (e.g. macOS /tmp -> /private/tmp) must not crash."""
         real_ws = tmp_path / "real_ws"
@@ -957,29 +958,76 @@ class TestScoutHardening:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, old_handler)
 
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
     def test_safe_read_rejects_binary_nul_file(self, tmp_path):
         """Binary files containing NUL bytes (e.g. PNG) are skipped, not injected."""
         png = tmp_path / "logo.png"
         png.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\xff\xfe")
         assert _safe_read(png.resolve(), tmp_path) is None
 
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
     def test_safe_read_rejects_invalid_utf8_file(self, tmp_path):
         """Non-UTF-8 binary blobs without NUL bytes are skipped cleanly."""
         blob = tmp_path / "data.bin"
         blob.write_bytes(bytes(range(128, 256)) * 4)
         assert _safe_read(blob.resolve(), tmp_path) is None
 
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
     def test_safe_read_truncates_large_multibyte_utf8_cleanly(self, tmp_path):
-        """Large valid multi-byte UTF-8 files truncate cleanly without UnicodeDecodeError."""
+        """A multi-byte char split at the byte cap truncates without UnicodeDecodeError."""
         big_utf8 = tmp_path / "cjk.txt"
-        # 3-byte UTF-8 characters so the 4*threshold byte cap falls mid-codepoint.
-        big_utf8.write_text(
-            "日" * (CONTENT_SIZE_WARN_THRESHOLD + 500), encoding="utf-8"
-        )
+        # 3-byte characters; 4*threshold bytes is not a multiple of 3, so the
+        # read cap lands mid-codepoint and the non-final decoder path runs.
+        assert (CONTENT_SIZE_WARN_THRESHOLD * 4) % 3 != 0
+        big_utf8.write_text("日" * (CONTENT_SIZE_WARN_THRESHOLD * 2), encoding="utf-8")
+        assert big_utf8.stat().st_size > CONTENT_SIZE_WARN_THRESHOLD * 4
         content = _safe_read(big_utf8.resolve(), tmp_path)
-        assert content is not None
-        assert len(content) == CONTENT_SIZE_WARN_THRESHOLD
-        assert set(content) == {"日"}
+        assert content == "日" * CONTENT_SIZE_WARN_THRESHOLD
+
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    @pytest.mark.parametrize("bad", [b"\x00", b"\xe9"])
+    def test_safe_read_ignores_bad_bytes_beyond_returned_window(self, tmp_path, bad):
+        """A NUL or non-UTF-8 byte past the truncation point must not drop the file."""
+        big = tmp_path / "log.txt"
+        big.write_bytes(b"a" * (CONTENT_SIZE_WARN_THRESHOLD * 2) + bad + b"b" * 100)
+        assert _safe_read(big.resolve(), tmp_path) == "a" * CONTENT_SIZE_WARN_THRESHOLD
+
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    def test_safe_read_rejects_bad_byte_inside_returned_window(self, tmp_path):
+        f = tmp_path / "log.txt"
+        f.write_bytes(b"a" * 50 + b"\xe9" + b"b" * (CONTENT_SIZE_WARN_THRESHOLD * 2))
+        assert _safe_read(f.resolve(), tmp_path) is None
+        f.write_bytes(b"a" * 50 + b"\x00" + b"b" * (CONTENT_SIZE_WARN_THRESHOLD * 2))
+        assert _safe_read(f.resolve(), tmp_path) is None
+
+    def test_get_workspace_files_skips_symlinked_parent_dir(self, tmp_path):
+        """A tracked path whose parent dir became a link to an ignored dir is not discovered."""
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        (tmp_path / ".gitignore").write_text("private/\n")
+        (tmp_path / "private").mkdir()
+        (tmp_path / "private" / "config.py").write_text("SECRET = 1\n")
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "config.py").write_text("ok = 1\n")
+        (tmp_path / "ok.py").write_text("pass\n")
+        subprocess.run(
+            ["git", "add", ".gitignore", "sub/config.py", "ok.py"],
+            cwd=tmp_path,
+            check=True,
+        )
+        # Replace the tracked directory with a link to the ignored one.
+        (tmp_path / "sub" / "config.py").unlink()
+        (tmp_path / "sub").rmdir()
+        (tmp_path / "sub").symlink_to("private")
+
+        from gptme.context.selector.file_selector import get_workspace_files
+
+        found = get_workspace_files(tmp_path)
+        root = tmp_path.resolve()
+        assert root / "ok.py" in found
+        assert not any("private" in f.parts or "sub" in f.parts for f in found)
+        tree = _build_file_tree(tmp_path).splitlines()
+        assert "ok.py" in tree
+        assert not any(line.startswith(("private/", "sub/")) for line in tree)
 
     def test_scout_files_skips_llm_when_all_advertised_filtered(self, tmp_path):
         """If every file in file_tree is filtered out, skip the paid scout LLM call."""
