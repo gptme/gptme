@@ -639,6 +639,17 @@ def _ipython_magic_block_reason(
                 reason = _quoted_secret_reason(body, workspace)
                 if reason is not None:
                     return reason
+    if is_magic_runner and not args:
+        # A parameter is not a literal (``m = "bash"; ip.run_cell_magic(m, "",
+        # "cat ~/.netrc")``): the magic cannot be named, so every literal passed
+        # to it is checked as shell text.
+        texts = [
+            a.value
+            for a in (*call.args, *(k.value for k in call.keywords))
+            if isinstance(a, ast.Constant)
+            and isinstance(a.value, str)
+            and a.value.strip()
+        ]
     for text in texts:
         reason = _shell_text_block_reason(
             # IPython escapes run in the process's cwd, not the shell tool's.

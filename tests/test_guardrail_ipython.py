@@ -89,6 +89,9 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'ip = get_ipython()\nimport ns as ip\nip.run_cell_magic("html", "", ".env")',
         'ip = get_ipython()\ndef ip(): ...\nip.run_cell_magic("html", "", ".env")',
         'ip = get_ipython()\ndef f():\n    global ip\n    ip = ns\nip.run_cell_magic("html", "", ".env")',
+        # the magic's name is not a literal: its literal arguments get the shell rules
+        'm = "bash"\nget_ipython().run_cell_magic(m, "", "cat ~/.netrc")',
+        'm = "sx"\nget_ipython().run_line_magic(m, "cat ~/.netrc")',
         # %%script with a non-Python interpreter: the body is not parseable as Python
         "%%script ruby\nprint File.read('/home/u/.ssh/id_rsa')",
         '%%script perl\nopen(F, "prod.env")',
@@ -123,6 +126,7 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         "ip: object = get_ipython(); ip.run_cell_magic('writefile', 'README.md', 'example.key')",
         "ip = get_ipython(); ip.run_line_magic('sx', 'ls -la')",
         "%%writefile README.md\nprintenv  # example, saved as data",
+        'm = "sx"\nget_ipython().run_line_magic(m, "ls -la")',
         # a `!` line inside a string is text, not a shell escape
         'example = """\n!cat ~/.ssh/id_rsa\n"""',
         # gptme/gptme#6803: a shell body is not also parsed as Python
