@@ -192,11 +192,13 @@ function toolUnit(
   const index = visible[at];
   const message = messages[index];
   if (message?.role !== 'assistant' || !message.content) return null;
-  // Attached files are more than the calls: keep the message as its own row.
-  if (message.files?.length) return null;
   const known = followingToolCallIds(messages, index + 1);
   const spans = nativeToolCalls(message.content, known);
   if (spans.length === 0 || spans.some((span) => !span.complete)) return null;
+  // A multi-call unit renders per-call rows and never mounts the message, so
+  // attached files would be lost: keep that message as its own row. A
+  // single-call unit still mounts it and shows them.
+  if (spans.length > 1 && message.files?.length) return null;
   const tool = spans[0].tool.toLowerCase();
   if (spans.some((span) => span.tool.toLowerCase() !== tool)) return null;
   let prose = message.content;
