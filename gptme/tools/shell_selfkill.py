@@ -282,9 +282,107 @@ def _split_words(value: str) -> list[str]:
     return words
 
 
-def _strip_wrappers(words: list[str]) -> list[str]:
-    """Drop leading ``command``/``sudo``/``timeout``... with their options and values."""
+# Wrappers after which a bare `kill` is still bash's builtin. The others
+# (`env`, `sudo`, `exec`, `nohup`, `nice`, `timeout`, `time`) run the `kill`
+# binary from PATH. `time` is only a reserved word when it is the unquoted
+# first word; `\time`, `'time'`, `/usr/bin/time` and `FOO=1 time` all run GNU
+# time. Treating every `time` as the binary over-refuses
+# `time kill -0 --signal 9 2` (the keyword ignores `--signal`) and closes those
+# bypasses.
+_BUILTIN_KEEPING_WRAPPERS = frozenset({"command", "builtin"})
+
+
+def _runs_kill_binary(words: list[str]) -> bool:
+    """Whether ``words`` (a command whose stripped form starts with kill) runs
+    the procps/util-linux ``kill`` binary rather than bash's builtin."""
+    stripped, wrappers = _peel_wrappers(words)
+    if stripped and stripped[0] != "kill":
+        return True  # `/bin/kill`, `/usr/bin/kill`
+    return any(
+        os.path.basename(wrapper) in _WRAPPERS
+        and (
+            "/" in wrapper or os.path.basename(wrapper) not in _BUILTIN_KEEPING_WRAPPERS
+        )
+        for wrapper in wrappers
+    )
+
+
+def _signal_long_opt(arg: str) -> tuple[bool, str | None]:
+    """Whether ``arg`` is ``--signal`` or an unambiguous GNU getopt prefix of it.
+
+    procps-ng 4.0.4's long options are ``signal``, ``queue``, ``list``,
+    ``table``, ``help``, ``version``: any non-empty prefix of ``signal`` is
+    unambiguous, so ``--sig 9`` and ``--si=9`` select SIGKILL. Returns
+    ``(True, attached)`` for ``--sig=9`` (attached may be ``""``) and
+    ``(True, None)`` for ``--sig`` (the value is the next word).
+    """
+    if not arg.startswith("--") or arg == "--":
+        return False, None
+    name, eq, value = arg.partition("=")
+    if len(name) > 2 and "signal".startswith(name[2:]):
+        return True, value if eq else None
+    return False, None
+
+
+def _binary_probe(args: list[str]) -> bool:
+    """Whether the ``kill`` binary only probes, as an allowlist.
+
+    The procps and util-linux binaries parse with GNU getopt: options may follow
+    targets (unless ``POSIXLY_CORRECT`` is set, when the first target stops
+    them), long options take unambiguous prefixes, and util-linux adds
+    ``--timeout MS SIGNAL`` and procps ``-q VALUE``, which can swallow a later
+    ``--``. Enumerating the ways to send a second signal never ends, so only a
+    command made of nothing but zero-signal selections before the first target
+    (``-0``, ``-s 0``, ``-s0``, ``--signal 0``, ``--sig=0``) followed by targets
+    is a probe. Any other option, and any dash word after the first target and
+    before ``--``, is read as a real kill.
+    """
+    selections = 0
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            break
+        is_signal, attached = _signal_long_opt(arg)
+        if arg in _KILL_VALUE_OPTS or (is_signal and attached is None):
+            if i + 1 >= len(args) or _legal_pid(args[i + 1]) != 0:
+                return False
+            i += 2
+        elif is_signal:
+            if _legal_pid(attached or "") != 0:
+                return False
+            i += 1
+        elif len(arg) > 2 and arg[:2] in ("-s", "-n") and not arg.startswith("--"):
+            if _legal_pid(arg[2:]) != 0:
+                return False
+            i += 1
+        elif i == 0 and re.fullmatch(r"-[0-9]+", arg):
+            if _legal_pid(arg[1:]) != 0:
+                return False
+            i += 1
+        elif arg.startswith("-") and arg != "-":
+            return False  # `-q`, `--timeout`, `-9`, `-KILL`, an unknown option
+        else:
+            # The first target: a later option would be a second signal (or an
+            # error), and POSIXLY_CORRECT makes the whole tail operands.
+            tail = args[i:]
+            tail = tail[: tail.index("--")] if "--" in tail else tail
+            if any(a.startswith("-") and a != "-" for a in tail):
+                return False
+            break
+        selections += 1
+    return selections > 0
+
+
+def _peel_wrappers(words: list[str]) -> tuple[list[str], list[str]]:
+    """Drop leading wrappers; return ``(remaining, wrapper words in order)``.
+
+    ``env -S`` can replace one option with several words, so the wrappers are
+    not a prefix of ``words`` of length ``len(words) - len(remaining)``.
+    """
+    seen: list[str] = []
     while words and os.path.basename(words[0]) in _WRAPPERS:
+        seen.append(words[0])
         wrapper = os.path.basename(words[0])
         valued = _WRAPPERS[wrapper]
         words = words[1:]
@@ -305,7 +403,13 @@ def _strip_wrappers(words: list[str]) -> list[str]:
                 words = words[1:]
         if wrapper in _WRAPPER_POSITIONAL and words:
             words = words[1:]
-    return words
+    return words, seen
+
+
+def _strip_wrappers(words: list[str]) -> list[str]:
+    """Drop leading ``command``/``sudo``/``timeout``... with their options and values."""
+    remaining, _ = _peel_wrappers(words)
+    return remaining
 
 
 def _effective_signal(args: list[str]) -> str | None:
@@ -367,10 +471,12 @@ def _effective_signal(args: list[str]) -> str | None:
     return signal
 
 
-def _signal_zero(args: list[str]) -> bool:
+def _signal_zero(args: list[str], binary: bool = False) -> bool:
     """``kill -0`` and ``kill -s 0`` only test whether a process exists."""
     if not args:
         return False
+    if binary:
+        return _binary_probe(args)
     signal = _effective_signal(args)
     if signal is None:
         return False
@@ -516,10 +622,11 @@ def find_self_kill(cmd: str) -> str | None:
                 for c in node.named_children
                 if c.text is not None and c.type in _WORD_NODE_TYPES
             ]
-            words = _strip_wrappers(words)
-            if words and _is_kill_word(words[0]):
-                args = words[1:]
-                for target in [] if _signal_zero(args) else _kill_targets(args):
+            stripped = _strip_wrappers(words)
+            if stripped and _is_kill_word(stripped[0]):
+                args = stripped[1:]
+                probe = _signal_zero(args, binary=_runs_kill_binary(words))
+                for target in [] if probe else _kill_targets(args):
                     # bash's kill accepts surrounding whitespace and a leading
                     # `+`, so `kill +2` and `kill ' 2'` signal PID 2.
                     target_pid = _legal_pid(target)
