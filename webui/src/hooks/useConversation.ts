@@ -1427,8 +1427,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         }
       }
     } catch (error) {
-      // These responses are returned before append. Timeouts, aborts, proxy
-      // errors and 5xx responses are ambiguous and must never blindly repost.
+      // These are returned before append; timeouts, aborts, proxy errors and 5xx are ambiguous: never repost.
       const rejected =
         ApiClientError.isApiError(error) &&
         [400, 401, 403, 404, 409, 413, 422].includes(error.status ?? 0);
@@ -1452,6 +1451,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         fallbackTitle: 'Failed to send',
         fallbackDescription: 'Failed to send message',
       });
+      showMainForLiveEvent(conversationId); // a step that outlived Stop can fail after a backup switch
       setMessageStatus(conversationId, userMessage.timestamp!, 'failed', description);
       toast({
         variant: 'destructive',

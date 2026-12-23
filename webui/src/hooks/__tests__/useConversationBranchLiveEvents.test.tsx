@@ -256,6 +256,36 @@ describe('live events while switching branches (gptme#6800)', () => {
     }
   });
 
+  it('a step that fails after Stop and a backup switch marks main, not the shown backup', async () => {
+    const { hook, events } = await render();
+    client.sendMessage = jest.fn().mockResolvedValue(undefined);
+    let rejectStep!: (error: Error) => void;
+    client.step = jest.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectStep = reject;
+        })
+    );
+    let send!: Promise<void>;
+    act(() => {
+      send = hook.result.current.sendMessage({ message: 'hi' });
+    });
+    await waitFor(() => expect(conv().pendingGenerationPrompt.get()).toBeDefined());
+    // Stop clears the live-write markers but does not abort the step request.
+    act(() => events.onInterrupted());
+    act(() => hook.result.current.switchBranch('backup'));
+    expect(conv().currentBranch.get()).toBe('backup');
+
+    await act(async () => {
+      rejectStep(new ApiClientError('upstream exploded', 500));
+      await send;
+    });
+    expect(conv().currentBranch.get()).toBe('main');
+    expect(conv().data.log.get().at(-1)?._status).toBe('failed');
+    expect(conv().data.log.get().at(-1)?._error).toBe('upstream exploded');
+    expect(conv().data.branches.get()!.backup).toEqual([A, X]);
+  });
+
   // The 409 backoff sleep and a parked step have no live-write marker, so the
   // user may browse a backup branch there. The Retry turn check must then read
   // main's log, not the backup's (which would throw "Conversation has moved on").
