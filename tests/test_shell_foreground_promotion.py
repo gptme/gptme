@@ -27,10 +27,10 @@ from gptme.tools.shell import (
 from gptme.tools.shell_background import (
     _current_conversation_id,
     background_job_completion_hook,
-    execute_output_command,
     list_background_jobs,
     reset_background_jobs,
 )
+from gptme.tools.shell_job_commands import execute_output_command
 
 
 @pytest.fixture(autouse=True)

@@ -310,10 +310,12 @@ def test_real_background_output_is_redacted(monkeypatch, tmp_path, promote):
     """Promotion, explicit background, output/wait and completion share the guard."""
     from gptme.tools.shell_background import (
         background_job_completion_hook,
-        execute_output_command,
-        execute_wait_command,
         list_background_jobs,
         reset_background_jobs,
+    )
+    from gptme.tools.shell_job_commands import (
+        execute_output_command,
+        execute_wait_command,
     )
 
     reset_background_jobs()
@@ -365,6 +367,7 @@ def test_incremental_output_retains_assignment_context(monkeypatch):
     from unittest.mock import Mock
 
     import gptme.tools.shell_background as background
+    import gptme.tools.shell_job_commands as job_commands
 
     job = background.BackgroundJob(
         id=1,
@@ -374,17 +377,17 @@ def test_incremental_output_retains_assignment_context(monkeypatch):
         stdout_buffer=["GITHUB_TOKEN="],
         stderr_buffer=["SERVICE_TOKEN="],
     )
-    monkeypatch.setattr(background, "get_background_job", lambda _: job)
-    first = list(background.execute_output_command("1 --new"))
+    monkeypatch.setattr(job_commands, "get_background_job", lambda _: job)
+    first = list(job_commands.execute_output_command("1 --new"))
     job.stdout_buffer.append(GH_TOKEN + "\n")
     job.stderr_buffer.append(OR_KEY + "\n")
-    second = list(background.execute_output_command("1 --new"))
+    second = list(job_commands.execute_output_command("1 --new"))
     rendered = "\n".join(m.content for m in first + second)
     assert GH_TOKEN not in rendered
     assert OR_KEY not in rendered
     assert "GITHUB_TOKEN=[REDACTED]" in rendered
     assert "SERVICE_TOKEN=[REDACTED]" in rendered
-    third = list(background.execute_output_command("1 --new"))
+    third = list(job_commands.execute_output_command("1 --new"))
     assert "No new output" in third[0].content
 
 
@@ -438,6 +441,7 @@ def test_incremental_output_after_eviction_keeps_new_lines(monkeypatch, stream):
     from unittest.mock import Mock
 
     import gptme.tools.shell_background as background
+    import gptme.tools.shell_job_commands as job_commands
 
     job = background.BackgroundJob(
         id=1, command="synthetic", process=Mock(), start_time=0
@@ -445,15 +449,15 @@ def test_incremental_output_after_eviction_keeps_new_lines(monkeypatch, stream):
     buffer = getattr(job, f"{stream}_buffer")
     buffer.append(GH_TOKEN + "\nold output\n")
     setattr(job, f"_{stream}_buffer_start", 13)
-    monkeypatch.setattr(background, "get_background_job", lambda _: job)
-    first = list(background.execute_output_command("1 --new"))[0].content
+    monkeypatch.setattr(job_commands, "get_background_job", lambda _: job)
+    first = list(job_commands.execute_output_command("1 --new"))[0].content
     assert GH_TOKEN not in first
     assert "old output" in first
     buffer.append("build succeeded\n")
-    second = list(background.execute_output_command("1 --new"))[0].content
+    second = list(job_commands.execute_output_command("1 --new"))[0].content
     assert "build succeeded" in second
     assert "prefix was evicted" not in second
-    third = list(background.execute_output_command("1 --new"))[0].content
+    third = list(job_commands.execute_output_command("1 --new"))[0].content
     assert "No new output" in third
 
 
@@ -465,6 +469,7 @@ def test_finished_background_source_without_newline(
     from unittest.mock import Mock
 
     import gptme.tools.shell_background as background
+    import gptme.tools.shell_job_commands as job_commands
 
     process = Mock(returncode=0)
     process.poll.return_value = 0
@@ -476,8 +481,8 @@ def test_finished_background_source_without_newline(
         job._reader_thread.is_alive.return_value = True
     text = "ok\n" * 3000 + "TOKEN_LIMIT=4096"
     getattr(job, f"{stream}_buffer").append(text)
-    monkeypatch.setattr(background, "get_background_job", lambda _: job)
-    result = list(background.execute_output_command("1"))[0].content
+    monkeypatch.setattr(job_commands, "get_background_job", lambda _: job)
+    result = list(job_commands.execute_output_command("1"))[0].content
     assert job.log_path is not None
     for output in (result, job.log_path.read_text()):
         if draining:

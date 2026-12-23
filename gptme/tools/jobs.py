@@ -28,7 +28,7 @@ def _joined(messages: Iterable[Message]) -> Message:
 
 def jobs_list() -> Message:
     """List background jobs."""
-    from .shell_background import execute_jobs_command
+    from .shell_job_commands import execute_jobs_command
 
     return _joined(execute_jobs_command())
 
@@ -40,7 +40,7 @@ def job_output(job_id: int, new: bool = False) -> Message:
         job_id: The managed job ID (not a PID).
         new: Only output produced since the last ``job_output`` call.
     """
-    from .shell_background import execute_output_command
+    from .shell_job_commands import execute_output_command
 
     return _joined(execute_output_command(f"{int(job_id)}" + (" --new" if new else "")))
 
@@ -64,7 +64,7 @@ def job_wait(job_id: int, timeout: str | float | None = None) -> Message:
         timeout: Seconds, or a string such as ``"30s"``, ``"2m"`` or ``"1h"``.
             Without one, wait until the job ends.
     """
-    from .shell_background import execute_wait_command
+    from .shell_job_commands import execute_wait_command
 
     timeout_text = None if timeout is None else _timeout_text(timeout)
     return _joined(execute_wait_command(str(int(job_id)), timeout_text))
@@ -76,7 +76,7 @@ def job_stop(job_id: int) -> Message:
     Args:
         job_id: The managed job ID (not a PID).
     """
-    from .shell_background import execute_kill_command
+    from .shell_job_commands import execute_kill_command
 
     return _joined(execute_kill_command(str(int(job_id))))
 

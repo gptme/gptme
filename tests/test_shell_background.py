@@ -25,14 +25,16 @@ from gptme.tools.shell_background import (
     _wait_readable,
     cleanup_finished_jobs,
     complete_background_job,
-    execute_bg_command,
-    execute_jobs_command,
-    execute_kill_command,
-    execute_output_command,
     get_background_job,
     list_background_jobs,
     reset_background_jobs,
     start_background_job,
+)
+from gptme.tools.shell_job_commands import (
+    execute_bg_command,
+    execute_jobs_command,
+    execute_kill_command,
+    execute_output_command,
 )
 
 
@@ -738,10 +740,8 @@ class TestExecuteOutputCommand:
 
     def test_wait_after_guard_kill_shows_reason(self):
         """`wait N` on a guard-killed job must say why it died, not only -15 (#5247)."""
-        from gptme.tools.shell_background import (
-            _record_kill_reason,
-            execute_wait_command,
-        )
+        from gptme.tools.shell_background import _record_kill_reason
+        from gptme.tools.shell_job_commands import execute_wait_command
 
         job = start_background_job("sleep 60")
         _record_kill_reason(job, "Killed by the memory guard: RSS over limit.")

@@ -18,12 +18,12 @@ from gptme.tools.shell_background import (
     BackgroundJob,
     _write_job_log,
     complete_background_job,
-    execute_output_command,
     format_job_output,
     register_background_job,
     reset_background_jobs,
     start_background_job,
 )
+from gptme.tools.shell_job_commands import execute_output_command
 from gptme.util.output_storage import open_private_output_file
 
 
@@ -103,7 +103,7 @@ def test_incremental_preview_does_not_report_global_ram_eviction(
 ) -> None:
     """Incremental reads use spool cursors, not the evicted RAM prefix."""
     monkeypatch.setattr(
-        "gptme.tools.shell_background.get_background_job", lambda _: direct_job
+        "gptme.tools.shell_job_commands.get_background_job", lambda _: direct_job
     )
     assert direct_job._stderr_buffer_start > 0
     messages = list(execute_output_command(f"{direct_job.id} --new"))
