@@ -394,6 +394,10 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
             try:
                 resolved = resolve_path(md_file)
             except OSError:  # e.g. a looping symlink
+                # Key on the lexical path so overlapping dirs count it once
+                if md_file in seen_files:
+                    continue
+                seen_files.add(md_file)
                 total += 1
                 parse_errors.append(md_file.name)
                 continue

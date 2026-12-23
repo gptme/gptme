@@ -194,3 +194,24 @@ def test_doctor_counts_looping_lesson_as_parse_error(tmp_path):
     check_lessons(tmp_path, report)
 
     assert any("parse errors" in str(r) and "a.md" in str(r) for r in report.results)
+
+
+def test_doctor_counts_looping_lesson_once_in_overlapping_dirs(tmp_path, monkeypatch):
+    import gptme.agent.doctor as doctor
+    from gptme.agent.doctor import DoctorReport, check_lessons
+
+    def eloop(path):  # what resolve_path raises for a loop on Python < 3.13
+        raise OSError(40, "Too many levels of symbolic links", str(path))
+
+    monkeypatch.setattr(doctor, "resolve_path", eloop)
+
+    tools = tmp_path / "lessons" / "tools"
+    tools.mkdir(parents=True)
+    _loop(tools / "a.md")
+    (tmp_path / "gptme.toml").write_text('[lessons]\ndirs = ["lessons/tools"]\n')
+
+    report = DoctorReport()
+    check_lessons(tmp_path, report)
+
+    text = " ".join(str(r) for r in report.results)
+    assert "2 file(s) with YAML errors: a.md, other-a.md" in text, text
