@@ -15,6 +15,10 @@ REFUSED = [
     r'find . 2>/dev/null -name "$API_KEY" -print',
     'echo 2>/dev/null "$API_KEY"',
     'printf 2>/dev/null %s "$API_KEY"',
+    # A leading `!` wraps the command in negated_command; the hoisted words
+    # must still reach the inner command.
+    '! echo 2>/dev/null "$API_KEY"',
+    r'! find . 2>/dev/null -exec echo "$API_KEY" \;',
     # macOS/BSD primaries that take an operand: it is data, not an action.
     r'find . -Bnewer -exec -exec echo "$API_KEY" \;',
     r'find . -flags -exec -exec echo "$API_KEY" \;',
@@ -52,12 +56,19 @@ PATTERN_REFUSED = [
     r'find . -name "$API_KEY" -exec date \;',
     r'find . -name "$API_KEY" -exec ls -d {} \;',
     r'find . -name "$API_KEY" -exec cat {} +',
+    # `:` is a builtin with no executable: find errors once per match.
+    r'find . -name "$API_KEY" -exec : \;',
+    # GNU coreutils `true`/`false` print for --version/--help once per match.
+    r'find . -name "$API_KEY" -exec true --version \;',
+    r'find . -name "$API_KEY" -exec false --help \;',
 ]
 
 PATTERN_ALLOWED = [
     r"find . -name foo -exec ls -d {} \;",
     r'find . -exec ls -d {} \; -name "$API_KEY"',
     r'find . -name "*.py" -exec test -n "$API_KEY" \;',
+    # Operand-free `true` stays quiet, so it is not a per-match output channel.
+    r'find . -name "$API_KEY" -exec true \;',
 ]
 
 

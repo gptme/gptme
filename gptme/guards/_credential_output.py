@@ -867,7 +867,8 @@ def _find_output_positions(args: list[str]) -> list[int]:
         elif primary in _FIND_EXEC_ACTIONS:
             action = _unwrap(args[start:end], keep_find=True)
             name = PurePosixPath(action[0]).name if action else ""
-            quiet = name in {"find", "true", "false", ":"}  # test/[ print {}
+            verbose = {"--version", "--help"}.intersection(action[1:])
+            quiet = name == "find" or (name in {"true", "false"} and not verbose)
             prints = name in {"echo", "printf"} or not quiet
             if prints or (name == "find" and _find_output_positions(action[1:])):
                 positions.append(start)
@@ -1435,8 +1436,8 @@ def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
 
 
 def _last_command(node: "Node") -> "Node":
-    """The command a redirect hoisted over a pipeline or list really belongs to."""
-    while node.type in {"pipeline", "list"} and node.named_children:
+    """The command a redirect hoisted over a pipeline, list or negation owns."""
+    while node.type in {"pipeline", "list", "negated_command"} and node.named_children:
         node = node.named_children[-1]
     return node
 
