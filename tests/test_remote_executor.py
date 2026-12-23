@@ -1036,3 +1036,120 @@ def test_python_disconnect_during_real_kernel_startup_never_sends_cell(
         ex.sessions.close_all()
         a.close()
         b.close()
+
+
+def test_run_python_forgets_the_remembered_cwd_when_the_workspace_changes(tmp_path):
+    client = RemoteExecutor(tmp_path / "unused.sock")
+    sent: list[dict] = []
+
+    def fake_call(request: dict, timeout: float | None, **_: object) -> dict:
+        sent.append(request)
+        return {"ok": True, "stdout": "o", "stderr": "", "result_text": "1"}
+
+    client._call = fake_call  # type: ignore[method-assign,assignment]
+    ws_a, ws_b = str(tmp_path / "a"), str(tmp_path / "b")
+
+    # Without a workspace the request carries none and the cwd map is untouched.
+    result = client.run_python("s", ws_a, "1", 5.0)
+    assert "workspace" not in sent[-1]
+    assert (result.stdout, result.result_text, result.images) == ("o", "1", [])
+
+    client.run_python("s", ws_a, "1", 5.0, workspace=ws_a)
+    assert sent[-1]["workspace"] == ws_a
+    client._remember_cwd("s", str(tmp_path / "a" / "sub"))
+    # Same workspace again: the remembered live cwd survives.
+    client.run_python("s", ws_a, "1", 5.0, workspace=ws_a)
+    assert client.session_cwd("s", ws_a) == str(tmp_path / "a" / "sub")
+    # A different workspace is a new seed, so the old live cwd must go.
+    client.run_python("s", ws_b, "1", 5.0, workspace=ws_b)
+    assert client.session_cwd("s", ws_b) == ws_b
+
+
+def test_a_workspace_change_replaces_the_executor_session(tmp_path):
+    from gptme.tools.remote_executor import _Executor
+
+    ws_a = tmp_path / "a"
+    ws_b = tmp_path / "b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    ex = _Executor(tmp_path)
+    a, b = socket.socketpair()
+    try:
+
+        def run(ws: Path, command: str) -> dict | None:
+            return ex.handle(
+                a,
+                {
+                    "op": "shell",
+                    "session": "w",
+                    "workspace": str(ws),
+                    "cwd": str(ws),
+                    "command": command,
+                    "timeout": 30,
+                },
+            )
+
+        first = run(ws_a, "export MARK=kept; pwd")
+        assert first is not None and first["stdout"].strip() == str(ws_a)
+        same = run(ws_a, 'echo "$MARK"')
+        assert same is not None and same["stdout"].strip() == "kept"
+        # New workspace: the old shell (and its exported state) is released.
+        moved = run(ws_b, 'echo "[$MARK]"; pwd')
+        assert moved is not None
+        assert moved["stdout"].split() == ["[]", str(ws_b)]
+    finally:
+        ex.sessions.close_all()
+        a.close()
+        b.close()
+
+
+def test_handler_drops_an_unreadable_request_and_a_cancelled_response(tmp_path):
+    from types import SimpleNamespace
+
+    from gptme.tools.remote_executor import _Executor, _Handler
+
+    ex = _Executor(tmp_path)
+    ex.handle = lambda conn, req: None  # type: ignore[method-assign]
+
+    def serve_one(write: bytes | dict | None) -> bytes:
+        a, b = socket.socketpair()
+        try:
+            if isinstance(write, dict):
+                send_frame(b, write)
+            elif write is not None:
+                b.sendall(write)
+            b.shutdown(socket.SHUT_WR)
+            handler = _Handler.__new__(_Handler)
+            handler.request = a
+            handler.server = SimpleNamespace(executor=ex)  # type: ignore[assignment]
+            handler.handle()
+            a.close()  # the real server closes the connection after handling
+            b.settimeout(5)
+            return b.recv(4096)
+        finally:
+            a.close()
+            b.close()
+
+    # A truncated frame header: nothing is answered, nothing raises.
+    assert serve_one(b"\x00") == b""
+    # The executor reports the request as cancelled: no response is written.
+    assert serve_one({"op": "shell"}) == b""
+
+
+def test_call_propagates_a_keyboard_interrupt_and_closes_the_socket(
+    tmp_path, monkeypatch
+):
+    import gptme.tools.remote_executor as remote_executor
+
+    def silent(conn: socket.socket) -> None:
+        recv_frame(conn)
+        time.sleep(1.0)
+
+    _, sock_path = _serve_once(silent)
+
+    def interrupted(*_: object, **__: object) -> dict:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(remote_executor, "recv_frame", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        RemoteExecutor(sock_path)._call({"op": "ping"}, timeout=5)
