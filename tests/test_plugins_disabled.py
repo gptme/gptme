@@ -371,11 +371,14 @@ def test_the_notice_waits_for_the_trust_decision(
         raise Stop
 
     asked = []
+
+    def answer(*_, **__):
+        asked.append(1)
+        return approve
+
     monkeypatch.setattr(trust, "_launcher_trusts_all", False)
     monkeypatch.setattr(trust, "_can_prompt", lambda interactive: True)
-    monkeypatch.setattr(
-        trust, "_prompt_user", lambda *a, **kw: asked.append(1) or approve
-    )
+    monkeypatch.setattr(trust, "_prompt_user", answer)
     monkeypatch.setattr(init_mod, "_init_done", False)
     monkeypatch.setattr(init_mod, "init_model", stop)
     env.user_cfg.write_text(GENERATED)
