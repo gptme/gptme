@@ -77,6 +77,17 @@ def test_windows_ignores_bash_in_the_working_directory(tmp_path, monkeypatch):
 
 
 @windows_only
+def test_windows_ignores_bash_in_a_relative_path_entry(tmp_path, monkeypatch):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "bash.exe").touch()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", r"bin;C:\Windows\System32")
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "none"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "none"))
+    assert find_bash() is None
+
+
+@windows_only
 def test_windows_resolved_bash_runs_a_script():
     result = subprocess.run(
         [bash_cmd(), "-c", "echo $((40 + 2))"],

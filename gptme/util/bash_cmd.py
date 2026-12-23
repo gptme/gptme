@@ -29,8 +29,9 @@ def _find_windows_bash() -> str | None:
     dirs = [
         d
         for d in os.get_exec_path()
-        # As in git_cmd: never pick up a binary from the working directory.
-        if d and os.path.normcase(os.path.abspath(d)) != cwd
+        # As in git_cmd: never pick up a binary from the working directory. A
+        # relative entry (``bin``, ``.``) resolves against it, so skip those.
+        if d and os.path.isabs(d) and os.path.normcase(os.path.abspath(d)) != cwd
     ]
     # Not shutil.which(): on Windows it searches the cwd first for a bare name,
     # whatever ``path`` it is given.

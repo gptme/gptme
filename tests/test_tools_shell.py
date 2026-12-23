@@ -3055,9 +3055,11 @@ def test_windows_drain_after_eof_skips_idle_blocking_pipes(monkeypatch):
     monkeypatch.setattr(shell_module, "pipe_bytes_available", Mock(return_value=0))
     read = Mock(side_effect=AssertionError("os.read on an idle pipe"))
     monkeypatch.setattr(shell_module.os, "read", read)
-    monkeypatch.setattr(shell_module.time, "sleep", Mock())
+    # Replace the module's `time` name, not the process-wide time module.
     clock = iter([0.0, 0.0, 0.5, 2.0, 2.0, 2.0])
-    monkeypatch.setattr(shell_module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(
+        shell_module, "time", Mock(monotonic=lambda: next(clock), sleep=Mock())
+    )
 
     captured = shell._drain_closed_shell_pipes([], [], False, 1000, 0)
 
