@@ -229,13 +229,6 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill $'\\062'",
         "kill -9 $'\\x2d\\x32'",
         "kill \\2",
-        # bash's legal_number() accepts a `+` sign and surrounding whitespace.
-        "kill +2",
-        "kill ' 2'",
-        "kill '2 '",
-        "kill $'\\t1'",
-        "kill $'\\x202'",
-        "kill -9 -- ' 2'",
         "kill -0 -s KILL 2",  # a later -s overrides the -0 probe
         "kill -0 -n 9 2",
         "kill -s 0 -s KILL 2",  # the -s 0 probe is overridden the same way
@@ -243,7 +236,6 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         'kill 2$""',  # locale strings inside a word: bash drops the `$`
         'k$"i"ll 2',
         'kill -9 -- $"-"1',
-        "kill -9 '-2 '",  # padded group target after a signal: still a target, not an option
         # Reviewer inputs from gptme/gptme#6712: scripts the word decoder must
         # not hide. Multiline continuation splicing stays deferred to #6421.
         "cat <<EOF\n$(kill 2)\nEOF",

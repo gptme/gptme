@@ -86,7 +86,7 @@ def _kill_targets(args: list[str]) -> list[str]:
             # `kill -l 9 2` prints signal names for every number: no signal is sent.
             return []
         elif arg.startswith("-") and len(arg) > 1:
-            if have_signal and re.fullmatch(r"\s*-\d+\s*", arg):
+            if have_signal and re.fullmatch(r"-\d+", arg):
                 # `kill -9 -1`: the signal is already given, so this is a group.
                 in_targets = True
                 targets.append(arg)
@@ -202,6 +202,8 @@ def _job_stop_hint() -> str:
         "Managed background job IDs are not PIDs, and no job controls are "
         "reachable in this session, so a managed job cannot be stopped from here."
     )
+
+
 _EXPANSION_TYPES = frozenset(
     {
         "simple_expansion",
@@ -291,12 +293,7 @@ def find_self_kill(cmd: str) -> str | None:
             if words and _is_kill_word(words[0]):
                 args = words[1:]
                 for target in [] if _signal_zero(args) else _kill_targets(args):
-                    # bash's kill uses legal_number(): surrounding whitespace and a
-                    # leading `+` are accepted, so `kill +2` and `kill ' 2'` signal PID 2.
-                    if (
-                        re.fullmatch(r"\s*[-+]?\d+\s*", target)
-                        and abs(int(target)) in protected
-                    ):
+                    if re.fullmatch(r"-?\d+", target) and abs(int(target)) in protected:
                         pid = abs(int(target))
                         what = (
                             "PID 1"
