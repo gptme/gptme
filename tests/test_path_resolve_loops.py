@@ -57,6 +57,12 @@ def test_new_conversation_with_looping_workspace_loads_and_saves(tmp_path):
     config.save()
     assert (tmp_path / "config.toml").exists()
 
+    # Resuming reads the saved [chat].workspace string; it must not be dropped.
+    resumed = ChatConfig.from_logdir(logdir)
+    assert resumed.workspace == workspace
+    assert not resumed._degraded
+    resumed.save()
+
 
 def test_resuming_linked_workspace_with_looping_workspace_saves(tmp_path):
     logdir = tmp_path / "logs"

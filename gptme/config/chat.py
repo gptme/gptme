@@ -120,7 +120,7 @@ def _coerce_config_path(value: object, field_name: str) -> Path:
     """Convert a JSON-provided path value to a resolved Path."""
     if not isinstance(value, str | os.PathLike):
         raise ValueError(f"chat.{field_name} must be a string path")
-    return Path(value).expanduser().resolve()
+    return _resolve_workspace(Path(value).expanduser())
 
 
 def _valid_allow_hosts(value: object) -> bool:
