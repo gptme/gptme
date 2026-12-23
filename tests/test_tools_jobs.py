@@ -380,6 +380,16 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "/bin/kil[l] 2",
         "/bin/k*ll 2",
         "/bin/k[^x]ll 2",
+        # POSIX classes are globs in bash; fnmatch alone closes the set early.
+        "/bin/k[[:alpha:]]ll 2",
+        "/bin/k[[:lower:]x]ll 2",
+        "/bin/k[[=i=]]ll 2",
+        "/bin/k[[.i.]]ll 2",
+        "/bin/k[![:digit:]]ll 2",
+        # A glob can spell a wrapper too: `/usr/bin/e?v` is env.
+        "/usr/bin/e?v kill 2",
+        "/usr/bin/sud? kill 2",
+        "/usr/bin/e[n]v /bin/k?ll 2",
         "{kill,2}",
         "k{i,}ll 2",
         "/bin/{kill,x} 2",
@@ -495,6 +505,10 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill {3,4}",
         "kill {10..20}",
         "/bin/k?ll 3",
+        "/bin/k[[:digit:]]ll 2",
+        "/bin/k[[:upper:]]ll 2",
+        "/usr/bin/e?v echo 2",
+        "/usr/bin/e?v kill 3",
         "ls *.py",
         "find . -exec echo {} \\;",
         "echo ${X,,}",
@@ -547,6 +561,8 @@ def test_brace_sequence_words_match_bash(protected, script, refused):
         "echo " + "{,x}" * 30,  # 2**30 words, repeats kept
         "echo {a..z}{a..z}{a..z}",
         "{kill,2}" + "{a,b}" * 13,
+        # Each word is small, but together they re-parse as ~10 MB.
+        "echo " + " ".join(["{a,b}" * 12] * 200),
     ],
 )
 def test_brace_word_too_large_to_check_is_refused(script):

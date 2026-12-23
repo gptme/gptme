@@ -184,6 +184,40 @@ _WORD_NODE_TYPES = frozenset(
 )
 
 
+# POSIX classes and equivalence/collating elements that bash reads inside a
+# bracket expression but `fnmatch` does not. Spelled as ranges; a class with no
+# letters (`punct`, `space`...) becomes an arbitrary letter-free range.
+_POSIX_CLASS_RE = re.compile(r"\[:(\w+):\]|\[([=.])(.)\2\]")
+_POSIX_CLASSES = {
+    "alpha": "a-zA-Z",
+    "alnum": "a-zA-Z0-9",
+    "lower": "a-z",
+    "upper": "A-Z",
+    "graph": "!-~",
+    "print": " -~",
+    "digit": "0-9",
+    "xdigit": "0-9a-fA-F",
+    "punct": "!-/",
+    "space": "\t-\r ",
+    "blank": "\t ",
+    "cntrl": "\x00-\x1f",
+    "word": "a-zA-Z0-9_",
+}
+
+
+def _glob_matches(name: str, pattern: str) -> bool:
+    """Whether bash's glob ``pattern`` can match ``name`` (a glob character in
+    the pattern may be quoted, which is read as a glob: that only refuses more)."""
+
+    def expand(m: re.Match[str]) -> str:
+        if m.group(1) is not None:
+            return _POSIX_CLASSES.get(m.group(1), "")
+        return m.group(3)
+
+    pattern = _POSIX_CLASS_RE.sub(expand, pattern.replace("[^", "[!"))
+    return fnmatch.fnmatchcase(name, pattern)
+
+
 def _is_kill_word(word: str) -> bool:
     """``kill``, ``/bin/kill`` and ``/usr/bin/kill`` all run kill.
 
@@ -194,9 +228,18 @@ def _is_kill_word(word: str) -> bool:
     if word == "kill" or word.endswith("/kill"):
         return True
     name = word.rsplit("/", 1)[-1]
-    return any(c in name for c in "*?[") and fnmatch.fnmatchcase(
-        "kill", name.replace("[^", "[!")
-    )
+    return any(c in name for c in "*?[") and _glob_matches("kill", name)
+
+
+def _wrapper_name(word: str) -> str | None:
+    """The wrapper ``word`` runs, or ``None``. A glob (`/usr/bin/e?v`) can
+    expand to a wrapper; the first one it matches is taken."""
+    name = os.path.basename(word)
+    if name in _WRAPPERS:
+        return name
+    if any(c in name for c in "*?["):
+        return next((w for w in _WRAPPERS if _glob_matches(w, name)), None)
+    return None
 
 
 class _Word(str):
@@ -352,10 +395,8 @@ def _runs_kill_binary(words: list[str]) -> bool:
     if stripped and stripped[0] != "kill":
         return True  # `/bin/kill`, `/usr/bin/kill`
     return any(
-        os.path.basename(wrapper) in _WRAPPERS
-        and (
-            "/" in wrapper or os.path.basename(wrapper) not in _BUILTIN_KEEPING_WRAPPERS
-        )
+        (name := _wrapper_name(wrapper)) is not None
+        and ("/" in wrapper or name not in _BUILTIN_KEEPING_WRAPPERS)
         for wrapper in wrappers
     )
 
@@ -434,9 +475,8 @@ def _peel_wrappers(words: list[str]) -> tuple[list[str], list[str]]:
     not a prefix of ``words`` of length ``len(words) - len(remaining)``.
     """
     seen: list[str] = []
-    while words and os.path.basename(words[0]) in _WRAPPERS:
+    while words and (wrapper := _wrapper_name(words[0])) is not None:
         seen.append(words[0])
-        wrapper = os.path.basename(words[0])
         valued = _WRAPPERS[wrapper]
         words = words[1:]
         while words and (words[0].startswith("-") or "=" in words[0]):
@@ -705,6 +745,9 @@ _BRACE_SEQ_MAX = 256
 # A word may expand to at most this many distinct words (`{a,b}{c,d}...` doubles
 # with each group). More is refused: dropping any could drop the `kill`.
 _BRACE_WORD_MAX = 4096
+# All the words one command's braces expand to, so many small words add up:
+# 200 words of 4096 each would be a 10 MB re-parse.
+_BRACE_TOTAL_MAX = 16384
 
 
 def _skip_quoted(cmd: str, i: int) -> int:
@@ -820,7 +863,8 @@ def _brace_parts(
 
 
 class _BraceOverflow(Exception):
-    """A word expands to more words than ``_BRACE_WORD_MAX``."""
+    """A word, or a command's words together, expand past ``_BRACE_WORD_MAX`` /
+    ``_BRACE_TOTAL_MAX``."""
 
 
 def _product(
@@ -881,9 +925,10 @@ def _expand_braces(cmd: str, protected: _Protected) -> str:
     budget for another: ``echo {a,b} ... ; kill {1,2}`` still sees the kill.
     """
     out: list[str] = []
-    i, n, word_start = 0, len(cmd), 0
+    i, n, word_start, total = 0, len(cmd), 0, 0
 
     def flush(end: int) -> None:
+        nonlocal total
         word = cmd[word_start:end]
         if "{" not in word:
             out.append(word)
@@ -892,6 +937,9 @@ def _expand_braces(cmd: str, protected: _Protected) -> str:
         words = [
             f"\\{w}" if w.startswith("#") else w for w in _expand_word(word, protected)
         ]
+        total += len(words)
+        if total > _BRACE_TOTAL_MAX:
+            raise _BraceOverflow
         out.append(" ".join(words))
 
     while i < n:
@@ -1002,8 +1050,9 @@ def find_self_kill(cmd: str) -> str | None:
         return _find_self_kill_in(cmd, protected)
     except _BraceOverflow:
         return (
-            "Not run: a brace expression in this script expands to more than "
-            f"{_BRACE_WORD_MAX} words, too many to check for a `kill` of gptme "
+            "Not run: the brace expressions in this script expand to too many "
+            f"words (over {_BRACE_WORD_MAX} in one word or {_BRACE_TOTAL_MAX} in "
+            "one command), too many to check for a `kill` of gptme "
             "itself. Split it into smaller expressions. No part of this script "
             "was run."
         )
