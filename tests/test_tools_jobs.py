@@ -464,6 +464,9 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill -2",  # signal 2, no target
         "kill %1",
         "echo kill 2",
+        # A hole at a word's edge never makes the literal part vanish (6861).
+        "X=; ${X}echo kill 2",
+        "$HOME/bin/tool kill 2",
         "echo 'kill 2'",
         "cat <<EOF\nkill 2\nEOF",
         "echo hi # kill 2",

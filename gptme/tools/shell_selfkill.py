@@ -795,7 +795,13 @@ def _decode_word(node: Node) -> str:
             # An unquoted hole can split the word, so each literal piece may be
             # a word of its own; a quoted one never does (`"1${X}23"` is 123).
             text = parts[0].replace(_QHOLE, "")
-            word.alternatives = (text.replace(_HOLE, ""), *text.split(_HOLE))
+            # An empty piece (a hole at the word's edge) is not a word that can
+            # vanish: `${X}echo` is `echo` however `X` expands. Only the whole
+            # joined text can be empty.
+            word.alternatives = (
+                text.replace(_HOLE, ""),
+                *(piece for piece in text.split(_HOLE) if piece),
+            )
         return word
     try:
         parts = _shlex_literal(node, None)
