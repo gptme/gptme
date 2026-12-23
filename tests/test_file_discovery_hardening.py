@@ -247,6 +247,34 @@ class TestActiveContextHookHardening:
         )
         assert res.returncode == 0, res.stderr
 
+    def test_unreadable_selected_file_is_skipped_not_fatal(self, tmp_path: Path):
+        if os.geteuid() == 0:
+            pytest.skip("root bypasses chmod 000")
+        good = tmp_path / "good.py"
+        good.write_text("x = 1\n")
+        locked = tmp_path / "locked"
+        locked.mkdir()
+        secret = locked / "secret.py"
+        secret.write_text("x = 2\n")
+        locked.chmod(0o000)
+        try:
+            with (
+                patch("gptme.util.context.use_fresh_context", return_value=True),
+                patch(
+                    "gptme.hooks.active_context.select_relevant_files",
+                    return_value=[secret, good],
+                ),
+                patch("gptme.hooks.active_context.git_status", return_value=None),
+            ):
+                msgs = list(context_hook([Message("user", "hi")], workspace=tmp_path))
+        finally:
+            locked.chmod(0o755)
+
+        assert len(msgs) == 1
+        assert isinstance(msgs[0], Message)
+        assert "x = 1" in msgs[0].content
+        assert "x = 2" not in msgs[0].content
+
     def test_binary_files_marked_under_cp1252_and_utf8(
         self, tmp_path: Path, monkeypatch
     ):

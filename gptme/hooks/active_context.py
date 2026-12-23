@@ -107,7 +107,12 @@ def context_hook(
     # Read contents of selected files, respecting skip lists and token budget
     total_chars = 0
     for f in files:
-        if not f.is_file():
+        try:
+            is_regular = f.is_file()
+        except OSError as e:  # e.g. PermissionError on Python < 3.14
+            logger.warning(f"Error checking file {f}: {e}")
+            continue
+        if not is_regular:
             logger.info(f"Skipping non-regular or missing file: {f}")
             continue
 
