@@ -420,6 +420,7 @@ def embed_attached_file_content(
     # Keyed by the original path: with the cwd inside a workspace subdirectory two
     # different files can share one display label.
     files_text: dict[Path, str] = {}
+    non_regular: set[Path] = set()
 
     # Get logdir for content-addressed storage lookup
     manager = LogManager.get_current_log()
@@ -465,7 +466,9 @@ def embed_attached_file_content(
             except OSError:  # missing, or a symlink loop
                 file_stat = None
             if file_stat is not None and not stat.S_ISREG(file_stat.st_mode):
-                # Non-regular file (FIFO, socket, device, directory): skip
+                # Non-regular file (FIFO, socket, device, directory): skip, and
+                # keep it out of msg.files so a provider reader never blocks on it
+                non_regular.add(orig_f)
                 continue
             if not check_modified or (
                 file_stat and file_stat.st_mtime <= datetime.timestamp(msg.timestamp)
@@ -492,7 +495,7 @@ def embed_attached_file_content(
         files=[
             read_paths[orig_f]
             for orig_f, _ in files_with_originals
-            if orig_f not in files_text
+            if orig_f not in files_text and orig_f not in non_regular
         ],
     )
 
@@ -812,7 +815,7 @@ def _include_paths(
                 # An explicit @ reference with spaces names one resource.
                 # Compatibility-mode implicit commands such as `./main.py --help`
                 # still scan words; quoted URL prose stays on the consent path.
-                if not f.exists():
+                if not _path_exists_or_toolong(f):
                     if (
                         auto_include
                         and word not in explicit_paths
@@ -1255,6 +1258,20 @@ def _human_readable_size(size_bytes: int) -> str:
             return f"{int(size)} {unit}" if unit == "B" else f"{size:.1f} {unit}"
         size /= 1024
     return f"{size:.1f} TB"
+
+
+def _path_exists_or_toolong(path: Path) -> bool:
+    """``path.exists()``, except an overlong name counts as missing.
+
+    CPython 3.11-3.13 ``Path.exists`` raises ``OSError(ENAMETOOLONG)``; a phrase
+    containing one overlong word must still reach the per-word scan.
+    """
+    try:
+        return path.exists()
+    except OSError as oserr:
+        if oserr.errno == errno.ENAMETOOLONG:
+            return False
+        raise
 
 
 def _resolved_or_none(path: Path) -> Path | None:

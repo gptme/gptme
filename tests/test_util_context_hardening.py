@@ -20,6 +20,7 @@ from gptme.util.context import (
     embed_attached_file_content,
     file_to_display_path,
     get_mentioned_files,
+    include_paths,
     textfile_as_codeblock,
 )
 
@@ -125,7 +126,8 @@ class TestNonRegularFileGuard:
             msg, workspace=tmp_path, check_modified=True
         )
         assert "<file was modified after message>" not in result.content
-        assert fifo in result.files
+        # Provider readers call read_bytes(); a FIFO left in files would stall them
+        assert fifo not in result.files
 
 
 class TestSymlinkLoopAndMentionedFiles:
@@ -166,8 +168,13 @@ class TestSymlinkLoopAndMentionedFiles:
     @requires_symlinks
     def test_resolved_or_none_and_broad_dir_handle_symlink_loop(self, tmp_path: Path):
         loop = _make_symlink_loop(tmp_path)
-        assert _resolved_or_none(loop) is None
-        assert _is_too_broad_directory(loop) is True
+        if sys.version_info < (3, 13):
+            assert _resolved_or_none(loop) is None
+            assert _is_too_broad_directory(loop) is True
+        else:
+            # 3.13+ returns the loop path; the next fs call raises ELOOP.
+            assert _resolved_or_none(loop) is not None
+            assert isinstance(_is_too_broad_directory(loop), bool)
 
 
 class TestFileToDisplayPathSymlinks:
@@ -236,3 +243,20 @@ class TestResourceToCodeblockLongProse:
         )
         assert result is not None
         assert "hello world" in result
+
+
+class TestIncludePathsLongToken:
+    """The production path (_include_paths) must reach the per-word scan."""
+
+    def test_auto_include_keeps_sibling_file_next_to_overlong_token(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("GPTME_AUTO_INCLUDE_PATHS", "1")
+        monkeypatch.delenv("GPTME_FRESH", raising=False)
+        monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+        good = tmp_path / "good.txt"
+        good.write_text("hello world")
+        long_token = "a" * 300
+        msg = Message("user", f"look at `{good} {long_token}`")
+        result = include_paths(msg, workspace=tmp_path)
+        assert "hello world" in result.content
