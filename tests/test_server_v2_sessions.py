@@ -4555,6 +4555,8 @@ def test_classify_generation_error_keeps_the_payment_reason(reason):
         "Error code: 402 - upstream said {'code': 402}",
         "Error code: 402 - Refused\nTraceback (most recent call last):",
         "Error code: 402 - ",
+        "Error code: 402 - Payment Required",
+        "HTTP status: 402: Payment Required.",
         "Error code: 402 - " + "x" * 401,
     ],
 )
