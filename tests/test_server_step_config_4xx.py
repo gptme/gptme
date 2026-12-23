@@ -3,8 +3,11 @@
 from pathlib import Path
 from unittest.mock import patch
 
-import flask
 import pytest
+
+flask = pytest.importorskip(
+    "flask", reason="flask not installed, install server extras (-E server)"
+)
 
 from gptme.config import ChatConfig
 from gptme.logmanager import LogManager
