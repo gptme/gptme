@@ -186,10 +186,14 @@ def test_allows_benign_command(cmd: str, linked: Path) -> None:
     assert _find_secret_path_in_cmd(cmd, linked) is None
 
 
-def test_many_substitutions_cost_linear_time_and_memory(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tail", ["", " {a,b}"])
+def test_many_substitutions_cost_linear_time_and_memory(
+    tail: str, tmp_path: Path
+) -> None:
+    """Without braces the scan stops early; with a list it runs the whole pass."""
     import tracemalloc
 
-    cmd = "echo '" + "`" * 60_000 + "'"
+    cmd = "echo '" + "`" * 60_000 + "'" + tail
     tracemalloc.start()
     try:
         assert _find_secret_path_in_cmd(cmd, tmp_path) is None
