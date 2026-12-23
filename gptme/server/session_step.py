@@ -932,13 +932,20 @@ _PAYMENT_REASON_RE = re.compile(
 )
 
 
+# Words of an HTTP status rendering. A reason made only of these
+# (``HTTP 402 Payment Required``, ``Payment Required (402)``) restates the
+# label. Version digits (``HTTP/1.1`` → ``1``) are accepted separately:
+# ``[^\W_]+`` splits them out of the protocol token.
+_PAYMENT_STATUS_WORDS = frozenset(
+    {"http", "status", "error", "code", "402", "payment", "required"}
+)
+
+
 def _is_uninformative_payment_reason(reason: str) -> bool:
     """True for a status phrase, a bare machine code, or a null scalar."""
     text = reason.strip().rstrip(".").strip("'\"")
-    if re.fullmatch(
-        r"(?:402 )?payment required",
-        re.sub(r"\W+", " ", text).strip().lower(),
-    ):
+    words = re.findall(r"[^\W_]+", text.lower())
+    if words and all(word in _PAYMENT_STATUS_WORDS or word.isdigit() for word in words):
         return True
     return bool(
         re.fullmatch(
