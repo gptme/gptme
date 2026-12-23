@@ -357,7 +357,8 @@ def set_server_token(token: str) -> None:
 
 
 # Set while is_authenticated() probes a request that stays reachable without a
-# token: a denial there is an expected anonymous call, not an auth failure.
+# token. Credentials that are absent or not ours are an expected anonymous call
+# there; a presented-but-wrong token still logs as a failure.
 _probing: ContextVar[bool] = ContextVar("gptme_auth_probing", default=False)
 
 
@@ -453,7 +454,7 @@ def require_auth(f):
 
         # compare_digest only accepts ASCII when comparing strings.
         if not any(secrets.compare_digest(token_bytes, value) for value in expected):
-            _log_denied("Invalid or expired token")
+            logger.warning("Invalid or expired token")
             return jsonify({"error": "Invalid or expired token"}), 401
 
         return f(*args, **kwargs)

@@ -462,7 +462,6 @@ class TestDefaultWorkspaceOnlyAdvertisedToAuthenticatedCallers:
         "headers",
         [
             {},  # the WebUI's probeConnection sends no credentials
-            {"Authorization": "Bearer wrong-token"},
             {"Authorization": "Basic dXNlcjpwYXNz"},  # reverse-proxy basic auth
             {"Authorization": "malformed"},
         ],
@@ -476,6 +475,14 @@ class TestDefaultWorkspaceOnlyAdvertisedToAuthenticatedCallers:
         assert resp.status_code == 200
         assert resp.get_json()["default_workspace"] is None
         assert [r.getMessage() for r in caplog.records] == []
+
+    def test_wrong_token_on_a_probe_still_logs_a_failure(self, client, caplog):
+        """Token guessing against /api/v2 must stay visible to log monitoring."""
+        with caplog.at_level("WARNING", logger="gptme.server.auth"):
+            resp = client.get("/api/v2", headers={"Authorization": "Bearer guess"})
+        assert resp.status_code == 200
+        assert resp.get_json()["default_workspace"] is None
+        assert "Invalid or expired token" in caplog.text
 
     def test_protected_route_still_logs_a_rejection(self, client, caplog):
         """The quiet probe must not leak into the real decorator."""
