@@ -528,8 +528,10 @@ def api_conversation_refresh_events(conversation_id: str):
     responses={
         200: StatusResponse,
         400: ErrorResponse,
+        402: ErrorResponse,
         404: ErrorResponse,
         409: ErrorResponse,
+        429: ErrorResponse,
         500: ErrorResponse,
     },
     parameters=[
@@ -1192,10 +1194,7 @@ def api_conversation_tool_confirm(conversation_id: str):
             # Check all sessions for the conversation (not just this one) —
             # another client's session may be generating into the same log.
             if SessionManager.conversation_generating(conversation_id):
-                return (
-                    flask.jsonify({"error": "Generation already in progress"}),
-                    409,
-                )
+                return (flask.jsonify({"error": "Generation already in progress"}), 409)
 
             # Capture the continuation config only after the shared lock is held,
             # so a config PATCH that completed first cannot be silently ignored.

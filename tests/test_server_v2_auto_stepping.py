@@ -163,6 +163,23 @@ def test_early_error_status_keeps_caller_actionable_provider_status(error, statu
     assert _early_error_status(error) == status
 
 
+def test_step_openapi_documents_the_caller_actionable_statuses():
+    """The step route can return 402/429, so the spec clients read must list them."""
+    flask = pytest.importorskip("flask")
+    from gptme.server.api_v2_sessions import sessions_api
+    from gptme.server.openapi_docs import generate_openapi_spec
+    from gptme.server.session_step import _CALLER_ACTIONABLE_STATUSES
+
+    app = flask.Flask(__name__)
+    app.register_blueprint(sessions_api)
+    with app.app_context():
+        spec = generate_openapi_spec()
+    responses = spec["paths"]["/api/v2/conversations/{conversation_id}/step"]["post"][
+        "responses"
+    ]
+    assert {str(status) for status in _CALLER_ACTIONABLE_STATUSES} <= set(responses)
+
+
 @pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_step_returns_402_when_provider_refuses_for_credits(
