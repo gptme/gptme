@@ -18,6 +18,7 @@ from gptme.config import (
     _plugins_migration,
     set_config,
 )
+from gptme.config.project import get_project_config
 from gptme.config.user import load_user_config
 from gptme.init import _init_plugins
 from gptme.plugins import (
@@ -353,6 +354,21 @@ def test_project_notice_names_the_deciding_file(env, notice, directory, local):
         assert said == ""
     else:
         assert f"into {override if local == 'generated' else main}." in said
+
+
+def test_a_restored_project_file_is_remembered_again(env, monkeypatch):
+    """The parsed config comes from a cache then; the note about its file must not."""
+    monkeypatch.setattr(_plugins_migration, "_generated", {})
+    file = env.ws / "gptme.toml"
+    for body, noted in [
+        (GENERATED, True),
+        ("[plugins]\nenabled = []\n", False),
+        (GENERATED, True),
+        ("[plugins]\nenabled = []\n", False),
+    ]:
+        file.write_text(body)
+        get_project_config(env.ws)
+        assert (env.ws in _plugins_migration._generated) is noted
 
 
 @pytest.mark.parametrize("approve", [True, False])

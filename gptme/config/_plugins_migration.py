@@ -23,7 +23,22 @@ _generated: dict[Path | None, str] = {}
 def note_generated_empty_enabled(
     workspace: Path | None, layers: list[tuple[str, dict[str, Any]]]
 ) -> None:
-    """Remember the file if gptme wrote its empty allowlist.
+    """Find and remember in one go, for a config that is parsed on every load."""
+    remember_generated(workspace, find_generated_empty_enabled(layers))
+
+
+def remember_generated(workspace: Path | None, source: str | None) -> None:
+    """Remember the file with gptme's empty allowlist, or that there is none (any more)."""
+    if source is None:
+        _generated.pop(workspace, None)
+    else:
+        _generated[workspace] = source
+
+
+def find_generated_empty_enabled(
+    layers: list[tuple[str, dict[str, Any]]],
+) -> str | None:
+    """The file whose empty allowlist gptme wrote, if that is the one that counts.
 
     gptme <= 0.39 wrote ``paths = []`` and ``enabled = []`` into every new
     config.toml, and ``gptme-agent create`` into project ``gptme.toml`` files.
@@ -32,14 +47,14 @@ def note_generated_empty_enabled(
     ``layers`` are the ``(name, contents)`` config files, lowest precedence first.
     Only the file that decides ``enabled`` counts, not the merged result.
     """
-    _generated.pop(workspace, None)
     for source, doc in reversed(layers):
         plugins = doc.get("plugins")
         if not isinstance(plugins, dict) or "enabled" not in plugins:
             continue
         if plugins["enabled"] == [] and "paths" in plugins:
-            _generated[workspace] = source
-        return
+            return source
+        return None
+    return None
 
 
 def _plugins_kept_out(config: Config) -> list[str]:
