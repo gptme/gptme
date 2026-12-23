@@ -1757,7 +1757,16 @@ class TestSensitiveArgs:
 
     @pytest.mark.parametrize(
         "cmd",
-        ["ls .env", "stat .env", "du .env", "tree .env", "echo .env", "ls *.env"],
+        [
+            "ls .env",
+            "stat .env",
+            "du .env",
+            "tree .env",
+            "echo .env",
+            "ls *.env",
+            # A virtualenv directory named .env: cd prints nothing.
+            "cd .env",
+        ],
     )
     def test_metadata_only_commands_with_cwd_do_not_ask(self, cmd: str, tmp_path: Path):
         """The shell tool always passes the workspace; the joined path must not

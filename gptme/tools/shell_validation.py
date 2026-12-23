@@ -610,7 +610,9 @@ def _command_segments(
 # so the name/glob rule would turn ``ls .env``, ``stat .env`` or
 # ``echo "edit your .env"`` into needless prompts (maintainer review,
 # 2026-12-23). Path traversal and sensitive-directory checks still apply.
-_NAME_ONLY_COMMANDS = frozenset({"echo", "ls", "stat", "du", "tree", "which", "type"})
+_NAME_ONLY_COMMANDS = frozenset(
+    {"echo", "ls", "stat", "du", "tree", "which", "type", "cd"}
+)
 # Options that make ``tree`` or ``du`` read a file and print its lines, as entries
 # or in error messages. The exemption above does not hold when one is present.
 _CONTENT_PRINTING_OPTIONS = frozenset(
