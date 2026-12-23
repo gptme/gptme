@@ -31,7 +31,7 @@ _KILL_LIST_OPTS = frozenset({"-l", "-L", "--list", "--table"})
 # sign, and bash allows trailing whitespace. int() would also strip non-ASCII
 # whitespace (e.g. \x1c), so match the C set explicitly and convert only the
 # digits: that keeps a bad operand from raising inside the guard.
-_LEGAL_PID_RE = re.compile(r"[ \t\n\v\f\r]*([-+]?[0-9]+)[ \t\n\v\f\r]*")
+_LEGAL_PID_RE = re.compile(r"[ \t\n\v\f\r]*([-+]?)([0-9]+)[ \t\n\v\f\r]*")
 
 
 def _legal_pid(word: str) -> int | None:
@@ -39,9 +39,13 @@ def _legal_pid(word: str) -> int | None:
     match = _LEGAL_PID_RE.fullmatch(word)
     if not match:
         return None
+    sign, digits = match.groups()
+    # Leading zeros are free in strtoimax(): drop them so a padded `0002` still
+    # parses and only a genuinely oversized value (which overflows bash too)
+    # trips Python's digit limit.
     try:
-        return int(match.group(1))
-    except ValueError:  # beyond sys.set_int_max_str_digits; bash overflows too
+        return int(sign + (digits.lstrip("0") or "0"))
+    except ValueError:  # beyond sys.set_int_max_str_digits
         return None
 
 

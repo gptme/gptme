@@ -343,6 +343,8 @@ def test_oversized_digit_target_does_not_raise_in_the_guard():
 
     with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
         assert find_self_kill("kill " + "9" * 5000 + " || true") is None
+        # Leading zeros are not an overflow in bash: still PID 2.
+        assert find_self_kill("kill " + "0" * 5000 + "2") is not None
 
 
 def test_protected_pids_cover_self_ancestors_and_init():
