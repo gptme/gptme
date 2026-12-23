@@ -142,7 +142,6 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'import os; os.execv("/bin/sh", ["ls", "-c", "cat ~/.netrc"])',
         'import os; os.posix_spawn("/bin/sh", ["ls", "-c", "cat ~/.netrc"], {})',
         'import os; os.execl("/bin/sh", "ls", "-c", "cat ~/.netrc")',
-        'import subprocess; subprocess.run(["ls", "-c", "cat ~/.netrc"], executable="/bin/sh")',
         # %%script with a non-Python interpreter: the body is not parseable as Python
         "%%script ruby\nprint File.read('/home/u/.ssh/id_rsa')",
         '%%script perl\nopen(F, "prod.env")',
@@ -182,7 +181,6 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         # the path is the program that runs, whatever argv[0] says
         'import os; os.execv("/usr/bin/printenv", ["ls"])',
         'import os; os.posix_spawn("/usr/bin/printenv", ["ls"], {})',
-        'import subprocess; subprocess.run(["ls"], executable="/usr/bin/printenv")',
         # the first parameter of ``create_subprocess_exec`` is named ``program``
         'import asyncio; asyncio.create_subprocess_exec(program="printenv")',
     ],

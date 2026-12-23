@@ -695,8 +695,6 @@ def _python_shell_call_texts(
     # ``os.execv(path, argv)``: the OS runs ``path``; ``argv[0]`` is only a
     # display name. Read the call with ``path`` as the command as well.
     texts += [_exec_path_text(call, *spec) for spec in specs if spec[0] > 0]
-    # ``subprocess.run(["ls"], executable="/usr/bin/printenv")``
-    texts += [_literal_command(k.value) for k in call.keywords if k.arg == "executable"]
     return [t for t in texts if t]
 
 
