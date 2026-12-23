@@ -485,7 +485,7 @@ _PYTHON_SHELL_CALLS: dict[str, tuple[int, bool]] = {
 }
 _PYTHON_SHELL_MODULES = frozenset(q.split(".")[0] for q in _PYTHON_SHELL_CALLS)
 # Keyword spellings of the command a ``_PYTHON_SHELL_CALLS`` runner executes.
-_PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd"})
+_PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd", "argv"})
 # ``-n 1``, ``-s cumulative``, ``-T out.txt``: a flag and an optional plain value.
 _IPYTHON_MAGIC_OPTIONS = re.compile(
     r"^(?:\s*-\w+(?:\s+[^\s'\"()\[\]{}=-][^\s'\"()\[\]{}=]*(?=\s))?)+\s*"
@@ -611,21 +611,30 @@ def _positional_args(call: ast.Call) -> list[ast.expr]:
 def _python_shell_call_text(
     call: ast.Call, aliases: dict[str, set[str]] | None = None
 ) -> str | None:
-    """The command of ``os.system("...")``-style calls, if it is a literal."""
+    """The command of ``os.system("...")``-style calls, if it is a literal.
+
+    A callee that may resolve to several runners (a name imported twice) is
+    read under each spec, and the commands are joined: the check sees every one.
+    """
     func = call.func
     # ``ip = get_ipython(); ip.system(...)``: IPython's shell runners on any
     # reference to the shell.
     if isinstance(func, ast.Attribute) and func.attr in _IPYTHON_SHELL_CALLS:
-        start, variadic = 0, False
+        specs = [(0, False)]
     else:
-        specs = [
-            _PYTHON_SHELL_CALLS[q]
-            for q in _call_qualnames(func, aliases or {})
-            if q in _PYTHON_SHELL_CALLS
-        ]
-        if not specs:
-            return None
-        start, variadic = specs[0]
+        specs = sorted(
+            {
+                _PYTHON_SHELL_CALLS[q]
+                for q in _call_qualnames(func, aliases or {})
+                if q in _PYTHON_SHELL_CALLS
+            }
+        )
+    texts = [t for t in (_call_text_for_spec(call, *spec) for spec in specs) if t]
+    return " ".join(texts) if texts else None
+
+
+def _call_text_for_spec(call: ast.Call, start: int, variadic: bool) -> str | None:
+    """The literal command of ``call`` when its command starts at ``start``."""
     args = _positional_args(call)
     if len(args) > start:
         # A positional argument wins, because that is the one the call binds.

@@ -82,6 +82,10 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'import subprocess as sp; sp.run("cat ~/.netrc", shell=True)\nfrom os import getcwd as sp',
         'import subprocess; subprocess.run("cat ~/.netrc", shell=True)\nfrom os import path as subprocess',
         'from os import system; system("cat ~/.netrc")\nfrom subprocess import run as system',
+        # ... even when the later binding's command sits at another position
+        'from os import system as s; s("cat ~/.netrc")\nfrom os import execv as s',
+        'from os import execv as s; s("sh", ["sh", "-c", "cat ~/.netrc"])\nfrom os import system as s',
+        'import pty; pty.spawn(argv=["sh", "-c", "cat ~/.netrc"])',
         # a command spelled as bytes, a placeholder-free f-string, or ``*[...]``
         'import os; os.system(f"cat ~/.netrc")',
         'import os; os.system(b"cat ~/.netrc")',
