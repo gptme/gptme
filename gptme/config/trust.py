@@ -32,7 +32,9 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
+import threading
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -58,6 +60,61 @@ _prompts_disabled = False
 
 # In-process decisions so init() and prompt construction share one answer.
 _session_decisions: dict[tuple[str, str], bool] = {}
+_session_decisions_lock = threading.RLock()
+_session_decisions_db_sig: tuple | None = None
+_MAX_DB_FINGERPRINT_BYTES = 1_048_576  # 1 MiB; real trust dbs are tens of KB
+
+
+def _db_fingerprint() -> tuple:
+    """Snapshot key for ``project-trust.toml`` so external edits invalidate the cache.
+
+    Hashes regular files up to 1 MiB so an in-place overwrite with the same
+    byte length within one coarse filesystem mtime tick is still detected.
+    Non-regular files (directories, FIFOs) are never opened.
+    """
+    p = _trust_db_path()
+    try:
+        st = p.stat()
+        if not stat.S_ISREG(st.st_mode):
+            return (str(p), None)
+        digest = (
+            hashlib.blake2b(p.read_bytes(), digest_size=16).digest()
+            if st.st_size <= _MAX_DB_FINGERPRINT_BYTES
+            else b""
+        )
+    except OSError:
+        return (str(p), None)
+    return (str(p), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, digest)
+
+
+def _sync_session_decisions() -> tuple:
+    """Drop cached approvals whenever ``project-trust.toml`` changed.
+
+    Denials stay: a "no" given in this session holds for the session, and one
+    that ``_save_db`` could not write exists only here. Clearing it would let
+    an older approval in the db (such as a pre-upgrade shell approval) run
+    what the user just refused.
+    """
+    global _session_decisions_db_sig
+    sig = _db_fingerprint()
+    with _session_decisions_lock:
+        if sig != _session_decisions_db_sig:
+            for key in [k for k, v in _session_decisions.items() if v]:
+                del _session_decisions[key]
+            _session_decisions_db_sig = sig
+    return sig
+
+
+def _get_session_decision(cache_key: tuple[str, str]) -> bool | None:
+    with _session_decisions_lock:
+        _sync_session_decisions()
+        return _session_decisions.get(cache_key)
+
+
+def _set_session_decision(cache_key: tuple[str, str], decision: bool) -> None:
+    with _session_decisions_lock:
+        _sync_session_decisions()
+        _session_decisions[cache_key] = decision
 
 
 def _workspace_key(workspace: Path | None) -> str:
@@ -395,6 +452,7 @@ def _record(shell_hash: str, approved: bool, workspace: Path | None) -> None:
     from .user import _config_write_lock
 
     p = _trust_db_path()
+    ws_key = _workspace_key(workspace)
     records_denial = not approved
     try:
         with _config_write_lock(p):
@@ -408,7 +466,6 @@ def _record(shell_hash: str, approved: bool, workspace: Path | None) -> None:
                     )
                 workspaces = {}
                 db["workspaces"] = workspaces
-            ws_key = _workspace_key(workspace)
             entries = workspaces.get(ws_key)
             if not isinstance(entries, dict):
                 if entries is not None:
@@ -426,6 +483,10 @@ def _record(shell_hash: str, approved: bool, workspace: Path | None) -> None:
             _save_db(db, records_denial=records_denial)
     except Exception as exc:
         _log_save_failure(p, exc, records_denial=records_denial)
+    # Our own write changes the fingerprint, so the next lookup re-reads every
+    # cached approval from the db; denials survive that.
+    with _session_decisions_lock:
+        _session_decisions.pop((ws_key, shell_hash), None)
 
 
 def _prompt_user(
@@ -510,8 +571,9 @@ def _is_denied(trust_hash: str, workspace: Path | None) -> bool:
     a stored ``no`` would otherwise be indistinguishable from "never asked".
     """
     cache_key = (_workspace_key(workspace), trust_hash)
-    if cache_key in _session_decisions:
-        return _session_decisions[cache_key] is False
+    cached = _get_session_decision(cache_key)
+    if cached is not None:
+        return cached is False
     entry = _lookup_entry(_load_db(), workspace, trust_hash)
     return entry is not None and entry.get("approved") is False
 
@@ -521,11 +583,17 @@ def _is_approved(trust_hash: str, workspace: Path | None) -> bool:
     if _launcher_trusts_all:
         return True
     cache_key = (_workspace_key(workspace), trust_hash)
-    if cache_key in _session_decisions:
-        return _session_decisions[cache_key]
+    with _session_decisions_lock:
+        sig = _sync_session_decisions()
+        if cache_key in _session_decisions:
+            return _session_decisions[cache_key]
     if is_trusted(trust_hash, workspace):
         # Only approvals are cached here: a miss must not pre-empt the prompt.
-        _session_decisions[cache_key] = True
+        # Skip caching if the db changed mid-read so a concurrent revocation
+        # cannot be overwritten with a stale approval.
+        with _session_decisions_lock:
+            if _db_fingerprint() == sig:
+                _session_decisions[cache_key] = True
         return True
     return False
 
@@ -544,8 +612,9 @@ def _check_trust(
         return True
 
     cache_key = (_workspace_key(workspace), trust_hash)
-    if cache_key in _session_decisions:
-        return _session_decisions[cache_key]
+    cached = _get_session_decision(cache_key)
+    if cached is not None:
+        return cached
     if _is_approved(trust_hash, workspace):
         return True
 
@@ -569,7 +638,7 @@ def _check_trust(
 
     approved = _prompt_user(lines, workspace, **prompt_kwargs)
     _record(trust_hash, approved, workspace)
-    _session_decisions[cache_key] = approved
+    _set_session_decision(cache_key, approved)
 
     if not approved:
         logger.info("%s denied by user; it will not be used this session.", what)
