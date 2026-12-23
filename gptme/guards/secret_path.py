@@ -268,6 +268,14 @@ _GLOB_ENV_QUALIFIERS = (
     "secret",
     "x",
 )
+_GLOB_ENV_TAILS: tuple[str, ...] = (
+    ".env",
+    *(
+        f"{marker}{qualifier}"
+        for marker in (".env.", ".env-", ".env_")
+        for qualifier in _GLOB_ENV_QUALIFIERS
+    ),
+)
 _GLOB_ENV_CANONICAL: tuple[str, ...] = tuple(
     f"{prefix}{marker}{qualifier}"
     for marker in (".env.", ".env-", ".env_")
@@ -386,10 +394,22 @@ def _glob_may_name_secret(pattern: str) -> bool:
         # A *trailing* ``*`` matches any suffix, so it would make every
         # ``log*`` look like it could end in a key extension; only trust the
         # suffix test when a literal tail follows the last wildcard.
+        # ``.env`` is not in ``_SECRET_EXTENSIONS`` but ends the same family of
+        # names (``*nv`` -> ``prod.env``), so test it explicitly.
         if not alt.endswith("*") and any(
-            _glob_can_end_with(alt, ext) for ext in _SECRET_EXTENSIONS
+            _glob_can_end_with(alt, ext) for ext in (*_SECRET_EXTENSIONS, ".env")
         ):
             return True
+        # The leading literal can be the stem of an env file the canonical
+        # stems do not know (``staging*v`` -> ``staging.env``, ``st*.local`` ->
+        # ``st.env.local``). A trailing ``*`` is left out: ``log*`` would match
+        # ``log.env`` and prompt for every ordinary prefix glob.
+        if not alt.endswith("*"):
+            stem = re.split(r"[*?\[{]", alt, maxsplit=1)[0]
+            if any(
+                fnmatch.fnmatchcase(f"{stem}{tail}", alt) for tail in _GLOB_ENV_TAILS
+            ):
+                return True
         # ``fnmatch`` lets ``*`` match a leading dot, unlike bash. Keep the
         # concrete-name check for anchored patterns (``*v.local``) but not for
         # a pattern that is nothing but wildcards (``*``, ``**``).

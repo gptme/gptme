@@ -1698,6 +1698,16 @@ class TestSensitiveArgs:
             ".e*r",
             ".e*docker",
             ".en*qa",
+            # A wildcard can stand for the part of the name before `.env`
+            # (maintainer re-review, 2026-12-23): `*nv` reads `prod.env`,
+            # `staging*v` reads `staging.env`, `st*.local` reads
+            # `st.env.local`.
+            "*nv",
+            "*[n]v",
+            "my*nv",
+            "staging*v",
+            "s*local",
+            "st*.local",
         ],
     )
     @pytest.mark.parametrize("reader", ["cat", "grep KEY"])
@@ -1720,6 +1730,8 @@ class TestSensitiveArgs:
             # `cred*` -> `credentials` stays sensitive.
             "log*",
             "test_*",
+            "Cargo*.lock",
+            "src*.txt",
         ],
     )
     def test_ordinary_globs_still_allowlisted(self, path: str):
