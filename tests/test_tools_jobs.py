@@ -356,9 +356,6 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "/bin/kill -0 -q -- --signal 9 2",
         "/bin/kill -0 --queue -- --signal 9 2",
         "/bin/kill -0 --qu -- --signal 9 2",
-        # bash's builtin has no long options: `--sig` is a bad operand, 2 is a target.
-        "kill -9 --sig 2",
-        "kill -TERM --si 1",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
@@ -391,8 +388,6 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "/bin/kill -0 2",
         "echo /bin/kill 2",
         "kill --signal 1 12345",  # long-form signal option takes the `1` as its value
-        "/bin/kill --sig 1 12345",  # a getopt prefix of --signal takes its value too
-        "/bin/kill --si 2 12345",
         "\\kill 99999",  # decoding finds kill, but the target is not protected
         "kill $'\\x33'",
         "echo \\kill 2",

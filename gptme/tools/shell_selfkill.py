@@ -90,7 +90,7 @@ def protected_pids() -> set[int]:
     return pids
 
 
-def _kill_targets(args: list[str], binary: bool = False) -> list[str]:
+def _kill_targets(args: list[str]) -> list[str]:
     targets: list[str] = []
     skip = False
     in_targets = False
@@ -112,11 +112,7 @@ def _kill_targets(args: list[str], binary: bool = False) -> list[str]:
                 targets.append(arg)
                 continue
             have_signal = True
-            skip = arg in _KILL_VALUE_OPTS or (
-                # Only the binary parses getopt prefixes; bash's builtin has no long
-                # options, so `kill -9 --sig 2` signals PID 2 there.
-                binary and _signal_long_opt(arg) == (True, None)
-            )
+            skip = arg in _KILL_VALUE_OPTS
         else:
             in_targets = True
             targets.append(arg)
@@ -629,9 +625,8 @@ def find_self_kill(cmd: str) -> str | None:
             stripped = _strip_wrappers(words)
             if stripped and _is_kill_word(stripped[0]):
                 args = stripped[1:]
-                binary = _runs_kill_binary(words)
-                probe = _signal_zero(args, binary=binary)
-                for target in [] if probe else _kill_targets(args, binary):
+                probe = _signal_zero(args, binary=_runs_kill_binary(words))
+                for target in [] if probe else _kill_targets(args):
                     # bash's kill accepts surrounding whitespace and a leading
                     # `+`, so `kill +2` and `kill ' 2'` signal PID 2.
                     target_pid = _legal_pid(target)
