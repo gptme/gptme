@@ -291,8 +291,27 @@ def format_watch_event(watch_id: str, text: str, status: str = "fired") -> str:
     return f"Watch {watch_id} {status}: {text}"
 
 
+def _screened_event_text(text: str) -> str:
+    """Return event text with the injection-screening warning attached, if any.
+
+    The screening hook only sees tool results (TOOL_EXECUTE_POST); watch
+    output is delivered later as a system message (server wake, or the
+    STEP_PRE queue drained between turns), so it is screened at delivery
+    time instead, exactly the way the tool hook would have flagged it.
+    """
+    from ..hooks.injection_screening import screen_untrusted_text
+
+    if warning := screen_untrusted_text("watch", "watch output", text):
+        return f"{text}\n{warning}"
+    return text
+
+
 def _deliver(watch: Watch, text: str, *, status: str = "fired") -> None:
     """Deliver a fired event: server wake if possible, else STEP_PRE queue."""
+    # The model sees this text as a system message outside any tool call,
+    # so screen it here once; the warning then rides the wake message and
+    # the queued record through every downstream delivery path.
+    screened = _screened_event_text(text)
     conversation_id = watch.logdir.name if watch.logdir else None
     if conversation_id:
         try:
@@ -311,7 +330,7 @@ def _deliver(watch: Watch, text: str, *, status: str = "fired") -> None:
             )
             woke = SessionManager.request_watch_wake(
                 conversation_id,
-                Message("system", f"Watch {watch.id} ({watch.kind}) {status}: {text}"),
+                Message("system", f"Watch {watch.id} ({watch.kind}) {status}: {screened}"),
                 branch=watch.branch,
             )
             if woke:
@@ -322,7 +341,7 @@ def _deliver(watch: Watch, text: str, *, status: str = "fired") -> None:
         except Exception:
             logger.debug("server delivery failed for %s", watch.id, exc_info=True)
     with _pending_lock:
-        _pending_deliveries.append((watch.logdir, watch.id, text, watch.branch, status))
+        _pending_deliveries.append((watch.logdir, watch.id, screened, watch.branch, status))
     from ..util.notification_ready import signal
 
     signal(watch.logdir)
