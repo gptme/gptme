@@ -233,6 +233,9 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill -0 -n 9 2",
         "kill -s 0 -s KILL 2",  # the -s 0 probe is overridden the same way
         "kill -n 0 -n 9 2",
+        "kill -9 2 -s 0",  # the first target ends option parsing: signal stays 9
+        "kill 2 -s 0",
+        "kill -9 -1 -s 0",
         'kill 2$""',  # locale strings inside a word: bash drops the `$`
         'k$"i"ll 2',
         'kill -9 -- $"-"1',
@@ -293,6 +296,7 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill -0 -n 0 2",
         "kill -s 0 -s 0 2",
         "kill -s 0 --signal 0 2",
+        "kill -0 2 -s KILL",  # the trailing -s is an operand: still only a probe
         "kill --signal=0 2",
     ],
 )

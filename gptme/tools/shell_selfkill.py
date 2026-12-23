@@ -181,7 +181,8 @@ def _effective_signal(args: list[str]) -> str | None:
     the signal is ``-9``, so ``-0`` is a process group target. ``-s``/``-n``
     re-enter signal parsing wherever they appear, and the last one wins:
     ``kill -0 -s KILL 2`` sends KILL, while ``kill -0 -s 0 2`` still probes.
-    ``--`` ends option parsing, so ``kill -0 -- -s 2`` only probes PID 2.
+    ``--`` or the first target ends option parsing, so ``kill -0 -- -s 2`` only
+    probes PID 2 and ``kill -9 2 -s 0`` still sends SIGKILL.
     """
     signal: str | None = None
     i = 0
@@ -199,6 +200,11 @@ def _effective_signal(args: list[str]) -> str | None:
             signal = arg.split("=", 1)[1]
         elif i == 0 and re.fullmatch(r"-[0-9]+", arg):
             signal = arg[1:]
+        elif not arg.startswith("-") or arg == "-" or re.fullmatch(r"-[0-9]+", arg):
+            # The first target ends option parsing, like `--`: in
+            # `kill -9 2 -s 0` the signal is already fixed at 9 and `-s`, `0` are
+            # operands (`0` signals the whole process group).
+            break
         i += 1
     return signal
 
