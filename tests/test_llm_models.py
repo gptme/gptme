@@ -36,6 +36,8 @@ def test_get_static_model():
     [
         ("claude-sonnet-5-5", 2, 10),
         ("claude-opus-5-5", 4, 20),
+        ("claude-opus-5-6", 4, 20),
+        ("claude-sonnet-5-6", 2, 10),
         ("claude-fable-5", 10, 50),
         ("claude-fable-5-1", 10, 50),
     ],
