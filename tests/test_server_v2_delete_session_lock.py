@@ -115,6 +115,50 @@ def test_put_rejects_invalid_body_without_allocating_lock(
     assert conversation_id not in SessionManager._conversation_locks
 
 
+@pytest.mark.parametrize(
+    ("files", "explicit_workspace"),
+    [
+        (["/etc/passwd"], False),
+        (["file:///etc/passwd"], False),
+        (["../outside.txt"], False),
+        (["sub/../../outside.txt"], False),
+        (["../outside.txt"], True),
+    ],
+)
+def test_put_rejects_file_reference_without_allocating_lock(
+    client: FlaskClient, tmp_path, files: list[str], explicit_workspace: bool
+):
+    # gptme/gptme#6806: these were rejected after the lock, which left its entry.
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = f"test-put-files-{random.randint(0, 10**9)}"
+    body: dict = {"messages": [{"role": "user", "content": "x", "files": files}]}
+    if explicit_workspace:
+        body["config"] = {"chat": {"workspace": str(tmp_path)}}
+    resp = client.put(f"/api/v2/conversations/{conversation_id}", json=body)
+
+    assert resp.status_code == 400, resp.get_json()
+    assert conversation_id not in SessionManager._conversation_locks
+    assert not (get_logs_dir() / conversation_id).exists()
+
+
+def test_put_accepts_file_reference_that_stays_in_log_workspace(
+    client: FlaskClient,
+):
+    # The pre-lock "@log" check is lexical; ".." that stays inside is fine.
+    conversation_id = f"test-put-files-ok-{random.randint(0, 10**9)}"
+    resp = client.put(
+        f"/api/v2/conversations/{conversation_id}",
+        json={
+            "messages": [
+                {"role": "user", "content": "x", "files": ["sub/../notes.txt"]}
+            ]
+        },
+    )
+
+    assert resp.status_code == 200, resp.get_json()
+
+
 def test_put_resolves_log_workspace_after_old_logdir_is_removed(
     client: FlaskClient, tmp_path
 ):

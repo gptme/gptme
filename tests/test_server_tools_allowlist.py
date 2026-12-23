@@ -58,6 +58,18 @@ def test_request_cannot_escalate_beyond_server_allowlist():
     assert "shell" in resp.get_json()["error"]
 
 
+def test_rejected_tools_do_not_allocate_conversation_lock():
+    # gptme/gptme#6806: the 403 ran after the lock, which left its entry.
+    from gptme.dirs import get_logs_dir  # fmt: skip
+    from gptme.server.api_v2_sessions import SessionManager  # fmt: skip
+
+    client = _client(["read"])
+    conv_id, resp = _put(client, {"config": {"chat": {"tools": ["shell"]}}})
+    assert resp.status_code == 403
+    assert conv_id not in SessionManager._conversation_locks
+    assert not (get_logs_dir() / conv_id).exists()
+
+
 def test_request_may_narrow_server_allowlist():
     client = _client(["read", "save"])
     conv_id, resp = _put(client, {"config": {"chat": {"tools": ["read"]}}})

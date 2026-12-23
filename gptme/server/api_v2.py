@@ -591,40 +591,55 @@ def _get_optional_string_list_field(
     return value
 
 
+def _message_file_reference_error(
+    f_str: str, workspace: Path | None
+) -> tuple[flask.Response, int] | None:
+    """The 400 for an attachment that is a file:// URI, absolute, or escapes ``workspace``.
+
+    ``workspace=None`` stands for a workspace that doesn't exist yet. An "@log"
+    one is created empty, so nothing in it can be a link and only a lexical
+    ``..`` escapes it.
+    """
+    if is_uri(f_str):
+        uri = parse_file_reference(f_str)
+        assert isinstance(uri, URI)
+        # file:// still points at local server paths and must not bypass workspace checks.
+        if uri.scheme == "file":
+            return (
+                flask.jsonify(
+                    {"error": "file:// URIs are not supported for message attachments"}
+                ),
+                400,
+            )
+        return None
+
+    f = Path(f_str)
+    if f.is_absolute():
+        return (
+            flask.jsonify({"error": f"Absolute file paths are not supported: {f}"}),
+            400,
+        )
+    if workspace is None:
+        escapes = Path(os.path.normpath(f)).parts[:1] == ("..",)
+    else:
+        escapes = not (workspace / f).resolve().is_relative_to(workspace)
+    if escapes:
+        return flask.jsonify({"error": f"File path escapes workspace: {f}"}), 400
+    return None
+
+
 def _validate_message_file_references(
     files: list[str], workspace: Path
 ) -> list[FilePath] | tuple[flask.Response, int]:
     """Validate local message attachments stay within the conversation workspace."""
     file_paths: list[FilePath] = []
     for f_str in files:
+        if error := _message_file_reference_error(f_str, workspace):
+            return error
         if is_uri(f_str):
-            uri = parse_file_reference(f_str)
-            assert isinstance(uri, URI)
-            # file:// still points at local server paths and must not bypass workspace checks.
-            if uri.scheme == "file":
-                return (
-                    flask.jsonify(
-                        {
-                            "error": "file:// URIs are not supported for message attachments"
-                        }
-                    ),
-                    400,
-                )
-            file_paths.append(uri)
-            continue
-
-        f = Path(f_str)
-        if f.is_absolute():
-            return (
-                flask.jsonify({"error": f"Absolute file paths are not supported: {f}"}),
-                400,
-            )
-
-        full = (workspace / f).resolve()
-        if not full.is_relative_to(workspace):
-            return flask.jsonify({"error": f"File path escapes workspace: {f}"}), 400
-
-        file_paths.append(full)
+            file_paths.append(parse_file_reference(f_str))
+        else:
+            file_paths.append((workspace / f_str).resolve())
     return file_paths
 
 
@@ -2921,6 +2936,30 @@ def _parse_conversation_create(
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
 
+    # Rejected here rather than after the conversation's directory is created,
+    # so a request that can never succeed doesn't allocate its lock. This lets
+    # the 403/400 precede the 409 for an existing id, as the checks above do.
+    normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
+    if forbidden:
+        return (
+            flask.jsonify(
+                {
+                    "error": "Tools not permitted by the server --tools allowlist: "
+                    + ", ".join(forbidden)
+                }
+            ),
+            403,
+        )
+    request_config.tools = normalized_tools
+    # The workspace-escape check runs again against the created workspace in
+    # _create_conversation, which builds the attachment paths.
+    for *_, files_raw in validated_msgs:
+        for f_str in files_raw:
+            if error := _message_file_reference_error(
+                f_str, None if config_raw_workspace_is_log else request_config.workspace
+            ):
+                return error
+
     return _ConversationCreate(
         request_config,
         auto_confirm,
@@ -2952,20 +2991,6 @@ def _create_conversation(
         request_config.workspace = (logdir / "workspace").resolve()
     # A reused id (e.g. a logdir removed outside the server) starts at Ask.
     clear_approval_policy(conversation_id)
-
-    normalized_tools, forbidden = _resolve_requested_tools(request_config.tools)
-    if forbidden:
-        shutil.rmtree(logdir, ignore_errors=True)
-        return (
-            flask.jsonify(
-                {
-                    "error": "Tools not permitted by the server --tools allowlist: "
-                    + ", ".join(forbidden)
-                }
-            ),
-            403,
-        )
-    request_config.tools = normalized_tools
 
     chat_config = ChatConfig.load_or_create(logdir, request_config)
 
