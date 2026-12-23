@@ -772,7 +772,9 @@ def _matching_names(parent: str, component: str, budget: _Budget) -> list[str] |
                     # closed (the safe direction).
                     return None
         except OSError:
-            pass
+            # A read error mid-listing leaves an unknown tail: fail closed
+            # instead of treating the partially collected names as complete.
+            return None
     skip_hidden = not component.startswith(".")
     return [
         os.path.join(parent, name)

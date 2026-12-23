@@ -47,6 +47,49 @@ def test_glob_match_scan_budget_is_shared_per_match(
     assert found is not None and found.endswith("zz.pem")
 
 
+def test_name_listing_read_error_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # The listing budget stops part-way through big/, then the name fallback
+    # hits an OSError. The unknown tail must fail closed, not look like "no
+    # match".
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "big").mkdir()
+    for index in range(20):
+        (tmp_path / "big" / f"junk{index:02d}.txt").write_text("no match\n")
+    monkeypatch.setattr(_secret_reach, "_LIMIT", 8)
+    real_scandir = os.scandir
+    calls = 0
+
+    class FlakyScan:
+        def __init__(self, path):
+            nonlocal calls
+            calls += 1
+            self.entries = real_scandir(path)
+            self.fail = calls > 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            self.entries.close()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self.fail:
+                raise OSError("simulated directory read error")
+            return next(self.entries)
+
+    monkeypatch.setattr(
+        _secret_reach, "os", SimpleNamespace(**{**vars(os), "scandir": FlakyScan})
+    )
+    assert _find_secret_path_in_cmd("cat big/nomatch*") is not None
+
+
 def test_many_glob_matches_do_not_starve_a_later_literal_operand(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
