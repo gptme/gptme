@@ -84,12 +84,18 @@ export function InlineToolConfirmation({
   // Safety timeout ref — releases the lock if tool_executing SSE is missed after a
   // successful POST (Greptile: "Missed SSE leaves controls locked").
   const lockTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Ownership token for the lock. Each request takes a fresh token and
+  // releaseLock() invalidates it, so a stale request that settles late can
+  // neither release a newer request's lock nor arm its timeout (#6887). The
+  // tool id alone can't tell them apart: both requests carry the same id.
+  const lockTokenRef = React.useRef(0);
 
   const releaseLock = React.useCallback(() => {
     if (lockTimeoutRef.current !== null) {
       clearTimeout(lockTimeoutRef.current);
       lockTimeoutRef.current = null;
     }
+    lockTokenRef.current += 1;
     isConfirmingRef.current = false;
     confirmedToolId.current = null;
     setConfirmLoading(false);
@@ -113,8 +119,8 @@ export function InlineToolConfirmation({
   // releases the lock; arming then would later swap the action buttons of a still-pending
   // tool for the "Confirmed" banner.
   const armLockTimeout = React.useCallback(
-    (requestedId: string | null) => {
-      if (confirmedToolId.current !== requestedId) return;
+    (token: number) => {
+      if (lockTokenRef.current !== token) return;
       if (lockTimeoutRef.current !== null) clearTimeout(lockTimeoutRef.current);
       lockTimeoutRef.current = setTimeout(releaseOnTimeout, 15_000);
     },
@@ -157,6 +163,7 @@ export function InlineToolConfirmation({
     isConfirmingRef.current = true;
     const requestedId = pendingTool?.id ?? null;
     confirmedToolId.current = requestedId;
+    const token = ++lockTokenRef.current;
     setConfirmLoading(true);
     try {
       await onConfirm();
@@ -164,10 +171,11 @@ export function InlineToolConfirmation({
       // Safety timeout: if tool_executing SSE is missed during a disconnect, use
       // releaseOnTimeout (not releaseLock) so confirmedToolId is retained and blocks
       // re-submission of the already-confirmed tool.
-      armLockTimeout(requestedId);
+      armLockTimeout(token);
     } catch (error) {
       console.error('Error confirming tool:', error);
-      releaseLock();
+      // A newer request may own the lock by now (#6887).
+      if (lockTokenRef.current === token) releaseLock();
     }
   }, [onConfirm, pendingTool, releaseLock, armLockTimeout]);
 
@@ -209,13 +217,15 @@ export function InlineToolConfirmation({
     isConfirmingRef.current = true;
     const requestedId = pendingTool?.id ?? null;
     confirmedToolId.current = requestedId;
+    const token = ++lockTokenRef.current;
     setConfirmLoading(true);
     try {
       await onEdit(editedContent);
-      armLockTimeout(requestedId);
+      armLockTimeout(token);
     } catch (error) {
       console.error('Error confirming edited tool:', error);
-      releaseLock();
+      // A newer request may own the lock by now (#6887).
+      if (lockTokenRef.current === token) releaseLock();
     }
   };
 
@@ -226,13 +236,15 @@ export function InlineToolConfirmation({
     isConfirmingRef.current = true;
     const requestedId = pendingTool?.id ?? null;
     confirmedToolId.current = requestedId;
+    const token = ++lockTokenRef.current;
     setConfirmLoading(true);
     try {
       await onSkip();
-      armLockTimeout(requestedId);
+      armLockTimeout(token);
     } catch (error) {
       console.error('Error skipping tool:', error);
-      releaseLock();
+      // A newer request may own the lock by now (#6887).
+      if (lockTokenRef.current === token) releaseLock();
     }
   };
 
@@ -243,13 +255,15 @@ export function InlineToolConfirmation({
     isConfirmingRef.current = true;
     const requestedId = pendingTool?.id ?? null;
     confirmedToolId.current = requestedId;
+    const token = ++lockTokenRef.current;
     setConfirmLoading(true);
     try {
       await onAuto(999999);
-      armLockTimeout(requestedId);
+      armLockTimeout(token);
     } catch (error) {
       console.error('Error accepting all tools:', error);
-      releaseLock();
+      // A newer request may own the lock by now (#6887).
+      if (lockTokenRef.current === token) releaseLock();
     }
   };
 
@@ -260,13 +274,15 @@ export function InlineToolConfirmation({
     isConfirmingRef.current = true;
     const requestedId = pendingTool?.id ?? null;
     confirmedToolId.current = requestedId;
+    const token = ++lockTokenRef.current;
     setConfirmLoading(true);
     try {
       await onAcceptSession();
-      armLockTimeout(requestedId);
+      armLockTimeout(token);
     } catch (error) {
       console.error('Error accepting tools for this session:', error);
-      releaseLock();
+      // A newer request may own the lock by now (#6887).
+      if (lockTokenRef.current === token) releaseLock();
     }
   };
 
@@ -278,13 +294,15 @@ export function InlineToolConfirmation({
       isConfirmingRef.current = true;
       const requestedId = pendingTool?.id ?? null;
       confirmedToolId.current = requestedId;
+      const token = ++lockTokenRef.current;
       setConfirmLoading(true);
       try {
         await onAuto(count);
-        armLockTimeout(requestedId);
+        armLockTimeout(token);
       } catch (error) {
         console.error('Error auto-confirming tools:', error);
-        releaseLock();
+        // A newer request may own the lock by now (#6887).
+        if (lockTokenRef.current === token) releaseLock();
       }
     },
     [onAuto, pendingTool, releaseLock, armLockTimeout]
