@@ -221,13 +221,14 @@ def _discover_plugins_in(search_path: Path) -> tuple[list[Plugin], bool]:
     # Strategy 2: Check for src/ layout (pyproject.toml + src/ directory)
     if _exists(search_path / "pyproject.toml") and _exists(search_path / "src"):
         logger.debug(f"Detected src/ layout in {search_path}")
-        for package in _src_layout_packages(search_path):
+        unreadable: list[Path] = []
+        for package in _src_layout_packages(search_path, unreadable):
             plugin = _load_plugin(package)
             if plugin:
                 plugin.tool_modules = _src_package_tool_modules(package, plugin)
                 plugins.append(plugin)
                 logger.debug(f"Discovered plugin: {plugin.name}")
-        return plugins, True
+        return plugins, not unreadable
 
     # Strategy 3: Search for plugin directories in the path
     complete = True
@@ -236,18 +237,21 @@ def _discover_plugins_in(search_path: Path) -> tuple[list[Plugin], bool]:
         # bit): skip only that entry, so one bad directory does not discard
         # its siblings.
         plugin = None
+        skipped: list[Path] = []
         try:
             if not _is_dir(plugin_dir):
                 continue
             if _is_plugin_dir(plugin_dir):
                 plugin = _load_plugin(plugin_dir)
-            elif _is_src_layout_plugin(plugin_dir):
+            elif _is_src_layout_plugin(plugin_dir, skipped):
                 # src-layout pip package (e.g. gptme-tts with src/gptme_tts/)
-                plugin = _load_src_layout_plugin(plugin_dir)
+                plugin = _load_src_layout_plugin(plugin_dir, skipped)
         except OSError as e:
             logger.warning(f"Skipping unreadable plugin directory {plugin_dir}: {e}")
             complete = False
             continue
+        if skipped:
+            complete = False
         if plugin:
             plugins.append(plugin)
             logger.debug(f"Discovered plugin: {plugin.name}")
@@ -265,25 +269,35 @@ def _is_plugin_dir(path: Path) -> bool:
     return _exists(path / "__init__.py")
 
 
-def _src_layout_packages(path: Path) -> list[Path]:
+def _src_layout_packages(path: Path, skipped: list[Path] | None = None) -> list[Path]:
     """Return importable packages under a ``src/`` directory, if any.
 
     Supports the standard src-layout used by pip-installable plugins
     (``pyproject.toml`` + ``src/<package>/__init__.py``).
+
+    With ``skipped`` given, a package that cannot be probed (``EACCES``) is
+    appended to it and left out, so readable siblings are still returned and the
+    caller can tell the result is incomplete. Without it the error propagates.
     """
     src_dir = path / "src"
     if not _exists(path / "pyproject.toml") or not _is_dir(src_dir):
         return []
-    return [
-        child
-        for child in sorted(src_dir.iterdir())
-        if _is_dir(child) and _exists(child / "__init__.py")
-    ]
+    packages = []
+    for child in sorted(src_dir.iterdir()):
+        try:
+            if _is_dir(child) and _exists(child / "__init__.py"):
+                packages.append(child)
+        except OSError as e:
+            if skipped is None:
+                raise
+            logger.warning(f"Skipping unreadable plugin package {child}: {e}")
+            skipped.append(child)
+    return packages
 
 
-def _is_src_layout_plugin(path: Path) -> bool:
+def _is_src_layout_plugin(path: Path, skipped: list[Path] | None = None) -> bool:
     """Check if a directory is a src-layout pip package containing packages."""
-    return bool(_src_layout_packages(path))
+    return bool(_src_layout_packages(path, skipped))
 
 
 def _src_package_tool_modules(package: Path, inner: Plugin) -> list[str]:
@@ -297,7 +311,9 @@ def _src_package_tool_modules(package: Path, inner: Plugin) -> list[str]:
     return [package.name, *(m for m in inner.tool_modules if m != walked)]
 
 
-def _load_src_layout_plugin(plugin_path: Path) -> Plugin | None:
+def _load_src_layout_plugin(
+    plugin_path: Path, skipped: list[Path] | None = None
+) -> Plugin | None:
     """Load a src-layout plugin (``pyproject.toml`` + ``src/<package>/``).
 
     Each inner package is registered as a tool module so its top-level
@@ -305,7 +321,7 @@ def _load_src_layout_plugin(plugin_path: Path) -> Plugin | None:
     keeps the *directory* name (e.g. ``gptme-tts``) so allowlists match, while
     the tool modules use the *package* name (e.g. ``gptme_tts``).
     """
-    packages = _src_layout_packages(plugin_path)
+    packages = _src_layout_packages(plugin_path, skipped)
     if not packages:
         return None
 

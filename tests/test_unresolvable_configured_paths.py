@@ -280,3 +280,39 @@ def test_unreadable_entry_is_not_cached_when_exists_swallows_eacces(
     assert set(found) == {"blocked", "good_plugin"}
     assert found["blocked"].hook_modules == ["blocked.hooks.my_hook"]
     assert len(plugins_mod._plugin_cache) == 1
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_unreadable_src_package_keeps_readable_siblings_and_is_not_cached(
+    tmp_path, monkeypatch, exists_swallows_eacces, nested
+):
+    """One unreadable ``src/<pkg>/`` must not drop its readable sibling.
+
+    ``nested`` is a configured path that is itself the src-layout project
+    (strategy 2); otherwise the project is a child of the path (strategy 3,
+    e.g. ``plugins/gptme-tts/``). Real mode-000 directories, as on Python >= 3.14
+    where the probe returns False instead of raising (gptme/gptme#6873).
+    """
+    from gptme import plugins as plugins_mod
+
+    _skip_if_perms_unenforced()
+    monkeypatch.setattr(plugins_mod, "_plugin_cache", {})
+    project = tmp_path / "plugins" / "proj"
+    for pkg in ("good", "blocked"):
+        (project / "src" / pkg).mkdir(parents=True)
+        (project / "src" / pkg / "__init__.py").write_text("")
+    (project / "pyproject.toml").write_text("")
+    configured = project if nested else project.parent
+    blocked = project / "src" / "blocked"
+
+    blocked.chmod(0)
+    try:
+        first = discover_plugins([configured])
+        assert [m for p in first for m in p.tool_modules] == ["good"]
+        assert plugins_mod._plugin_cache == {}
+    finally:
+        blocked.chmod(0o700)
+
+    again = discover_plugins([configured])
+    assert sorted(m for p in again for m in p.tool_modules) == ["blocked", "good"]
+    assert len(plugins_mod._plugin_cache) == 1
