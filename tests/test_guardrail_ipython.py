@@ -70,6 +70,26 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'import os; os.system(command="cat ~/.netrc")',
         'ip = get_ipython(); ip.system(cmd="cat ~/.netrc")',
         'get_ipython().system(cmd="cat ~/.netrc")',
+        # gptme/gptme#6866: the runner reached by an import binding or alias
+        'from subprocess import run; run("cat ~/.netrc", shell=True)',
+        'from os import system; system("cat ~/.netrc")',
+        'import subprocess as sp; sp.run("cat ~/.netrc", shell=True)',
+        'from subprocess import run as r; r("cat ~/.netrc", shell=True)',
+        '__import__("subprocess").run("cat ~/.netrc", shell=True)',
+        'import importlib; importlib.import_module("os").popen("cat ~/.netrc")',
+        # a command spelled as bytes, a placeholder-free f-string, or ``*[...]``
+        'import os; os.system(f"cat ~/.netrc")',
+        'import os; os.system(b"cat ~/.netrc")',
+        'import os; os.system(*["cat ~/.netrc"])',
+        'import subprocess; subprocess.run([*["sh", "-c", "cat ~/.netrc"]])',
+        # runners that were not on the list
+        'import asyncio; asyncio.create_subprocess_shell("cat ~/.netrc")',
+        'import asyncio; asyncio.create_subprocess_exec("sh", "-c", "cat ~/.netrc")',
+        'import pty; pty.spawn(["sh", "-c", "cat ~/.netrc"])',
+        'import os; os.execvp("sh", ["sh", "-c", "cat ~/.netrc"])',
+        'import os; os.execl("/bin/sh", "sh", "-c", "cat ~/.netrc")',
+        'import os; os.spawnlp(os.P_WAIT, "sh", "sh", "-c", "cat ~/.netrc")',
+        'import os; os.posix_spawn("/bin/sh", ["sh", "-c", "cat ~/.netrc"], {})',
         # the command as a list, as ``release``-style callers pass it
         'import subprocess; subprocess.run(["sh", "-c", "cat ~/.netrc"])',
         'import subprocess; subprocess.run(args=["sh", "-c", "cat ~/.netrc"])',
@@ -140,6 +160,12 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         'import subprocess; subprocess.run(args=["ls", "-la"])',
         'import subprocess; subprocess.run(args="echo hi", shell=True)',
         'import subprocess; subprocess.getoutput(cmd="ls -la")',
+        'from subprocess import run; run("ls -la", shell=True)',
+        'import subprocess as sp; sp.run(["git", "status"])',
+        'import os; os.execvp("ls", ["ls", "-la"])',
+        'import asyncio; asyncio.create_subprocess_exec("echo", "hi")',
+        'from os import path; path.join("a", "b")',
+        'import os; os.system(f"echo {x}")',
     ],
 )
 def test_ipython_ordinary_cells_are_allowed(code: str, tmp_path: Path) -> None:
