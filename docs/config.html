@@ -1261,8 +1261,9 @@ retain the default elapsed-time notices.</p>
 time budget, for example <code class="docutils literal notranslate"><span class="pre">90m</span></code>, <code class="docutils literal notranslate"><span class="pre">2h</span></code> or <code class="docutils literal notranslate"><span class="pre">1h30m</span></code>. While budget remains, a
 <code class="docutils literal notranslate"><span class="pre">complete</span></code> call is answered with a pushback that states the remaining time and
 asks the agent to re-check its work against the original request, instead of
-ending the session. It is a harness policy, so it works with every provider and
-is separate from reasoning effort.</p>
+ending the session. The instruction is recorded in the conversation log so later
+tool calls and resume still see it. It is a harness policy, so it works with
+every provider and is separate from reasoning effort.</p>
 <p>Pushback stops, and <code class="docutils literal notranslate"><span class="pre">complete</span></code> is accepted, when the budget is spent, when the
 agent calls <code class="docutils literal notranslate"><span class="pre">complete</span></code> again without running any other tool in between (it
 checked and nothing is left), or after <code class="docutils literal notranslate"><span class="pre">GPTME_PERSIST_MAX_PUSHBACKS</span></code> earlier
