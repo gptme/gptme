@@ -93,6 +93,7 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         # ... and an import made inside a magic binds the names for the whole cell
         '%time from os import system as s\ns("cat ~/.netrc")',
         '%%time\nfrom subprocess import run\nrun("cat ~/.netrc", shell=True)',
+        '%%timeit -n1 -r1 from subprocess import run\nrun("cat ~/.netrc", shell=True)',
         'from subprocess import *; run("cat ~/.netrc", shell=True)',
         # a starred argument of unknown length shifts the command's position
         'import os; a = (os.P_WAIT, "/bin/sh"); os.spawnv(*a, ["sh", "-c", "cat ~/.netrc"])',

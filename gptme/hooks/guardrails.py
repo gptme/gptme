@@ -490,6 +490,8 @@ _PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd", "argv", "prog
 _IPYTHON_MAGIC_OPTIONS = re.compile(
     r"^(?:\s*-\w+(?:\s+[^\s'\"()\[\]{}=-][^\s'\"()\[\]{}=]*(?=\s))?)+\s*"
 )
+# Bare flags only (``-n1 -r1``): the next token is code, not a value.
+_IPYTHON_MAGIC_FLAGS = re.compile(r"^(?:\s*-\w+)+\s*")
 _QUOTED = re.compile(r"""(['\"])(.+?)\1""")
 
 
@@ -561,15 +563,20 @@ def _python_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
             # namespace, so its imports bind names for the rest of the cell.
             args = _magic_runner_args(node, node.func)
             if len(args) in (2, 3) and args[0] in _IPYTHON_PYTHON_MAGICS:
-                code = _IPYTHON_MAGIC_OPTIONS.sub(
-                    "", args[-1] if len(args) == 3 else args[1]
-                )
-                try:
-                    inner = _python_import_aliases(ast.parse(code))
-                except SyntaxError:
-                    continue
-                for name, targets in inner.items():
-                    aliases.setdefault(name, set()).update(targets)
+                # ``%%timeit -n1 from os import system``: setup line and body both.
+                for text in args[1:]:
+                    # Options may carry a value (``-n 1``) or not (``-n1``), and
+                    # the two cannot be told apart from the text: try both.
+                    for code in (
+                        _IPYTHON_MAGIC_OPTIONS.sub("", text),
+                        _IPYTHON_MAGIC_FLAGS.sub("", text),
+                    ):
+                        try:
+                            inner = _python_import_aliases(ast.parse(code))
+                        except SyntaxError:
+                            continue
+                        for name, targets in inner.items():
+                            aliases.setdefault(name, set()).update(targets)
         elif isinstance(node, ast.Import):
             for a in node.names:
                 if a.asname and a.name.split(".")[0] in _PYTHON_SHELL_MODULES:
