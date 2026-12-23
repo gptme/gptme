@@ -657,19 +657,15 @@ def _ipython_magic_block_reason(
 
 
 def _walk_module_scope(tree: ast.AST) -> Generator[ast.AST, None, None]:
-    """``ast.walk`` that does not enter functions, lambdas or classes."""
+    """``ast.walk`` that yields functions, lambdas and classes but not their bodies."""
     todo: list[ast.AST] = [tree]
     while todo:
         node = todo.pop()
         yield node
-        todo.extend(
-            child
-            for child in ast.iter_child_nodes(node)
-            if not isinstance(
-                child,
-                (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef),
-            )
-        )
+        if not isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+        ):
+            todo.extend(ast.iter_child_nodes(node))
 
 
 def _ipython_shell_names(tree: ast.AST) -> set[str]:
@@ -682,8 +678,19 @@ def _ipython_shell_names(tree: ast.AST) -> set[str]:
     stores: dict[str, int] = {}
     shells: set[str] = set()
     for node in _walk_module_scope(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            stores[node.id] = stores.get(node.id, 0) + 1
+        # Every way to bind a name: assignment targets, ``import x as ip``,
+        # ``def ip`` / ``class ip``.
+        bound = (
+            [node.id]
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+            else [(node.asname or node.name).split(".")[0]]
+            if isinstance(node, ast.alias)
+            else [node.name]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            else []
+        )
+        for name in bound:
+            stores[name] = stores.get(name, 0) + 1
         if (
             isinstance(node, (ast.Assign, ast.AnnAssign))
             and isinstance(node.value, ast.Call)
@@ -695,7 +702,17 @@ def _ipython_shell_names(tree: ast.AST) -> set[str]:
             ):
                 if isinstance(target, ast.Name):
                     shells.add(target.id)
-    return {name for name in shells if stores.get(name) == 1}
+    rebound_in_function = {
+        name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Global, ast.Nonlocal))
+        for name in node.names
+    }
+    return {
+        name
+        for name in shells
+        if stores.get(name) == 1 and name not in rebound_in_function
+    }
 
 
 def _ipython_secret_path_reason(

@@ -86,6 +86,9 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         # ... nor a name bound to get_ipython() only in a function, or rebound later
         'def f():\n    ip = get_ipython()\nip.run_cell_magic("html", "", ".env")',
         'ip = get_ipython()\nip = ns\nip.run_cell_magic("html", "", ".env")',
+        'ip = get_ipython()\nimport ns as ip\nip.run_cell_magic("html", "", ".env")',
+        'ip = get_ipython()\ndef ip(): ...\nip.run_cell_magic("html", "", ".env")',
+        'ip = get_ipython()\ndef f():\n    global ip\n    ip = ns\nip.run_cell_magic("html", "", ".env")',
         # %%script with a non-Python interpreter: the body is not parseable as Python
         "%%script ruby\nprint File.read('/home/u/.ssh/id_rsa')",
         '%%script perl\nopen(F, "prod.env")',
