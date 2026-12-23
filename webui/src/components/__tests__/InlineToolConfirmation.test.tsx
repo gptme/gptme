@@ -516,8 +516,9 @@ describe('InlineToolConfirmation — re-delivery of the same tool (gptme#6167)',
   });
 
   it('does not show the Confirmed banner when a failed Skip leaves the tool pending', async () => {
-    // Skip clears pendingTool optimistically; the refresh after a failed Skip restores
-    // the same tool while handleSkip's safety timeout is already armed.
+    // Skip clears pendingTool optimistically (releasing the lock), Skip resolves, and
+    // only then does the refresh restore the same tool. Order guard for the sibling
+    // test below, where the restore lands before Skip resolves.
     jest.useFakeTimers();
     try {
       let resolveSkip: () => void = () => {};
