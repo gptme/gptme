@@ -182,13 +182,24 @@ WantedBy=timers.target
             timer_path.write_text(timer_content)
             logger.info(f"Created timer file: {timer_path}")
 
-        # Reload systemd
-        self._run_systemctl("daemon-reload")
-
-        # Enable and start timer if schedule provided
+        # Reload systemd, then enable and start the timer if there is a schedule.
+        # Without a user session (su, containers, some SSH logins) every one of
+        # these fails, and the agent would never run.
+        commands: list[tuple[str, ...]] = [("daemon-reload",)]
         if schedule:
-            self._run_systemctl("enable", f"gptme-agent-{name}.timer")
-            self._run_systemctl("start", f"gptme-agent-{name}.timer")
+            commands += [
+                ("enable", f"gptme-agent-{name}.timer"),
+                ("start", f"gptme-agent-{name}.timer"),
+            ]
+        for command in commands:
+            result = self._run_systemctl(*command)
+            if result.returncode != 0:
+                logger.error(
+                    "systemctl --user %s failed: %s",
+                    " ".join(command),
+                    (result.stderr or "").strip() or f"exit code {result.returncode}",
+                )
+                return False
 
         return True
 

@@ -26,6 +26,10 @@ install an agent other than the one in the current directory; the management
 commands (``status``, ``logs``, ``run``, ``stop``, ``start``, ``restart``) take
 the agent name as a positional argument instead, and ``doctor`` takes a path.
 
+On Linux the timer belongs to your login session: on a server you only visit over
+SSH, it stops when you log out. ``loginctl enable-linger`` keeps it running and
+starts it again after a reboot.
+
 Scheduling comes in two shapes, which are less opposed than they sound:
 
 - **Timer-based** — ``gptme-agent install`` wakes the agent on a cadence, whether

@@ -306,6 +306,23 @@ class TestSystemdManager:
         service_content = manager._service_path("test").read_text()
         assert "Environment=API_KEY=secret" in service_content
 
+    @pytest.mark.parametrize("failing", ["daemon-reload", "enable", "start"])
+    def test_install_fails_when_systemctl_fails(
+        self, manager, tmp_path, caplog, failing
+    ):
+        """An agent whose timer isn't running must not be reported as installed."""
+
+        def mock_systemctl(*args):
+            if args[0] == failing:
+                return MagicMock(returncode=1, stderr="Failed to connect to bus\n")
+            return MagicMock(returncode=0)
+
+        with patch.object(manager, "_run_systemctl", side_effect=mock_systemctl):
+            result = manager.install("test", tmp_path, schedule="*:00/30")
+
+        assert result is False
+        assert "Failed to connect to bus" in caplog.text
+
     def test_start_enables_and_starts_timer(self, manager):
         """Test that start both enables and starts the timer."""
         calls = []
