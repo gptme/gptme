@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sys
+import textwrap
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -20,7 +21,6 @@ from ..dirs import get_logs_dir
 from ..util.install import (
     get_browser_install_command,
     get_browser_setup_commands,
-    get_extras_install_command,
 )
 
 if TYPE_CHECKING:
@@ -1519,7 +1519,8 @@ def doctor_cmd(display: str | None):
             "playwright not installed (browser tool disabled)",
             ok=True,
             warn=True,
-            hint=f"{get_extras_install_command('browser')}  (optional — needed for browser tool)",
+            hint="Optional, needed for the browser tool:\n"
+            + textwrap.indent(get_browser_setup_commands("chromium"), " " * 7),
         )
     click.echo()
 

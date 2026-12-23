@@ -49,6 +49,14 @@ def _runs_from_uv_cache() -> bool:
     return "archive-v" in sys.prefix
 
 
+def _uvx_package(*extras: str) -> str:
+    """gptme for `uvx --from`, which starts from nothing: repeat the extras in use."""
+    from ..info import get_complete_extras
+
+    names = sorted({*extras, *get_complete_extras()})
+    return f"gptme[{','.join(names)}]" if names else "gptme"
+
+
 def _uv_tool_requirements() -> list[dict[str, Any]]:
     """What gptme was installed with, from the receipt that `uv tool` keeps."""
     try:
@@ -124,7 +132,7 @@ def get_extras_install_command(*extras: str) -> str:
     env = detect_install_environment()
     if env == "uvx":
         if _runs_from_uv_cache():
-            return f"uvx --from {package} gptme"
+            return f'uvx --from "{_uvx_package(*extras)}" gptme'
         try:
             return _uv_install_command(extras)
         except (TypeError, ValueError, AttributeError):  # a receipt we can't read
@@ -147,7 +155,10 @@ def get_upgrade_command() -> str:
     env = detect_install_environment()
     if env == "uvx":
         if _runs_from_uv_cache():
-            return "uvx gptme@latest"
+            package = _uvx_package()
+            if package == "gptme":
+                return "uvx gptme@latest"
+            return f'uvx --from "{package}@latest" gptme'
         try:
             if any(
                 r["name"] == "gptme" and _is_pinned(r) for r in _uv_tool_requirements()
