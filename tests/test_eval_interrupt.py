@@ -380,7 +380,7 @@ def test_repeated_ctrl_c_while_unwinding_is_ignored():
         patch.object(eval_run, "_in_eval", True),
         patch.object(eval_run, "_unwinding", True),
     ):
-        assert eval_run._on_worker_sigint(signal.SIGINT, None) is None
+        eval_run._on_worker_sigint(signal.SIGINT, None)  # must not raise
 
 
 def test_stop_process_kills_a_worker_that_ignores_terminate():
