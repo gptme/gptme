@@ -1565,7 +1565,9 @@ _QUOTED_MULTI_WORD = re.compile(r"\$@|\$\{(?:!|[^}]*@)")
 def _may_split(node: "Node") -> bool:
     """True when bash can turn this one source word into several argv words."""
     text = (node.text or b"").decode()
-    if _QUOTED_MULTI_WORD.search(text):
+    # Keep double-quoted text, where `"$@"` still expands; `'$@'` is a literal.
+    expanding = _QUOTED_TEXT.sub(lambda m: m[0] if m[0][0] == '"' else "q", text)
+    if _QUOTED_MULTI_WORD.search(expanding):
         return True
     bare = _QUOTED_TEXT.sub("q", text)
     # Globs expand to file names: `?` or `[+]` can become `;` or `+` and end an
@@ -1694,11 +1696,27 @@ def _parallel_may_print(words: list[str]) -> bool:
     return "parallel" in names and bool({"echo", "printf"} & names)
 
 
-def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None:
+def _launched_commands(raw_words: list[str]) -> list[list[str]]:
+    """Return the unwrapped command, plus each command a find action runs.
+
+    `_unwrap` splits a find action at its first `-exec` word, but in
+    `find -name -exec -exec bash \\;` that word is `-name`'s operand.
+    """
+    commands = [_unwrap(raw_words)]
+    found = _unwrap(raw_words, keep_find=True)
+    if found and PurePosixPath(found[0]).name == "find":
+        commands += [
+            _unwrap(found[1:][start:end])
+            for action, start, end in _find_action_ranges(found[1:])
+            if action in _FIND_EXEC_ACTIONS
+        ]
+    return commands
+
+
+def _herestring_reason(node: "Node", depth: int) -> str | None:
     """Check shell code fed to a shell through a here-string (`bash <<< 'env'`)."""
-    if not words or PurePosixPath(words[0]).name not in _SHELLS:
+    if not any(c.type == "herestring_redirect" for c in node.named_children):
         return None
-    shell = PurePosixPath(words[0]).name
     # Rebuild argv from the name and argument fields (node.text also carries
     # the redirect), then unwrap wrappers so `sudo bash -s <<< env` is read as
     # bash's own options rather than sudo's.
@@ -1717,24 +1735,23 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
             raw.extend(shlex.split((child.text or b"").decode()))
         except ValueError:
             return None
-    unwrapped = _unwrap(raw)
-    if not unwrapped or PurePosixPath(unwrapped[0]).name != shell:
-        return None
-    # A here-string is shell code only when stdin supplies the code. With `-c`
-    # or a script operand it is ordinary stdin data, like a heredoc there.
-    if not _shell_options(shell, unwrapped[1:])[2]:
-        return None
-    for child in node.named_children:
-        if child.type != "herestring_redirect":
+    for unwrapped in _launched_commands(raw):
+        shell = PurePosixPath(unwrapped[0]).name if unwrapped else ""
+        # A here-string is shell code only when stdin supplies the code. With
+        # `-c` or a script operand it is ordinary stdin data, like a heredoc.
+        if shell not in _SHELLS or not _shell_options(shell, unwrapped[1:])[2]:
             continue
-        for value in child.named_children:
-            text = (value.text or b"").decode()
-            try:
-                code = " ".join(shlex.split(text))
-            except ValueError:
-                code = text
-            if reason := credential_output_reason(code, depth + 1, shell=shell):
-                return reason
+        for child in node.named_children:
+            if child.type != "herestring_redirect":
+                continue
+            for value in child.named_children:
+                text = (value.text or b"").decode()
+                try:
+                    code = " ".join(shlex.split(text))
+                except ValueError:
+                    code = text
+                if reason := credential_output_reason(code, depth + 1, shell=shell):
+                    return reason
     return None
 
 
@@ -1878,7 +1895,7 @@ def credential_output_reason(
                 return reason
             span = (node.start_byte, node.end_byte, node.type)
             if span not in herestring_overridden:
-                if reason := _herestring_reason(node, words, depth):
+                if reason := _herestring_reason(node, depth):
                     return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
@@ -1900,11 +1917,13 @@ def credential_output_reason(
                 reason := captured_redirect_reason(node, raw_words, body_piped)
             ):
                 return reason
-            if words and PurePosixPath(words[0]).name in _SHELLS:
-                child_shell = PurePosixPath(words[0]).name
-                _, _, stdin_code = _shell_options(child_shell, words[1:])
+            for launched in _launched_commands(raw_words):
+                if not launched or PurePosixPath(launched[0]).name not in _SHELLS:
+                    continue
+                child_shell = PurePosixPath(launched[0]).name
+                _, _, stdin_code = _shell_options(child_shell, launched[1:])
                 if stdin_code:
-                    if reason := captured_redirect_reason(node, words, body_piped):
+                    if reason := captured_redirect_reason(node, launched, body_piped):
                         return reason
                     # A child shell only governs its own code. Reassigning the
                     # enclosing `shell` would re-check earlier siblings under
