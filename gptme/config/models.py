@@ -1193,10 +1193,13 @@ class ProjectConfig:
         # ``to_dict`` skips private fields, so the withheld source pointer would
         # be dropped and a withheld config would look like its own full config
         # (the trust prompt would then disclose only the shell surfaces).
-        if other._untrusted_original is not None:
-            merged._untrusted_original = other._untrusted_original
-        elif self._untrusted_original is not None:
-            merged._untrusted_original = self._untrusted_original
+        if (
+            self._untrusted_original is not None
+            or other._untrusted_original is not None
+        ):
+            merged._untrusted_original = (self._untrusted_original or self).merge(
+                other._untrusted_original or other
+            )
         return merged
 
     def to_dict(self) -> dict:
