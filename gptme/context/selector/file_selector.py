@@ -44,10 +44,15 @@ def get_workspace_files(workspace: Path) -> list[Path]:
             for f in workspace.rglob("*")
             if f.is_file() and not any(p.startswith(".") for p in f.parts)
         ]
-    root = workspace.resolve()
+    try:
+        root = workspace.resolve()
+    except (OSError, RuntimeError):
+        return []
     resolved_files: dict[Path, None] = {}
     for file in files:
         try:
+            if file.is_symlink():
+                continue
             resolved = file.resolve()
             # Automatic discovery must not read external symlink targets.
             if resolved.is_relative_to(root) and resolved.is_file():
