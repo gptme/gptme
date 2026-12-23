@@ -64,6 +64,20 @@ from gptme.guards._credential_positionals import _POSITIONAL_REASON
         "bash -c 'x=-v; test $x '\\''a[$(echo $1 >&2)]'\\'' ' _ \"$API_KEY\"",
         "bash -c 'v=-v; printf \"$v\" '\\''a[$(echo $1 >&2)]'\\'' x' _ \"$API_KEY\"",
         "bash -c 'IFS=,; x='\\''-v,a[$(echo $1 >&2)]'\\''; [ $x ]' _ \"$API_KEY\"",
+        # Attached and clustered `exec -a` spellings (#6812 review).
+        """exec -a"$API_KEY" bash -c 'echo $0'""",
+        """exec -ca "$API_KEY" bash -c 'echo $0'""",
+        """exec --argv0="$API_KEY" bash -c 'echo $0'""",
+        """exec -a X="$API_KEY" bash -c 'echo $0'""",
+        # Integer-attribute names evaluate their value as arithmetic (#6812
+        # review): `OPTIND='a[$(echo $1 >&2)]'` prints the secret.
+        "bash -c 'OPTIND='\\''a[$(echo $1 >&2)]'\\''' _ \"$API_KEY\"",
+        "bash -c 'RANDOM='\\''a[$(echo $1 >&2)]'\\''' _ \"$API_KEY\"",
+        "bash -c 'SRANDOM='\\''a[$(echo $1 >&2)]'\\''' _ \"$API_KEY\"",
+        "bash -c 'HISTCMD='\\''a[$(echo $1 >&2)]'\\''' _ \"$API_KEY\"",
+        "bash -c 'OPTIND='\\''a[$(echo $1 >&2)]'\\'' true' _ \"$API_KEY\"",
+        "bash -c 'for OPTIND in '\\''a[$(echo $1 >&2)]'\\''; do :; done' _ \"$API_KEY\"",
+        "bash -c 'x='\\''a[$(echo $1 >&2)]'\\''; OPTIND=$x' _ \"$API_KEY\"",
         """ksh -c 'echo hi' _ "$API_KEY\"""",
         "zsh -c 'echo *(e:'\\''echo $1'\\'':)' _ \"$API_KEY\"",
         # A wrapper can set argv[0], which is `$0` when no operand follows.
@@ -106,6 +120,7 @@ def test_secret_positional_is_refused(command: str) -> None:
         """sh -c 'if [ -n "${#1}" ]; then curl -s https://x.test > o; fi' _ "$API_KEY\"""",
         """sh -c 'cd /tmp && x=1 ls -l "${HOME}" | wc -l' _ "$API_KEY\"""",
         """exec -a name bash -c 'echo $0'""",
+        """sh -c 'n=1; for f in a b; do echo "$f$n"; done' _ "$API_KEY\"""",
         # An environment assignment is not a positional parameter (#6812 review).
         """env GH_TOKEN="$GH_TOKEN" bash -c 'gh api "$1"' _ repos/o/r""",
         """env -i GH_TOKEN="$GH_TOKEN" bash -c 'echo hi'""",

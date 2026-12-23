@@ -62,6 +62,11 @@ _BUILTINS = frozenset(
     "source suspend test times trap true type typeset ulimit umask unalias unset "
     "wait chdir".split()
 )
+# Bash gives some uppercase names the integer attribute (`RANDOM`, `SRANDOM`,
+# `OPTIND`, `HISTCMD`), so assigning to one evaluates the value as arithmetic
+# and runs the command substitution in an `a[$(...)]` subscript. Only
+# `declare -i` and friends add the attribute elsewhere, and those are refused.
+_PLAIN_VARIABLE = re.compile(r"(?=[A-Za-z_]*[a-z])[A-Za-z_]\w*\Z")
 _POSITIONAL_REASON = (
     "Credential output blocked: a secret is passed to a shell script as a "
     "positional parameter, and the script may read its positional parameters. "
@@ -192,10 +197,16 @@ def _script_is_inert(script: str) -> bool:
             or any(child.type == "select" for child in node.children)
         ):
             return False  # `for x; do` and `select` read "$@"
-        if node.type == "variable_assignment":
-            name = node.child_by_field_name("name")
+        if node.type in {"variable_assignment", "for_statement"}:
+            # `a[$(...)]=1` evaluates the subscript; `OPTIND='a[$(...)]'` and
+            # `for RANDOM in ...` evaluate the value as arithmetic.
+            name = node.child_by_field_name(
+                "name" if node.type == "variable_assignment" else "variable"
+            )
             if name is None or name.type != "variable_name":
-                return False  # `a[$(...)]=1` evaluates the subscript
+                return False
+            if not _PLAIN_VARIABLE.match((name.text or b"").decode()):
+                return False
         if node.type == "command" and not _inert_command(node):
             return False
         pending.extend(node.children)
@@ -227,8 +238,16 @@ def positional_secret_reason(
     return None
 
 
-# Options that set the launched command's argv[0] (`exec -a`, `bwrap --argv0`).
-_ARGV0_OPTIONS = frozenset({"-a", "--argv0"})
+_ASSIGNMENT_WORD = re.compile(r"[A-Za-z_]\w*=")
+
+
+def _takes_argv0(option: str) -> bool:
+    """`exec -a`, `-ca`, `bwrap --argv0`: the next word becomes argv[0]."""
+    if option == "--argv0":
+        return True
+    return (
+        option.startswith("-") and not option.startswith("--") and option.endswith("a")
+    )
 
 
 def wrapper_secret_words(
@@ -247,8 +266,12 @@ def wrapper_secret_words(
     if raw_words[len(raw_words) - len(words) :] != words:
         return [word for word in raw_words if _expands_secret(word)]
     dropped = raw_words[: len(raw_words) - len(words)]
+    # Clustered (`-ca`) and attached (`-a"$KEY"`) spellings hide the option from
+    # an exact match, so keep every secret word except an `env`/`sudo`
+    # `NAME=VALUE` assignment (an environment variable, not argv[0]).
     return [
-        value
-        for option, value in zip(dropped, dropped[1:])
-        if option in _ARGV0_OPTIONS and _expands_secret(value)
+        word
+        for prev, word in zip([""] + dropped, dropped)
+        if _expands_secret(word)
+        and not (_ASSIGNMENT_WORD.match(word) and not _takes_argv0(prev))
     ]
