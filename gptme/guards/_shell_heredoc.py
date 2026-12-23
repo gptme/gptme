@@ -6,6 +6,7 @@ code imports from here.
 """
 
 import re
+from bisect import bisect_left
 
 
 def _skip_line_continuations(cmd: str, i: int) -> int:
@@ -687,3 +688,154 @@ def _blank_heredoc_headers(cmd: str) -> str:
             if chars[i] != "\n":
                 chars[i] = " "
     return "".join(chars)
+
+
+_ANSI_C_STRING = re.compile(r"\$'(?:\\.|[^'\\])*'", re.DOTALL)
+_SINGLE_STRING = re.compile(r"'[^']*'")
+_DOUBLE_STRING = re.compile(r'"(?:\\.|[^"\\])*"', re.DOTALL)
+_PLAIN_TEXT = re.compile(r"[^\s\\'\"$#<;&|()]+")
+_LEXER_CHARS = re.compile(r"['\"\\]")
+
+
+_SUBSTITUTION_START = re.compile(r"\\.|\$\(|`", re.DOTALL)
+_BACKTICK_TOKEN = re.compile(r"\\.|`", re.DOTALL)
+_PAREN_TOKEN = re.compile(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|[()]", re.DOTALL)
+
+
+def _spaces(text: str) -> str:
+    return re.sub(r"[^\n]", " ", text)
+
+
+def _heredoc_body(text: str, literal: bool) -> str:
+    """Blank a heredoc body, except the substitutions bash runs in it.
+
+    An unquoted delimiter leaves ``$(...)`` and backticks live. They are kept as
+    written, because their quotes are real ones, and the text around them is not.
+    """
+    if literal:
+        return _spaces(text)
+    out: list[str] = []
+    done = 0
+    while match := _SUBSTITUTION_START.search(text, done):
+        start, inner = match.span()
+        if text[start] == "\\":
+            out.append(_spaces(text[done:inner]))
+            done = inner
+            continue
+        end = _substitution_end(text, inner, text[start] == "`")
+        if end is None:
+            break  # never closed: bash rejects it
+        out += [_spaces(text[done:start]), text[start:end]]
+        done = end
+    out.append(_spaces(text[done:]))
+    return "".join(out)
+
+
+def _substitution_end(text: str, inner: int, backtick: bool) -> int | None:
+    """Offset just past the substitution whose content starts at ``inner``."""
+    depth = 1
+    for token in (_BACKTICK_TOKEN if backtick else _PAREN_TOKEN).finditer(text, inner):
+        depth += {"(": 1, ")": -1, "`": -1}.get(token.group(), 0)
+        if depth == 0:
+            return token.end()
+    return None
+
+
+def blank_inert_text(cmd: str) -> str:
+    """Return ``cmd`` with comments and heredoc bodies blanked.
+
+    ``shlex`` pairs quotes over the whole command, but an apostrophe in a comment
+    or a heredoc body is not a quote to bash. Two of them hide everything in
+    between. Substitutions that bash runs in a heredoc body are kept.
+
+    Returns ``cmd`` itself when they hold no quote or backslash, since the lexer
+    already reads such a command correctly. Newlines are kept.
+
+    This is an approximation: a comment inside a quoted ``"$(...)"`` is left
+    alone, and a heredoc whose delimiter or terminator is not recognised keeps
+    its body. Scan the result in addition to the command as written, never
+    instead of it.
+    """
+    if not ("#" in cmd or "<<" in cmd) or not _LEXER_CHARS.search(cmd):
+        return cmd
+
+    # Start offsets of each distinct line, for finding heredoc terminators.
+    lines: dict[str, list[int]] = {}
+    offset = 0
+    for line in cmd.split("\n"):
+        lines.setdefault(line, []).append(offset)
+        offset += len(line) + 1
+    tabbed: dict[str, list[int]] = {}
+    for line, starts in lines.items():
+        tabbed.setdefault(line.lstrip("\t"), []).extend(starts)
+    for starts in tabbed.values():
+        starts.sort()
+
+    out: list[str] = []
+    pending: list[tuple[str, bool, bool]] = []  # delimiter, literal body, <<-
+    changed = False
+    word_start = True
+    i = 0
+    while i < len(cmd):
+        char = cmd[i]
+        end = i + 1
+        if char == "\\":
+            end = min(i + 2, len(cmd))
+            # A continued newline is deleted, so it does not start or end a word.
+            word_start = word_start and cmd[i:end] == "\\\n"
+        elif char in "'\"$":
+            pattern = {"'": _SINGLE_STRING, '"': _DOUBLE_STRING, "$": _ANSI_C_STRING}[
+                char
+            ]
+            if match := pattern.match(cmd, i):
+                end = match.end()
+            elif char != "$":
+                break  # unterminated quote: the rest is not modelled
+            word_start = False
+        elif char == "#" and word_start:
+            newline = cmd.find("\n", i)
+            end = newline if newline != -1 else len(cmd)
+            changed = changed or bool(_LEXER_CHARS.search(cmd, i, end))
+            out.append(" " * (end - i))
+            i = end
+            continue
+        elif cmd.startswith("<<<", i):
+            end = i + 3
+            word_start = True
+        elif cmd.startswith("<<", i):
+            end = i + 2
+            strip_tabs = cmd.startswith("-", end)
+            end += strip_tabs
+            while cmd[end : end + 1] in (" ", "\t"):
+                end += 1
+            if word := _heredoc_delimiter(cmd, end):
+                delimiter, end, literal = word
+                pending.append((delimiter, literal, strip_tabs))
+            word_start = False
+        elif char == "\n":
+            out.append(char)
+            i = end
+            for delimiter, literal, strip_tabs in pending:
+                starts = (tabbed if strip_tabs else lines).get(delimiter, [])
+                at = bisect_left(starts, i)
+                if at == len(starts):
+                    continue  # no terminator: `$((1<<X))`, or a cut-off command
+                body = cmd[i : starts[at]]
+                changed = changed or bool(_LEXER_CHARS.search(body))
+                out.append(_heredoc_body(body, literal))
+                terminator_end = cmd.find("\n", starts[at])
+                i = terminator_end + 1 if terminator_end != -1 else len(cmd)
+                out.append(cmd[starts[at] : i])
+            pending.clear()
+            word_start = True
+            continue
+        elif char.isspace() or char in ";&|()<":
+            word_start = True
+        else:
+            match = _PLAIN_TEXT.match(cmd, i)
+            end = match.end() if match else end
+            word_start = False
+        out.append(cmd[i:end])
+        i = end
+    out.append(cmd[i:])
+    return "".join(out) if changed else cmd

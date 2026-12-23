@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-from ._inert_text import blank_inert_text
 from ._secret_reach import find_secret_reach
+from ._shell_heredoc import blank_inert_text
 
 RULE = "secret-path"
 

@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from gptme.guards._inert_text import blank_inert_text
+from gptme.guards._shell_heredoc import blank_inert_text
 from gptme.guards.secret_path import detect
 
 READ = "cat ~/.aws/config"
@@ -24,6 +24,12 @@ READ = "cat ~/.aws/config"
         f"echo $((1<<X)) # don't\n{READ}\n# it's",
         # An unquoted delimiter: bash runs the substitution in the body.
         f"cat <<A\ndon't $({READ}) it's\nA",
+        f"cat <<A\ndon't `{READ}` it's\nA",
+        "cat <<A\ndon't $(cp ~/\".aws/config\" x) it's\nA",
+        "cat <<A\ndon't $(cp \"$HOME\"/.aws/config x) it's\nA",
+        "cat <<A\ndon't `cp ~/.a\\ws/config x` it's\nA",
+        "cat <<A\ndon't $(echo ')'; cp ~/.aws/config x) it's\nA",
+        "cat <<A\ndon't $(echo $(pwd); cp ~/.aws/config x) it's\nA",
     ],
 )
 def test_refused(cmd):
@@ -36,6 +42,8 @@ def test_refused(cmd):
         "echo 'see ~/.aws/config for this'",
         'git commit -m "docs: don\'t read ~/.aws/config" # plain text',
         "cat <<'A'\nDon't commit ~/.aws/config, it's private\nA",
+        "cat <<A\nToday's ~/.aws/config is private; $(printf ok) it's fine\nA",
+        "cat <<A\nToday's \\$(cat ~/.aws/config) it's fine\nA",
         "echo 'a # b' 'see ~/.aws/config # c'",
         "ls src # don't look in ~/.aws/config, it's private",
     ],
@@ -67,7 +75,9 @@ def test_keeps_length_and_lines():
     assert blanked == "cat <<A        \n    \nA\nls    \n"
 
 
-@pytest.mark.parametrize("unit", ["# don't\n", "x <<A\n'\nA\n", "a <<Z ", "\\\n", "$("])
+@pytest.mark.parametrize(
+    "unit", ["# don't\n", "x <<A\n'\nA\n", "a <<Z ", "\\\n", "$(", "x <<A\n$(\nA\n"]
+)
 def test_linear_on_large_input(unit):
     cmd = "'' # \n" + unit * (200_000 // len(unit))
     start = time.monotonic()
