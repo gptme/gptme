@@ -356,6 +356,9 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "/bin/kill -0 -q -- --signal 9 2",
         "/bin/kill -0 --queue -- --signal 9 2",
         "/bin/kill -0 --qu -- --signal 9 2",
+        # bash's builtin has no long options: `--sig` is a bad operand, 2 is a target.
+        "kill -9 --sig 2",
+        "kill -TERM --si 1",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
