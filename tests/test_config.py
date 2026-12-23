@@ -4804,6 +4804,14 @@ def test_project_null_mcp_and_hooks_values_are_omitted(override, caplog):
     assert "must be true or false" not in caplog.text
 
 
+def test_project_bare_hooks_table_still_clears_inherited_hooks():
+    """A bare ``[hooks]`` header is an explicit empty table: it clears the base
+    hooks, as before. Only a table emptied by a null scripts value is omitted."""
+    base = _project_base_with_mcp_and_hooks()
+    merged = base.merge(ProjectConfig.from_dict({"hooks": {}}))
+    assert merged.hooks.scripts == []
+
+
 def test_project_null_mcp_flag_in_local_layer_inherits(tmp_path):
     """A JSON null never comes from TOML, but the layer helper must not disable."""
     from gptme.config.models import _disable_malformed_mcp_flags
