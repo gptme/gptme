@@ -3552,7 +3552,7 @@ def _confirmation_workspace() -> Path:
     a path. Using the local shell's cwd there would auto-approve paths relative
     to the wrong directory (and spawn an idle local bash per call).
     """
-    from ..util.workspace import current_workspace
+    from ..util.workspace import current_workspace, get_sandbox_root
     from .remote_executor import (
         RemoteExecutorError,
         current_session_id,
@@ -3565,7 +3565,7 @@ def _confirmation_workspace() -> Path:
         return current_workspace()  # Misconfiguration is reported on dispatch.
     if remote is None:
         return get_shell().get_cwd()
-    return Path(remote.session_cwd(current_session_id(), str(current_workspace())))
+    return Path(remote.session_cwd(current_session_id(), str(get_sandbox_root())))
 
 
 def execute_shell_impl(

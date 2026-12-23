@@ -139,11 +139,14 @@ class RemoteExecutor:
         # lives in the executor, so this is the only way the server can know
         # where a command will really run (confirmation/allowlist decisions).
         self._session_cwds: dict[str, str] = {}
+        self._session_workspaces: dict[str, str] = {}
         self._cwd_lock = threading.Lock()
 
     def session_cwd(self, session: str, default: str) -> str:
         """Return the executor's cwd for *session*, or *default* if unknown."""
         with self._cwd_lock:
+            if self._session_workspaces.get(session, default) != default:
+                return default
             return self._session_cwds.get(session, default)
 
     def _remember_cwd(self, session: str, cwd: str | None) -> None:
@@ -155,6 +158,7 @@ class RemoteExecutor:
         """Release the executor's shell and kernel for *session*."""
         with self._cwd_lock:
             self._session_cwds.pop(session, None)
+            self._session_workspaces.pop(session, None)
         self._call(
             {"op": "close_session", "session": session},
             timeout=_CLOSE_SECONDS,
@@ -221,10 +225,15 @@ class RemoteExecutor:
         command: str,
         timeout: float | None,
     ) -> ShellResult:
+        with self._cwd_lock:
+            if self._session_workspaces.get(session) != cwd:
+                self._session_cwds.pop(session, None)
+            self._session_workspaces[session] = cwd
         r = self._call(
             {
                 "op": "shell",
                 "session": session,
+                "workspace": cwd,
                 "cwd": cwd,
                 "command": command,
                 "timeout": timeout,
@@ -236,13 +245,25 @@ class RemoteExecutor:
         return result
 
     def run_python(
-        self, session: str, cwd: str, code: str, timeout: float | None
+        self,
+        session: str,
+        cwd: str,
+        code: str,
+        timeout: float | None,
+        *,
+        workspace: str | None = None,
     ) -> Any:
         """Run a cell in the executor's kernel; returns a ``KernelExecResult``."""
         from .python_kernel import KernelExecResult, KernelRaster
 
+        if workspace is not None:
+            with self._cwd_lock:
+                if self._session_workspaces.get(session) != workspace:
+                    self._session_cwds.pop(session, None)
+                self._session_workspaces[session] = workspace
         r = self._call(
             {
+                **({"workspace": workspace} if workspace is not None else {}),
                 "op": "python",
                 "session": session,
                 "cwd": cwd,
@@ -353,6 +374,20 @@ class _Sessions:
         self._shells: dict[str, Any] = {}
         self._kernels: dict[str, Any] = {}
         self._session_locks: dict[str, threading.Lock] = {}
+        self._workspaces: dict[str, str] = {}
+
+    def set_workspace(self, session: str, workspace: str) -> None:
+        """Reset execution state when the configured workspace changes.
+
+        Called under the session lock, separately from the shell's live cwd.
+        Ordinary shell cd requests never change this seed.
+        """
+        with self._lock:
+            previous = self._workspaces.get(session)
+        if previous is not None and previous != workspace:
+            self.close_session(session)
+        with self._lock:
+            self._workspaces[session] = workspace
 
     def session_lock(self, session: str) -> threading.Lock:
         with self._lock:
@@ -398,6 +433,7 @@ class _Sessions:
         with self._lock:
             shell = self._shells.pop(session, None)
             kernel = self._kernels.pop(session, None)
+            self._workspaces.pop(session, None)
             # Keep the session lock: a request already waiting on it would
             # otherwise run beside one that takes a fresh lock for the same
             # session, and two commands would share one shell's pipes.
@@ -419,6 +455,7 @@ class _Sessions:
             self._shells.clear()
             self._kernels.clear()
             self._session_locks.clear()
+            self._workspaces.clear()
         for shell in shells:
             try:
                 shell.close()
@@ -525,7 +562,6 @@ class _Executor:
             finally:
                 lock.release()
             return {"ok": True}
-        cwd = self._request_cwd(session, op, str(req.get("cwd", "")))
         timeout = req.get("timeout")
         timeout = float(timeout) if timeout is not None else None
         # One call at a time per session, like a local conversation.
@@ -534,6 +570,10 @@ class _Executor:
                 # The client interrupted while this request waited for the
                 # lock; running it now would execute a cancelled command.
                 return None
+            if "workspace" in req:
+                workspace = self._check_cwd(str(req["workspace"]))
+                self.sessions.set_workspace(session, workspace)
+            cwd = self._request_cwd(session, op, str(req.get("cwd", "")))
             if op == "shell":
                 return self._shell(conn, session, cwd, str(req["command"]), timeout)
             if op == "python":
@@ -586,7 +626,9 @@ class _Executor:
 
         def work() -> Any:
             with workspace_scope(cwd):
-                return kernel.execute(code, timeout=timeout)
+                return kernel.execute(
+                    code, timeout=timeout, cancelled=lambda: _client_gone(conn)
+                )
 
         def cancel() -> None:
             kernel.interrupt()

@@ -693,7 +693,7 @@ def test_python_op_runs_in_the_session_kernel(tmp_path, monkeypatch):
     kernel = ex.sessions.kernel("s")  # creates the cached backend
     calls: list[tuple[str, float | None]] = []
 
-    def execute(code: str, timeout: float | None = None) -> object:
+    def execute(code: str, timeout: float | None = None, **kwargs: object) -> object:
         calls.append((code, timeout))
         return SimpleNamespace(
             stdout="out",
@@ -910,3 +910,129 @@ def test_current_session_id_prefers_the_conversation_then_the_logdir(monkeypatch
     manager = type("M", (), {"logdir": Path("/logs/2026-12-22/abc")})()
     monkeypatch.setattr(LogManager, "get_current_log", classmethod(lambda cls: manager))
     assert remote_executor.current_session_id() == "abc"
+
+
+@pytest.mark.slow
+def test_workspace_switch_replaces_remote_shell_and_confirmation(executor, monkeypatch):
+    from gptme.tools.shell import _confirmation_workspace, execute_shell_impl
+    from gptme.util.workspace import current_workspace, start_workspace_context
+
+    client, ws = executor
+    other = ws.parent / "other"
+    other.mkdir()
+    sub = ws / "sub"
+    sub.mkdir()
+    monkeypatch.setenv(ENV_VAR, f"unix://{client.socket_path}")
+    start_workspace_context(ws, ws)
+    list(execute_shell_impl("cd sub; export OLD_WORKSPACE=old", None, 30))
+    assert _confirmation_workspace() == sub
+    # Same conversation, new configured workspace (the server worker reset).
+    start_workspace_context(other, other)
+    assert _confirmation_workspace() == other
+    messages = list(execute_shell_impl("pwd; echo ${OLD_WORKSPACE-unset}", None, 30))
+    output = "\n".join(m.content for m in messages)
+    assert str(other) in output
+    assert "unset" in output
+    assert current_workspace() == other
+    # Ordinary cd within the new workspace must still persist across calls.
+    nested = other / "nested"
+    nested.mkdir()
+    list(execute_shell_impl("cd nested", None, 30))
+    assert _confirmation_workspace() == nested
+    # Python can be the first tool after the next workspace change. It must
+    # reset the old shell too, before a later shell request consults live cwd.
+    from gptme.tools.python import execute_python
+
+    pytest.importorskip("ipykernel")
+    start_workspace_context(ws, ws)
+    marker = ws.parent / "python-cwd"
+    list(
+        execute_python(
+            f"import os; from pathlib import Path; Path({str(marker)!r}).write_text(os.getcwd())",
+            [],
+            None,
+        )
+    )
+    assert marker.read_text() == str(ws)
+    messages = list(execute_shell_impl("pwd", None, 30))
+    assert str(ws) in "\n".join(m.content for m in messages)
+    assert _confirmation_workspace() == ws
+
+
+@pytest.mark.slow
+def test_python_disconnect_during_real_kernel_startup_never_sends_cell(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("ipykernel")
+    from gptme.tools.python_kernel import KernelBackend
+    from gptme.tools.remote_executor import _Executor
+
+    ex = _Executor(tmp_path)
+    entered = threading.Event()
+    proceed = threading.Event()
+    original = KernelBackend._ensure_started
+
+    def delayed_start(self):
+        entered.set()
+        assert proceed.wait(20)
+        original(self)
+
+    monkeypatch.setattr(KernelBackend, "_ensure_started", delayed_start)
+    marker = tmp_path / "cancelled-cell-ran"
+    a, b = socket.socketpair()
+    results = []
+    errors = []
+
+    def request():
+        try:
+            results.append(
+                ex.handle(
+                    a,
+                    {
+                        "op": "python",
+                        "session": "startup-cancel",
+                        "cwd": str(tmp_path),
+                        "code": f"from pathlib import Path; Path({str(marker)!r}).touch()",
+                        "timeout": 30,
+                    },
+                )
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=request)
+    try:
+        worker.start()
+        assert entered.wait(10)
+        b.close()
+        # Let the disconnect monitor attempt its pre-startup interrupt.
+        time.sleep(0.3)
+        proceed.set()
+        worker.join(45)
+        assert not worker.is_alive()
+        assert not errors
+        assert results == [None]
+        assert not marker.exists(), "cancelled cell executed after kernel startup"
+        # Cancelling startup must not poison the next cell's execution.
+        c, d = socket.socketpair()
+        try:
+            result = ex.handle(
+                c,
+                {
+                    "op": "python",
+                    "session": "startup-cancel",
+                    "cwd": str(tmp_path),
+                    "code": "6 * 7",
+                    "timeout": 30,
+                },
+            )
+            assert result is not None and result["result_text"] == "42"
+        finally:
+            c.close()
+            d.close()
+    finally:
+        proceed.set()
+        worker.join(45)
+        ex.sessions.close_all()
+        a.close()
+        b.close()

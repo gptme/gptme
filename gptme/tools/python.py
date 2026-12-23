@@ -1091,11 +1091,14 @@ def _execute_python_kernel(code: str) -> Generator[Message, None, None]:
         # The kernel runs in the executor, outside this process's secret
         # boundary. Host-registered bridge functions are not available there.
         try:
+            from ..util.workspace import get_sandbox_root
+
             result = remote.run_python(
                 current_session_id(),
                 str(current_workspace()),
                 code,
                 _get_timeout(),
+                workspace=str(get_sandbox_root()),
             )
         except RemoteExecutorError as exc:
             yield Message("system", f"Error: remote tool executor failed: {exc}")

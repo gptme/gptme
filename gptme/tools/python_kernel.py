@@ -944,9 +944,19 @@ class KernelBackend:
                 self._active_execute_msg_id = None
                 return
 
-    def execute(self, code: str, timeout: float | None = 120) -> KernelExecResult:
+    def execute(
+        self,
+        code: str,
+        timeout: float | None = 120,
+        *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> KernelExecResult:
         """Execute a code cell and return captured outputs; None disables timeout."""
         self._ensure_started()
+        # Remote cancellation may arrive while startup is still in progress,
+        # when interrupt() has no live kernel to signal. Never submit that cell.
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Cell cancelled during kernel startup")
 
         from ..util.workspace import current_workspace
 
@@ -1014,6 +1024,8 @@ class KernelBackend:
                         image_notices.append(notice)
 
         self._bridge.cell_context = copy_context()
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Cell cancelled before execution")
         # No frontend services stdin requests; fail in the kernel instead of
         # waiting for an answer until the execution timeout (possibly disabled).
         msg_id = self._kc.execute(
