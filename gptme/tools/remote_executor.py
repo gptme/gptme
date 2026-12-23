@@ -149,6 +149,13 @@ class RemoteExecutor:
                 return default
             return self._session_cwds.get(session, default)
 
+    def _accept_workspace(self, session: str, workspace: str) -> None:
+        """Record *workspace* once the executor accepted it, dropping the old cwd."""
+        with self._cwd_lock:
+            if self._session_workspaces.get(session) != workspace:
+                self._session_cwds.pop(session, None)
+            self._session_workspaces[session] = workspace
+
     def _remember_cwd(self, session: str, cwd: str | None) -> None:
         if cwd:
             with self._cwd_lock:
@@ -225,10 +232,6 @@ class RemoteExecutor:
         command: str,
         timeout: float | None,
     ) -> ShellResult:
-        with self._cwd_lock:
-            if self._session_workspaces.get(session) != cwd:
-                self._session_cwds.pop(session, None)
-            self._session_workspaces[session] = cwd
         r = self._call(
             {
                 "op": "shell",
@@ -240,6 +243,9 @@ class RemoteExecutor:
             },
             timeout=timeout,
         )
+        # Only now has the executor accepted the workspace. A rejected switch
+        # leaves its old shell running, so the confirmed cwd must stay put.
+        self._accept_workspace(session, cwd)
         result = ShellResult(r["returncode"], r["stdout"], r["stderr"], r.get("cwd"))
         self._remember_cwd(session, result.cwd)
         return result
@@ -256,11 +262,6 @@ class RemoteExecutor:
         """Run a cell in the executor's kernel; returns a ``KernelExecResult``."""
         from .python_kernel import KernelExecResult, KernelRaster
 
-        if workspace is not None:
-            with self._cwd_lock:
-                if self._session_workspaces.get(session) != workspace:
-                    self._session_cwds.pop(session, None)
-                self._session_workspaces[session] = workspace
         r = self._call(
             {
                 **({"workspace": workspace} if workspace is not None else {}),
@@ -272,6 +273,8 @@ class RemoteExecutor:
             },
             timeout=timeout,
         )
+        if workspace is not None:
+            self._accept_workspace(session, workspace)
         return KernelExecResult(
             stdout=r["stdout"],
             stderr=r["stderr"],

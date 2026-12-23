@@ -1153,3 +1153,40 @@ def test_call_propagates_a_keyboard_interrupt_and_closes_the_socket(
     monkeypatch.setattr(remote_executor, "recv_frame", interrupted)
     with pytest.raises(KeyboardInterrupt):
         RemoteExecutor(sock_path)._call({"op": "ping"}, timeout=5)
+
+
+@pytest.mark.parametrize("via", ["shell", "python"])
+def test_a_rejected_workspace_switch_keeps_the_confirmed_cwd(tmp_path, via):
+    """A→B rejected by the executor must not forget where A's shell really is."""
+    client = RemoteExecutor(tmp_path / "unused.sock")
+    ws_a, ws_b = str(tmp_path / "a"), str(tmp_path / "b")
+    reject = False
+
+    def fake_call(request: dict, timeout: float | None, **_: object) -> dict:
+        if reject:
+            raise RemoteExecutorError("cwd outside executor workspace root")
+        return {
+            "ok": True,
+            "stdout": "",
+            "stderr": "",
+            "returncode": 0,
+            "cwd": "/etc",
+        }
+
+    client._call = fake_call  # type: ignore[method-assign,assignment]
+
+    def run(ws: str) -> None:
+        if via == "shell":
+            client.run_shell("s", ws, "cd /etc", 5.0)
+        else:
+            client.run_python("s", ws, "1", 5.0, workspace=ws)
+
+    run(ws_a)
+    if via == "python":
+        client._remember_cwd("s", "/etc")  # a prior shell cell reported it
+    assert client.session_cwd("s", ws_a) == "/etc"
+    reject = True
+    with pytest.raises(RemoteExecutorError):
+        run(ws_b)
+    # Back in A: relative paths must still be judged against the live /etc.
+    assert client.session_cwd("s", ws_a) == "/etc"
