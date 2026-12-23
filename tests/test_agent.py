@@ -322,6 +322,27 @@ class TestSystemdManager:
 
         assert result is False
         assert "Failed to connect to bus" in caplog.text
+        assert manager.list_agents() == []
+        assert not manager._timer_path("test").exists()
+
+    def test_failed_reinstall_keeps_the_agent_that_was_there(self, manager, tmp_path):
+        """A failed change of schedule must not remove or change a working agent."""
+        with patch.object(
+            manager, "_run_systemctl", return_value=MagicMock(returncode=0)
+        ):
+            assert manager.install("test", tmp_path, schedule="*:00/30")
+        paths = (manager._service_path("test"), manager._timer_path("test"))
+        before = [path.read_text() for path in paths]
+
+        with patch.object(
+            manager,
+            "_run_systemctl",
+            return_value=MagicMock(returncode=1, stderr="Failed to connect to bus\n"),
+        ) as systemctl:
+            assert not manager.install("test", tmp_path / "other", schedule="*:00")
+
+        assert [path.read_text() for path in paths] == before
+        assert "disable" not in [call.args[0] for call in systemctl.call_args_list]
 
     def test_start_enables_and_starts_timer(self, manager):
         """Test that start both enables and starts the timer."""

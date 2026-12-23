@@ -160,8 +160,15 @@ TimeoutStartSec=1800
 WantedBy=default.target
 """
 
-        # Write service file
+        # What is there now, to put back if systemd refuses the new files
         service_path = self._service_path(name)
+        timer_path = self._timer_path(name)
+        previous = {
+            path: path.read_text() if path.exists() else None
+            for path in (service_path, timer_path)
+        }
+
+        # Write service file
         service_path.write_text(service_content)
         logger.info(f"Created service file: {service_path}")
 
@@ -178,7 +185,6 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """
-            timer_path = self._timer_path(name)
             timer_path.write_text(timer_content)
             logger.info(f"Created timer file: {timer_path}")
 
@@ -199,9 +205,21 @@ WantedBy=timers.target
                     " ".join(command),
                     (result.stderr or "").strip() or f"exit code {result.returncode}",
                 )
+                self._undo_install(name, previous)
                 return False
 
         return True
+
+    def _undo_install(self, name: str, previous: dict[Path, str | None]) -> None:
+        """Put the unit files back, so a failed install isn't listed as an agent."""
+        if previous[self._timer_path(name)] is None:
+            self._run_systemctl("disable", f"gptme-agent-{name}.timer")
+        for path, content in previous.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(content)
+        self._run_systemctl("daemon-reload")
 
     def uninstall(self, name: str) -> bool:
         """Remove systemd service and timer files."""
