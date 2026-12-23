@@ -233,13 +233,19 @@ export function addMessage(id: string, message: Message | StreamingMessage) {
 /** True while a send, stream or tool run can still write to the shown log. Live writers target data.log, so leaving main now would freeze the
  *  in-flight row in the main snapshot and send later events to another branch
  *  (gptme/gptme#6800). A settled failure (`failed`, Retry persistence
- *  `unknown`) is not in flight: nothing writes to it until the user acts. */
+ *  `unknown`) is not in flight: nothing writes to it until the user acts.
+ *
+ *  `pendingGenerationPrompt` covers the window after a prompt is marked `sent`
+ *  but before the first SSE event sets `isGenerating`: the step HTTP request is
+ *  still outstanding, and its failure writes the inline error and Retry to the
+ *  shown log. */
 export function hasLiveLogWrites(id: string): boolean {
   const conv = conversations$.get(id);
   if (!conv?.peek()) return false;
   return (
     conv.isGenerating.peek() ||
     conv.executingTool.peek() !== null ||
+    conv.pendingGenerationPrompt.peek() !== undefined ||
     (conv.data.log.peek() ?? []).some((message) => message._status === 'pending')
   );
 }

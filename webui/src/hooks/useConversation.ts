@@ -154,6 +154,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       } catch (error) {
         const { title, description } = getApiErrorPresentation(error);
         if (timestamp && (title === 'Payment required' || title === 'Authentication failed')) {
+          showMainForLiveEvent(conversationId);
           const log$ = conversation$?.data.log;
           const index = log$?.peek().findIndex((message) => message.timestamp === timestamp) ?? -1;
           const retry = index >= 0 ? log$?.[index]._retry.peek() : undefined;
@@ -1403,6 +1404,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 checkRetryTurn();
               } catch (error) {
                 const description = (error as Error).message;
+                showMainForLiveEvent(conversationId);
                 setMessageStatus(conversationId, userMessage.timestamp!, 'failed', description);
                 toast({ variant: 'destructive', title: 'Retry withheld', description });
                 return Promise.resolve();
@@ -1450,6 +1452,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         fallbackTitle: 'Failed to send',
         fallbackDescription: 'Failed to send message',
       });
+      showMainForLiveEvent(conversationId);
       setMessageStatus(conversationId, userMessage.timestamp!, 'failed', description);
       toast({
         variant: 'destructive',

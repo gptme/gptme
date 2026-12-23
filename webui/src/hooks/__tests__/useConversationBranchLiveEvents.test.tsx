@@ -4,6 +4,7 @@ import { useApi } from '@/contexts/ApiContext';
 import { conversations$, initConversation, setCurrentBranch } from '@/stores/conversations';
 import { useConversation } from '@/hooks/useConversation';
 import type { Message } from '@/types/conversation';
+import { ApiClientError } from '@/utils/api';
 
 jest.mock('@/contexts/ApiContext', () => ({ useApi: jest.fn() }));
 jest.mock('@/stores/serverClients', () => ({ getClientForServer: jest.fn(() => null) }));
@@ -178,6 +179,81 @@ describe('live events while switching branches (gptme#6800)', () => {
     act(() => events.onError('Connection lost'));
     expect(conv().currentBranch.get()).toBe('backup');
     expect(contents()).toEqual([A.content, X.content]);
+  });
+
+  it('refuses to leave main while a sent prompt awaits its step response', async () => {
+    const { hook } = await render();
+    client.sendMessage = jest.fn().mockResolvedValue(undefined);
+    let resolveStep!: () => void;
+    client.step = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStep = resolve;
+        })
+    );
+    let send!: Promise<void>;
+    act(() => {
+      send = hook.result.current.sendMessage({ message: 'hi' });
+    });
+    // The prompt is `sent` and `isGenerating` is still false: only the
+    // outstanding step request shows a write is still in flight.
+    await waitFor(() => expect(conv().pendingGenerationPrompt.get()).toBeDefined());
+    expect(conv().data.log.get().at(-1)?._status).toBe('sent');
+    expect(conv().isGenerating.get()).toBe(false);
+
+    act(() => hook.result.current.switchBranch('backup'));
+    expect(conv().currentBranch.get()).toBe('main');
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Response in progress' })
+    );
+
+    await act(async () => {
+      resolveStep();
+      await send;
+    });
+  });
+
+  it('a parked step that fails later marks main, not the shown backup', async () => {
+    const { hook, events } = await render();
+    const busy = () => new ApiClientError('busy', 409);
+    const refused = () => new ApiClientError('payment required', 402);
+    client.sendMessage = jest.fn().mockResolvedValue(undefined);
+    client.step = jest
+      .fn()
+      .mockRejectedValueOnce(busy())
+      .mockRejectedValueOnce(busy())
+      .mockRejectedValueOnce(busy())
+      .mockRejectedValueOnce(busy())
+      .mockRejectedValueOnce(busy())
+      .mockRejectedValueOnce(refused());
+    jest.useFakeTimers();
+    try {
+      let send!: Promise<void>;
+      act(() => {
+        send = hook.result.current.sendMessage({ message: 'hi' });
+      });
+      // Burn the 409 retry window; the step is then parked until onStepComplete.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(4000);
+      });
+      await act(async () => {
+        await send;
+      });
+      expect(conv().pendingGenerationPrompt.get()).toBeUndefined();
+      act(() => hook.result.current.switchBranch('backup'));
+      expect(conv().currentBranch.get()).toBe('backup');
+
+      await act(async () => {
+        events.onStepComplete();
+        await jest.advanceTimersByTimeAsync(0);
+      });
+      expect(conv().currentBranch.get()).toBe('main');
+      expect(conv().data.log.get().at(-1)?._status).toBe('failed');
+      expect(conv().data.log.get().at(-1)?._error).toBe('payment required');
+      expect(conv().data.branches.get()!.backup).toEqual([A, X]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('switching back to main is always allowed while live writes are in flight', async () => {
