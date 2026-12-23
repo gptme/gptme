@@ -151,9 +151,60 @@ def _keyword_forms(keyword: str) -> set[str]:
     return forms
 
 
+# Derived nouns, agent nouns and adjectives built on the same stem as a
+# keyword. The original substring check matched those of them that contain the
+# keyword literally (e.g. "implementation", "improvement", "correction",
+# "debugger"); forms that change the stem (e.g. "creation", "comparison") are
+# included as well. They are matched as whole words, so unrelated words that
+# merely contain a keyword ("bug" in "debug", "add" in "padding" or
+# "address") are still rejected.
+_DERIVED_FORMS: dict[str, tuple[str, ...]] = {
+    "debug": ("debugger", "debuggers"),
+    "investigate": (
+        "investigation",
+        "investigations",
+        "investigative",
+        "investigator",
+        "investigators",
+    ),
+    "problem": ("problematic",),
+    "implement": (
+        "implementation",
+        "implementations",
+        "implementer",
+        "implementers",
+    ),
+    "create": ("creation", "creations", "creator", "creators"),
+    "build": ("builder", "builders"),
+    "add": ("addition", "additions", "additional", "additionally"),
+    "new": ("newly",),
+    "fix": ("fixer", "fixers"),
+    "resolve": ("resolver", "resolvers"),
+    "correct": (
+        "correction",
+        "corrections",
+        "corrective",
+        "correctly",
+        "correctness",
+    ),
+    "bug": ("buggy",),
+    "explore": ("exploration", "explorations", "explorer", "explorers"),
+    "research": ("researcher", "researchers"),
+    "options": ("option", "optional", "optionally"),
+    "compare": ("comparison", "comparisons", "comparative"),
+    "alternatives": ("alternative", "alternatively"),
+    "refactor": ("refactorings",),
+    "restructure": ("restructurings",),
+    "reorganize": ("reorganization", "reorganizations"),
+    "improve": ("improvement", "improvements"),
+    "simplify": ("simplification", "simplifications"),
+}
+
+
 @functools.cache
 def _keyword_pattern(keyword: str) -> re.Pattern[str]:
-    forms = sorted(_keyword_forms(keyword), key=len, reverse=True)
+    all_forms = _keyword_forms(keyword) | set(_DERIVED_FORMS.get(keyword, ()))
+    forms = sorted(all_forms, key=len, reverse=True)
     alternation = "|".join(re.escape(form) for form in forms)
     return re.compile(rf"(?<!\w)(?:{alternation})(?!\w)")
 

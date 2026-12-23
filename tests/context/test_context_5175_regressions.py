@@ -579,3 +579,74 @@ class TestCompressionRatioConfidenceScale:
         )
         assert result.task_classification.primary_type == "implementation"
         assert result.compression_ratio == pytest.approx(0.35)
+
+
+# ──────────── Review follow-up on PR #6779 (derived keyword forms) ────────────
+
+
+class TestDerivedKeywordForms:
+    def test_implementation_noun_scores_implementation(self):
+        signals = _extract_prompt_signals("Finish the implementation of the parser")
+        assert signals["implementation_score"] == pytest.approx(0.3)
+
+    def test_implementation_noun_prompt_classification_and_ratio(self):
+        # On master (substring matching) this prompt scored
+        # implementation_score 0.3 but was still classified as "fix" by the
+        # default file rule, with ratio 0.17. Restoring the keyword match
+        # restores that behaviour; it does not by itself make the prompt
+        # classify as "implementation".
+        f = extract_features(prompt="Finish the implementation of the parser")
+        c = classify_task(f)
+        assert f.prompt_signals["implementation_score"] == pytest.approx(0.3)
+        assert c.all_scores["implementation"] > 0
+        assert c.primary_type == "fix"
+        assert select_compression_ratio(c, f) == pytest.approx(0.25)
+
+    @pytest.mark.parametrize(
+        ("prompt", "key"),
+        [
+            ("implementations of the API", "implementation_score"),
+            ("the improvement is needed", "refactor_score"),
+            ("improvements to the module", "refactor_score"),
+            ("apply the correction", "fix_score"),
+            ("corrections for the docs", "fix_score"),
+            ("start the debugger", "diagnostic_score"),
+            ("creation of a new module", "implementation_score"),
+            ("creations", "implementation_score"),
+            ("addition of logging", "implementation_score"),
+            ("additional logging", "implementation_score"),
+            ("builders for the config", "implementation_score"),
+            ("investigation of the crash", "diagnostic_score"),
+            ("exploration of the codebase", "exploration_score"),
+            ("comparison of the two options", "exploration_score"),
+            ("an alternative approach", "exploration_score"),
+            ("simplification of the parser", "refactor_score"),
+            ("reorganization of the package", "refactor_score"),
+            ("researchers found it", "exploration_score"),
+            ("problematic behaviour", "diagnostic_score"),
+            ("buggy output", "fix_score"),
+        ],
+    )
+    def test_derived_forms_match(self, prompt, key):
+        assert _extract_prompt_signals(prompt)[key] > 0
+
+    @pytest.mark.parametrize(
+        ("prompt", "key"),
+        [
+            ("Please debug the padding", "fix_score"),  # "bug" in "debug"
+            ("Please debug the padding", "implementation_score"),  # "add"
+            ("address the issue", "implementation_score"),
+            ("addressing the issue", "implementation_score"),
+            ("prefix the output", "fix_score"),
+            ("fixture setup", "fix_score"),
+            ("newsletter", "implementation_score"),
+            ("renew the certificate", "implementation_score"),
+        ],
+    )
+    def test_unrelated_substrings_still_rejected(self, prompt, key):
+        assert _extract_prompt_signals(prompt)[key] == 0.0
+
+    def test_debugger_counts_for_debug_not_bug(self):
+        signals = _extract_prompt_signals("start the debugger")
+        assert signals["diagnostic_score"] > 0
+        assert signals["fix_score"] == 0.0
