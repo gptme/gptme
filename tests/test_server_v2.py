@@ -4186,6 +4186,35 @@ def test_v2_chat_config_patch_validates_tools_before_init(
 
 
 @pytest.mark.parametrize(
+    "saved_tool", ["definitely-not-a-tool", "missing-dir/missing_tool.py"]
+)
+def test_v2_chat_config_patch_saved_unknown_tool_is_400_and_repairable(
+    client: FlaskClient, saved_tool: str
+):
+    """A saved tool that cannot load refuses an unrelated PATCH with 400 (was
+    500) and saves nothing; a valid `tools` patch repairs the conversation."""
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = create_conversation(client)["conversation_id"]
+    logdir = get_logs_dir() / conversation_id
+    chat_config = ChatConfig.load_or_create(logdir)
+    chat_config.tools = [saved_tool]
+    chat_config.save()
+
+    url = f"/api/v2/conversations/{conversation_id}/config"
+    response = client.patch(url, json={"chat": {"name": "renamed"}})
+    assert response.status_code == 400
+    assert "error" in response.get_json()
+    assert ChatConfig.from_logdir(logdir).name != "renamed"
+
+    response = client.patch(url, json={"chat": {"tools": ["shell"]}})
+    assert response.status_code == 200
+    response = client.patch(url, json={"chat": {"name": "renamed"}})
+    assert response.status_code == 200
+    assert ChatConfig.from_logdir(logdir).name == "renamed"
+
+
+@pytest.mark.parametrize(
     "bad_model",
     [12345, 3.14, True, ["gpt-4"], {"name": "gpt-4"}],
 )
@@ -8030,6 +8059,61 @@ def test_v2_config_patch_rebuild_uses_model_default_tool_format(
     assert prompt.call_args.kwargs["tool_format"] == "tool"
 
 
+def test_v2_patch_rebuild_does_not_reuse_another_conversations_loaded_set(
+    client: FlaskClient, monkeypatch
+):
+    """gptme/gptme#5982: the PATCH system-prompt rebuild runs on a pooled request
+    thread that may still be bound to another conversation's dedup set."""
+    import unittest.mock
+
+    from gptme.prompts import _loaded_agent_files_var, get_prompt
+
+    meta = ModelMeta(
+        provider="openai", model="gpt-4o", context=128_000, default_tool_format="tool"
+    )
+    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: meta)
+    seen: list[set[str] | None] = []
+
+    def spy(*args, **kwargs):
+        seen.append(_loaded_agent_files_var.get())
+        return get_prompt(*args, **kwargs)
+
+    with (
+        unittest.mock.patch("gptme.server.api_v2.get_model", return_value=meta),
+        unittest.mock.patch("gptme.server.api_v2.get_prompt", side_effect=spy),
+    ):
+        create_response = client.put(
+            f"/api/v2/conversations/test-server-v2-patch-set-{random.randint(0, 1000000)}",
+            json={
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "loaded set patch",
+                        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                    }
+                ],
+                "config": {"chat": {"model": "openai/gpt-4o"}},
+            },
+        )
+        assert create_response.status_code == 200
+        conversation_id = create_response.get_json()["conversation_id"]
+        payload = client.get(
+            f"/api/v2/conversations/{conversation_id}/config"
+        ).get_json()
+        payload["chat"]["name"] = "renamed"
+        seen.clear()
+        token = _loaded_agent_files_var.set({"/conversation-a/AGENTS.md"})
+        try:
+            patch_response = client.patch(
+                f"/api/v2/conversations/{conversation_id}/config", json=payload
+            )
+        finally:
+            _loaded_agent_files_var.reset(token)
+
+    assert patch_response.status_code == 200
+    assert seen == [None]
+
+
 _MCP_CONV_CONFIG_TOML = (
     _MCP_CONFIG_TOML
     + """
@@ -9197,3 +9281,42 @@ def test_drain_ignores_pending_tools_of_older_epochs(
         with session.step_lock:
             session.generating = False
             session.generating_since = None
+
+
+def test_v2_create_conversation_does_not_share_loaded_agent_files_set(
+    client: FlaskClient, tmp_path, monkeypatch
+):
+    """gptme/gptme#5982: a request thread keeps its ContextVar binding, so a new
+    conversation must not mutate the dedup set another conversation left there."""
+    from gptme.config import Config, set_config
+    from gptme.config.user import default_config
+    from gptme.prompts import _loaded_agent_files_var
+
+    monkeypatch.setenv("GPTME_CHAT_HISTORY", "false")
+    set_config(Config(user=default_config))
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path", str(tmp_path / "config.toml")
+    )
+    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: None)
+
+    leftover = {"/conversation-a/AGENTS.md"}
+    token = _loaded_agent_files_var.set(leftover)
+    try:
+        response = client.put(
+            f"/api/v2/conversations/test-server-v2-{random.randint(0, 1000000)}",
+            json={
+                "config": {"chat": {"workspace": str(tmp_path)}},
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Hello",
+                        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                    }
+                ],
+            },
+        )
+        assert response.status_code == 200
+        assert _loaded_agent_files_var.get() is not leftover
+        assert leftover == {"/conversation-a/AGENTS.md"}
+    finally:
+        _loaded_agent_files_var.reset(token)

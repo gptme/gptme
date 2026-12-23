@@ -861,7 +861,10 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             user_identity, about=about, response_preference=resp_pref
         )
 
-    env = _stringify_env(_pop_object_section(config, "env"))
+    try:
+        env = _stringify_env(_pop_object_section(config, "env"))
+    except ValueError as exc:
+        raise InvalidConfigError(f"Invalid config {_blame('env')}: {exc}") from exc
 
     # Parse [mcp] and [[providers]]. Runtime overlays are admin-managed: if
     # config.runtime.toml itself defines mcp/providers, those entries fail
@@ -1561,14 +1564,19 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
         path = config_path
     # Do not mistake an inaccessible existing config for a missing one.
     try:
-        os.stat(path)
-        missing = False
-    except (FileNotFoundError, NotADirectoryError):
-        missing = not os.path.lexists(path)
-        # A dangling ancestor can hide a configured volume, not a first run.
-        for parent in Path(path).parents:
-            if parent.is_symlink():
-                parent.stat()
+        try:
+            os.stat(path)
+            missing = False
+        except (FileNotFoundError, NotADirectoryError):
+            missing = not os.path.lexists(path)
+            # A dangling ancestor can hide a configured volume, not a first run.
+            for parent in Path(path).parents:
+                if parent.is_symlink():
+                    parent.stat()
+    except PermissionError as exc:  # unsearchable dir, e.g. root-owned by sudo
+        raise InvalidConfigError(
+            f"Invalid config {path}: cannot read it ({exc.strerror or exc})"
+        ) from exc
     if missing:
         # If not, create it and write some default settings
         # A pre-existing runtime layer makes the built-in defaults its business,
@@ -1589,7 +1597,12 @@ def _load_config_doc(path: str | None = None) -> tomlkit.TOMLDocument:
             logger.info(f"Created config file at {path}")
             return tomlkit.loads(toml)
         # Another process created it after our check; read theirs instead.
-    text = _read_config_text(path)
+    try:
+        text = _read_config_text(path)
+    except OSError as exc:  # a directory at the path, or a file sudo left root-owned
+        raise InvalidConfigError(
+            f"Invalid config {path}: cannot read it ({exc.strerror or exc})"
+        ) from exc
     try:
         return tomlkit.loads(text)
     except tomlkit.exceptions.TOMLKitError as exc:

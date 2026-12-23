@@ -52,6 +52,8 @@ def test_invalid_effort_rejected(value):
         ("openai-subscription/gpt-6.1-sol", ["low", "medium", "high", "xhigh"]),
         ("anthropic/claude-opus-5-5", ["low", "medium", "high", "xhigh", "max"]),
         ("anthropic/claude-sonnet-5-5", ["low", "medium", "high", "xhigh", "max"]),
+        ("anthropic/claude-opus-5-6", ["low", "medium", "high", "xhigh", "max"]),
+        ("anthropic/claude-sonnet-5-6", ["low", "medium", "high", "xhigh", "max"]),
         ("anthropic/claude-haiku-5-5", ["low", "medium", "high", "xhigh", "max"]),
     ],
 )

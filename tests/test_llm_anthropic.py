@@ -1301,6 +1301,9 @@ class TestRequiresAdaptiveThinking:
             "claude-sonnet-5-5",
             "anthropic/claude-sonnet-5-5-20260928",
             "claude-opus-5-5",
+            "claude-opus-5-6",
+            "anthropic/claude-opus-5-6-20261221",
+            "claude-sonnet-5-6",
             "claude-fable-5",
             "claude-fable-5-1",
             "claude-haiku-5-5",
@@ -1347,7 +1350,14 @@ class TestBuildThinkingParam:
 
     @pytest.mark.parametrize(
         "model",
-        ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1"],
+        [
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-fable-5",
+            "claude-fable-5-1",
+        ],
     )
     def test_claude_5_uses_adaptive_with_visible_summaries(self, model):
         assert _build_thinking_param(
@@ -1371,7 +1381,14 @@ class TestBuildThinkingParam:
 )
 @pytest.mark.parametrize(
     "model",
-    ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1"],
+    [
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-fable-5",
+        "claude-fable-5-1",
+    ],
 )
 def test_claude_5_chat_wire_payload(model, reasoning, thinking_text, monkeypatch):
     """The real SDK sends supported thinking fields, including reasoning-off mode."""
@@ -1495,6 +1512,50 @@ def test_chat_serializes_optional_sdk_parameters(
         assert "tools" not in payloads[0]
         assert "thinking" not in payloads[0]
         assert "output_config" not in payloads[0]
+
+
+@pytest.mark.parametrize(
+    ("model", "native"),
+    [("claude-opus-4-8", True), ("claude-opus-4-7", False)],
+)
+def test_chat_native_system_messages(
+    monkeypatch: pytest.MonkeyPatch, model: str, native: bool
+) -> None:
+    """Non-streaming requests send mid-turn system messages like stream() does."""
+    payloads: list[dict[str, object]] = []
+    payload_parser: TypeAdapter[dict[str, object]] = TypeAdapter(dict[str, object])
+
+    def serve(request: httpx2.Request) -> httpx2.Response:
+        payloads.append(payload_parser.validate_json(request.content))
+        response_body = (
+            '{"id":"msg_test","type":"message","role":"assistant",'
+            f'"model":"{model}","content":[{{"type":"text","text":"Hello"}}],'
+            '"stop_reason":"end_turn","stop_sequence":null,'
+            '"usage":{"input_tokens":10,"output_tokens":5}}'
+        )
+        return httpx2.Response(
+            200, text=response_body, headers={"Content-Type": "application/json"}
+        )
+
+    monkeypatch.setattr(llm_anthropic, "_is_proxy", False)
+    with httpx2.Client(transport=httpx2.MockTransport(serve)) as http_client:
+        client = Anthropic(api_key="test-key", http_client=http_client, timeout=600)
+        monkeypatch.setattr(llm_anthropic, "_anthropic", client)
+        llm_anthropic.chat(
+            [
+                Message("system", "Be helpful."),
+                Message("user", "Hello"),
+                Message("system", "Mid-turn note"),
+            ],
+            model,
+            tools=None,
+        )
+
+    messages = payloads[0]["messages"]
+    assert isinstance(messages, list)
+    roles = [message["role"] for message in messages]
+    assert roles == (["user", "system"] if native else ["user"])
+    assert ("<system>Mid-turn note</system>" in str(messages)) is not native
 
 
 def test_opus_47_returns_adaptive():
