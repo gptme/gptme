@@ -9,6 +9,7 @@ export interface ServerConfig {
   createdAt: number;
   lastUsedAt: number;
   isPreset?: boolean; // pre-configured servers can't be deleted
+  isPageServer?: boolean; // discovered serving the web UI on its own origin
 }
 
 export interface ServerRegistry {

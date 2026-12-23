@@ -1,7 +1,9 @@
 // Client entry. Pages are prerendered to static HTML, so there is no React
 // hydration: this file only loads the styles and adds small enhancements.
 import "./styles/index.css";
+import { detectPlatform, highlightPlatform, refreshReleases } from "./lib/downloads.ts";
 import { readmeHashRedirect } from "./lib/readme-hash.ts";
+import { startScrollback } from "./lib/scrollback.ts";
 
 const redirectReadmeHash = () => {
   const readmeTarget = readmeHashRedirect(
@@ -57,6 +59,19 @@ document.querySelectorAll<HTMLButtonElement>("[data-copy]").forEach((btn) => {
     }, 1800);
   });
 });
+
+const scrollback = document.querySelector<HTMLElement>("[data-scrollback]");
+if (scrollback) startScrollback(scrollback);
+
+// /downloads/: point the main button at the visitor's platform.
+const releases = document.getElementById("releases");
+if (releases) {
+  const platform = detectPlatform(navigator.userAgent);
+  const primary = document.querySelector<HTMLAnchorElement>("[data-download-primary]");
+  const highlight = () => highlightPlatform(releases, primary, platform);
+  highlight();
+  if (releases.dataset.refresh) void refreshReleases(releases, highlight);
+}
 
 // Keep the poster a normal MP4 link until the native dialog is ready.
 // Attaching the source on activation avoids even a metadata request on page load.

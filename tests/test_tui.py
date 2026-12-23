@@ -3631,7 +3631,7 @@ async def test_url_prompt_asks_before_fetching(tmp_path, monkeypatch, key, expec
 
     monkeypatch.setattr("gptme.tui.app.include_paths", fake_include_paths)
     app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
-    monkeypatch.setattr(app, "_start_generation", lambda: None)
+    monkeypatch.setattr(app, "_generation_body", lambda: None)
     async with app.run_test() as pilot:
         await pilot.pause()
         app.query_one("#input", ChatInput).text = "look at https://example.com"
@@ -3641,9 +3641,111 @@ async def test_url_prompt_asks_before_fetching(tmp_path, monkeypatch, key, expec
         assert seen == []  # nothing sent before the user answers
         await pilot.press(key)
         await pilot.pause()
+        await app.workers.wait_for_complete()
         assert not isinstance(app.screen, UrlConfirmScreen)
     assert seen == [expected]
     assert app.manager.log[-1].content == "look at https://example.com"
+
+
+@pytest.mark.asyncio
+async def test_approved_url_fetch_keeps_event_loop_responsive(tmp_path, monkeypatch):
+    """Approved URLs are fetched off the event loop (#4771).
+
+    Regression: _send ran include_paths on the Textual event loop, so a slow
+    URL froze the whole UI until the fetch finished.
+    """
+    import asyncio
+    import threading
+
+    fetching = threading.Event()
+    release = threading.Event()
+
+    def slow_include_paths(msg, workspace, pre_confirmed_urls=None):
+        if pre_confirmed_urls:
+            fetching.set()
+            assert release.wait(5)
+            return msg.replace(content=msg.content + "\n\n[fetched]")
+        return msg
+
+    monkeypatch.setattr("gptme.tui.app.include_paths", slow_include_paths)
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    turns: list[str] = []
+    monkeypatch.setattr(
+        app, "_generation_body", lambda: turns.append(app.manager.log[-1].content)
+    )
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#input", ChatInput).text = "look at https://example.com"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("y")
+        assert await asyncio.to_thread(fetching.wait, 5)
+        # The loop still runs while the fetch is blocked: input is accepted.
+        await pilot.pause()
+        app.query_one("#input", ChatInput).text = "typing meanwhile"
+        await pilot.pause()
+        assert app.generating
+        assert app.query_one("#input", ChatInput).text == "typing meanwhile"
+        release.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+    assert turns == ["look at https://example.com\n\n[fetched]"]
+    assert app.manager.log[-1].content == "look at https://example.com\n\n[fetched]"
+
+
+@pytest.mark.asyncio
+async def test_approved_url_fetch_error_keeps_the_prompt(tmp_path, monkeypatch):
+    """A failing URL fetch keeps the typed prompt and reports the error."""
+
+    def failing_include_paths(msg, workspace, pre_confirmed_urls=None):
+        if pre_confirmed_urls:
+            raise RuntimeError("boom")
+        return msg
+
+    monkeypatch.setattr("gptme.tui.app.include_paths", failing_include_paths)
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    turns: list[str] = []
+    monkeypatch.setattr(app, "_generation_body", lambda: turns.append("ran"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#input", ChatInput).text = "look at https://example.com"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("y")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not app.generating
+    assert turns == []  # the turn is abandoned, not run without the content
+    assert app.manager.log[-1].content == "look at https://example.com"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["interrupt", "quit"])
+async def test_approved_url_fetch_stopped_keeps_prompt_without_a_turn(
+    tmp_path, monkeypatch, stop
+):
+    """Ctrl+C or quit during the fetch persists the prompt and skips the turn."""
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+
+    def stopping_include_paths(msg, workspace, pre_confirmed_urls=None):
+        if stop == "interrupt":
+            app._interrupt_event.set()
+        else:
+            app._quitting = True
+        return msg.replace(content=msg.content + "\n\n[fetched]")
+
+    monkeypatch.setattr("gptme.tui.app.include_paths", stopping_include_paths)
+    turns: list[str] = []
+    monkeypatch.setattr(app, "_generation_body", lambda: turns.append("ran"))
+    msg = Message("user", "look at https://example.com", quiet=True)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._send(msg, ["https://example.com"])
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+    assert turns == []
+    assert app.manager.log[-1].content == "look at https://example.com\n\n[fetched]"
 
 
 @pytest.mark.asyncio
@@ -4053,6 +4155,13 @@ async def test_take_steer_prompts(tmp_path):
             "see https://example.com"
         ]
         assert app._confirmed_urls == {}
+        # approved URLs must be fetched, which happens off the loop in a turn
+        approved = Message("user", "see https://example.com", quiet=True)
+        app._confirmed_urls[id(approved)] = ["https://example.com"]
+        app.prompt_queue = [approved]
+        assert app._take_steer_prompts() == []
+        assert app.prompt_queue == [approved]
+        app._confirmed_urls.clear()
         app.prompt_queue = [Message("user", "skill prompt")]
         assert app._take_steer_prompts() == []
         app.prompt_queue = ["after interrupt"]

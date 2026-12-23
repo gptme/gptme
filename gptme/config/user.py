@@ -40,6 +40,7 @@ try:
 except ImportError:  # pragma: no cover - POSIX
     msvcrt = None  # type: ignore[assignment]
 
+from .._providers import PROVIDERS
 from ..context.config import parse_context_budget as _parse_context_budget
 from ..util import path_with_tilde
 from ._plugins_migration import warn_legacy_empty_enabled
@@ -649,7 +650,14 @@ def _parse_providers(providers_config: Any, *, strict: bool) -> list[ProviderCon
             logger.warning(f"{msg} (skipped)")
             continue
         try:
-            providers.append(ProviderConfig(**provider))
+            parsed = ProviderConfig(**provider)
+            if parsed.name in PROVIDERS:
+                logger.warning(
+                    f"[[providers]] entry {parsed.name!r} has the name of a built-in "
+                    "provider; the built-in takes precedence and this entry's "
+                    "base_url is not used. Use a different name for the custom provider."
+                )
+            providers.append(parsed)
         except TypeError as e:
             name = provider.get("name", "<unnamed>")
             if strict:
@@ -853,7 +861,10 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             user_identity, about=about, response_preference=resp_pref
         )
 
-    env = _stringify_env(_pop_object_section(config, "env"))
+    try:
+        env = _stringify_env(_pop_object_section(config, "env"))
+    except ValueError as exc:
+        raise InvalidConfigError(f"Invalid config {_blame('env')}: {exc}") from exc
 
     # Parse [mcp] and [[providers]]. Runtime overlays are admin-managed: if
     # config.runtime.toml itself defines mcp/providers, those entries fail

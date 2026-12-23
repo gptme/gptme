@@ -392,11 +392,44 @@ def _transient_openai_stream_error(error: BaseException) -> bool:
     )
 
 
+# Request-construction failures: replaying the identical request cannot succeed.
+# Matched by class name + module root so it covers httpx, httpx2 (Anthropic) and h11.
+_DETERMINISTIC_REQUEST_ERRORS = frozenset({"UnsupportedProtocol", "InvalidURL"})
+# h11 raises LocalProtocolError for request-construction failures (an API key with
+# a trailing newline) *and* for connection-state violations such as "Can't send
+# data when our state is ERROR" on a reused keep-alive connection, which a fresh
+# attempt can recover from. Only the header-validation form is deterministic.
+_DETERMINISTIC_LOCAL_PROTOCOL_HINTS = ("illegal header name", "illegal header value")
+_TRANSPORT_MODULE_ROOTS = frozenset({"httpx", "httpx2", "h11"})
+
+
+def is_deterministic_request_error(error: BaseException) -> bool:
+    """True if *error* or a cause is a malformed-URL/header failure (bad scheme,
+    bad base URL, API key containing a newline) that every retry would repeat."""
+    seen: set[int] = set()
+    err: BaseException | None = error
+    while err is not None and id(err) not in seen:
+        seen.add(id(err))
+        for cls in type(err).__mro__:
+            if (cls.__module__ or "").split(".", 1)[0] not in _TRANSPORT_MODULE_ROOTS:
+                continue
+            if cls.__name__ in _DETERMINISTIC_REQUEST_ERRORS:
+                return True
+            if cls.__name__ == "LocalProtocolError" and any(
+                hint in str(err).lower() for hint in _DETERMINISTIC_LOCAL_PROTOCOL_HINTS
+            ):
+                return True
+        err = err.__cause__ or err.__context__
+    return False
+
+
 def is_transient_provider_error(error: BaseException) -> bool:
     """Allowlist actual tagged transport/status failures, not arbitrary SDK errors."""
     if not getattr(error, "_gptme_from_llm_reply", False):
         return False
     if getattr(error, "_gptme_generation_chunk_hook_emitted", False):
+        return False
+    if is_deterministic_request_error(error):
         return False
     # Not at module level: gptme.chat loads this module for EmptyStreamError.
     import requests
@@ -460,7 +493,7 @@ def is_transient_provider_error(error: BaseException) -> bool:
     status = getattr(error, "status_code", None)
     if status is None:
         status = getattr(getattr(error, "response", None), "status_code", None)
-    if status == 429 and "openai" in modules and is_quota_exhausted(error):
+    if status == 429 and is_quota_exhausted(error):
         return False
     if status == 200 and "anthropic" in modules:
         # The Anthropic SDK raises a mid-stream SSE ``error`` event as an

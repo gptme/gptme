@@ -108,7 +108,7 @@ def test_disabled_doctor_api_key_check_never_scans_legacy_providers(env, monkeyp
 
     monkeypatch.setattr(provider_plugins, "_discover_provider_plugins_raw", fake_raw)
     # This tests discovery, not the live credentials in the developer's shell.
-    monkeypatch.setattr("gptme.cli.doctor.validate_api_key", lambda *a, **kw: True)
+    monkeypatch.setattr("gptme.llm.validate.validate_api_key", lambda *a, **kw: True)
     clear_registry()
     env.write_user("enabled = []\n")
     env.load()

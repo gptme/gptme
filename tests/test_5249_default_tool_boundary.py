@@ -68,7 +68,7 @@ def test_default_noninteractive_parent_can_launch_and_continue_acp(
     init_tools(config.chat.tools, include_mcp=False)
     monkeypatch.setattr(api, "notify_completion", lambda *a, **kw: None)
     client = AsyncMock()
-    client.run.return_value = MagicMock(stop_reason="end_turn")
+    client.new_session.return_value = "new-session"
     client.prompt.return_value = MagicMock(stop_reason="end_turn")
     client.__aenter__.return_value = client
     monkeypatch.setattr("gptme.acp.client.GptmeAcpClient", lambda **kw: client)
@@ -96,10 +96,14 @@ def test_default_noninteractive_parent_can_launch_and_continue_acp(
     assert not child.thread.is_alive()
     assert child.status().status == "success"
     if continuation:
+        client.new_session.assert_not_awaited()
         client.load_session.assert_awaited_once_with("saved-session", cwd=workspace)
         client.prompt.assert_awaited_once_with("saved-session", "continue")
     else:
-        client.run.assert_awaited_once()
+        client.load_session.assert_not_awaited()
+        client.new_session.assert_awaited_once_with(cwd=workspace)
+        client.prompt.assert_awaited_once_with("new-session", "task")
+        assert child.acp_session_id == "new-session"
 
 
 @pytest.mark.parametrize("source", ["env", "saved"])

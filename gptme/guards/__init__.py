@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import gh, tmux
+from . import _credential_output, gh, tmux
 
 __all__ = ["ALLOW", "Decision", "Rule", "check", "register_rule"]
 
@@ -64,6 +64,13 @@ def register_rule(name: str, rule: Rule) -> None:
     _rules[name] = rule
 
 
+def _credential_output_rule(
+    command: str, cwd: Path, env: Mapping[str, str]
+) -> Decision | None:
+    reason = _credential_output.credential_output_reason(command)
+    return Decision("deny", reason, "credential-output") if reason else None
+
+
 def _tmux_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
     reason = tmux.detect(command, env.get("TMUX"))
     return Decision("deny", reason, tmux.RULE) if reason else None
@@ -74,6 +81,7 @@ def _gh_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None
     return Decision("deny", reason, "gh-body-quoting") if reason else None
 
 
+register_rule("credential-output", _credential_output_rule)
 register_rule("tmux-server", _tmux_rule)
 register_rule("gh-quoting", _gh_rule)
 

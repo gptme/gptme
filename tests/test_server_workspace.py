@@ -21,6 +21,10 @@ pytest.importorskip(
 )
 
 from flask.testing import FlaskClient  # fmt: skip
+from server_upload_streams import (  # fmt: skip
+    MAX_STREAM_READ,
+    record_server_stream_reads,
+)
 
 from gptme.server.workspace_api import (  # fmt: skip
     WorkspaceFile,
@@ -994,6 +998,223 @@ class TestUploadFilesEndpoint:
         assert result["files"][0]["name"] == "evil.txt"
         assert "etc" not in result["files"][0]["path"]
 
+    @pytest.mark.parametrize("name", ["x" * 256, "é" * 128 + ".txt"])
+    def test_upload_overlong_filename_returns_400(self, client: FlaskClient, name: str):
+        conv_id = self._create_conv(client)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={"file": (io.BytesIO(b"content"), name)},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 400
+        assert "too long" in resp.get_json()["error"]
+
+    @pytest.mark.parametrize("name", ["a" * 251 + ".txt", "é" * 125 + "a.txt"])
+    def test_upload_collision_name_fits_byte_limit(
+        self, client: FlaskClient, name: str
+    ):
+        conv_id = self._create_conv(client)
+        names = []
+        for _ in range(2):
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data={"file": (io.BytesIO(b"content"), name)},
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 200
+            names.append(resp.get_json()["files"][0]["name"])
+        assert names[0] == name
+        assert names[1] != name
+        assert len(names[1].encode()) <= 255
+        assert names[1].endswith("-1.txt")
+
+    def test_upload_creates_file_exclusively(self, client: FlaskClient, monkeypatch):
+        conv_id = self._create_conv(client)
+        original_open = Path.open
+        modes = []
+
+        def record_open(path, mode="r", *args, **kwargs):
+            if path.name == "exclusive.txt":
+                modes.append(mode)
+            return original_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", record_open)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={"file": (io.BytesIO(b"content"), "exclusive.txt")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 200
+        assert modes == ["xb"]
+
+    def test_upload_long_suffix_block_gets_collision_name(self, client: FlaskClient):
+        """A 255-byte name whose suffix block fills the limit still collides.
+
+        "a" + ".b" * 127 is a legal basename, but its whole suffix block is 254
+        bytes, so trimming only the stem leaves no room for the "-N" counter.
+        """
+        conv_id = self._create_conv(client)
+        name = "a" + ".b" * 127
+        names = []
+        for _ in range(2):
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data={"file": (io.BytesIO(b"content"), name)},
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 200
+            names.append(resp.get_json()["files"][0]["name"])
+        assert names[0] == name
+        assert names[1] == "a-1.b"
+        assert len(names[1].encode()) <= 255
+
+    def test_upload_creation_conflict_renames_and_retries(
+        self, client: FlaskClient, monkeypatch
+    ):
+        """Losing the exclusive-create race renames instead of failing."""
+        from gptme.logmanager import LogManager
+
+        conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
+        original_open = Path.open
+
+        def conflict_open(path, mode="r", *args, **kwargs):
+            if mode == "xb" and path.name == "conflict.txt":
+                # A concurrent upload won the name between allocation and write.
+                path.write_bytes(b"RACER")
+                raise FileExistsError("Concurrent creation")
+            return original_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", conflict_open)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={"file": (io.BytesIO(b"content"), "conflict.txt")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 200
+        assert resp.get_json()["files"][0]["name"] == "conflict-1.txt"
+        assert (attachments / "conflict.txt").read_bytes() == b"RACER"
+        assert (attachments / "conflict-1.txt").read_bytes() == b"content"
+
+    def test_upload_late_conflict_renames_and_keeps_earlier_files(
+        self, client: FlaskClient, monkeypatch
+    ):
+        """A name taken after allocation is renamed; earlier files are kept."""
+        from gptme.logmanager import LogManager
+
+        conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
+        original_open = Path.open
+
+        def racing_open(path, mode="r", *args, **kwargs):
+            if mode == "xb" and path.name == "a.txt":
+                (path.parent / "b.txt").write_bytes(b"RACER")
+            return original_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", racing_open)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={
+                "file": [
+                    (io.BytesIO(b"A"), "a.txt"),
+                    (io.BytesIO(b"B"), "b.txt"),
+                ]
+            },
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 200
+        names = sorted(f["name"] for f in resp.get_json()["files"])
+        assert names == ["a.txt", "b-1.txt"]
+        assert (attachments / "a.txt").read_bytes() == b"A"
+        assert (attachments / "b.txt").read_bytes() == b"RACER"
+        assert (attachments / "b-1.txt").read_bytes() == b"B"
+
+    def test_upload_write_failure_rolls_back_earlier_files(
+        self, client: FlaskClient, monkeypatch
+    ):
+        """A non-race write failure still rolls back files this request created."""
+        from gptme.logmanager import LogManager
+
+        conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
+        original_open = Path.open
+
+        def failing_open(path, mode="r", *args, **kwargs):
+            if mode == "xb" and path.name == "b.txt":
+                raise OSError("disk full")
+            return original_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", failing_open)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={
+                "file": [
+                    (io.BytesIO(b"A"), "a.txt"),
+                    (io.BytesIO(b"B"), "b.txt"),
+                ]
+            },
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 500
+        assert list(attachments.iterdir()) == []
+
+    def test_upload_stat_failure_rolls_back_earlier_files(
+        self, client: FlaskClient, monkeypatch
+    ):
+        """A stat failure while building the response rolls back the whole batch."""
+        from gptme.logmanager import LogManager
+
+        conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
+        original_stat = Path.stat
+
+        def failing_stat(path, *args, **kwargs):
+            if path.name == "b.txt":
+                raise FileNotFoundError("vanished between creation and stat")
+            return original_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", failing_stat)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={
+                "file": [
+                    (io.BytesIO(b"A"), "a.txt"),
+                    (io.BytesIO(b"B"), "b.txt"),
+                ]
+            },
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 404
+        assert list(attachments.iterdir()) == []
+
+    def test_upload_nul_byte_filename_returns_400(self, client: FlaskClient):
+        """A NUL byte in the filename is a malformed request, not a 409 conflict."""
+        conv_id = self._create_conv(client)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={"file": (io.BytesIO(b"content"), "bad\x00name.txt")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 400
+
+    def test_upload_over_dangling_symlink_gets_new_name(self, client: FlaskClient):
+        from gptme.logmanager import LogManager
+
+        conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
+        attachments.mkdir(exist_ok=True)
+        target = attachments.parent / "dangling-target.txt"
+        (attachments / "link.txt").symlink_to(target)
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={"file": (io.BytesIO(b"content"), "link.txt")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 200
+        assert resp.get_json()["files"][0]["name"] != "link.txt"
+        assert (attachments / "link.txt").is_symlink()
+        assert not target.exists()
+
     def test_upload_duplicate_filename_renamed(self, client: FlaskClient):
         """Second upload with same name gets a unique suffix."""
         conv_id = self._create_conv(client)
@@ -1008,6 +1229,87 @@ class TestUploadFilesEndpoint:
             assert resp.status_code == 200
             names.append(resp.get_json()["files"][0]["name"])
         assert names[0] != names[1], "Duplicate filenames must be renamed"
+
+    def test_upload_repeated_uploads_keep_extension(self, client: FlaskClient):
+        """A third upload of the same name advances the counter, keeping the suffix."""
+        conv_id = self._create_conv(client)
+        names = []
+        for _ in range(3):
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data={"file": (io.BytesIO(b"content"), "photo.png")},
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 200
+            names.append(resp.get_json()["files"][0]["name"])
+        assert names == ["photo.png", "photo-1.png", "photo-2.png"]
+
+    def test_upload_long_suffix_falls_back_when_counter_widens(
+        self, client: FlaskClient
+    ):
+        """A 252-byte suffix fits with one-digit counters but not with two.
+
+        The suffix must be dropped for the wider counter instead of returning
+        409, and every name must stay within the 255-byte basename limit.
+        """
+        conv_id = self._create_conv(client)
+        filename = "a." + "b" * 251
+        names = []
+        for _ in range(11):
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data={"file": (io.BytesIO(b"content"), filename)},
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 200, resp.get_json()
+            name = resp.get_json()["files"][0]["name"]
+            assert len(name.encode()) <= 255
+            names.append(name)
+        assert names[10] == "a-10"
+
+    def test_upload_write_pass_name_exhaustion_returns_409(
+        self, client: FlaskClient, monkeypatch
+    ):
+        """A retry that cannot allocate a name is 409, not 400, and rolls back."""
+        from gptme.logmanager import LogManager
+        from gptme.server import workspace_api
+
+        conv_id = self._create_conv(client)
+        attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
+        original_open = Path.open
+        real_allocate = workspace_api.allocate_attachment_path
+        retries = 0
+
+        def conflict_open(path, mode="r", *args, **kwargs):
+            if mode == "xb" and path.name == "b.txt":
+                raise FileExistsError("Concurrent creation")
+            return original_open(path, mode, *args, **kwargs)
+
+        def exhausted_allocate(attachments_dir, filename, reserved_names=None):
+            nonlocal retries
+            if filename == "b.txt":
+                retries += 1
+                if retries > 1:
+                    raise ValueError(f"Could not allocate unique name for {filename}")
+            return real_allocate(attachments_dir, filename, reserved_names)
+
+        monkeypatch.setattr(Path, "open", conflict_open)
+        monkeypatch.setattr(
+            workspace_api, "allocate_attachment_path", exhausted_allocate
+        )
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/workspace/upload",
+            data={
+                "file": [
+                    (io.BytesIO(b"A"), "a.txt"),
+                    (io.BytesIO(b"B"), "b.txt"),
+                ]
+            },
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 409
+        assert "Could not allocate unique name" in resp.get_json()["error"]
+        assert list(attachments.iterdir()) == []
 
     def test_upload_nonexistent_conversation_returns_404(self, client: FlaskClient):
         data = {"file": (io.BytesIO(b"x"), "x.txt")}
@@ -1032,6 +1334,56 @@ class TestUploadFilesEndpoint:
         )
         assert resp.status_code == 413
         assert "error" in resp.get_json()
+
+    def test_upload_never_buffers_file_in_memory(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Size check and write stream the spooled part; read() would hold every
+        file of a request (up to MAX_CONTENT_LENGTH) in server memory at once."""
+        with record_server_stream_reads(monkeypatch) as streams:
+            conv_id = self._create_conv(client)
+            payload = bytes(range(256)) * 4096  # 1 MiB: spooled to disk by werkzeug
+            data = {"file": (io.BytesIO(payload), "big.bin")}
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data=data,
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 200
+            saved = client.get(
+                f"/api/v2/conversations/{conv_id}/files/attachments/big.bin"
+            )
+            assert saved.status_code == 200
+            assert saved.data == payload
+
+        # The stream wrapper catches a read from any module, including a helper
+        # such as uploaded_file_size(), and a direct upload.stream.read().
+        assert streams, "server did not parse the uploaded part"
+        assert any(stream.read_sizes for stream in streams), "write pass read nothing"
+        for stream in streams:
+            for size in stream.read_sizes:
+                assert 0 < size <= MAX_STREAM_READ, (
+                    f"unbounded read({size}) on an uploaded part"
+                )
+
+    def test_upload_over_file_limit_returns_413_without_reading(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        with record_server_stream_reads(monkeypatch) as streams:
+            conv_id = self._create_conv(client)
+            data = {"file": (io.BytesIO(b"x" * (50 * 1024 * 1024 + 1)), "huge.bin")}
+            resp = client.post(
+                f"/api/v2/conversations/{conv_id}/workspace/upload",
+                data=data,
+                content_type="multipart/form-data",
+            )
+            assert resp.status_code == 413
+            assert "exceeds 50MB" in resp.get_json()["error"]
+
+        assert streams, "server did not parse the uploaded part"
+        assert all(not stream.read_sizes for stream in streams), (
+            "oversize part was read before rejection"
+        )
 
     def test_upload_empty_file_accepted(self, client: FlaskClient):
         """Zero-byte files are valid uploads."""

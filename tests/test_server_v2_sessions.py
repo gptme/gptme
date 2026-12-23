@@ -3335,6 +3335,25 @@ class TestRerunEndpoint:
         finally:
             session.generating = False
 
+    def test_rerun_unknown_saved_tool_is_400(self, conv, client: FlaskClient):
+        """A saved chat.tools entry naming an unknown tool is a 400, not a 500."""
+        from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
+
+        logdir = get_logs_dir() / conv["conversation_id"]
+        chat_config = ChatConfig.load_or_create(logdir)
+        chat_config.tools = ["nosuch"]
+        chat_config.save()
+
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/rerun",
+            json={"session_id": conv["session_id"]},
+        )
+        assert response.status_code == 400
+        data = response.get_json()
+        assert data is not None
+        assert "'nosuch' not found" in data["error"]
+
     def test_rerun_no_assistant_message(self, conv, client: FlaskClient):
         """Rerun with no assistant message returns 400."""
         # The conversation was just created with only a system message
@@ -3484,7 +3503,12 @@ class TestRerunEndpoint:
         manager.write()
         workspace = logdir / "workspace"
         workspace.mkdir(exist_ok=True)
-        ChatConfig(_logdir=logdir, workspace=workspace, name="First name").save()
+        ChatConfig(
+            _logdir=logdir,
+            workspace=workspace,
+            name="First name",
+            tool_format="markdown",
+        ).save()
 
         session = SessionManager.create_session(conversation_id)
         parser = MagicMock(return_value=iter(()))
@@ -3524,7 +3548,9 @@ class TestRerunEndpoint:
             assert response.get_json() == {
                 "error": "No tool uses found in the last assistant message"
             }
-            parser.assert_called_once_with(assistant_text, tool_format_override=None)
+            parser.assert_called_once_with(
+                assistant_text, tool_format_override="markdown"
+            )
 
     def test_rerun_previews_project_mcp_server(
         self, conv, client: FlaskClient, tmp_path: Path

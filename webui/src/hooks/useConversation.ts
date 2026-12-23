@@ -52,6 +52,7 @@ import {
   sameLogMessage,
 } from '@/utils/api';
 import { toastStepStartError } from '@/utils/stepErrorHandling';
+import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
 import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
 
@@ -1704,24 +1705,10 @@ export function useConversation(conversationId: string, serverId?: string) {
   // Server mutations use log positions. An unsaved/uncertain local entry can
   // shift every later index, so withhold positional operations until Retry or
   // a history refresh restores a fully persisted log. Never guess an index.
-  const positionalMutationBlocked = () => {
-    const log = conversations$.get(conversationId)?.data.log.get() ?? [];
-    if (
-      !conversations$.get(conversationId)?.historyOrderUncertain.get() &&
-      !log.some(
-        (message) =>
-          message._status === 'pending' ||
-          (message._retry && message._retry.persistence !== 'saved')
-      )
-    ) {
-      return false;
-    }
-    toast({
-      variant: 'destructive',
-      title: 'Message history not synchronized',
-      description: 'Retry the unsaved message or refresh history before editing messages.',
-    });
-    return true;
+  const positionalMutationBlocked = (allowNonMainBranch = false) => {
+    const reason = positionalMutationBlockReason(conversationId, allowNonMainBranch);
+    if (reason) toast({ variant: 'destructive', ...reason });
+    return reason !== null;
   };
 
   const prepareHistoryGeneration = () => {
@@ -1913,7 +1900,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   };
 
   const forkConversation = async (index: number) => {
-    if (positionalMutationBlocked()) return null;
+    if (positionalMutationBlocked(true)) return null;
     try {
       const branch = conversation$?.currentBranch.get() ?? 'main';
       return await api.forkConversation(conversationId, index, branch);

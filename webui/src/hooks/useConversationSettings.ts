@@ -151,7 +151,8 @@ export const formValuesToChatConfig = (
 };
 
 export const useConversationSettings = (conversationId: string) => {
-  const { api } = useApi();
+  const { api, isConnected$ } = useApi();
+  const isConnected = use$(isConnected$);
   const conversation$ = conversations$.get(conversationId);
   const chatConfig = use$(conversation$?.chatConfig);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -193,12 +194,32 @@ export const useConversationSettings = (conversationId: string) => {
     setIsLoadingConfig(false);
   }, [conversationId]);
 
+  // A config that arrived by another path (e.g. useConversation) supersedes an
+  // earlier failed load; otherwise the panel keeps showing the stale error.
+  // Depend on configError too: both hooks may request the same config, and a
+  // failure that lands after the other path supplied it must not latch.
+  useEffect(() => {
+    if (chatConfig && configError) setConfigError(null);
+  }, [chatConfig, configError]);
+
+  // A request issued on a previous connection can fail or hang once it drops,
+  // and the load below only runs while configError is null and nothing is in
+  // flight. On every connection change, invalidate the in-flight request (its
+  // late result is ignored) and clear a stale error, so a (re)connect retries.
+  useEffect(() => {
+    loadRequestIdRef.current += 1;
+    setIsLoadingConfig(false);
+    if (isConnected) setConfigError(null);
+  }, [isConnected]);
+
   // Load the chat config if it's not already loaded
   useEffect(() => {
     // Skip loading config for demo conversations
     const isDemo = demoConversations.some((conv) => conv.id === conversationId);
 
-    if (!chatConfig && !isLoadingConfig && !isDemo && !configError) {
+    // Wait for the API connection: getChatConfig throws "Not connected to API"
+    // before it, and the error would latch until the conversation changes.
+    if (isConnected && !chatConfig && !isLoadingConfig && !isDemo && !configError) {
       const requestId = ++loadRequestIdRef.current;
       setIsLoadingConfig(true);
       setConfigError(null);
@@ -212,6 +233,11 @@ export const useConversationSettings = (conversationId: string) => {
         })
         .catch((error) => {
           if (requestId !== loadRequestIdRef.current) return;
+          // Another path (e.g. useConversation) may have supplied the config
+          // while this request was in flight. A late failure must not hide
+          // valid settings behind "Failed to Load Configuration". Read the live
+          // value: the effect's `chatConfig` closure may predate that update.
+          if (conversation$?.chatConfig.peek()) return;
           console.error('Failed to load chat config:', error);
           const errorMessage =
             error instanceof Error ? error.message : 'Failed to load configuration';
@@ -222,7 +248,11 @@ export const useConversationSettings = (conversationId: string) => {
           setIsLoadingConfig(false);
         });
     }
-  }, [api, chatConfig, conversationId, isLoadingConfig, configError]);
+    // `chatConfig` mirrors `conversation$?.chatConfig`; the catch reads the
+    // observable live to avoid a stale closure, and re-running the whole load
+    // on that node's identity is not wanted.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, isConnected, chatConfig, conversationId, isLoadingConfig, configError]);
 
   const onSubmit = async (values: FormSchema) => {
     const originalConfig = chatConfig;

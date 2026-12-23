@@ -376,6 +376,7 @@ def examples(tool_format):
         ).to_output(tool_format)
     }
 
+{{% if tools: jobs, ipython %}}
 #### Long-running commands become background jobs
 
 > User: run the training script
@@ -411,6 +412,7 @@ def examples(tool_format):
 > epoch 10/10 loss=0.107
 > saved model.pt
 > ```
+{{% endif %}}
 """.strip()
 
 
@@ -4060,6 +4062,13 @@ def _legacy_job_control_pointer(cmd: str) -> str | None:
         arg = match.group("arg")
         if arg and verb == "kill":
             return None  # `kill N SIG-or-PID`: not a job control, runs as Bash.
+        if (
+            arg
+            and verb == "wait"
+            and (arg.isdigit() or _parse_timeout_duration(arg) is None)
+        ):
+            # `wait N M` / `wait N %2`: Bash waiting on several targets, not a timeout.
+            return None
         output_call = f"job_output({job_id}, new=True)" if arg == "--new" else None
         wait_call = f"job_wait({job_id}, timeout={arg!r})" if arg else None
         use = {

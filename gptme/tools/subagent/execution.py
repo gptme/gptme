@@ -802,6 +802,7 @@ def _create_subagent_thread(
         # the parent history, so context_window=0 is ignored and the fork branch
         # below handles it (with a warning).
         from ...prompts import prompt_gptme, prompt_tools
+        from ...prompts.workspace import mark_no_workspace
 
         if (
             context_mode == "selective"
@@ -827,6 +828,8 @@ def _create_subagent_thread(
                 examples=include_examples,
             )
         )
+        # Also keeps session-start hooks from adding workspace content.
+        initial_msgs = mark_no_workspace(initial_msgs)
     elif context_mode == "fork":
         # Independent copy of the parent's full log (identity, tools, every
         # turn so far). The copy is a plain list of the same Message objects —
