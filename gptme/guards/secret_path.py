@@ -709,6 +709,24 @@ def _scan_for_secret_path(
     )
 
 
+def reads_secret(cmd: str, cwd: Path | None = None) -> bool:
+    """Whether a reader in ``cmd`` reaches a secret file through its operands.
+
+    Narrower than :func:`detect`: a secret name that is only listed (``ls .env``)
+    or searched for (``grep .env src``) does not count.
+    """
+    return any(
+        find_secret_reach(
+            reading,
+            lambda path: _is_secret_path(path, cwd, cwd),
+            _normalize_path_token,
+            links_to_secret=lambda path: _spelling_links_to_secret(path, cwd),
+            workspace=cwd,
+        )
+        for reading in _command_readings(cmd)
+    )
+
+
 def detect(
     cmd: str,
     cwd: Path | None = None,

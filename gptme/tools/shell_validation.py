@@ -120,6 +120,7 @@ _SENSITIVE_HOME_DIRS = (
     "~/.cargo/credentials",
     "~/.config/gptme/config.toml",
     "~/.config/gptme/config.local.toml",
+    "~/.config/gptme/credentials",
 )
 
 # Commands that are safe to auto-approve without user confirmation
@@ -1046,6 +1047,44 @@ def _blank_shell_comments(cmd: str) -> str:
     return "".join(chars)
 
 
+# ``$'\\t'`` and the like spell a separator to search for, never a file name.
+_CONTROL_ESCAPES_ONLY = re.compile(r"\$'(?:\\[tnr])+'")
+
+
+def _has_unresolved_word(cmd: str) -> bool:
+    """Whether a command that can print files has a word we cannot read as text.
+
+    ``cat $X`` and ``cat $'\\x2eenv'`` name a file only once bash expands them.
+    A variable is not looked up in ``os.environ``: the shell is persistent, so
+    its value there can differ. ``$HOME`` is handled by the path rules.
+    """
+    from ..guards._bash_parse import _parse_bash
+    from ..guards.secret_path import _command_readings  # local: avoids a cycle
+
+    pending = [_parse_bash(reading.encode()) for reading in _command_readings(cmd)]
+    while pending:
+        node = pending.pop()
+        text = (node.text or b"").decode(errors="replace")
+        if node.type == "command":
+            name = node.child_by_field_name("name")
+            if name and (name.text or b"").decode() in _NAME_ONLY_COMMANDS:
+                continue
+        elif node.type in ("heredoc_redirect", "comment"):
+            continue  # printed or ignored, not a file name
+        elif node.type in ("simple_expansion", "expansion"):
+            if text not in ("$HOME", "${HOME}"):
+                return True
+        elif node.type == "ansi_c_string":
+            if not _CONTROL_ESCAPES_ONLY.fullmatch(text):
+                return True
+        elif node.type == "string" and node.prev_sibling is not None:
+            # ``$"/etc/shadow"`` (locale quoting) parses as ``$`` plus a string.
+            if node.prev_sibling.type == "$":
+                return True
+        pending.extend(node.named_children)
+    return False
+
+
 def is_allowlisted(cmd: str, cwd: Path | None = None) -> bool:
     """Check if a shell command is safe to auto-approve.
 
@@ -1054,7 +1093,9 @@ def is_allowlisted(cmd: str, cwd: Path | None = None) -> bool:
        transparent wrappers (``time``, ``timeout N``, ``nohup``, ``env -i``,
        ``nice -n N``, ``stdbuf``, ``command``, ``builtin``)
     2. No file redirections (>, >>) - these can write malicious content
-    3. No sensitive path arguments (e.g. /etc/shadow, /root/, /proc/)
+    3. No sensitive path arguments (e.g. /etc/shadow, /root/, /proc/), no reader
+       that reaches a secret file (``grep -r KEY .``), and no file operand that
+       only bash can expand (``cat $X``)
     4. No executable shell command substitution
     5. Every flag must be in its binary's *permitted* flag set
 
@@ -1115,7 +1156,13 @@ def is_allowlisted(cmd: str, cwd: Path | None = None) -> bool:
     # Heredoc bodies and shell comments are data, not arguments, so use the
     # blanked command — otherwise inert text starting with `-` would look like
     # a flag and force an unnecessary confirmation prompt.
-    return flags_permitted(cmd_without_inert_data)
+    if not flags_permitted(cmd_without_inert_data):
+        return False
+
+    # Last, because it lists directories: the check guardrails uses.
+    from ..guards.secret_path import reads_secret  # local: avoids a cycle
+
+    return not (_has_unresolved_word(cmd) or reads_secret(cmd, cwd))
 
 
 # Appended to every shell-command denial. A denied pattern rejects the whole

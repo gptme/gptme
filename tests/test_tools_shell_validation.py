@@ -1534,9 +1534,12 @@ class TestSensitiveArgs:
     @pytest.mark.parametrize(
         "command", ["ls *.py", "grep foo *.txt", "find . -name '*.py'"]
     )
-    def test_search_pattern_with_effective_cwd_still_allowlisted(self, command: str):
+    def test_search_pattern_with_effective_cwd_still_allowlisted(
+        self, command: str, tmp_path: Path
+    ):
         """Resolving cwd must not turn non-path glob patterns into path globs."""
-        assert is_allowlisted(command, cwd=Path("/tmp"))
+        # Not /tmp: a glob over a huge directory is not resolved, so it asks.
+        assert is_allowlisted(command, cwd=tmp_path)
 
     def test_relative_read_uses_effective_cwd(self):
         """Relative operands are resolved from the persistent shell's cwd."""
@@ -2946,3 +2949,71 @@ def test_shellcheck_style_findings_are_not_shown(default_shellcheck, monkeypatch
     has_issues, should_block, message = check_with_shellcheck(cmd)
     assert has_issues and not should_block
     assert "potential issues" in message
+
+
+class TestSharedSecretCheck:
+    """Auto-approval asks the same reach check guardrails uses (gptme#6834)."""
+
+    @pytest.fixture
+    def project(self, tmp_path: Path) -> Path:
+        (tmp_path / ".env").write_text("KEY=synthetic\n")
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "app.py").write_text("KEY = 1\n")
+        (tmp_path / "notes.txt").write_text("KEY\n")
+        return tmp_path
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "grep -r KEY .",
+            "rg -uu KEY .",
+            "rg --hidden KEY",
+            "cat ~/.config/gptme/credentials/x.json",
+            "ls ~/.config/gptme/credentials",
+            # Names that exist only once bash expands them.
+            r"cat $'\x2eenv'",
+            r"cat $'/etc/sh\x61dow'",
+            "cat $'/etc/shadow'",
+            'cat $"/etc/shadow"',
+            "cat < $'/etc/shadow'",
+            "cat $\\\n'/etc/shadow'",
+            "cat $GOOGLE_APPLICATION_CREDENTIALS",
+            'head "$SOME_FILE"',
+            "cat ${SOME_FILE}",
+            "cat < $SOME_FILE",
+            "ls; cat $SOME_FILE",
+        ],
+    )
+    def test_asks(self, project: Path, cmd: str):
+        assert not is_allowlisted(cmd, cwd=project)
+
+    def test_variable_is_not_resolved_from_our_environment(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The persistent shell may hold another value for the same name."""
+        monkeypatch.setenv("SOME_FILE", "notes.txt")
+        assert not is_allowlisted("cat $SOME_FILE", cwd=project)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "grep -rn KEY src",
+            "rg KEY .",  # skips hidden files, so .env is not read
+            "rg KEY",
+            "cat notes.txt",
+            "cat *.txt",
+            "ls .env",
+            "grep -rn .env src",
+            "grep '$HOME' notes.txt",
+            "grep 'KEY$' notes.txt",
+            r"grep $'\t' notes.txt",
+            "ls $SOME_DIR",
+            'echo "$PATH"',
+            "cat $HOME/notes.txt",
+            "cat <<EOF\n$USER\nEOF",
+            "cat notes.txt  # was $OLD",
+            "ls ~/.config/gptme",
+        ],
+    )
+    def test_does_not_ask(self, project: Path, cmd: str):
+        assert is_allowlisted(cmd, cwd=project)
