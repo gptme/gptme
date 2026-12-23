@@ -10,6 +10,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
+    from pathlib import Path
 
     import mcp.types as mcp_types
 
@@ -104,6 +105,11 @@ _dynamic_server_tool_names: dict[str, list[str]] = {}
 # The same for servers started from config into _mcp_clients.
 _config_server_tool_names: dict[str, list[str]] = {}
 
+# Project-sourced MCP servers (from gptme.toml or project .mcp.json imports).
+# Tracked so _get_mcp_client(..., session=True) hides them once trust is revoked
+# or when another workspace runs in the same long-lived server process.
+_project_mcp_servers: dict[str, Path] = {}
+
 
 def _get_registry() -> MCPRegistry:
     """Lazy getter for MCPRegistry — defers the import until first MCP registry call."""
@@ -133,6 +139,8 @@ def clear_mcp_clients() -> None:
     """
     _close_client_registry(_mcp_clients)
     _config_server_tool_names.clear()
+    for name in [n for n in _project_mcp_servers if n not in _dynamic_servers]:
+        _project_mcp_servers.pop(name, None)
 
 
 def close_mcp_clients() -> None:
@@ -140,6 +148,7 @@ def close_mcp_clients() -> None:
     clear_mcp_clients()
     _close_client_registry(_dynamic_servers)
     _dynamic_server_tool_names.clear()
+    _project_mcp_servers.clear()
 
 
 def _close_client_registry(clients: dict[str, MCPClient]) -> None:
@@ -153,16 +162,49 @@ def _close_client_registry(clients: dict[str, MCPClient]) -> None:
                 del clients[name]
 
 
+def _is_project_mcp_server_authorized(server_name: str, *, dynamic: bool) -> bool:
+    """Return True if a project-sourced MCP server is still authorized by get_config()."""
+    config = get_config()
+    if not dynamic:
+        return bool(
+            config.mcp.enabled
+            and any(s.name == server_name and s.enabled for s in config.mcp.servers)
+        )
+    if any(s.name == server_name for s in config.mcp.servers):
+        return True
+    from ..mcp.imports import find_imported_server, project_server_trusted
+
+    imported = find_imported_server(config, server_name)
+    return imported is not None and project_server_trusted(imported)
+
+
 def _get_mcp_client(server_name: str, *, session: bool = False) -> MCPClient | None:
     """Get MCP client from either pre-configured or dynamically loaded servers.
 
-    ``session=True`` hides a dynamic server another workspace's session loaded.
+    ``session=True`` hides a dynamic server another workspace's session loaded,
+    and hides project-sourced MCP servers no longer authorized by the active
+    config (for example after trust revocation or from another workspace).
     """
-    if session and server_name not in _mcp_clients:
+    if session:
+        if server_name in _mcp_clients:
+            if (
+                server_name in _project_mcp_servers
+                and not _is_project_mcp_server_authorized(server_name, dynamic=False)
+            ):
+                return None
+            return _mcp_clients[server_name]
         from ..mcp.imports import load_workspace  # lazy: gptme.mcp imports the SDK
 
         if load_workspace.refuse(server_name):
             return None
+        if server_name in _dynamic_servers:
+            if (
+                server_name in _project_mcp_servers
+                and not _is_project_mcp_server_authorized(server_name, dynamic=True)
+            ):
+                return None
+            return _dynamic_servers[server_name]
+        return None
     return _mcp_clients.get(server_name) or _dynamic_servers.get(server_name)
 
 
@@ -535,6 +577,19 @@ def create_mcp_tools(
                 _config_server_tool_names[server_config.name] = [
                     spec.name for spec in server_specs
                 ]
+                layer, _ = _mcp_layer_for_server(config, server_config.name)
+                project_ws = (
+                    config.project._workspace if config.project is not None else None
+                ) or (config.chat.workspace if config.chat is not None else None)
+                if (
+                    config.project is not None
+                    and config.project.mcp is not None
+                    and layer is config.project.mcp
+                    and project_ws is not None
+                ):
+                    _project_mcp_servers[server_config.name] = project_ws
+                else:
+                    _project_mcp_servers.pop(server_config.name, None)
             tool_specs.extend(server_specs)
 
         except (Exception, asyncio.CancelledError) as e:
@@ -1183,6 +1238,20 @@ def load_mcp_server(
         # context-local loaded set (get_tools()/get_tool() selection+execution).
         load_workspace.record(name)
         _dynamic_servers[name] = client
+        project_ws = (
+            config.project._workspace if config.project is not None else None
+        ) or (config.chat.workspace if config.chat is not None else None)
+        if (
+            config.project is not None
+            and config.project.mcp is not None
+            and layer is config.project.mcp
+            and project_ws is not None
+        ):
+            _project_mcp_servers[name] = project_ws
+        elif imported is not None and imported.project_dir is not None:
+            _project_mcp_servers[name] = imported.project_dir
+        else:
+            _project_mcp_servers.pop(name, None)
         if from_import:
             # Only after a successful connect: a failed load rolls the entry
             # back, and the name must not stay marked for a later definition.
@@ -1350,6 +1419,7 @@ def _detach_mcp_server(name: str) -> MCPClient | None:
     # Detach before closing: transport shutdown can block, and must not hold
     # the process-wide registry lock or prevent another server's unload.
     client = registry.pop(name)
+    _project_mcp_servers.pop(name, None)
 
     # Remove this server's ToolSpecs from the available-tools cache
     from gptme.tools import remove_from_tools_cache  # lazy import avoids circular

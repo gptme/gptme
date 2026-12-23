@@ -70,9 +70,9 @@ from .session import (
 
 def init_commands() -> None:
     """Initialize plugin commands via the unified registry."""
-    from ..plugins.registry import get_all_plugins
+    from ..plugins.registry import get_active_plugins
 
-    for plugin in get_all_plugins():
+    for plugin in get_active_plugins():
         if plugin.register_commands:
             try:
                 plugin.register_commands()

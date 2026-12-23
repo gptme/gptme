@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from ..config import Config
     from ..llm.models.types import ProviderPlugin
@@ -67,6 +68,9 @@ class GptmePlugin:
     Called once during command initialization."""
 
     # -- Plugin lifecycle (optional) --
+
+    _folder_path: Path | None = field(default=None, repr=False, compare=False)
+    """Folder path for workspace/user folder-based plugins (None for entry points)."""
 
     init: Callable[[Config], None] | None = None
     """Optional plugin-level initialization.  Called once at discovery time
