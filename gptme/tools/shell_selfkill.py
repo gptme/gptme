@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -35,13 +36,29 @@ def _proc_ppid(pid: int) -> int | None:
         return None
 
 
+def _ps_ppid(pid: int) -> int | None:
+    """Parent PID via ``ps``, for platforms without ``/proc`` (macOS, BSD)."""
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "ppid=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        ).stdout
+        return int(out.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def protected_pids() -> set[int]:
     """gptme's own PID, its ancestors, and PID 1."""
     pids = {1, os.getpid()}
     pid = os.getppid()
+    on_linux = sys.platform.startswith("linux")
     while pid > 1 and pid not in pids:
         pids.add(pid)
-        parent = _proc_ppid(pid) if sys.platform.startswith("linux") else None
+        parent = _proc_ppid(pid) if on_linux else _ps_ppid(pid)
         if parent is None:
             break
         pid = parent
@@ -163,6 +180,20 @@ def _unquote(text: str) -> str:
     return text
 
 
+def _job_stop_hint() -> str:
+    from .shell_background import jobs_controls_reachable
+
+    if jobs_controls_reachable():
+        return (
+            "To stop a managed background job use `job_stop(N)` from the jobs "
+            "tool: job IDs are not PIDs."
+        )
+    return (
+        "Managed background job IDs are not PIDs, and no job controls are "
+        "reachable in this session, so a managed job cannot be stopped from here."
+    )
+
+
 def find_self_kill(cmd: str) -> str | None:
     """Return a refusal message if ``cmd`` runs a ``kill`` that hits gptme."""
     if "kill" not in cmd:
@@ -193,8 +224,7 @@ def find_self_kill(cmd: str) -> str | None:
                         return (
                             f"Not run: `kill {' '.join(args)}` would signal {what}, "
                             "which would kill gptme itself. No part of this script was "
-                            "run.\n\nTo stop a managed background job use `job_stop(N)` "
-                            "from the jobs tool: job IDs are not PIDs."
+                            f"run.\n\n{_job_stop_hint()}"
                         )
         stack.extend(reversed(node.children))
     return None

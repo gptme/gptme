@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import tempfile
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -4707,3 +4708,62 @@ def test_no_home_config_dir_refuses_a_shared_or_linked_stable_path(
     target.mkdir(mode=0o700)
     stable.symlink_to(target)
     assert _private_temp_config_dir() not in (stable, target.resolve())
+
+
+@pytest.mark.parametrize("name", ["config.toml", "config.local.toml"])
+def test_user_config_path_is_a_directory_gives_clean_error(tmp_path, name):
+    """A directory where config.toml / config.local.toml should be is a user
+    error: InvalidConfigError naming the file, not an IsADirectoryError traceback."""
+    from gptme.config.user import InvalidConfigError, load_user_config
+
+    main = tmp_path / "config.toml"
+    if name == "config.toml":
+        main.mkdir()
+    else:
+        main.write_text("[user]\nname = 'x'\n")
+        (tmp_path / name).mkdir()
+    with pytest.raises(InvalidConfigError, match=re.escape(str(tmp_path / name))):
+        load_user_config(str(main))
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a non-root POSIX user, for whom mode 000 blocks reading",
+)
+def test_unreadable_user_config_gives_clean_error(tmp_path):
+    """A config this user cannot read (e.g. left root-owned by a sudo run) names
+    the file instead of ending in a PermissionError traceback."""
+    from gptme.config.user import InvalidConfigError, load_user_config
+
+    main = tmp_path / "config.toml"
+    main.write_text("[user]\nname = 'x'\n")
+    main.chmod(0)
+    try:
+        with pytest.raises(InvalidConfigError, match=r"cannot read it"):
+            load_user_config(str(main))
+    finally:
+        main.chmod(0o600)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a non-root POSIX user, for whom mode 000 blocks searching",
+)
+def test_unsearchable_config_dir_gives_clean_error(tmp_path):
+    """A config directory this user cannot search (e.g. left root-owned by a sudo
+    run) raises InvalidConfigError from the existence check, not a raw
+    PermissionError traceback. Called directly: load_user_config reads the
+    runtime layer first and already fails cleanly there, but the write paths
+    (set_config_value) reach _load_config_doc without that layer."""
+    from gptme.config.user import InvalidConfigError, _load_config_doc
+
+    cfg_dir = tmp_path / "gptme"
+    cfg_dir.mkdir()
+    main = cfg_dir / "config.toml"
+    main.write_text("[user]\nname = 'x'\n")
+    cfg_dir.chmod(0)
+    try:
+        with pytest.raises(InvalidConfigError, match=r"cannot read it"):
+            _load_config_doc(str(main))
+    finally:
+        cfg_dir.chmod(0o700)

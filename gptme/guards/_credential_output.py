@@ -19,6 +19,7 @@ from ._credential_captured_stdin import (
     _names_new_descriptor,
     captured_redirect_reason,
     captured_stdin_reason,
+    hoisted_operands,
     last_command_piped,
 )
 from ._credential_shells import (
@@ -792,7 +793,7 @@ _FIND_VALUE_PRIMARIES = set(
     "-wholename -iwholename -regex -iregex -lname -ilname -type -xtype -fstype "
     "-uid -gid -user -group -perm -size -links -inum -samefile "
     "-amin -atime -anewer -cmin -ctime -cnewer -mmin -mtime -newer -used "
-    "-printf -fprintf -fprint -fprint0 -fls -context".split()
+    "-printf -fprintf -fprint -fprint0 -fls -context -Bmin -Btime -Bnewer -flags".split()
 )
 _FIND_EXEC_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir"}
 # Actions that disclose their own operands. `-ok`/`-okdir` prompt before asking:
@@ -866,9 +867,10 @@ def _find_output_positions(args: list[str]) -> list[int]:
         elif primary in _FIND_EXEC_ACTIONS:
             action = _unwrap(args[start:end], keep_find=True)
             name = PurePosixPath(action[0]).name if action else ""
-            if name in {"echo", "printf"} or (
-                name == "find" and _find_output_positions(action[1:])
-            ):
+            verbose = {"--version", "--help"}.intersection(action[1:])
+            quiet = name == "find" or (name in {"true", "false"} and not verbose)
+            prints = name in {"echo", "printf"} or not quiet
+            if prints or (name == "find" and _find_output_positions(action[1:])):
                 positions.append(start)
         else:
             continue
@@ -1434,8 +1436,8 @@ def _stdin_after(redirects: list["Node"], piped: bool) -> bool:
 
 
 def _last_command(node: "Node") -> "Node":
-    """The command a redirect hoisted over a pipeline or list really belongs to."""
-    while node.type in {"pipeline", "list"} and node.named_children:
+    """The command a redirect hoisted over a pipeline, list or negation owns."""
+    while node.type in {"pipeline", "list", "negated_command"} and node.named_children:
         node = node.named_children[-1]
     return node
 
@@ -1716,7 +1718,7 @@ def _find_action_command_reason(
 
 
 def _find_reason(
-    node: "Node", raw_words: list[str], depth: int, shell: str, piped: bool
+    arguments: list["Node"], raw_words: list[str], depth: int, shell: str, piped: bool
 ) -> str | None:
     """Extra `find` checks on top of the whole-command scan: they only add refusals."""
     words = _unwrap(raw_words, keep_find=True)
@@ -1724,7 +1726,6 @@ def _find_reason(
         return None
     if reason := _find_action_command_reason(words[1:], depth, shell, piped):
         return reason
-    arguments = node.children_by_field_name("argument")
     if _prints_secret_expansion(_find_print_arguments(words[1:], arguments)):
         return _REASON
     return None
@@ -1886,6 +1887,7 @@ def credential_output_reason(
                 # Not `[]`: an empty command would pass unchecked.
                 return _UNSPLITTABLE_REASON
             raw_words = [*node_words, *_hoisted_words(redirects)]
+            argv = node.children_by_field_name("argument") + hoisted_operands(redirects)
             if shell == "fish":
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
@@ -1931,9 +1933,9 @@ def credential_output_reason(
                 action and PurePosixPath(action[0]).name in {"echo", "printf"}
                 for action in actions
             ) or _parallel_may_print(raw_words):
-                if _prints_secret_expansion(node.children_by_field_name("argument")):
+                if _prints_secret_expansion(argv):
                     return _REASON
-            if reason := _find_reason(node, raw_words, depth, shell, feeds_code):
+            if reason := _find_reason(argv, raw_words, depth, shell, feeds_code):
                 return reason
             span = (node.start_byte, node.end_byte, node.type)
             if span not in herestring_overridden:
@@ -1942,14 +1944,12 @@ def credential_output_reason(
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
             body_piped = piped or (body is not None and last_command_piped(body))
-            if body is not None:
-                body = _last_command(body)
-                redirected[(body.start_byte, body.end_byte, body.type)] = [
-                    c for c in node.named_children if c.type.endswith("_redirect")
-                ]
             redirect_nodes = [
                 c for c in node.named_children if c.type.endswith("_redirect")
             ]
+            if body is not None:
+                body = _last_command(body)
+                redirected[(body.start_byte, body.end_byte, body.type)] = redirect_nodes
             body_words = _split_words(body) if body else []
             if body_words is None:
                 # Fail closed: a body that will not split cannot be told from

@@ -1527,6 +1527,9 @@ async def _acp_step(
 
         logdir = get_logs_dir() / conversation_id
         chat_config = ChatConfig.load_or_create(logdir)
+        if chat_config._degraded is True or chat_config._logdir is None:
+            _refuse_degraded_step(conversation_id, session, "main", my_step_seq)
+            return
         effective_max_tokens = (
             max_tokens if max_tokens is not None else chat_config.max_tokens
         )

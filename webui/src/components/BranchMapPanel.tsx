@@ -1,7 +1,7 @@
 import { GitBranch } from 'lucide-react';
 import { use$ } from '@legendapp/state/react';
 import type { FC } from 'react';
-import { conversations$, setCurrentBranch } from '@/stores/conversations';
+import { conversations$, selectBranch } from '@/stores/conversations';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 
@@ -53,7 +53,7 @@ export const BranchMapPanel: FC<BranchMapPanelProps> = ({ conversationId }) => {
           return (
             <button
               key={name}
-              onClick={() => setCurrentBranch(conversationId, name)}
+              onClick={() => selectBranch(conversationId, name)}
               className={cn(
                 'w-full rounded-md px-2.5 py-2 text-left transition-colors',
                 isActive ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent/50'

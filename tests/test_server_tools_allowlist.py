@@ -186,3 +186,16 @@ def test_patch_may_narrow_with_preset():
     )
     assert resp.status_code == 200
     assert _conversation_tools(client, conv_id) == ["read"]
+
+
+def test_forbidden_create_leaves_no_conversation_lock_entry():
+    from gptme.server.session_models import SessionManager  # fmt: skip
+
+    client = _client(["read"])
+    conv_id = "test-tools-allowlist-forbidden-no-lock"
+    resp = client.put(
+        f"/api/v2/conversations/{conv_id}",
+        json={"config": {"chat": {"tools": ["read", "shell"]}}},
+    )
+    assert resp.status_code == 403
+    assert conv_id not in SessionManager._conversation_locks
