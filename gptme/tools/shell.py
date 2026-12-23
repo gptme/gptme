@@ -100,6 +100,7 @@ from ..util.output_storage import save_large_output
 from ..util.redact import redact_secret_values_from_output
 from ..util.terminal import strip_csi_sequences
 from ..util.tokens import get_tokenizer, len_tokens
+from ..util.win_pipe import pipe_bytes_available, set_nonblocking
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
 )
@@ -668,6 +669,14 @@ class ShellSession:
         except BaseException:
             if hasattr(self, "process"):
                 self.close()
+            elif self._state_path:
+                # Setup failed before a process existed (bash missing, sandbox
+                # unavailable): close() would not run, so drop the snapshot.
+                for path in (self._state_path, self._state_path + ".tmp"):
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
             raise
 
         # close on exit
@@ -1351,9 +1360,11 @@ class ShellSession:
         # This ensures we don't mix stderr from previous commands with the current one
         if _is_windows:
             # Windows: use non-blocking read to drain stderr
+            nonblocking = set_nonblocking(self.stderr_fd)
             try:
-                os.set_blocking(self.stderr_fd, False)
                 while True:
+                    if not nonblocking and pipe_bytes_available(self.stderr_fd) == 0:
+                        break  # nothing ready: a read would block
                     try:
                         pre_drain_data = os.read(self.stderr_fd, 2**16).decode(
                             "utf-8", errors="replace"
@@ -1366,11 +1377,9 @@ class ShellSession:
                             )
                     except BlockingIOError:
                         break
-                os.set_blocking(self.stderr_fd, True)
-            except (
-                OSError,
-                AttributeError,
-            ):  # set_blocking on pipes needs 3.12+ on Windows
+                if nonblocking:
+                    os.set_blocking(self.stderr_fd, True)
+            except OSError:
                 pass
         else:
             assert select is not None
@@ -1565,13 +1574,7 @@ class ShellSession:
         _producer_seen_start = [False]
 
         def read_stream(fd: int, queue: Queue[str]) -> None:
-            try:
-                os.set_blocking(fd, False)
-            except (
-                OSError,
-                AttributeError,
-            ):  # set_blocking on pipes needs 3.12+ on Windows
-                pass
+            nonblocking = set_nonblocking(fd)
             # A background process can keep a pipe continuously readable, so
             # `os.read` never raises BlockingIOError and a stop_event check only
             # in that branch would let this reader outlive the command. It would
@@ -1581,6 +1584,14 @@ class ShellSession:
             # read+enqueue so the final buffered bytes are still delivered.
             while not cap_state["over"]:
                 try:
+                    if not nonblocking and pipe_bytes_available(fd) == 0:
+                        # Python < 3.12: pipes cannot be non-blocking, so only
+                        # read what is ready. A blocked os.read could not be
+                        # stopped and would take the next command's output.
+                        if stop_event.is_set():
+                            break
+                        time.sleep(0.01)
+                        continue
                     raw = os.read(fd, 2**16)
                     if not raw:
                         break

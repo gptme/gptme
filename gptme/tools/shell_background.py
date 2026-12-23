@@ -40,6 +40,7 @@ from ..util.output_storage import (
     _write_private_output,
     open_private_output_file,
 )
+from ..util.win_pipe import pipe_bytes_available, set_nonblocking
 from ..util.workspace import get_workspace_cwd
 
 _is_windows = os.name == "nt"
@@ -1118,13 +1119,12 @@ class BackgroundJob:
         stderr_fd = self.process.stderr.fileno() if self.process.stderr else -1
         open_fds = {fd for fd in (stdout_fd, stderr_fd) if fd >= 0}
 
+        blocking_fds: set[int] = set()
         if _is_windows:
             # Windows: use non-blocking reads with polling.
-            for fd in open_fds:
-                try:
-                    os.set_blocking(fd, False)
-                except OSError:
-                    pass
+            # Python < 3.12 cannot make pipes non-blocking: poll those with
+            # PeekNamedPipe and read only what is ready.
+            blocking_fds = {fd for fd in open_fds if not set_nonblocking(fd)}
 
         exited_at: float | None = None
         while not self._stop_event.is_set():
@@ -1146,7 +1146,11 @@ class BackgroundJob:
 
             try:
                 readable = (
-                    list(open_fds)
+                    [
+                        fd
+                        for fd in open_fds
+                        if fd not in blocking_fds or pipe_bytes_available(fd) != 0
+                    ]
                     if _is_windows
                     else _wait_readable(list(open_fds), 0.1)
                 )

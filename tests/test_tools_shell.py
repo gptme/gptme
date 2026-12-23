@@ -4,6 +4,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
@@ -3003,6 +3004,43 @@ def test_windows_reader_without_pipe_set_blocking(monkeypatch):
     assert "shell exited" in stderr
     # The reader threads must survive set_blocking being unavailable.
     assert not thread_errors
+
+
+def test_windows_reader_polls_pipe_when_set_blocking_unavailable(monkeypatch):
+    """Python 3.11 pipes stay blocking: the reader must not block in os.read.
+
+    An idle pipe has nothing ready. A reader that read anyway could not be
+    stopped and would take the next command's output into an abandoned queue.
+    """
+    shell = _mock_windows_eof_shell(monkeypatch)
+    shell.process.wait.return_value = 3
+    from gptme.tools import shell as shell_module
+
+    monkeypatch.setattr(shell_module, "set_nonblocking", Mock(return_value=False))
+    ready = Mock(return_value=0)  # nothing ready on either pipe
+    monkeypatch.setattr(shell_module, "pipe_bytes_available", ready)
+    read = Mock(return_value=b"")
+    monkeypatch.setattr(shell_module.os, "read", read)
+
+    # Time the command out, so the readers are told to stop while the pipes are
+    # idle. They must notice without ever reading.
+    with patch.object(shell, "_terminate_process"):
+        rc, _stdout, _stderr = shell._read_output_windows(
+            "sleep 9",
+            False,
+            [],
+            [],
+            None,
+            False,
+            "START_123",
+            "END_OF_COMMAND_OUTPUT",
+            time.time() - 100,
+            20.0,
+        )
+
+    assert rc == -124
+    assert ready.called
+    read.assert_not_called()  # never read an idle pipe
 
 
 def test_windows_reader_does_not_replace_unreaped_shell(monkeypatch):
