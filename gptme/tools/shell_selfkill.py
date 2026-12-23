@@ -265,15 +265,15 @@ def _is_kill_word(word: str) -> bool:
     return any(c in name for c in "*?[") and _glob_matches("kill", name)
 
 
-def _wrapper_name(word: str) -> str | None:
-    """The wrapper ``word`` runs, or ``None``. A glob (`/usr/bin/e?v`) can
-    expand to a wrapper; the first one it matches is taken."""
+def _wrapper_names(word: str) -> list[str]:
+    """The wrappers ``word`` can run. A glob (`/usr/bin/e?v`) can expand to
+    several (`e[nx]*` fits `env` and `exec`), so every reading is returned."""
     name = os.path.basename(word)
     if name in _WRAPPERS:
-        return name
+        return [name]
     if any(c in name for c in "*?["):
-        return next((w for w in _WRAPPERS if _glob_matches(w, name)), None)
-    return None
+        return [w for w in _WRAPPERS if _glob_matches(w, name)]
+    return []
 
 
 class _Word(str):
@@ -422,16 +422,13 @@ def _split_words(value: str) -> list[str]:
 _BUILTIN_KEEPING_WRAPPERS = frozenset({"command", "builtin"})
 
 
-def _runs_kill_binary(words: list[str]) -> bool:
-    """Whether ``words`` (a command whose stripped form starts with kill) runs
-    the procps/util-linux ``kill`` binary rather than bash's builtin."""
-    stripped, wrappers = _peel_wrappers(words)
+def _runs_kill_binary(stripped: list[str], wrappers: list[tuple[str, str]]) -> bool:
+    """Whether a command whose stripped form starts with kill runs the
+    procps/util-linux ``kill`` binary rather than bash's builtin."""
     if stripped and stripped[0] != "kill":
         return True  # `/bin/kill`, `/usr/bin/kill`
     return any(
-        (name := _wrapper_name(wrapper)) is not None
-        and ("/" in wrapper or name not in _BUILTIN_KEEPING_WRAPPERS)
-        for wrapper in wrappers
+        "/" in word or name not in _BUILTIN_KEEPING_WRAPPERS for word, name in wrappers
     )
 
 
@@ -502,41 +499,49 @@ def _binary_probe(args: list[str]) -> bool:
     return selections > 0
 
 
-def _peel_wrappers(words: list[str]) -> tuple[list[str], list[str]]:
-    """Drop leading wrappers; return ``(remaining, wrapper words in order)``.
+def _peel_wrappers(
+    words: list[str],
+) -> list[tuple[list[str], list[tuple[str, str]]]]:
+    """Drop leading wrappers; return each reading as ``(remaining, [(wrapper
+    word, wrapper name)] in order)``.
 
     ``env -S`` can replace one option with several words, so the wrappers are
-    not a prefix of ``words`` of length ``len(words) - len(remaining)``.
+    not a prefix of ``words`` of length ``len(words) - len(remaining)``. A glob
+    wrapper word can name several wrappers, each parsing its options its own
+    way, so there is one reading per candidate.
     """
-    seen: list[str] = []
-    while words and (wrapper := _wrapper_name(words[0])) is not None:
-        seen.append(words[0])
-        valued = _WRAPPERS[wrapper]
+    names = _wrapper_names(words[0]) if words else []
+    if not names:
+        return [(words, [])]
+    readings: list[tuple[list[str], list[tuple[str, str]]]] = []
+    for wrapper in names:
+        rest = _skip_wrapper_options(wrapper, words[1:])
+        for remaining, seen in _peel_wrappers(rest):
+            readings.append((remaining, [(words[0], wrapper), *seen]))
+    return readings
+
+
+def _skip_wrapper_options(wrapper: str, words: list[str]) -> list[str]:
+    """``words`` after the options (and positional value) of ``wrapper``."""
+    valued = _WRAPPERS[wrapper]
+    while words and (words[0].startswith("-") or "=" in words[0]):
+        option = words[0]
+        takes_value = _takes_next_word(option, valued)
         words = words[1:]
-        while words and (words[0].startswith("-") or "=" in words[0]):
-            option = words[0]
-            takes_value = _takes_next_word(option, valued)
+        if wrapper == "env":
+            is_split, attached = _env_split_string(option)
+            if is_split:
+                if attached is None and words:
+                    attached, words = words[0], words[1:]
+                # The value is a command line: it replaces the option, and
+                # its words come before whatever followed.
+                words = _split_words(attached or "") + words
+                continue
+        if takes_value and words:
             words = words[1:]
-            if wrapper == "env":
-                is_split, attached = _env_split_string(option)
-                if is_split:
-                    if attached is None and words:
-                        attached, words = words[0], words[1:]
-                    # The value is a command line: it replaces the option, and
-                    # its words come before whatever followed.
-                    words = _split_words(attached or "") + words
-                    continue
-            if takes_value and words:
-                words = words[1:]
-        if wrapper in _WRAPPER_POSITIONAL and words:
-            words = words[1:]
-    return words, seen
-
-
-def _strip_wrappers(words: list[str]) -> list[str]:
-    """Drop leading ``command``/``sudo``/``timeout``... with their options and values."""
-    remaining, _ = _peel_wrappers(words)
-    return remaining
+    if wrapper in _WRAPPER_POSITIONAL and words:
+        words = words[1:]
+    return words
 
 
 def _effective_signal(args: list[str]) -> str | None:
@@ -1043,10 +1048,13 @@ def _find_self_kill_in(cmd: str, protected: _Protected, depth: int = 0) -> str |
                     return found
         if node.type == "command":
             words = _command_words(node, src)
-            stripped = _strip_wrappers(words)
-            if stripped and any(_is_kill_word(w) for w in _spellings(stripped[0])):
+            for stripped, wrappers in _peel_wrappers(words):
+                if not stripped or not any(
+                    _is_kill_word(w) for w in _spellings(stripped[0])
+                ):
+                    continue
                 args = stripped[1:]
-                probe = _signal_zero(args, binary=_runs_kill_binary(words))
+                probe = _signal_zero(args, binary=_runs_kill_binary(stripped, wrappers))
                 for target in [] if probe else _kill_targets(args):
                     # bash's kill accepts surrounding whitespace and a leading
                     # `+`, so `kill +2` and `kill ' 2'` signal PID 2.

@@ -392,6 +392,9 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "/usr/bin/e?v kill 2",
         "/usr/bin/sud? kill 2",
         "/usr/bin/e[n]v /bin/k?ll 2",
+        # A glob that fits several wrappers is read as each: `exec` has no `-u`.
+        "/usr/bin/e[nx]* -u FOO kill 2",
+        "/usr/bin/e[nx]* -S 'kill 2'",
         "{kill,2}",
         "k{i,}ll 2",
         "/bin/{kill,x} 2",
@@ -547,7 +550,7 @@ def test_other_kill_commands_run(script):
         ({1, 99}, "kill {1..300}2", False),
         ({1, 42}, "kill -{1..300}", True),
         ({1, 42}, "kill {1..300}0", False),
-        ({1, 42}, "kill {1..300}", True),
+        ({42}, "kill {1..300}", True),
     ],
 )
 def test_brace_sequence_words_match_bash(protected, script, refused):
