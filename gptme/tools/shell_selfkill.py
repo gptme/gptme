@@ -27,6 +27,9 @@ if TYPE_CHECKING:
 _KILL_VALUE_OPTS = frozenset({"-s", "-n", "--signal"})
 # Listing modes: their arguments are signal numbers or names, never targets.
 _KILL_LIST_OPTS = frozenset({"-l", "-L", "--list", "--table"})
+# bash's kill.def selects a signal from `-sNAME` and `-nNUM` (letter or digit
+# right after the option letter) at any position, even after a signal is set.
+_ATTACHED_SIGNAL_RE = re.compile(r"-(?:s[A-Za-z]|n[0-9])")
 # bash's legal_number(): strtoimax() skips leading C whitespace and an optional
 # sign, and bash allows trailing whitespace. int() would also strip non-ASCII
 # whitespace (e.g. \x1c), so match the C set explicitly and convert only the
@@ -102,12 +105,22 @@ def _kill_targets(args: list[str]) -> list[str]:
             skip = False
         elif arg == "--":
             in_targets = True
-        elif arg in _KILL_LIST_OPTS:
-            # `kill -l 9 2` prints signal names for every number: no signal is sent.
+        elif arg in ("-l", "-L") or (arg in _KILL_LIST_OPTS and not have_signal):
+            # bash's builtin lists only with `-l`/`-L`. `--list`/`--table` are
+            # procps options, so after a signal they are bad operands:
+            # `kill -9 --list 2` sends SIGKILL to PID 2.
             return []
         elif arg.startswith("-") and len(arg) > 1:
-            if have_signal and re.fullmatch(r"-\d+", arg):
-                # `kill -9 -1`: the signal is already given, so this is a group.
+            # After a signal, bash ends option parsing on every dash word except
+            # `-s`/`-n` (those still re-enter). `--bogus`, `--signal`, `-KILL`
+            # and `-2` are then targets: `kill -9 --bogus -s 2` sends SIGKILL
+            # to PID 2. legal_number() also takes trailing whitespace, so
+            # `kill -9 '-2 '` is a group target here too.
+            if (
+                have_signal
+                and arg not in ("-s", "-n")
+                and not _ATTACHED_SIGNAL_RE.match(arg)
+            ):
                 in_targets = True
                 targets.append(arg)
                 continue
@@ -435,13 +448,21 @@ def _effective_signal(args: list[str]) -> str | None:
         if arg == "--signal" or arg.startswith("--signal="):
             if signal is not None:
                 break
-        # After a selection every other dash word (`--bogus`, `-KILL`) is a bad
-        # operand that ends option parsing: `kill -9 --bogus -s 0 2` sends KILL.
+        # The attached forms `-sNAME` and `-nNUM` select the signal wherever they
+        # appear, like `-s NAME`: `kill -0 -sKILL 2` and `kill -0 -n9 2` send KILL.
+        if _ATTACHED_SIGNAL_RE.match(arg):
+            signal = arg[2:]
+            i += 1
+            continue
+        # After a selection every other dash word (`--bogus`, `-KILL`,
+        # `--list`) is a bad operand that ends option parsing:
+        # `kill -9 --bogus -s 0 2` and `kill -9 --list -s 0 2` send KILL.
+        # Only `-l`/`-L` still list; `--list`/`--table` are procps options.
         if (
             signal is not None
             and arg.startswith("-")
             and arg not in _KILL_VALUE_OPTS
-            and arg not in _KILL_LIST_OPTS
+            and arg not in ("-l", "-L")
         ):
             break
         if arg in _KILL_VALUE_OPTS:

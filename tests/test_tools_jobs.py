@@ -356,6 +356,25 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "/bin/kill -0 -q -- --signal 9 2",
         "/bin/kill -0 --queue -- --signal 9 2",
         "/bin/kill -0 --qu -- --signal 9 2",
+        # Cases from gptme/gptme#6819 not covered above.
+        "kill $'\\t1'",
+        "kill -9 -- ' 2'",
+        "kill -9 '-2 '",
+        "kill -s 9 '-2 '",
+        # After a signal, a later `-s`/`--signal` is a target, not an option
+        # that consumes the PID (bob-ai-review on gptme/gptme#6855).
+        "kill -9 --bogus -s 2",
+        "kill -9 --signal 2",
+        "kill -9 --list 2",
+        "kill -9 --table 2",
+        "kill -9 --list -s 0 2",
+        "kill -9 --table -s 0 2",
+        # The attached `-sNAME`/`-nNUM` forms re-select the signal and override
+        # a signal-0 probe, as in bash's kill.def (bob-ai-review on #6855).
+        "kill -0 -sKILL 2",
+        "kill -0 -n9 2",
+        "kill -s 0 -n9 2",
+        "kill -s 0 -sKILL 2",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
