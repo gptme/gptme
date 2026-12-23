@@ -1902,8 +1902,13 @@ def credential_output_reason(
             elif reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
             if extra := wrapper_secret_words(raw_words, words, _SHELLS):
-                if len(words) == 1 and _keeps_stdin(words):
-                    return _POSITIONAL_REASON  # `exec -a "$KEY" bash <<< 'echo $0'`
+                if (
+                    _keeps_stdin(words)
+                    and _shell_options(PurePosixPath(words[0]).name, words[1:])[2]
+                    is not False
+                ):
+                    # `exec -a "$KEY" bash [--noprofile] <<< 'echo $0'`
+                    return _POSITIONAL_REASON
                 if reason := _command_reason([*words, *extra], depth, shell):
                     return reason
             # A find with several actions stays one `find` word; each action is

@@ -118,6 +118,10 @@ def _inert_expansion(node: "Node") -> bool:
     return types in (["$", "variable_name"], ["${", "variable_name", "}"])
 
 
+# Brace and glob characters: a word holding one can expand into any name.
+_GLOB_OR_BRACE = re.compile(r"[{*?\[]")
+
+
 def _expands_to_option_word(node: "Node") -> bool:
     """True when an argument holds an expansion whose value could be an option.
 
@@ -151,6 +155,8 @@ def _inert_command(node: "Node") -> bool:
         name = words[0]
         if "$" in name or "`" in name:
             return False  # a computed name may be any builtin
+        if name != "[" and _GLOB_OR_BRACE.search(name):
+            return False  # `{eval,}` and `ev*` expand to a builtin at runtime
         if name in {"command", "builtin", "exec", "time"}:
             # `time` is a reserved word that tree-sitter reads as a command: it
             # times a builtin in the current shell (`time eval 'echo $1'`).
@@ -168,6 +174,10 @@ def _inert_command(node: "Node") -> bool:
             for arg in node.children_by_field_name("argument")
         ):
             return False
+        if name in _OPTION_BUILTINS and any(
+            _GLOB_OR_BRACE.search(w) for w in words[1:]
+        ):
+            return False  # `printf {-v,} 'a[$(...)]'` expands to `-v`
         flags = {"-v"} if name == "printf" else {"-v", "-R"}
         return not any(w.startswith("-v") or w in flags for w in words[1:])
     return True

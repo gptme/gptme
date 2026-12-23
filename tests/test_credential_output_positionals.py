@@ -82,6 +82,12 @@ from gptme.guards._credential_positionals import _POSITIONAL_REASON
         "bash -c 'time eval '\\''echo $1'\\''' _ \"$API_KEY\"",
         "bash -c 'time shift; true' _ \"$API_KEY\"",
         """exec -a "$API_KEY" bash <<< 'echo $0'""",
+        """exec -a "$API_KEY" bash --noprofile <<< 'echo $0'""",
+        # Brace and glob words expand to a builtin or an option at runtime
+        # (erbot review of #6812): `{eval,}` is `eval`, `{-v,}` is `-v`.
+        'bash -c \'""{eval,} "echo \\$1"\' _ "$API_KEY"',
+        'bash -c \'ev* "echo \\$1"\' _ "$API_KEY"',
+        "bash -c 'printf {-v,} '\\''a[$(echo $1 >&2)]'\\'' x' _ \"$API_KEY\"",
         """ksh -c 'echo hi' _ "$API_KEY\"""",
         "zsh -c 'echo *(e:'\\''echo $1'\\'':)' _ \"$API_KEY\"",
         # A wrapper can set argv[0], which is `$0` when no operand follows.
