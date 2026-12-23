@@ -63,19 +63,32 @@ def _fetches(command: str) -> bool:
     return any(map(_is_source, simple_commands(tokenize(command) or [])))
 
 
-def _is_fetched_program(program: str) -> bool:
-    """True if the shell text *program* starts with the output of a fetch.
-
-    Only the leading word names the command to run: ``echo $(curl …)`` prints
-    the download.
-    """
-    program = program.lstrip(" \t\n\"'")
-    if not program.startswith(("$(", "`")):
+def _starts_with_fetch(word: str) -> bool:
+    """True if *word* starts with a substitution that prints a download."""
+    word = word.lstrip(" \t\n\"'")
+    if not word.startswith(("$(", "`")):
         return False
-    end = _substitution_end(program, 0)
+    end = _substitution_end(word, 0)
     if end is None:
         return False
-    return _fetches(program[1 if program[0] == "`" else 2 : end - 1])
+    return _fetches(word[1 if word[0] == "`" else 2 : end - 1])
+
+
+def _is_fetched_program(program: str) -> bool:
+    """True if a command of the shell text *program* is the output of a fetch.
+
+    Only a command's leading word names what to run: ``echo $(curl …)`` prints
+    the download. Every command position counts, not only the first, so
+    ``true; $(curl …)`` and ``set -e && $(curl …)`` are caught too.
+    """
+    tokens = tokenize(program)
+    if tokens is None:
+        return _starts_with_fetch(program)
+    return any(
+        _starts_with_fetch(args[0])
+        for argv in simple_commands(tokens)
+        if (args := strip_wrappers(argv))
+    )
 
 
 def _python_runs_fetched_code(program: str) -> bool:
@@ -140,7 +153,9 @@ def _runs_fetched_code(argv: Sequence[str]) -> bool:
         return False
     name = os.path.basename(args[0])
     if name == "eval":
-        return _is_fetched_program(" ".join(args[1:]))
+        return _is_fetched_program(
+            " ".join(args[2:] if args[1:2] == ["--"] else args[1:])
+        )
     if name in _SHELLS:
         operand, inline = _shell_operand(args[1:])
         return inline and operand is not None and _is_fetched_program(operand)
