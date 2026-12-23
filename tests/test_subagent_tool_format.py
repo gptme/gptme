@@ -48,6 +48,7 @@ def test_thread_prompts_and_chat_use_child_model_format(
         ["tools"],
         tmp_path,
         context_window=context_window,
+        parent_allow_hosts=None,
     )
 
     selected_prompt = (
@@ -85,7 +86,9 @@ def test_subprocess_passes_child_format_over_parent_env(tmp_path, monkeypatch, d
     logdir = tmp_path / "subagent-test"
     logdir.mkdir()
 
-    execution._run_subagent_subprocess("task", logdir, "mock/child", tmp_path)
+    execution._run_subagent_subprocess(
+        "task", logdir, "mock/child", tmp_path, parent_allow_hosts=None
+    )
 
     command = popen.call_args.args[0]
     assert command[command.index("--tool-format") + 1] == dialect
@@ -126,7 +129,9 @@ def test_subprocess_defers_to_env_when_model_declares_no_format(tmp_path, monkey
     logdir = tmp_path / "subagent-test"
     logdir.mkdir()
 
-    execution._run_subagent_subprocess("task", logdir, "custom/child", tmp_path)
+    execution._run_subagent_subprocess(
+        "task", logdir, "custom/child", tmp_path, parent_allow_hosts=None
+    )
 
     command = popen.call_args.args[0]
     assert "--tool-format" not in command

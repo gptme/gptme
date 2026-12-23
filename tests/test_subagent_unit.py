@@ -3344,6 +3344,7 @@ class TestRedactSecretsThreadExecution:
             context_include=None,
             workspace=tmp_path,
             redact_secrets=True,
+            parent_allow_hosts=None,
         )
 
         assert redact_called_with, "redact_secrets_from_messages was not called"
@@ -3522,6 +3523,7 @@ class TestContextWindow:
             workspace=tmp_path,
             redact_secrets=False,
             context_window=0,
+            parent_allow_hosts=None,
         )
 
         # Should NOT include the workspace secret file
@@ -3578,6 +3580,7 @@ class TestContextWindow:
             workspace=tmp_path,
             redact_secrets=False,
             context_window=None,
+            parent_allow_hosts=None,
         )
 
         contents = [m.content for m in chat_initial_msgs]
@@ -3654,6 +3657,7 @@ class TestContextWindow:
             workspace=tmp_path,
             redact_secrets=False,
             context_window=3,
+            parent_allow_hosts=None,
         )
 
         # The combined core message is always present
@@ -6870,6 +6874,7 @@ class TestThreadToolIsolation:
                         context_include=None,
                         workspace=tmp_path,
                         redact_secrets=False,
+                        parent_allow_hosts=None,
                     )
                 except Exception as e:
                     thread_exc.append(e)
@@ -8478,6 +8483,7 @@ class TestProfileToolResolution:
                     context_include=None,
                     workspace=tmp_path,
                     profile_name="explorer",
+                    parent_allow_hosts=None,
                 )
             seen["session_read_only"] = is_read_only_session()
 
@@ -9054,6 +9060,7 @@ class TestForkContextMode:
             workspace=tmp_path,
             redact_secrets=False,
             fork_messages=fork_msgs,
+            parent_allow_hosts=None,
         )
 
         contents = [m.content for m in chat_initial_msgs]
@@ -9112,6 +9119,7 @@ class TestForkContextMode:
             workspace=tmp_path,
             redact_secrets=False,
             fork_messages=None,
+            parent_allow_hosts=None,
         )
 
         contents = [m.content for m in chat_initial_msgs]
@@ -9176,6 +9184,7 @@ class TestReasoningEffort:
                 "workspace": tmp_path,
                 "redact_secrets": False,
                 "reasoning_effort": "low",
+                "parent_allow_hosts": None,
             },
         )
         thread.start()
@@ -9251,6 +9260,7 @@ class TestReasoningEffort:
             workspace=tmp_path,
             redact_secrets=False,
             reasoning_effort=None,
+            parent_allow_hosts=None,
         )
 
         assert seen_effort == [None]
@@ -9280,6 +9290,7 @@ class TestReasoningEffort:
                 model=None,
                 workspace=tmp_path,
                 reasoning_effort="high",
+                parent_allow_hosts=None,
             )
 
         assert captured_env.get("GPTME_THINKING_EFFORT") == "high"
@@ -9315,6 +9326,7 @@ class TestReasoningEffort:
                 model=None,
                 workspace=tmp_path,
                 context_window=0,
+                parent_allow_hosts=None,
             )
 
         cmd = captured_subprocess_cmd["cmd"]
@@ -9343,6 +9355,7 @@ class TestReasoningEffort:
                 context_mode="selective",
                 context_include=["files"],
                 context_window=0,
+                parent_allow_hosts=None,
             )
 
         cmd = captured_subprocess_cmd["cmd"]
@@ -9369,6 +9382,7 @@ class TestReasoningEffort:
                 model=None,
                 workspace=tmp_path,
                 context_window=3,
+                parent_allow_hosts=None,
             )
 
         cmd = captured_subprocess_cmd["cmd"]
@@ -9388,6 +9402,7 @@ class TestReasoningEffort:
                 logdir=logdir,
                 model=None,
                 workspace=tmp_path,
+                parent_allow_hosts=None,
             )
 
         assert "--no-workspace" not in captured_subprocess_cmd["cmd"]

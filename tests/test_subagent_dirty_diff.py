@@ -86,6 +86,7 @@ def test_child_first_request(
             profile_name=profile,
             context_window=context_window,
             resume=resume,
+            parent_allow_hosts=None,
         )
 
     run("look around", resume=False)

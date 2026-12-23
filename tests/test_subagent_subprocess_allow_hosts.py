@@ -66,7 +66,11 @@ def test_subprocess_cmd_unrestricted_parent_adds_no_flag(captured_cmd, tmp_path)
     logdir.mkdir()
     with pytest.raises(RuntimeError, match="stop before spawn"):
         subagent_execution._run_subagent_subprocess(
-            prompt="task", logdir=logdir, model=None, workspace=tmp_path
+            prompt="task",
+            logdir=logdir,
+            model=None,
+            workspace=tmp_path,
+            parent_allow_hosts=None,
         )
     assert not any(a.startswith("--allow-hosts") for a in captured_cmd["cmd"])
 

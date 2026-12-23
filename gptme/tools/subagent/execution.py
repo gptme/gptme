@@ -113,11 +113,6 @@ def _effective_child_tool_format(model: str | None) -> ToolFormat | None:
     return _declared_child_tool_format(model)
 
 
-# Distinct from explicit None (unrestricted). Resolved in the calling thread
-# so a missed parent_allow_hosts argument cannot fail open in a child thread.
-_PARENT_ALLOW_HOSTS_UNSET: Any = object()
-
-
 def _capture_parent_allow_hosts() -> list[str] | None:
     """Snapshot the parent session's host allowlist for a child thread.
 
@@ -139,47 +134,17 @@ def _capture_parent_allow_hosts() -> list[str] | None:
     return None
 
 
-def _resolve_parent_allow_hosts(parent_allow_hosts: Any) -> list[str] | None:
-    """Resolve omitted ``parent_allow_hosts`` in the *calling* thread.
-
-    Explicit ``None`` stays unrestricted. The unset sentinel captures now,
-    before ``threading.Thread`` starts a child whose ContextVar is empty.
-    """
-    if parent_allow_hosts is _PARENT_ALLOW_HOSTS_UNSET:
-        return _capture_parent_allow_hosts()
-    return list(parent_allow_hosts) if parent_allow_hosts is not None else None
-
-
 def _allow_hosts_cli_args(hosts: list[str] | None) -> list[str]:
     """Return argv fragments for the child's ``--allow-hosts`` flag.
 
     The CLI takes one comma-separated value (see ``gptme.cli.main`` and
     ``parse_allow_hosts``), not repeated flags. ``None`` (unrestricted) omits
     the flag. An empty list is a deliberate block-all allowlist and is
-    forwarded as an empty value so ``parse_allow_hosts('')`` yields ``[]``.
+    forwarded as ``--allow-hosts=`` so ``parse_allow_hosts('')`` yields ``[]``.
     """
     if hosts is None:
         return []
-    return ["--allow-hosts", ",".join(hosts)]
-
-
-def _bind_create_subagent_thread(*args: Any, **kwargs: Any) -> Any:
-    """Capture omitted ``parent_allow_hosts`` in this thread; return a Thread target.
-
-    ``_create_subagent_thread`` is the child body. Resolving the unset sentinel
-    here — before ``threading.Thread.start`` — means a caller that omits
-    ``parent_allow_hosts`` still enforces the parent allowlist in the child.
-    """
-    kwargs["parent_allow_hosts"] = _resolve_parent_allow_hosts(
-        kwargs["parent_allow_hosts"]
-        if "parent_allow_hosts" in kwargs
-        else _PARENT_ALLOW_HOSTS_UNSET
-    )
-
-    def _run() -> None:
-        _create_subagent_thread(*args, **kwargs)
-
-    return _run
+    return [f"--allow-hosts={','.join(hosts)}"]
 
 
 def _apply_parent_allow_hosts(parent_allow_hosts: list[str] | None) -> None:
@@ -740,7 +705,7 @@ def _create_subagent_thread(
     *,
     resume: bool = False,
     parent_tool_allowlist: list[str] | None = None,
-    parent_allow_hosts: Any = _PARENT_ALLOW_HOSTS_UNSET,
+    parent_allow_hosts: list[str] | None,
     fork_tool_schema: ForkToolSchema | None = None,
 ) -> None:
     """Shared function for running subagent threads.
@@ -779,19 +744,13 @@ def _create_subagent_thread(
             and a profile could re-grant tools the operator excluded.
         parent_allow_hosts: The parent session's ``--allow-hosts`` list,
             captured in the parent's context (``_capture_parent_allow_hosts()``)
-            before the thread starts. None means unrestricted. Omitted (the
-            default sentinel) is resolved in the *calling* thread so a missed
-            argument still enforces the parent allowlist. Pass the captured
-            list when this function is the target of a fresh ``Thread``.
+            before the thread starts. Required keyword-only; None means
+            unrestricted. Omitting it raises TypeError so a missed argument
+            cannot fail open.
         fork_tool_schema: The parent's tool format and native tools, for a fork
             that should reuse the parent's prompt cache. Ignored when a profile
             restricts the tools: enforcing the restriction comes first.
     """
-    # Resolve omitted parent_allow_hosts in this (calling) thread before any
-    # child work. A fresh Thread has an empty ContextVar, so capturing later
-    # would fail open (#6730). Explicit None stays unrestricted.
-    parent_allow_hosts = _resolve_parent_allow_hosts(parent_allow_hosts)
-
     # Store agent_id in thread-local so the progress tool can identify this subagent
     if agent_id is not None:
         _thread_local.agent_id = agent_id
@@ -864,8 +823,7 @@ def _create_subagent_thread(
     )
     # Child threads start with a fresh ContextVar context (default None =
     # unrestricted). Re-apply the parent's host allowlist so web tools cannot
-    # widen --allow-hosts. The list was resolved at function entry (calling
-    # thread), including the omitted-argument sentinel.
+    # widen --allow-hosts. Callers must pass the list captured in the parent.
     _apply_parent_allow_hosts(parent_allow_hosts)
     _ensure_subagent_signal_tools_loaded()
     # Child threads have their own ContextVar context, so this does not leak
@@ -1275,9 +1233,8 @@ def _run_subagent_subprocess(
     resume: bool = False,
     writer_lease: BinaryIO | None = None,
     parent_tool_allowlist: list[str] | None = None,
-    parent_allow_hosts: Any = _PARENT_ALLOW_HOSTS_UNSET,
+    parent_allow_hosts: list[str] | None,
     tools_arg: str | None = None,
-    parent_allow_hosts: list[str] | None = None,
 ) -> subprocess.Popen:
     """Run a subagent in a subprocess for output isolation.
 
@@ -1315,16 +1272,14 @@ def _run_subagent_subprocess(
             this process. When None, the lease is acquired here.
         parent_allow_hosts: The parent session's ``--allow-hosts`` list,
             captured in the parent's context before this worker thread starts.
-            Forwarded as a comma-separated ``--allow-hosts`` flag. None means
-            unrestricted (flag omitted). Omitted is resolved in the calling
-            thread.
+            Required keyword-only. Forwarded as ``--allow-hosts=<list>``.
+            None means unrestricted (flag omitted). Omitting it raises
+            TypeError so a missed argument cannot fail open.
 
     Returns:
         The subprocess.Popen object for monitoring
     """
     from .hooks import _get_complete_instruction
-
-    parent_allow_hosts = _resolve_parent_allow_hosts(parent_allow_hosts)
 
     cmd = [
         sys.executable,
@@ -1364,13 +1319,6 @@ def _run_subagent_subprocess(
             else _subprocess_tools_arg(profile_tools, parent_tool_allowlist),
         ]
     )
-
-    # Forward the parent's web host allowlist. The child is a fresh process, so
-    # a list given only on the parent's command line or in its chat config
-    # would not reach it. An empty list joins to "", which the CLI parses as
-    # "block every host"; None leaves the child unrestricted (or on its env).
-    if parent_allow_hosts is not None:
-        cmd.append(f"--allow-hosts={','.join(parent_allow_hosts)}")
 
     # Map context_window/context_mode/context_include to CLI flags.
     if context_window == 0:
