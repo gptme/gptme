@@ -810,6 +810,27 @@ it('offers Reconnect on the same conversation after a final drop while the serve
   expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
 });
 
+it('keeps Reconnect after a Run that fails while detached', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  await send('run it');
+
+  const call = { toolId: 't1', title: 'save a.txt', body: '' };
+  await worker({ type: 'TOOL_STATE', pendingTools: [call], runningTools: [], generating: true });
+  // The first drop spends the automatic re-attach; the next one is final.
+  await act(async () => fromDisconnect());
+  await worker({ type: 'TOOL_STATE', pendingTools: [call], runningTools: [], generating: true });
+  await act(async () => fromDisconnect());
+  expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+
+  // The decision fails before anything re-attached: the server is still busy, so
+  // Reconnect must come back instead of leaving the panel stuck.
+  confirmResp = { ok: false, error: 'boom' };
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Run' })));
+  expect(screen.getByText('Error: boom')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+});
+
 it('reports a final drop and offers Reconnect when the server is busy but no stream is open', async () => {
   render(<ExtensionChat />);
   await screen.findByText('● Connected');

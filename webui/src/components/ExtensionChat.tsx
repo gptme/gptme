@@ -49,7 +49,13 @@ interface StreamState {
   buffer: string;
 }
 
-type PendingTool = PendingToolCall & { submitted?: boolean; reconnectLocked?: boolean };
+type PendingTool = PendingToolCall & {
+  submitted?: boolean;
+  reconnectLocked?: boolean;
+  /** The panel was detached when this decision was sent. Server events rebuild the
+   * card without it, so it survives only until something proves we re-attached. */
+  detachedAtSubmit?: boolean;
+};
 
 type Action =
   | { type: 'CONNECTED' }
@@ -329,20 +335,27 @@ function reducer(state: State, action: Action): State {
         detached: false,
         stream: { ...state.stream, generating: true },
         pendingTools: state.pendingTools.map((t) =>
-          t.toolId === action.toolId ? { ...t, submitted: true } : t
+          t.toolId === action.toolId
+            ? { ...t, submitted: true, detachedAtSubmit: state.detached }
+            : t
         ),
         msgs: [...state.msgs, { role: 'system', content: action.note, fromToolId: action.toolId }],
       };
     case 'TOOL_FAILED':
       return {
         ...state,
+        // A failed decision never re-attached: if we were detached when it was sent
+        // and nothing has re-attached since, bring the Reconnect button back.
+        detached:
+          state.detached ||
+          state.pendingTools.some((t) => t.toolId === action.toolId && t.detachedAtSubmit),
         msgs: [
           ...state.msgs.filter((m) => m.fromToolId !== action.toolId),
           { role: 'system', content: `Error: ${action.error}` },
         ],
         stream: idleUnlessStreaming(state.stream),
         pendingTools: state.pendingTools.map((t) =>
-          t.toolId === action.toolId ? { ...t, submitted: false } : t
+          t.toolId === action.toolId ? { ...t, submitted: false, detachedAtSubmit: false } : t
         ),
       };
     case 'TOOL_STALE':
