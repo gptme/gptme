@@ -338,89 +338,26 @@ def _substitution_read_secret(
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 
 
-def _substitution_end(cmd: str, index: int) -> int:
-    """Return the index of the ``)`` closing a ``$(`` whose body starts at ``index``.
+_BRACE_LIST = re.compile(r"\{[^{}]*(?:,|\.\.)")
+_MAX_SUBSTITUTION_TAILS = 64
 
-    Quotes, escapes and nested substitutions inside the body are skipped the way
-    bash reads them, so ``$(echo ")"; cat x)`` ends after ``cat x``. Returns -1
-    when the substitution is never closed.
+
+def _substitution_tails(cmd: str) -> list[str]:
+    """Return ``cmd`` from just after every ``$(`` and backtick in it.
+
+    A substitution runs as a command of its own, so its braces expand too, but its
+    span is opaque to the outer scan (a quoted ``"$(cat ~/.{a,b}/x)"`` reads as
+    one quoted word). Finding where a substitution really starts and ends means
+    parsing shell quoting (``$'it\\'s'``, ``'x`'``, nested ``")"``), and each
+    heuristic for that has been one spelling short of hiding a read. So every
+    candidate counts, whatever quotes surround it, and its body is everything
+    after it: the real body is a prefix, and a misread can only add a finding.
     """
-    depth = 1
-    while index < len(cmd):
-        char = cmd[index]
-        if char == "\\":
-            index += 2
-        elif char == "'":
-            close = cmd.find("'", index + 1)
-            if close < 0:
-                return -1
-            index = close + 1
-        elif char == '"':
-            index += 1
-            while index < len(cmd) and cmd[index] != '"':
-                if cmd[index] == "\\":
-                    index += 2
-                elif cmd.startswith("$(", index):
-                    close = _substitution_end(cmd, index + 2)
-                    if close < 0:
-                        return -1
-                    index = close + 1
-                else:
-                    index += 1
-            index += 1
-        elif cmd.startswith("$(", index):
-            depth += 1
-            index += 2
-        else:
-            depth += {"(": 1, ")": -1}.get(char, 0)
-            if depth == 0:
-                return index
-            index += 1
-    return -1
-
-
-def _substitution_bodies(cmd: str) -> list[str]:
-    """Return the bodies of ``$(...)`` and backtick substitutions in ``cmd``.
-
-    They run as commands of their own, so their braces expand too, but the span
-    is opaque to the outer scan (a quoted ``"$(cat ~/.{a,b}/x)"`` reads as one
-    quoted word). An unclosed ``$(`` yields the rest of the command, so misreading
-    one can add a finding but never hide one.
-    """
-    bodies: list[str] = []
-    index = 0
-    in_double = False
-    while index < len(cmd):
-        char = cmd[index]
-        if char == "\\":
-            index += 2
-        elif char == "'" and not in_double:
-            # Single-quoted text is literal, so a backtick or ``$(`` inside it
-            # starts nothing. An unclosed quote is read as a plain character.
-            close = cmd.find("'", index + 1)
-            index = close + 1 if close >= 0 else index + 1
-        elif char == '"':
-            in_double = not in_double
-            index += 1
-        elif cmd.startswith("$(", index):
-            end = _substitution_end(cmd, index + 2)
-            if end < 0:
-                bodies.append(cmd[index + 2 :])
-                break
-            bodies.append(cmd[index + 2 : end])
-            index = end + 1
-        elif char == "`":
-            end = index + 1
-            while end < len(cmd) and cmd[end] != "`":
-                end += 2 if cmd[end] == "\\" else 1
-            if end >= len(cmd):
-                index += 1
-                continue
-            bodies.append(cmd[index + 1 : end])
-            index = end + 1
-        else:
-            index += 1
-    return bodies
+    return [
+        cmd[index + (2 if cmd.startswith("$(", index) else 1) :]
+        for index, char in enumerate(cmd)
+        if char == "`" or cmd.startswith("$(", index)
+    ]
 
 
 def _find_secret_path_in_cmd(
@@ -445,8 +382,16 @@ def _find_secret_path_in_cmd(
     if expanded != cmd:
         if secret := _scan_secret_path(expanded, workspace, exempt):
             return secret
-    for body in _substitution_bodies(cmd):
-        if secret := _find_secret_path_in_cmd(body, workspace, exempt):
+    tails = _substitution_tails(cmd)
+    if len(tails) > _MAX_SUBSTITUTION_TAILS:
+        # Too many to scan one by one; refuse only when a brace list could hide
+        # something, since the literal scan above already covered the rest.
+        return "$(" if _BRACE_LIST.search(cmd) else None
+    for tail in tails:
+        expanded_tail, unverifiable = expand_braces(tail)
+        if unverifiable:
+            return unverifiable
+        if secret := _scan_secret_path(expanded_tail, workspace, exempt):
             return secret
     return None
 

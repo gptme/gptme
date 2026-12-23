@@ -82,8 +82,14 @@ def test_confirmation_boundary(
         "echo $(echo ')'; cat ~/.{aws,x}/config)",
         "echo $(echo \\); cat ~/.{aws,x}/config)",
         'echo $(echo "$(echo ")")"; cat ~/.{aws,x}/config)',
-        # A quote or backtick inside single quotes is literal, so it neither
-        # pairs with a later backtick nor hides the substitution that follows
+        # No quote spelling may hide the substitution that follows it. ANSI-C
+        # quotes end at an escaped ' that a plain single-quote reading misses
+        "echo $'it\\'s' \"$(cat ~/.{aws,x}/config)\" 'ok'",
+        "echo $'it\\'s' `cat ~/.{aws,x}/config` 'ok'",
+        # Single-quoted text that only prints a secret path is refused as well,
+        # as it is on master (`echo '~/.aws/credentials'`)
+        "echo '$(cat ~/.{aws,x}/config)'",
+        "echo '`cat ~/.{aws,x}/config`'",
         "echo 'x`'; echo `cat ~/.{aws,x}/config`",
         "echo 'it'\\''s `'; echo `cat ~/.{aws,x}/config`",
         "echo '$(' ; echo $(cat ~/.{aws,x}/config)",
@@ -159,13 +165,16 @@ def test_refuses_unverifiable_word(cmd: str, tmp_path: Path) -> None:
         "echo `uname -s`",
         'cat "$(printf %s config)"',
         'echo "$(echo ")")" ~/notes.{md,txt}',
-        # Single-quoted text is literal: bash only prints it
-        "echo '$(cat ~/.{aws,x}/config)'",
-        "echo '`cat ~/.{aws,x}/config`'",
     ],
 )
 def test_allows_benign_command(cmd: str, linked: Path) -> None:
     assert _find_secret_path_in_cmd(cmd, linked) is None
+
+
+def test_many_substitutions_with_a_brace_list_are_refused(tmp_path: Path) -> None:
+    many = " ".join(["$(date)"] * 80)
+    assert _find_secret_path_in_cmd(f"echo {many} ~/.{{aws,x}}/config", tmp_path)
+    assert _find_secret_path_in_cmd(f"echo {many} ./notes.txt", tmp_path) is None
 
 
 def _bash5() -> str | None:
