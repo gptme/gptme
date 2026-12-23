@@ -1,0 +1,69 @@
+name: Install smoke
+
+# Clean-room check of the install a new user does: the README/website commands
+# on fresh hosted runners, against the latest gptme on PyPI (not this checkout).
+# A red row means a first-try install is broken on that OS for that method.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"  # nightly, 04:17 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/install-smoke.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.method }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        method: [pipx, uv]
+    env:
+      # A first-time user has no provider configured.
+      OPENAI_API_KEY: ""
+      ANTHROPIC_API_KEY: ""
+      OPENROUTER_API_KEY: ""
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # No checkout: the point is the published package, not this tree.
+      - name: Set up uv
+        if: matrix.method == 'uv'
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install (pipx install gptme)
+        if: matrix.method == 'pipx'
+        run: |
+          pipx --version
+          pipx install gptme
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install (uv tool install gptme)
+        if: matrix.method == 'uv'
+        run: |
+          uv --version
+          uv tool install gptme
+          uv tool update-shell || true
+          echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
+
+      - name: First run without an API key
+        run: |
+          set -x
+          gptme --version
+          gptme --help > /dev/null
+          gptme-util --help > /dev/null
+
+      - name: gptme-doctor (informational)
+        # Without a provider the doctor is expected to report missing keys;
+        # print its output for the record but judge the install by the step above.
+        continue-on-error: true
+        run: gptme-doctor
