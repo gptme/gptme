@@ -140,3 +140,104 @@ def test_assignment_stripping_does_not_cost_nesting_depth():
 def test_strace_output_command_is_read_as_sh_whatever_shell_launched_it(shell):
     command = "strace -o '|set -o xtrace; : $GITHUB_TOKEN' true"
     assert credential_output_reason(command, shell=shell)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # gptme#6811: unabbreviated execve prints the traced command's envp
+        # (verified against strace 6.8).
+        "strace -v true",
+        "strace -fv true",
+        "strace --no-abbrev true",
+        "strace --no-a true",
+        "strace -e abbrev=none true",
+        "strace -eabbrev=none true",
+        "strace -fe abbrev=none true",
+        "strace -e a=none true",
+        "strace -e abbrev=open true",
+        "strace -e 'abbrev=!execve' true",
+        "strace -e 'abbrev=!all' true",
+        "strace --abbrev=none true",
+        "strace --abbrev none true",
+        "strace --abbr=none true",
+        "strace -e $'abbrev=none' true",
+        "strace $'-v' true",
+        "strace $'-\\x76' true",
+        # Behind the runners the guard unwraps, and inside nested shells.
+        "sudo strace -v true",
+        "timeout 5 strace -v -o /tmp/trace.txt true",
+        "find . -exec strace -v true \\;",
+        "find . -exec true \\; -exec strace -v true \\;",
+        "bash -c 'strace -v true'",
+    ],
+)
+def test_strace_printing_the_traced_environment_is_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "strace true",
+        "strace -f -o /tmp/trace.txt true",
+        "strace -e abbrev=all true",
+        "strace -e abbrev=all,open true",
+        "strace -e verbose=all true",
+        "strace -e trace=execve true",
+        "strace -o /tmp/v true",
+        # `-v` after the command is the command's option, and a word named
+        # strace that is data runs nothing.
+        "strace ls -v",
+        "strace -s 64 ls -v",
+        "grep strace -v log.txt",
+        "echo strace -v true",
+    ],
+)
+def test_strace_keeping_the_environment_abbreviated_is_allowed(command):
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # gptme#6811: the guard cannot see the cwd (a `cd` in this command, or
+        # in an earlier call to a persistent shell), so a relative path counts
+        # as stdin when some cwd makes it one.
+        "echo env | bash stdin",
+        "cd /dev; echo env | bash stdin",
+        "echo env | bash fd/0",
+        "cd /proc/self; echo env | bash fd/0",
+        "echo env | bash ./0",
+        "echo env | bash self/fd/0",
+        "echo env | bash thread-self/fd/0",
+        "echo env | bash ../../stdin",
+        "echo env | bash std?n",
+        "echo env | bash f?/0",
+        "echo env | bash < stdin",
+        "echo env | sh ~/../../dev/stdin",
+        # From `/dev`, `fd/3` is the descriptor holding the captured stdin.
+        'echo env | bash <<< "$(cat)" 3<&0 < fd/3',
+    ],
+)
+def test_relative_stdin_operands_from_any_cwd_are_refused(command):
+    assert credential_output_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo hi | bash script.sh",
+        "echo hi | bash scripts/stdin.sh",
+        "echo hi | bash ./run.sh",
+        # Variables, not ANSI-C quoted paths.
+        'echo hi | bash "$0"',
+        'echo hi | bash "$stdin"',
+        # Without a pipe, stdin carries no code.
+        "bash stdin",
+        "bash fd/0",
+        'echo hi | bash <<< "$(cat)" < fd/x',
+    ],
+)
+def test_relative_operands_that_cannot_name_stdin_are_allowed(command):
+    assert credential_output_reason(command) is None

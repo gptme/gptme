@@ -7,10 +7,11 @@ check decides whether the marker became code.
 """
 
 import fnmatch
+import operator
 import posixpath
 import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -183,8 +184,6 @@ def _stdin_path_source(redirect: "Node") -> int | None:
     `/dev/stdin`, `/dev/fd/N` and `/proc/(thread-)self/fd/N` name a descriptor this
     process already holds; a path that expands or globs may name one too.
     """
-    import posixpath
-
     from ._credential_output import _DYNAMIC_PATH, _STDIN_PATHS, _unquoted
 
     target = next(
@@ -212,11 +211,16 @@ def _stdin_path_source(redirect: "Node") -> int | None:
         return None
     if _DYNAMIC_PATH.search(path):
         return -1
-    path = posixpath.normpath("/" + path.lstrip("/"))
-    if path in _STDIN_PATHS:
+    if path_names(path, _STDIN_PATHS):
         return 0
-    match = re.fullmatch(r"/(?:dev|proc/(?:self|thread-self))/fd/(\d+)", path)
-    return int(match.group(1)) if match else None
+    fd = path.rstrip("/").rpartition("/")[2]
+    if not fd.isdigit():
+        return None
+    fd_paths = [f"/{d}/fd/{fd}" for d in ("dev", "proc/self", "proc/thread-self")]
+    if not path_names(path, fd_paths):
+        return None
+    # A relative `fd/3` is fd 3 from `/dev` and a file elsewhere: unknown.
+    return int(fd) if path.startswith("/") else -1
 
 
 def _last_stdin_redirect(redirects: "list[Node]") -> "Node | None":
@@ -702,5 +706,30 @@ def glob_may_name_path(word: str, paths: Iterable[str]) -> bool:
     if _EXPANSION.fullmatch(word):
         return False  # a script named by a variable (`"$SCRIPT"`) stays allowed
     choices = _brace_choices(_EXPANSION.sub("*", word))
-    patterns = [posixpath.normpath("/" + c.lstrip("/")) for c in choices]
-    return any(fnmatch.fnmatchcase(path, pat) for pat in patterns for path in paths)
+    return any(path_names(c, paths, fnmatch.fnmatchcase) for c in choices)
+
+
+def path_names(
+    path: str,
+    paths: Iterable[str],
+    match: Callable[[str, str], bool] = operator.eq,
+) -> bool:
+    """True when ``path`` (or a glob, with ``fnmatchcase``) can name one of ``paths``.
+
+    The guard cannot see the shell's cwd: a `cd` earlier in the command, or in
+    an earlier call to a persistent shell, sets it. So a relative path counts
+    when some cwd makes it one of ``paths``: `stdin` from `/dev`, `fd/0` from
+    `/proc/self`, `../dev/stdin` from `/` or `/tmp`. Leading `..` can climb to
+    any directory, so what is left must end one of ``paths``.
+    """
+    if path.startswith("/"):
+        # POSIX keeps a leading `//`; Linux reads it as `/`.
+        pattern = posixpath.normpath("/" + path.lstrip("/"))
+        targets = list(paths)
+    else:
+        pattern = posixpath.normpath(path)
+        while pattern == ".." or pattern.startswith("../"):
+            pattern = pattern[3:]
+        parts = [p.strip("/").split("/") for p in paths]
+        targets = ["/".join(p[i:]) for p in parts for i in range(len(p))]
+    return bool(pattern) and any(match(t, pattern) for t in targets)

@@ -5,7 +5,6 @@ arbitrary programs and expansion obfuscation can bypass it. Parse command
 positions so quoted documentation and ordinary heredoc data are not commands.
 """
 
-import posixpath
 import re
 import shlex
 from collections.abc import Callable
@@ -22,6 +21,7 @@ from ._credential_captured_stdin import (
     glob_may_name_path,
     hoisted_operands,
     last_command_piped,
+    path_names,
 )
 from ._credential_runners import (
     BWRAP_OPTION_WORDS,
@@ -31,6 +31,7 @@ from ._credential_runners import (
     _long_table,
     strace_env_value,
     strace_output_commands,
+    strace_prints_env,
 )
 from ._credential_shells import (
     CSH_SHELLS,
@@ -120,10 +121,8 @@ _ASSIGNMENTS_BEFORE_REDIRECT = re.compile(
 
 
 def _is_stdin_path(path: str) -> bool:
-    """True for any lexical spelling of stdin (`/dev//stdin`, `../dev/stdin`).
-
-    A relative path loses its leading `..`: from a cwd of `/`, `../dev/stdin` is stdin."""
-    return posixpath.normpath("/" + path.lstrip("/")) in _STDIN_PATHS
+    """True for any spelling of stdin from some cwd (`/dev//stdin`, `fd/0`)."""
+    return path_names(path, _STDIN_PATHS)
 
 
 # Expansions and globs: the shell decides at run time which file this names.
@@ -1014,7 +1013,9 @@ def _is_stdin_operand(word: str) -> bool:
     # Conservatively recognize that spelling too; do not evaluate expansions.
     if word.startswith("$") and "\\" in word:
         return True  # ANSI-C escapes can compute a stdin path; do not guess.
-    return _is_stdin_path(word) or _is_stdin_path(word.removeprefix("$"))
+    # `$0` and `$stdin` are variables: only `$'...'` with a `/` names a path.
+    ansi = word.removeprefix("$") if "/" in word else word
+    return _is_stdin_path(word) or _is_stdin_path(ansi)
 
 
 _FISH_LONG_FLAGS, _FISH_LONG_VALUES = _long_table(
@@ -1888,7 +1889,7 @@ def credential_output_reason(
                 glued = source[node.end_byte : node.end_byte + 1] == b"("
                 raw_words = fish_command_words(raw_words, _ASSIGNMENT, glued)
             words = _unwrap(raw_words)
-            if _trace_env_operand(raw_words):
+            if _trace_env_operand(raw_words) or strace_prints_env(raw_words):
                 return _REASON
             for command in strace_output_commands(raw_words, _wrapper_command_index):
                 if reason := credential_output_reason(command, depth + 1, "sh", True):

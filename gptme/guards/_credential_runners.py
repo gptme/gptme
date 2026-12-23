@@ -136,3 +136,83 @@ def strace_output_commands(
             if value[:1] in {"|", "!"}:
                 commands.append(value[1:])
     return commands
+
+
+def _abbreviates_exec(value: str) -> bool:
+    """Whether strace's ``abbrev=SET`` still abbreviates every execve envp.
+
+    Any set without `all` (`none`, `open`, `!execve`, `!all`) leaves the
+    exec calls unabbreviated, and their envp is printed in full.
+    """
+    return not value.startswith("!") and "all" in value.lower().split(",")
+
+
+def _strace_options_print_env(args: list[str], end: int | None) -> bool:
+    """Whether strace's options (``args[:end]``) print the envp of every execve.
+
+    `-v`, `--no-abbrev` and `-e abbrev=SET` / `--abbrev=SET` without `all` do
+    (verified against strace 6.8; `-e verbose=` does not affect envp).
+    """
+    if end is not None and end < 0:
+        return False  # unresolvable options: the caller refuses them
+    options = args if end is None else args[:end]
+    if end is not None and end < len(args) and args[end].lstrip("$").startswith("-"):
+        return True  # `$'-v'`: bash unquotes an option that looks like a command
+    i = 0
+    while i < len(options):
+        if options[i].startswith("$") and "\\" in options[i]:
+            return True  # `$'-\x76'`: escapes can spell any option; do not guess
+        # shlex keeps the `$` of `$'...'` quoting; bash drops it.
+        word = options[i].lstrip("$")
+        following = options[i + 1].lstrip("$") if i + 1 < len(options) else ""
+        i += 1
+        qualifier = ""
+        if word.startswith("--"):
+            name, equals, attached = word.partition("=")
+            long_name = strace_long_name(name)
+            if long_name == "--no-abbrev":
+                return True
+            if long_name in RUNNER_LONG["strace"][1] and not equals:
+                i += 1  # the value is the next word
+            if long_name == "--abbrev":
+                qualifier = "abbrev=" + (attached if equals else following)
+        elif word.startswith("-"):
+            for pos, letter in enumerate(word[1:], start=1):
+                if letter == "v":
+                    return True
+                if f"-{letter}" in RUNNER_VALUES["strace"]:
+                    value = word[pos + 1 :]
+                    if not value:
+                        value, i = following, i + 1
+                    if letter == "e":
+                        qualifier = value
+                    break
+        name, equals, value = qualifier.lstrip("$").partition("=")
+        if equals and name in {"abbrev", "a"} and not _abbreviates_exec(value):
+            return True
+    return False
+
+
+def strace_prints_env(words: list[str]) -> bool:
+    """Whether a strace in this command prints the traced envp (`strace -v cmd`).
+
+    Walks the runners the guard unwraps, so `sudo strace -v true` and
+    `find . -exec strace -v true \\;` count and `grep strace -v log` does not.
+    """
+    from ._credential_output import _find_exec_commands, _unwrap
+    from ._credential_output import _wrapper_command_index as command_index
+
+    def prints(words: list[str]) -> bool:
+        if words[0].rsplit("/", 1)[-1] != "strace":
+            return False
+        end = command_index("strace", words[1:])
+        return _strace_options_print_env(words[1:], end)
+
+    inner = _unwrap(words, prints)
+    if not inner:
+        return False
+    if prints(inner):
+        return True
+    if inner[0].rsplit("/", 1)[-1] == "find":
+        return any(strace_prints_env(a) for a in _find_exec_commands(inner[1:]))
+    return False
