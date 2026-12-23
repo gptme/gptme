@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from gptme.hooks.guardrails import _find_secret_path_in_cmd, guardrail_hook
+from gptme.guards.secret_path import _find_secret_path_in_cmd
+from gptme.hooks.guardrails import guardrail_hook
 from gptme.tools.base import ToolUse
 from gptme.util.workspace import workspace_scope
 
@@ -1456,8 +1457,8 @@ def test_grep_filter_parameter_expansion(
     (secret_tree / "excludes.txt").write_text(".env\n")
     # Isolate reach matching: the older literal-token policy conservatively
     # flags a $FILTER token whose value is .env even in an option or quotes.
+    from gptme.guards.secret_path import _is_secret_path, _normalize_path_token
     from gptme.hooks._secret_reach import find_secret_reach
-    from gptme.hooks.guardrails import _is_secret_path, _normalize_path_token
 
     assert (
         find_secret_reach(command, _is_secret_path, _normalize_path_token) is not None

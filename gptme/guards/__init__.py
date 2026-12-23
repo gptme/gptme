@@ -85,7 +85,7 @@ def _credential_output_rule(
 def _secret_path_rule(
     command: str, cwd: Path, env: Mapping[str, str]
 ) -> Decision | None:
-    reason = secret_path.detect(command, cwd, exempt=_workspace.get())
+    reason = secret_path.detect(command, cwd, exempt=_workspace.get(), env=env)
     return Decision("deny", reason, secret_path.RULE) if reason else None
 
 

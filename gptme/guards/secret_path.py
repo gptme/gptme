@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
 
+from . import _env
 from ._secret_reach import find_secret_reach
 
 RULE = "secret-path"
@@ -78,16 +79,16 @@ def _normalize_path_token(path: str) -> str:
     literal ``$HOME/.ssh/id_rsa`` token must be treated as the same path as
     ``~/.ssh/id_rsa``. ``os.path.expandvars`` is not sufficient on its own:
     it is a no-op when ``HOME`` is unset, so we also rewrite the two common
-    spellings against ``Path.home()``.
+    spellings against the command's home (see :mod:`._env`).
     """
     token = path.strip().strip("'\"")
-    home = str(Path.home())
+    home = _env.home()
     if token.startswith("${HOME}"):
         token = home + token[len("${HOME}") :]
     elif token.startswith("$HOME"):
         token = home + token[len("$HOME") :]
-    token = os.path.expandvars(token)
-    token = os.path.expanduser(token)
+    token = _env.expandvars(token)
+    token = _env.expanduser(token)
     while "//" in token:
         token = token.replace("//", "/")
     while "/./" in token:
@@ -270,7 +271,7 @@ def _spelling_links_to_secret(spelling: str, workspace: Path | None) -> bool:
             return False  # no link on the path
     except (OSError, ValueError):
         return False
-    return _is_secret_spelling(resolved, exempt_under=str(Path.home()))
+    return _is_secret_spelling(resolved, exempt_under=_env.home())
 
 
 def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
@@ -496,13 +497,17 @@ def detect(
     cwd: Path | None = None,
     subject: str = "shell command",
     exempt: Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> str | None:
     """Return a denial reason if *cmd* references a secret path, else None.
 
     Relative operands resolve against *cwd*. *exempt* (default *cwd*) is the
-    workspace exempted from broad system prefixes such as ``/root``.
+    workspace exempted from broad system prefixes such as ``/root``. ``$VAR``
+    and ``~`` expand against *env*, the command's environment (default: this
+    process's).
     """
-    secret = _find_secret_path_in_cmd(cmd, cwd, exempt)
+    with _env.using(env):
+        secret = _find_secret_path_in_cmd(cmd, cwd, exempt)
     if not secret:
         return None
     return (

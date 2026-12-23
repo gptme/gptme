@@ -13,11 +13,10 @@ from pathlib import Path
 
 import pytest
 
+from ...guards.secret_path import _find_secret_path_in_cmd, _is_secret_path
 from ..confirm import ConfirmAction, ConfirmationResult
 from ..guardrails import (
-    _find_secret_path_in_cmd,
     _get_mode,
-    _is_secret_path,
     guardrail_hook,
     is_guardrail_active,
     register,

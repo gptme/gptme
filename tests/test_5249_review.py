@@ -93,7 +93,7 @@ def test_pasted_nudge_is_a_real_user_turn(text):
 
 @pytest.mark.parametrize("rest", [' "123">out', " '123'>out", r" \123>out"])
 def test_quoted_numeric_script_is_not_a_redirect_fd(rest):
-    from gptme.tools.shell_validation import _interpreter_args
+    from gptme.guards.denylist import _interpreter_args
 
     assert _interpreter_args(rest) == ["123"]
 

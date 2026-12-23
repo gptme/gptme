@@ -1106,7 +1106,7 @@ class TestFileToolSecretPaths:
         """
         from pathlib import Path
 
-        from gptme.hooks.guardrails import _is_secret_path
+        from gptme.guards.secret_path import _is_secret_path
 
         assert _is_secret_path("/proc/self/environ", Path("/proc"))
         assert _is_secret_path("/etc/ssh/sshd_config", Path("/etc/ssh"))
@@ -1116,7 +1116,7 @@ class TestFileToolSecretPaths:
         ["~/.config/gh/hosts.yml", "~/.config/hub", "~/.cargo/credentials.toml"],
     )
     def test_cli_token_files_are_secret(self, path):
-        from gptme.hooks.guardrails import _is_secret_path
+        from gptme.guards.secret_path import _is_secret_path
 
         assert _is_secret_path(path)
 

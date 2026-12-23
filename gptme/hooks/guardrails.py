@@ -59,63 +59,9 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..guards.secret_path import (
-    _DEV_STREAM_LINKS as _DEV_STREAM_LINKS,
-)
-from ..guards.secret_path import (
-    _ENV_TEMPLATE_SUFFIXES as _ENV_TEMPLATE_SUFFIXES,
-)
-from ..guards.secret_path import (
-    _ENV_TEMPLATE_WORDS as _ENV_TEMPLATE_WORDS,
-)
-from ..guards.secret_path import (
-    _SECRET_ABS_PREFIXES as _SECRET_ABS_PREFIXES,
-)
-from ..guards.secret_path import (
-    _SECRET_EXTENSIONS as _SECRET_EXTENSIONS,
-)
-from ..guards.secret_path import (
-    _SECRET_HOME_DIRS as _SECRET_HOME_DIRS,
-)
-from ..guards.secret_path import (
-    _SHORT_CLUSTER as _SHORT_CLUSTER,
-)
-from ..guards.secret_path import (
-    _SUBSTITUTION_READ as _SUBSTITUTION_READ,
-)
-from ..guards.secret_path import (
-    _find_secret_path_in_cmd as _find_secret_path_in_cmd,
-)
-from ..guards.secret_path import (
-    _is_secret_path as _is_secret_path,
-)
-from ..guards.secret_path import (
-    _is_secret_spelling as _is_secret_spelling,
-)
-from ..guards.secret_path import (
-    _is_secret_target as _is_secret_target,
-)
-from ..guards.secret_path import (
-    _links_to_secret as _links_to_secret,
-)
-from ..guards.secret_path import (
-    _normalize_path_token as _normalize_path_token,
-)
-from ..guards.secret_path import (
-    _path_has_prefix as _path_has_prefix,
-)
-from ..guards.secret_path import (
-    _path_spellings as _path_spellings,
-)
-from ..guards.secret_path import (
-    _shell_words as _shell_words,
-)
-from ..guards.secret_path import (
-    _spelling_links_to_secret as _spelling_links_to_secret,
-)
-from ..guards.secret_path import (
-    _substitution_read_secret as _substitution_read_secret,
-)
+# The rule's tables and helpers live in gptme.guards.secret_path. They are not
+# re-exported here: a patch on such a binding would silently do nothing.
+from ..guards import secret_path as _secret_path
 from ..message import Message
 from ._policy_block import policy_block_message
 from .confirm import ConfirmationResult
@@ -194,7 +140,9 @@ def _read_secret_path_reason(
             # in a batch (e.g. when the process cwd has been deleted).
             base = None
         exempt = str(base) if base is not None else None
-        if _is_secret_path(path_arg, base) or _is_secret_target(literal, exempt):
+        if _secret_path._is_secret_path(
+            path_arg, base
+        ) or _secret_path._is_secret_target(literal, exempt):
             return (
                 f"Secret path access blocked: read tool references {path_arg!r}. "
                 "Use a dedicated secrets manager or explicit user approval."
@@ -221,7 +169,7 @@ def _patch_many_secret_path_reason(
         for path, _ in (
             get_patch_many_targets(tool_use, resolve_symlinks=resolve_symlinks) or []
         ):
-            if _is_secret_path(str(path)):
+            if _secret_path._is_secret_path(str(path)):
                 return (
                     f"Secret path access blocked: patch_many writes {str(path)!r}. "
                     "Use a dedicated secrets manager or explicit user approval."
@@ -286,7 +234,9 @@ def _file_tool_secret_path_reason(tool_use: "ToolUse") -> str | None:
         except (OSError, ValueError, RuntimeError):
             base = None
         exempt = str(base) if base is not None else None
-        if _is_secret_path(path_arg, base) or _is_secret_target(literal, exempt):
+        if _secret_path._is_secret_path(
+            path_arg, base
+        ) or _secret_path._is_secret_target(literal, exempt):
             return (
                 f"Secret path access blocked: {tool_use.tool} targets {path_arg!r}. "
                 "Use a dedicated secrets manager or explicit user approval."
@@ -423,7 +373,9 @@ def _rag_index_secret_path_reason(
         except (OSError, ValueError, RuntimeError):
             base = None
         exempt = str(base) if base is not None else None
-        if _is_secret_path(path_arg, base) or _is_secret_target(literal, exempt):
+        if _secret_path._is_secret_path(
+            path_arg, base
+        ) or _secret_path._is_secret_target(literal, exempt):
             return (
                 f"Secret path access blocked: rag_index references {path_arg!r}. "
                 "Use a dedicated secrets manager or explicit user approval."

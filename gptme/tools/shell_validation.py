@@ -14,54 +14,10 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..guards.denylist import (
-    _COMMAND_SEPARATORS as _COMMAND_SEPARATORS,
-)
-from ..guards.denylist import (
-    _HINT_EXPANDED_PATH as _HINT_EXPANDED_PATH,
-)
-from ..guards.denylist import (
-    _HINT_NO_PROGRAM as _HINT_NO_PROGRAM,
-)
-from ..guards.denylist import (
-    _HINT_SAVE_TO_FILE as _HINT_SAVE_TO_FILE,
-)
-from ..guards.denylist import (
-    _HINT_UNKNOWN_OPTION as _HINT_UNKNOWN_OPTION,
-)
-from ..guards.denylist import (
-    _HINT_UNPARSED as _HINT_UNPARSED,
-)
-from ..guards.denylist import (
-    _INTERPRETER_ARGS as _INTERPRETER_ARGS,
-)
-from ..guards.denylist import (
-    _INTERPRETER_PIPE_RE as _INTERPRETER_PIPE_RE,
-)
-from ..guards.denylist import (
-    _PIPE_REASON as _PIPE_REASON,
-)
-from ..guards.denylist import (
-    _interpreter_args as _interpreter_args,
-)
-from ..guards.denylist import (
-    _interpreter_pipe_problem as _interpreter_pipe_problem,
-)
-from ..guards.denylist import (
-    _InterpreterArgs as _InterpreterArgs,
-)
-from ..guards.denylist import (
-    _is_plain_path as _is_plain_path,
-)
-from ..guards.denylist import (
-    _script_path_problem as _script_path_problem,
-)
-from ..guards.denylist import (
-    deny_groups as deny_groups,
-)
-from ..guards.denylist import (
-    is_denylisted as is_denylisted,
-)
+# The denylist rule lives in gptme.guards.denylist. Only its entry point is
+# re-exported: rebinding a copied table or helper here (``deny_groups``,
+# ``_INTERPRETER_ARGS``) would silently not affect ``is_denylisted``.
+from ..guards.denylist import is_denylisted as is_denylisted
 from ..util.context import md_codeblock
 from .shell_flags import (
     PERMITTED_FLAGS,

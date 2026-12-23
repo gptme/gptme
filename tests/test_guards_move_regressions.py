@@ -175,3 +175,133 @@ def test_heredoc_legacy_monkeypatch_reaches_moved_scanner(
     monkeypatch.setattr(legacy, "_find_quotes", lambda *args, **kwargs: [])
     assert moved._find_quotes is legacy._find_quotes
     assert moved._find_quotes is not original
+
+
+def test_secret_path_expands_against_the_command_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``check(env=...)`` is the command's environment, not the guard's."""
+    monkeypatch.setenv("HOME", "/home/u")
+    monkeypatch.delenv("CFG", raising=False)
+    decision = check("cat $CFG/hosts.yml", env={"CFG": "/home/u/.config/gh"})
+    assert decision.action == "deny"
+    assert decision.rule == secret_path.RULE
+    # The guard process's own value must not leak in either way.
+    monkeypatch.setenv("CFG", "/home/u/.config/gh")
+    assert check("cat $CFG/hosts.yml", env={"CFG": "/tmp/x"}).action == "allow"
+    assert check("cat ${CFG}/hosts.yml", env={"CFG": "/tmp/x"}).action == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat ~/.ssh/config", "cat $HOME/.ssh/config", "cat ${HOME}/.aws/credentials"],
+)
+def test_secret_path_home_comes_from_the_command_env(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.setenv("HOME", "/home/guard")
+    assert check(command, env={"HOME": "/home/u"}).action == "deny"
+    # Still denied without HOME in the command env: fall back to the guard's.
+    assert check(command, env={}).action == "deny"
+
+
+def test_secret_home_dirs_follow_the_command_home(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The command's home holds the credentials, whatever the guard's is."""
+    monkeypatch.setenv("HOME", "/home/guard")
+    command = "cat /home/u/.config/gh/hosts.yml"
+    assert check(command, env={"HOME": "/home/u"}).action == "deny"
+
+
+def test_secret_reach_expands_against_the_command_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader-reach scan (`grep -r ... "$D"`) uses the command env too."""
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "config").write_text("synthetic\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("D", raising=False)
+    command = 'grep -r Host "$D/"'
+    assert check(command, cwd=tmp_path, env={"D": str(home / ".ssh")}).action == (
+        "deny"
+    )
+    assert check(command, cwd=tmp_path, env={"D": str(tmp_path)}).action == "allow"
+
+
+@pytest.mark.parametrize(
+    ("module", "names"),
+    [
+        (
+            "gptme.hooks.guardrails",
+            [
+                "_SECRET_ABS_PREFIXES",
+                "_SECRET_HOME_DIRS",
+                "_is_secret_path",
+                "_links_to_secret",
+                "_find_secret_path_in_cmd",
+                "_normalize_path_token",
+            ],
+        ),
+        (
+            "gptme.tools.shell_validation",
+            [
+                "deny_groups",
+                "_INTERPRETER_ARGS",
+                "_interpreter_args",
+                "_interpreter_pipe_problem",
+            ],
+        ),
+    ],
+)
+def test_moved_rules_have_no_dead_patch_points(module: str, names: list[str]) -> None:
+    """A copied binding would accept a monkeypatch that changes nothing.
+
+    Without the copy, ``monkeypatch.setattr`` raises instead.
+    """
+    import importlib
+
+    mod = importlib.import_module(module)
+    for name in names:
+        assert not hasattr(mod, name), f"{module}.{name} is a dead re-export"
+
+
+def test_shell_validation_reexports_the_live_denylist_entry_point() -> None:
+    from gptme.guards import denylist
+    from gptme.tools import shell_validation
+
+    assert shell_validation.is_denylisted is denylist.is_denylisted
+
+
+@pytest.mark.parametrize(
+    ("command", "denied"),
+    [
+        # A quoted word always reaches node, so it starts the program's
+        # arguments and the later `-i` is one of them (issue #6810).
+        ("cat f | node -e 'x' 'a*b' -i", False),
+        ("cat f | node -e 'x' \"a*b\" -i", False),
+        ("cat f | node -e 'x' a\\*b -i", False),
+        ("cat f | node -e 'x' '$y' -i", False),
+        ("cat f | node -e 'x' '' -i", False),
+        # Unquoted expansions can vanish (nullglob, empty var, "$@"), leaving
+        # `-i` as node's option: it would open a REPL on the pipe.
+        ("cat f | node -e 'x' a*b -i", True),
+        ("cat f | node -e 'x' 'a'* -i", True),
+        ("cat f | node -e 'x' $y -i", True),
+        ("cat f | node -e 'x' \"$y\" -i", True),
+        ("cat f | node -e 'x' \"$@\" -i", True),
+        ("cat f | node -e 'x' `y` -i", True),
+        ("cat f | node -e 'x' -i", True),
+        ("cat f | node -e 'x' '-i'", True),
+        # A quoted script path is opened as spelled; `-` is still stdin.
+        ("cat f | python3 'a*b.py'", False),
+        ("cat f | python3 a*b.py", True),
+        ('cat f | python3 "$s"', True),
+        ("cat f | python3 '-'", True),
+    ],
+)
+def test_interpreter_pipe_keeps_quoting(command: str, denied: bool) -> None:
+    from gptme.guards.denylist import is_denylisted
+
+    assert is_denylisted(command)[0] is denied

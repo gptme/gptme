@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
+from . import _env
 from ._credential_output import _unwrap
 from ._credential_words import _split_words, argument_word
 
@@ -376,14 +377,14 @@ def _dollar_expand(raw: str, index: int) -> tuple[str, int]:
         if end < 0:
             return "$", index + 1
         name = raw[index + 2 : end]
-        return os.environ.get(name, ""), end + 1
+        return _env.environ().get(name, ""), end + 1
     start = index + 1
     if start < len(raw) and (raw[start].isalpha() or raw[start] == "_"):
         end = start + 1
         while end < len(raw) and (raw[end].isalnum() or raw[end] == "_"):
             end += 1
         name = raw[start:end]
-        return os.environ.get(name, ""), end
+        return _env.environ().get(name, ""), end
     return "$", index + 1
 
 
@@ -575,7 +576,7 @@ def _tilde_expand(raw: str, index: int) -> tuple[str, int]:
     end = index + 1
     while end < len(raw) and (raw[end].isalnum() or raw[end] in "_-"):
         end += 1
-    return os.path.expanduser(raw[index:end]), end
+    return _env.expanduser(raw[index:end]), end
 
 
 def _glob_patterns(raw: str, *, include_literal: bool = False) -> list[str]:

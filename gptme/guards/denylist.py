@@ -199,51 +199,92 @@ _INTERPRETER_ARGS = {
 _COMMAND_SEPARATORS = {"|", "||", "&", "&&", ";", ";;", "(", ")"}
 
 
+def _is_literal_word(raw: str) -> bool:
+    """True if the shell passes *raw* as exactly one word whose value is
+    spelled out in the source: no unquoted glob or brace characters and no
+    ``$``/backtick outside single quotes. Such a word can't vanish or turn
+    into something else, unlike ``a*b`` (nullglob) or ``"$@"``."""
+    quote = ""
+    escaped = False
+    for char in raw:
+        if escaped:
+            escaped = False
+        elif quote == "'":
+            if char == "'":
+                quote = ""
+        elif char == "\\":
+            escaped = True
+        elif quote == '"':
+            if char == '"':
+                quote = ""
+            elif char in "$`":
+                return False
+        elif char in "'\"":
+            quote = char
+        elif char in "$`*?[{":
+            return False
+    return not quote and not escaped
+
+
 def _interpreter_args(rest: str) -> list[str] | None:
     """The interpreter's arguments as the shell passes them, without
     redirects; None if they can't be parsed."""
+    words = _interpreter_words(rest)
+    return None if words is None else [value for value, _ in words]
+
+
+def _interpreter_words(rest: str) -> list[tuple[str, bool]] | None:
+    """Like :func:`_interpreter_args`, but each argument comes with whether
+    its value is literal in the source (see :func:`_is_literal_word`)."""
     line = rest.split("\n", 1)[0]
     try:
         stream = io.StringIO(line)
         lexer = shlex.shlex(stream, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
-        # (token, whether it ended directly before a redirect operator). shlex
-        # drops whitespace, so `python3 123 > out` and `2>out` would otherwise
-        # look alike; only the latter's digits are the redirect's fd.
-        lexed: list[tuple[str, bool]] = []
+        # (token, literal, whether it ended directly before a redirect
+        # operator). shlex drops whitespace, so `python3 123 > out` and `2>out`
+        # would otherwise look alike; only the latter's digits are the
+        # redirect's fd.
+        lexed: list[tuple[str, bool, bool]] = []
         start = 0
         for token in lexer:
             end = stream.tell()
             before_redirect = line[end - 1 : end] in ("<", ">")
+            # The source spelling, for the token's quoting. It may carry the
+            # separator that ended the token; none of those affect quoting.
+            raw = line[start : end - 1] if before_redirect else line[start:end]
             # A shell IO_NUMBER must be unquoted and unescaped. shlex strips
             # both, so inspect the source spelling as well as adjacency.
-            raw = line[start : end - 1] if before_redirect else ""
-            lexed.append((token, before_redirect and raw.lstrip() == token))
+            fd = before_redirect and raw.lstrip() == token
+            lexed.append((token, _is_literal_word(raw), fd))
             start = end - 1 if before_redirect else end
     except ValueError:
         return None
     tokens = iter(lexed)
-    args: list[str] = []
+    args: list[tuple[str, bool]] = []
     fd_adjacent = False
-    for token, before_redirect in tokens:
+    for token, literal, before_redirect in tokens:
         if token in _COMMAND_SEPARATORS:
             break
         if set(token) <= set("<>&") and set(token) & set("<>"):
             # a redirect (`2>/dev/null`, `>&1`): drop its fd and target
-            if args and args[-1].isdigit() and fd_adjacent:
+            if args and args[-1][0].isdigit() and fd_adjacent:
                 args.pop()
             next(tokens, None)
             fd_adjacent = False
             continue
-        args.append(token)
+        args.append((token, literal))
         fd_adjacent = before_redirect
     return args
 
 
-def _is_plain_path(arg: str) -> bool:
+def _is_plain_path(arg: str, literal: bool = False) -> bool:
     """Not stdin and not something the shell expands (an empty variable or a
-    glob matching nothing would leave the interpreter reading stdin)."""
-    return arg != "-" and not set(arg) & set("$`*?[{")
+    glob matching nothing would leave the interpreter reading stdin).
+
+    *literal* says the source spelled the value out (``'a*b'``): the shell
+    passes it unchanged, so its characters are not expansions."""
+    return arg != "-" and (literal or not set(arg) & set("$`*?[{"))
 
 
 def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
@@ -256,20 +297,20 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
     """
     family = re.sub(r"[\d.]+$", "", interp.rsplit("/", 1)[-1])
     spec = _INTERPRETER_ARGS[family]
-    args = _interpreter_args(rest)
-    if args is None:
+    words = _interpreter_words(rest)
+    if words is None:
         return _HINT_UNPARSED
     i = 0
     inline_seen = False
-    while i < len(args):
-        arg = args[i]
+    while i < len(words):
+        arg, literal = words[i]
         i += 1
         if arg == "--":
             if inline_seen:
                 return None
-            if i >= len(args):
+            if i >= len(words):
                 return _HINT_NO_PROGRAM
-            return _script_path_problem(args[i])
+            return _script_path_problem(*words[i])
         if arg.startswith("--"):
             name, eq, _ = arg.partition("=")
             if name in spec.inline_long:
@@ -307,17 +348,19 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
                     return _HINT_UNKNOWN_OPTION.format(f"-{flag}")
             continue
         if inline_seen:
-            if not _is_plain_path(arg):
-                continue  # an expansion may vanish, leaving a later option
+            if not _is_plain_path(arg, literal):
+                # An expansion may vanish, leaving a later option. A quoted
+                # word (`'a*b'`) always stays, so it starts the arguments.
+                continue
             return None  # the program's own arguments start here
-        return _script_path_problem(arg)  # the script file
+        return _script_path_problem(arg, literal)  # the script file
     return None if inline_seen else _HINT_NO_PROGRAM
 
 
-def _script_path_problem(arg: str) -> str | None:
+def _script_path_problem(arg: str, literal: bool = False) -> str | None:
     if arg == "-":
         return _HINT_NO_PROGRAM
-    return None if _is_plain_path(arg) else _HINT_EXPANDED_PATH.format(arg)
+    return None if _is_plain_path(arg, literal) else _HINT_EXPANDED_PATH.format(arg)
 
 
 def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
