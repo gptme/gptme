@@ -161,7 +161,6 @@ def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> None:
     """
     if not isinstance(mcp, dict):
         return
-    _drop_null_keys(mcp, _MCP_NULLABLE_KEYS)
     for key in ("enabled", "auto_start"):
         if key in mcp and not isinstance(mcp[key], bool):
             logger.warning(
@@ -1010,6 +1009,10 @@ class ProjectConfig:
     def from_dict(cls, config_data: dict, workspace: Path | None = None) -> Self:
         """Create a ProjectConfig instance from a dictionary. Warns about unknown keys."""
         # Before the presence record: a null declares nothing (it is omitted).
+        # Work on copies of the nested tables: the caller's dict keeps its nulls.
+        for section in ("mcp", "hooks"):
+            if isinstance(config_data.get(section), dict):
+                config_data[section] = dict(config_data[section])
         _drop_null_keys(config_data.get("mcp"), _MCP_NULLABLE_KEYS)
         # ``scripts`` is the only recognised ``hooks`` key, so a null there
         # declares nothing and keeps the inherited hooks, whatever unknown keys
