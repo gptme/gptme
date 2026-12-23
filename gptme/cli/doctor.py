@@ -682,11 +682,6 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
             "Usually provided by the poppler-utils package",
         ),
         (
-            "pandoc",
-            "Document converter - enables HTML→Markdown for browser tool",
-            "Install from https://pandoc.org/installing.html or your package manager",
-        ),
-        (
             "convert",
             "ImageMagick - image conversion for browser and computer tools",
             "Install ImageMagick from https://imagemagick.org",

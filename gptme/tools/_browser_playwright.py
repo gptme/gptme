@@ -3,8 +3,6 @@ import json
 import logging
 import os
 import re
-import shutil
-import subprocess
 import tempfile
 import time
 import urllib.parse
@@ -1547,38 +1545,11 @@ def screenshot_url(url: str, path: Path | str | None = None) -> Path:
     return path
 
 
-def html_to_markdown(html):
-    # check that pandoc is installed
-    if not shutil.which("pandoc"):
-        raise Exception("Pandoc is not installed. Needed for browsing.")
-
-    p = subprocess.Popen(
-        [
-            "pandoc",
-            "-f",
-            "html-native_divs-native_spans",
-            "-t",
-            "markdown-inline_code_attributes-fenced_code_attributes",
-            "--lua-filter",
-            str(Path(__file__).with_name("_browser_markdown.lua")),
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+def html_to_markdown(html: str) -> str:
     try:
-        stdout, stderr = p.communicate(input=html.encode(), timeout=30)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        p.communicate()
-        raise Exception("Pandoc timed out while converting HTML to markdown") from None
-
-    if p.returncode != 0:
-        raise Exception(
-            f"Pandoc returned error code {p.returncode}: "
-            f"{stderr.decode('utf-8', errors='replace')}"
-        )
-
-    # Reader options and the AST filter remove presentation noise before writing;
-    # global text rewrites would also corrupt fenced, indented and inline code.
-    return stdout.decode("utf-8", errors="replace")
+        from ._browser_markdown import convert
+    except ImportError as e:
+        raise RuntimeError(
+            f"{e}. It belongs to gptme's browser extra: install gptme[browser]."
+        ) from e
+    return convert(html)
