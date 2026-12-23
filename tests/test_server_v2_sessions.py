@@ -1392,7 +1392,10 @@ class TestInterruptEndpoint:
         )
         monkeypatch.setattr(
             "gptme.server.api_v2_sessions.Config.from_workspace",
-            lambda **_kwargs: MagicMock(get_env=MagicMock(return_value=None)),
+            lambda **_kwargs: MagicMock(
+                get_env=MagicMock(return_value=None),
+                get_plugin_config=MagicMock(return_value=([], None)),
+            ),
         )
 
         response = client.post(

@@ -3074,7 +3074,12 @@ def _create_conversation(
         discard_stranded_steers(logdir)
 
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
-        chat_config = ChatConfig.load_or_create(logdir, request_config)
+        try:
+            chat_config = ChatConfig.load_or_create(logdir, request_config)
+        except ValueError as exc:  # InvalidConfigError from the workspace gptme.toml
+            shutil.rmtree(logdir, ignore_errors=True)
+            _invalidate_conversations_cache()
+            return flask.jsonify({"error": str(exc)}), 400
 
         # Honor the TOOL_FORMAT env/config setting like the CLI does when the
         # request leaves it unset; persisted below so steps use the same format.
@@ -4760,7 +4765,10 @@ def api_conversation_config_patch(conversation_id: str):
                 )
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
-        config = Config.from_workspace(workspace=chat_config.workspace)
+        try:
+            config = Config.from_workspace(workspace=chat_config.workspace)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
         config.chat = chat_config
         set_config(config)
 

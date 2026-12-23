@@ -144,6 +144,12 @@ def require_workspace_exists(workspace: Path) -> None:
             "It may have been moved or deleted. Restore the directory, or update "
             "the conversation's workspace (chat.workspace in its config.toml)."
         )
+    if not workspace.is_dir():
+        raise NotADirectoryError(
+            f"Configured workspace is not a directory: {workspace}\n"
+            "Restore the directory, or update "
+            "the conversation's workspace (chat.workspace in its config.toml)."
+        )
 
 
 # Stand-in marking a saved value from_logdir removed (see ChatConfig._preserved).
@@ -369,6 +375,11 @@ class ChatConfig:
                     finite = False
                 if not finite:
                     raise ValueError(f"chat.{field_name} must be finite")
+                upper = 2.0 if field_name == "temperature" else 1.0
+                if val < 0.0 or val > upper:
+                    raise ValueError(
+                        f"chat.{field_name} must be in [0.0, {upper}], got {val}"
+                    )
         # Same for non-numeric scalars: a hand-edited `tools = "shell"` or
         # `model = 5` used to load as-is and then crash later (iterating the
         # string as tool names "s", "h", ...; AttributeError on an int model).

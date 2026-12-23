@@ -2127,7 +2127,7 @@ def step(
     # later workspace-relative operations crash the thread.
     try:
         require_workspace_exists(workspace)
-    except FileNotFoundError as e:
+    except (FileNotFoundError, NotADirectoryError) as e:
         ws_error_event: ErrorEvent = {"type": "error", "error": str(e)}
         _persist_generation_error(manager, session, str(e))
         SessionManager.add_event(conversation_id, ws_error_event)

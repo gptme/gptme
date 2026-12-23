@@ -19,7 +19,9 @@ from ..config import (
     load_user_config,
     set_config,
 )
+from ..config.chat import require_workspace_exists
 from ..config.models import MCP_SECRET_KEY_RE
+from ..config.user import InvalidConfigError
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
@@ -98,6 +100,58 @@ def _execution_config_error(
     return None
 
 
+def _load_execution_config(logdir: Path) -> ChatConfig | tuple[flask.Response, int]:
+    """Load saved config for execution, mapping config errors to 400."""
+    try:
+        chat_config = ChatConfig.load_or_create(logdir)
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    if error := _execution_config_error(chat_config):
+        return error
+    return chat_config
+
+
+def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
+    """Validate saved workspace, project config, and tools before spawning a step.
+
+    Runs without MCP discovery so it is fast and safe to call under the
+    conversation lock before reserving generation or discarding approvals.
+    """
+    try:
+        require_workspace_exists(chat_config.workspace)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    try:
+        Config.from_workspace(workspace=chat_config.workspace)
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    if error := _unknown_tool_error(chat_config):
+        return error
+    from ..tools._allowlist import is_tool_file_path
+    from ..tools.base import load_from_file
+
+    for entry in chat_config.tools or []:
+        if not is_tool_file_path(entry):
+            continue
+        try:
+            load_from_file(Path(entry).expanduser())
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
+        except Exception as exc:
+            return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+    return None
+
+
+def _load_step_config(logdir: Path) -> ChatConfig | tuple[flask.Response, int]:
+    """Load and pre-validate saved config for POST /step before reserving."""
+    chat_config = _load_execution_config(logdir)
+    if isinstance(chat_config, tuple):
+        return chat_config
+    if step_error := _step_config_error(chat_config):
+        return step_error
+    return chat_config
+
+
 def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
     """Set this request thread's config and initialize its tool registry.
 
@@ -106,7 +160,10 @@ def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     """
     from ..tools import init_tools
 
-    config = Config.from_workspace(workspace=chat_config.workspace)
+    try:
+        config = Config.from_workspace(workspace=chat_config.workspace)
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
     config.chat = chat_config
     set_config(config)
     try:
@@ -204,11 +261,14 @@ def _unknown_tool_error(
     if not candidates:
         return None
     previous = get_config()
-    config = (
-        Config(user=load_user_config(), project=None)
-        if fresh_workspace
-        else Config.from_workspace(workspace=chat_config.workspace)
-    )
+    try:
+        config = (
+            Config(user=load_user_config(), project=None)
+            if fresh_workspace
+            else Config.from_workspace(workspace=chat_config.workspace)
+        )
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
     config.chat = chat_config
     set_config(config)
     try:
