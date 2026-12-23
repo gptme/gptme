@@ -11,12 +11,19 @@ from gptme.cli.fatal_error import _format_fatal_error
 from gptme.llm import mark_llm_reply_origin, recovery
 
 
-def _sdk_error(base_url: str) -> openai.APIConnectionError:
+@pytest.fixture(autouse=True)
+def _no_proxy_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+
+
+def _sdk_error(base_url: str, *, trust_env: bool = False) -> openai.APIConnectionError:
     client = openai.OpenAI(
         api_key="sk-x",
         base_url=base_url,
         max_retries=0,
-        http_client=httpx2.Client(trust_env=False),
+        http_client=httpx2.Client(trust_env=trust_env),
     )
     with pytest.raises(openai.APIConnectionError) as exc:
         client.chat.completions.create(
@@ -60,6 +67,34 @@ def test_remote_host_gets_no_local_server_hint() -> None:
         recovery.describe_connection_failure(error)
         == "Could not connect to https://api.example.com (Name or service not known)"
     )
+
+
+def test_unreachable_proxy_is_named(
+    closed_port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The proxy is what refused, so the API host alone would mislead."""
+    monkeypatch.setenv("https_proxy", f"http://user:hunter2@127.0.0.1:{closed_port}")
+    message = _format_fatal_error(
+        _sdk_error("https://api.example.com/v1", trust_env=True)
+    )
+    assert message.startswith(
+        "Could not connect to https://api.example.com "
+        f"through the proxy http://127.0.0.1:{closed_port} ("
+    )
+    assert "hunter2" not in message
+    assert "local server" not in message
+
+
+def test_bypassed_proxy_is_not_blamed(
+    closed_port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("http_proxy", "http://proxy.example.com:3128")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    message = _format_fatal_error(
+        _sdk_error(f"http://127.0.0.1:{closed_port}/v1", trust_env=True)
+    )
+    assert "proxy" not in message
+    assert message.endswith("Is the local server running?")
 
 
 def test_other_errors_keep_their_own_message() -> None:

@@ -19,6 +19,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
+from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
 
 import httpx
 
@@ -424,12 +426,33 @@ def is_deterministic_request_error(error: BaseException) -> bool:
     return False
 
 
+def _netloc(host: str, port: int | None) -> str:
+    netloc = f"[{host}]" if ":" in host else host
+    return f"{netloc}:{port}" if port is not None else netloc
+
+
+def _environment_proxy(scheme: str, host: str) -> str | None:
+    """The proxy the HTTP client takes from the environment, without credentials."""
+    proxies = getproxies()
+    proxy = proxies.get(scheme) or proxies.get("all")
+    if not proxy or proxy_bypass(host):
+        return None
+    try:
+        parts = urlsplit(proxy if "://" in proxy else f"http://{proxy}")
+        if not parts.hostname:
+            return None
+        return f"{parts.scheme}://{_netloc(parts.hostname, parts.port)}"
+    except ValueError:  # e.g. a port that is not a number
+        return None
+
+
 def describe_connection_failure(error: BaseException) -> str | None:
     """Say which server could not be reached and why, or None for other errors.
 
     The SDKs report every failed connection as a bare "Connection error." and
     keep the reason in the cause chain. Only scheme, host and port of the URL
-    are named: the rest can carry credentials.
+    are named: the rest can carry credentials. Behind a proxy it is the proxy
+    that may be down, so that is named too.
     """
     if not any(c.__name__ == "APIConnectionError" for c in type(error).__mro__):
         return None
@@ -450,14 +473,14 @@ def describe_connection_failure(error: BaseException) -> str | None:
     if url is None or not url.host:
         return None
     host = str(url.host)
-    netloc = f"[{host}]" if ":" in host else host
-    if url.port is not None:
-        netloc += f":{url.port}"
+    proxy = _environment_proxy(url.scheme, host)
     reason = re.sub(r"^\[Errno -?\d+\] ", "", str(err)).strip()
-    text = f"Could not connect to {url.scheme}://{netloc}"
+    text = f"Could not connect to {url.scheme}://{_netloc(host, url.port)}"
+    if proxy:
+        text += f" through the proxy {proxy}"
     if reason:
         text += f" ({reason})"
-    if host in ("localhost", "127.0.0.1", "::1"):
+    if not proxy and host in ("localhost", "127.0.0.1", "::1"):
         text += ". Is the local server running?"
     return text
 
