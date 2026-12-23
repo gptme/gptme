@@ -614,7 +614,14 @@ _NAME_ONLY_COMMANDS = frozenset({"echo", "ls", "stat", "du", "tree", "which", "t
 # Options that make ``tree`` or ``du`` read a file and print its lines, as entries
 # or in error messages. The exemption above does not hold when one is present.
 _CONTENT_PRINTING_OPTIONS = frozenset(
-    {"--fromfile", "--fromtabfile", "--infofile", "--files0-from"}
+    {
+        "--fromfile",
+        "--fromtabfile",
+        "--infofile",
+        "--hintro",
+        "--houtro",
+        "--files0-from",
+    }
 )
 
 

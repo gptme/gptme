@@ -1772,6 +1772,11 @@ class TestSensitiveArgs:
             "tree --fromtabfile .env",
             "tree --infofile .env",
             "tree --infofile=.env",
+            # -H HTML output copies these files verbatim into the page.
+            "tree -H . --hintro=.env",
+            "tree -H . --hintro .env",
+            "tree -H . --houtro=deploy/server.pem",
+            "tree -H . --houtro prod.env.local",
             "du --files0-from=.env",
             "du --files0-from .env",
         ],
