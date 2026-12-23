@@ -697,3 +697,49 @@ def test_glob_with_many_matches_prompts(workspace, monkeypatch):
     assert assess_tool_risk(shell("cat *.py"), workspace) is not None
     (workspace / "c.py").write_text("x\n")
     assert assess_tool_risk(shell("cat *.py"), workspace) is None
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="ntpath separator semantics make the /root/ scenario POSIX-only",
+)
+def test_synthetic_home_spelling_exempt_at_home(monkeypatch):
+    # The synthetic "~" spelling maps onto the guardrails census; when it
+    # expands under the user's home, the broad system prefix that contains
+    # the home ("/root/" with HOME=/root) must stay exempted, mirroring the
+    # scanner's own container semantics.
+    from gptme.hooks.guardrails import _is_secret_path
+
+    monkeypatch.setenv("HOME", "/root")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/root")))
+    assert not _is_secret_path("/root/a.py", Path("/root"))
+    assert not _is_secret_path("/root/project/src/main.py", Path("/root"))
+    assert _is_secret_path("/root/.ssh/config", Path("/root"))
+    assert _is_secret_path("/root/.netrc", Path("/root"))
+    assert _is_secret_path("/root/server.pem", Path("/root"))
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="ntpath separator semantics make the /root/ scenario POSIX-only",
+)
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("a.py", False),
+        ("src/main.py", False),
+        ("README.md", False),
+        (".netrc", True),
+        (".ssh/config", True),
+        ("server.pem", True),
+    ],
+)
+def test_credential_check_when_home_is_root(tmp_path, monkeypatch, name, expected):
+    # Regression: with HOME=/root (containers), the synthetic "~/<name>"
+    # spelling expands under the "/root/" system prefix; ordinary workspace
+    # files must still auto-approve while listed names still prompt.
+    monkeypatch.setenv("HOME", "/root")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/root")))
+    root = (tmp_path / "ws").resolve()
+    root.mkdir()
+    assert _may_hold_credentials((root / name).resolve(), root) is expected

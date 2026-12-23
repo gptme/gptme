@@ -164,8 +164,13 @@ def _may_hold_credentials(path: Path, root: Path) -> bool:
     # the census lists (netrc, pypirc, .ssh, *.pem, id_rsa, …) refuses
     # auto-approval wherever it appears in the workspace, while ordinary
     # project files (src/main.py, .github/workflows/ci.yml) still approve.
+    # The synthetic "~" spelling is exempted at the user's home, mirroring
+    # the guardrails scanner's own container semantics: with HOME=/root the
+    # broad "/root/" system prefix would otherwise flag every synthetic
+    # spelling, while the workspace never contains the synthetic path, so
+    # exempting it there would not help.
     return any(
-        _is_secret_path("~/" + "/".join(parts[i:]), root) for i in range(len(parts))
+        _is_secret_path("~/" + "/".join(parts[i:]), Path.home()) for i in range(len(parts))
     )
 
 
