@@ -4490,7 +4490,15 @@ def api_conversation_config(conversation_id: str):
 # Chat fields a config PATCH applies whenever the key is present, including an
 # explicit null or the default value.
 _PATCH_RESETTABLE_CHAT_FIELDS = frozenset(
-    {"temperature", "top_p", "max_tokens", "tool_format", "stream", "interactive"}
+    {
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "tool_format",
+        "stream",
+        "interactive",
+        "watch_autowake",
+    }
 )
 
 
@@ -4854,14 +4862,26 @@ def api_conversation_config_patch(conversation_id: str):
         manager.write()
 
         _invalidate_conversations_cache()
-        return flask.jsonify(
-            {
-                "status": "ok",
-                "message": "Chat config updated",
-                "config": _conversation_config_response(chat_config, conversation_id),
-                "tools": [t.name for t in tools],
-            }
-        )
+        response_payload = {
+            "status": "ok",
+            "message": "Chat config updated",
+            "config": _conversation_config_response(chat_config, conversation_id),
+            "tools": [t.name for t in tools],
+        }
+
+    # Re-enabling watch_autowake or setting a model on an idle conversation
+    # should deliver events that were deferred under the previous config.
+    if chat_config.watch_autowake is not False:
+        try:
+            SessionManager.retry_deferred_watch_wakes(conversation_id)
+        except Exception:
+            logger.warning(
+                "Could not retry deferred watch wakes after config update for %s",
+                conversation_id,
+                exc_info=True,
+            )
+
+    return flask.jsonify(response_payload)
 
 
 @v2_api.route(

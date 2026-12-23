@@ -404,6 +404,15 @@ class ConversationSession(BaseSession):
             )
 
 
+def _config_toml_stat(logdir: Path) -> tuple[int, int, int, int] | None:
+    """Return a cheap stat signature for ``logdir/config.toml``, or None."""
+    try:
+        st = (logdir / "config.toml").stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+
+
 class SessionManager:
     """Manages conversation sessions.
 
@@ -434,6 +443,10 @@ class SessionManager:
     # watch-wake threads can resolve a model without Flask request context
     # or the notifying thread's ContextVar.
     _server_default_model_full: str | None = None
+    # Conversations whose last event wake deferred because config.toml was
+    # degraded/unreadable, mapped to that file's stat signature so the
+    # background monitor retries once config.toml changes on disk.
+    _degraded_event_wake_stats: dict[str, tuple[int, int, int, int] | None] = {}
 
     @classmethod
     def set_server_default_model(cls, model: str | None) -> None:
@@ -885,12 +898,20 @@ class SessionManager:
                     session.interrupted or session.shell_wake_stopped
                 ):
                     return False
-                config = ChatConfig.load_or_create(get_logs_dir() / conversation_id)
+                conv_logdir = get_logs_dir() / conversation_id
+                # Stat before loading: a repair that lands between the two
+                # then differs from the recorded signature and is retried.
+                config_stat = _config_toml_stat(conv_logdir)
+                config = ChatConfig.load_or_create(conv_logdir)
                 # Recovery defaults (degraded or unreadable config.toml) cannot
                 # run a step; defer before draining queued progress or mutating
                 # the log so events deliver once config.toml is repaired.
                 if config._degraded is True or config._logdir is None:
+                    with cls._lock:
+                        cls._degraded_event_wake_stats[conversation_id] = config_stat
                     return False
+                with cls._lock:
+                    cls._degraded_event_wake_stats.pop(conversation_id, None)
                 if config.watch_autowake is False:
                     return False
                 model = _resolve_watch_wake_model(config.model)
@@ -995,6 +1016,8 @@ class SessionManager:
                 requeue_watch_event(
                     logdir, watch_id, text, branch=branch, status=status
                 )
+        if len(failed_branches) < len(by_branch):
+            return
         # Only one result can be accepted here. Requeued items stay silent.
         queued = take_queued_completions(logdir, play_cues=False)
         if not queued:
@@ -1030,7 +1053,40 @@ class SessionManager:
             if delivered:
                 _play_completion_cue(status)
             else:
-                _completion_queue.put((logdir, *first))
+                with _completion_queue.mutex:
+                    _completion_queue.queue.appendleft((logdir, *first))
+                    _completion_queue.not_empty.notify()
+
+    @classmethod
+    def retry_repaired_config_wakes(cls) -> None:
+        """Retry deferred event wakes once a degraded config.toml changes on disk."""
+        from ..dirs import get_logs_dir
+
+        with cls._lock:
+            candidates = [
+                (cid, stat)
+                for cid, stat in cls._degraded_event_wake_stats.items()
+                if cid in cls._conversation_sessions
+            ]
+        if not candidates:
+            return
+        logs_dir = get_logs_dir()
+        for conversation_id, prev_stat in candidates:
+            curr_stat = _config_toml_stat(logs_dir / conversation_id)
+            if curr_stat == prev_stat:
+                continue
+            with cls._lock:
+                if cls._degraded_event_wake_stats.get(conversation_id) != prev_stat:
+                    continue
+                del cls._degraded_event_wake_stats[conversation_id]
+            try:
+                cls.retry_deferred_watch_wakes(conversation_id)
+            except Exception:
+                logger.warning(
+                    "Could not retry deferred wakes after config change for %s",
+                    conversation_id,
+                    exc_info=True,
+                )
 
     @classmethod
     def request_peer_wake(cls, conversation_id: str, *, branch: str = "main") -> bool:
@@ -1405,6 +1461,7 @@ class SessionManager:
             if conversation_id in cls._active_commands:
                 return
             cls._pending_continuations.pop(conversation_id, None)
+            cls._degraded_event_wake_stats.pop(conversation_id, None)
             from .session_cwd import clear_cwd
 
             clear_cwd(conversation_id)
