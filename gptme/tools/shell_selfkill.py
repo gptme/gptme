@@ -142,6 +142,24 @@ def _is_kill_word(word: str) -> bool:
     return word == "kill" or word.endswith("/kill")
 
 
+def _takes_next_word(option: str, valued: frozenset[str]) -> bool:
+    """Whether ``option`` consumes the following word as its value.
+
+    A grouped short option keeps its value letter last (``sudo -Ec staff``,
+    ``env -iu FOO``), so the next word is the value. If any text follows the
+    first value-taking letter the value is attached (``-uroot``, ``-cstaff``)
+    and the next word is the command, not a value.
+    """
+    if option in valued:
+        return True
+    if not option.startswith("-") or option.startswith("--"):
+        return False
+    for pos, letter in enumerate(option[1:], start=1):
+        if f"-{letter}" in valued:
+            return pos == len(option) - 1
+    return False
+
+
 def _strip_wrappers(words: list[str]) -> list[str]:
     """Drop leading ``command``/``sudo``/``timeout``... with their options and values."""
     while words and os.path.basename(words[0]) in _WRAPPERS:
@@ -149,7 +167,7 @@ def _strip_wrappers(words: list[str]) -> list[str]:
         valued = _WRAPPERS[wrapper]
         words = words[1:]
         while words and (words[0].startswith("-") or "=" in words[0]):
-            takes_value = words[0] in valued
+            takes_value = _takes_next_word(words[0], valued)
             words = words[1:]
             if takes_value and words:
                 words = words[1:]
