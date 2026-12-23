@@ -57,6 +57,10 @@ jobs:
           echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
 
       - name: First run without an API key
+        # Published 0.39.0 crashes `gptme --help` on Windows (cp1252, fixed in
+        # #6933). A PR cannot change what is on PyPI, so report it on PR runs;
+        # the nightly run fails until a release includes the fix.
+        continue-on-error: ${{ github.event_name == 'pull_request' && matrix.os == 'windows-latest' }}
         run: |
           set -x
           gptme --version
