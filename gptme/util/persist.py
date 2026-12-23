@@ -86,6 +86,11 @@ def _max_pushbacks() -> int:
         return DEFAULT_MAX_PUSHBACKS
 
 
+# The instruction's fixed wording, shared by the writer and the text matcher.
+_INSTRUCTION_OPEN = "<system>Persistence budget:"
+_INSTRUCTION_BODY = "re-read the original request"
+
+
 def pushback_marker() -> Message:
     """A compact stand-in with ``persist_pushback`` metadata, for tests.
 
@@ -101,7 +106,7 @@ def pushback_marker() -> Message:
 
     return Message(
         "system",
-        "Persistence budget: pushback recorded.",
+        f"{_INSTRUCTION_OPEN} pushback recorded; {_INSTRUCTION_BODY}.</system>",
         metadata={"persist_pushback": True},
     )
 
@@ -144,13 +149,17 @@ def _did_other_work(messages: list[Message]) -> bool:
 def _has_instruction_text(m: Message) -> bool:
     """Whether a prepared message carries the pushback instruction text.
 
-    Tool results are also system messages; one that merely prints
-    ``Persistence budget:`` is not a pushback, so require no ``call_id``.
+    Tool results are also system messages, and Markdown tool results carry no
+    ``call_id``. One that merely prints ``Persistence budget:`` is not a
+    pushback, so match the instruction's own wrapper and wording, which plain
+    tool output does not contain.
     """
+    content = m.content or ""
     return (
         m.role == "system"
         and m.call_id is None
-        and "Persistence budget:" in (m.content or "")
+        and _INSTRUCTION_OPEN in content
+        and _INSTRUCTION_BODY in content
     )
 
 
@@ -216,10 +225,10 @@ def early_complete_pushback(
 
     return Message(
         "system",
-        "<system>Persistence budget: "
+        f"{_INSTRUCTION_OPEN} "
         f"{clock.format_duration(remaining)} of {clock.format_duration(budget)} "
         "remains, so the session is not ending yet. "
-        "Before calling complete again, re-read the original request and check "
+        f"Before calling complete again, {_INSTRUCTION_BODY} and check "
         "each requirement against the actual state (run the tests, read the "
         "diff, look for untested edge cases). Use the remaining time to "
         "improve the result. If you have verified that nothing is left, say "

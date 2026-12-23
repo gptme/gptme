@@ -545,6 +545,32 @@ def test_tool_output_does_not_suppress_the_pushback_yield(tmp_path, monkeypatch)
     assert "re-read the original request" in out[0].content
 
 
+def test_markdown_tool_output_does_not_suppress_the_pushback_yield(
+    tmp_path, monkeypatch
+):
+    """A Markdown tool result has no ``call_id`` but is still not the instruction.
+
+    The same reply prints ``Persistence budget:`` through a Markdown tool and
+    calls ``complete``; the hook must still yield the real instruction.
+    """
+    monkeypatch.setenv("GPTME_PERSIST", "2h")
+    messages = [
+        _m("user", "task"),
+        _m(
+            "assistant",
+            "Checking.\n```markdown\nPersistence budget: 2h\n```\n" + COMPLETE,
+            1,
+        ),
+        Message("system", "Persistence budget: 2h", timestamp=_at(1)),
+    ]
+    out = _run_hook(
+        messages, 1, monkeypatch, manager=_manager(tmp_path / "owner", messages)
+    )
+    assert len(out) == 1
+    assert isinstance(out[0], Message)
+    assert "re-read the original request" in out[0].content
+
+
 def test_no_owning_log_means_no_pushback(monkeypatch):
     """Without a log to record markers in the cap could never fire: fail open."""
     from gptme.logmanager import LogManager
