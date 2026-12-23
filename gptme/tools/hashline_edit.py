@@ -399,9 +399,11 @@ _RE_C_SPAN_NOISE = re.compile(
     r"|`(?:\\.|[^`\\\n])*`"  # single-line template literal
     r"|//.*"  # line comment
     r"|/\*.*?\*/"  # single-line block comment
-    # Multi-line block comment. The opener must not follow a word or path
-    # character, so shell globs such as `dir/*` or `${dir}/*` do not start one.
-    r"|(?<![^\s{;(),=])/\*(?s:.*?)\*/"
+    # Multi-line block comment. The opener must start its line or follow one of
+    # `{;(),=` (spaces allowed between), so shell globs such as `dir/*`,
+    # `${dir}/*` or an argument `ls /*` do not start one, even when a later
+    # line holds a `*/` glob.
+    r"|(?<![^\n{;(),=])[ \t]*/\*(?s:.*?)\*/"
 )
 
 
