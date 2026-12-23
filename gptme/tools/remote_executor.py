@@ -383,7 +383,9 @@ class _Sessions:
         with self._lock:
             shell = self._shells.pop(session, None)
             kernel = self._kernels.pop(session, None)
-            self._session_locks.pop(session, None)
+            # Keep the session lock: a request already waiting on it would
+            # otherwise run beside one that takes a fresh lock for the same
+            # session, and two commands would share one shell's pipes.
         if shell is not None:
             try:
                 shell.close()
@@ -482,9 +484,12 @@ class _Executor:
         root (it is a seed check, not a sandbox). For an existing shell the
         request cwd is only that seed and the shell's live directory wins, so
         validating it here would lock the session out of every later call after
-        ``cd /tmp``. Python runs in the request cwd, so it is always checked.
+        ``cd /tmp``. Python runs in the request cwd, so it is checked, except
+        for the directory this session's own shell reported: the client sends
+        that after a ``cd``, and rejecting it would lock Python out the same way.
         """
-        if op == "shell" and (live := self.sessions.shell_cwd(session)) is not None:
+        live = self.sessions.shell_cwd(session)
+        if live is not None and (op == "shell" or (op == "python" and cwd == live)):
             return live
         return self._check_cwd(cwd)
 

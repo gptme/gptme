@@ -175,6 +175,45 @@ def test_workspace_root_enforced(tmp_path):
         ex._check_cwd("relative")
 
 
+def test_python_accepts_the_cwd_its_own_shell_reported(tmp_path):
+    """After an approved ``cd`` outside the root, Python is sent that cwd.
+
+    The client sends ``ShellResult.cwd`` for the next Python cell. The shell is
+    allowed to leave the workspace root, so refusing that directory would lock
+    Python out until the model happened to ``cd`` back.
+    """
+    from gptme.tools.remote_executor import _Executor
+
+    root = (tmp_path / "ws").resolve()
+    outside = (tmp_path / "elsewhere").resolve()
+    root.mkdir()
+    outside.mkdir()
+    ex = _Executor(root)
+    try:
+        shell = ex.sessions.shell("s", str(root))
+        shell.run(f"cd {outside}")
+        live = str(shell.get_cwd())
+        assert live == str(outside)
+        assert ex._request_cwd("s", "python", live) == live
+        # Only the directory this session's shell reported is exempt.
+        with pytest.raises(ValueError, match="outside executor workspace root"):
+            ex._request_cwd("s", "python", "/etc")
+        with pytest.raises(ValueError, match="outside executor workspace root"):
+            ex._request_cwd("other-session", "python", live)
+    finally:
+        ex.sessions.close_all()
+
+
+def test_close_session_keeps_the_lock_a_waiting_request_holds(tmp_path):
+    """A request queued on the old lock must not run beside a fresh one."""
+    from gptme.tools.remote_executor import _Sessions
+
+    sessions = _Sessions()
+    queued = sessions.session_lock("s")
+    sessions.close_session("s")
+    assert sessions.session_lock("s") is queued
+
+
 def test_unreachable_executor_reports_error(tmp_path):
     client = RemoteExecutor(tmp_path / "nope.sock")
     with pytest.raises(RemoteExecutorError):

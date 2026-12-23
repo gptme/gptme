@@ -1410,11 +1410,20 @@ class SessionManager:
             backend = detach_backend(conversation_id)
             shell = detach_conversation_ipython(conversation_id)
 
-            # Remote state is addressed by conversation id, not a detached
-            # object. Keep reconnect excluded until its close has completed.
-            from ..tools.remote_executor import release_remote_session
+        # Remote state is addressed by conversation id, not a detached object,
+        # so a reconnect's steps must not overtake its close. They hold the
+        # conversation lock; the close is a socket call that can take tens of
+        # seconds against a hung executor, so it must not hold ``_lock``.
+        from ..tools.remote_executor import release_remote_session
 
-            release_remote_session(conversation_id)
+        with cls.conversation_lock(conversation_id):
+            with cls._lock:
+                idle = (
+                    conversation_id not in cls._conversation_sessions
+                    and conversation_id not in cls._active_commands
+                )
+            if idle:
+                release_remote_session(conversation_id)
 
         # Closing IPython can join a history writer. Keep that outside _lock,
         # and close only the detached object, never a reconnect's replacement.

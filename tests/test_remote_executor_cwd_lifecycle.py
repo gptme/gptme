@@ -97,17 +97,18 @@ def test_remote_cd_is_published_for_the_next_server_worker(
         SessionManager.remove_session(session.id)
 
 
-def test_reconnect_cannot_overtake_remote_state_release(
+def test_remote_state_release_blocks_only_its_own_conversation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from gptme.server.session_models import ConversationSession, SessionManager
+    from gptme.server.session_models import SessionManager
     from gptme.tools import remote_executor
 
     conversation = "remote-cleanup-reconnect"
+    other = "remote-cleanup-bystander"
     closing = threading.Event()
     allow_close = threading.Event()
-    reconnected = threading.Event()
-    replacements: list[ConversationSession] = []
+    stepped = threading.Event()
+    other_created = threading.Event()
     errors: list[BaseException] = []
     monkeypatch.setattr("gptme.server.session_models.trigger_hook", lambda *a, **kw: [])
 
@@ -125,27 +126,39 @@ def test_reconnect_cannot_overtake_remote_state_release(
         except BaseException as exc:
             errors.append(exc)
 
-    def reconnect() -> None:
-        replacements.append(SessionManager.create_session(conversation))
-        reconnected.set()
+    def step_after_reconnect() -> None:
+        # A reconnect's steps take the conversation lock, like api_v2_sessions.
+        SessionManager.create_session(conversation)
+        with SessionManager.conversation_lock(conversation):
+            stepped.set()
+
+    def bystander() -> None:
+        SessionManager.create_session(other)
+        other_created.set()
 
     cleanup = threading.Thread(target=remove)
-    replacement = threading.Thread(target=reconnect)
+    replacement = threading.Thread(target=step_after_reconnect)
+    unrelated = threading.Thread(target=bystander)
     cleanup.start()
     try:
         assert closing.wait(5)
         replacement.start()
-        assert not reconnected.wait(0.3), "reconnect overtook a delayed close_session"
+        unrelated.start()
+        # A hung executor must not stall SessionManager for other conversations.
+        assert other_created.wait(2), "close_session held the process-wide lock"
+        assert not stepped.wait(0.3), "a reconnect step overtook close_session"
     finally:
         allow_close.set()
         cleanup.join(5)
-        if replacement.ident is not None:
-            replacement.join(5)
+        for thread in (replacement, unrelated):
+            if thread.ident is not None:
+                thread.join(5)
         monkeypatch.setattr(
             remote_executor, "release_remote_session", lambda session: None
         )
-        for session in replacements:
-            SessionManager.remove_session(session.id)
+        for name in (conversation, other):
+            for session in SessionManager.get_sessions_for_conversation(name):
+                SessionManager.remove_session(session.id)
     assert not cleanup.is_alive() and not replacement.is_alive()
     assert errors == []
-    assert reconnected.is_set()
+    assert stepped.is_set()
