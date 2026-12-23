@@ -132,7 +132,9 @@ _WRAPPERS: dict[str, frozenset[str]] = {
         | {"--auth-type", "--login-class"}
     ),
     "nohup": frozenset(),
-    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "env": frozenset(
+        {"-u", "-C", "-S", "-a", "--unset", "--chdir", "--split-string", "--argv0"}
+    ),
     "time": frozenset({"-f", "-o", "--format", "--output"}),
     "nice": frozenset({"-n", "--adjustment"}),
     "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
@@ -223,7 +225,7 @@ def _env_split_string(option: str) -> tuple[bool, str | None]:
     if not option.startswith("-") or option.startswith("--"):
         return False, None
     for pos, letter in enumerate(option[1:], start=1):
-        if letter in "uC":  # another value-taking letter came first
+        if letter in "uCa":  # another value-taking letter came first
             return False, None
         if letter == "S":
             return True, option[pos + 1 :] or None

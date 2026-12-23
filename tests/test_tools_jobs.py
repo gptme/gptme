@@ -210,6 +210,9 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "sudo -Euroot kill 2",
         "sudo -cstaff kill 2",
         # `env -S` re-splits its value into the command line it runs (gptme#6829).
+        "env -a foo kill 2",  # `-a` takes a value; kill is the command
+        "env --argv0 foo kill 2",
+        "env -aSx kill 2",  # `-a` takes the attached `Sx`
         "env -S 'kill 2'",
         "env -S 'nice -n 5' kill 2",
         "env -Skill 2",
