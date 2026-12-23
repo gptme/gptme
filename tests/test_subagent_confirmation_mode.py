@@ -20,6 +20,7 @@ from gptme.hooks import (
 from gptme.hooks.confirm import (
     SUBAGENT_FAIL_CLOSED_HOOK,
     SUBAGENT_REQUIRE_CONFIRMATION_ENV,
+    ConfirmAction,
     ConfirmationResult,
     get_confirmation,
     record_chat_confirmation_mode,
@@ -439,18 +440,9 @@ def test_chat_py_stays_under_line_limit():
     assert len(chat_py.read_text().splitlines()) < 2000
 
 
-def _skip_with(message):
+def _skip_with(result: ConfirmationResult):
     def fake(*args, **kwargs):
-        return (
-            ConfirmationResult.skip(message)
-            if message
-            else ConfirmationResult(
-                action=__import__(
-                    "gptme.hooks.confirm", fromlist=["ConfirmAction"]
-                ).ConfirmAction.SKIP,
-                message=None,
-            )
-        )
+        return result
 
     return fake
 
@@ -460,16 +452,27 @@ def test_ipython_skip_preserves_confirmation_message(monkeypatch):
     from gptme.tools import python as python_tool
 
     reason = "Skipped ipython: this call requires confirmation"
-    monkeypatch.setattr(python_tool, "get_confirmation", _skip_with(reason))
+    monkeypatch.setattr(
+        python_tool, "get_confirmation", _skip_with(ConfirmationResult.skip(reason))
+    )
     msgs = list(python_tool.execute_python("print(1)", [], None))
     assert [m.content for m in msgs] == [reason, DECLINED_CONTENT]
 
 
-def test_ipython_skip_without_message_is_unchanged(monkeypatch):
+GENERIC_SKIPS = [
+    ConfirmationResult.skip(),  # default message "Operation skipped"
+    ConfirmationResult.skip("Declined by user"),  # boolean False hook return
+    ConfirmationResult(action=ConfirmAction.SKIP, message=None),
+    ConfirmationResult.skip("Execution declined by user"),
+]
+
+
+@pytest.mark.parametrize("result", GENERIC_SKIPS)
+def test_ipython_generic_decline_is_unchanged(monkeypatch, result):
     from gptme.constants import DECLINED_CONTENT
     from gptme.tools import python as python_tool
 
-    monkeypatch.setattr(python_tool, "get_confirmation", _skip_with(None))
+    monkeypatch.setattr(python_tool, "get_confirmation", _skip_with(result))
     msgs = list(python_tool.execute_python("print(1)", [], None))
     assert [m.content for m in msgs] == [DECLINED_CONTENT]
 
@@ -496,18 +499,21 @@ def test_direct_call_skip_preserves_confirmation_message(monkeypatch):
     from gptme.tools import _direct_call
 
     reason = "Skipped webby6729: this call requires confirmation"
-    monkeypatch.setattr(_direct_call, "get_confirmation", _skip_with(reason))
+    monkeypatch.setattr(
+        _direct_call, "get_confirmation", _skip_with(ConfirmationResult.skip(reason))
+    )
     tool = _direct_tool()
     assert tool.execute is not None
     msgs = list(tool.execute('fetch("u")', [], None))
     assert [m.content for m in msgs] == [reason, DECLINED_CONTENT]
 
 
-def test_direct_call_skip_without_message_is_unchanged(monkeypatch):
+@pytest.mark.parametrize("result", GENERIC_SKIPS)
+def test_direct_call_generic_decline_is_unchanged(monkeypatch, result):
     from gptme.constants import DECLINED_CONTENT
     from gptme.tools import _direct_call
 
-    monkeypatch.setattr(_direct_call, "get_confirmation", _skip_with(None))
+    monkeypatch.setattr(_direct_call, "get_confirmation", _skip_with(result))
     tool = _direct_tool()
     assert tool.execute is not None
     msgs = list(tool.execute('fetch("u")', [], None))

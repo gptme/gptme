@@ -203,6 +203,26 @@ def approved_by_human(result: ConfirmationResult) -> bool:
     return result.human or (tool_use is not None and tool_use._human_approved)
 
 
+_GENERIC_SKIP_MESSAGES = frozenset({"Operation skipped", "Declined by user"})
+
+
+def skip_reason(result: ConfirmationResult) -> str | None:
+    """Return a skip's custom explanation, or None for a generic decline.
+
+    ConfirmationResult.skip() fills an omitted message with "Operation
+    skipped", and get_confirmation() maps a boolean False hook return to
+    "Declined by user". Those, and DECLINED_CONTENT itself, say nothing beyond
+    the decline, so callers that already report the decline should not repeat
+    them.
+    """
+    from ..constants import DECLINED_CONTENT
+
+    message = (result.message or "").strip()
+    if not message or message in _GENERIC_SKIP_MESSAGES or message == DECLINED_CONTENT:
+        return None
+    return message
+
+
 def get_confirmation(
     tool_use: "ToolUse | None" = None,
     preview: str | None = None,

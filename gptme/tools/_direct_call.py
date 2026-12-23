@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..constants import DECLINED_CONTENT
 from ..hooks import ConfirmAction, get_confirmation
+from ..hooks.confirm import skip_reason
 from ..message import Message
 from ..util.context import md_codeblock
 from .base import Parameter, ToolFunction, ToolSpec, ToolUse
@@ -202,11 +203,11 @@ def make_direct_call_tool(tool: ToolSpec) -> ToolSpec:
 
         confirm = get_confirmation()
         if confirm.action != ConfirmAction.CONFIRM:
-            # Keep the reason a hook gave for skipping (e.g. a subagent that
+            # Keep a custom reason a hook gave for skipping (e.g. a subagent that
             # cannot ask for confirmation), ahead of the DECLINED_CONTENT marker
             # the chat loop and TUI match exactly to stop the turn (#6729).
-            if confirm.message:
-                yield Message("system", confirm.message)
+            if reason := skip_reason(confirm):
+                yield Message("system", reason)
             yield Message("system", DECLINED_CONTENT)
             return
         yield from _run(tf, call_args, call_kwargs)
