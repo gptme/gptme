@@ -3,7 +3,8 @@
 ``check()`` runs every registered rule against a shell command line and returns
 a :class:`Decision`. The rules are guards against common mistakes, not a sandbox.
 
-This package must stay import-light (stdlib plus its own modules): external
+This package must stay import-light (stdlib, its own modules, and the
+tree-sitter bash grammar, a gptme dependency that is loaded lazily): external
 harnesses run it once per tool call. Do not import ``gptme.tools``,
 ``gptme.message`` or anything that reaches the LLM stack.
 

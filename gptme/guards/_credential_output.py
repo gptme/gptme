@@ -32,8 +32,13 @@ from ._credential_shells import (
     fish_command_words,
     fish_set_prints,
 )
+from ._credential_source import (
+    herestring_reason,
+    source_operand_index,
+    source_procsub_reason,
+)
 from ._credential_sudo import without_sudo_assignments
-from ._credential_words import _glued_descriptors, _hoisted_words, _split_words
+from ._credential_words import _hoisted_words, _split_words
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -1141,7 +1146,8 @@ def _runs_stdin_as_code(words: list[str]) -> bool:
     if name in _SHELLS:
         return _shell_options(name, args)[2] is True
     if words[0] in {"source", "."}:  # `PurePosixPath(".").name` is empty
-        return bool(args) and _is_stdin_operand(args[0])
+        operand = source_operand_index(args)
+        return any(map(_is_stdin_operand, args[operand : operand + 1]))
     if name in {"sudo", "doas"}:
         # Still wrapped, so there is no command: `-s`/`-i` start a shell.
         shell_flags = {"s", "i"} if name == "sudo" else {"s"}
@@ -1755,51 +1761,9 @@ def _parallel_may_print(words: list[str]) -> bool:
     return "parallel" in names and bool({"echo", "printf"} & names)
 
 
-def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None:
-    """Check shell code fed to a shell through a here-string (`bash <<< 'env'`)."""
-    if not words or PurePosixPath(words[0]).name not in _SHELLS:
-        return None
-    shell = PurePosixPath(words[0]).name
-    # Rebuild argv from the name and argument fields (node.text also carries
-    # the redirect), then unwrap wrappers so `sudo bash -s <<< env` is read as
-    # bash's own options rather than sudo's.
-    raw: list[str] = []
-    name = node.child_by_field_name("name")
-    if name is not None:
-        try:
-            raw.extend(shlex.split((name.text or b"").decode()))
-        except ValueError:
-            return None
-    glued = _glued_descriptors(node)
-    for child in node.children_by_field_name("argument"):
-        if (child.start_byte, child.end_byte) in glued:
-            continue
-        try:
-            raw.extend(shlex.split((child.text or b"").decode()))
-        except ValueError:
-            return None
-    unwrapped = _unwrap(raw)
-    if not unwrapped or PurePosixPath(unwrapped[0]).name != shell:
-        return None
-    # A here-string is shell code only when stdin supplies the code. With `-c`
-    # or a script operand it is ordinary stdin data, like a heredoc there.
-    if not _shell_options(shell, unwrapped[1:])[2]:
-        return None
-    for child in node.named_children:
-        if child.type != "herestring_redirect":
-            continue
-        for value in child.named_children:
-            text = (value.text or b"").decode()
-            try:
-                code = " ".join(shlex.split(text))
-            except ValueError:
-                code = text
-            if reason := credential_output_reason(code, depth + 1, shell=shell):
-                return reason
-    return None
-
-
-def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
+def _herestring_raw_reason(
+    node: "Node", depth: int, shell: str, code_depth: int | None = None
+) -> str | None:
     """Detect here-string shell code when the parser dropped the `<<<` operator.
 
     Only called for a redirected_statement whose body is a shell reading stdin,
@@ -1823,7 +1787,11 @@ def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
         parts = operand.split()
     if not parts:
         return None
-    return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
+    # `code_depth` lets a `source` reader judge the recovered operand at the
+    # enclosing depth, where the depth-gated top-level rules still apply.
+    return credential_output_reason(
+        " ".join(parts), depth + 1 if code_depth is None else code_depth, shell=shell
+    )
 
 
 @budgeted_reading(_BUDGET_REASON)
@@ -1939,8 +1907,10 @@ def credential_output_reason(
                 return reason
             span = (node.start_byte, node.end_byte, node.type)
             if span not in herestring_overridden:
-                if reason := _herestring_reason(node, words, depth):
+                if reason := herestring_reason(node, words, depth, shell):
                     return reason
+            if reason := source_procsub_reason(node, words, depth, shell):
+                return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
             body_piped = piped or (body is not None and last_command_piped(body))
@@ -1961,39 +1931,52 @@ def credential_output_reason(
                 reason := captured_redirect_reason(node, raw_words, body_piped)
             ):
                 return reason
+            # `source`/`.` runs its stdin in the current shell, so it is judged
+            # under the enclosing `shell` and at the enclosing depth; a child
+            # shell only governs itself, so its stdin is nested code.
+            child_shell, stdin_code, sourced = shell, False, False
             if words and PurePosixPath(words[0]).name in _SHELLS:
                 child_shell = PurePosixPath(words[0]).name
-                _, _, stdin_code = _shell_options(child_shell, words[1:])
-                if stdin_code:
-                    if reason := captured_redirect_reason(node, words, body_piped):
-                        return reason
-                    # A child shell only governs its own code. Reassigning the
-                    # enclosing `shell` would re-check earlier siblings under
-                    # the wrong shell: `zsh -c 'typeset TOKEN; bash <<EOF...'`
-                    # must still apply zsh's named-value printing rule.
-                    for redirect in node.named_children:
-                        for child in redirect.named_children:
-                            if child.type == "heredoc_body":
-                                if reason := credential_output_reason(
-                                    (child.text or b"").decode(),
-                                    depth + 1,
-                                    shell=child_shell,
-                                ):
-                                    return reason
-                    # Several here-strings feeding one shell: bash applies the
-                    # last, so an earlier operand the parser did surface is
-                    # overridden and must not decide on its own. Let the raw
-                    # recovery below judge the last operand instead.
-                    if len(_herestring_offsets(node)) > 1 and body is not None:
-                        herestring_overridden.add(
-                            (body.start_byte, body.end_byte, body.type)
-                        )
-                    # tree-sitter-bash drops the `<<<` operator when it follows
-                    # another redirect: `bash 2>&1 <<< env` parses as an ERROR
-                    # plus a plain file_redirect, so the here-string never
-                    # appears as a herestring_redirect node. Recover the operand
-                    # from the raw statement text instead.
-                    if reason := _herestring_raw_reason(node, depth, shell=child_shell):
-                        return reason
+                stdin_code = bool(_shell_options(child_shell, words[1:])[2])
+            elif words and words[0] in {"source", "."}:
+                stdin_code = _runs_stdin_as_code(words)
+                sourced = stdin_code
+            # Depth-gated rules (top-level zsh `typeset NAME`, top-level `echo`
+            # escape decoding) must apply to text a `source` reads at top
+            # level, or a heredoc bypasses the here-string checks.
+            code_depth = depth if sourced else depth + 1
+            if stdin_code:
+                if reason := captured_redirect_reason(node, words, body_piped):
+                    return reason
+                # A child shell only governs its own code. Reassigning the
+                # enclosing `shell` would re-check earlier siblings under
+                # the wrong shell: `zsh -c 'typeset TOKEN; bash <<EOF...'`
+                # must still apply zsh's named-value printing rule.
+                for redirect in node.named_children:
+                    for child in redirect.named_children:
+                        if child.type == "heredoc_body":
+                            if reason := credential_output_reason(
+                                (child.text or b"").decode(),
+                                code_depth,
+                                shell=child_shell,
+                            ):
+                                return reason
+                # Several here-strings feeding one shell: bash applies the
+                # last, so an earlier operand the parser did surface is
+                # overridden and must not decide on its own. Let the raw
+                # recovery below judge the last operand instead.
+                if len(_herestring_offsets(node)) > 1 and body is not None:
+                    herestring_overridden.add(
+                        (body.start_byte, body.end_byte, body.type)
+                    )
+                # tree-sitter-bash drops the `<<<` operator when it follows
+                # another redirect: `bash 2>&1 <<< env` parses as an ERROR
+                # plus a plain file_redirect, so the here-string never
+                # appears as a herestring_redirect node. Recover the operand
+                # from the raw statement text instead.
+                if reason := _herestring_raw_reason(
+                    node, depth, shell=child_shell, code_depth=code_depth
+                ):
+                    return reason
         pending.extend(_child_stdin(node, piped))
     return None

@@ -46,6 +46,11 @@ ALLOWED = [
     "grep -n 'TODO$' src/x.py 2>/dev/null",
     'grep "^foo$" log > out',
     r"IFS=$'\n' read -r a < f",
+    # Sourced producer output is one script, not one command per argument.
+    "source <(echo export FOO=1)",
+    ". <(echo export FOO=1)",
+    "source -- <(echo -n export FOO=1)",
+    "source <(printf '%s %s\\n' export FOO=1)",
 ]
 
 

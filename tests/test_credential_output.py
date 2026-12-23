@@ -1008,6 +1008,11 @@ def test_strict_wrapper_parsing_allows(command):
         "echo hi && bash 0<<EOF\nenv\nEOF\necho done",
         "echo env | source /dev/stdin",
         "echo env | . /dev/stdin",
+        # `--` ends source's options; the next word is still the script.
+        "echo printenv | source -- /dev/stdin",
+        "echo printenv | . -- /dev/stdin",
+        "echo printenv | command source -- /dev/stdin",
+        "echo printenv | builtin source -- /dev/stdin",
     ],
 )
 def test_shell_reading_code_from_pipe_is_refused(command):
@@ -1030,6 +1035,7 @@ def test_shell_reading_code_from_pipe_is_refused(command):
         "echo pw | sudo -S true",
         "echo hi | sudo -l",
         "echo hi | bash --version",
+        "echo hi | source -- ./env.sh",
         "bash < cmds.sh",
         "echo hi | bash < cmds.sh",
         "echo hi | bash 0< cmds.sh",

@@ -24,15 +24,18 @@ Rules
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
        ``--body-file``.
+   * - ``credential-output``
+     - Commands that would print credentials, such as environment dumps
+       (``env``, ``printenv``) and shell tracing.
 
 Inside gptme
 ------------
 
 These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
 ``GPTME_GUARDRAILS`` selects ``shadow`` (default, log only), ``enforce`` or
-``off``. gptme also applies its destructive-command, secret-path and
-credential-output rules. Those are **not yet** part of ``gptme.guards``, so
-other harnesses do not get them.
+``off``. gptme also applies its destructive-command and secret-path rules.
+Those are **not yet** part of ``gptme.guards``, so other harnesses do not get
+them.
 
 Other harnesses
 ---------------

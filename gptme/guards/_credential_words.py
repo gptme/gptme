@@ -161,6 +161,26 @@ def _double_quoted_contents(node: "Node") -> list["Node"]:
     return found
 
 
+def split_node_text(node: "Node") -> list[str]:
+    """`shlex.split` of one argument node, reading `$'...'` words as bash does.
+
+    Raises ValueError for text that will not split (an unterminated quote, or a
+    `$'..'` word whose decoding we refuse to emulate); callers fail closed.
+    """
+    # shlex keeps the `$` and the quotes of `$'printenv'` (one word, `$printenv`),
+    # so spell each `$'...'` out as the word bash makes of it before splitting.
+    try:
+        edits = ansi_c_edits(node, [], node.start_byte)
+    except _UnsplittableWord as exc:
+        raise ValueError(str(exc)) from exc
+    raw = node.text or b""
+    for start, end, replacement in sorted(edits, reverse=True):
+        raw = (
+            raw[: start - node.start_byte] + replacement + raw[end - node.start_byte :]
+        )
+    return shlex.split(raw.decode())
+
+
 _ANSI_C_ESCAPES = {
     "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
     "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
@@ -205,7 +225,7 @@ def _decode_ansi_c(body: str) -> str:
 
 
 def _ansi_c_nodes(node: "Node") -> list["Node"]:
-    found, pending = [], list(node.children)
+    found, pending = [], [node]
     while pending:
         child = pending.pop()
         if child.type == "ansi_c_string":

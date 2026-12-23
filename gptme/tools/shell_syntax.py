@@ -11,11 +11,6 @@ import os
 import re
 import shutil
 import subprocess
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    pass
-
 
 from ..guards._bash_parse import _parse_bash
 
