@@ -198,6 +198,17 @@ def _takes_next_word(option: str, valued: frozenset[str]) -> bool:
     return False
 
 
+# Escapes `env -S` turns into another character; `\_` is a space inside quotes.
+_ENV_SPLIT_ESCAPES = {
+    "_": " ",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
+
+
 def _env_split_string(option: str) -> tuple[bool, str | None]:
     """Whether an ``env`` option is ``-S``/``--split-string``, and its attached value.
 
@@ -220,17 +231,53 @@ def _env_split_string(option: str) -> tuple[bool, str | None]:
 
 
 def _split_words(value: str) -> list[str]:
-    """Words ``env -S`` would run, approximated with shell word splitting.
+    """Split a string the way GNU ``env -S`` does.
 
-    ``env`` also reads ``\\_`` as a separator and ``\\c`` as the end of the string.
-    Both become a space, so text after a ``\\c`` stays visible: that can over-refuse
-    a command ``env`` would never run, but cannot hide a ``kill`` behind a quote.
+    Close to shell splitting, with differences that decide which word runs:
+    ``\\_`` separates words outside quotes, ``\\c`` drops the rest of the string,
+    and ``#`` starts a comment only at the start of a word. ``${VAR}`` is kept as
+    source text. An invalid string makes ``env`` exit with an error.
     """
-    value = value.replace("\\_", " ").replace("\\c", " ")
-    try:
-        return shlex.split(value)
-    except ValueError:
-        return value.split()
+    words: list[str] = []
+    word: str | None = None  # None between words, so `''` is still a word
+    quote = ""
+    i = 0
+    while i < len(value):
+        ch = value[i]
+        i += 1
+        if ch == "\\" and i < len(value):
+            escaped = value[i]
+            if quote == "'" and escaped not in "\\'":
+                word = (word or "") + ch  # literal backslash
+                continue
+            i += 1
+            if not quote and escaped == "c":
+                break
+            if not quote and escaped == "_":
+                if word is not None:
+                    words.append(word)
+                word = None
+                continue
+            word = (word or "") + _ENV_SPLIT_ESCAPES.get(escaped, escaped)
+        elif quote:
+            if ch == quote:
+                quote = ""
+            else:
+                word = (word or "") + ch
+        elif ch in "'\"":
+            quote = ch
+            word = word or ""
+        elif ch in " \t\n\v\f\r":
+            if word is not None:
+                words.append(word)
+            word = None
+        elif ch == "#" and word is None:
+            break
+        else:
+            word = (word or "") + ch
+    if word is not None:
+        words.append(word)
+    return words
 
 
 def _strip_wrappers(words: list[str]) -> list[str]:
