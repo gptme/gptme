@@ -346,6 +346,16 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "env -S 'kill -0 --signal' 9 2",
         "env '-Skill -0' --signal 9 2",
         "command env -S 'kill -0 --signal' 9 2",
+        # POSIXLY_CORRECT stops getopt at the first target: the tail is operands
+        # and the binary sends TERM. Never read a trailing -s 0 as a probe.
+        "/bin/kill 2 -s 0",
+        "/bin/kill -0 2 -s 0",
+        # util-linux --timeout MS SIGNAL sends a follow-up signal; procps -q
+        # takes a value that can be `--`.
+        "/usr/bin/kill -0 --timeout 1 KILL 2",
+        "/bin/kill -0 -q -- --signal 9 2",
+        "/bin/kill -0 --queue -- --signal 9 2",
+        "/bin/kill -0 --qu -- --signal 9 2",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
@@ -407,6 +417,8 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "/bin/kill -s 0 --signal 0 2",
         "/bin/kill -0 -- --signal 9 2",  # `--` ends option parsing in procps too
         "/bin/kill -0 --sig 0 2",  # a prefix of --signal 0 is still a probe
+        "/bin/kill -s0 2",
+        "/bin/kill --signal=0 2 3",
     ],
 )
 def test_other_kill_commands_run(script):
