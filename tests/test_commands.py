@@ -31,6 +31,7 @@ from gptme.commands.base import (
     register_command,
     unregister_command,
 )
+from gptme.logmanager import Log
 from gptme.message import Message
 
 
@@ -767,6 +768,45 @@ class TestBuiltinCommands:
             # First arg is conversation name, third arg is output path
             args = mock_export.call_args
             assert args[0][2] == Path("output.html")
+
+    @pytest.mark.parametrize(
+        ("arg", "expected"),
+        [("~/chat.html", "chat.html"), ("~/my chat.html", "my chat.html")],
+    )
+    def test_export_command_writes_to_home_path(
+        self,
+        mock_manager: MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        arg: str,
+        expected: str,
+    ) -> None:
+        """/export expands ~ and keeps spaces in the path."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        with patch("gptme.util.export.export_chat_to_html") as mock_export:
+            list(handle_cmd(f"/export {arg}", mock_manager))
+        assert mock_export.call_args.args[2] == tmp_path / expected
+
+    def test_export_command_reports_unwritable_path(
+        self,
+        mock_manager: MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A path that cannot be written is reported instead of raised."""
+        # Leave the CDN assets out: only the write is under test
+        monkeypatch.setattr("gptme.util.export._embed_cdn_resources", lambda html: html)
+        mock_manager.log = Log([Message("user", "hello")])
+        output = tmp_path / "missing" / "chat.html"
+
+        list(handle_cmd(f"/export {output}", mock_manager))
+
+        out = capsys.readouterr().out
+        assert "Export failed" in out
+        assert str(output) in out
+        assert "Exported conversation" not in out
 
     def test_checkpoint_create_command(self, mock_manager, capsys):
         """The /checkpoint create command should call create_checkpoint."""
