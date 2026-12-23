@@ -110,7 +110,7 @@ from enum import Enum
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Literal, TypedDict
 
-from ..util.install import get_browser_install_command, get_extras_install_command
+from ..util.install import get_browser_setup_commands, get_extras_install_command
 from ..util.workspace import current_workspace
 from ._computer_gate import action_risk_level, sensitive_action_gate
 from .base import (
@@ -2275,8 +2275,7 @@ def observe_web(url: str, screenshot_too: bool = False) -> list[Message]:
                 "system",
                 f"observe_web({url!r}) failed — no observation could be collected.\n"
                 f"Reasons: {detail}\n"
-                "To enable structured web observation: "
-                f"{get_extras_install_command('browser')} && {get_browser_install_command()}",
+                f"To enable structured web observation:\n{get_browser_setup_commands()}",
             )
         )
 

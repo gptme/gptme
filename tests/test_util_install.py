@@ -10,6 +10,7 @@ import pytest
 from gptme.util.install import (
     detect_install_environment,
     get_browser_install_command,
+    get_browser_setup_commands,
     get_extras_install_command,
     get_upgrade_command,
 )
@@ -274,6 +275,21 @@ def test_commands_when_run_with_uvx(monkeypatch):
     monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
     assert get_upgrade_command() == "uvx gptme@latest"
     assert get_extras_install_command("server") == 'uvx --from "gptme[server]" gptme'
+    # The download must not go through this Python: it never gets Playwright.
+    download, start = get_browser_setup_commands().split("\n")
+    assert download == (
+        'uvx --from "gptme[browser]" python -m playwright install chromium-headless-shell'
+    )
+    assert start.startswith('uvx --from "gptme[browser]" gptme  #')
+
+
+def test_browser_setup_after_an_install(installed_with):
+    """The extra goes into the installed gptme, and its Python downloads the browser."""
+    installed_with("pipx")
+    assert get_browser_setup_commands("chromium").split("\n") == [
+        'pipx inject --force gptme "gptme[browser]"',
+        get_browser_install_command("chromium"),
+    ]
 
 
 @pytest.mark.parametrize("wrong", ["extras = [1]", "extras = 1", "git = 1"])
