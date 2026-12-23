@@ -819,6 +819,28 @@ def _serve_once(handler) -> tuple[socket.socket, Path]:
     return server, sock_path
 
 
+def test_close_session_gives_up_quickly_on_a_hung_executor(monkeypatch):
+    """close_session runs on server and health-monitor threads: bound it.
+
+    A command's timeout plus the 30 s client grace is the wrong budget for a
+    best-effort release; the executor here accepts the request and never replies.
+    """
+    import gptme.tools.remote_executor as remote_executor
+
+    monkeypatch.setattr(remote_executor, "_CLOSE_SECONDS", 0.3)
+    monkeypatch.setattr(remote_executor, "_POLL_SECONDS", 0.05)
+
+    def silent(conn: socket.socket) -> None:
+        assert recv_frame(conn)["op"] == "close_session"
+        time.sleep(3.0)
+
+    _, sock_path = _serve_once(silent)
+    started = time.monotonic()
+    with pytest.raises(RemoteExecutorError, match="did not respond in time"):
+        RemoteExecutor(sock_path).close_session("s")
+    assert time.monotonic() - started < 2.0
+
+
 def test_call_reports_a_timeout_and_a_failed_response(monkeypatch, tmp_path):
     import gptme.tools.remote_executor as remote_executor
 

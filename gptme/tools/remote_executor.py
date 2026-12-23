@@ -51,6 +51,10 @@ MAX_FRAME_BYTES = 64 * 1024 * 1024
 # executor, so the executor's timeout normally reports first.
 CLIENT_GRACE_SECONDS = 30.0
 _CONNECT_TIMEOUT = 10.0
+# Releasing a session is best-effort cleanup that callers run on server and
+# health-monitor threads, so a hung executor may cost seconds, not a command's
+# full timeout plus grace.
+_CLOSE_SECONDS = 5.0
 # Socket reads poll in short slices so a thread blocked on a silent remote
 # command returns to Python bytecode regularly; an interrupt raised into that
 # thread from another (the TUI's Ctrl+C) only lands between slices.
@@ -151,15 +155,24 @@ class RemoteExecutor:
         """Release the executor's shell and kernel for *session*."""
         with self._cwd_lock:
             self._session_cwds.pop(session, None)
-        self._call({"op": "close_session", "session": session}, timeout=10.0)
+        self._call(
+            {"op": "close_session", "session": session},
+            timeout=_CLOSE_SECONDS,
+            grace=0.0,
+            connect_timeout=min(_CONNECT_TIMEOUT, _CLOSE_SECONDS),
+        )
 
     def _call(
         self,
         request: dict[str, Any],
         timeout: float | None,
+        grace: float | None = None,
+        connect_timeout: float | None = None,
     ) -> dict[str, Any]:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(_CONNECT_TIMEOUT)
+        sock.settimeout(
+            _CONNECT_TIMEOUT if connect_timeout is None else connect_timeout
+        )
         try:
             try:
                 sock.connect(str(self.socket_path))
@@ -170,7 +183,9 @@ class RemoteExecutor:
             deadline = (
                 None
                 if timeout is None
-                else time.monotonic() + timeout + CLIENT_GRACE_SECONDS
+                else time.monotonic()
+                + timeout
+                + (CLIENT_GRACE_SECONDS if grace is None else grace)
             )
             # Poll in slices rather than one blocking recv: a Ctrl+C raised into
             # this thread only lands while it is executing Python.
