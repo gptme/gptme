@@ -28,8 +28,10 @@ from ..util import serialized
 from ..util.ask_execute import execute_with_confirmation
 from ._mcp_project_scope import (
     _project_mcp_servers,
+    live_client_reusable,
     project_server_visible,
     record_project_mcp_server,
+    registry_client,
 )
 from ._mcp_results import _bound_mcp_result, _source_descriptor
 from .base import (
@@ -331,7 +333,7 @@ def _call_mcp_tool_with_retry(
         try:
             # Get the client for this server
             client = (
-                clients.get(server_name)
+                registry_client(clients, server_name, _mcp_clients, _dynamic_servers)
                 if clients is not None
                 else _get_mcp_client(server_name)
             )
@@ -538,13 +540,36 @@ def create_mcp_tools(
                         )
                     )
                 continue
+            if clients is None and servers is None:
+                # Reuse this workspace's live connection instead of reconnecting
+                # (and orphaning it) each time the tool cache is rebuilt.
+                live = _mcp_clients.get(server_config.name)
+                layer, _ = _mcp_layer_for_server(config, server_config.name)
+                if live_client_reusable(live, config, server_config, layer):
+                    assert live is not None and live.tools is not None
+                    live_specs = _build_tool_specs_for_server(
+                        server_config, live.tools, client_config, client_registry
+                    )
+                    _config_server_tool_names[server_config.name] = [
+                        spec.name for spec in live_specs
+                    ]
+                    tool_specs.extend(live_specs)
+                    continue
             client = MCPClient(config=client_config)
 
             # Connect to server
             tools, session = client.connect(server_config.name)
 
             # Store the client in the caller-selected registry for execution/restart.
+            previous = client_registry.get(server_config.name)
             client_registry[server_config.name] = client
+            if previous is not None and previous is not client:
+                # A same-named server from another workspace (or an edited
+                # definition) is being replaced: close it rather than orphan it.
+                try:
+                    previous.close()
+                except Exception:
+                    logger.debug("Failed to close replaced MCP client", exc_info=True)
             owned_this_call.append(server_config.name)
 
             server_specs = _build_tool_specs_for_server(
@@ -635,7 +660,7 @@ def create_mcp_execute_function(
             # Get the client for getting tool definition
             tool_def = None
             client = (
-                clients.get(server_name)
+                registry_client(clients, server_name, _mcp_clients, _dynamic_servers)
                 if clients is not None
                 else _get_mcp_client(server_name)
             )

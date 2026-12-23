@@ -10,14 +10,14 @@ defines. User-configured servers are not recorded and stay visible everywhere.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from gptme.config import get_config
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from gptme.config import Config, MCPConfig
+    from gptme.config import Config, MCPConfig, MCPServerConfig
 
 # Server name -> workspace (or project ``.mcp.json`` directory) that defined it.
 _project_mcp_servers: dict[str, Path] = {}
@@ -41,6 +41,21 @@ def _same_dir(a: Path | None, b: Path | None) -> bool:
         return a == b
 
 
+def _owner_for(
+    config: Config, layer: MCPConfig | None, project_dir: Path | None
+) -> Path | None:
+    """Workspace (or ``.mcp.json`` directory) that owns a server, if project-sourced."""
+    project_ws = _project_workspace(config)
+    if (
+        project_ws is not None
+        and config.project is not None
+        and config.project.mcp is not None
+        and layer is config.project.mcp
+    ):
+        return project_ws
+    return project_dir
+
+
 def record_project_mcp_server(
     config: Config, name: str, layer: MCPConfig | None, project_dir: Path | None
 ) -> None:
@@ -49,18 +64,31 @@ def record_project_mcp_server(
     ``project_dir`` covers a project ``.mcp.json`` import, which is not part of
     the ``gptme.toml`` layer.
     """
-    project_ws = _project_workspace(config)
-    if (
-        project_ws is not None
-        and config.project is not None
-        and config.project.mcp is not None
-        and layer is config.project.mcp
-    ):
-        _project_mcp_servers[name] = project_ws
-    elif project_dir is not None:
-        _project_mcp_servers[name] = project_dir
+    owner = _owner_for(config, layer, project_dir)
+    if owner is not None:
+        _project_mcp_servers[name] = owner
     else:
         _project_mcp_servers.pop(name, None)
+
+
+def live_client_reusable(
+    live: Any, config: Config, server_config: MCPServerConfig, layer: MCPConfig | None
+) -> bool:
+    """True if *live* is this workspace's own connected client for *server_config*.
+
+    Only then may discovery reuse it instead of reconnecting: the client must
+    be connected, built from an identical definition, and owned by the same
+    workspace that would own it now.
+    """
+    if live is None or live.session is None or live.tools is None:
+        return False
+    if not any(s == server_config for s in live.config.mcp.servers):
+        return False
+    expected = _owner_for(config, layer, None)
+    recorded = _project_mcp_servers.get(server_config.name)
+    if expected is None or recorded is None:
+        return expected is None and recorded is None
+    return _same_dir(expected, recorded)
 
 
 def _is_project_mcp_server_authorized(server_name: str, *, dynamic: bool) -> bool:
@@ -96,3 +124,29 @@ def project_server_visible(server_name: str, *, dynamic: bool) -> bool:
     return server_name not in _project_mcp_servers or (
         _is_project_mcp_server_authorized(server_name, dynamic=dynamic)
     )
+
+
+def registry_client(
+    clients: dict[str, Any],
+    server_name: str,
+    config_clients: dict[str, Any],
+    dynamic_clients: dict[str, Any],
+) -> Any:
+    """Look up a client for a tool call, enforcing project-server ownership.
+
+    The registries are keyed by server name only, so a same-named server started
+    by another workspace (or one the active config no longer authorizes) must
+    not serve this session's tool calls.
+    """
+    client = clients.get(server_name)
+    if client is None:
+        return None
+    if clients is config_clients and not project_server_visible(
+        server_name, dynamic=False
+    ):
+        return None
+    if clients is dynamic_clients and not project_server_visible(
+        server_name, dynamic=True
+    ):
+        return None
+    return client

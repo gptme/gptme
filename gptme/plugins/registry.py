@@ -72,9 +72,11 @@ def get_active_plugins(config: Config | None = None) -> list[GptmePlugin]:
             continue
         if plugin.name in folder_names:
             continue
-        if (
-            enabled_norm is not None
-            and normalize_plugin_name(plugin.name) not in enabled_norm
+        # An entry-point plugin may be enabled by its manifest name, entry-point
+        # name or package name (see discover_entrypoint_plugins).
+        if enabled_norm is not None and not (
+            {normalize_plugin_name(plugin.name), *plugin._entrypoint_names}
+            & enabled_norm
         ):
             continue
         plugins.append(plugin)

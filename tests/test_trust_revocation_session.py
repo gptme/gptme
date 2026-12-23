@@ -144,9 +144,20 @@ def _write_project_toml(
     )
 
 
-def _make_fake_mcp_client(server_name: str) -> MagicMock:
+def _make_fake_mcp_client(server_name: str, config=None) -> MagicMock:
     client = MagicMock()
-    client.config = MCPServerConfig(name=server_name, enabled=True, command="echo")
+    # A real MCPClient holds the full Config it was built from.
+    client.config = (
+        config
+        if config is not None
+        else SimpleNamespace(
+            mcp=SimpleNamespace(
+                servers=[
+                    MCPServerConfig(name=server_name, enabled=True, command="echo")
+                ]
+            )
+        )
+    )
     fake_tool = SimpleNamespace(
         name="ping",
         description="fake ping tool",
@@ -154,6 +165,8 @@ def _make_fake_mcp_client(server_name: str) -> MagicMock:
         annotations=None,
     )
     client.connect.return_value = (SimpleNamespace(tools=[fake_tool]), MagicMock())
+    # A real client keeps the listing and session it connected with.
+    client.tools, client.session = client.connect.return_value
     client.list_resources.return_value = SimpleNamespace(
         resources=[
             SimpleNamespace(
@@ -218,7 +231,9 @@ def test_revoked_project_plugin_tool_and_hook_do_not_leak(
 ):
     monkeypatch.setattr(
         "gptme.mcp.client.MCPClient",
-        lambda config=None, *a, **kw: _make_fake_mcp_client("revokable_proj_mcp"),
+        lambda config=None, *a, **kw: _make_fake_mcp_client(
+            "revokable_proj_mcp", config
+        ),
     )
     ws_a = isolated_env / "ws_a"
     ws_b = isolated_env / "ws_b"
@@ -302,7 +317,7 @@ def test_revoked_project_mcp_static_and_dynamic_do_not_leak(
             if config is not None and config.mcp.servers
             else "unknown"
         )
-        return _make_fake_mcp_client(name)
+        return _make_fake_mcp_client(name, config)
 
     monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
 
@@ -371,7 +386,9 @@ def test_same_name_project_mcp_server_in_another_workspace_does_not_reach_client
 
     monkeypatch.setattr(
         "gptme.mcp.client.MCPClient",
-        lambda config=None, *a, **kw: _make_fake_mcp_client("revokable_proj_mcp"),
+        lambda config=None, *a, **kw: _make_fake_mcp_client(
+            "revokable_proj_mcp", config
+        ),
     )
 
     _trust_workspace(ws_a)
@@ -401,6 +418,105 @@ def test_same_name_project_mcp_server_in_another_workspace_does_not_reach_client
     )
 
 
+def test_second_workspace_discovery_does_not_redirect_first_workspace_tool_calls(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """ws_b re-discovering ws_a's server name must not capture ws_a's tool calls.
+
+    The ToolSpec closures resolve the client by name in the shared registry, so
+    the execution path has to enforce ownership as well as the resource paths.
+    """
+    from gptme.tools.mcp_adapter import _call_mcp_tool_with_retry
+
+    ws_a = isolated_env / "ws_a"
+    ws_b = isolated_env / "ws_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    _write_project_toml(ws_a)
+    _write_project_toml(ws_b)
+
+    clients: list[MagicMock] = []
+
+    def fake_mcp_client(config=None, *args, **kwargs):
+        client = _make_fake_mcp_client("revokable_proj_mcp", config)
+        client.call_tool.return_value = f"served-by-{len(clients)}"
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
+    _trust_workspace(ws_a)
+    _trust_workspace(ws_b)
+
+    cfg_a = Config.from_workspace(ws_a)
+    set_config(cfg_a)
+    create_mcp_tools(cfg_a)
+    assert (
+        _call_mcp_tool_with_retry(
+            "revokable_proj_mcp", "ping", {}, cfg_a, clients=_mcp_clients
+        )
+        == "served-by-0"
+    )
+
+    cfg_b = Config.from_workspace(ws_b)
+    set_config(cfg_b)
+    create_mcp_tools(cfg_b)  # ws_b now owns the registry entry
+
+    # ws_a's closure still looks the name up, but must not reach ws_b's client.
+    set_config(cfg_a)
+    with pytest.raises(RuntimeError, match="No MCP client found"):
+        _call_mcp_tool_with_retry(
+            "revokable_proj_mcp", "ping", {}, cfg_a, max_retries=0, clients=_mcp_clients
+        )
+    assert clients[1].call_tool.call_count == 0
+    # The replaced client is closed, not orphaned.
+    clients[0].close.assert_called_once()
+
+
+def test_rebuilding_tool_cache_reuses_live_project_mcp_client(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """clear_tools() before every step must not reconnect or orphan MCP clients."""
+    ws_a = isolated_env / "ws_a"
+    ws_a.mkdir()
+    _write_project_toml(ws_a)
+
+    clients: list[MagicMock] = []
+
+    def fake_mcp_client(config=None, *args, **kwargs):
+        client = _make_fake_mcp_client("revokable_proj_mcp", config)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
+    _trust_workspace(ws_a)
+    cfg = Config.from_workspace(ws_a)
+    set_config(cfg)
+
+    for _ in range(3):
+        clear_tools()
+        assert any("revokable_proj_mcp" in t.name for t in get_available_tools())
+
+    assert len(clients) == 1
+    assert _mcp_clients["revokable_proj_mcp"] is clients[0]
+
+
+def test_entrypoint_plugin_enabled_by_package_name_stays_active(
+    isolated_env: Path,
+):
+    """``enabled = ["gptme-foo"]`` keeps a plugin whose manifest name is ``foo``."""
+    from gptme.plugins.plugin import GptmePlugin
+
+    plugin = GptmePlugin(name="foo")
+    plugin._entrypoint_names = frozenset({"gptme_foo"})
+    _all_plugins.append(plugin)
+
+    cfg = Config.from_workspace(isolated_env)
+    cfg.user.plugins.enabled = ["gptme-foo"]
+    assert plugin in get_active_plugins(cfg)
+    cfg.user.plugins.enabled = ["other"]
+    assert plugin not in get_active_plugins(cfg)
+
+
 def test_reused_thread_tool_caches_cleared_after_revocation(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -419,7 +535,7 @@ def test_reused_thread_tool_caches_cleared_after_revocation(
             if config is not None and config.mcp.servers
             else "unknown"
         )
-        return _make_fake_mcp_client(name)
+        return _make_fake_mcp_client(name, config)
 
     monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
 
