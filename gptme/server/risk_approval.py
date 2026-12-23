@@ -170,7 +170,8 @@ def _may_hold_credentials(path: Path, root: Path) -> bool:
     # spelling, while the workspace never contains the synthetic path, so
     # exempting it there would not help.
     return any(
-        _is_secret_path("~/" + "/".join(parts[i:]), Path.home()) for i in range(len(parts))
+        _is_secret_path("~/" + "/".join(parts[i:]), Path.home())
+        for i in range(len(parts))
     )
 
 
