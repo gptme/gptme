@@ -808,6 +808,8 @@ _PYTHON_SHELL_CALLS = {
         }
     ),
 }
+# Keyword spellings of the command a ``_PYTHON_SHELL_CALLS`` runner executes.
+_PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd"})
 # ``-n 1``, ``-s cumulative``, ``-T out.txt``: a flag and an optional plain value.
 _IPYTHON_MAGIC_OPTIONS = re.compile(
     r"^(?:\s*-\w+(?:\s+[^\s'\"()\[\]{}=-][^\s'\"()\[\]{}=]*(?=\s))?)+\s*"
@@ -846,11 +848,21 @@ def _python_shell_call_text(call: ast.Call) -> str | None:
         or func.attr in _PYTHON_SHELL_CALLS.get(module or "", ())
     ):
         return None
+    for arg in call.args[:1]:
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            return arg.value
+    # The same command is often spelled as a keyword: ``subprocess.run(
+    # args="cat ~/.netrc", shell=True)``, ``os.system(command=...)``,
+    # ``subprocess.getoutput(cmd=...)``. A positional argument wins, because
+    # that is the one the call binds.
     if not call.args:
-        return None
-    first = call.args[0]
-    if isinstance(first, ast.Constant) and isinstance(first.value, str):
-        return first.value
+        for keyword in call.keywords:
+            if keyword.arg in _PYTHON_SHELL_CALL_KEYWORDS and isinstance(
+                keyword.value, ast.Constant
+            ):
+                value = keyword.value.value
+                if isinstance(value, str):
+                    return value
     return None
 
 
@@ -1215,6 +1227,22 @@ def guardrail_hook(
     return ConfirmationResult.skip(policy_block_message("guardrail", message).content)
 
 
+def _ipython_cell_text(tool_use: "ToolUse", preview: str | None) -> str:
+    """The cell ``execute_python`` will run, selected the way it selects it.
+
+    ``preview_content`` prefers ``command`` because the ``shell`` and ``tmux``
+    tools run that key. A tool-format ``ipython`` call with both ``command``
+    and ``code`` would then be checked as the harmless one while
+    ``execute_python`` runs ``code``.
+    """
+    if tool_use.content is not None and tool_use.args is not None:
+        return tool_use.content.strip()
+    if tool_use.kwargs is not None:
+        code = tool_use.kwargs.get("code")
+        return code.strip() if isinstance(code, str) else ""
+    return (tool_use.content or preview or "").strip()
+
+
 def _tool_block_reason(
     tool_use: "ToolUse", preview: str | None, workspace: Path | None
 ) -> str | None:
@@ -1244,7 +1272,7 @@ def _tool_block_reason(
         block_reason = _watch_block_reason(tool_use, preview)
 
     elif tool_use.tool == "ipython":
-        code = (preview or tool_use.preview_content or "").strip()
+        code = _ipython_cell_text(tool_use, preview)
         if code:
             # Not the hook's workspace (the logdir): the cell runs in the current one.
             block_reason = _ipython_secret_path_reason(code)

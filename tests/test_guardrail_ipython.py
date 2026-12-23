@@ -64,6 +64,11 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'import subprocess; subprocess.check_output("cat .env", shell=True)',
         'import subprocess; subprocess.getoutput("cat ~/.netrc")',
         'ip = get_ipython(); ip.system_raw("cat ~/.netrc")',
+        # the same command spelled as a keyword argument
+        'import subprocess; subprocess.run(args="cat ~/.netrc", shell=True)',
+        'import subprocess; subprocess.getoutput(cmd="cat ~/.netrc")',
+        'import os; os.system(command="cat ~/.netrc")',
+        'ip = get_ipython(); ip.system(cmd="cat ~/.netrc")',
         # gptme/gptme#6803: the data-magic exemption is only for IPython's runner
         'ns.run_cell_magic("html","x","/home/u/.ssh/id_rsa")',
     ],
@@ -99,6 +104,9 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         'import os; os.system("ls -la")',
         'import subprocess; subprocess.run("echo hi", shell=True)',
         'import subprocess; subprocess.run(["ls", "-la"])',
+        'import subprocess; subprocess.run(args=["ls", "-la"])',
+        'import subprocess; subprocess.run(args="echo hi", shell=True)',
+        'import subprocess; subprocess.getoutput(cmd="ls -la")',
     ],
 )
 def test_ipython_ordinary_cells_are_allowed(code: str, tmp_path: Path) -> None:
@@ -120,6 +128,23 @@ def test_ipython_shadow_mode_does_not_block(
 def test_ipython_native_call_checks_kwargs_code(tmp_path: Path) -> None:
     """Tool-format calls carry the cell in kwargs["code"], with no content."""
     call = ToolUse("ipython", [], None, kwargs={"code": "open('.env').read()"})
+    result = guardrail_hook(call, workspace=tmp_path)
+    assert result is not None
+    assert "secret path access blocked" in (result.message or "").lower()
+
+
+def test_ipython_native_call_checks_code_not_command(tmp_path: Path) -> None:
+    """``execute_python`` runs kwargs["code"]; ``preview_content`` shows "command".
+
+    A call carrying both must be checked as the cell that will run, not as the
+    harmless one the confirmation preview happens to pick.
+    """
+    call = ToolUse(
+        "ipython",
+        [],
+        None,
+        kwargs={"command": "print(1)", "code": "open('.env').read()"},
+    )
     result = guardrail_hook(call, workspace=tmp_path)
     assert result is not None
     assert "secret path access blocked" in (result.message or "").lower()
