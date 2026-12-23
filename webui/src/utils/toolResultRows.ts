@@ -192,6 +192,8 @@ function toolUnit(
   const index = visible[at];
   const message = messages[index];
   if (message?.role !== 'assistant' || !message.content) return null;
+  // Attached files are more than the calls: keep the message as its own row.
+  if (message.files?.length) return null;
   const known = followingToolCallIds(messages, index + 1);
   const spans = nativeToolCalls(message.content, known);
   if (spans.length === 0 || spans.some((span) => !span.complete)) return null;

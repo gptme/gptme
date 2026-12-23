@@ -250,6 +250,47 @@ describe('StepPanel', () => {
     expect(runRow()).toHaveAttribute('aria-expanded', 'true');
   });
 
+  // gptme/gptme#6876: a multi-call message is not mounted once its calls fold,
+  // so its model/cost label must still reach Turn details.
+  const multiCallLog = (extra: Partial<Message>): Message[] => [
+    { role: 'user', content: 'go' },
+    {
+      role: 'assistant',
+      content: '@shell(a): {"command": "ls"}\n\n@shell(b): {"command": "pwd"}',
+      metadata: { model: 'test/model-x', cost: 0.01 },
+      ...extra,
+    },
+    { role: 'system', content: 'out a', call_id: 'a', metadata: { tool: 'shell' } },
+    { role: 'system', content: 'out b', call_id: 'b', metadata: { tool: 'shell' } },
+  ];
+  const showMultiCall = (extra: Partial<Message> = {}) => {
+    conversations$.set('c1', {
+      data: { id: 'c1', log: multiCallLog(extra) },
+      logOffset: 0,
+    } as never);
+    stepGroupMembers$['c1'].set({ 1: [1, 2, 3] });
+    selectedStep$.set({ conversationId: 'c1', groupId: 1 });
+    render(<StepPanel conversationId="c1" />);
+  };
+
+  it('shows the model of a multi-call message with its opened calls', () => {
+    showMultiCall();
+    const meta = () => document.querySelector('[data-tool-unit-meta]') as HTMLElement;
+    expect(document.querySelectorAll('[data-tool-unit]')).toHaveLength(2);
+    expect(meta()).toHaveTextContent('test/model-x');
+    // The two calls form a folded run: open it, then one call.
+    fireEvent.click(document.querySelector('[data-tool-run]') as HTMLElement);
+    expect(meta()).not.toBeVisible();
+    fireEvent.click(document.querySelectorAll('[data-tool-unit]')[1]);
+    expect(meta()).toBeVisible();
+  });
+
+  it('keeps a multi-call message with attached files as its own row', () => {
+    showMultiCall({ files: ['shot.png'] });
+    expect(document.querySelector('[data-tool-unit]')).toBeNull();
+    expect(screen.getByTestId('msg-1')).toBeInTheDocument();
+  });
+
   it('opens a closed run when a call being watched folds into it', async () => {
     const log: Message[] = [
       { role: 'user', content: 'go' },

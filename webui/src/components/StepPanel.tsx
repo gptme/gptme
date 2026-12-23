@@ -11,6 +11,7 @@ import {
 } from '@/stores/sidebar';
 import { Button } from '@/components/ui/button';
 import { ChatMessage } from './ChatMessage';
+import { MessageMetaLabel } from './MessageMetaLabel';
 import { CodeDisplay } from './CodeDisplay';
 import { PreviewTabs, previewKindFor } from './PreviewTabs';
 import { ToolPreview } from './ToolPreview';
@@ -269,7 +270,20 @@ export const StepPanel: FC<Props> = () => {
     wasPlainResult = false
   ): React.ReactNode[] => {
     if (unit.entries) {
-      return unit.entries.flatMap((entry) =>
+      // Each call gets its own row, so the message that issued them is not
+      // mounted: show its model, time and cost once, with the open calls.
+      const message = logMessages[unit.indices[0]];
+      const meta = (
+        <div
+          key={`unit:${unitKey(unit)}:meta`}
+          hidden={hiddenByRun || !unitOpen(unit)}
+          className="min-w-0"
+          data-tool-unit-meta
+        >
+          <MessageMetaLabel timestamp={message?.timestamp} metadata={message?.metadata} />
+        </div>
+      );
+      const rows = unit.entries.flatMap((entry) =>
         renderUnit(
           {
             tool: entry.tool,
@@ -285,6 +299,7 @@ export const StepPanel: FC<Props> = () => {
           true
         )
       );
+      return [...rows, meta];
     }
     const choiceKey = `unit:${unitKey(unit)}`;
     const open = unitOpen(unit, wasPlainResult);
