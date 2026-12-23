@@ -342,6 +342,22 @@ class TestCheckBrowser:
 
     @patch(
         "gptme.cli.doctor._expected_playwright_browsers",
+        return_value=["chromium-1200"],
+    )
+    @patch("importlib.util.find_spec", return_value=True)
+    def test_browser_is_checked_with_a_broken_config(
+        self, mock_find, mock_expected, tmp_path, monkeypatch
+    ):
+        """Only the hint depends on the config, so the check must survive it."""
+        (tmp_path / "chromium-1148").mkdir()
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+        with patch("gptme.cli.doctor._doctor_config", side_effect=ValueError("toml")):
+            (result,) = _check_browser()
+        assert result.status == CheckStatus.WARNING
+        assert "chromium-headless-shell" in (result.fix_hint or "")
+
+    @patch(
+        "gptme.cli.doctor._expected_playwright_browsers",
         return_value=["chromium-1200", "firefox-1400", "webkit-2000"],
     )
     @patch("importlib.util.find_spec", return_value=True)
