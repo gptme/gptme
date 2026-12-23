@@ -264,6 +264,19 @@ describe('useReadingAnchor', () => {
     expect(layout.scrollTop).toBe(0);
   });
 
+  it('does not snap a reader at the top to the bottom when a scrollbar appears', () => {
+    // With classic scrollbars the list growing past the viewport also narrows the
+    // container, in the same pass: the width change must not hold a place that was
+    // only "the bottom" because the list was empty (gptme/gptme#6663).
+    const { layout, resize } = setup({ height: 100 });
+
+    layout.forcedHeight = 900;
+    resize(785, 0);
+    runFrames();
+
+    expect(layout.scrollTop).toBe(0);
+  });
+
   it('lets the reader take over while the layout is settling', () => {
     const { layout, container, scrollTo, resize } = setup();
     scrollTo(300);

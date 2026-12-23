@@ -265,9 +265,23 @@ export function useReadingAnchor<TScroll extends Element, TItem extends Element>
         else if (holdFrame === null && container.scrollTop !== scrollTop) remember();
       };
 
+      // A list that did not overflow the viewport was only trivially "at the
+      // bottom". Once it grows past it, a classic scrollbar can narrow the
+      // container in the same pass, so the width change would hold that stale
+      // bottom and snap a reader at the top down to it (gptme/gptme#6663). Take
+      // the new geometry first, as a reader who has not scrolled is not at the bottom.
+      const leftVacuousBottom = () =>
+        atBottom &&
+        scrollHeight - container.clientHeight <= 1 &&
+        container.scrollHeight - container.clientHeight > 1 &&
+        container.scrollTop === scrollTop;
+
       // The viewport changed size, or the list changed height.
       const onLayout = () => {
-        if (widthChanged()) hold();
+        if (widthChanged()) {
+          if (leftVacuousBottom()) remember();
+          hold();
+        }
         // Content rewrapped during a hold: correct it straight away.
         else if (holdFrame !== null) restore();
         else if (container.clientWidth > 0) {
