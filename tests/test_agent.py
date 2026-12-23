@@ -1,6 +1,7 @@
 """Tests for gptme.agent module."""
 
 import plistlib
+import re
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -288,6 +289,9 @@ class TestSystemdManager:
         assert str(workspace) in service_content
         assert "autonomous-run.sh" in service_content
         assert "Type=oneshot" in service_content
+        # The template's run script allows a session 3000 s, plus its setup
+        limit = re.search(r"^TimeoutStartSec=(\d+)$", service_content, re.MULTILINE)
+        assert limit and int(limit[1]) > 3000
 
         timer_content = timer_path.read_text()
         assert "OnCalendar=*:00/30" in timer_content

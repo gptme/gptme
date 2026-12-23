@@ -144,7 +144,8 @@ class SystemdManager(ServiceManager):
         if env:
             env_lines = "\n".join(f"Environment={k}={v}" for k, v in env.items())
 
-        # Service file content
+        # Service file content. The template's run script stops a session itself
+        # after 50 minutes and records it; systemd must not kill it before that.
         service_content = f"""[Unit]
 Description=gptme agent: {name}
 After=network.target
@@ -154,7 +155,7 @@ Type=oneshot
 WorkingDirectory={workspace}
 ExecStart={workspace}/scripts/runs/autonomous/autonomous-run.sh
 {env_lines}
-TimeoutStartSec=1800
+TimeoutStartSec=3600
 
 [Install]
 WantedBy=default.target
