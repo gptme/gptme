@@ -15,7 +15,7 @@ import requests
 from gptme.config import ChatConfig
 from gptme.dirs import get_logs_dir
 from gptme.executor import prepare_execution_environment
-from gptme.server.risk_approval import assess_tool_risk
+from gptme.server.risk_approval import _may_hold_credentials, assess_tool_risk
 from gptme.tools import init_tools
 from gptme.tools.base import ToolUse
 
@@ -81,6 +81,12 @@ def test_read_only_shell_in_workspace(workspace, command):
         # credentials
         "cat .env",
         "cat .git/config",
+        "cat .netrc",
+        "cat .pypirc",
+        "cat .npmrc",
+        "cat .git-credentials",
+        "cat .ssh/config",
+        "cat server.pem",
     ],
 )
 def test_shell_that_prompts(workspace, command):
@@ -103,6 +109,72 @@ def test_read_is_confined_to_workspace(workspace, path, approved):
 def test_read_root_decides_what_a_relative_read_opens(workspace, monkeypatch):
     monkeypatch.setenv("GPTME_READ_ROOT", str(workspace.parent))
     assert assess_tool_risk(ToolUse("read", [], "outside.txt"), workspace) is None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".netrc",
+        ".pypirc",
+        ".npmrc",
+        ".git-credentials",
+        ".ssh/config",
+        "server.pem",
+    ],
+)
+def test_read_of_credential_files_prompts(workspace, path):
+    # The guardrails secret census (gptme/hooks/guardrails.py) applies inside
+    # the workspace as well: files it lists (netrc, pypirc, ssh configs, key
+    # material) never auto-approve as read-only, wherever in the tree they are.
+    assert assess_tool_risk(ToolUse("read", [], path), workspace) is None
+
+
+# --- _may_hold_credentials ---
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        # Names from the guardrails home-anchored census: a copy inside the
+        # workspace is just as much a credential file as the one in "~".
+        ".netrc",
+        ".pypirc",
+        ".npmrc",
+        ".git-credentials",
+        "deploy/.netrc",
+        ".ssh/config",
+        # Key material by extension or literal name.
+        "server.pem",
+        "keys/server.key",
+        "id_rsa",
+        # The pre-existing refusals must not regress.
+        ".env",
+        ".env.local",
+        ".env.example",
+        ".git/config",
+    ],
+)
+def test_credential_names_in_the_workspace_prompt(tmp_path, name):
+    root = (tmp_path / "ws").resolve()
+    root.mkdir()
+    assert _may_hold_credentials((root / name).resolve(), root)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "a.py",
+        "README.md",
+        "src/main.py",
+        "docs/config.toml",
+        ".github/workflows/ci.yml",
+        "package.json",
+    ],
+)
+def test_ordinary_names_in_the_workspace_auto_approve(tmp_path, name):
+    root = (tmp_path / "ws").resolve()
+    root.mkdir()
+    assert not _may_hold_credentials((root / name).resolve(), root)
 
 
 def test_writes_prompt_by_default(workspace):
