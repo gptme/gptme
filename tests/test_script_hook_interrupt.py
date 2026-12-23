@@ -31,7 +31,8 @@ def _wait_until_dead(pid: int, timeout: float = 5.0) -> bool:
                 with open(f"/proc/{pid}/stat") as stat:
                     if stat.read().rsplit(")", 1)[1].split()[0] == "Z":
                         return True
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
+                # Reaped between open() and read(): ESRCH, not ENOENT.
                 return True
         time.sleep(0.05)
     return False

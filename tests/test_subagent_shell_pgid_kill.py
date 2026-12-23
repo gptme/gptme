@@ -37,10 +37,14 @@ def _alive(pid: int) -> bool:
         return False
     # A zombie still answers kill(pid, 0); treat it as dead when procfs can
     # tell us. Platforms without /proc (macOS) fall back to the signal probe.
-    stat = Path(f"/proc/{pid}/stat")
-    if not stat.exists():
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
         return True
-    return stat.read_text().split()[2] != "Z"
+    except ProcessLookupError:
+        # Reaped between open() and read(): ESRCH, not ENOENT.
+        return False
+    return stat.split()[2] != "Z"
 
 
 def _wait_dead(pid: int, timeout: float = 5.0) -> bool:

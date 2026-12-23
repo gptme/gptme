@@ -1031,7 +1031,8 @@ def test_bwrap_timeout_keeps_shell_and_earlier_job(
 def _process_is_running(pid: int) -> bool:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # A process reaped between open() and read() raises ESRCH, not ENOENT.
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
