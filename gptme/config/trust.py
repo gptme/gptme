@@ -117,6 +117,20 @@ def _set_session_decision(cache_key: tuple[str, str], decision: bool) -> None:
         _session_decisions[cache_key] = decision
 
 
+def _adopt_saved_approval(cache_key: tuple[str, str], workspace: Path | None) -> bool:
+    """Cache an approval we just wrote, only if the db still holds it.
+
+    The db is checked against one fingerprint, so a revocation by another
+    process between our write and the cache update is not adopted.
+    """
+    with _session_decisions_lock:
+        sig = _sync_session_decisions()
+        if not is_trusted(cache_key[1], workspace) or _db_fingerprint() != sig:
+            return False
+        _session_decisions[cache_key] = True
+        return True
+
+
 def _workspace_key(workspace: Path | None) -> str:
     """Stable absolute path string for a workspace, or ``""`` if unknown."""
     if workspace is None:
@@ -382,8 +396,10 @@ def _publish(p: Path, text: str, *, records_denial: bool = False) -> None:
         _write_in_place(p, text)
 
 
-def _save_db(db: dict, *, records_denial: bool = False) -> None:
+def _save_db(db: dict, *, records_denial: bool = False) -> bool:
     """Write the trust db atomically, logging (not raising) if it cannot be written.
+
+    Returns whether the db was written.
 
     ``_load_db`` reads through ``_read_config_text``, which may have guessed a
     legacy codec, so the original bytes are backed up before the db is
@@ -422,10 +438,12 @@ def _save_db(db: dict, *, records_denial: bool = False) -> None:
             # The file is UTF-8 now; there are no unpreserved bytes left to
             # protect, so later saves in this process need not retry the backup.
             _encoding_unverified.discard(str(p.resolve()))
-            return
+            return True
         _publish(p, tomlkit.dumps(db), records_denial=records_denial)
+        return True
     except Exception as exc:
         _log_save_failure(p, exc, records_denial=records_denial)
+        return False
 
 
 def _lookup_entry(db: dict, workspace: Path | None, trust_hash: str) -> dict | None:
@@ -446,7 +464,8 @@ def is_trusted(shell_hash: str, workspace: Path | None) -> bool:
     return entry is not None and entry.get("approved") is True
 
 
-def _record(shell_hash: str, approved: bool, workspace: Path | None) -> None:
+def _record(shell_hash: str, approved: bool, workspace: Path | None) -> bool:
+    """Store a decision in the db. Returns whether it was written."""
     import datetime
 
     from .user import _config_write_lock
@@ -454,6 +473,7 @@ def _record(shell_hash: str, approved: bool, workspace: Path | None) -> None:
     p = _trust_db_path()
     ws_key = _workspace_key(workspace)
     records_denial = not approved
+    saved = False
     try:
         with _config_write_lock(p):
             db = _load_db()
@@ -480,13 +500,14 @@ def _record(shell_hash: str, approved: bool, workspace: Path | None) -> None:
                 "approved": approved,
                 "at": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
             }
-            _save_db(db, records_denial=records_denial)
+            saved = _save_db(db, records_denial=records_denial)
     except Exception as exc:
         _log_save_failure(p, exc, records_denial=records_denial)
     # Our own write changes the fingerprint, so the next lookup re-reads every
     # cached approval from the db; denials survive that.
     with _session_decisions_lock:
         _session_decisions.pop((ws_key, shell_hash), None)
+    return saved
 
 
 def _prompt_user(
@@ -637,7 +658,16 @@ def _check_trust(
         return False
 
     approved = _prompt_user(lines, workspace, **prompt_kwargs)
-    _record(trust_hash, approved, workspace)
+    saved = _record(trust_hash, approved, workspace)
+    if approved and saved and not _adopt_saved_approval(cache_key, workspace):
+        # Another process revoked or replaced the db between our write and now.
+        # Caching the approval would pin it to the revoked file's fingerprint.
+        logger.warning(
+            "Project trust db changed while saving your approval for %s; "
+            "it was not kept.",
+            workspace or "unknown workspace",
+        )
+        return False
     _set_session_decision(cache_key, approved)
 
     if not approved:

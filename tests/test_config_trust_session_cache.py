@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from typing import TYPE_CHECKING
 
@@ -153,8 +154,17 @@ def test_same_size_same_tick_inplace_overwrite_invalidates_cache(tmp_path: Path)
 
     db.write_text(raw_true, encoding="utf-8")
     assert trust_mod.is_project_trusted(project, ws) is True
+    before = db.stat()
 
     db.write_text(raw_false, encoding="utf-8")
+    # Put the timestamp back so only the content hash can tell the files apart.
+    os.utime(db, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = db.stat()
+    assert (after.st_size, after.st_mtime_ns, after.st_ino) == (
+        before.st_size,
+        before.st_mtime_ns,
+        before.st_ino,
+    )
     assert trust_mod.is_project_trusted(project, ws) is False
 
 
@@ -311,3 +321,44 @@ def test_unsaved_session_denial_survives_external_db_change(
     real_save(db)
 
     assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+
+
+def test_approval_revoked_between_record_and_cache_is_not_adopted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A db revoked right after the interactive approval is written stays revoked.
+
+    Without the check, the approval is cached against the revoked file's
+    fingerprint and keeps allowing the project's commands.
+    """
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo r"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo r", env={"K": "v"})
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    real_record = trust_mod._record
+
+    def record_then_revoke(*args, **kwargs):
+        saved = real_record(*args, **kwargs)
+        trust_mod._trust_db_path().unlink()  # another process revokes
+        return saved
+
+    monkeypatch.setattr(trust_mod, "_record", record_then_revoke)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is False
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+
+
+def test_unsaved_approval_is_still_cached_for_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """When the db cannot be written, the user's approval still holds for init."""
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo u"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo u", env={"K": "v"})
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    monkeypatch.setattr(trust_mod, "_save_db", lambda *a, **k: False)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is True
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is True
