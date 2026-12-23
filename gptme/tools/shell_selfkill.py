@@ -27,6 +27,17 @@ if TYPE_CHECKING:
 _KILL_VALUE_OPTS = frozenset({"-s", "-n", "--signal"})
 # Listing modes: their arguments are signal numbers or names, never targets.
 _KILL_LIST_OPTS = frozenset({"-l", "-L", "--list", "--table"})
+# bash's legal_number(): strtoimax() skips leading C whitespace and an optional
+# sign, and bash allows trailing whitespace. int() would also strip non-ASCII
+# whitespace (e.g. \x1c), so match the C set explicitly and convert only the
+# digits: that keeps a bad operand from raising inside the guard.
+_LEGAL_PID_RE = re.compile(r"[ \t\n\v\f\r]*([-+]?\d+)[ \t\n\v\f\r]*")
+
+
+def _legal_pid(word: str) -> int | None:
+    """Parse a ``kill`` target the way bash's ``legal_number()`` does."""
+    match = _LEGAL_PID_RE.fullmatch(word)
+    return int(match.group(1)) if match else None
 
 
 def _proc_ppid(pid: int) -> int | None:
@@ -293,8 +304,11 @@ def find_self_kill(cmd: str) -> str | None:
             if words and _is_kill_word(words[0]):
                 args = words[1:]
                 for target in [] if _signal_zero(args) else _kill_targets(args):
-                    if re.fullmatch(r"-?\d+", target) and abs(int(target)) in protected:
-                        pid = abs(int(target))
+                    # bash's kill accepts surrounding whitespace and a leading
+                    # `+`, so `kill +2` and `kill ' 2'` signal PID 2.
+                    target_pid = _legal_pid(target)
+                    if target_pid is not None and abs(target_pid) in protected:
+                        pid = abs(target_pid)
                         what = (
                             "PID 1"
                             if pid == 1

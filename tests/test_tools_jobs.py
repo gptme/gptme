@@ -242,6 +242,14 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "echo $((1 << 2))\nkill 2\n",
         "echo $((1 << 2))\nkill 2\n2",
         "echo $(( $(printf 1; : '(') ))\n# comment\\\nkill 2",
+        # bash's legal_number(): a leading `+` and surrounding whitespace are
+        # accepted, so these all signal PID 2.
+        "kill +2",
+        "kill ' 2'",
+        "kill '2 '",
+        "kill $'\\x202'",
+        "kill -9 +1",
+        "kill -9 ' -2'",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
@@ -284,6 +292,18 @@ def test_other_kill_commands_run(script):
         messages, bash = _run_shell(script)
     assert messages == []
     bash.assert_called_once()
+
+
+def test_non_ascii_whitespace_target_does_not_raise_in_the_guard():
+    """`\\x1c` is not whitespace for bash's strtoimax, so it is not a PID.
+
+    The guard must return no refusal instead of raising `ValueError` on the
+    operand (greptile-apps on gptme/gptme#6712).
+    """
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert find_self_kill("kill $'\\x1c2' || true") is None
 
 
 def test_protected_pids_cover_self_ancestors_and_init():
