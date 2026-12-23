@@ -395,6 +395,8 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill {0..9}",
         "kill -- {-3..-1}",
         "kill {1..100000}",  # past the sequence cap: protected PIDs are kept
+        "kill {-1..300}2",  # the interior 0 makes `02`, which is PID 2
+        'kill {"$(echo ")")",2}',  # quotes inside a `$(...)` in a word
         # A backslash-newline inside a word joins it, outside a comment.
         "k\\\nill 2",
         "ki\\\nll 2",

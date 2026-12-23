@@ -736,7 +736,12 @@ def _skip_quoted(cmd: str, i: int) -> int:
         escapes = ansi or quote == '"'  # a plain '...' has no escapes
         j = i + (2 if ansi else 1)
         while j < len(cmd) and cmd[j] != quote:
-            j += 2 if escapes and cmd[j] == "\\" else 1
+            # A `$(...)` inside "..." has quotes of its own: `"$(echo ")")"`.
+            k = _skip_quoted(cmd, j) if quote == '"' and cmd[j] in "$`" else j
+            if k != j:
+                j = k
+            else:
+                j += 2 if escapes and cmd[j] == "\\" else 1
         # No closing quote (an apostrophe in prose): bash would not read a quoted
         # span either, so treat the character as a literal.
         return i if j >= len(cmd) else j + 1
@@ -756,7 +761,9 @@ def _brace_sequence(body: str, protected: _Protected) -> list[str] | None:
             if len(vals) > _BRACE_SEQ_MAX:
                 # Only which PIDs appear matters, not how many others do. A value
                 # can be a middle piece of one (`kill {1..300}2` hits 42 via 4).
-                keep = {vals[0], vals[-1]}
+                # `0` stays too: a literal suffix makes it a leading-zero PID
+                # (`kill {-1..300}2` signals `02`, which is PID 2).
+                keep = {vals[0], vals[-1], *([0] if 0 in vals else [])}
                 for q in protected():
                     digits = str(q)
                     for i in range(len(digits)):
