@@ -210,6 +210,8 @@ def _default_lesson_dirs_light() -> list[Path]:
         else home / ".config" / "gptme"
     )
     user_lesson_dirs: list[str] = []
+    user_plugin_paths: list[str] = []
+    user_plugin_enabled: list[str] | None = None
     for name in ("config.runtime.toml", "config.toml", "config.local.toml"):
         try:
             cfg = _load_toml(user_config_dir / name)
@@ -220,12 +222,24 @@ def _default_lesson_dirs_light() -> list[Path]:
         lessons_cfg = cfg.get("lessons")
         if isinstance(lessons_cfg, dict) and isinstance(lessons_cfg.get("dirs"), list):
             user_lesson_dirs = [d for d in lessons_cfg["dirs"] if isinstance(d, str)]
+        plugins_cfg = cfg.get("plugins")
+        if isinstance(plugins_cfg, dict):
+            if isinstance(plugins_cfg.get("paths"), list):
+                user_plugin_paths = [
+                    p for p in plugins_cfg["paths"] if isinstance(p, str)
+                ]
+            if isinstance(plugins_cfg.get("enabled"), list):
+                user_plugin_enabled = [
+                    e for e in plugins_cfg["enabled"] if isinstance(e, str)
+                ]
     for dir_str in user_lesson_dirs:
         lesson_dir = _resolve_in_workspace_light(Path(dir_str), workspace)
         if lesson_dir.exists():
             dirs.append(lesson_dir)
 
     # Workspace gptme.toml [lessons] dirs (and [plugins] paths if configured)
+    proj_plugin_paths: list[str] = []
+    proj_plugin_enabled: list[str] | None = None
     project_cfg = _load_toml(workspace / "gptme.toml")
     if project_cfg is not None:
         proj_lessons = project_cfg.get("lessons")
@@ -239,28 +253,58 @@ def _default_lesson_dirs_light() -> list[Path]:
                         dirs.append(lesson_dir)
 
         proj_plugins = project_cfg.get("plugins")
-        if (
-            isinstance(proj_plugins, dict)
-            and isinstance(proj_plugins.get("paths"), list)
-            and proj_plugins["paths"]
-        ):
-            from ..plugins import discover_plugins
+        if isinstance(proj_plugins, dict):
+            if isinstance(proj_plugins.get("paths"), list):
+                proj_plugin_paths = [
+                    p for p in proj_plugins["paths"] if isinstance(p, str)
+                ]
+            if isinstance(proj_plugins.get("enabled"), list):
+                proj_plugin_enabled = [
+                    e for e in proj_plugins["enabled"] if isinstance(e, str)
+                ]
 
-            plugin_paths = [
+    # Merge user + project [plugins] matching Config.get_plugin_config()
+    if user_plugin_paths or proj_plugin_paths:
+        from ..plugins import _enabled_matcher, discover_plugins
+
+        plugin_paths: list[Path] = []
+        seen_plugin_paths: set[Path] = set()
+        for raw_p in (
+            *(Path(p).expanduser() for p in user_plugin_paths),
+            *(
                 _resolve_in_workspace_light(Path(p), workspace)
-                for p in proj_plugins["paths"]
-                if isinstance(p, str)
-            ]
-            for plugin in discover_plugins(plugin_paths):
-                plugin_lessons_dir = plugin.path / "lessons"
-                if plugin_lessons_dir.is_dir():
-                    dirs.append(plugin_lessons_dir)
-                else:
-                    project_root = plugin.path.parent.parent
-                    if (project_root / "pyproject.toml").exists():
-                        project_lessons_dir = project_root / "lessons"
-                        if project_lessons_dir.is_dir():
-                            dirs.append(project_lessons_dir)
+                for p in proj_plugin_paths
+            ),
+        ):
+            try:
+                resolved_p = raw_p.resolve()
+            except (OSError, RuntimeError, ValueError):
+                resolved_p = raw_p
+            if resolved_p not in seen_plugin_paths:
+                seen_plugin_paths.add(resolved_p)
+                plugin_paths.append(raw_p)
+
+        if user_plugin_enabled is None and proj_plugin_enabled is None:
+            enabled_plugins: list[str] | None = None
+        else:
+            enabled_plugins = list(
+                dict.fromkeys(
+                    [*(user_plugin_enabled or []), *(proj_plugin_enabled or [])]
+                )
+            )
+        is_enabled = _enabled_matcher(enabled_plugins)
+        for plugin in discover_plugins(plugin_paths):
+            if not is_enabled(plugin.name):
+                continue
+            plugin_lessons_dir = plugin.path / "lessons"
+            if plugin_lessons_dir.is_dir():
+                dirs.append(plugin_lessons_dir)
+            else:
+                project_root = plugin.path.parent.parent
+                if (project_root / "pyproject.toml").exists():
+                    project_lessons_dir = project_root / "lessons"
+                    if project_lessons_dir.is_dir():
+                        dirs.append(project_lessons_dir)
 
     return dirs
 

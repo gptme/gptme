@@ -11,6 +11,7 @@ HAS_YAML = True
 _yaml_mod: Any = None
 _YamlSafeLoader: Any = None
 
+
 def _get_yaml() -> tuple[Any, Any]:
     global _yaml_mod, _YamlSafeLoader
     if not HAS_YAML:

@@ -1030,3 +1030,52 @@ def test_memory_name_shadowing_does_not_depend_on_cache(tmp_path, monkeypatch, c
     _backdate(mem_dir)
     store = store_mod.MemoryStore([MemoryRoot("project", mem_dir)])
     assert match_memories(store, "alpha") == []
+
+
+def test_default_lesson_dirs_light_respects_user_plugins_and_enabled_filter(
+    tmp_path, monkeypatch
+):
+    """_default_lesson_dirs_light merges user+project [plugins] and filters by enabled."""
+    from gptme.memory.match import _default_lesson_dirs_light
+
+    # Create two plugins: user_plug (in user config) and proj_plug (in project config)
+    user_plugins_root = tmp_path / "user_plugins"
+    user_plug = user_plugins_root / "user_plug"
+    (user_plug / "lessons").mkdir(parents=True)
+    (user_plug / "__init__.py").write_text(
+        'from gptme.plugins import Plugin\nplugin = Plugin(name="user_plug")\n'
+    )
+
+    proj_plugins_root = tmp_path / "proj_plugins"
+    enabled_plug = proj_plugins_root / "enabled_plug"
+    (enabled_plug / "lessons").mkdir(parents=True)
+    (enabled_plug / "__init__.py").write_text(
+        'from gptme.plugins import Plugin\nplugin = Plugin(name="enabled_plug")\n'
+    )
+    disabled_plug = proj_plugins_root / "disabled_plug"
+    (disabled_plug / "lessons").mkdir(parents=True)
+    (disabled_plug / "__init__.py").write_text(
+        'from gptme.plugins import Plugin\nplugin = Plugin(name="disabled_plug")\n'
+    )
+
+    xdg = tmp_path / "xdg_config"
+    (xdg / "gptme").mkdir(parents=True)
+    (xdg / "gptme" / "config.toml").write_text(
+        f'[plugins]\npaths = ["{user_plugins_root}"]\nenabled = ["user_plug"]\n'
+    )
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+    (ws / "gptme.toml").write_text(
+        f'[plugins]\npaths = ["{proj_plugins_root}"]\nenabled = ["enabled_plug"]\n'
+    )
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(ws)
+
+    dirs = [d.resolve() for d in _default_lesson_dirs_light()]
+    assert (user_plug / "lessons").resolve() in dirs
+    assert (enabled_plug / "lessons").resolve() in dirs
+    assert (disabled_plug / "lessons").resolve() not in dirs
