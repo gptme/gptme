@@ -80,7 +80,8 @@ def _expand_word(word: str, limit: int = MAX_BRACE_WORDS) -> list[str]:
         elif atom == "}" and group is not None:
             alternatives = group if len(group) > 1 else _expand_range(group[0], limit)
             if alternatives is None and ".." in group[0] and "," in group[0]:
-                # Bash quirk: `{..'x,y'}` counts the quoted comma and loses its braces.
+                # Bash 5.2.21 counts the quoted comma in `{..'x,y'}` and drops the
+                # braces; other versions keep them, as in the unexpanded scan.
                 alternatives = group
             if alternatives is None:
                 alternatives = ["{" + group[0] + "}"]

@@ -181,7 +181,6 @@ def _bash5() -> str | None:
         "$'\\'{a,b}'{c,d}",
         "${X}{a,b}",
         "${X,,}{a}",
-        "{a..'b,c'}",
     ],
 )
 def test_matches_bash(word: str) -> None:
@@ -200,3 +199,9 @@ def test_matches_bash(word: str) -> None:
         ).stdout
 
     assert words("+B", rewritten) == words("-B", f"printf '<%s>' {word}")
+
+
+def test_refuses_quoted_comma_range() -> None:
+    """Some bash versions drop these braces, so the bare path must be checked."""
+    assert expand_braces("cat {a..'b,c'}")[0] == "cat a..'b,c'"
+    assert _find_secret_path_in_cmd("cat {~/.aws/'x,y'/../config..}") is not None
