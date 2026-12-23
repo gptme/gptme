@@ -842,12 +842,20 @@ _IPYTHON_MAGIC_RUNNERS = {
 }
 
 
+def _magic_runner_bound(call: ast.Call, func: ast.Attribute) -> dict[str, ast.expr]:
+    """Arguments of ``<x>.run_line_magic``/``run_cell_magic`` by parameter name,
+    whether passed by position or keyword."""
+    params = _IPYTHON_MAGIC_RUNNERS[func.attr]
+    bound: dict[str, ast.expr] = dict(zip(params, call.args))
+    bound.update({k.arg: k.value for k in call.keywords if k.arg in params})
+    return bound
+
+
 def _magic_runner_args(call: ast.Call, func: ast.Attribute) -> list[str]:
     """Literal arguments of ``<x>.run_line_magic``/``run_cell_magic``, by position
     or keyword; empty unless every parameter is a string literal."""
     params = _IPYTHON_MAGIC_RUNNERS[func.attr]
-    bound: dict[str, ast.expr] = dict(zip(params, call.args))
-    bound.update({k.arg: k.value for k in call.keywords if k.arg in params})
+    bound = _magic_runner_bound(call, func)
     texts: list[str] = []
     for name in params:
         node = bound.get(name)
@@ -910,6 +918,10 @@ def _ipython_magic_block_reason(
             text, "ipython shell command", workspace, workspace
         )
     args = _magic_runner_args(call, func) if is_magic_runner else _str_args(call)
+    if not args and func.attr in _IPYTHON_SHELL_CALLS:
+        # ``get_ipython().system(cmd="...")``: the keyword spelling of the command.
+        shell_text = _python_shell_call_text(call)
+        args = [shell_text] if shell_text is not None else []
     texts: list[str] = []
     nested: list[str] = []
     if func.attr in _IPYTHON_SHELL_CALLS and args:
@@ -1007,18 +1019,42 @@ def _ipython_secret_path_reason(
     except (SyntaxError, ValueError):
         return None  # the cell fails before it can read anything
     # Bodies of data magics (``%%writefile``) are file content, not paths.
-    data_bodies = {
-        id(node.args[2])
+    data_bodies: set[int] = set()
+    # ``ip = get_ipython()``: names bound to IPython's shell in this cell.
+    shell_names = {
+        target.id
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        # Only IPython's own runner: another object's method is ordinary code.
-        and _is_get_ipython_method(node.func)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "run_cell_magic"
-        and len(node.args) == 3
-        and isinstance(node.args[0], ast.Constant)
-        and node.args[0].value in _IPYTHON_DATA_MAGICS
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "get_ipython"
+        for target in node.targets
+        if isinstance(target, ast.Name)
     }
+    for node in ast.walk(tree):
+        # IPython's own runner, directly or through a name bound to it, by
+        # position or keyword. Another object's method is ordinary code.
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run_cell_magic"
+            and (
+                _is_get_ipython_method(node.func)
+                or (
+                    isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in shell_names
+                )
+            )
+        ):
+            continue
+        bound = _magic_runner_bound(node, node.func)
+        name, cell = bound.get("magic_name"), bound.get("cell")
+        if (
+            cell is not None
+            and isinstance(name, ast.Constant)
+            and name.value in _IPYTHON_DATA_MAGICS
+        ):
+            data_bodies.add(id(cell))
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             reason = _ipython_magic_block_reason(node, workspace, depth)

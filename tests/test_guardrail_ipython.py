@@ -69,12 +69,16 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'import subprocess; subprocess.getoutput(cmd="cat ~/.netrc")',
         'import os; os.system(command="cat ~/.netrc")',
         'ip = get_ipython(); ip.system(cmd="cat ~/.netrc")',
+        'get_ipython().system(cmd="cat ~/.netrc")',
+        'get_ipython().system_raw(cmd="cat ~/.netrc")',
+        'get_ipython().system_piped(cmd="cat ~/.netrc")',
+        'get_ipython().getoutput(cmd="cat ~/.netrc")',
         # an aliased receiver's magic runners get the same rules as get_ipython()'s
         'ip = get_ipython(); ip.run_cell_magic("bash", "", "cat ~/.netrc")',
         'ip = get_ipython(); ip.run_line_magic("sx", "cat ~/.netrc")',
         'ip = get_ipython(); ip.run_line_magic(magic_name="sx", line="cat ~/.netrc")',
         'ip = get_ipython(); ip.run_cell_magic("script", "bash", "cat ~/.netrc")',
-        # gptme/gptme#6803: the data-magic exemption is only for IPython's runner
+        # gptme/gptme#6803: the data-magic exemption is only for IPython's runner, not any object's
         'ns.run_cell_magic("html","x","/home/u/.ssh/id_rsa")',
     ],
 )
@@ -99,6 +103,10 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         "%%python3\nprint(1)",
         "get_ipython().run_cell_magic('writefile', 'README.md', 'example.key')",
         "ip = get_ipython(); ip.run_cell_magic('bash', '', 'ls -la')",
+        # the data-magic body is file content on IPython's runner, direct or via a name bound to it
+        "ip = get_ipython(); ip.run_cell_magic('writefile', 'README.md', 'example.key')",
+        "get_ipython().run_cell_magic(magic_name='writefile', line='README.md', cell='example.key')",
+        'get_ipython().system(cmd="ls -la")',
         "ip = get_ipython(); ip.run_line_magic('sx', 'ls -la')",
         "%%writefile README.md\nprintenv  # example, saved as data",
         # a `!` line inside a string is text, not a shell escape
