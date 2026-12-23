@@ -68,6 +68,8 @@ interface Props {
 // instead of handing shortcuts and tool approvals to the remaining split pane.
 let activePaneOwner: symbol | null = null;
 const mountedPanes = new Map<symbol, () => void>();
+// Shared empty fold-choice map for a log that has no stored choices yet.
+const NO_FOLD_CHOICES: ReadonlyMap<string, boolean> = new Map();
 
 export const ConversationContent: FC<Props> = ({ conversationId, serverId, isReadOnly }) => {
   const {
@@ -429,19 +431,33 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Expanded turns fold each completed call (and run of same-tool calls) behind
   // one row. The reader's open/closed choice per fold survives re-renders; a
   // failed or unrun call starts open. Keys carry the absolute start index, so
-  // they are reset when the log is replaced (edit, branch switch, conversation).
-  const [foldChoice, setFoldChoice] = useState<ReadonlyMap<string, boolean>>(new Map());
+  // they belong to one log (edit, branch switch, conversation). Choices are
+  // stored with that log's scope and ignored during render once it changes, so
+  // the first render of a new log never applies the old log's choices (#6883).
   const logRevisionValue = use$(() => conversation$?.logRevision?.get() ?? 0);
-  useEffect(() => {
-    setFoldChoice(new Map());
-  }, [conversationId, logRevisionValue]);
-  const toolFoldsRef = useRef<{ folds: ToolFold[]; view: ToolFoldView }>({
+  const foldScope = `${conversationId}:${logRevisionValue}`;
+  const [foldChoiceState, setFoldChoiceState] = useState<{
+    scope: string;
+    choices: ReadonlyMap<string, boolean>;
+  }>(() => ({ scope: foldScope, choices: new Map() }));
+  const foldChoice =
+    foldChoiceState.scope === foldScope ? foldChoiceState.choices : NO_FOLD_CHOICES;
+  const toolFoldsRef = useRef<{ folds: ToolFold[]; view: ToolFoldView; scope: string }>({
     folds: [],
     view: resolveToolFolds([], new Map()),
+    scope: foldScope,
   });
   const toggleFold = useCallback((key: string) => {
-    const { folds, view } = toolFoldsRef.current;
-    setFoldChoice((prev) => toggleToolFold(folds, view, prev, key));
+    const { folds, view, scope } = toolFoldsRef.current;
+    setFoldChoiceState((prev) => ({
+      scope,
+      choices: toggleToolFold(
+        folds,
+        view,
+        prev.scope === scope ? prev.choices : NO_FOLD_CHOICES,
+        key
+      ),
+    }));
   }, []);
   const toolFolds = useMemo(() => {
     const roles = Object.entries(stepRolesValue);
@@ -505,7 +521,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     () => resolveToolFolds(toolFolds, foldChoice, watchedRuns),
     [toolFolds, foldChoice, watchedRuns]
   );
-  toolFoldsRef.current = { folds: toolFolds, view: toolFoldView };
+  toolFoldsRef.current = { folds: toolFolds, view: toolFoldView, scope: foldScope };
 
   // Consecutive user messages render as one row (userRuns: the run's indices
   // by its first); the run's later messages get no row of their own.
