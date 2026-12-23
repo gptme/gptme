@@ -198,6 +198,27 @@ def _discover_plugins_in(search_path: Path) -> list[Plugin]:
     return plugins
 
 
+def contains_plugins(search_path: Path) -> bool:
+    """Whether discovery would find a plugin in this path, without importing any."""
+    try:
+        if _is_plugin_dir(search_path):
+            return True
+        if (search_path / "pyproject.toml").exists() and (search_path / "src").exists():
+            return _is_src_layout_plugin(search_path)  # discovery stops here as well
+        children = list(search_path.iterdir())
+    except (OSError, ValueError):  # ValueError: NUL in the path
+        return False
+    for child in children:
+        try:
+            if child.is_dir() and (
+                _is_plugin_dir(child) or _is_src_layout_plugin(child)
+            ):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _is_plugin_dir(path: Path) -> bool:
     """
     Check if a directory is a valid plugin.

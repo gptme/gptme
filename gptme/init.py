@@ -154,6 +154,7 @@ def _register_core_compaction_hook() -> None:
 
 def _init_plugins():
     """Discover and initialize all plugins (folder-based + entry-point)."""
+    from .config._plugins_migration import warn_plugins_kept_out
     from .plugins import discover_all_plugins
     from .tools import (
         _get_available_tools_cache,
@@ -162,6 +163,7 @@ def _init_plugins():
     )
 
     config = get_config()
+    warn_plugins_kept_out(config)
     folder_paths, enabled = config.get_plugin_config()
     discover_all_plugins(folder_paths=folder_paths or None, enabled_plugins=enabled)
     # Refresh a pre-discovery snapshot without reconnecting MCP servers. Their

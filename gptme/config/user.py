@@ -43,7 +43,7 @@ except ImportError:  # pragma: no cover - POSIX
 from .._providers import PROVIDERS
 from ..context.config import parse_context_budget as _parse_context_budget
 from ..util import path_with_tilde, resolve_path
-from ._plugins_migration import warn_legacy_empty_enabled
+from ._plugins_migration import note_generated_empty_enabled
 from .models import (
     ContextConfig,
     HooksConfig,
@@ -1013,8 +1013,8 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
     _bools("context", context_data, ("enabled",))
     context = ContextConfig.from_dict(context_data)
 
-    # Parse [plugins] section (search paths + enabled allowlist)
-    warn_legacy_empty_enabled(config_file, layers)  # before pop(): may share the dict
+    # Parse [plugins] (search paths + enabled allowlist). pop() may change `layers`.
+    note_generated_empty_enabled(None, layers, has_runtime=runtime_doc is not None)
     plugins_data = config.pop("plugins", {})
     if not isinstance(plugins_data, dict):
         # Strict, unlike hooks/context: defaulting drops the allowlist.
