@@ -665,7 +665,15 @@ def _validate_message_file_references(
         if logdir is not None and f.parts[:1] == ("attachments",):
             attachments_root = (logdir / "attachments").resolve()
             uploaded = (logdir / f).resolve()
-            if uploaded.is_relative_to(attachments_root) and uploaded.is_file():
+            try:
+                is_upload = (
+                    uploaded.is_relative_to(attachments_root) and uploaded.is_file()
+                )
+            except OSError:
+                # Python <3.14 Path.is_file() re-raises ENAMETOOLONG for an
+                # over-long component; treat that as "not an upload".
+                is_upload = False
+            if is_upload:
                 file_paths.append(uploaded)
                 continue
 

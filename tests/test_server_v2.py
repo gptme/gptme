@@ -5924,6 +5924,30 @@ def test_v2_put_rejects_nul_attachment_before_lock(client: FlaskClient, bad_path
     assert client.get(f"/api/v2/conversations/{conversation_id}").status_code == 404
 
 
+def test_validate_message_file_references_overlong_attachment_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An over-long attachments/ name must not raise OSError (a 500 + leaked lock).
+
+    Python <3.14 ``Path.is_file()`` re-raises ENAMETOOLONG; simulate it so the
+    test fails on every interpreter without the guard.
+    """
+    import errno
+
+    from gptme.server.api_v2 import _validate_message_file_references  # fmt: skip
+
+    (tmp_path / "attachments").mkdir()
+    name = "attachments/" + "a" * 300
+
+    def raise_toolong(self: Path) -> bool:
+        raise OSError(errno.ENAMETOOLONG, "File name too long")
+
+    monkeypatch.setattr(Path, "is_file", raise_toolong)
+    result = _validate_message_file_references([name], tmp_path, logdir=tmp_path)
+
+    assert result == [(tmp_path / name).resolve()]
+
+
 def test_v2_edit_message_resolves_relative_files_against_workspace(
     client: FlaskClient,
 ):
