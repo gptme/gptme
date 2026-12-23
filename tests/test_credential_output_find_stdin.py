@@ -3,9 +3,11 @@
 Everything here is classified as source text; nothing is executed.
 """
 
+from types import SimpleNamespace
+
 import pytest
 
-from gptme.guards._credential_output import credential_output_reason
+from gptme.guards._credential_output import _may_split, credential_output_reason
 
 REFUSED = [
     # `-name` consumes the first `-exec`, so the shell is the second action and
@@ -35,6 +37,25 @@ ALLOWED = [
     r"""find . -name $'$@' -exec test -n "$API_KEY" \;""",
     r'find . -name \$@ -exec test -n "$API_KEY" \;',
 ]
+
+
+# Words the regex quote pass misreads: bash leaves the `$@` below unquoted, so
+# it can splice in find actions. The full guard also refuses these through other
+# layers (they do not shlex-split), so `_may_split` is tested directly.
+NESTED_QUOTE_WORDS = [
+    r'''"$(printf "'")"$@"'"''',
+    r'''"`printf "'"`"$@"'"''',
+    r'''"${X:-"'"}"$@"'"''',
+]
+
+
+@pytest.mark.parametrize("word", NESTED_QUOTE_WORDS)
+def test_may_split_keeps_dollar_at_beside_nested_quotes(word: str) -> None:
+    assert _may_split(SimpleNamespace(text=word.encode()))  # type: ignore[arg-type]
+
+
+def test_may_split_still_reads_single_quoted_dollar_at_as_literal() -> None:
+    assert not _may_split(SimpleNamespace(text=b"'$@'"))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("command", REFUSED)

@@ -1559,6 +1559,8 @@ _QUOTED_TEXT = re.compile(
     r'''\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"''', re.DOTALL
 )
 # `"$@"`, `"${name[@]}"` and indirect `"${!name}"` can be many words even quoted.
+# Constructs inside which quote pairing restarts, so `_QUOTED_TEXT` cannot be trusted.
+_NESTED_QUOTE_SCOPE = re.compile(r"\$[({]|`")
 _QUOTED_MULTI_WORD = re.compile(r"\$@|\$\{(?:!|[^}]*@)")
 
 
@@ -1566,7 +1568,14 @@ def _may_split(node: "Node") -> bool:
     """True when bash can turn this one source word into several argv words."""
     text = (node.text or b"").decode()
     # Keep double-quoted text, where `"$@"` still expands; `'$@'` is a literal.
-    expanding = _QUOTED_TEXT.sub(lambda m: m[0] if m[0][0] == '"' else "q", text)
+    # The regex cannot see quotes nested in a substitution (`"$(printf "'")"$@"'"`
+    # reads as a single-quoted `$@` but bash leaves it unquoted), so a word with
+    # one keeps every `$@` and falls to the broad check.
+    expanding = (
+        text
+        if _NESTED_QUOTE_SCOPE.search(text)
+        else _QUOTED_TEXT.sub(lambda m: m[0] if m[0][0] == '"' else "q", text)
+    )
     if _QUOTED_MULTI_WORD.search(expanding):
         return True
     bare = _QUOTED_TEXT.sub("q", text)
