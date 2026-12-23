@@ -345,11 +345,14 @@ def session_requires_confirmation() -> bool:
         return _session_requires_confirmation
 
 
-def record_chat_confirmation_mode(*, interactive: bool, no_confirm: bool) -> None:
+def record_chat_confirmation_mode(
+    *, interactive: bool, no_confirm: bool, server: bool = False
+) -> None:
     """Record the confirmation mode of a session for its subagents.
 
     Called at the start of every ``init()``, which both the CLI ``chat()`` and
-    the TUI (``init()`` then ``step()``) go through. Subagent sessions never overwrite
+    the TUI (``init()`` then ``step()``) and the server go
+    through. Subagent sessions never overwrite
     the mode: thread children are marked with ``subagent_thread()`` and run
     ``chat(interactive=False, no_confirm=True)``; a managed subprocess child is
     identified by ``GPTME_SUBAGENT_AGENT_ID`` and takes the mode its parent
@@ -363,7 +366,9 @@ def record_chat_confirmation_mode(*, interactive: bool, no_confirm: bool) -> Non
             os.environ.get(SUBAGENT_REQUIRE_CONFIRMATION_ENV) == "1"
         )
         return
-    set_session_requires_confirmation(interactive and not no_confirm)
+    # Server/WebUI sessions confirm through server_confirm, registered by
+    # init_hooks() when server and not no_confirm.
+    set_session_requires_confirmation((interactive or server) and not no_confirm)
 
 
 @contextmanager

@@ -41,12 +41,32 @@ class _Stop(Exception):
 def _reset_mode():
     # Some tests register confirmation hooks in the main context; restore the
     # registry afterwards so later test modules are not affected.
+    from gptme import init as gptme_init
+
     registry = get_registry()
     saved_hooks = {k: list(v) for k, v in registry.hooks.items()}
+    saved_init_done = gptme_init._init_done
     set_session_requires_confirmation(False)
     yield
     set_session_requires_confirmation(False)
     registry.hooks = saved_hooks
+    gptme_init._init_done = saved_init_done
+
+
+def _isolate_startup(monkeypatch) -> None:
+    """Keep init() off the machine's credentials, config and stdin.
+
+    Starts from a fresh init state and stubs the startup steps that read user
+    config, ask for project trust or an API key, or discover plugins. Tool and
+    hook registration still run for real.
+    """
+    from gptme import init as gptme_init
+
+    monkeypatch.setattr(gptme_init, "_init_done", False)
+    monkeypatch.setattr(gptme_init, "load_user_dotenv", lambda: None)
+    monkeypatch.setattr(gptme_init, "_check_project_trust", lambda *a, **k: True)
+    monkeypatch.setattr(gptme_init, "_init_plugins", lambda: None)
+    monkeypatch.setattr(gptme_init, "init_model", lambda *a, **k: None)
 
 
 def _run_parent_then_thread_subagent(
@@ -80,6 +100,7 @@ def _run_parent_then_thread_subagent(
 
     monkeypatch.setattr(gptme_chat, "trigger_hook", probe)
     monkeypatch.chdir(ws)
+    _isolate_startup(monkeypatch)
     cfg = ChatConfig(tools=["shell", "save", "read", "subagent"])
     prepare_execution_environment(workspace=ws, tools=cfg.tools, chat_config=cfg)
     init_tools(cfg.tools)
@@ -333,6 +354,7 @@ def _run_init_then_thread_subagent(
     interactive: bool,
     no_confirm: bool,
     call: ToolUse,
+    server: bool = False,
 ) -> dict:
     """Like a TUI session: init() directly, then step(), never chat()."""
     from gptme.init import init
@@ -340,10 +362,11 @@ def _run_init_then_thread_subagent(
     ws = tmp_path
     (ws / "child").mkdir()
     monkeypatch.chdir(ws)
+    _isolate_startup(monkeypatch)
     tools = ["shell", "save", "read", "subagent"]
     cfg = ChatConfig(tools=tools)
     prepare_execution_environment(workspace=ws, tools=tools, chat_config=cfg)
-    init(None, interactive, tools, "markdown", no_confirm=no_confirm)
+    init(None, interactive, tools, "markdown", no_confirm=no_confirm, server=server)
 
     results: dict = {}
 
@@ -489,3 +512,47 @@ def test_direct_call_skip_without_message_is_unchanged(monkeypatch):
     assert tool.execute is not None
     msgs = list(tool.execute('fetch("u")', [], None))
     assert [m.content for m in msgs] == [DECLINED_CONTENT]
+
+
+def test_server_style_init_confirming_subagent_fails_closed(monkeypatch, tmp_path):
+    """A server/WebUI session with confirmation on: subagents fail closed."""
+    results = _run_init_then_thread_subagent(
+        monkeypatch,
+        tmp_path,
+        interactive=False,
+        no_confirm=False,
+        server=True,
+        call=SHELL_CALL,
+    )
+    assert "error" not in results or isinstance(results["error"], _Stop)
+    child_hooks, child_result = results["subagent"]
+    assert SUBAGENT_FAIL_CLOSED_HOOK in child_hooks
+    assert child_result.action.name == "SKIP"
+
+
+def test_server_style_init_no_confirm_subagent_auto_confirms(monkeypatch, tmp_path):
+    results = _run_init_then_thread_subagent(
+        monkeypatch,
+        tmp_path,
+        interactive=False,
+        no_confirm=True,
+        server=True,
+        call=SHELL_CALL,
+    )
+    child_hooks, child_result = results["subagent"]
+    assert SUBAGENT_FAIL_CLOSED_HOOK not in child_hooks
+    assert child_result.action.name == "CONFIRM"
+
+
+def test_server_confirming_session_propagates_to_subprocess(
+    captured_subprocess, tmp_path, monkeypatch
+):
+    from gptme import init as gptme_init
+
+    _isolate_startup(monkeypatch)
+    monkeypatch.delenv("GPTME_SUBAGENT_AGENT_ID", raising=False)
+    gptme_init.init(None, False, None, "markdown", no_confirm=False, server=True)
+    assert session_requires_confirmation()
+    _launch(tmp_path, "subagent-server")
+    assert "--no-confirm" not in captured_subprocess["cmd"]
+    assert captured_subprocess["env"][SUBAGENT_REQUIRE_CONFIRMATION_ENV] == "1"

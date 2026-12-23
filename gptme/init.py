@@ -68,7 +68,9 @@ def init(
     # _init_done guard returns.
     from .hooks.confirm import record_chat_confirmation_mode
 
-    record_chat_confirmation_mode(interactive=interactive, no_confirm=no_confirm)
+    record_chat_confirmation_mode(
+        interactive=interactive, no_confirm=no_confirm, server=server
+    )
     if _init_done:
         logger.warning("init() called twice, ignoring")
         # Always update tool_format even on re-entry, as it may differ
