@@ -22843,7 +22843,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 365,849 source lines · 552,422 test lines · generated 2026-12-23T21:36:22+00:00
+Profile: **monorepo** · 365,857 source lines · 552,485 test lines · generated 2026-12-23T22:09:45+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22896,7 +22896,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 136,124 | 11,724 | 8% | 2026-12-23 |
+| Core | 136,132 | 11,724 | 8% | 2026-12-23 |
 | Tools | 65,853 | 0 | 0% | 2026-12-23 |
 | Web UI | 63,463 | 68,348 | 52% | 2026-12-23 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
@@ -22907,7 +22907,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 725 | 0 | 0% | 2026-12-23 |
 | .github | 88 | 0 | 0% | 2026-12-23 |
-| Tests | 0 | 471,577 | 100% | 2026-12-23 |
+| Tests | 0 | 471,640 | 100% | 2026-12-23 |
 
 # Trend (weekly git samples)
 
@@ -22920,7 +22920,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 758cfad630 | 365,849 | 552,422 | `gptme/server/api_v2.py` (6,455) |
+| 2026-W52 | 0845c1093a | 365,857 | 552,485 | `gptme/server/api_v2.py` (6,455) |
 
 
    :parser: myst_parser.parsers.docutils_
