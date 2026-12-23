@@ -331,26 +331,35 @@ def _restore_hook_registry(snapshot: dict) -> None:
         )
 
 
-def _copy_command_registry() -> tuple[dict, dict, dict]:
+def _copy_command_registry() -> tuple[dict, dict, dict, dict]:
     """Return copies of the command registries."""
     from ..commands.base import (
         _command_completers,
         _command_owners,
+        _command_plugin_owners,
         _command_registry,
     )
 
-    return dict(_command_registry), dict(_command_completers), dict(_command_owners)
+    return (
+        dict(_command_registry),
+        dict(_command_completers),
+        dict(_command_owners),
+        dict(_command_plugin_owners),
+    )
 
 
-def _restore_command_registry(snapshot: tuple[dict, dict, dict]) -> None:
+def _restore_command_registry(snapshot: tuple[dict, dict, dict, dict]) -> None:
     """Replace command registries with a previous snapshot."""
     from ..commands.base import (
         _command_completers,
         _command_owners,
+        _command_plugin_owners,
         _command_registry,
     )
 
-    registry, completers, owners = snapshot
+    registry, completers, owners, plugin_owners = snapshot
+    _command_plugin_owners.clear()
+    _command_plugin_owners.update(plugin_owners)
     _command_registry.clear()
     _command_registry.update(registry)
     _command_completers.clear()

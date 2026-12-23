@@ -575,6 +575,48 @@ def test_plugin_command_stops_running_once_its_plugin_is_inactive(
         unregister_command("revokable_cmd")
 
 
+def test_plugin_command_registered_before_the_plugin_raised_is_still_attributed(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from gptme.commands import init_commands
+    from gptme.commands.base import (
+        _command_enabled_in_session,
+        command,
+        unregister_command,
+    )
+    from gptme.plugins.plugin import GptmePlugin
+
+    def register() -> None:
+        command("half_cmd")(lambda ctx: iter(()))
+        raise RuntimeError("boom")
+
+    plugin = GptmePlugin(name="demo_revokable", register_commands=register)
+    active: list[GptmePlugin] = [plugin]
+    monkeypatch.setattr(
+        "gptme.plugins.registry.get_active_plugins", lambda config=None: list(active)
+    )
+    try:
+        init_commands()
+        active.clear()
+        assert not _command_enabled_in_session("half_cmd")
+    finally:
+        unregister_command("half_cmd")
+
+
+def test_failed_tool_init_restores_plugin_command_attribution():
+    from gptme.commands.base import _command_plugin_owners
+    from gptme.tools import _copy_command_registry, _restore_command_registry
+
+    _command_plugin_owners["snap_cmd"] = ("demo", None)
+    try:
+        snapshot = _copy_command_registry()
+        _command_plugin_owners.pop("snap_cmd")
+        _restore_command_registry(snapshot)
+        assert _command_plugin_owners["snap_cmd"] == ("demo", None)
+    finally:
+        _command_plugin_owners.pop("snap_cmd", None)
+
+
 def test_rebuilding_tool_cache_reuses_live_project_mcp_client(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ):
