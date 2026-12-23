@@ -824,10 +824,11 @@ _BRACE_WORD_MAX = 4096
 _BRACE_TOTAL_MAX = 16384
 
 
-def _skip_quoted(cmd: str, i: int) -> int:
+def _skip_quoted(cmd: str, i: int, in_double: bool = False) -> int:
     """Index just past the escape, quoted span, ``$(...)``, ``${...}`` or
     backtick span at ``cmd[i]``, or ``i``. Bash reads each as one unit when it
-    looks for the end of a brace expression."""
+    looks for the end of a brace expression. ``in_double``: ``cmd[i]`` is inside
+    a ``"..."``, where ``$'`` is two plain characters, not an ANSI-C string."""
     ch = cmd[i]
     if ch == "\\":
         return i + 2
@@ -847,14 +848,18 @@ def _skip_quoted(cmd: str, i: int) -> int:
             depth += (cmd[j] == opener) - (cmd[j] == close)
             j += 1
         return j + 1
-    ansi = ch == "$" and cmd[i + 1 : i + 2] == "'"
+    ansi = ch == "$" and cmd[i + 1 : i + 2] == "'" and not in_double
     if ch in "'\"" or ansi:
         quote = "'" if ansi else ch
         escapes = ansi or quote == '"'  # a plain '...' has no escapes
         j = i + (2 if ansi else 1)
         while j < len(cmd) and cmd[j] != quote:
             # A `$(...)` inside "..." has quotes of its own: `"$(echo ")")"`.
-            k = _skip_quoted(cmd, j) if quote == '"' and cmd[j] in "$`" else j
+            k = (
+                _skip_quoted(cmd, j, in_double=True)
+                if quote == '"' and cmd[j] in "$`"
+                else j
+            )
             if k != j:
                 j = k
             else:
@@ -1065,14 +1070,18 @@ def _command_words(node: Node, src: bytes) -> list[str]:
 _SUBSTITUTION_NODE_TYPES = frozenset({"command_substitution", "process_substitution"})
 
 
-def _find_self_kill_in(cmd: str, protected: _Protected, depth: int = 0) -> str | None:
+def _find_self_kill_in(
+    cmd: str, protected: _Protected, depth: int = 0, skip_substitutions: bool = False
+) -> str | None:
     """``cmd``'s self-kill refusal, or ``None``.
 
     ``depth > 0`` is a brace-expanded copy of one command. Its ``$(...)`` bodies
     are copied verbatim (braces are not expanded in them), and the walk of the
-    text it came from already visits them, so they are not entered again:
-    ``echo {a,b} $(echo {a,b} $(...))`` would otherwise re-parse each level once
-    per enclosing level, 2^n parses.
+    text it came from already visits them, so ``skip_substitutions`` leaves them
+    out: ``echo {a,b} $(echo {a,b} $(...))`` would otherwise re-parse each level
+    once per enclosing level, 2^n parses. Only a well-formed ``command`` earns
+    that: for an ``ERROR`` node (a leading brace) tree-sitter's recovery may not
+    have read its substitutions as such, and the expanded copy parses cleanly.
     """
     from .shell import _parse_bash
 
@@ -1090,7 +1099,9 @@ def _find_self_kill_in(cmd: str, protected: _Protected, depth: int = 0) -> str |
             if depth < _BRACE_DEPTH_MAX and "{" in text:
                 expanded = _expand_braces(text, protected)
                 if expanded != text and (
-                    found := _find_self_kill_in(expanded, protected, depth + 1)
+                    found := _find_self_kill_in(
+                        expanded, protected, depth + 1, node.type == "command"
+                    )
                 ):
                     return found
         if node.type == "command":
@@ -1119,7 +1130,7 @@ def _find_self_kill_in(cmd: str, protected: _Protected, depth: int = 0) -> str |
                                 f"{what}, which would kill gptme itself. No part of "
                                 f"this script was run.\n\n{_job_stop_hint()}"
                             )
-        if depth and node.type in _SUBSTITUTION_NODE_TYPES:
+        if skip_substitutions and node.type in _SUBSTITUTION_NODE_TYPES:
             continue
         stack.extend(reversed(node.children))
     return None

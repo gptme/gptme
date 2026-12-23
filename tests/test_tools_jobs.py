@@ -635,6 +635,27 @@ def test_nested_substitutions_with_braces_are_parsed_once_per_level():
         assert find_self_kill(nested(30, "echo ok; kill 2 {a,b}")) is not None
 
 
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        # A leading brace parses as an ERROR; the kill is only a clean command in
+        # its expanded copy, so that copy must still enter the substitution.
+        ("{echo,x} $(kill {1,2} $({echo,x}))", True),
+        ('{echo,x} `{ echo {a,b} "$(kill {1,2} $({echo,x}))"; }`', True),
+        ("{echo,x} $(echo {a,b})", False),
+        # `$'` inside "..." is two plain characters, so it does not open an
+        # ANSI-C string that would swallow the braces up to the next apostrophe.
+        ('X="$\'" kill {1,2} "it\'s"', True),
+        ('echo "$\'" kill {1,2} "it\'s"', False),
+    ],
+)
+def test_brace_expanded_copy_keeps_the_kill_in_view(script, refused):
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert (find_self_kill(script) is not None) is refused
+
+
 def test_brace_sequence_command_word_runs_its_first_word():
     """`{j..l}ill 2` is `jill kill lill 2`: bash runs `jill`, not kill."""
     from gptme.tools.shell_selfkill import find_self_kill
