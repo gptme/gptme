@@ -79,10 +79,18 @@ def _is_fetched_program(program: str) -> bool:
 
 
 def _python_runs_fetched_code(program: str) -> bool:
-    """True if one statement has a download or decode after ``exec(``/``eval(``."""
-    for statement in re.split(r"[;\n]", program):
-        call = _PYTHON_EXEC.search(statement)
-        if call and _PYTHON_FETCH.search(statement, call.end()):
+    """True if an ``exec(…)``/``eval(…)`` argument holds a download or decode.
+
+    Parentheses inside string literals count too, which can only shift where the
+    argument appears to end.
+    """
+    pos = 0
+    while call := _PYTHON_EXEC.search(program, pos):
+        depth, pos = 1, call.end()
+        while depth and pos < len(program):
+            depth += (program[pos] == "(") - (program[pos] == ")")
+            pos += 1
+        if _PYTHON_FETCH.search(program, call.end(), pos):
             return True
     return False
 
@@ -148,7 +156,7 @@ def _reads_process_substitution(argv: Sequence[str]) -> bool:
         return False
     name = os.path.basename(args[0])
     if name in ("source", "."):
-        return len(args) == 1
+        return args[1:] in ([], ["--"])
     if name in _SHELLS:
         operand, inline = _shell_operand(args[1:])
         return operand is None and not inline
