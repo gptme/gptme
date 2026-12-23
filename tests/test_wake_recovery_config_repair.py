@@ -644,3 +644,45 @@ def test_concurrent_retries_do_not_deliver_subagents_out_of_order(
     finally:
         release_first.set()
         SessionManager.remove_session(sess.id)
+
+
+def test_eviction_keeps_the_retry_lock_a_retry_may_still_hold(
+    env_logs: Path,
+) -> None:
+    """Eviction must not replace a lock a retry holds, or two retries overlap."""
+    cid = "retry-lock-survives-eviction"
+    logdir = _create_conv(env_logs, cid, '[chat]\nmodel = "openai/gpt-4o"\n')
+    in_retry = threading.Event()
+    release = threading.Event()
+    locks_seen: list[object] = []
+
+    def slow_locked(conversation_id: str) -> None:
+        locks_seen.append(SessionManager._retry_wake_locks[conversation_id])
+        in_retry.set()
+        release.wait(timeout=10)
+
+    try:
+        with patch.object(
+            SessionManager,
+            "_retry_deferred_watch_wakes_locked",
+            side_effect=slow_locked,
+        ):
+            first = threading.Thread(
+                target=SessionManager.retry_deferred_watch_wakes, args=(cid,)
+            )
+            first.start()
+            assert in_retry.wait(timeout=10)
+            SessionManager._evict_idle_conversation_state(cid, logdir)
+            # A retry arriving after eviction must queue behind the holder.
+            second = threading.Thread(
+                target=SessionManager.retry_deferred_watch_wakes, args=(cid,)
+            )
+            second.start()
+            time.sleep(0.3)
+            assert len(locks_seen) == 1  # second is blocked on the same lock
+            release.set()
+            first.join(timeout=10)
+            second.join(timeout=10)
+        assert len(locks_seen) == 2 and locks_seen[0] is locks_seen[1]
+    finally:
+        release.set()

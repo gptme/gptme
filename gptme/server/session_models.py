@@ -467,6 +467,8 @@ class SessionManager:
     # Serializes retry_deferred_watch_wakes per conversation: concurrent
     # callers (step end, config PATCH, the peer-wake monitor) would otherwise
     # interleave take/requeue and deliver subagent completions out of order.
+    # Kept for the process lifetime like _conversation_locks: eviction must not
+    # replace a lock a retry still holds, or two retries run side by side.
     _retry_wake_locks: dict[str, threading.RLock] = {}
 
     @classmethod
@@ -1504,7 +1506,6 @@ class SessionManager:
             cls._pending_continuations.pop(conversation_id, None)
             cls._degraded_event_wake_stats.pop(conversation_id, None)
             cls._repaired_wake_polls.pop(conversation_id, None)
-            cls._retry_wake_locks.pop(conversation_id, None)
             from .session_cwd import clear_cwd
 
             clear_cwd(conversation_id)
