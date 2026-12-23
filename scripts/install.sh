@@ -115,7 +115,8 @@ say "Detecting package manager..."
 if has uv; then
   INSTALLER="uv"
   ok "Found uv"
-elif has pipx; then
+elif has pipx && python3 -c 'import sys; sys.exit(sys.version_info < (3, 11, 5))' 2>/dev/null; then
+  # With an older Python, pipx would install an old gptme release without saying so.
   INSTALLER="pipx"
   ok "Found pipx"
 else
@@ -123,7 +124,7 @@ else
   # and the system Python may be too old. uv brings its own Python.
   INSTALLER="uv"
   BOOTSTRAP_UV=1
-  ok "Neither uv nor pipx found; uv will be installed first"
+  ok "No uv, and no pipx with Python 3.11.5+; uv will be installed first"
 fi
 
 # --- show plan ---
@@ -165,13 +166,11 @@ case "$INSTALLER" in
   uv)
     uv tool install --python "$UV_PYTHON_RANGE" "$PKG"
     BIN_DIR=$(uv tool dir --bin)
-    PLAYWRIGHT="$(uv tool dir)/gptme/bin/playwright"
     ;;
   pipx)
     # --force handles re-installs cleanly (plain install exits 1 if already installed)
     pipx install --force "$PKG"
     BIN_DIR="${PIPX_BIN_DIR:-$HOME/.local/bin}"
-    PLAYWRIGHT="$(pipx environment --value PIPX_LOCAL_VENVS)/gptme/bin/playwright"
     ;;
 esac
 
@@ -183,16 +182,21 @@ VERSION=$("$BIN_DIR/gptme" --version 2>/dev/null | head -1)
 ok "gptme installed: $VERSION"
 
 if ! (PATH="$USER_PATH"; has gptme); then
-  warn "$BIN_DIR is not on your PATH yet. Open a new terminal, or run:"
+  warn "$BIN_DIR is not on your PATH yet. For this terminal, run:"
   warn "  export PATH=\"$BIN_DIR:\$PATH\""
-  if [ "$BOOTSTRAP_UV" -eq 0 ]; then
-    warn "To make it permanent:"
-    if [ "$INSTALLER" = "uv" ]; then warn "  uv tool update-shell"; else warn "  pipx ensurepath"; fi
+  if [ "$BOOTSTRAP_UV" -eq 1 ]; then
+    warn "New terminals already have it."
+  elif [ "$INSTALLER" = "uv" ]; then
+    warn "For new terminals, run: uv tool update-shell"
+  else
+    warn "For new terminals, run: pipx ensurepath"
   fi
 fi
 
 # Playwright install hint if browser extra was requested
 if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ] && printf '%s' "$EXTRAS" | grep -q browser; then
+  # uv and pipx link gptme from its own environment; playwright is only in there.
+  PLAYWRIGHT="$(dirname "$(readlink -f "$BIN_DIR/gptme")")/playwright"
   printf '\n'
   say "Browser support requires Playwright browsers:"
   printf '  "%s" install chromium\n\n' "$PLAYWRIGHT"

@@ -16,12 +16,17 @@ UV_STUB = """#!/bin/sh
 echo "uv $*" >> "$HOME/calls"
 case "$*" in
   "tool dir --bin") echo "$HOME/.local/bin" ;;
-  "tool dir") echo "$HOME/tools" ;;
   "tool install"*)
     mkdir -p "$HOME/.local/bin"
     printf '#!/bin/sh\\necho 1.2.3\\n' > "$HOME/.local/bin/gptme"
     chmod +x "$HOME/.local/bin/gptme" ;;
 esac
+"""
+
+# Prints an installer that puts uv in ~/.local/bin, as the real one does.
+BOOTSTRAP_CURL = """#!/bin/sh
+echo "curl $*" >> "$HOME/calls"
+echo 'mkdir -p "$HOME/.local/bin"; cp "$HOME/uv-stub" "$HOME/.local/bin/uv"'
 """
 
 
@@ -36,7 +41,17 @@ def machine(tmp_path):
     """A machine with basic tools but no Python, pip, pipx or uv."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("sh", "cat", "grep", "head", "mkdir", "chmod", "cp"):
+    for tool in (
+        "sh",
+        "cat",
+        "grep",
+        "head",
+        "mkdir",
+        "chmod",
+        "cp",
+        "dirname",
+        "readlink",
+    ):
         path = shutil.which(tool)
         assert path
         (bin_dir / tool).symlink_to(path)
@@ -61,12 +76,7 @@ def machine(tmp_path):
 def test_installs_uv_when_no_installer_exists(machine):
     bin_dir, home, run = machine
     _write(home / "uv-stub", UV_STUB)
-    # curl prints an installer that puts uv in ~/.local/bin, as the real one does.
-    _write(
-        bin_dir / "curl",
-        '#!/bin/sh\necho "curl $*" >> "$HOME/calls"\n'
-        'echo \'mkdir -p "$HOME/.local/bin"; cp "$HOME/uv-stub" "$HOME/.local/bin/uv"\'\n',
-    )
+    _write(bin_dir / "curl", BOOTSTRAP_CURL)
     # A pip that refuses, as on PEP 668 distros, must not be used.
     _write(bin_dir / "pip3", '#!/bin/sh\necho "pip3 $*" >> "$HOME/calls"\nexit 1\n')
 
@@ -107,3 +117,25 @@ def test_existing_uv_on_path_is_used_without_path_warning(machine):
     assert "curl" not in calls
     assert "uv tool install --python >=3.11.5,<3.15 gptme\n" in calls
     assert "not on your PATH" not in result.stderr
+
+
+@pytest.mark.parametrize(("python_ok", "used"), [(True, "pipx"), (False, "uv")])
+def test_pipx_is_used_only_with_a_supported_python(machine, python_ok, used):
+    bin_dir, home, run = machine
+    _write(home / "uv-stub", UV_STUB)
+    _write(bin_dir / "curl", BOOTSTRAP_CURL)
+    # Only knows `install`, like the pipx 1.0 in Ubuntu 22.04.
+    _write(
+        bin_dir / "pipx",
+        UV_STUB.replace("uv $*", "pipx $*")
+        .replace('"tool install"*)', '"install"*)')
+        .replace("esac", "  *) exit 2 ;;\nesac"),
+    )
+    _write(bin_dir / "python3", f"#!/bin/sh\nexit {0 if python_ok else 1}\n")
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    calls = (home / "calls").read_text()
+    assert ("pipx install --force gptme[browser]" in calls) == (used == "pipx")
+    assert ("uv tool install" in calls) == (used == "uv")
