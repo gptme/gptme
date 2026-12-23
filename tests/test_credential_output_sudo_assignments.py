@@ -7,8 +7,12 @@ import pytest
 from gptme.guards._credential_output import (
     _BUDGET_REASON,
     _REASON,
+    _UNKNOWN_OPTION,
+    _wrapper_command_index,
     credential_output_reason,
 )
+from gptme.guards._credential_sudo import without_sudo_assignments
+from gptme.tools.shell import _parse_bash
 
 
 def _nested_sudo_shell(depth: int, inner: str = "make") -> str:
@@ -39,6 +43,11 @@ def _nested_sudo_shell(depth: int, inner: str = "make") -> str:
         "sudo -p -- FOO=1 printenv",
         "sudo --prompt -- FOO=1 env",
         "sudo FOO=1 -p -- BAR=1 env",
+        # Several assignments before options and a command must all be scanned.
+        "sudo A=1 B=2 C=3 printenv",
+        "sudo A=1 B=2 -u root C=3 env",
+        "sudo A=1 B=2 --prompt -- C=3 printenv",
+        "sudo A=1 B=2 $HOME/x=y/printenv API_KEY",
         # An option value and an expanded path stay in the reading they came from.
         "sudo -p 'Password=' FOO=1 printenv",
         "sudo FOO=1 $HOME/a=b/printenv API_KEY",
@@ -113,6 +122,13 @@ def test_command_behind_auth_type_and_login_class_is_refused(command: str) -> No
         "sudo FOO=1 -l",
         "sudo FOO=1 make install",
         "sudo FOO=1 env BAR=1 make",
+        "sudo A=1 B=2 C=3 make install",
+        "sudo A=1 B=2 -u root C=3 make install",
+        "sudo A=1 B=2 C=3 env D=4 make",
+        "sudo A=1 B=2 C=3 -l",
+        # A standalone `--` ends sudo's options, even after several assignments:
+        # `FOO=3` is then the command name, not another assignment.
+        "sudo A=1 B=2 -- FOO=3 printenv",
         "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y jq",
         "sudo -E FOO=1 systemctl restart nginx",
         "sudo /opt/a=b/run --check",
@@ -171,3 +187,38 @@ def test_ambiguous_expanded_operands_cannot_multiply_the_readings() -> None:
         operands = " ".join(f"$D/a{i}=1" for i in range(10))
         command = "sh -c " + shlex.quote(command) + "; sudo " + operands + " true"
     assert credential_output_reason(command) == _BUDGET_REASON
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "start", "expected"),
+    [
+        ("sudo", ["sudo", "A=1", "B=1", "-u", "root", "C=1", "env"], 1, 1),
+        ("sudo", ["sudo", "A=1", "B=1", "-u", "root", "C=1", "env"], 3, 5),
+        ("sudo", ["sudo", "A=1", "--", "env"], 2, 3),
+        ("bwrap", ["bwrap", "--bind", "src", "dst", "--", "env"], 1, 5),
+        ("sudo", ["sudo", "env"], -1, 0),
+        ("bwrap", ["bwrap", "--unshare-all", "env"], 99, 3),
+        ("sudo", ["sudo", "-l", "env"], 1, None),
+        ("sudo", ["sudo", "--bogus", "env"], 1, _UNKNOWN_OPTION),
+    ],
+)
+def test_command_index_can_start_at_a_word(
+    name: str, args: list[str], start: int, expected: int | None
+) -> None:
+    assert _wrapper_command_index(name, args, start) == expected
+
+
+def test_sudo_assignment_scan_reuses_the_word_list() -> None:
+    """Many assignments must not copy the remaining words on every scan."""
+    source = b"sudo A=1 B=1 -u root C=1 env"
+    seen: list[tuple[list[str], int]] = []
+
+    def command_index(name: str, args: list[str], start: int = 0) -> int | None:
+        seen.append((args, start))
+        return _wrapper_command_index(name, args, start)
+
+    plain = without_sudo_assignments(_parse_bash(source), source, command_index)
+
+    assert plain == b"sudo   -u root  env"
+    assert [start for _, start in seen] == [1, 2, 3, 6]
+    assert all(args is seen[0][0] for args, _ in seen)
