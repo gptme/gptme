@@ -212,18 +212,19 @@ def _discover_plugins_in(search_path: Path) -> tuple[list[Plugin], bool]:
 
     # Strategy 1: Check if path itself is a plugin
     if _is_plugin_dir(search_path):
-        plugin = _load_plugin(search_path)
+        skipped_components: list[Path] = []
+        plugin = _load_plugin(search_path, skipped_components)
         if plugin:
             plugins.append(plugin)
             logger.debug(f"Discovered plugin: {plugin.name}")
-        return plugins, True
+        return plugins, not skipped_components
 
     # Strategy 2: Check for src/ layout (pyproject.toml + src/ directory)
     if _exists(search_path / "pyproject.toml") and _exists(search_path / "src"):
         logger.debug(f"Detected src/ layout in {search_path}")
         unreadable: list[Path] = []
         for package in _src_layout_packages(search_path, unreadable):
-            plugin = _load_plugin(package)
+            plugin = _load_plugin(package, unreadable)
             if plugin:
                 plugin.tool_modules = _src_package_tool_modules(package, plugin)
                 plugins.append(plugin)
@@ -242,7 +243,7 @@ def _discover_plugins_in(search_path: Path) -> tuple[list[Plugin], bool]:
             if not _is_dir(plugin_dir):
                 continue
             if _is_plugin_dir(plugin_dir):
-                plugin = _load_plugin(plugin_dir)
+                plugin = _load_plugin(plugin_dir, skipped)
             elif _is_src_layout_plugin(plugin_dir, skipped):
                 # src-layout pip package (e.g. gptme-tts with src/gptme_tts/)
                 plugin = _load_src_layout_plugin(plugin_dir, skipped)
@@ -335,7 +336,7 @@ def _load_src_layout_plugin(
         # Also pick up the package's hooks/ and commands/ subpackages, as the
         # direct-path strategy does; otherwise hook-only or hook+tool plugins
         # (e.g. gptme-lsp's post-save hook) load without their hooks.
-        inner = _load_plugin(package)
+        inner = _load_plugin(package, skipped)
         if inner:
             plugin.tool_modules.extend(_src_package_tool_modules(package, inner))
             plugin.hook_modules.extend(inner.hook_modules)
@@ -343,7 +344,39 @@ def _load_src_layout_plugin(
     return plugin
 
 
-def _load_plugin(plugin_path: Path) -> Plugin | None:
+def _component_modules(plugin_path: Path, kind: str) -> list[str]:
+    """Module names of a plugin's ``tools/``, ``hooks/`` or ``commands/`` dir.
+
+    Raises ``OSError`` (e.g. ``EACCES``) if the directory cannot be read.
+    """
+    plugin_name = plugin_path.name
+    component_dir = plugin_path / kind
+    if not _is_dir(component_dir):
+        return []
+    if _exists(component_dir / "__init__.py"):
+        # A package: register it only if it contains actual files.
+        files = [
+            f
+            for f in _py_files(component_dir)
+            if f.name != "__init__.py" and not f.name.startswith("_")
+        ]
+        if not files:
+            logger.debug(f"  Skipping empty {kind} package: {plugin_name}.{kind}")
+            return []
+        logger.debug(f"  Found {kind} package: {plugin_name}.{kind}")
+        return [f"{plugin_name}.{kind}"]
+    # A directory with individual modules
+    modules = [
+        f"{plugin_name}.{kind}.{f.stem}"
+        for f in _py_files(component_dir)
+        if not f.name.startswith("_")
+    ]
+    for module_name in modules:
+        logger.debug(f"  Found {kind} module: {module_name}")
+    return modules
+
+
+def _load_plugin(plugin_path: Path, skipped: list[Path] | None = None) -> Plugin | None:
     """
     Load a plugin from a directory.
 
@@ -358,82 +391,22 @@ def _load_plugin(plugin_path: Path) -> Plugin | None:
 
     plugin = Plugin(name=plugin_name, path=plugin_path)
 
-    # Discover tools
-    tools_dir = plugin_path / "tools"
-    if _is_dir(tools_dir):
-        if _exists(tools_dir / "__init__.py"):
-            # tools/ is a package, check if it contains any tool files
-            tool_files = [
-                f
-                for f in _py_files(tools_dir)
-                if f.name != "__init__.py" and not f.name.startswith("_")
-            ]
-            if tool_files:
-                # Has actual tool files, register the package module
-                plugin.tool_modules.append(f"{plugin_name}.tools")
-                logger.debug(f"  Found tools package: {plugin_name}.tools")
-            else:
-                logger.debug(f"  Skipping empty tools package: {plugin_name}.tools")
-        else:
-            # tools/ is a directory with individual modules
-            for tool_file in _py_files(tools_dir):
-                if tool_file.name.startswith("_"):
-                    continue
-                module_name = f"{plugin_name}.tools.{tool_file.stem}"
-                plugin.tool_modules.append(module_name)
-                logger.debug(f"  Found tool module: {module_name}")
-
-    # Discover hooks
-    hooks_dir = plugin_path / "hooks"
-    if _is_dir(hooks_dir):
-        if _exists(hooks_dir / "__init__.py"):
-            # hooks/ is a package, check if it contains any hook files
-            hook_files = [
-                f
-                for f in _py_files(hooks_dir)
-                if f.name != "__init__.py" and not f.name.startswith("_")
-            ]
-            if hook_files:
-                # Has actual hook files, register the package module
-                plugin.hook_modules.append(f"{plugin_name}.hooks")
-                logger.debug(f"  Found hooks package: {plugin_name}.hooks")
-            else:
-                logger.debug(f"  Skipping empty hooks package: {plugin_name}.hooks")
-        else:
-            # hooks/ is a directory with individual modules
-            for hook_file in _py_files(hooks_dir):
-                if hook_file.name.startswith("_"):
-                    continue
-                module_name = f"{plugin_name}.hooks.{hook_file.stem}"
-                plugin.hook_modules.append(module_name)
-                logger.debug(f"  Found hook module: {module_name}")
-
-    # Discover commands
-    commands_dir = plugin_path / "commands"
-    if _is_dir(commands_dir):
-        if _exists(commands_dir / "__init__.py"):
-            # commands/ is a package, check if it contains any command files
-            command_files = [
-                f
-                for f in _py_files(commands_dir)
-                if f.name != "__init__.py" and not f.name.startswith("_")
-            ]
-            if command_files:
-                # Has actual command files, register the package module
-                plugin.command_modules.append(f"{plugin_name}.commands")
-                logger.debug(f"  Found commands package: {plugin_name}.commands")
-            else:
-                logger.debug(
-                    f"  Skipping empty commands package: {plugin_name}.commands"
-                )
-        else:
-            # commands/ is a directory with individual modules
-            for command_file in _py_files(commands_dir):
-                if command_file.name.startswith("_"):
-                    continue
-                module_name = f"{plugin_name}.commands.{command_file.stem}"
-                plugin.command_modules.append(module_name)
-                logger.debug(f"  Found command module: {module_name}")
+    # Each component is probed on its own: an unreadable ``hooks/`` must not
+    # discard the plugin's readable ``tools/`` (or its sibling packages). With
+    # ``skipped`` given the plugin is recorded there so the caller can tell the
+    # result is incomplete; without it the error propagates.
+    for kind, modules in (
+        ("tools", plugin.tool_modules),
+        ("hooks", plugin.hook_modules),
+        ("commands", plugin.command_modules),
+    ):
+        try:
+            modules.extend(_component_modules(plugin_path, kind))
+        except OSError as e:
+            if skipped is None:
+                raise
+            logger.warning(f"Skipping unreadable {kind}/ of plugin {plugin_path}: {e}")
+            skipped.append(plugin_path / kind)
 
     return plugin
 

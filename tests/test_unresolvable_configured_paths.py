@@ -316,3 +316,77 @@ def test_unreadable_src_package_keeps_readable_siblings_and_is_not_cached(
     again = discover_plugins([configured])
     assert sorted(m for p in again for m in p.tool_modules) == ["blocked", "good"]
     assert len(plugins_mod._plugin_cache) == 1
+
+
+@pytest.mark.parametrize("layout", ["child", "src_nested", "src_child"])
+def test_unreadable_component_dir_keeps_readable_plugins_and_is_not_cached(
+    tmp_path, monkeypatch, exists_swallows_eacces, layout
+):
+    """An unreadable ``hooks/`` dir drops only that component.
+
+    ``src/good/`` and the readable ``tools/`` of the plugin that owns the
+    blocked ``hooks/`` must still load, and the result must not be cached
+    (gptme/gptme#6873).
+    """
+    from gptme import plugins as plugins_mod
+
+    _skip_if_perms_unenforced()
+    monkeypatch.setattr(plugins_mod, "_plugin_cache", {})
+    root = tmp_path / "plugins"
+    if layout == "child":
+        proj = root / "blocked"
+        proj.mkdir(parents=True)
+        (proj / "__init__.py").write_text("")
+        configured, owner = root, proj
+    else:
+        proj = root / "proj"
+        for pkg in ("good", "other"):
+            (proj / "src" / pkg).mkdir(parents=True)
+            (proj / "src" / pkg / "__init__.py").write_text("")
+        (proj / "pyproject.toml").write_text("")
+        configured = proj if layout == "src_nested" else root
+        owner = proj / "src" / "other"
+    (owner / "tools").mkdir()
+    (owner / "tools" / "my_tool.py").write_text("")
+    (owner / "hooks").mkdir()
+    (owner / "hooks" / "my_hook.py").write_text("")
+
+    (owner / "hooks").chmod(0)
+    try:
+        first = discover_plugins([configured])
+        assert first, "readable plugins must survive an unreadable hooks/ dir"
+        modules = {m for p in first for m in p.tool_modules}
+        assert any(m.endswith("tools.my_tool") or m == "other" for m in modules)
+        assert not any(p.hook_modules for p in first)
+        if layout != "child":
+            assert "good" in modules
+        assert plugins_mod._plugin_cache == {}
+    finally:
+        (owner / "hooks").chmod(0o700)
+
+    again = discover_plugins([configured])
+    assert any(p.hook_modules for p in again)
+    assert len(plugins_mod._plugin_cache) == 1
+
+
+def test_doctor_imported_copy_tolerates_unreadable_src_package(
+    tmp_path, exists_swallows_eacces
+):
+    """``/doctor`` must not fail the whole plugin report for one blocked package."""
+    from gptme.cli.doctor import _is_imported_copy
+    from gptme.plugins import Plugin
+
+    _skip_if_perms_unenforced()
+    project = tmp_path / "proj"
+    for pkg in ("good", "blocked"):
+        (project / "src" / pkg).mkdir(parents=True)
+        (project / "src" / pkg / "__init__.py").write_text("")
+    (project / "pyproject.toml").write_text("")
+    blocked = project / "src" / "blocked"
+
+    blocked.chmod(0)
+    try:
+        # Not imported from this copy, so False; the point is that it returns.
+        assert _is_imported_copy(Plugin(name="proj", path=project)) is False
+    finally:
+        blocked.chmod(0o700)

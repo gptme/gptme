@@ -1988,11 +1988,16 @@ def _is_imported_copy(plugin: "Plugin") -> bool:
     """
     from ..plugins import _is_plugin_dir, _src_layout_packages
 
-    packages = (
-        [plugin.path]
-        if _is_plugin_dir(plugin.path)
-        else _src_layout_packages(plugin.path)
-    )
+    try:
+        # An unreadable package is skipped (discovery already warned about it)
+        # instead of failing the whole plugin report.
+        packages = (
+            [plugin.path]
+            if _is_plugin_dir(plugin.path)
+            else _src_layout_packages(plugin.path, [])
+        )
+    except OSError:
+        return False
     for package in packages:
         try:
             spec = importlib.util.find_spec(package.name)
