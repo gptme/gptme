@@ -180,6 +180,7 @@ def test_refuses_unverifiable_word(cmd: str, tmp_path: Path) -> None:
         'git commit -m "fix: handle {} and never commit .env files"',
         'gh pr comment 1 --body "use ${VAR} not ~/.aws/credentials directly"',
         'echo "see /proc/cpuinfo" && echo {a,b}',
+        'echo "${PWD}: $(git rev-parse HEAD)"; echo "do not commit .env"',
     ],
 )
 def test_allows_benign_command(cmd: str, linked: Path) -> None:

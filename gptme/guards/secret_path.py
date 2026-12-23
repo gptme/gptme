@@ -393,7 +393,9 @@ def _find_secret_path_in_cmd(
         return unverifiable
     if flat_expanded != flat:
         return _scan_secret_path(flat_expanded, workspace, exempt)
-    return _scan_secret_path(flat, workspace, exempt)
+    # No brace list was hidden: `${VAR}` and quoted prose are not one, so the
+    # command was already scanned as written.
+    return None
 
 
 def _scan_secret_path(
