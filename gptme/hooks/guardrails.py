@@ -485,7 +485,7 @@ _PYTHON_SHELL_CALLS: dict[str, tuple[int, bool]] = {
 }
 _PYTHON_SHELL_MODULES = frozenset(q.split(".")[0] for q in _PYTHON_SHELL_CALLS)
 # Keyword spellings of the command a ``_PYTHON_SHELL_CALLS`` runner executes.
-_PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd", "argv"})
+_PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd", "argv", "program"})
 # ``-n 1``, ``-s cumulative``, ``-T out.txt``: a flag and an optional plain value.
 _IPYTHON_MAGIC_OPTIONS = re.compile(
     r"^(?:\s*-\w+(?:\s+[^\s'\"()\[\]{}=-][^\s'\"()\[\]{}=]*(?=\s))?)+\s*"

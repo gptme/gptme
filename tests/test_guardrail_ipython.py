@@ -78,7 +78,7 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         '__import__("subprocess").run("cat ~/.netrc", shell=True)',
         'import importlib; importlib.import_module("os").popen("cat ~/.netrc")',
         # a later import binding the same name does not unhide the earlier call
-        'import os; os.system("cat ~/.netrc")\nfrom subprocess import os',
+        'import os; os.popen("cat ~/.netrc")\nfrom subprocess import os',
         'import subprocess as sp; sp.run("cat ~/.netrc", shell=True)\nfrom os import getcwd as sp',
         'import subprocess; subprocess.run("cat ~/.netrc", shell=True)\nfrom os import path as subprocess',
         'from os import system; system("cat ~/.netrc")\nfrom subprocess import run as system',
@@ -94,7 +94,7 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         # a starred argument of unknown length shifts the command's position
         'import os; a = (os.P_WAIT, "/bin/sh"); os.spawnv(*a, ["sh", "-c", "cat ~/.netrc"])',
         # ``__import__("os.path")`` returns ``os``: a dotted name reads as its package
-        '__import__("os.path").system("cat ~/.netrc")',
+        '__import__("os.path").popen("cat ~/.netrc")',
         '__import__("asyncio.subprocess").create_subprocess_shell("cat ~/.netrc")',
         # a command spelled as bytes, a placeholder-free f-string, or ``*[...]``
         'import os; os.system(f"cat ~/.netrc")',
@@ -159,7 +159,7 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
     "code",
     [
         # ``__import__("os.path")`` returns ``os``, so this runs ``os.system``
-        '__import__("os.path").system("printenv")',
+        '__import__("os.path").popen("printenv")',
         '__import__("asyncio.subprocess").create_subprocess_shell("printenv")',
         # ... and the submodule spellings of an ordinary import
         'from asyncio.subprocess import create_subprocess_shell; create_subprocess_shell("printenv")',
@@ -167,6 +167,8 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         'from asyncio import subprocess as s; s.create_subprocess_shell("printenv")',
         'import asyncio.subprocess; asyncio.subprocess.create_subprocess_shell("printenv")',
         'import asyncio; asyncio.subprocess.create_subprocess_exec("printenv")',
+        # the first parameter of ``create_subprocess_exec`` is named ``program``
+        'import asyncio; asyncio.create_subprocess_exec(program="printenv")',
     ],
 )
 def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -> None:
