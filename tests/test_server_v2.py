@@ -5875,6 +5875,7 @@ def test_v2_edit_message_rejects_invalid_files_payload(
     [
         (["/etc/passwd"], "Absolute file paths are not supported"),
         (["../outside.txt"], "File path escapes workspace"),
+        (["a\x00b.txt"], "must not contain NUL bytes"),
     ],
 )
 def test_v2_edit_message_rejects_files_outside_workspace(
@@ -5903,6 +5904,22 @@ def test_v2_edit_message_rejects_files_outside_workspace(
     conversation = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
     assert conversation is not None
     assert "files" not in conversation["log"][user_index]
+
+
+def test_v2_put_rejects_nul_attachment_before_lock(client: FlaskClient):
+    """A NUL in an attachment path is a 400 that leaves no lock entry (#6844)."""
+    from gptme.server.session_models import SessionManager  # fmt: skip
+
+    conversation_id = f"test-put-nul-attachment-{random.randint(0, 10**9)}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"messages": [{"role": "user", "content": "hi", "files": ["a\x00b.txt"]}]},
+    )
+
+    assert response.status_code == 400
+    assert "must not contain NUL bytes" in response.get_json()["error"]
+    assert conversation_id not in SessionManager._conversation_locks
+    assert client.get(f"/api/v2/conversations/{conversation_id}").status_code == 404
 
 
 def test_v2_edit_message_resolves_relative_files_against_workspace(

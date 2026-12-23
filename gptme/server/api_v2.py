@@ -619,6 +619,11 @@ def _validate_message_file_references(
         if keep and f_str in keep:
             file_paths.append(keep[f_str])
             continue
+        if "\x00" in f_str:
+            return (
+                flask.jsonify({"error": "File paths must not contain NUL bytes"}),
+                400,
+            )
         if is_uri(f_str):
             uri = parse_file_reference(f_str)
             assert isinstance(uri, URI)
@@ -2847,6 +2852,12 @@ def api_conversation_put(conversation_id: str):
         ):
             return flask.jsonify(
                 {"error": "Message 'files' must be a list of strings"}
+            ), 400
+        # Reject before the conversation lock, which allocates a per-id entry:
+        # a NUL makes path resolution raise and turns this into a 500 (#6844).
+        if any("\x00" in f for f in files_raw):
+            return flask.jsonify(
+                {"error": "File paths must not contain NUL bytes"}
             ), 400
         validated_msgs.append(
             (cast(_RoleType, msg["role"]), msg["content"], ts, files_raw)
