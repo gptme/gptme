@@ -31,7 +31,7 @@ _KILL_LIST_OPTS = frozenset({"-l", "-L", "--list", "--table"})
 # sign, and bash allows trailing whitespace. int() would also strip non-ASCII
 # whitespace (e.g. \x1c), so match the C set explicitly and convert only the
 # digits: that keeps a bad operand from raising inside the guard.
-_LEGAL_PID_RE = re.compile(r"[ \t\n\v\f\r]*([-+]?\d+)[ \t\n\v\f\r]*")
+_LEGAL_PID_RE = re.compile(r"[ \t\n\v\f\r]*([-+]?[0-9]+)[ \t\n\v\f\r]*")
 
 
 def _legal_pid(word: str) -> int | None:
@@ -186,10 +186,13 @@ def _signal_zero(args: list[str]) -> bool:
     # bash re-enters the `-s`/`-n` branch for every occurrence, so a later
     # `-s SIG` / `-n N` overrides: `kill -0 -s KILL 2` and `kill -s 0 -s KILL 2`
     # both send KILL.
+    # `--` ends option parsing, so `kill -0 -- -s 2` only probes PID 2 (`-s` is
+    # a bad operand); an option-looking word after it is not an override.
+    end = args.index("--") if "--" in args else len(args)
     if args[0] == "-0":
-        return not any(a in ("-s", "-n", "--signal") for a in args[1:])
+        return not any(a in ("-s", "-n", "--signal") for a in args[1:end])
     if args[0] in ("-s", "-n", "--signal") and args[1:2] == ["0"]:
-        return not any(a in ("-s", "-n", "--signal") for a in args[2:])
+        return not any(a in ("-s", "-n", "--signal") for a in args[2:end])
     return False
 
 

@@ -285,6 +285,9 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "\\kill 99999",  # decoding finds kill, but the target is not protected
         "kill $'\\x33'",
         "echo \\kill 2",
+        # `--` ends option parsing: these only probe PID 2 for existence.
+        "kill -0 -- -s 2",
+        "kill -s 0 -- -n 2",
     ],
 )
 def test_other_kill_commands_run(script):
@@ -292,6 +295,14 @@ def test_other_kill_commands_run(script):
         messages, bash = _run_shell(script)
     assert messages == []
     bash.assert_called_once()
+
+
+def test_non_ascii_digit_is_not_a_pid():
+    """A fullwidth digit is not a number for bash's strtoimax."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert find_self_kill("kill $'\\xef\\xbc\\x92'") is None
 
 
 def test_non_ascii_whitespace_target_does_not_raise_in_the_guard():
