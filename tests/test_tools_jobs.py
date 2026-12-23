@@ -404,6 +404,9 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "echo " + "{a,b,c,d} " * 20 + "; {kill,2}",
         # A comment's apostrophe does not open a quote for the lines after it.
         "# don't stop the server\n{kill,2}",
+        # Many alternatives in one word must not push the kill out.
+        "{kill,2,{a..z}{a..z}}",
+        "echo " + "{,x}" * 30 + "; kill {1,2}",
         "echo ok # it's fine\nkill {1,2}",
     ],
 )
@@ -515,6 +518,22 @@ def test_brace_sequence_words_match_bash(protected, script, refused):
 
     with patch("gptme.tools.shell_selfkill.protected_pids", return_value=protected):
         assert (find_self_kill(script) is not None) is refused
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "echo " + "{a,b}" * 13,
+        "echo {a..z}{a..z}{a..z}",
+        "{kill,2}" + "{a,b}" * 13,
+    ],
+)
+def test_brace_word_too_large_to_check_is_refused(script):
+    """Dropping alternatives could drop the `kill`, so an oversized word is refused."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert "too many to check" in (find_self_kill(script) or "")
 
 
 def test_brace_sequence_command_word_runs_its_first_word():

@@ -695,9 +695,9 @@ _Protected = Callable[[], set[int]]
 _BRACE_BREAK = frozenset(" \t\n;&|()<>")
 # A longer sequence keeps only its ends and the protected PIDs inside it.
 _BRACE_SEQ_MAX = 256
-# One word keeps at most this many distinct expansions (`{a,b}{c,d}...` doubles
-# with each group). The shortest are kept: a protected PID or a `kill` is short.
-_BRACE_WORD_MAX = 512
+# A word may expand to at most this many distinct words (`{a,b}{c,d}...` doubles
+# with each group). More is refused: dropping any could drop the `kill`.
+_BRACE_WORD_MAX = 4096
 
 
 def _skip_quoted(cmd: str, i: int) -> int:
@@ -784,12 +784,22 @@ def _brace_parts(
     return (i, seq) if seq else None
 
 
-def _cap_words(words: list[str]) -> list[str]:
-    """``words`` without repeats, cut to the shortest ``_BRACE_WORD_MAX``."""
-    unique = list(dict.fromkeys(words))
-    if len(unique) > _BRACE_WORD_MAX:
-        unique = sorted(unique, key=len)[:_BRACE_WORD_MAX]
-    return unique
+class _BraceOverflow(Exception):
+    """A word expands to more words than ``_BRACE_WORD_MAX``."""
+
+
+def _product(
+    heads: list[str], mids: list[str], tails: list[str] | None = None
+) -> list[str]:
+    """Distinct ``head + mid [+ tail]`` words; raises ``_BraceOverflow`` early."""
+    out: dict[str, None] = {}
+    for h in heads:
+        for m in mids:
+            for t in tails or [""]:
+                out[h + m + t] = None
+                if len(out) > _BRACE_WORD_MAX:
+                    raise _BraceOverflow
+    return list(out)
 
 
 # Brace expressions nested deeper than this stay literal (and recursion stays bounded).
@@ -813,18 +823,20 @@ def _expand_word(word: str, protected: _Protected, depth: int = 0) -> list[str]:
             found = _brace_parts(word, i, protected)
             if found is not None:
                 close, parts = found
-                alts = _cap_words(
-                    [
+                alts = list(
+                    dict.fromkeys(
                         w
                         for part in parts
                         for w in _expand_word(part, protected, depth + 1)
-                    ]
+                    )
                 )
-                words = _cap_words([w + word[done:i] + a for w in words for a in alts])
+                if len(alts) > _BRACE_WORD_MAX:
+                    raise _BraceOverflow
+                words = _product(words, [word[done:i]], alts)
                 i = done = close + 1
                 continue
         i += 1
-    return _cap_words([w + word[done:] for w in words])
+    return _product(words, [word[done:]])
 
 
 def _expand_braces(cmd: str, protected: _Protected) -> str:
@@ -934,7 +946,15 @@ def find_self_kill(cmd: str) -> str | None:
     protected: _Protected = functools.cache(protected_pids)
     found = _find_self_kill_in(cmd, protected)
     if found is None and "{" in cmd:
-        expanded = _expand_braces(cmd, protected)
+        try:
+            expanded = _expand_braces(cmd, protected)
+        except _BraceOverflow:
+            return (
+                "Not run: a brace expression in this script expands to more than "
+                f"{_BRACE_WORD_MAX} words, too many to check for a `kill` of gptme "
+                "itself. Split it into smaller expressions. No part of this script "
+                "was run."
+            )
         if expanded != cmd:
             found = _find_self_kill_in(expanded, protected)
     return found
