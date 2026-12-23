@@ -424,6 +424,11 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         'kill "2$X"',
         "kill -9 1$(true)",
         "${X}kill 2",
+        # A whole command word that can be empty vanishes, and a prefix can sit
+        # on a wrapper too (6861 review).
+        "$SUDO kill 2",
+        "${X}sudo kill 2",
+        "${X}env kill 2",
         # Braces in an earlier word do not use up the expansion budget.
         "echo " + "{a,b} " * 40 + "; kill {1,2}",
         "echo " + "{a,b,c,d} " * 20 + "; {kill,2}",

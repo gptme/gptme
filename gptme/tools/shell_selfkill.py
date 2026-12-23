@@ -513,11 +513,22 @@ def _peel_wrappers(
     # forces the binary, so one representative per (words, flag) is enough. Without
     # this, N chained globs that each name two wrappers make 2**N readings.
     done: dict[tuple[tuple[str, ...], bool], list[tuple[str, str]]] = {}
-    seen_states: set[tuple[tuple[str, ...], bool]] = set()
+    seen_states: set[tuple[tuple[str, ...], bool, int]] = set()
     pending: list[tuple[list[str], list[tuple[str, str]]]] = [(words, [])]
     while pending:
         current, seen = pending.pop()
-        names = _wrapper_names(current[0]) if current else []
+        if current and "" in getattr(current[0], "alternatives", ()):
+            # An unquoted expansion that can be empty vanishes from command
+            # position: `SUDO=; $SUDO kill 2` runs `kill 2`.
+            dropped = (tuple(current[1:]), _wrappers_force_binary(seen), 0)
+            if dropped not in seen_states:
+                seen_states.add(dropped)
+                pending.append((current[1:], seen))
+        names = (
+            sorted({n for sp in _spellings(current[0]) for n in _wrapper_names(sp)})
+            if current
+            else []
+        )
         if not names:
             flag = _wrappers_force_binary(seen)
             done.setdefault((tuple(current), flag), seen)
@@ -525,7 +536,7 @@ def _peel_wrappers(
         for wrapper in names:
             rest = _skip_wrapper_options(wrapper, current[1:])
             nxt = [*seen, (current[0], wrapper)]
-            key = (tuple(rest), _wrappers_force_binary(nxt))
+            key = (tuple(rest), _wrappers_force_binary(nxt), 0)
             if key in seen_states:
                 continue
             seen_states.add(key)
