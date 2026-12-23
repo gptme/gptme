@@ -21,7 +21,12 @@ from ._credential_captured_stdin import (
     captured_stdin_reason,
     last_command_piped,
 )
-from ._credential_positionals import _SECRET_NAME, positional_secret_reason
+from ._credential_positionals import (
+    _SECRET_NAME,
+    _prints_secret_expansion,
+    positional_secret_reason,
+    wrapper_secret_words,
+)
 from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
@@ -1589,29 +1594,6 @@ def _command_reason(
     return None
 
 
-def _prints_secret_expansion(arguments: list["Node"]) -> bool:
-    pending = list(arguments)
-    while pending:
-        child = pending.pop()
-        # Substitutions execute their own commands; the main traversal checks
-        # those separately. Assignments and redirects are not printed argv.
-        if child.type == "command_substitution":
-            continue
-        if child.type == "variable_name" and _SECRET_NAME.search(
-            (child.text or b"").decode()
-        ):
-            parent_text = (child.parent.text or b"") if child.parent else b""
-            # Length/presence diagnostics do not print the value. Continue
-            # visiting children so ${TOKEN:+$OTHER_TOKEN} still gets checked.
-            suffix = parent_text[len(child.text or b"") + 2 :]
-            if not parent_text.startswith(b"${#") and not suffix.startswith(
-                (b":+", b"+")
-            ):
-                return True
-        pending.extend(child.named_children)
-    return False
-
-
 # Quoted and escaped text, which bash neither brace-expands nor word-splits.
 _QUOTED_TEXT = re.compile(
     r'''\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"''', re.DOTALL
@@ -1918,6 +1900,9 @@ def credential_output_reason(
                     return _REASON
             elif reason := _command_reason(words, depth, shell, feeds_code):
                 return reason
+            if extra := wrapper_secret_words(raw_words, words, _SHELLS):
+                if reason := _command_reason([*words, *extra], depth, shell):
+                    return reason
             # A find with several actions stays one `find` word; each action is
             # a command of its own, so `-exec echo "$API_KEY" \\; -exec true \\;`
             # still prints the value.

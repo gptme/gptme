@@ -41,6 +41,28 @@ from gptme.guards._credential_positionals import _POSITIONAL_REASON
         """bash -c 'c=shift; $c' _ "$API_KEY\"""",
         "bash -c 'cat <<E\n$1\nE' _ \"$API_KEY\"",
         """bash -c 'echo `printf %s $1`' _ "$API_KEY\"""",
+        # Names for `$0`, and quoted text that bash re-evaluates (#6812 review).
+        """bash -c 'echo "$BASH_ARGV0"' "$API_KEY\"""",
+        """bash -c 'echo "${BASH_ARGV0}"' "$API_KEY\"""",
+        "bash -c 'x='\\''$1'\\''; echo \"${x@P}\"' _ \"$API_KEY\"",
+        "bash -c '[ -v '\\''a[$(echo $1 >&2)]'\\'' ]' _ \"$API_KEY\"",
+        """bash -c '[[ $x -eq 1 ]]' _ "$API_KEY\"""",
+        """bash -c 'x=$1; echo "${x}"' _ "$API_KEY\"""",
+        "bash -c 'declare -a a='\\''($1)'\\''' _ \"$API_KEY\"",
+        "bash -c 'x='\\''a[$(echo $1 >&2)]'\\''; : $((x))' _ \"$API_KEY\"",
+        """bash -c '[[ -v a ]]' _ "$API_KEY\"""",
+        "bash -c 'read '\\''a[$(echo $1 >&2)]'\\'' < /dev/null' _ \"$API_KEY\"",
+        "bash -c 'printf -v '\\''a[$(echo $1 >&2)]'\\'' x' _ \"$API_KEY\"",
+        "bash -c 'unset '\\''a[$(echo $1 >&2)]'\\''' _ \"$API_KEY\"",
+        "bash -c 'test -v '\\''a[$(echo $1 >&2)]'\\''' _ \"$API_KEY\"",
+        """bash -c 'a[$(echo $1 >&2)]=1' _ "$API_KEY\"""",
+        """bash -c 'let x=1' _ "$API_KEY\"""",
+        """bash -c 'echo ${x:-$HOME}' _ "$API_KEY\"""",
+        """ksh -c 'echo hi' _ "$API_KEY\"""",
+        "zsh -c 'echo *(e:'\\''echo $1'\\'':)' _ \"$API_KEY\"",
+        # A wrapper can set argv[0], which is `$0` when no operand follows.
+        """exec -a "$API_KEY" bash -c 'echo $0'""",
+        """bwrap --argv0 "$API_KEY" --dev-bind / / bash -c 'echo $0'""",
         # Spellings of the operand.
         """sh -c 'echo "$1"' _ "${API_KEY}\"""",
         """sh -c 'echo "$1"' _ "Bearer $GITHUB_TOKEN\"""",
@@ -74,6 +96,10 @@ def test_secret_positional_is_refused(command: str) -> None:
         # The script never reads its positional parameters.
         """sh -c 'echo hi' _ "$API_KEY\"""",
         """sh -c 'for x in a b; do echo "$x"; done' _ "$API_KEY\"""",
+        # Plain commands, quoting, redirects and simple control flow.
+        """sh -c 'if [ -n "${#1}" ]; then curl -s https://x.test > o; fi' _ "$API_KEY\"""",
+        """sh -c 'cd /tmp && x=1 ls -l "${HOME}" | wc -l' _ "$API_KEY\"""",
+        """exec -a name bash -c 'echo $0'""",
         # A secret operand with no `-c` script runs a file this guard never reads.
         """bash script.sh "$API_KEY\"""",
     ],

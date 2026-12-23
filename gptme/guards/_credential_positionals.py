@@ -1,19 +1,22 @@
-"""Refuse secrets that a shell script reads back through positional parameters.
+"""Secret-named expansions in argv, including ones a script reads back as `$1`.
 
 `sh -c 'echo "$1"' _ "$API_KEY"` prints the secret as `$1`, which the
 name-based rules never see. Substituting operand text for `$N` and re-scanning
-does not converge: expansion modifiers, `shift`, `set`, functions and zsh's
-`argv` each reopen it. So this fails closed instead. When a shell operand
-expands a secret-named variable, the command is refused unless the parsed
-script provably never reads its positional parameters. Only counts and lengths
-(`$#`, `${#1}`) are treated as reads that print nothing.
+does not converge (#6756), and neither does listing the ways a script can
+read its positional parameters: bash re-evaluates quoted text in prompt
+expansion (`${x@P}`), compound and arithmetic assignments, subscripts of the
+names given to `read`, `printf -v`, `unset`, `test -v` and more. So this is an
+allowlist. When a shell operand expands a secret-named variable, the script
+must parse into plain commands, quoting, `${NAME}` and `${#...}` expansions,
+redirects and simple control flow, with no builtin outside a small inert set.
+Anything else is refused. Counts and lengths (`$#`, `${#1}`) print no value.
 """
 
 import re
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from ._bash_parse import _parse_bash
-from ._credential_shells import CSH_SHELLS
 from ._credential_words import _split_words
 
 if TYPE_CHECKING:
@@ -26,83 +29,140 @@ _SECRET_NAME = re.compile(
 # A `$NAME` or `${NAME...}` left in an unquoted argv word. `${#NAME}` is a
 # length, not the value.
 _EXPANDED_NAME = re.compile(r"\$(?:\{(?!#)!?)?([A-Za-z_]\w*)")
-# zsh keeps the positional parameters in `argv` too; bash mirrors them in
-# BASH_ARGV under extdebug.
-_POSITIONAL_ARRAYS = frozenset({"@", "*", "argv", "BASH_ARGV"})
-# Builtins that rebind the positional parameters, read them without naming
-# them, or run a string as code that can name them.
-_CONSUMERS = frozenset(
-    {"shift", "set", "getopts", "eval", "trap", "alias", "source", "."}
-    | {"mapfile", "readarray"}  # `-C CALLBACK` is code
+# Shells whose language tree-sitter-bash reads faithfully enough to allowlist.
+# zsh (flags, glob qualifiers, `argv`), ksh, fish and csh are refused outright.
+_CHECKED_SHELLS = frozenset({"bash", "sh", "dash", "ash", "rbash", "posh"})
+# Names that hold positional parameters or `$0` without being spelled `$N`.
+_POSITIONAL_NAMES = frozenset({"argv", "BASH_ARGV", "BASH_ARGV0", "ZSH_ARGZERO"})
+_SAFE_NODES = frozenset(
+    {"program", "comment", "command", "command_name", "word", "number"}
+    | {"string", "string_content", "raw_string", "ansi_c_string", "concatenation"}
+    | {"translated_string", "simple_expansion", "expansion", "variable_name"}
+    | {"special_variable_name", "command_substitution", "process_substitution"}
+    | {"pipeline", "list", "redirected_statement", "file_redirect", "file_descriptor"}
+    | {"herestring_redirect", "heredoc_redirect", "heredoc_start", "heredoc_body"}
+    | {"heredoc_content", "heredoc_end", "subshell", "compound_statement"}
+    | {"if_statement", "elif_clause", "else_clause", "negated_command"}
+    | {"while_statement", "do_group", "for_statement", "variable_assignment"}
+    # `[ ... ]` only: the `test` builtin does no arithmetic evaluation.
+    | {"test_command", "unary_expression", "binary_expression", "test_operator"}
+)
+# Every bash/dash builtin may rebind, read or re-evaluate positional
+# parameters (`shift`, `getopts`, `eval`, `read 'a[$(...)]'`...) except these.
+_SAFE_BUILTINS = frozenset({":", "true", "false", "echo", "printf", "test", "["})
+_SAFE_BUILTINS |= {"cd", "pwd", "exit", "return", "break", "continue"}
+_BUILTINS = frozenset(
+    ". : [ alias bg bind break builtin caller cd command compgen complete compopt "
+    "continue coproc declare dirs disown echo enable eval exec exit export false "
+    "fc fg getopts hash help history jobs kill let local logout mapfile popd "
+    "printf pushd pwd read readarray readonly return select set shift shopt "
+    "source suspend test times trap true type typeset ulimit umask unalias unset "
+    "wait chdir".split()
 )
 _POSITIONAL_REASON = (
     "Credential output blocked: a secret is passed to a shell script as a "
-    "positional parameter, and the script reads its positional parameters. "
+    "positional parameter, and the script may read its positional parameters. "
     "Reference the variable by name inside the script instead."
 )
+
+
+def _prints_secret_expansion(arguments: list["Node"]) -> bool:
+    pending = list(arguments)
+    while pending:
+        child = pending.pop()
+        # Substitutions execute their own commands; the main traversal checks
+        # those separately. Assignments and redirects are not printed argv.
+        if child.type == "command_substitution":
+            continue
+        if child.type == "variable_name" and _SECRET_NAME.search(
+            (child.text or b"").decode()
+        ):
+            parent_text = (child.parent.text or b"") if child.parent else b""
+            # Length/presence diagnostics do not print the value. Continue
+            # visiting children so ${TOKEN:+$OTHER_TOKEN} still gets checked.
+            suffix = parent_text[len(child.text or b"") + 2 :]
+            if not parent_text.startswith(b"${#") and not suffix.startswith(
+                (b":+", b"+")
+            ):
+                return True
+        pending.extend(child.named_children)
+    return False
 
 
 def _expands_secret(word: str) -> bool:
     return any(_SECRET_NAME.search(m) for m in _EXPANDED_NAME.findall(word))
 
 
-def _reads_positional(node: "Node") -> bool:
-    """True when a `$...`/`${...}` node may expand a positional parameter."""
+def _inert_expansion(node: "Node") -> bool:
+    """`$NAME`, `${NAME}`, `${#ANY}`, `$#`, `$?`...: no positional value."""
     types = [child.type for child in node.children]
-    if "!" in types:
-        return True  # `${!x}` with x=1 reads `$1`; `${!#}` is the last operand.
-    param = next(
-        (
-            child
-            for child in node.named_children
-            if child.type in {"variable_name", "special_variable_name", "subscript"}
-        ),
-        None,
-    )
-    if param is None:
-        # `${#}` is the count; any other shape is not understood here.
-        return types != ["${", "#", "}"]
-    if param.type == "subscript":
-        param = param.child_by_field_name("name") or param.named_children[0]
-    text = (param.text or b"").decode()
-    if not (text.isdigit() or text in _POSITIONAL_ARRAYS):
+    names = [c for c in node.named_children if c.type.endswith("variable_name")]
+    if types in (["${", "#", "}"], ["$", "special_variable_name"]):
+        # `${#}` and `$#`, `$?`, `$$`, `$!`, `$-`, `$_`; not `$@`/`$*`.
+        return not names or (names[0].text or b"") not in {b"@", b"*"}
+    if len(names) != 1:
         return False
-    # `${#1}` is a length and `${#@}` a count; neither prints a value.
-    return not (node.type == "expansion" and types == ["${", "#", param.type, "}"])
+    if types[:2] == ["${", "#"] and len(types) == 4:
+        return True  # `${#1}` is a length, `${#@}` a count.
+    text = (names[0].text or b"").decode()
+    if text.isdigit() or text in _POSITIONAL_NAMES or names[0].type != "variable_name":
+        return False
+    return types in (["$", "variable_name"], ["${", "variable_name", "}"])
 
 
-def _consumes_positionals(node: "Node") -> bool:
+def _inert_command(node: "Node") -> bool:
     words = _split_words(node)
     if words is None:
-        return True
-    while words and words[0] in {"command", "builtin"}:
-        words = words[1:]
-        while words and words[0].startswith("-"):
-            words = words[1:]
-    if not words:
         return False
-    name = words[0]
-    # A computed name (`$cmd`, `$(echo shift)`) may be any of the consumers.
-    return name in _CONSUMERS or "$" in name or "`" in name
+    while words:
+        name = words[0]
+        if "$" in name or "`" in name:
+            return False  # a computed name may be any builtin
+        if name in {"command", "builtin", "exec"}:
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                words = words[2:] if words[0] == "-a" else words[1:]
+            continue
+        if name not in _BUILTINS:
+            return True
+        if name not in _SAFE_BUILTINS:
+            return False
+        # `printf -v NAME` and `test -v NAME` evaluate subscripts of NAME.
+        flags = {"-v"} if name == "printf" else {"-v", "-R"}
+        return not any(w.startswith("-v") or w in flags for w in words[1:])
+    return True
 
 
-def _script_reads_positionals(script: str) -> bool:
+def _script_is_inert(script: str) -> bool:
     root = _parse_bash(script.encode())
     if root.has_error:
-        return True  # `${(P)x}`, `$argv[1]`-style zsh forms do not parse
+        return False
     pending = [root]
     while pending:
         node = pending.pop()
-        if node.type == "function_definition":
-            return True  # its own `$1` hides what a caller passes it
-        if node.type == "for_statement" and node.child_by_field_name("value") is None:
-            return True  # `for x; do` and `select x; do` iterate "$@"
-        if node.type in {"simple_expansion", "expansion"} and _reads_positional(node):
-            return True
-        if node.type == "command" and _consumes_positionals(node):
-            return True
+        if node.is_named and node.type not in _SAFE_NODES:
+            return False
+        if node.type in {"simple_expansion", "expansion"}:
+            if not _inert_expansion(node):
+                return False
+            continue
+        if node.type == "test_command" and node.children[0].type != "[":
+            return False  # `[[ ]]` evaluates arithmetic operands
+        if node.type == "test_operator" and node.text in {b"-v", b"-R"}:
+            return False  # `[ -v 'a[$(...)]' ]` evaluates the subscript
+        if node.type == "for_statement" and (
+            node.child_by_field_name("value") is None
+            or any(child.type == "select" for child in node.children)
+        ):
+            return False  # `for x; do` and `select` read "$@"
+        if node.type == "variable_assignment":
+            name = node.child_by_field_name("name")
+            if name is None or name.type != "variable_name":
+                return False  # `a[$(...)]=1` evaluates the subscript
+        if node.type == "command" and not _inert_command(node):
+            return False
         pending.extend(node.children)
-    return False
+    return True
 
 
 def positional_secret_reason(
@@ -121,9 +181,29 @@ def positional_secret_reason(
             operands.remove(script)
     if not any(_expands_secret(word) for word in operands):
         return None
-    if stdin_code or (scripts and (name == "fish" or name in CSH_SHELLS)):
-        # Code from stdin is not visible here, and fish/csh syntax is not bash's.
+    if stdin_code or (scripts and name not in _CHECKED_SHELLS):
+        # Code from stdin is not visible here, and fish/csh/zsh/ksh syntax is
+        # not bash's.
         return _POSITIONAL_REASON
-    if any(_script_reads_positionals(script) for script in scripts):
+    if not all(_script_is_inert(script) for script in scripts):
         return _POSITIONAL_REASON
     return None
+
+
+def wrapper_secret_words(
+    raw_words: list[str], words: list[str], shells: set[str]
+) -> list[str]:
+    """Secret words a wrapper consumed before starting a shell.
+
+    `exec -a "$API_KEY" bash -c 'echo $0'` sets the shell's argv[0], which is
+    `$0` when no operand follows the script. Unwrapping drops that value, so
+    return such words to be checked as trailing operands.
+    """
+    if not words or PurePosixPath(words[0]).name not in shells:
+        return []
+    dropped = (
+        raw_words[: len(raw_words) - len(words)]
+        if raw_words[len(raw_words) - len(words) :] == words
+        else raw_words
+    )
+    return [word for word in dropped if _expands_secret(word)]
