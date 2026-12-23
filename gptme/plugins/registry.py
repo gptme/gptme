@@ -63,8 +63,7 @@ def get_active_plugins(config: Config | None = None) -> list[GptmePlugin]:
         plugins.extend(
             _folder_plugin_to_gptme_plugin(fp)
             for fp in discover_plugins(folder_paths)
-            if enabled_norm is None
-            or normalize_plugin_name(fp.name) in enabled_norm
+            if enabled_norm is None or normalize_plugin_name(fp.name) in enabled_norm
         )
 
     folder_names = {p.name for p in plugins}
