@@ -291,6 +291,10 @@ def _read_only_dir_without_lock(tmp_path, monkeypatch):
     return db_dir, ws
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 0555 does not block writes on Windows or for root",
+)
 def test_approval_not_written_in_place_without_a_lock(tmp_path, monkeypatch):
     """No lock means no in-place approval write: it could overwrite a denial.
 
@@ -315,6 +319,10 @@ def test_approval_not_written_in_place_without_a_lock(tmp_path, monkeypatch):
     assert is_trusted(h_other, ws) is False
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 0555 does not block writes on Windows or for root",
+)
 def test_approval_not_written_in_place_when_the_fs_cannot_lock(tmp_path, monkeypatch):
     """A lock that degraded to unlocked (flock unsupported) is not a held lock."""
     if user_mod.fcntl is None:
@@ -338,6 +346,10 @@ def test_approval_not_written_in_place_when_the_fs_cannot_lock(tmp_path, monkeyp
     assert (db_dir / "project-trust.toml").read_bytes() == before
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 0555 does not block writes on Windows or for root",
+)
 def test_denial_still_written_in_place_without_a_lock(tmp_path, monkeypatch):
     """A denial is written in place even with no lock: losing it fails open."""
     db_dir, ws = _read_only_dir_without_lock(tmp_path, monkeypatch)
@@ -386,3 +398,31 @@ def test_torn_in_place_write_fails_closed(tmp_path, monkeypatch):
         tomllib.loads(db.read_text(encoding="utf-8"))
     assert is_trusted(h, ws) is False
     assert _is_denied(h, ws) is False
+
+
+def test_read_only_trust_db_is_not_overwritten_in_place(tmp_path, monkeypatch):
+    """A db an operator made 0444 stays frozen, even for a user who could open it.
+
+    ``_write_config_text`` refuses it with a PermissionError; that refusal is a
+    policy (root could still open the file), not a blocked rename, so the
+    in-place fallback must not run.
+    """
+    db = tmp_path / "project-trust.toml"
+    monkeypatch.setattr(trust_mod, "_trust_db_path", lambda: db)
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    h = compute_shell_hash("echo hi", [])
+    _record(h, approved=True, workspace=ws)
+    db.chmod(0o444)
+    before = db.read_bytes()
+    opened: list[object] = []
+    real = trust_mod._write_in_place
+    monkeypatch.setattr(
+        trust_mod, "_write_in_place", lambda *a: (opened.append(a), real(*a))
+    )
+    try:
+        _record(h, approved=False, workspace=ws)
+    finally:
+        db.chmod(0o644)
+    assert opened == []
+    assert db.read_bytes() == before

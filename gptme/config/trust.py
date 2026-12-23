@@ -300,6 +300,10 @@ def _publish(p: Path, text: str, *, records_denial: bool = False) -> None:
     except OSError as exc:
         if not (isinstance(exc, PermissionError) or exc.errno == errno.EBUSY):
             raise
+        if p.exists() and not p.stat().st_mode & 0o222:
+            # A file made read-only on purpose; root could still open it, but
+            # that is not a blocked rename, and the operator froze this db.
+            raise
         # ``_config_write_lock`` registers a target only once the lock is really
         # taken; a save that degraded to unlocked is not registered.
         held = _held_config_locks.__dict__.get("paths", set())
