@@ -386,9 +386,21 @@ _RE_C_NOISE = re.compile(
     r"|/\*.*?\*/"  # single-line block comment
 )
 _RE_C_SINGLE_QUOTED = re.compile(r"'(?:\\.|[^'\\])*'")
-# One character (or escape) between quotes: `'{'`, `'\\n'`. A Rust lifetime never closes
-# with a quote, so this cannot eat code between two lifetimes.
-_RE_C_CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\])'")
+# Noise in a span of several lines. Strings stay on one line; a block comment may
+# cross lines, or still be open where the span ends.
+_RE_C_SPAN_NOISE = re.compile(
+    r"\"(?:\\.|[^\"\\\n])*\""  # double-quoted string
+    # One character between quotes, such as `'{'`. A Rust lifetime never closes
+    # with a quote, so this cannot eat code between two lifetimes.
+    r"|'(?:\\.|[^'\\\n])'"
+    r"|'(?:\\.|[^'\\\s{}])*'"  # quoted word such as `'src/*'`
+    r"|`(?:\\.|[^`\\\n])*`"  # single-line template literal
+    r"|//.*"  # line comment
+    r"|/\*.*?\*/"  # single-line block comment
+    # Multi-line block comment. The opener must not follow a word or path
+    # character, so a shell glob such as `dir/*` does not start one.
+    r"|(?<![^\s{};(),])/\*(?s:.*?)(?:\*/|\Z)"
+)
 
 
 def _strip_c_noise(line: str, *, single_quotes: bool = False) -> str:
@@ -420,14 +432,16 @@ def _c_bracket_delta(line: str) -> int:
 def _closes_header_brace(lines: list[str]) -> bool:
     """True when *lines* (header through the current line) net-close the header's ``{``.
 
-    Counts braces only, over the whole span, so a ``}`` in a comment does not
-    count and an inner block's ``}`` leaves the header's own brace open. Parentheses
+    Counts braces only, over the whole span, so a ``}`` in a comment (even a
+    multi-line one) does not count and an inner block's ``}`` leaves the header's
+    own brace open. Parentheses
     and quote pairing are what the Python-oriented scan gets wrong, and a bare
     ``)`` line (a Rust ``) -> &'a str`` header continuation) closes no brace.
     """
-    stripped = [_RE_C_CHAR_LITERAL.sub("", _strip_c_noise(line)) for line in lines]
-    text = "\n".join(stripped)
-    return "}" in stripped[-1] and text.count("{") <= text.count("}")
+    text = _RE_C_SPAN_NOISE.sub(
+        lambda m: "\n" * m.group().count("\n"), "\n".join(lines)
+    )
+    return "}" in text.rsplit("\n", 1)[-1] and text.count("{") <= text.count("}")
 
 
 def _resolve_block_end(file_lines: list[str], start: int) -> int:
@@ -514,6 +528,10 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # Continuation headers can span lines just like the initial header.
             # Carry their lexical state into the same scan/EOF guard above.
             bracket_depth, open_quote = _scan_line(line)
+            # A clause that opens its own brace gets its own closing `}`. A
+            # brace-less one does not: a later `}` belongs to an enclosing scope.
+            if _c_bracket_delta(line) > 0:
+                scan_closed_header = False
             i += 1
         elif (
             not scan_closed_header

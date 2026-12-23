@@ -87,6 +87,23 @@ from gptme.tools.hashline_edit import _resolve_block_end
         ),
         # A `'{'` char literal is not a brace: the stray `}` below is not the header's.
         ("void f() {\n  char c = '{';\n}\n}\nafter();\n", 3),
+        # gptme#6882: the first clause's `}` must not block the rescue in `else`.
+        (
+            "if (ready) {\n  a();\n}\nelse {\n  // done }\n  b();\n}\nafter();\n",
+            7,
+        ),
+        # ... but a brace-less `else` opens nothing: the `}` below is the namespace's.
+        ("if (ready) {\n  a();\n}\nelse\n  b();\n}\nafter();\n", 5),
+        # gptme#6882: a `}` in a multi-line block comment is not counted.
+        (
+            "function f() {\n  /*\n   * returns }\n   */\n  return 1;\n}\nafter();\n",
+            6,
+        ),
+        # `/*` inside a string opens no comment, so the braces after it still count.
+        ("void f() {\n  glob('src/*');\n}\n}\n/* end */\n", 3),
+        ("void f() {\n  glob(`${dir}/*`);\n}\n}\n/* end */\n", 3),
+        # Nor does a shell glob.
+        ("clean() {\n  rm -f build/*\n}\n}\n", 3),
     ],
 )
 def test_brace_block_survives_miscounted_header(content: str, end: int):
