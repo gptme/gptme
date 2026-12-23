@@ -1053,6 +1053,11 @@ def _spawn_subagent(
 
     # Validate backend restrictions and tool selection before isolation allocation.
     parent_tool_allowlist = get_session_allowlist()
+    # Captured in the spawning session's context: the launcher/child thread is a
+    # plain thread that does not inherit ContextVars (#6729).
+    from ...hooks.confirm import session_requires_confirmation  # fmt: skip
+
+    require_confirmation = session_requires_confirmation()
     if use_acp and parent_tool_allowlist is not None:
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
@@ -1317,6 +1322,7 @@ def _spawn_subagent(
                     return
                 try:
                     process = _exec._run_subagent_subprocess(
+                        require_confirmation=require_confirmation,
                         tools_arg=tools_arg,
                         parent_tool_allowlist=parent_tool_allowlist,
                         prompt=prompt,
@@ -1477,6 +1483,7 @@ def _spawn_subagent(
                     return
                 try:
                     _exec._create_subagent_thread(
+                        require_confirmation=require_confirmation,
                         parent_tool_allowlist=parent_tool_allowlist,
                         prompt=prompt,
                         logdir=logdir,
@@ -2291,6 +2298,10 @@ def subagent_continue(
     parent_tool_allowlist = _exec._intersect_tool_allowlists(
         sa.parent_tool_allowlist, get_session_allowlist()
     )
+    # Captured in the continuing session's context before the thread starts.
+    from ...hooks.confirm import session_requires_confirmation  # fmt: skip
+
+    require_confirmation = session_requires_confirmation()
     if sa.use_acp and parent_tool_allowlist is not None:
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
@@ -2344,6 +2355,7 @@ def subagent_continue(
             try:
                 if sa.execution_mode == "thread":
                     _exec._create_subagent_thread(
+                        require_confirmation=require_confirmation,
                         parent_tool_allowlist=parent_tool_allowlist,
                         prompt=message,
                         logdir=sa.logdir,
@@ -2366,6 +2378,7 @@ def subagent_continue(
                     )
                 elif sa.execution_mode == "subprocess":
                     process = _exec._run_subagent_subprocess(
+                        require_confirmation=require_confirmation,
                         tools_arg=tools_arg,
                         parent_tool_allowlist=parent_tool_allowlist,
                         prompt=message,

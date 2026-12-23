@@ -562,3 +562,141 @@ def test_server_confirming_session_propagates_to_subprocess(
     _launch(tmp_path, "subagent-server")
     assert "--no-confirm" not in captured_subprocess["cmd"]
     assert captured_subprocess["env"][SUBAGENT_REQUIRE_CONFIRMATION_ENV] == "1"
+
+
+def _probe_session_start(monkeypatch, results: dict, call: ToolUse, ws: Path) -> None:
+    real_trigger = gptme_chat.trigger_hook
+
+    def probe(hook_type, *args, **kwargs):
+        if hook_type == HookType.SESSION_START:
+            name = threading.current_thread().name
+            results[name] = (
+                [h.name for h in get_hooks(HookType.TOOL_CONFIRM)],
+                get_confirmation(call, workspace=ws),
+            )
+            raise _Stop
+        return real_trigger(hook_type, *args, **kwargs)
+
+    monkeypatch.setattr(gptme_chat, "trigger_hook", probe)
+
+
+def _deferred_threads(monkeypatch) -> list:
+    """Hold subagent threads until the test starts them."""
+    pending: list = []
+    monkeypatch.setattr(
+        _deferred_threads, "real_start", threading.Thread.start, raising=False
+    )
+    monkeypatch.setattr(threading.Thread, "start", lambda self: pending.append(self))
+    return pending
+
+
+def _run_deferred(pending: list) -> None:
+    real_start = _deferred_threads.real_start
+    threads = list(pending)
+    pending.clear()
+    for t in threads:
+        real_start(t)
+    for t in threads:
+        t.join(30)
+
+
+def _setup_session(monkeypatch, tmp_path: Path) -> None:
+
+    monkeypatch.chdir(tmp_path)
+    _isolate_startup(monkeypatch)
+    tools = ["shell", "save", "read", "subagent"]
+    cfg = ChatConfig(tools=tools)
+    prepare_execution_environment(workspace=tmp_path, tools=tools, chat_config=cfg)
+
+
+def test_concurrent_sessions_keep_their_own_confirmation_mode(monkeypatch, tmp_path):
+    """An autonomous session's init() must not downgrade a confirming session."""
+    from gptme.init import init
+    from gptme.tools.subagent import api as subagent_api
+
+    _setup_session(monkeypatch, tmp_path)
+    monkeypatch.delenv("GPTME_SUBAGENT_AGENT_ID", raising=False)
+    results: dict = {}
+    _probe_session_start(monkeypatch, results, SHELL_CALL, tmp_path)
+
+    a_ready, b_done = threading.Event(), threading.Event()
+    errors: list = []
+
+    def session_a():
+        try:
+            init(None, True, None, "markdown", no_confirm=False)
+            assert session_requires_confirmation()
+            a_ready.set()
+            assert b_done.wait(10)
+            # B recorded an autonomous mode in between.
+            assert session_requires_confirmation()
+            pending = _deferred_threads(monkeypatch)
+            subagent_api._spawn_subagent("conc-a", "task", use_subprocess=False)
+            _run_deferred(pending)
+        except BaseException as e:
+            errors.append(e)
+            a_ready.set()
+            b_done.set()
+
+    def session_b():
+        try:
+            assert a_ready.wait(10)
+            init(None, False, None, "markdown", no_confirm=True)
+            assert not session_requires_confirmation()
+        except BaseException as e:
+            errors.append(e)
+        finally:
+            b_done.set()
+
+    ta = threading.Thread(target=session_a, name="session-a")
+    tb = threading.Thread(target=session_b, name="session-b")
+    ta.start()
+    tb.start()
+    ta.join(30)
+    tb.join(30)
+    assert not errors, errors
+    child = [v for k, v in results.items() if k not in ("session-a", "session-b")]
+    assert child, results
+    child_hooks, child_result = child[0]
+    assert SUBAGENT_FAIL_CLOSED_HOOK in child_hooks
+    assert child_result.action.name == "SKIP"
+
+
+def test_thread_subagent_captures_mode_at_spawn(monkeypatch, tmp_path):
+    """Flipping the mode after spawn, before the child runs, has no effect."""
+    from gptme.init import init
+    from gptme.tools.subagent import api as subagent_api
+
+    _setup_session(monkeypatch, tmp_path)
+    monkeypatch.delenv("GPTME_SUBAGENT_AGENT_ID", raising=False)
+    results: dict = {}
+    _probe_session_start(monkeypatch, results, SHELL_CALL, tmp_path)
+    init(None, True, None, "markdown", no_confirm=False)
+    pending = _deferred_threads(monkeypatch)
+    subagent_api._spawn_subagent("eager-thread", "task", use_subprocess=False)
+    assert pending
+    set_session_requires_confirmation(False)
+    _run_deferred(pending)
+    assert len(results) == 1, results
+    child_hooks, child_result = next(iter(results.values()))
+    assert SUBAGENT_FAIL_CLOSED_HOOK in child_hooks
+    assert child_result.action.name == "SKIP"
+
+
+def test_subprocess_subagent_captures_mode_at_spawn(
+    monkeypatch, tmp_path, captured_subprocess
+):
+    from gptme.init import init
+    from gptme.tools.subagent import api as subagent_api
+
+    _setup_session(monkeypatch, tmp_path)
+    monkeypatch.delenv("GPTME_SUBAGENT_AGENT_ID", raising=False)
+    init(None, True, None, "markdown", no_confirm=False)
+    pending = _deferred_threads(monkeypatch)
+    subagent_api._spawn_subagent("eager-sub", "task", use_subprocess=True)
+    assert pending
+    set_session_requires_confirmation(False)
+    _run_deferred(pending)
+    assert "cmd" in captured_subprocess, "subprocess was not launched"
+    assert "--no-confirm" not in captured_subprocess["cmd"]
+    assert captured_subprocess["env"][SUBAGENT_REQUIRE_CONFIRMATION_ENV] == "1"

@@ -338,10 +338,15 @@ def get_confirmation(
 # Subagents run non-interactively (thread children call chat(interactive=False,
 # no_confirm=True); subprocess children are started with -n). When the parent
 # session asks the user before running tools, its subagents must not silently
-# auto-confirm what the user was never asked about. The parent's mode is kept
-# process-wide because thread children start in fresh threads (which do not
-# inherit ContextVars) and launcher threads start them later; subprocess
-# children receive it through SUBAGENT_REQUIRE_CONFIRMATION_ENV.
+# auto-confirm what the user was never asked about. The mode is recorded per
+# execution context, so concurrent top-level sessions in one process (server
+# conversations, programmatic chat() calls in threads) do not overwrite each
+# other. A process-wide value is kept as the fallback for contexts that never
+# recorded a mode (e.g. server worker threads that do not inherit the startup
+# context), and it is only ever raised to True by a confirming session. The
+# spawning session captures its mode before starting launcher threads and
+# passes it to the child; subprocess children receive it through
+# SUBAGENT_REQUIRE_CONFIRMATION_ENV.
 
 SUBAGENT_REQUIRE_CONFIRMATION_ENV = "GPTME_SUBAGENT_REQUIRE_CONFIRMATION"
 _SUBAGENT_AGENT_ID_ENV = "GPTME_SUBAGENT_AGENT_ID"
@@ -349,18 +354,42 @@ SUBAGENT_FAIL_CLOSED_HOOK = "subagent.fail_closed_confirm"
 
 _confirmation_mode_lock = threading.Lock()
 _session_requires_confirmation = False
+_context_requires_confirmation: ContextVar[bool | None] = ContextVar(
+    "gptme_session_requires_confirmation", default=None
+)
 _subagent_thread = threading.local()
 
 
 def set_session_requires_confirmation(required: bool) -> None:
-    """Record whether the top-level session requires interactive confirmation."""
+    """Record whether the top-level session requires interactive confirmation.
+
+    Records the mode in the current execution context and in the process-wide
+    fallback. Explicitly setting False also clears the fallback.
+    """
     global _session_requires_confirmation
+    _context_requires_confirmation.set(required)
     with _confirmation_mode_lock:
         _session_requires_confirmation = required
 
 
+def _record_session_requires_confirmation(required: bool) -> None:
+    """Record a session's mode from init(): context-local, fallback only raised."""
+    global _session_requires_confirmation
+    _context_requires_confirmation.set(required)
+    if required:
+        with _confirmation_mode_lock:
+            _session_requires_confirmation = True
+
+
 def session_requires_confirmation() -> bool:
-    """Whether the top-level session requires interactive confirmation."""
+    """Whether the current session requires interactive confirmation.
+
+    Uses the mode recorded in the current execution context, falling back to
+    the process-wide value when this context never recorded one.
+    """
+    value = _context_requires_confirmation.get()
+    if value is not None:
+        return value
     with _confirmation_mode_lock:
         return _session_requires_confirmation
 
@@ -382,13 +411,13 @@ def record_chat_confirmation_mode(
     if getattr(_subagent_thread, "active", False):
         return
     if os.environ.get(_SUBAGENT_AGENT_ID_ENV):
-        set_session_requires_confirmation(
+        _record_session_requires_confirmation(
             os.environ.get(SUBAGENT_REQUIRE_CONFIRMATION_ENV) == "1"
         )
         return
     # Server/WebUI sessions confirm through server_confirm, registered by
     # init_hooks() when server and not no_confirm.
-    set_session_requires_confirmation((interactive or server) and not no_confirm)
+    _record_session_requires_confirmation((interactive or server) and not no_confirm)
 
 
 @contextmanager

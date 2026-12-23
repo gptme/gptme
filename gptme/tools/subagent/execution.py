@@ -668,6 +668,7 @@ def _create_subagent_thread(
     resume: bool = False,
     parent_tool_allowlist: list[str] | None = None,
     fork_tool_schema: ForkToolSchema | None = None,
+    require_confirmation: bool | None = None,
 ) -> None:
     """Shared function for running subagent threads.
 
@@ -799,7 +800,11 @@ def _create_subagent_thread(
         session_requires_confirmation,
     )
 
-    if session_requires_confirmation():
+    # Prefer the mode captured by the spawning session at spawn time; a child
+    # thread does not inherit the parent's ContextVars (#6729).
+    if require_confirmation is None:
+        require_confirmation = session_requires_confirmation()
+    if require_confirmation:
         register_subagent_fail_closed_confirm()
 
     # Get tools, filtered by profile if applicable
@@ -1198,6 +1203,7 @@ def _run_subagent_subprocess(
     writer_lease: BinaryIO | None = None,
     parent_tool_allowlist: list[str] | None = None,
     tools_arg: str | None = None,
+    require_confirmation: bool | None = None,
 ) -> subprocess.Popen:
     """Run a subagent in a subprocess for output isolation.
 
@@ -1248,7 +1254,10 @@ def _run_subagent_subprocess(
     # parent session does not require confirmation; otherwise the child is told
     # through the environment to fail closed on calls that need confirmation,
     # instead of auto-confirming them (#6729).
-    require_confirmation = session_requires_confirmation()
+    # Prefer the mode captured by the spawning session at spawn time; this may
+    # run in a launcher thread after waiting for a concurrency slot (#6729).
+    if require_confirmation is None:
+        require_confirmation = session_requires_confirmation()
     cmd = [
         sys.executable,
         "-m",
@@ -2109,6 +2118,11 @@ def _run_planner(
     # Executors run in threads that start with an empty tool context; capture
     # the operator allowlist here so they cannot widen it (#3974, #5192).
     parent_tool_allowlist = get_session_allowlist()
+    # Captured here, in the spawning session's context: executors are started
+    # by plain launcher threads that do not inherit ContextVars.
+    from ...hooks.confirm import session_requires_confirmation  # fmt: skip
+
+    require_confirmation = session_requires_confirmation()
     from gptme.cli.main import get_logdir
 
     from .types import (
@@ -2274,6 +2288,7 @@ def _run_planner(
                             return
                     try:
                         process = _run_subagent_subprocess(
+                            require_confirmation=require_confirmation,
                             tools_arg=_tools_arg,
                             parent_tool_allowlist=parent_tool_allowlist,
                             prompt=_sa.prompt,
@@ -2367,6 +2382,7 @@ def _run_planner(
                             )
                             return
                     _create_subagent_thread(
+                        require_confirmation=require_confirmation,
                         parent_tool_allowlist=parent_tool_allowlist,
                         prompt=prompt,
                         logdir=log_dir,
