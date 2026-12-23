@@ -268,11 +268,12 @@ def test_upgrade_with_uv_gets_past_a_pinned_version(installed_with, specifier, c
     assert get_upgrade_command() == command
 
 
-def test_upgrade_when_run_with_uvx(monkeypatch):
-    """uvx runs from uv's cache: there is no installed tool to upgrade."""
+def test_commands_when_run_with_uvx(monkeypatch):
+    """uvx runs from uv's cache: there is no installed tool to upgrade or add to."""
     monkeypatch.delenv("PIPX_HOME", raising=False)
     monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
     assert get_upgrade_command() == "uvx gptme@latest"
+    assert get_extras_install_command("server") == 'uvx --from "gptme[server]" gptme'
 
 
 @pytest.mark.parametrize("wrong", ["extras = [1]", "extras = 1", "git = 1"])

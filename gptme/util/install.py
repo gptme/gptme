@@ -44,6 +44,11 @@ def detect_install_environment() -> str:
     return "system"
 
 
+def _runs_from_uv_cache() -> bool:
+    """Whether gptme was started with `uvx`, so there is no installed tool to change."""
+    return "archive-v" in sys.prefix
+
+
 def _uv_tool_requirements() -> list[dict[str, Any]]:
     """What gptme was installed with, from the receipt that `uv tool` keeps."""
     try:
@@ -118,6 +123,8 @@ def get_extras_install_command(*extras: str) -> str:
     package = f'"gptme[{",".join(extras)}]"'
     env = detect_install_environment()
     if env == "uvx":
+        if _runs_from_uv_cache():
+            return f"uvx --from {package} gptme"
         try:
             return _uv_install_command(extras)
         except (TypeError, ValueError, AttributeError):  # a receipt we can't read
@@ -139,7 +146,7 @@ def get_upgrade_command() -> str:
     """The command that upgrades this installation of gptme."""
     env = detect_install_environment()
     if env == "uvx":
-        if "archive-v" in sys.prefix:  # run with uvx from uv's cache, not installed
+        if _runs_from_uv_cache():
             return "uvx gptme@latest"
         try:
             if any(
