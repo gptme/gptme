@@ -85,3 +85,21 @@ def test_precommit_approval_unreadable_workspace_in_repo(locked, monkeypatch, ru
 
     assert approve_precommit_config(interactive=False, workspace=locked) is False
     assert find_precommit_config(locked) == config
+
+
+@pytest.mark.parametrize("mode", [0, stat.S_IWUSR | stat.S_IXUSR, stat.S_IRUSR])
+def test_main_workspace_without_read_or_search_is_usage_error(tmp_path, mode):
+    from gptme.cli.main import main
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    workspace.chmod(mode)
+    try:
+        if os.access(workspace, os.R_OK | os.X_OK):
+            pytest.skip("permissions not enforced (root?)")
+        r = CliRunner().invoke(main, ["-w", str(workspace), "--non-interactive", "hi"])
+    finally:
+        workspace.chmod(stat.S_IRWXU)
+    assert r.exit_code == 2, r.output
+    assert "is not a readable directory" in r.output
+    assert not isinstance(r.exception, PermissionError)
