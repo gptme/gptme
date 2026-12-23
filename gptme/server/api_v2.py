@@ -2153,15 +2153,19 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
         try:
             # The scan is the slow part (minutes on busy hosts): serve it from
             # a single-flight stale-while-revalidate cache, and say how fresh.
+            background = request.args.get("background", "").lower() in (
+                "1",
+                "true",
+                "yes",
+            )
             scanned, freshness = _get_session_catalog_scan_cache().get(
-                provider,
-                days,
-                scan,
-                background=request.args.get("background", "").lower()
-                in ("1", "true", "yes"),
+                provider, days, scan, background=background
             )
             external.extend(scanned)
-            provider_info["scan"] = freshness
+            # A cached cold failure is still an unsuccessful foreground scan.
+            # Keep the same response shape as the initial exception.
+            if background or freshness["age_seconds"] is not None:
+                provider_info["scan"] = freshness
             errors = list(freshness.get("errors", []))
             if freshness.get("refresh_error"):
                 errors.append(freshness["refresh_error"])
