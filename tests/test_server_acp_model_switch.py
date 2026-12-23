@@ -158,7 +158,9 @@ def test_unsupported_set_session_model_is_visible_only_mid_session(
     assert applied is False
 
 
-def test_unsupported_start_model_is_not_recorded_as_applied(monkeypatch, caplog):
+def test_unsupported_start_model_is_not_recorded_as_applied(
+    monkeypatch, caplog, tmp_path
+):
     """A start-time model the client could not apply must not count as applied.
 
     Otherwise a later switch back to that model is skipped silently, and the
@@ -176,7 +178,7 @@ def test_unsupported_start_model_is_not_recorded_as_applied(monkeypatch, caplog)
             raise NotImplementedError
 
     monkeypatch.setattr(rt_mod, "GptmeAcpClient", _NoSwitchClient)
-    runtime = AcpSessionRuntime(workspace=".", model="openai/gpt-4o")
+    runtime = AcpSessionRuntime(workspace=tmp_path, model="openai/gpt-4o")
 
     async def _run() -> None:
         await runtime.start()
