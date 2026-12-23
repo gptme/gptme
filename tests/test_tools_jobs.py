@@ -386,6 +386,7 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "/bin/k[[=i=]]ll 2",
         "/bin/k[[.i.]]ll 2",
         "/bin/k[![:digit:]]ll 2",
+        "/bin/k[[:graph:]]ll 2",  # a leading `!` in the range would negate the set
         "/bin/k[:i:]ll 2",  # a plain set of `:` and `i`, not a class
         "/bin/ki[:l:]l 2",
         # A glob can spell a wrapper too: `/usr/bin/e?v` is env.
@@ -466,6 +467,7 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill -L 2 15",
         "kill --list 1 2",
         "kill -l 2; echo done",
+        "./k[[:punct:]]ll 2",  # punctuation never matches `i` (6861 review)
         "kill -0 2",  # signal 0 only tests that the process exists
         "kill -s 0 2",
         "/bin/kill -0 2",
@@ -537,6 +539,19 @@ def test_other_kill_commands_run(script):
         messages, bash = _run_shell(script)
     assert messages == []
     bash.assert_called_once()
+
+
+def test_chained_glob_wrappers_are_not_enumerated():
+    """Each `e[nx]*` names two wrappers; 30 of them must not make 2**30 readings."""
+    import time
+
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        start = time.monotonic()
+        assert find_self_kill("/usr/bin/e[nx]* " * 30 + "echo ok") is None
+        assert find_self_kill("/usr/bin/e[nx]* " * 30 + "kill 2") is not None
+        assert time.monotonic() - start < 5
 
 
 @pytest.mark.parametrize(

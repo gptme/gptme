@@ -193,11 +193,11 @@ _POSIX_CLASSES = {
     "alnum": "a-zA-Z0-9",
     "lower": "a-z",
     "upper": "A-Z",
-    "graph": "!-~",
+    "graph": '"-~',
     "print": " -~",
     "digit": "0-9",
     "xdigit": "0-9a-fA-F",
-    "punct": "!-/",
+    "punct": '"-/',
     "space": "\t-\r ",
     "blank": "\t ",
     "cntrl": "\x00-\x1f",
@@ -427,9 +427,7 @@ def _runs_kill_binary(stripped: list[str], wrappers: list[tuple[str, str]]) -> b
     procps/util-linux ``kill`` binary rather than bash's builtin."""
     if stripped and stripped[0] != "kill":
         return True  # `/bin/kill`, `/usr/bin/kill`
-    return any(
-        "/" in word or name not in _BUILTIN_KEEPING_WRAPPERS for word, name in wrappers
-    )
+    return _wrappers_force_binary(wrappers)
 
 
 def _signal_long_opt(arg: str) -> tuple[bool, str | None]:
@@ -510,15 +508,35 @@ def _peel_wrappers(
     wrapper word can name several wrappers, each parsing its options its own
     way, so there is one reading per candidate.
     """
-    names = _wrapper_names(words[0]) if words else []
-    if not names:
-        return [(words, [])]
-    readings: list[tuple[list[str], list[tuple[str, str]]]] = []
-    for wrapper in names:
-        rest = _skip_wrapper_options(wrapper, words[1:])
-        for remaining, seen in _peel_wrappers(rest):
-            readings.append((remaining, [(words[0], wrapper), *seen]))
-    return readings
+    # Readings that leave the same words and differ only in which wrapper names
+    # were picked are merged: `_runs_kill_binary` only asks whether any wrapper
+    # forces the binary, so one representative per (words, flag) is enough. Without
+    # this, N chained globs that each name two wrappers make 2**N readings.
+    done: dict[tuple[tuple[str, ...], bool], list[tuple[str, str]]] = {}
+    seen_states: set[tuple[tuple[str, ...], bool]] = set()
+    pending: list[tuple[list[str], list[tuple[str, str]]]] = [(words, [])]
+    while pending:
+        current, seen = pending.pop()
+        names = _wrapper_names(current[0]) if current else []
+        if not names:
+            flag = _wrappers_force_binary(seen)
+            done.setdefault((tuple(current), flag), seen)
+            continue
+        for wrapper in names:
+            rest = _skip_wrapper_options(wrapper, current[1:])
+            nxt = [*seen, (current[0], wrapper)]
+            key = (tuple(rest), _wrappers_force_binary(nxt))
+            if key in seen_states:
+                continue
+            seen_states.add(key)
+            pending.append((rest, nxt))
+    return [(list(rem), seen) for (rem, _), seen in done.items()]
+
+
+def _wrappers_force_binary(wrappers: list[tuple[str, str]]) -> bool:
+    return any(
+        "/" in word or name not in _BUILTIN_KEEPING_WRAPPERS for word, name in wrappers
+    )
 
 
 def _skip_wrapper_options(wrapper: str, words: list[str]) -> list[str]:
