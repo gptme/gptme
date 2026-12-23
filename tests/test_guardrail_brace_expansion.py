@@ -90,6 +90,12 @@ def test_confirmation_boundary(
         # quotes end at an escaped ' that a plain single-quote reading misses
         "echo $'it\\'s' \"$(cat ~/.{aws,x}/config)\" 'ok'",
         "echo $'it\\'s' `cat ~/.{aws,x}/config` 'ok'",
+        # With the quotes gone, a backslash that was quoted or sits before a quote
+        # must not escape the space and glue the next path onto its word
+        "echo $(cat 'x\\' ~/.{aws,x}/config)",
+        'echo $(cat \\" ~/.{aws,x}/config)',
+        "echo `cat 'x\\' ~/.{aws,x}/config`",
+        'echo $(cat "y\\\\" ~/.{aws,x}/config)',
         # Single-quoted text that only prints a secret path is refused as well,
         # as it is on master (`echo '~/.aws/credentials'`)
         "echo '$(cat ~/.{aws,x}/config)'",

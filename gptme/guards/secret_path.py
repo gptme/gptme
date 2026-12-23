@@ -339,14 +339,19 @@ def _substitution_read_secret(
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 
 
-_SUBSTITUTION_SYNTAX = re.compile(r"""[`'"]|\$\(|\)""")
+_SUBSTITUTION_SYNTAX = re.compile(r"""[`'"\\]|\$\(|\)""")
 
 
 def _without_substitution_syntax(cmd: str) -> str:
-    """Return ``cmd`` with quotes removed and backticks, ``$(`` and ``)`` marked.
+    """Return ``cmd`` minus quotes and backslashes, with substitution syntax marked.
+
+    Backticks, ``$(`` and ``)`` become ``SUBSTITUTION_MARK``.
 
     Quotes are dropped rather than replaced, so a quoted prefix stays joined to
     the rest of its word, as bash joins it: ``"$HOME"/.{a,b}/x`` stays one word.
+    Backslashes are dropped too: once the quotes are gone, one that was quoted
+    (``'x\\'``) or that ended a word would escape the next space and glue the
+    following path onto it (``cat 'x\\' ~/.{aws,x}/config``).
 
     A substitution runs as a command of its own, so its braces expand too, but its
     span is opaque to the outer scan (a quoted ``"$(cat ~/.{a,b}/x)"`` reads as
@@ -363,7 +368,7 @@ def _without_substitution_syntax(cmd: str) -> str:
     mark is turned into a space again before the secret scan.
     """
     return _SUBSTITUTION_SYNTAX.sub(
-        lambda match: "" if match.group() in "'\"" else SUBSTITUTION_MARK, cmd
+        lambda match: "" if match.group() in "'\"\\" else SUBSTITUTION_MARK, cmd
     )
 
 
