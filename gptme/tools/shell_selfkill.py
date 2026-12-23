@@ -190,6 +190,13 @@ def _effective_signal(args: list[str]) -> str | None:
         arg = args[i]
         if arg == "--":
             break
+        # bash's `kill` builtin has no long options: once a signal is selected,
+        # `--signal`/`--signal=V` are bad operands that end option parsing, so
+        # `kill -9 --signal=0 2` still sends SIGKILL. Only a leading one (procps
+        # `/bin/kill`) selects the signal.
+        if arg == "--signal" or arg.startswith("--signal="):
+            if signal is not None:
+                break
         if arg in _KILL_VALUE_OPTS:
             if i + 1 >= len(args):
                 break

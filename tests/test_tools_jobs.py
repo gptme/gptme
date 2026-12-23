@@ -232,6 +232,11 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill -0 -s KILL 2",  # a later -s overrides the -0 probe
         "kill -0 -n 9 2",
         "kill -s 0 -s KILL 2",  # the -s 0 probe is overridden the same way
+        # bash's builtin has no long options: after a selection these are bad
+        # operands that end option parsing, so the earlier signal still fires.
+        "kill -9 --signal=0 2",
+        "kill -9 --signal 0 2",
+        "kill -s 9 --signal=0 2",
         "kill -n 0 -n 9 2",
         "kill -9 2 -s 0",  # the first target ends option parsing: signal stays 9
         "kill 2 -s 0",
