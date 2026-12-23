@@ -249,8 +249,8 @@ _JS_CREDENTIAL_MARKER = _credential_marker(r"(?<![A-Za-z0-9_])")
 # Python reads the path a literal spells, so an escape that ends right before
 # the name (``'/root/\x2f.netrc'`` is ``/root//.netrc``) starts it too.
 _CREDENTIAL_MARKER = _credential_marker(
-    r"(?:(?<![A-Za-z0-9_])|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\[0-7]{3})"
-    r"|(?<=\\u[0-9A-Fa-f]{4})|(?<=\\U[0-9A-Fa-f]{8}))"
+    r"(?:(?<![A-Za-z0-9_])|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\[0-7]{3})|(?<=\\[0-7]{2})"
+    r"|(?<=\\[0-7])|(?<=\\u[0-9A-Fa-f]{4})|(?<=\\U[0-9A-Fa-f]{8}))"
 )
 # How many levels of *closed* nested groups the matcher can cross. At the
 # limit, keep the original scan up to the next ``)``: extra opening parentheses

@@ -578,6 +578,11 @@ def test_python_read_match_preserves_baseline_only_when_uncertain(
         ("open(f'{home}/.netrc')", True),
         (r"open('/root/\x2f.netrc')", True),
         (r"open('/root/\057.netrc')", True),
+        # Python octal escapes take one to three digits: ``\57`` and ``\7`` end
+        # in a digit but still spell a separator right before the name.
+        (r"open('/root/\57.netrc')", True),
+        (r"open(f'/root/\57.netrc')", True),
+        (r"open('/root/\0.netrc')", True),
         (r"open('C:\\Users\\alice\\_netrc')", True),
         ("open(opts.netrc)", False),
         ("open('config/parse_netrc.py')", False),
