@@ -32,6 +32,7 @@ from .base import (
     CommandHandler,
     OriginalCommandHandler,
     _command_completers,
+    _command_plugin_owners,
     _command_registry,
     command,
     execute_cmd,
@@ -74,8 +75,15 @@ def init_commands() -> None:
 
     for plugin in get_active_plugins():
         if plugin.register_commands:
+            before = dict(_command_registry)
             try:
                 plugin.register_commands()
+                for cmd_name, handler in _command_registry.items():
+                    if before.get(cmd_name) is not handler:
+                        _command_plugin_owners[cmd_name] = (
+                            plugin.name,
+                            plugin._folder_path,
+                        )
                 logger.debug("Registered commands from plugin: %s", plugin.name)
             except Exception as e:
                 logger.warning(

@@ -529,6 +529,45 @@ def test_replaced_client_is_never_reachable_by_the_previous_owner_while_closing(
     assert clients[1].call_tool.call_count == 0
 
 
+def test_plugin_command_stops_running_once_its_plugin_is_inactive(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Plugin commands register once per process; dispatch must follow the session.
+
+    After revocation (or in another workspace) the plugin leaves
+    ``get_active_plugins()``, and its slash command must stop being enabled.
+    """
+    from gptme.commands import init_commands
+    from gptme.commands.base import (
+        _command_enabled_in_session,
+        _command_plugin_owners,
+        command,
+        unregister_command,
+    )
+    from gptme.plugins.plugin import GptmePlugin
+
+    def register() -> None:
+        command("revokable_cmd")(lambda ctx: iter(()))
+
+    plugin = GptmePlugin(name="demo_revokable", register_commands=register)
+    active: list[GptmePlugin] = [plugin]
+    monkeypatch.setattr(
+        "gptme.plugins.registry.get_active_plugins", lambda config=None: list(active)
+    )
+    try:
+        init_commands()
+        assert _command_plugin_owners["revokable_cmd"] == ("demo_revokable", None)
+        assert _command_enabled_in_session("revokable_cmd")
+
+        active.clear()  # trust revoked, or another workspace's config
+        assert not _command_enabled_in_session("revokable_cmd")
+
+        active.append(plugin)
+        assert _command_enabled_in_session("revokable_cmd")
+    finally:
+        unregister_command("revokable_cmd")
+
+
 def test_rebuilding_tool_cache_reuses_live_project_mcp_client(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ):
