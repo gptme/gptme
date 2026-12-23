@@ -13,6 +13,7 @@ Supports three authentication methods (checked in order):
 import logging
 import os
 import secrets
+from contextvars import ContextVar
 from functools import wraps
 from urllib.parse import urlsplit
 
@@ -355,6 +356,16 @@ def set_server_token(token: str) -> None:
     logger.info("Server token updated")
 
 
+# Set while is_authenticated() probes a request that stays reachable without a
+# token: a denial there is an expected anonymous call, not an auth failure.
+_probing: ContextVar[bool] = ContextVar("gptme_auth_probing", default=False)
+
+
+def _log_denied(message: str) -> None:
+    """Log a rejected request, quietly when the caller is only probing."""
+    (logger.debug if _probing.get() else logger.warning)(message)
+
+
 def require_auth(f):
     """Decorator to require bearer token authentication.
 
@@ -393,7 +404,7 @@ def require_auth(f):
             try:
                 scheme, token = auth_header.split(" ", 1)
             except ValueError:
-                logger.warning("Invalid Authorization header format")
+                _log_denied("Invalid Authorization header format")
                 return jsonify({"error": "Invalid authorization header format"}), 401
             if scheme.lower() != "bearer":
                 # Not ours: e.g. a basic-auth reverse proxy in front of the
@@ -420,9 +431,9 @@ def require_auth(f):
 
         if not token:
             if foreign_scheme:
-                logger.warning(f"Invalid authentication scheme: {foreign_scheme}")
+                _log_denied(f"Invalid authentication scheme: {foreign_scheme}")
                 return jsonify({"error": "Invalid authentication scheme"}), 401
-            logger.warning("Missing authentication credentials")
+            _log_denied("Missing authentication credentials")
             return jsonify({"error": "Missing authentication credentials"}), 401
 
         # WSGI exposes raw Authorization header bytes as Latin-1 text. Query
@@ -442,7 +453,7 @@ def require_auth(f):
 
         # compare_digest only accepts ASCII when comparing strings.
         if not any(secrets.compare_digest(token_bytes, value) for value in expected):
-            logger.warning("Invalid or expired token")
+            _log_denied("Invalid or expired token")
             return jsonify({"error": "Invalid or expired token"}), 401
 
         return f(*args, **kwargs)
@@ -459,7 +470,8 @@ def is_authenticated() -> bool:
 
     Runs the real decorator over a no-op so the accepted credentials (bearer
     header, cookie, deprecated query parameter, and the Latin-1 header-byte
-    handling) can never drift from :func:`require_auth`.
+    handling) can never drift from :func:`require_auth`. A denial is logged at
+    debug level, since an anonymous probe is expected rather than an auth failure.
     """
     granted: list[bool] = []
 
@@ -467,7 +479,11 @@ def is_authenticated() -> bool:
     def _probe() -> None:
         granted.append(True)
 
-    _probe()
+    token = _probing.set(True)
+    try:
+        _probe()
+    finally:
+        _probing.reset(token)
     return bool(granted)
 
 

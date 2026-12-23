@@ -458,6 +458,31 @@ class TestDefaultWorkspaceOnlyAdvertisedToAuthenticatedCallers:
         assert body["api_version"] == version["api_version"]
         assert body["contract_revision"] == version["contract_revision"]
 
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},  # the WebUI's probeConnection sends no credentials
+            {"Authorization": "Bearer wrong-token"},
+            {"Authorization": "Basic dXNlcjpwYXNz"},  # reverse-proxy basic auth
+            {"Authorization": "malformed"},
+        ],
+    )
+    def test_anonymous_probe_does_not_log_an_auth_failure(
+        self, client, caplog, headers
+    ):
+        """An expected anonymous probe must not look like a brute-force attempt."""
+        with caplog.at_level("WARNING", logger="gptme.server.auth"):
+            resp = client.get("/api/v2", headers=headers)
+        assert resp.status_code == 200
+        assert resp.get_json()["default_workspace"] is None
+        assert [r.getMessage() for r in caplog.records] == []
+
+    def test_protected_route_still_logs_a_rejection(self, client, caplog):
+        """The quiet probe must not leak into the real decorator."""
+        with caplog.at_level("WARNING", logger="gptme.server.auth"):
+            assert client.get("/api/v2/conversations").status_code == 401
+        assert "Missing authentication credentials" in caplog.text
+
     def test_authenticated_caller_sees_the_path(self, client, tmp_path):
         resp = client.get("/api/v2", headers={"Authorization": f"Bearer {self.TOKEN}"})
         assert resp.status_code == 200, resp.get_data(as_text=True)
