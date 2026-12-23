@@ -293,35 +293,43 @@ def test_ctrl_c_during_submission_keeps_finished_results(tmp_path):
     """Ctrl-C while later evals are still being submitted must not skip
     ``write_results``: workers already finished the first one (gptme/gptme#6815).
 
-    The first eval is submitted and completes, the second ``GPTMe`` construction
-    (the parent building the next agent) is hit by Ctrl-C.
+    The first eval is submitted and still running when the second ``GPTMe``
+    construction (the parent building the next agent) is hit by Ctrl-C; it
+    finishes while the executor shuts down, and must still be recorded.
     """
     from concurrent.futures import Future
 
     class FakeExecutor:
         def __init__(self, max_workers, **kwargs):
-            pass
+            self.pending: list[tuple[Future, EvalResult]] = []
 
         def __enter__(self):
             return self
 
         def __exit__(self, *exc_info):
+            # Shutdown waits for running work, so it finishes only now.
+            for future, result in self.pending:
+                future.set_result(result)
             return False
 
         def submit(self, fn, test, agent, *args, **kwargs) -> Future:
             future: Future = Future()
-            future.set_result(
-                EvalResult(
-                    name=test["name"],
-                    status="success",
-                    results=[CaseResult(name="ok", passed=True, duration=0.0)],
-                    timings={"gen": 0.0, "run": 0.0, "eval": 0.0},
-                    gen_stdout="",
-                    gen_stderr="",
-                    run_stdout="",
-                    run_stderr="",
-                    log_dir=agent.log_dir,
-                    workspace_dir=agent.workspace_dir,
+            future.set_running_or_notify_cancel()
+            self.pending.append(
+                (
+                    future,
+                    EvalResult(
+                        name=test["name"],
+                        status="success",
+                        results=[CaseResult(name="ok", passed=True, duration=0.0)],
+                        timings={"gen": 0.0, "run": 0.0, "eval": 0.0},
+                        gen_stdout="",
+                        gen_stderr="",
+                        run_stdout="",
+                        run_stderr="",
+                        log_dir=agent.log_dir,
+                        workspace_dir=agent.workspace_dir,
+                    ),
                 )
             )
             return future
