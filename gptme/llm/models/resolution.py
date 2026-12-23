@@ -14,6 +14,7 @@ from .types import (
     PROVIDER_ALIASES,
     PROVIDERS,
     ModelMeta,
+    PriceTier,
     Provider,
     _ModelDictMeta,
     infer_supports_mid_system,
@@ -363,6 +364,48 @@ _RESELLER_PROVIDERS = frozenset(
 )
 
 
+def _llm_prices_props(provider: str, model_name: str) -> "_ModelDictMeta | None":
+    """Published prices for a model gptme does not list, from the optional
+    ``llm-prices`` package (``pip install gptme[prices]``).
+
+    Returns only the price fields, or None when the package is not installed,
+    the provider is not one it covers, or it has no price for the model. The
+    caller keeps every other property (context, tool format, ...).
+    """
+    try:
+        import llm_prices  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    try:
+        price = llm_prices.lookup_provider(provider, model_name)
+    except Exception as e:  # never let an optional price lookup break resolution
+        logger.debug("llm-prices lookup failed for %s/%s: %s", provider, model_name, e)
+        return None
+    if price is None or price.input is None or price.output is None:
+        return None
+    props = cast(
+        "_ModelDictMeta",
+        {
+            "price_input": price.input,
+            "price_output": price.output,
+            "price_cache_read": price.cache_read,
+            "price_tiers": (),
+        },
+    )
+    lc = price.long_context
+    if lc is not None and lc.input is not None and lc.output is not None:
+        # llm-prices: prices apply to prompts *over* threshold_tokens.
+        props["price_tiers"] = (
+            PriceTier(
+                min_prompt_tokens=lc.threshold_tokens + 1,
+                price_input=lc.input,
+                price_output=lc.output,
+                price_cache_read=lc.cache_read,
+            ),
+        )
+    return props
+
+
 def get_model(model: str) -> ModelMeta:
     meta = _resolve_model(model)
     if meta.supports_mid_system and not infer_supports_mid_system(meta.model, model):
@@ -528,12 +571,21 @@ def _resolve_model(model: str) -> ModelMeta:
             # Name the borrowed id. openrouter, gptme and local used to stay
             # silent, so a wrong rate card was easy to miss.
             closest = _find_closest_model(provider, lookup_model_name)
+            priced = _llm_prices_props(provider, lookup_model_name)
             if closest:
                 borrowed, closest_props = closest
-                log_warn_once(
-                    f"Unknown model {provider}/{model_name}: "
-                    f"using metadata from {borrowed}"
-                )
+                if priced and closest_props.get("pricing_type") != "subscription":
+                    # Borrow capabilities, but not another model's rate card.
+                    closest_props = cast("_ModelDictMeta", {**closest_props, **priced})
+                    log_warn_once(
+                        f"Unknown model {provider}/{model_name}: "
+                        f"using metadata from {borrowed}, prices from llm-prices"
+                    )
+                else:
+                    log_warn_once(
+                        f"Unknown model {provider}/{model_name}: "
+                        f"using metadata from {borrowed}"
+                    )
                 return ModelMeta(provider, model_name, **closest_props)
 
             # No models at all for this provider (e.g. azure, local with no entries)
@@ -544,11 +596,10 @@ def _resolve_model(model: str) -> ModelMeta:
             # _set_tool_format() stamped static MODELS entries but can't help empty
             # registries (azure, local, nvidia); set it here so the resolution path
             # gives the same default as the registry-based path.
+            fallback = cast("_ModelDictMeta", {"context": 128_000, **(priced or {})})
             if provider in OPENAI_COMPAT_PROVIDERS:
-                return ModelMeta(
-                    provider, model_name, context=128_000, default_tool_format="tool"
-                )
-            return ModelMeta(provider, model_name, context=128_000)
+                fallback["default_tool_format"] = "tool"
+            return ModelMeta(provider, model_name, **fallback)
         # Unknown provider
         log_warn_once(f"Unknown model {model}, using fallback metadata")
         return ModelMeta(provider="unknown", model=model, context=128_000)

@@ -5,6 +5,7 @@ closest-match heuristic edge cases, OpenAI-subscription reasoning suffixes,
 model_to_dict serialization, filter logic, format helpers, and cache behavior.
 """
 
+import sys
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -1161,3 +1162,97 @@ def test_claude_haiku_5_5_has_first_class_metadata():
     assert meta.max_output == 128_000
     assert meta.price_input == 0.1
     assert meta.price_output == 0.5
+
+
+# ── optional llm-prices fallback ─────────────────────────────────────────
+
+
+def _fake_llm_prices(rows: dict):
+    """A stand-in for the optional ``llm-prices`` package.
+
+    ``rows`` maps ``(provider, model)`` to a price object; anything else is
+    unpriced (``None``), like the real ``lookup_provider``.
+    """
+    import types
+
+    module = types.ModuleType("llm_prices")
+    module.lookup_provider = lambda provider, model: rows.get((provider, model))  # type: ignore[attr-defined]
+    return module
+
+
+def _price(input, output, cache_read=None, long_context=None):
+    import types
+
+    return types.SimpleNamespace(
+        input=input, output=output, cache_read=cache_read, long_context=long_context
+    )
+
+
+class TestLlmPricesFallback:
+    def test_closest_match_keeps_capabilities_but_takes_published_prices(
+        self, monkeypatch
+    ):
+        borrowed = get_model("anthropic/claude-sonnet-99-0")
+        monkeypatch.setitem(
+            sys.modules,
+            "llm_prices",
+            _fake_llm_prices(
+                {("anthropic", "claude-sonnet-99-0"): _price(7.0, 21.0, 0.7)}
+            ),
+        )
+        model = get_model("anthropic/claude-sonnet-99-0")
+        assert model.context == borrowed.context
+        assert model.supports_vision == borrowed.supports_vision
+        assert (model.price_input, model.price_output) == (7.0, 21.0)
+        assert model.price_cache_read == 0.7
+        assert model.price_tiers == ()
+
+    def test_long_context_becomes_a_price_tier(self, monkeypatch):
+        import types
+
+        lc = types.SimpleNamespace(
+            threshold_tokens=200_000, input=14.0, output=42.0, cache_read=1.4
+        )
+        monkeypatch.setitem(
+            sys.modules,
+            "llm_prices",
+            _fake_llm_prices(
+                {("anthropic", "claude-sonnet-99-0"): _price(7.0, 21.0, 0.7, lc)}
+            ),
+        )
+        model = get_model("anthropic/claude-sonnet-99-0")
+        assert model.effective_prices(200_000) == (7.0, 21.0, 0.7)
+        assert model.effective_prices(200_001) == (14.0, 42.0, 1.4)
+
+    def test_provider_without_models_gets_prices(self, monkeypatch):
+        monkeypatch.setitem(
+            sys.modules,
+            "llm_prices",
+            _fake_llm_prices({("azure", "gpt-4-deployment"): _price(30.0, 60.0)}),
+        )
+        model = get_model("azure/gpt-4-deployment")
+        assert model.context == 128_000
+        assert model.default_tool_format == "tool"
+        assert (model.price_input, model.price_output) == (30.0, 60.0)
+
+    def test_unpriced_model_keeps_closest_match(self, monkeypatch):
+        borrowed = get_model("anthropic/claude-sonnet-99-0")
+        monkeypatch.setitem(sys.modules, "llm_prices", _fake_llm_prices({}))
+        assert get_model("anthropic/claude-sonnet-99-0") == borrowed
+
+    def test_not_installed_changes_nothing(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "llm_prices", None)  # import raises
+        model = get_model("azure/gpt-4-deployment")
+        assert (model.price_input, model.price_output) == (0, 0)
+
+    def test_lookup_error_is_ignored(self, monkeypatch):
+        import types
+
+        def boom(provider, model):
+            raise RuntimeError("broken table")
+
+        module = types.ModuleType("llm_prices")
+        module.lookup_provider = boom  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "llm_prices", module)
+        model = get_model("azure/gpt-4-deployment")
+        assert (model.price_input, model.price_output) == (0, 0)

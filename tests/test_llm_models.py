@@ -1,5 +1,6 @@
 import json
 import logging
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -658,8 +659,11 @@ class TestClosestModelMatch:
         assert gpt7.price_input == newest.price_input
         assert gpt7.price_cache_read == newest.price_cache_read
 
-    def test_tier_token_beats_a_closer_other_tier(self):
+    def test_tier_token_beats_a_closer_other_tier(self, monkeypatch):
         """A tier word wins before version distance, so prices stay on that tier."""
+        # Test the borrowed rate card, not published prices from the optional
+        # llm-prices package (installed by --all-extras).
+        monkeypatch.setitem(sys.modules, "llm_prices", None)
         astra = get_model("openai/gpt-6.2-astra")
         assert astra.price_input == 10
         assert astra.price_output == 50
