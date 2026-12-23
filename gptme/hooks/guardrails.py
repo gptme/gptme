@@ -634,6 +634,11 @@ def _ipython_magic_block_reason(
                 # line still runs a Python body. A known shell is skipped: its
                 # body can parse as Python (``key="example.key"``) and match.
                 nested = [body]
+                # ``%%script ruby``: not Python, so ``nested`` cannot parse it;
+                # its quoted strings are still checked for secret paths.
+                reason = _quoted_secret_reason(body, workspace)
+                if reason is not None:
+                    return reason
     for text in texts:
         reason = _shell_text_block_reason(
             # IPython escapes run in the process's cwd, not the shell tool's.
@@ -649,6 +654,48 @@ def _ipython_magic_block_reason(
         if reason is not None:
             return reason
     return None
+
+
+def _walk_module_scope(tree: ast.AST) -> Generator[ast.AST, None, None]:
+    """``ast.walk`` that does not enter functions, lambdas or classes."""
+    todo: list[ast.AST] = [tree]
+    while todo:
+        node = todo.pop()
+        yield node
+        todo.extend(
+            child
+            for child in ast.iter_child_nodes(node)
+            if not isinstance(
+                child,
+                (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef),
+            )
+        )
+
+
+def _ipython_shell_names(tree: ast.AST) -> set[str]:
+    """Names that, at the cell's top level, hold IPython's shell and nothing else.
+
+    ``ip = get_ipython()``. A name assigned more than once, or assigned inside a
+    function, may hold another object at the call, so its ``run_cell_magic`` is
+    ordinary code and gets no data-body exemption.
+    """
+    stores: dict[str, int] = {}
+    shells: set[str] = set()
+    for node in _walk_module_scope(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            stores[node.id] = stores.get(node.id, 0) + 1
+        if (
+            isinstance(node, (ast.Assign, ast.AnnAssign))
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "get_ipython"
+        ):
+            for target in (
+                node.targets if isinstance(node, ast.Assign) else [node.target]
+            ):
+                if isinstance(target, ast.Name):
+                    shells.add(target.id)
+    return {name for name in shells if stores.get(name) == 1}
 
 
 def _ipython_secret_path_reason(
@@ -691,17 +738,7 @@ def _ipython_secret_path_reason(
         return None  # the cell fails before it can read anything
     # Bodies of data magics (``%%writefile``) are file content, not paths.
     data_bodies: set[int] = set()
-    # ``ip = get_ipython()``: names bound to IPython's shell in this cell.
-    shell_names = {
-        target.id
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Assign, ast.AnnAssign))
-        and isinstance(node.value, ast.Call)
-        and isinstance(node.value.func, ast.Name)
-        and node.value.func.id == "get_ipython"
-        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
-        if isinstance(target, ast.Name)
-    }
+    shell_names = _ipython_shell_names(tree)
     for node in ast.walk(tree):
         # IPython's own runner, directly or through a name bound to it, by
         # position or keyword. Another object's method is ordinary code.
@@ -749,7 +786,12 @@ def _ipython_secret_path_reason(
             # Long prose is not a path; a short name may contain spaces
             # ("production secrets.env"), and a longer path has a separator.
             and ("/" in text or len(text.split()) <= 3)
-            and _is_secret_path(text, workspace)
+            and (
+                _is_secret_path(text, workspace)
+                # ``open("notes.txt")`` where notes.txt links to ~/.ssh/id_rsa:
+                # a literal is one concrete path, so its symlinks are followed.
+                or _links_to_secret(text, workspace)
+            )
         ):
             return _secret_literal_reason(text)
     return None

@@ -10,7 +10,7 @@ import pytest
 from gptme.hooks import guardrails
 from gptme.hooks.guardrails import guardrail_hook
 from gptme.tools.base import ToolUse
-from gptme.util.workspace import current_workspace
+from gptme.util.workspace import current_workspace, workspace_scope
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +83,13 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         'ip = get_ipython(); ip.run_cell_magic("script", "bash", "cat ~/.netrc")',
         # gptme/gptme#6803: the data-magic exemption is only for IPython's runner, not any object's
         'ns.run_cell_magic("html","x","/home/u/.ssh/id_rsa")',
+        # ... nor a name bound to get_ipython() only in a function, or rebound later
+        'def f():\n    ip = get_ipython()\nip.run_cell_magic("html", "", ".env")',
+        'ip = get_ipython()\nip = ns\nip.run_cell_magic("html", "", ".env")',
+        # %%script with a non-Python interpreter: the body is not parseable as Python
+        "%%script ruby\nprint File.read('/home/u/.ssh/id_rsa')",
+        '%%script perl\nopen(F, "prod.env")',
+        '%%script ruby\nputs File.read("prod.env")',
     ],
 )
 def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
@@ -220,3 +227,24 @@ def test_ipython_escape_is_checked_in_the_workspace_not_the_shell_cwd(
     monkeypatch.setattr(guardrails, "_shell_cwd", lambda ws: Path("/elsewhere"))
     guardrail_hook(ToolUse("ipython", [], "!ls"), workspace=tmp_path)
     assert seen == [current_workspace()]
+
+
+def test_ipython_literal_naming_a_symlink_to_a_secret_is_blocked(
+    tmp_path: Path,
+) -> None:
+    """``open("notes.txt")`` follows the link: the literal is judged by its target."""
+    key = tmp_path / "home" / ".ssh" / "id_rsa"
+    key.parent.mkdir(parents=True)
+    key.write_text("key")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "notes.txt").symlink_to(key)
+    (project / "plain.txt").write_text("hi")
+    with workspace_scope(project):
+        result = guardrail_hook(
+            ToolUse("ipython", [], "open('notes.txt').read()"), workspace=project
+        )
+        assert result is not None
+        assert "secret path access blocked" in (result.message or "").lower()
+        plain = ToolUse("ipython", [], "open('plain.txt').read()")
+        assert guardrail_hook(plain, workspace=project) is None
