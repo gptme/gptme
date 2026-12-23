@@ -51,8 +51,8 @@ def _is_source(argv: Sequence[str]) -> bool:
         return True
     if name == "base64":
         return any(
-            (len(a) > 3 and "--decode".startswith(a))
-            or re.fullmatch(r"-[a-zA-Z]*[dD]", a)
+            (a.startswith("--d") and "--decode".startswith(a))
+            or re.fullmatch(r"-i*[dD][di]*", a)
             for a in args[1:]
         )
     return False
@@ -104,6 +104,28 @@ def _shell_operand(args: Sequence[str]) -> tuple[str | None, bool]:
     return (args[i] if i < len(args) else None), inline
 
 
+def _python_inline_program(args: Sequence[str]) -> str:
+    """The program of ``python -c``, or an empty string."""
+    i = 0
+    while i < len(args) and re.match(r"-[A-Za-z]|--", args[i]):
+        opt = args[i]
+        i += 1
+        if opt.startswith("--"):
+            i += opt == "--check-hash-based-pycs"
+            continue
+        # A short option taking a value uses up its word, or else the next one.
+        value = re.search(r"[cmWX]", opt)
+        if value is None:
+            continue
+        attached = opt[value.end() :]
+        if value.group() == "c":
+            return attached or (args[i] if i < len(args) else "")
+        if value.group() == "m":
+            break
+        i += not attached
+    return ""
+
+
 def _runs_fetched_code(argv: Sequence[str]) -> bool:
     args = strip_wrappers(argv)
     if not args:
@@ -115,11 +137,7 @@ def _runs_fetched_code(argv: Sequence[str]) -> bool:
         operand, inline = _shell_operand(args[1:])
         return inline and operand is not None and _is_fetched_program(operand)
     if _PYTHON.fullmatch(name):
-        for i, arg in enumerate(args[1:], start=1):
-            if re.fullmatch(r"-[A-Za-z]*c", arg):
-                return i + 1 < len(args) and _python_runs_fetched_code(args[i + 1])
-            if not arg.startswith("-"):
-                break
+        return _python_runs_fetched_code(_python_inline_program(args[1:]))
     return False
 
 
