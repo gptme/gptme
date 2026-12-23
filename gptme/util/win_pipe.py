@@ -38,11 +38,11 @@ def pipe_bytes_available(fd: int) -> int | None:
     from ctypes import wintypes
 
     try:
-        handle = msvcrt.get_osfhandle(fd)  # type: ignore[attr-defined]
+        handle = msvcrt.get_osfhandle(fd)
     except OSError:
         return None
     available = wintypes.DWORD(0)
-    ok = ctypes.windll.kernel32.PeekNamedPipe(  # type: ignore[attr-defined]
+    ok = ctypes.windll.kernel32.PeekNamedPipe(
         wintypes.HANDLE(handle), None, 0, None, ctypes.byref(available), None
     )
     return int(available.value) if ok else None

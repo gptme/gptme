@@ -2390,8 +2390,13 @@ class ShellSession:
             and captured_bytes <= max_output_bytes
             and time.monotonic() < deadline
         ):
+            # Windows pipes may still be blocking (Python < 3.12), so read only
+            # a pipe that has bytes ready or is closed (None); an idle one
+            # would block os.read past the deadline.
             readable = (
-                list(open_fds) if _is_windows else _wait_readable(list(open_fds), 0.1)
+                [fd for fd in open_fds if pipe_bytes_available(fd) != 0]
+                if _is_windows
+                else _wait_readable(list(open_fds), 0.1)
             )
             read_any = False
             for fd in readable:

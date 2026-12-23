@@ -3043,6 +3043,28 @@ def test_windows_reader_polls_pipe_when_set_blocking_unavailable(monkeypatch):
     read.assert_not_called()  # never read an idle pipe
 
 
+def test_windows_drain_after_eof_skips_idle_blocking_pipes(monkeypatch):
+    """Draining after shell exit must not os.read a blocking pipe with no data.
+
+    `sleep 300 &` then `exit` leaves stderr open and empty. On Python 3.11 the
+    fd is blocking, so a read would hang the tool call past the drain deadline.
+    """
+    shell = _mock_windows_eof_shell(monkeypatch)
+    from gptme.tools import shell as shell_module
+
+    monkeypatch.setattr(shell_module, "pipe_bytes_available", Mock(return_value=0))
+    read = Mock(side_effect=AssertionError("os.read on an idle pipe"))
+    monkeypatch.setattr(shell_module.os, "read", read)
+    monkeypatch.setattr(shell_module.time, "sleep", Mock())
+    clock = iter([0.0, 0.0, 0.5, 2.0, 2.0, 2.0])
+    monkeypatch.setattr(shell_module.time, "monotonic", lambda: next(clock))
+
+    captured = shell._drain_closed_shell_pipes([], [], False, 1000, 0)
+
+    assert captured == 0
+    read.assert_not_called()
+
+
 def test_windows_reader_does_not_replace_unreaped_shell(monkeypatch):
     """Windows EOF must retain an old process that cannot be reaped."""
     shell = _mock_windows_eof_shell(monkeypatch)
