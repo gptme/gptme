@@ -4537,6 +4537,8 @@ def test_classify_generation_error_payment(raw):
         "Your free daily allowance is used up. It resets at midnight UTC. To keep "
         "going now, subscribe or add credits at https://gptme.ai/account/credits",
         "Daily credit limit reached (500 credits). Your limit resets at midnight UTC.",
+        "Daily allowance used, resets at midnight UTC",
+        "Payment required: card declined",  # gptme/gptme#6854: a word beyond the status
     ],
 )
 def test_classify_generation_error_keeps_the_payment_reason(reason):
@@ -4559,6 +4561,11 @@ def test_classify_generation_error_keeps_the_payment_reason(reason):
         "HTTP status: 402: Payment Required.",
         "Error code: 402 - 402 Payment Required",
         "HTTP status: 402 - 402 Payment Required.",
+        # gptme/gptme#6854: any rendering made only of status words.
+        "Error code: 402 - HTTP 402 Payment Required",
+        "Error code: 402 - Payment Required (402)",
+        "Error code: 402 - 402 Payment Required error",
+        "Error code: 402 - Status code 402: payment required",
         # SDKs render a non-JSON gateway body verbatim after the label.
         "Error code: 402 - <html><head><title>402 Payment Required</title></head>"
         "<body>Payment Required</body></html>",
