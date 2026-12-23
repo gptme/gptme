@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -26,6 +27,7 @@ from ..constants import (
 )
 from ..message import Message, attachment_hash_key
 from ..tools import has_tool
+from ..util import resolve_path
 from ..util.workspace import current_workspace
 from .gh import (
     get_github_issue_content,
@@ -190,7 +192,16 @@ def _check_content_size(content: str, source: str) -> str:
 
 
 def _read_head(f: Path, encoding: str) -> tuple[str, int]:
-    with f.open(encoding=encoding) as fh:
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(f, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "Not a regular file", str(f))
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "r", encoding=encoding) as fh:
         head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
         # fstat the open handle: the path may be rotated/deleted after the read
         size = os.fstat(fh.fileno()).st_size
@@ -225,16 +236,13 @@ def _read_text_capped(f: Path) -> str:
         head, size = _read_head(f, "utf-8")
     except UnicodeDecodeError:
         head, size = _read_head(f, locale.getpreferredencoding(False))
-        if "\x00" in head:
-            # cp1252 and friends decode nearly any byte, so the codec stops
-            # telling text from binary; a NUL still does.
-            raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte") from None
+    if "\x00" in head:
+        # Both UTF-8 (which permits U+0000) and permissive 8-bit locales like
+        # cp1252 decode binary payloads; a NUL byte marks the file as binary
+        # regardless of whether it exceeded the cap.
+        raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte")
     if len(head) <= CONTENT_SIZE_WARN_THRESHOLD:
         return head
-    if "\x00" in head:
-        # The prefix decodes, but a NUL byte means binary; whole-file reads
-        # would usually have hit invalid UTF-8 further in.
-        raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte in truncated prefix")
     logger.warning(
         f"Content from {f} is very large ({size:,} bytes), "
         f"truncating to {CONTENT_SIZE_WARN_THRESHOLD:,} chars"
@@ -294,6 +302,23 @@ def use_fresh_context() -> bool:
     return False
 
 
+def _relative_in_workspace(f: Path, workspace: Path, cwd: Path) -> Path | None:
+    if workspace not in f.parents or workspace not in (cwd, *cwd.parents):
+        return None
+    # NOTE: walk_up only available in Python 3.12+
+    try:
+        return f.relative_to(cwd)
+    except ValueError:
+        # If relative_to fails, try to find a common parent
+        for parent in cwd.parents:
+            try:
+                if workspace in parent.parents or workspace == parent:
+                    return f.relative_to(parent)
+            except ValueError:
+                continue
+        return f.absolute()
+
+
 def file_to_display_path(f: Path, workspace: Path | None = None) -> Path:
     """
     Determine how to display the path:
@@ -306,20 +331,23 @@ def file_to_display_path(f: Path, workspace: Path | None = None) -> Path:
     except OSError:
         # CWD was deleted mid-session; f.absolute() would need it too, so return as-is
         return f
-    if workspace and workspace in f.parents and workspace in [cwd, *cwd.parents]:
-        # NOTE: walk_up only available in Python 3.12+
-        try:
-            return f.relative_to(cwd)
-        except ValueError:
-            # If relative_to fails, try to find a common parent
-            for parent in cwd.parents:
-                try:
-                    if workspace in parent.parents or workspace == parent:
-                        return f.relative_to(parent)
-                except ValueError:
-                    continue
-            return f.absolute()
-    elif Path.home() in f.parents:
+    if workspace:
+        rel = _relative_in_workspace(f, workspace, cwd)
+        if rel is not None:
+            return rel
+        if f.is_absolute():
+            try:
+                resolved_ws = resolve_path(workspace)
+                resolved_cwd = resolve_path(cwd)
+                resolved_parent = resolve_path(f.parent)
+                f_resolved = resolved_parent / f.name if f.name else resolved_parent
+            except OSError:
+                f_resolved = None
+            if f_resolved is not None:
+                rel = _relative_in_workspace(f_resolved, resolved_ws, resolved_cwd)
+                if rel is not None:
+                    return rel
+    if Path.home() in f.parents:
         return Path("~") / f.relative_to(os.path.expanduser("~"))
     return f
 
@@ -428,11 +456,14 @@ def embed_attached_file_content(
         else:
             # Fall back to reading from original path
             try:
-                stat = read_path.stat()
+                file_stat = read_path.stat()
             except OSError:  # missing, or a symlink loop
-                stat = None
+                file_stat = None
+            if file_stat is not None and not stat.S_ISREG(file_stat.st_mode):
+                # Non-regular file (FIFO, socket, device, directory): skip
+                continue
             if not check_modified or (
-                stat and stat.st_mtime <= datetime.timestamp(msg.timestamp)
+                file_stat and file_stat.st_mtime <= datetime.timestamp(msg.timestamp)
             ):
                 content = textfile_as_codeblock(read_path, display_path=f)
                 if not content:
@@ -440,7 +471,7 @@ def embed_attached_file_content(
                     continue
                 files_text[orig_f] = content
             else:
-                if not stat:
+                if not file_stat:
                     files_text[orig_f] = md_codeblock(
                         f, "<file not found, may have been moved>"
                     )
@@ -554,19 +585,29 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
         Dict mapping file paths to mention counts,
         ordered by (mention_count, mtime) descending.
     """
-    workspace_abs = workspace.resolve() if workspace else None
+    workspace_abs: Path | None = None
+    if workspace:
+        ws_expanded = workspace.expanduser()
+        try:
+            workspace_abs = resolve_path(ws_expanded)
+        except OSError:
+            workspace_abs = ws_expanded
     files: Counter[Path] = Counter()
     for msg in msgs:
         for f in msg.files:
             # Skip URIs - they're not local files
             if isinstance(f, URI):
                 continue
+            f = f.expanduser()
             # If path is relative and we have a workspace, make it absolute relative to workspace
-            if workspace_abs and not f.is_absolute():
-                f = (workspace_abs / f).resolve()
-            else:
-                f = f.resolve()
-            files[f] += 1
+            candidate = (
+                workspace_abs / f if workspace_abs and not f.is_absolute() else f
+            )
+            try:
+                resolved = resolve_path(candidate)
+            except OSError:
+                resolved = candidate
+            files[resolved] += 1
 
     if files:
         logger.info(f"Files mentioned: {dict(files)}")
@@ -576,7 +617,7 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
         try:
             mtime = f.stat().st_mtime
             return (files[f], mtime)
-        except FileNotFoundError:
+        except OSError:
             return (files[f], 0)
 
     return {f: files[f] for f in sorted(files.keys(), key=file_score, reverse=True)}
@@ -1213,7 +1254,7 @@ def _human_readable_size(size_bytes: int) -> str:
 
 def _resolved_or_none(path: Path) -> Path | None:
     try:
-        return path.expanduser().resolve()
+        return resolve_path(path.expanduser())
     except OSError:
         return None
 
@@ -1420,10 +1461,13 @@ def _resource_to_codeblock(
         if len(prompt.split()) == 1:
             return None
     except OSError as oserr:
-        # some prompts are too long to be a path, so we can't read them
+        # some prompts are too long to be a path, so we can't read them;
+        # for multi-word prose, fall through to scan individual words.
         if oserr.errno == errno.ENAMETOOLONG:
-            return None
-        raise
+            if literal_path or len(prompt.split()) == 1:
+                return None
+        else:
+            raise
     except UnicodeDecodeError:
         # Binary file — return metadata instead of contents
         # Skip visual formats (images, PDF) already handled via msg.files
@@ -1452,6 +1496,10 @@ def _resource_to_codeblock(
         except PermissionError:
             logger.warning("Skipping unreadable file: %s", word)
             continue
+        except OSError as oserr:
+            if oserr.errno == errno.ENAMETOOLONG:
+                continue
+            raise
         try:
             p = urllib.parse.urlparse(word)
             if p.scheme and p.netloc:

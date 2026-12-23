@@ -1,0 +1,240 @@
+"""Hardening tests for gptme.util.context file reads, symlinks, and path handling."""
+
+from __future__ import annotations
+
+import multiprocessing
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from gptme.message import Message
+from gptme.util.context import (
+    _is_too_broad_directory,
+    _parse_prompt_files,
+    _read_text_capped,
+    _resolved_or_none,
+    _resource_to_codeblock,
+    embed_attached_file_content,
+    file_to_display_path,
+    get_mentioned_files,
+    textfile_as_codeblock,
+)
+
+requires_posix_fifo = pytest.mark.skipif(
+    not hasattr(os, "mkfifo"), reason="os.mkfifo not available"
+)
+requires_symlinks = pytest.mark.skipif(
+    sys.platform == "win32", reason="symlink semantics differ on Windows"
+)
+
+
+def _read_text_capped_worker(path_str: str, q: multiprocessing.Queue) -> None:
+    try:
+        res = _read_text_capped(Path(path_str))
+        q.put(("returned", res[:40]))
+    except BaseException as exc:
+        q.put(("raised", f"{type(exc).__name__}: {exc}"))
+
+
+def _make_symlink_loop(tmp_path: Path) -> Path:
+    loop_a = tmp_path / "loop_a"
+    loop_b = tmp_path / "loop_b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    return loop_a
+
+
+class TestSmallBinaryNulRejection:
+    """Small files (<= CONTENT_SIZE_WARN_THRESHOLD) containing NUL bytes are binary."""
+
+    def test_read_text_capped_rejects_small_nul_utf8_file(self, tmp_path: Path):
+        f = tmp_path / "dump.dat"
+        f.write_bytes(b"HEADER\x00\x00PAYLOAD")
+        with pytest.raises(UnicodeDecodeError):
+            _read_text_capped(f)
+
+    def test_textfile_as_codeblock_returns_none_for_small_nul_file(
+        self, tmp_path: Path
+    ):
+        f = tmp_path / "dump.dat"
+        f.write_bytes(b"HEADER\x00\x00PAYLOAD")
+        assert textfile_as_codeblock(f) is None
+
+    def test_embed_attached_file_content_skips_small_nul_file(self, tmp_path: Path):
+        f = tmp_path / "dump.dat"
+        f.write_bytes(b"HEADER\x00\x00PAYLOAD")
+        msg = Message("user", "inspect dump", files=[f])
+        result = embed_attached_file_content(msg, workspace=tmp_path)
+        assert "\x00" not in result.content
+        assert f in result.files
+
+    def test_parse_prompt_files_rejects_unsupported_small_nul_binary(
+        self, tmp_path: Path
+    ):
+        f = tmp_path / "dump.dat"
+        f.write_bytes(b"HEADER\x00\x00PAYLOAD")
+        assert _parse_prompt_files(str(f)) is None
+
+    def test_resource_to_codeblock_returns_metadata_for_small_nul_file(
+        self, tmp_path: Path
+    ):
+        f = tmp_path / "dump.dat"
+        f.write_bytes(b"HEADER\x00\x00PAYLOAD")
+        result = _resource_to_codeblock(str(f), confirmed_urls=[], literal_path=True)
+        assert result is not None
+        assert "Binary file: dump.dat" in result
+        assert "\x00" not in result
+
+
+class TestNonRegularFileGuard:
+    """FIFOs, character devices, and directories must never hang or be mislabeled."""
+
+    @requires_posix_fifo
+    def test_read_text_capped_does_not_hang_on_fifo(self, tmp_path: Path):
+        fifo = tmp_path / "pipe.txt"
+        os.mkfifo(fifo)
+        q: multiprocessing.Queue = multiprocessing.Queue()
+        proc = multiprocessing.Process(
+            target=_read_text_capped_worker, args=(str(fifo), q)
+        )
+        proc.start()
+        proc.join(timeout=2.0)
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(timeout=1.0)
+            pytest.fail("_read_text_capped hung on FIFO")
+        kind, detail = q.get_nowait()
+        assert kind == "raised"
+        assert "OSError" in detail
+
+    def test_read_text_capped_rejects_char_device(self):
+        dev_zero = Path("/dev/zero")
+        if not dev_zero.exists():
+            pytest.skip("/dev/zero not available")
+        with pytest.raises(OSError, match="Not a regular file"):
+            _read_text_capped(dev_zero)
+
+    @requires_posix_fifo
+    def test_embed_check_modified_skips_fifo(self, tmp_path: Path):
+        fifo = tmp_path / "pipe.txt"
+        os.mkfifo(fifo)
+        old_ts = datetime.now(tz=timezone.utc) - timedelta(minutes=5)
+        msg = Message("user", "check pipe", files=[fifo], timestamp=old_ts)
+        result = embed_attached_file_content(
+            msg, workspace=tmp_path, check_modified=True
+        )
+        assert "<file was modified after message>" not in result.content
+        assert fifo in result.files
+
+
+class TestSymlinkLoopAndMentionedFiles:
+    """Symlink loops and stat errors must not crash context helpers on Python 3.11/3.12."""
+
+    @requires_symlinks
+    def test_get_mentioned_files_survives_symlink_loop_file(self, tmp_path: Path):
+        loop = _make_symlink_loop(tmp_path)
+        msgs = [Message("user", "see loop", files=[loop])]
+        result = get_mentioned_files(msgs, tmp_path)
+        assert result[loop] == 1
+
+    @requires_symlinks
+    def test_get_mentioned_files_survives_symlink_loop_workspace(self, tmp_path: Path):
+        loop = _make_symlink_loop(tmp_path)
+        f = tmp_path / "real.txt"
+        f.write_text("ok")
+        msgs = [Message("user", "see file", files=[f])]
+        result = get_mentioned_files(msgs, loop)
+        assert result[f.resolve()] == 1
+
+    def test_get_mentioned_files_survives_not_a_directory_in_score(
+        self, tmp_path: Path
+    ):
+        regular = tmp_path / "regular.txt"
+        regular.write_text("hi")
+        bad_child = regular / "child.txt"
+        msgs = [Message("user", "see child", files=[bad_child])]
+        result = get_mentioned_files(msgs, tmp_path)
+        assert len(result) == 1
+
+    def test_get_mentioned_files_expands_tilde(self, tmp_path: Path):
+        msgs = [Message("user", "see home", files=[Path("~/example.txt")])]
+        result = get_mentioned_files(msgs, tmp_path)
+        expected = Path("~/example.txt").expanduser().resolve()
+        assert expected in result
+
+    @requires_symlinks
+    def test_resolved_or_none_and_broad_dir_handle_symlink_loop(self, tmp_path: Path):
+        loop = _make_symlink_loop(tmp_path)
+        assert _resolved_or_none(loop) is None
+        assert _is_too_broad_directory(loop) is True
+
+
+class TestFileToDisplayPathSymlinks:
+    """file_to_display_path should handle symlinked workspaces without losing symlink names."""
+
+    @requires_symlinks
+    def test_symlinked_workspace_with_real_file_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        real_ws = tmp_path / "real_ws"
+        (real_ws / "src").mkdir(parents=True)
+        target = real_ws / "src" / "app.py"
+        target.write_text("x = 1\n")
+        link_ws = tmp_path / "link_ws"
+        link_ws.symlink_to(real_ws)
+
+        monkeypatch.chdir(real_ws)
+        assert file_to_display_path(target, workspace=link_ws) == Path("src/app.py")
+
+    @requires_symlinks
+    def test_real_workspace_with_symlinked_file_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        real_ws = tmp_path / "real_ws"
+        (real_ws / "src").mkdir(parents=True)
+        target = real_ws / "src" / "app.py"
+        target.write_text("x = 1\n")
+        link_ws = tmp_path / "link_ws"
+        link_ws.symlink_to(real_ws)
+
+        monkeypatch.chdir(real_ws)
+        assert file_to_display_path(
+            link_ws / "src" / "app.py", workspace=real_ws
+        ) == Path("src/app.py")
+
+    @requires_symlinks
+    def test_symlinked_file_keeps_symlink_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        outside = tmp_path / "outside.txt"
+        outside.write_text("secret")
+        real_ws = tmp_path / "real_ws"
+        real_ws.mkdir()
+        alias = real_ws / "alias.txt"
+        alias.symlink_to(outside)
+        link_ws = tmp_path / "link_ws"
+        link_ws.symlink_to(real_ws)
+
+        monkeypatch.chdir(real_ws)
+        assert file_to_display_path(link_ws / "alias.txt", workspace=real_ws) == Path(
+            "alias.txt"
+        )
+
+
+class TestResourceToCodeblockLongProse:
+    """Multi-word prose containing an overlong token must still include sibling files."""
+
+    def test_fallback_scans_valid_file_alongside_enametoolong_token(
+        self, tmp_path: Path
+    ):
+        good = tmp_path / "good.txt"
+        good.write_text("hello world")
+        long_token = "a" * 300
+        result = _resource_to_codeblock(
+            f"{good} {long_token}", confirmed_urls=[], literal_path=False
+        )
+        assert result is not None
+        assert "hello world" in result
