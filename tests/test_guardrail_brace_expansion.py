@@ -136,6 +136,10 @@ def test_refuses_expanded_link_to_secret(operand: str, linked: Path) -> None:
         "cat {b,{.env,x}}",
         # Unbalanced: bash reads one list, `~/.a}/config ~/.ssh/config`
         "cat ~/.{a},ssh}/config",
+        # A dot-file name after a closing brace, behind an empty alternative
+        "cat {,{a,b}}.env",
+        "cat {a},}.env",
+        "cat {,x}.env" + "{,}" * 10,
         # Over budget
         f"cat ./dir/{{1..{MAX_BRACE_WORDS + 1}}}.txt",
         "cat ~/{a..z}{a..z}{a..z}/config",

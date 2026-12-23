@@ -42,8 +42,9 @@ _RANGE = re.compile(
 # Longer numbers overflow bash's integers.
 _MAX_DIGITS = 18
 
-# `/` or `~` anywhere, or a dot starting the word or an alternative.
-_PATH_SHAPED = re.compile(r"[/~]|\$HOME|\$\{HOME\}|(?:^|[{,])['\"\\]*\.(?!\.)")
+# `/` or `~` anywhere, or a dot starting the word, an alternative, or following a
+# closing brace (`{,{a,b}}.env` expands to `.env` through the empty alternative).
+_PATH_SHAPED = re.compile(r"[/~]|\$HOME|\$\{HOME\}|(?:^|[{,}])['\"\\]*\.(?!\.)")
 
 
 class _Unverifiable(Exception):
