@@ -551,6 +551,42 @@ describe('InlineToolConfirmation — re-delivery of the same tool (gptme#6167)',
     }
   });
 
+  it('does not show the Confirmed banner when the tool is restored before Skip resolves', async () => {
+    // The host's onSkip awaits a refresh that restores the tool before onSkip resolves,
+    // so the safety timeout would be armed after the lock was already released.
+    jest.useFakeTimers();
+    try {
+      let resolveSkip: () => void = () => {};
+      const onSkip = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSkip = resolve;
+          })
+      );
+      const { pendingTool$ } = renderConfirmation({ onSkip });
+      act(() => {
+        fireEvent.click(screen.getByRole('button', { name: /^Skip$/ }));
+      });
+      act(() => {
+        pendingTool$.set(null);
+      });
+      act(() => {
+        pendingTool$.set(makePendingTool());
+      });
+      await act(async () => {
+        resolveSkip();
+        await Promise.resolve();
+      });
+      act(() => {
+        jest.advanceTimersByTime(15_000);
+      });
+      expect(screen.queryByText(/confirmed.*waiting for server/i)).toBeNull();
+      expect(screen.getByRole('button', { name: /Execute/ })).toBeEnabled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('still resets the editor when a different tool arrives', () => {
     const { pendingTool$ } = startEditing();
     act(() => {
