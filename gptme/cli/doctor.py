@@ -46,6 +46,7 @@ from ..credentials import (
 )
 from ..info import get_config_info, get_installed_extras
 from ..util.install import (
+    detect_install_environment,
     get_browser_install_command,
     get_extras_install_command,
     get_upgrade_command,
@@ -758,6 +759,11 @@ def _check_python_deps(verbose: bool = False) -> list[CheckResult]:
     # Use shared info module to get extras status
     extras = get_installed_extras()
 
+    # `uv tool install` replaces the list of extras, so a second hint would undo the first.
+    several = sum(not extra.installed for extra in extras) > 1
+    together = several and detect_install_environment() == "uvx"
+    note = "  (for several extras, name them all in one command)" if together else ""
+
     for extra in extras:
         if extra.installed:
             results.append(
@@ -773,7 +779,7 @@ def _check_python_deps(verbose: bool = False) -> list[CheckResult]:
                     name=f"Python: {extra.name}",
                     status=CheckStatus.SKIPPED,
                     message=f"Not installed - {extra.description}",
-                    fix_hint=get_extras_install_command(extra.name),
+                    fix_hint=get_extras_install_command(extra.name) + note,
                 )
             )
 
@@ -1151,11 +1157,11 @@ def _check_permissions(verbose: bool = False) -> list[CheckResult]:
 
 
 def _check_python_version(verbose: bool = False) -> list[CheckResult]:
-    """Check that Python version meets gptme's minimum requirement (3.10+)."""
+    """Check that Python version meets gptme's minimum requirement (3.11.5+)."""
     version = sys.version_info
     version_str = f"{version.major}.{version.minor}.{version.micro}"
 
-    if version >= (3, 10):
+    if version >= (3, 11, 5):
         return [
             CheckResult(
                 name="Version: Python",
@@ -1168,8 +1174,8 @@ def _check_python_version(verbose: bool = False) -> list[CheckResult]:
         CheckResult(
             name="Version: Python",
             status=CheckStatus.ERROR,
-            message=f"Python {version_str} is below minimum (3.10)",
-            fix_hint="Upgrade to Python 3.10 or newer",
+            message=f"Python {version_str} is below minimum (3.11.5)",
+            fix_hint="Upgrade to Python 3.11.5 or newer",
         )
     ]
 

@@ -102,31 +102,31 @@ class TestCheckPythonVersion:
     """Test _check_python_version function."""
 
     def test_current_python_passes(self):
-        """Test that the running Python version (must be >=3.10 to run gptme) is OK."""
+        """Test that the running Python version (must be >=3.11.5 to run gptme) is OK."""
         results = _check_python_version()
         assert len(results) == 1
         assert results[0].status == CheckStatus.OK
         assert "Python" in results[0].name
 
     def test_old_python_fails(self):
-        """Test that Python < 3.10 produces an ERROR."""
+        """Test that Python < 3.11.5 produces an ERROR."""
         from collections import namedtuple
 
         VersionInfo = namedtuple("VersionInfo", ["major", "minor", "micro"])
-        old_version = VersionInfo(3, 9, 0)
+        old_version = VersionInfo(3, 11, 4)
         with patch("gptme.cli.doctor.sys.version_info", old_version):
             results = _check_python_version()
         assert len(results) == 1
         assert results[0].status == CheckStatus.ERROR
-        assert "3.9.0" in results[0].message
+        assert "3.11.4" in results[0].message
         assert results[0].fix_hint is not None
 
     def test_minimum_python_passes(self):
-        """Test that exactly Python 3.10 is accepted."""
+        """Test that exactly Python 3.11.5 is accepted."""
         from collections import namedtuple
 
         VersionInfo = namedtuple("VersionInfo", ["major", "minor", "micro"])
-        min_version = VersionInfo(3, 10, 0)
+        min_version = VersionInfo(3, 11, 5)
         with patch("gptme.cli.doctor.sys.version_info", min_version):
             results = _check_python_version()
         assert len(results) == 1
@@ -435,6 +435,25 @@ class TestCheckPythonDeps:
         # Names from info.py EXTRAS list (synced with pyproject.toml)
         assert any("browser" in name for name in dep_names)
         assert any("dspy" in name for name in dep_names)
+
+    @pytest.mark.parametrize(
+        ("method", "missing", "noted"),
+        [("uvx", 2, True), ("uvx", 1, False), ("pipx", 2, False)],
+    )
+    def test_uv_hints_say_that_they_replace_each_other(
+        self, monkeypatch, method, missing, noted
+    ):
+        """Running two `uv tool install` hints in turn would keep only the last extra."""
+        extras = [
+            SimpleNamespace(name=name, installed=i >= missing, description="")
+            for i, name in enumerate(["server", "tui"])
+        ]
+        monkeypatch.setattr("gptme.cli.doctor.get_installed_extras", lambda: extras)
+        for module in ("gptme.cli.doctor", "gptme.util.install"):
+            monkeypatch.setattr(f"{module}.detect_install_environment", lambda: method)
+        hints = [r.fix_hint for r in _check_python_deps() if r.fix_hint]
+        assert len(hints) == missing
+        assert all(("in one command" in hint) is noted for hint in hints)
 
     def test_pyproject_fallback_used_when_metadata_empty(self, tmp_path):
         """Test that pyproject.toml is read when Provides-Extra is absent.
