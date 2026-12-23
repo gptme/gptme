@@ -342,7 +342,10 @@ _SUBSTITUTION_SYNTAX = re.compile(r"""[`'"]|\$\(|\)""")
 
 
 def _without_substitution_syntax(cmd: str) -> str:
-    """Return ``cmd`` with quotes, backticks, ``$(`` and ``)`` blanked out.
+    """Return ``cmd`` with quotes removed and backticks, ``$(`` and ``)`` blanked.
+
+    Quotes are dropped rather than replaced, so a quoted prefix stays joined to
+    the rest of its word, as bash joins it: ``"$HOME"/.{a,b}/x`` stays one word.
 
     A substitution runs as a command of its own, so its braces expand too, but its
     span is opaque to the outer scan (a quoted ``"$(cat ~/.{a,b}/x)"`` reads as
@@ -351,9 +354,11 @@ def _without_substitution_syntax(cmd: str) -> str:
     heuristic for that has been one spelling short of hiding a read. With the
     syntax gone there is nothing left to misread: every body becomes plain words,
     in one linear pass, and a misread can only add a finding. Only commands
-    with a brace list get this: it blanks quoting that other checks rely on.
+    with a brace list and a substitution get this: it removes quoting that other checks rely on.
     """
-    return _SUBSTITUTION_SYNTAX.sub(" ", cmd)
+    return _SUBSTITUTION_SYNTAX.sub(
+        lambda match: "" if match.group() in "'\"" else " ", cmd
+    )
 
 
 def _find_secret_path_in_cmd(
@@ -378,7 +383,9 @@ def _find_secret_path_in_cmd(
     if expanded != cmd:
         if secret := _scan_secret_path(expanded, workspace, exempt):
             return secret
-    if "{" not in cmd:
+    # Only a substitution hides a brace list from the scans above; without one,
+    # braces in quoted text do not expand, so flattening would only add refusals.
+    if "{" not in cmd or ("$(" not in cmd and "`" not in cmd):
         return None
     flat = _without_substitution_syntax(cmd)
     flat_expanded, unverifiable = expand_braces(flat)

@@ -73,6 +73,10 @@ def test_confirmation_boundary(
         'cat --file="./"client.{pem,txt}',
         # A substitution runs its own braces, and is opaque to the word around it
         'cat "$(cat ~/.{aws,x}/config)"',
+        # A quoted prefix stays joined to its word inside the substitution
+        'echo "$(cat "$HOME"/.{aws,x}/config)"',
+        'echo `cat "$HOME"/.{aws,x}/config`',
+        'echo "$(cat ~/".config"/{gptme,x}/config.toml)"',
         "echo `cat ~/.{aws,x}/config`",
         "cat ~/.{aws,$(echo x)}/config",
         "cat ~/.{aws,`echo x`}/config",
@@ -165,6 +169,10 @@ def test_refuses_unverifiable_word(cmd: str, tmp_path: Path) -> None:
         "echo `uname -s`",
         'cat "$(printf %s config)"',
         'echo "$(echo ")")" ~/notes.{md,txt}',
+        # Quoted prose is not flattened unless a substitution is present
+        'git commit -m "fix: handle {} and never commit .env files"',
+        'gh pr comment 1 --body "use ${VAR} not ~/.aws/credentials directly"',
+        'echo "see /proc/cpuinfo" && echo {a,b}',
     ],
 )
 def test_allows_benign_command(cmd: str, linked: Path) -> None:
