@@ -234,6 +234,38 @@ describe('segmentToolRuns', () => {
     result('out', { call_id: id, metadata: { tool }, ...extra });
   const all = (log: Message[]) => log.map((_, i) => i).slice(1);
 
+  // A single-call message still mounts in its unit and shows its files, so it
+  // keeps folding; a multi-call one does not, so it stays its own row.
+  it('folds a single-call message with files but not a multi-call one', () => {
+    const files = ['shot.png'];
+    const single = [
+      user,
+      call('shell', 'a'),
+      done('a', 'shell'),
+      { ...call('shell', 'b'), files },
+      done('b', 'shell'),
+      call('shell', 'c'),
+      done('c', 'shell'),
+    ];
+    expect(segmentToolRuns(single, all(single))).toEqual([
+      expect.objectContaining({ type: 'run', calls: 3, indices: [1, 2, 3, 4, 5, 6] }),
+    ]);
+    const multi = [
+      user,
+      {
+        ...assistant('@shell(a): {"command": "ls"}\n\n@shell(b): {"command": "pwd"}'),
+        files,
+      },
+      done('a', 'shell'),
+      done('b', 'shell'),
+    ];
+    expect(segmentToolRuns(multi, all(multi))).toEqual([
+      { type: 'message', index: 1 },
+      { type: 'message', index: 2 },
+      { type: 'message', index: 3 },
+    ]);
+  });
+
   it('folds consecutive same-tool units into one run', () => {
     const log = [
       user,
