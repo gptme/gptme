@@ -50,6 +50,9 @@ _SAFE_NODES = frozenset(
 # Every bash/dash builtin may rebind, read or re-evaluate positional
 # parameters (`shift`, `getopts`, `eval`, `read 'a[$(...)]'`...) except these.
 _SAFE_BUILTINS = frozenset({":", "true", "false", "echo", "printf", "test", "["})
+# Builtins whose `-v NAME` option evaluates a subscript of NAME, so an argument
+# that can expand to an option word is as dangerous as a literal `-v`.
+_OPTION_BUILTINS = frozenset({"printf", "test", "["})
 _SAFE_BUILTINS |= {"cd", "pwd", "exit", "return", "break", "continue"}
 _BUILTINS = frozenset(
     ". : [ alias bg bind break builtin caller cd command compgen complete compopt "
@@ -110,6 +113,31 @@ def _inert_expansion(node: "Node") -> bool:
     return types in (["$", "variable_name"], ["${", "variable_name", "}"])
 
 
+def _expands_to_option_word(node: "Node") -> bool:
+    """True when an argument holds an expansion whose value could be an option.
+
+    `x=-v; printf $x 'a[$(echo $1 >&2)]' y` splits `$x` into `-v` at runtime,
+    so a literal-`-v` check on the split words misses it. Counts and lengths
+    (`${#1}`, `$#`) are numbers and cannot be options.
+    """
+    pending = [node]
+    while pending:
+        child = pending.pop()
+        if child.type in {"simple_expansion", "expansion"}:
+            if not _inert_expansion(child):
+                return True
+            names = [
+                c for c in child.named_children if c.type.endswith("variable_name")
+            ]
+            if names and names[0].type == "variable_name":
+                text = (names[0].text or b"").decode()
+                if not text.isdigit() and text not in _POSITIONAL_NAMES:
+                    return True  # its value could be `-v`
+            continue
+        pending.extend(child.named_children)
+    return False
+
+
 def _inert_command(node: "Node") -> bool:
     words = _split_words(node)
     if words is None:
@@ -128,6 +156,11 @@ def _inert_command(node: "Node") -> bool:
         if name not in _SAFE_BUILTINS:
             return False
         # `printf -v NAME` and `test -v NAME` evaluate subscripts of NAME.
+        if name in _OPTION_BUILTINS and any(
+            _expands_to_option_word(arg)
+            for arg in node.children_by_field_name("argument")
+        ):
+            return False
         flags = {"-v"} if name == "printf" else {"-v", "-R"}
         return not any(w.startswith("-v") or w in flags for w in words[1:])
     return True
@@ -148,6 +181,10 @@ def _script_is_inert(script: str) -> bool:
             continue
         if node.type == "test_command" and node.children[0].type != "[":
             return False  # `[[ ]]` evaluates arithmetic operands
+        if node.type == "test_command" and any(
+            _expands_to_option_word(child) for child in node.named_children
+        ):
+            return False  # `[ $x ]` becomes `[ -v NAME ]` when x=-v
         if node.type == "test_operator" and node.text in {b"-v", b"-R"}:
             return False  # `[ -v 'a[$(...)]' ]` evaluates the subscript
         if node.type == "for_statement" and (
@@ -190,20 +227,28 @@ def positional_secret_reason(
     return None
 
 
+# Options that set the launched command's argv[0] (`exec -a`, `bwrap --argv0`).
+_ARGV0_OPTIONS = frozenset({"-a", "--argv0"})
+
+
 def wrapper_secret_words(
     raw_words: list[str], words: list[str], shells: set[str]
 ) -> list[str]:
-    """Secret words a wrapper consumed before starting a shell.
+    """Secret words a wrapper gave the shell as argv[0].
 
     `exec -a "$API_KEY" bash -c 'echo $0'` sets the shell's argv[0], which is
     `$0` when no operand follows the script. Unwrapping drops that value, so
-    return such words to be checked as trailing operands.
+    return it to be checked as a trailing operand. Only argv[0] values count:
+    `env`/`sudo` also drop `NAME=VALUE` assignments, which are environment
+    variables, not positional parameters.
     """
     if not words or PurePosixPath(words[0]).name not in shells:
         return []
-    dropped = (
-        raw_words[: len(raw_words) - len(words)]
-        if raw_words[len(raw_words) - len(words) :] == words
-        else raw_words
-    )
-    return [word for word in dropped if _expands_secret(word)]
+    if raw_words[len(raw_words) - len(words) :] != words:
+        return [word for word in raw_words if _expands_secret(word)]
+    dropped = raw_words[: len(raw_words) - len(words)]
+    return [
+        value
+        for option, value in zip(dropped, dropped[1:])
+        if option in _ARGV0_OPTIONS and _expands_secret(value)
+    ]

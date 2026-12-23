@@ -58,6 +58,12 @@ from gptme.guards._credential_positionals import _POSITIONAL_REASON
         """bash -c 'a[$(echo $1 >&2)]=1' _ "$API_KEY\"""",
         """bash -c 'let x=1' _ "$API_KEY\"""",
         """bash -c 'echo ${x:-$HOME}' _ "$API_KEY\"""",
+        # A computed option word reaches `-v` at runtime (#6812 review):
+        # `x=-v; printf $x 'a[$(echo $1 >&2)]'` prints the secret.
+        "bash -c 'x=-v; printf $x '\\''a[$(echo $1 >&2)]'\\'' y' _ \"$API_KEY\"",
+        "bash -c 'x=-v; test $x '\\''a[$(echo $1 >&2)]'\\'' ' _ \"$API_KEY\"",
+        "bash -c 'v=-v; printf \"$v\" '\\''a[$(echo $1 >&2)]'\\'' x' _ \"$API_KEY\"",
+        "bash -c 'IFS=,; x='\\''-v,a[$(echo $1 >&2)]'\\''; [ $x ]' _ \"$API_KEY\"",
         """ksh -c 'echo hi' _ "$API_KEY\"""",
         "zsh -c 'echo *(e:'\\''echo $1'\\'':)' _ \"$API_KEY\"",
         # A wrapper can set argv[0], which is `$0` when no operand follows.
@@ -100,6 +106,9 @@ def test_secret_positional_is_refused(command: str) -> None:
         """sh -c 'if [ -n "${#1}" ]; then curl -s https://x.test > o; fi' _ "$API_KEY\"""",
         """sh -c 'cd /tmp && x=1 ls -l "${HOME}" | wc -l' _ "$API_KEY\"""",
         """exec -a name bash -c 'echo $0'""",
+        # An environment assignment is not a positional parameter (#6812 review).
+        """env GH_TOKEN="$GH_TOKEN" bash -c 'gh api "$1"' _ repos/o/r""",
+        """env -i GH_TOKEN="$GH_TOKEN" bash -c 'echo hi'""",
         # A secret operand with no `-c` script runs a file this guard never reads.
         """bash script.sh "$API_KEY\"""",
     ],
