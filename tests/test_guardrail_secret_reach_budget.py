@@ -47,6 +47,41 @@ def test_glob_match_scan_budget_is_shared_per_match(
     assert found is not None and found.endswith("zz.pem")
 
 
+def test_leftover_entries_keep_going_back_to_earlier_scans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.hooks import _secret_reach
+
+    # Default budget 256, matching a, b, c in that order: first shares are 85,
+    # 85 and 5. Retrying a and b once leaves some of b/'s unused share, which
+    # must go back to a/ again so its last entry (the secret) is reached.
+    monkeypatch.chdir(tmp_path)
+    for name, harmless in (("a", 159), ("b", 86), ("c", 5)):
+        (tmp_path / name).mkdir()
+        for index in range(harmless):
+            (tmp_path / name / f"junk{index:03d}.txt").write_text("no match\n")
+    (tmp_path / "a" / "zz.pem").write_text("TOKEN=synthetic\n")
+
+    real_scandir = os.scandir
+
+    class OrderedScan:
+        def __init__(self, path):
+            with real_scandir(path) as entries:
+                self.entries = iter(sorted(entries, key=lambda entry: entry.name))
+
+        def __enter__(self):
+            return self.entries
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(
+        _secret_reach, "os", SimpleNamespace(**{**vars(os), "scandir": OrderedScan})
+    )
+    found = _find_secret_path_in_cmd("grep -r TOKEN */")
+    assert found is not None and found.endswith("zz.pem")
+
+
 def test_name_listing_read_error_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

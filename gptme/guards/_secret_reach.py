@@ -1222,17 +1222,24 @@ def find_secret_reach(
                     return found
             operands_left -= needs_share
         # Shares later paths did not use go back to the scans they cut short.
-        for left, (path, scanned, operand, used) in zip(
-            range(len(cut_short), 0, -1), cut_short, strict=True
-        ):
-            extra = budget.remaining // left
-            if extra <= 0:
-                continue
-            retry = _Budget(
-                remaining=used + extra, listing_remaining=0, names_remaining=0
-            )
-            found = check_path(path, scanned=scanned, operand=operand, budget=retry)
-            if found is not None:
-                return found
-            budget.remaining -= max(0, extra - retry.remaining)
+        # A retry can free more budget for another cut-short scan, so keep
+        # redistributing until every unfinished scan completes or no entries
+        # are left to give.
+        while cut_short and budget.remaining > 0:
+            unfinished: list[tuple[str, bool, str, int]] = []
+            for index, (path, scanned, operand, used) in enumerate(cut_short):
+                left = len(cut_short) - index
+                extra = max(1, budget.remaining // left)
+                retry = _Budget(
+                    remaining=used + extra, listing_remaining=0, names_remaining=0
+                )
+                found = check_path(path, scanned=scanned, operand=operand, budget=retry)
+                if found is not None:
+                    return found
+                budget.remaining -= max(0, extra - retry.remaining)
+                if retry.remaining <= 0:
+                    unfinished.append((path, scanned, operand, used + extra))
+                if budget.remaining <= 0:
+                    break
+            cut_short = unfinished
     return None
