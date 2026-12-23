@@ -1,8 +1,9 @@
 import { GitBranch } from 'lucide-react';
 import { use$ } from '@legendapp/state/react';
 import type { FC } from 'react';
-import { conversations$, selectBranch } from '@/stores/conversations';
+import { branchSwitchBlockReason, conversations$, selectBranch } from '@/stores/conversations';
 import { Badge } from '@/components/ui/badge';
+import { useToast } from '@/components/ui/use-toast';
 import { cn } from '@/lib/utils';
 
 interface BranchMapPanelProps {
@@ -11,6 +12,7 @@ interface BranchMapPanelProps {
 
 export const BranchMapPanel: FC<BranchMapPanelProps> = ({ conversationId }) => {
   const conversation$ = conversations$.get(conversationId);
+  const { toast } = useToast();
 
   const branches = use$(() => conversation$?.data.branches?.get()) ?? {};
   const currentBranch = use$(() => conversation$?.currentBranch?.get()) ?? 'main';
@@ -53,7 +55,14 @@ export const BranchMapPanel: FC<BranchMapPanelProps> = ({ conversationId }) => {
           return (
             <button
               key={name}
-              onClick={() => selectBranch(conversationId, name)}
+              onClick={() => {
+                const reason = branchSwitchBlockReason(conversationId, name);
+                if (reason) {
+                  toast({ variant: 'destructive', ...reason });
+                  return;
+                }
+                selectBranch(conversationId, name);
+              }}
               className={cn(
                 'w-full rounded-md px-2.5 py-2 text-left transition-colors',
                 isActive ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent/50'
