@@ -287,3 +287,97 @@ def test_terminated_worker_runs_execute_cleanup(tmp_path):
         while not cleaned.exists() and time.time() < deadline:
             time.sleep(0.05)
     assert cleaned.read_text() == "ok"
+
+
+def test_ctrl_c_during_submission_keeps_finished_results(tmp_path):
+    """Ctrl-C while later evals are still being submitted must not skip
+    ``write_results``: workers already finished the first one (gptme/gptme#6815).
+
+    The first eval is submitted and completes, the second ``GPTMe`` construction
+    (the parent building the next agent) is hit by Ctrl-C.
+    """
+    from concurrent.futures import Future
+
+    class FakeExecutor:
+        def __init__(self, max_workers, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return False
+
+        def submit(self, fn, test, agent, *args, **kwargs) -> Future:
+            future: Future = Future()
+            future.set_result(
+                EvalResult(
+                    name=test["name"],
+                    status="success",
+                    results=[CaseResult(name="ok", passed=True, duration=0.0)],
+                    timings={"gen": 0.0, "run": 0.0, "eval": 0.0},
+                    gen_stdout="",
+                    gen_stderr="",
+                    run_stdout="",
+                    run_stderr="",
+                    log_dir=agent.log_dir,
+                    workspace_dir=agent.workspace_dir,
+                )
+            )
+            return future
+
+    evals: list[EvalSpec] = [
+        {"name": name, "files": {}, "run": "", "prompt": "", "expect": {}}
+        for name in ("done", "interrupted-while-submitting", "never-submitted")
+    ]
+    model_config = ModelConfig(model="fake/model", tool_format="markdown")
+    agent = SimpleNamespace(log_dir=tmp_path, workspace_dir=tmp_path)
+
+    with (
+        patch("gptme.eval.run.ProcessPoolExecutor", FakeExecutor),
+        patch("gptme.eval.run.tqdm", side_effect=lambda iterable, **kwargs: iterable),
+        patch("gptme.eval.run.GPTMe", side_effect=[agent, KeyboardInterrupt]),
+        patch("gptme.eval.run.is_claude_code_model", return_value=False),
+        patch("gptme.eval.run.load_pass_rate_data", return_value=None),
+        patch(
+            "gptme.eval.run.apply_gate",
+            side_effect=lambda model, eval_name, no_lessons, data: (
+                no_lessons,
+                "default",
+            ),
+        ),
+        patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
+        pytest.raises(EvalInterrupted) as ei,
+    ):
+        run_evals(evals=evals, model_configs=[model_config], timeout=1, parallel=2)
+
+    results = ei.value.results[model_config]
+    assert [(r.name, r.status) for r in results] == [("done", "success")]
+
+
+def test_skip_is_raised_before_execute_runs():
+    """``_SkippedAfterInterrupt`` is the worker's first statement, so a row it
+    produced never had a started eval; a failure inside ``execute`` is not one."""
+    import multiprocessing
+
+    event = multiprocessing.Event()
+    started: list[str] = []
+
+    def failing_execute(test, *args, **kwargs):
+        started.append(test["name"])
+        raise RuntimeError("eval blew up mid-run")
+
+    eval_run._init_worker(event)
+    try:
+        event.set()
+        with patch.object(eval_run, "execute", failing_execute):
+            with pytest.raises(eval_run._SkippedAfterInterrupt):
+                eval_run._run_eval_worker({"name": "skipped"}, None)
+            assert started == []
+
+            event.clear()
+            with pytest.raises(RuntimeError):
+                eval_run._run_eval_worker({"name": "ran"}, None)
+            assert started == ["ran"]
+    finally:
+        eval_run._interrupt_event = None

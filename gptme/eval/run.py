@@ -339,71 +339,83 @@ def run_evals(
     with pool_guard as executor:
         futures = []
         future_to_model_test: dict[Future, tuple[ModelConfig, EvalSpec, Agent]] = {}
-        for config in model_configs:
-            for test in evals:
-                tools = test.get(
-                    "tools"
-                )  # Get tools from test spec, None if not specified
-                agent: Agent
-                if is_claude_code_model(config.model):
-                    agent = ClaudeCodeAgent(
+        submit_interrupted = False
+        try:
+            for config in model_configs:
+                for test in evals:
+                    tools = test.get(
+                        "tools"
+                    )  # Get tools from test spec, None if not specified
+                    agent: Agent
+                    if is_claude_code_model(config.model):
+                        agent = ClaudeCodeAgent(
+                            model=config.model,
+                            tools=tools,
+                            timeout=timeout,
+                            include_user_context=include_user_context,
+                            use_docker=use_docker,
+                        )
+                    else:
+                        agent = GPTMe(
+                            model=config.model,
+                            tool_format=config.tool_format,
+                            tools=tools,
+                            system_prompt=system_prompt,
+                            include_user_context=include_user_context,
+                            use_docker=use_docker,
+                        )
+                    # Conditional lesson injection by task type (Phase 2, idea #228).
+                    # Suppress lessons for creative-restructuring tasks (they are harmed
+                    # by lesson context per crossover-effect analysis). Structured-process
+                    # tasks use the global no_lessons flag as-is.
+                    eval_no_lessons = no_lessons
+                    task_type = test.get("task_type")
+                    if task_type == "creative_restructuring":
+                        eval_no_lessons = True
+                        logger.debug(
+                            "Suppressing lessons for %s (task_type=creative_restructuring)",
+                            test["name"],
+                        )
+                    # Natural pass-rate gate (Phase 3, idea #228).
+                    # When per-(model,eval) holdout data says lessons help/hurt with
+                    # statistical confidence, override the task_type default. Falls back
+                    # to ``eval_no_lessons`` from above when no recommendation exists.
+                    eval_no_lessons, pr_decision = apply_gate(
                         model=config.model,
-                        tools=tools,
-                        timeout=timeout,
-                        include_user_context=include_user_context,
-                        use_docker=use_docker,
+                        eval_name=test["name"],
+                        no_lessons=eval_no_lessons,
+                        data=pass_rate_data,
                     )
-                else:
-                    agent = GPTMe(
-                        model=config.model,
-                        tool_format=config.tool_format,
-                        tools=tools,
-                        system_prompt=system_prompt,
-                        include_user_context=include_user_context,
-                        use_docker=use_docker,
+                    if pr_decision != "default":
+                        logger.debug(
+                            "Pass-rate gate %s lessons for %s (model=%s)",
+                            pr_decision,
+                            test["name"],
+                            config.model,
+                        )
+                    future = executor.submit(
+                        _run_eval_worker,
+                        test,
+                        agent,
+                        timeout,
+                        parallel > 1,
+                        use_docker,
+                        adversarial=adversarial,
+                        no_lessons=eval_no_lessons,
+                        cli_logging=cli_logging,
                     )
-                # Conditional lesson injection by task type (Phase 2, idea #228).
-                # Suppress lessons for creative-restructuring tasks (they are harmed
-                # by lesson context per crossover-effect analysis). Structured-process
-                # tasks use the global no_lessons flag as-is.
-                eval_no_lessons = no_lessons
-                task_type = test.get("task_type")
-                if task_type == "creative_restructuring":
-                    eval_no_lessons = True
-                    logger.debug(
-                        "Suppressing lessons for %s (task_type=creative_restructuring)",
-                        test["name"],
-                    )
-                # Natural pass-rate gate (Phase 3, idea #228).
-                # When per-(model,eval) holdout data says lessons help/hurt with
-                # statistical confidence, override the task_type default. Falls back
-                # to ``eval_no_lessons`` from above when no recommendation exists.
-                eval_no_lessons, pr_decision = apply_gate(
-                    model=config.model,
-                    eval_name=test["name"],
-                    no_lessons=eval_no_lessons,
-                    data=pass_rate_data,
-                )
-                if pr_decision != "default":
-                    logger.debug(
-                        "Pass-rate gate %s lessons for %s (model=%s)",
-                        pr_decision,
-                        test["name"],
-                        config.model,
-                    )
-                future = executor.submit(
-                    _run_eval_worker,
-                    test,
-                    agent,
-                    timeout,
-                    parallel > 1,
-                    use_docker,
-                    adversarial=adversarial,
-                    no_lessons=eval_no_lessons,
-                    cli_logging=cli_logging,
-                )
-                futures.append(future)
-                future_to_model_test[future] = (config, test, agent)
+                    future_to_model_test[future] = (config, test, agent)
+                    futures.append(future)
+        except KeyboardInterrupt:
+            # Ctrl-C while agents are still being created and evals submitted:
+            # workers may already have finished earlier ones. Collect those
+            # below instead of letting a bare KeyboardInterrupt skip
+            # ``write_results`` (gptme/gptme#6815 review).
+            logger.warning("Interrupted while submitting evals; cancelling...")
+            submit_interrupted = True
+            interrupt_event.set()
+            for future in futures:
+                future.cancel()
 
         def _handle_future(future: Future):
             config, test, agent = future_to_model_test[future]
@@ -444,10 +456,12 @@ def run_evals(
         # `n_runs` accounts for all model×eval combinations, not just evals.
         max_timeout = timeout * n_runs / parallel + 10
         completed = set()
-        interrupted = False
+        interrupted = submit_interrupted
         try:
             for future in tqdm(
-                as_completed(futures, timeout=max_timeout),
+                # Already interrupted: skip the drain; the leftover loop below
+                # records whatever finished.
+                as_completed([] if interrupted else futures, timeout=max_timeout),
                 total=n_runs,
                 unit="eval",
                 desc="Progress",
