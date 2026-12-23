@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from ...message import Message
+from ...util import resolve_path
 from ...util.git_cmd import GIT_CMD
 from .file_config import FileSelectorConfig
 from .file_integration import FileItem
@@ -97,7 +98,10 @@ def get_git_status_files(workspace: Path) -> dict[Path, str]:
             filepath = entry[3:]
             if "R" in status_code or "C" in status_code:
                 next(entries, None)
-            path = (root / filepath).resolve()
+            try:
+                path = resolve_path(root / filepath)
+            except OSError:
+                continue  # e.g. a looping symlink; keep the rest of the status
 
             # Determine status priority. Unmerged (UU/AA/DD/AU/UA/DU/UD),
             # intent-to-add (" A") and typechange (" T") entries are active work
