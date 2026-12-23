@@ -31,6 +31,11 @@ def logs(tmp_path, monkeypatch):
 BAD_SAVED_VALUES = [
     'temperature = "0.7"',
     'top_p = "x"',
+    "temperature = true",
+    "temperature = nan",
+    "top_p = inf",
+    "top_p = -inf",
+    "temperature = 1" + "0" * 400,
     'max_tokens = "1000"',
     "max_tokens = 1.5",
     "max_tokens = -1",
@@ -84,6 +89,11 @@ def test_from_dict_stays_strict():
 @pytest.mark.parametrize(
     ("chat", "field"),
     [
+        ({"temperature": True}, "temperature"),
+        ({"temperature": float("nan")}, "temperature"),
+        ({"top_p": float("inf")}, "top_p"),
+        ({"top_p": False}, "top_p"),
+        ({"temperature": 10**400}, "temperature"),
         ({"max_tokens": -1}, "max_tokens"),
         ({"max_tokens": 0}, "max_tokens"),
         ({"allow_hosts": 5}, "allow_hosts"),
@@ -91,7 +101,7 @@ def test_from_dict_stays_strict():
         ({"allow_hosts": ["ok.example", 1]}, "allow_hosts"),
     ],
 )
-def test_from_dict_rejects_bad_max_tokens_and_allow_hosts(chat, field):
+def test_from_dict_rejects_bad_numeric_and_list_values(chat, field):
     with pytest.raises(ValueError, match=f"chat.{field}"):
         ChatConfig.from_dict({"chat": chat})
 

@@ -861,7 +861,10 @@ def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> Use
             user_identity, about=about, response_preference=resp_pref
         )
 
-    env = _stringify_env(_pop_object_section(config, "env"))
+    try:
+        env = _stringify_env(_pop_object_section(config, "env"))
+    except ValueError as exc:
+        raise InvalidConfigError(f"Invalid config {_blame('env')}: {exc}") from exc
 
     # Parse [mcp] and [[providers]]. Runtime overlays are admin-managed: if
     # config.runtime.toml itself defines mcp/providers, those entries fail
