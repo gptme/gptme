@@ -1285,7 +1285,7 @@ def _config_write_lock(path: str | Path) -> Iterator[None]:
             # read, so no lock can exist. Save unlocked rather than surfacing a
             # FileNotFoundError that names the lock file, not the config.
             logger.warning(
-                f"Cannot create lock file {lock_path}; saving {target.name} "
+                f"Cannot create lock file {lock_path}; using {target.name} "
                 "without cross-process serialization"
             )
             yield
@@ -1309,7 +1309,7 @@ def _config_write_lock(path: str | Path) -> Iterator[None]:
                     raise
                 logger.warning(
                     f"Could not take an exclusive lock on {lock_path} ({e}); "
-                    f"saving {target.name} without it"
+                    f"using {target.name} without it"
                 )
         elif msvcrt is not None:
             lock_file.seek(0)
