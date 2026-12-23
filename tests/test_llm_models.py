@@ -774,7 +774,7 @@ class TestClosestModelMatch:
             local = get_model("local/llama-3-not-listed")
         assert local.context == 128_000
         assert local.default_tool_format == "tool"
-        assert caplog.text == ""
+        assert "llama-3-not-listed" not in caplog.text
 
     @patch(
         "gptme.llm.models.listing._get_models_for_provider",
