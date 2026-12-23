@@ -375,18 +375,26 @@ _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 
 
 def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
-    """Return the first token in ``cmd`` that looks like a secret path, or None."""
+    """Return the first token in ``cmd`` that looks like a secret path, or None.
+
+    Brace lists are checked as written and as bash writes them out, so misreading
+    one can add a finding but never hide one.
+    """
+    from ._brace_expand import expand_braces
+
+    if secret := _scan_secret_path(cmd, workspace):
+        return secret
+    expanded, unverifiable = expand_braces(cmd)
+    if unverifiable or expanded == cmd:
+        return unverifiable
+    return _scan_secret_path(expanded, workspace)
+
+
+def _scan_secret_path(cmd: str, workspace: Path | None) -> str | None:
     import shlex
 
     if read := _substitution_read_secret(cmd, workspace):
         return read
-
-    from ._brace_expand import find_brace_secret_in_cmd
-
-    if brace_secret := find_brace_secret_in_cmd(
-        cmd, _is_secret_path, _links_to_secret, workspace
-    ):
-        return brace_secret
 
     try:
         # punctuation_chars splits shell operators glued to a word, so

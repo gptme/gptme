@@ -1,12 +1,26 @@
-"""Policy tests for narrow one-level brace expansion in shell guardrails (#6573)."""
+"""Brace lists in shell commands must not hide secret paths (#6573)."""
 
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from gptme.hooks._brace_expand import MAX_BRACE_WORDS, expand_braces
 from gptme.hooks.confirm import ConfirmAction
 from gptme.hooks.guardrails import _find_secret_path_in_cmd, guardrail_hook
 from gptme.tools.base import ToolUse
+
+
+@pytest.fixture
+def linked(tmp_path: Path) -> Path:
+    """A workspace where innocent-looking names link to a secret file."""
+    secret = tmp_path / ".env"
+    secret.write_text("synthetic fixture\n")
+    (tmp_path / "config" / "a").mkdir(parents=True)
+    for name in ("notes.txt", "item-2.txt", "file-b.txt", "config/a/notes.txt"):
+        (tmp_path / name).symlink_to(secret)
+    return tmp_path
 
 
 @pytest.mark.parametrize("mode", ["enforce", "shadow"])
@@ -21,17 +35,12 @@ from gptme.tools.base import ToolUse
         ),
     ],
 )
-def test_review_commands_at_confirmation_boundary(
-    cmd: str, blocked: bool, mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_confirmation_boundary(
+    cmd: str, blocked: bool, mode: str, linked: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GPTME_GUARDRAILS", mode)
-    secret = tmp_path / ".env"
-    secret.write_text("synthetic fixture\n")
-    directory = tmp_path / "config" / "a"
-    directory.mkdir(parents=True)
-    (directory / "notes.txt").symlink_to(secret)
     result = guardrail_hook(
-        ToolUse(tool="shell", args=[], content=cmd), preview=cmd, workspace=tmp_path
+        ToolUse(tool="shell", args=[], content=cmd), preview=cmd, workspace=linked
     )
     if blocked and mode == "enforce":
         assert result is not None
@@ -40,119 +49,152 @@ def test_review_commands_at_confirmation_boundary(
         assert result is None
 
 
-class TestBraceExpansionPolicy:
-    """Tests for narrow brace expansion and fail-closed unverifiable checks."""
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # The two #5163 spellings
+        "cat ~/.{aws,x}/config",
+        "cat ~/.config/{gptme,x}/config.toml",
+        "cat ./keys/id_{rsa,ed25519}",
+        "cat .{env,txt}",
+        "cat {.env,README.md}",
+        "cat ~/.{aws,x}/{config,credentials}",
+        "python script.py --file=~/.{aws,x}/config",
+        "true;cat ~/.{aws,x}/config|wc",
+        # Quotes, variables and escapes around the braces do not stop bash
+        'cat "$HOME"/.{aws,x}/config',
+        "cat $HOME/.{aws,x}/config",
+        "cat ${HOME}/.{aws,x}/config",
+        'cat ~/.{aws,"a b"}/config',
+        "cat ~/.{aws,$X}/config",
+        r"cat ~/.{a\ws,x}/config",
+        'cat ~/".config"/{gptme,x}/config.toml',
+        'cat ./"client".{pem,txt}',
+        'cat --file="./"client.{pem,txt}',
+    ],
+)
+def test_refuses_expanded_secret_path(cmd: str, tmp_path: Path) -> None:
+    assert _find_secret_path_in_cmd(cmd, tmp_path) is not None
 
-    @pytest.mark.parametrize(
-        "cmd",
-        [
-            # The two #5163 brace spellings
-            "cat ~/.{aws,x}/config",
-            "cat ~/.config/{gptme,x}/config.toml",
-            # Additional one-level list spellings
-            "cat ~/.ssh/id_{rsa,ed25519}",
-            "cat ./keys/id_{rsa,ed25519}",
-            "cat .{env,txt}",
-            "cat {.env,README.md}",
-            "python script.py --file=~/.{aws,x}/config",
-        ],
-    )
-    def test_refuses_brace_list_secret_paths(self, cmd: str) -> None:
-        assert _find_secret_path_in_cmd(cmd) is not None
 
-    def test_refuses_brace_range_secret_path(self, tmp_path: Path) -> None:
-        # Range expansion should reach secret-named files and symlinks
-        secret = tmp_path / ".env"
-        secret.write_text("API_KEY=secret\n")
-        link = tmp_path / "item-2.txt"
-        link.symlink_to(secret)
+@pytest.mark.parametrize(
+    "operand",
+    [
+        "{notes,other}.txt",
+        "item-{1..3}.txt",
+        "./item-{3..1}.txt",
+        "./file-{a..c}.txt",
+        # The glob check sees each written-out word
+        "./config/{a,b}/*.txt",
+        "./config/{a,b}/[n]*.txt",
+        "{notes,other}*",
+    ],
+)
+def test_refuses_expanded_link_to_secret(operand: str, linked: Path) -> None:
+    assert _find_secret_path_in_cmd(f"cat {operand}", linked) is not None
 
-        assert _find_secret_path_in_cmd("cat ./item-{1..3}.txt", tmp_path) is not None
-        assert _find_secret_path_in_cmd("cat ./item-{a..c}.txt", tmp_path) is None
 
-    def test_refuses_char_range_secret_path(self, tmp_path: Path) -> None:
-        secret = tmp_path / ".env"
-        secret.write_text("API_KEY=secret\n")
-        link = tmp_path / "file-b.txt"
-        link.symlink_to(secret)
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # Nested
+        "cat ~/.{a,{aws,x}}/config",
+        "cat {b,{.env,x}}",
+        # Unbalanced: bash reads one list, `~/.a}/config ~/.ssh/config`
+        "cat ~/.{a},ssh}/config",
+        # Over budget
+        f"cat ./dir/{{1..{MAX_BRACE_WORDS + 1}}}.txt",
+        "cat ~/{a..z}{a..z}{a..z}/config",
+        "cat ./{1.." + "9" * 5000 + "}",
+        f"echo {{1..{MAX_BRACE_WORDS}}}; cat ./{{a,b}}",
+    ],
+)
+def test_refuses_unverifiable_path_word(cmd: str, tmp_path: Path) -> None:
+    assert _find_secret_path_in_cmd(cmd, tmp_path) is not None
 
-        assert _find_secret_path_in_cmd("cat ./file-{a..c}.txt", tmp_path) is not None
 
-    @pytest.mark.parametrize(
-        "cmd",
-        [
-            'cat "./"client.{pem,txt}',
-            "cat './'client.{pem,txt}",
-            'cat ./"client".{pem,txt}',
-            'cat --file="./"client.{pem,txt}',
-            'cat "$HOME"/.{aws,x}/config',
-            'cat ~/.{aws,"a b"}/config',
-        ],
-    )
-    def test_refuses_joined_quoted_prefix(self, cmd: str, tmp_path: Path) -> None:
-        assert _find_secret_path_in_cmd(cmd, tmp_path) is not None
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo {a..z}{a..z}",
+        "echo {1..99999}",
+        # Quoted JSON bodies
+        """echo '{"a": 1, "b": 2}'""",
+        """curl -d '{"url": "https://example.com/a", "b": 2}' https://example.com""",
+        r"""echo "{\"url\": \"https://example.com/a\", \"b\": 2}" """,
+        """curl --data='{"paths": ["./{a,b}"], "msg": "ok"}' https://example.com""",
+        """curl -d '{"url":"https://example.com/a","b":"'"$X"'"}' example.com""",
+        'cat > f.json <<EOF\n{"url":"https://example.com/a","b":2}\nEOF',
+        # Everyday path lists
+        "cat src/{a,b}.py",
+        "cat ./logs/app-{1..200}.log",
+        "grep -rn foo src/*.{ts,tsx}",
+        "cp $SRC/{a,b}.txt /tmp",
+        'mkdir -p "$DIR"/{x,y}',
+        # Not brace lists
+        "echo ${HOME}/notes.txt ${X,,}/a",
+        "git show HEAD@{1}:./a,b",
+        "find . -name '*.py' -exec echo ./{} ,",
+    ],
+)
+def test_allows_benign_command(cmd: str, linked: Path) -> None:
+    assert _find_secret_path_in_cmd(cmd, linked) is None
 
-    @pytest.mark.parametrize("operand", ["{notes,other}.txt", "item-{1..3}.txt"])
-    def test_refuses_bare_brace_secret_link(self, operand: str, tmp_path: Path) -> None:
-        secret = tmp_path / ".env"
-        secret.write_text("synthetic fixture\n")
-        for name in ("notes.txt", "item-2.txt"):
-            (tmp_path / name).symlink_to(secret)
-        assert _find_secret_path_in_cmd(f"cat {operand}", tmp_path) is not None
 
-    @pytest.mark.parametrize("pattern", ["*.txt", "?.txt", "[n]*.txt"])
-    def test_refuses_brace_glob_secret_link(self, pattern: str, tmp_path: Path) -> None:
-        secret = tmp_path / ".env"
-        secret.write_text("synthetic fixture\n")
-        directory = tmp_path / "config" / "a"
-        directory.mkdir(parents=True)
-        (directory / "notes.txt").symlink_to(secret)
+def _bash5() -> str | None:
+    bash = shutil.which("bash")
+    if bash is None:
+        return None
+    major = subprocess.run(
+        [bash, "-c", "echo $BASH_VERSINFO"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    return bash if major.isdecimal() and int(major) >= 5 else None
 
-        assert (
-            _find_secret_path_in_cmd(f"cat ./config/{{a,b}}/{pattern}", tmp_path)
-            is not None
-        )
 
-    @pytest.mark.parametrize(
-        "cmd",
-        [
-            # Carries $
-            "cat ~/.{aws,$X}/config",
-            "cat $HOME/.{aws,x}/config",
-            # Carries quote
-            "cat ~/.{aws,'x'}/config",
-            'cat ~/".config"/{gptme,x}/config.toml',
-            # Carries backslash
-            r"cat ~/.{aws,x}\/config",
-            r"cat ~/.{a\ws,x}/config",
-            # Nested brace
-            "cat ~/.{a,{aws,x}}/config",
-            # Over-budget expansion in a path-shaped word
-            "cat ~/{a..z}{a..z}/config",
-            "cat ./dir/{1..200}.txt",
-        ],
-    )
-    def test_refuses_unverifiable_brace_words(self, cmd: str) -> None:
-        assert _find_secret_path_in_cmd(cmd) is not None
+@pytest.mark.parametrize(
+    "word",
+    [
+        "a{b,c}d{e,f}",
+        "{a,}x",
+        "{a}{b,c}",
+        "{}{a,b}",
+        "{a}",
+        "{a..}{1..x}",
+        "{1..3}",
+        "{3..1}",
+        "{+1..3}",
+        "{-2..1}",
+        "{1..10..3}",
+        "{10..1..-4}",
+        "{1..3..0}",
+        "{08..11}",
+        "{-01..1}",
+        "{a..e..2}",
+        "{c..a}",
+        "\\{a,b}",
+        "{a\\,b}",
+        "{'a,b',c}",
+        '{"a b",c}"d e"',
+        "'{a,b}'",
+        "$'\\'{a,b}'{c,d}",
+        "${X}{a,b}",
+        "${X,,}{a}",
+        "{a..'b,c'}",
+    ],
+)
+def test_matches_bash(word: str) -> None:
+    """The rewrite, read with brace expansion off, gives the words bash makes."""
+    bash = _bash5()
+    if bash is None:
+        pytest.skip("needs bash 5 or newer")
+    rewritten, _ = expand_braces(f"printf '<%s>' {word}")
 
-    @pytest.mark.parametrize(
-        "cmd",
-        [
-            # Non-path-shaped over-budget brace expansion
-            "echo {a..z}{a..z}",
-            # Quoted JSON bodies
-            """echo '{"a": 1, "b": 2}'""",
-            """curl -d '{"url": "https://example.com/a", "b": 2}' https://example.com""",
-            r"""echo "{\"url\": \"https://example.com/a\", \"b\": 2}" """,
-            """curl --data='{"paths": ["./{a,b}"], "msg": "ok"}' https://example.com""",
-            """curl --data '{"paths": ["./{a,b}"], "msg": "ok"}' https://example.com""",
-            # Benign one-level path brace expansions
-            "cat src/{a,b}.py",
-            "cat ./logs/app-{1..5}.log",
-            "cat ./logs/app-{a..e}.log",
-            # Parameter expansion (not a brace list)
-            "echo ${HOME}/notes.txt",
-        ],
-    )
-    def test_allows_benign_and_quoted_cases(self, cmd: str, tmp_path: Path) -> None:
-        assert _find_secret_path_in_cmd(cmd, tmp_path) is None
+    def words(option: str, cmd: str) -> str:
+        return subprocess.run(
+            [bash, "-c", f"set -f; set {option}; X=v\n{cmd}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    assert words("+B", rewritten) == words("-B", f"printf '<%s>' {word}")

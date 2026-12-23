@@ -1,234 +1,140 @@
-"""Narrow one-level brace expander for shell guardrail secret-path checks (#6573).
+"""Write out one-level brace expansions so the secret-path scan can read them.
 
-Intentionally does NOT emulate bash (no quote-masker, comment scanner, or
-heredoc parser). Only one level of ``{a,b}`` lists and ``{x..y}`` ranges in
-path-shaped words is expanded; unquoted brace words carrying ``$``, quotes,
-backslashes, wildcards, nested braces, or over-budget expansions fail closed as
-unverifiable.
+Bash expands braces first and purely as text: ``~/.{aws,x}/config`` becomes
+``~/.aws/config ~/.x/config`` before quotes, ``$VAR`` or globs are looked at.
+So the command is rewritten the same way and the normal scan runs on the
+result; nothing here decides what is secret.
+
+Not a shell parser: comments and heredocs are treated like any other text.
+Nested or unbalanced brace lists, and expansions over the budget, are not
+written out. A path-shaped word like that is reported as unverifiable.
 """
 
-from __future__ import annotations
-
 import re
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
+# Per command, across all its words. Each written-out word costs the scan a few
+# path lookups, and long words are bounded by the text they would produce.
+MAX_BRACE_WORDS = 1024
+MAX_BRACE_CHARS = 262_144
 
-MAX_BRACE_EXPANSIONS = 64
+# Text bash does not look for braces in: an escape, a quoted string, `${...}`.
+_OPAQUE = (
+    r"\\[\s\S]"
+    r"|\$'(?:\\[\s\S]|[^'\\])*'"
+    r"|'[^']*'"
+    r'|"(?:\\[\s\S]|[^"\\])*"'
+    r"|\$\{[^{}]*\}"
+)
+_ATOM = re.compile(rf"{_OPAQUE}|[\s\S]")
+_WORD = re.compile(rf"(?:{_OPAQUE}|[^\s;&|<>()])+")
 
-_INT_RANGE_RE = re.compile(r"^(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?\Z")
-_CHAR_RANGE_RE = re.compile(r"^([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?\Z")
+_RANGE = re.compile(
+    r"(?:([-+]?\d+)\.\.([-+]?\d+)|([A-Za-z])\.\.([A-Za-z]))(?:\.\.([-+]?\d+))?",
+    re.ASCII,
+)
+# Longer numbers overflow bash's integers.
+_MAX_DIGITS = 18
 
-
-def _extract_raw_words(cmd: str) -> list[str]:
-    """Keep adjacent quoted/unquoted fragments together, retaining their quotes.
-
-    This only groups raw words; it does not interpret expansions, comments or
-    heredocs. Non-POSIX shlex splits a quoted prefix off its adjacent suffix and
-    splits spaces inside an attached quoted option value.
-    """
-    return re.findall(
-        r"""(?:[^\s;&|<>()'"\\]|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|['"\\])+""",
-        cmd,
-    )
-
-
-def _is_whole_word_quoted(word: str) -> bool:
-    """Return True if the entire word is a single- or double-quoted string."""
-    if len(word) < 2:
-        return False
-    if word[0] == "'" and word[-1] == "'":
-        return "'" not in word[1:-1]
-    if word[0] == '"' and word[-1] == '"':
-        escaped = False
-        for ch in word[1:-1]:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                return False
-        return not escaped
-    return False
+# `/` or `~` anywhere, or a dot starting the word or an alternative.
+_PATH_SHAPED = re.compile(r"[/~]|\$HOME|\$\{HOME\}|(?:^|[{,])['\"\\]*\.(?!\.)")
 
 
-def _has_unquoted_brace_list(word: str) -> bool:
-    """Return True if ``word`` contains a non-``${`` brace group with ``,``, ``..``, or nested ``{``."""
-    i = 0
-    n = len(word)
-    while i < n:
-        idx = word.find("{", i)
-        if idx == -1:
-            return False
-        if idx > 0 and word[idx - 1] == "$":
-            i = idx + 1
-            continue
-        close = word.find("}", idx + 1)
-        if close == -1:
-            return False
-        body = word[idx + 1 : close]
-        if "," in body or ".." in body or "{" in body:
-            return True
-        i = close + 1
-    return False
+class _Unverifiable(Exception):
+    """The word has a brace list that is not written out."""
 
 
-def _is_path_shaped(word: str) -> bool:
-    """Return True if ``word`` looks like a filesystem path."""
-    if (
-        "/" in word
-        or "~" in word
-        or "$HOME" in word
-        or "${HOME}" in word
-        or word.startswith(".")
-    ):
-        return True
-    if word.startswith("{"):
-        close = word.find("}")
-        if close != -1:
-            body = word[1:close]
-            if any(alt.startswith((".", "~", "/")) for alt in body.split(",")):
-                return True
-    return False
-
-
-def _expand_range(body: str, budget: int) -> tuple[list[str] | None, bool]:
-    """Expand a single ``{x..y}`` or ``{x..y..step}`` range within ``budget``.
-
-    Returns ``(variants, over_budget)``. ``(None, False)`` means ``body`` is
-    not a valid bash sequence expression and should be treated as literal.
-    """
-    m = _INT_RANGE_RE.match(body)
-    if m:
-        start_s, end_s, step_s = m.group(1), m.group(2), m.group(3)
-        start, end = int(start_s), int(end_s)
-        step = abs(int(step_s)) if step_s is not None else 1
-        if step == 0:
-            step = 1
-        direction = 1 if end >= start else -1
-        count = abs(end - start) // step + 1
-        if count > budget:
-            return None, True
-        width = 0
-        if (len(start_s) > 1 and start_s.startswith(("0", "-0"))) or (
-            len(end_s) > 1 and end_s.startswith(("0", "-0"))
-        ):
-            width = max(len(start_s), len(end_s))
-        vals = range(start, end + direction, direction * step)
-        if width:
-            return [f"{v:0{width}d}" for v in vals], False
-        return [str(v) for v in vals], False
-
-    m = _CHAR_RANGE_RE.match(body)
-    if m:
-        start_c, end_c, step_s = ord(m.group(1)), ord(m.group(2)), m.group(3)
-        step = abs(int(step_s)) if step_s is not None else 1
-        if step == 0:
-            step = 1
-        direction = 1 if end_c >= start_c else -1
-        count = abs(end_c - start_c) // step + 1
-        if count > budget:
-            return None, True
-        return [
-            chr(c) for c in range(start_c, end_c + direction, direction * step)
-        ], False
-
-    return None, False
-
-
-def expand_brace_word(
-    word: str, max_expansions: int = MAX_BRACE_EXPANSIONS
-) -> tuple[list[str], bool]:
-    """Expand one level of braces, including bare filenames that may be links.
-
-    Returns ``(variants, unverifiable)``. When ``unverifiable`` is True, the
-    caller must fail closed and refuse the command.
-    """
-    if _is_whole_word_quoted(word):
-        return [], False
-
-    target = word
-    if target.startswith("-") and "=" in target:
-        target = target.split("=", 1)[1]
-        if _is_whole_word_quoted(target):
-            return [], False
-
-    if not _has_unquoted_brace_list(target):
-        return [], False
-    path_shaped = _is_path_shaped(target)
-
-    # Keep the existing non-path-shaped unverifiable-expression exemption;
-    # bounded bare variants still need link checks, just like bare operands.
-    # Fail closed on shell metacharacters that make static expansion unverifiable.
-    # Brace expansion precedes globbing. Literal path checks cannot verify a
-    # glob's matches (including links), so do not pass these variants through.
-    if any(ch in target for ch in ("$", "'", '"', "\\", "*", "?", "[")):
-        return [], path_shaped
-
-    variants = [""]
-    i = 0
-    n = len(target)
-    while i < n:
-        idx = target.find("{", i)
-        if idx == -1:
-            suffix = target[i:]
-            variants = [v + suffix for v in variants]
-            break
-        prefix = target[i:idx]
-        if prefix:
-            variants = [v + prefix for v in variants]
-
-        close = target.find("}", idx + 1)
-        if close == -1:
-            rest = target[idx:]
-            variants = [v + rest for v in variants]
-            break
-
-        body = target[idx + 1 : close]
-        if "{" in body:
-            # Nested brace -> unverifiable.
-            return [], path_shaped
-
-        alts: list[str] | None = None
-        if "," in body:
-            alts = body.split(",")
-        elif ".." in body:
-            alts, over_budget = _expand_range(body, max_expansions)
-            if over_budget:
-                return [], path_shaped
-
-        if alts is None:
-            literal = target[idx : close + 1]
-            variants = [v + literal for v in variants]
-        else:
-            if len(variants) * len(alts) > max_expansions:
-                return [], path_shaped
-            variants = [v + alt for v in variants for alt in alts]
-
-        i = close + 1
-
-    return variants, False
-
-
-def find_brace_secret_in_cmd(
-    cmd: str,
-    is_secret_path: Callable[[str, Path | None], bool],
-    links_to_secret: Callable[[str, Path | None], bool],
-    workspace: Path | None = None,
-) -> str | None:
-    """Check path-shaped brace words in ``cmd`` for secret paths or unverifiable syntax."""
-    if "{" not in cmd or "}" not in cmd:
+def _expand_range(body: str, limit: int) -> list[str] | None:
+    """Expand ``x..y[..step]``, or return None if ``body`` is literal text."""
+    match = _RANGE.fullmatch(body)
+    if not match:
         return None
+    low, high, first, last, by = match.groups()
+    if any(len(number or "") > _MAX_DIGITS for number in (low, high, by)):
+        raise _Unverifiable
+    start, end = (int(low), int(high)) if low else (ord(first), ord(last))
+    step = abs(int(by or 1)) or 1
+    if abs(end - start) // step >= limit:
+        raise _Unverifiable
+    values = (
+        range(start, end + 1, step) if end >= start else range(start, end - 1, -step)
+    )
+    if not low:
+        # `{Z..a}` passes through punctuation. A raw backslash or backtick would
+        # change how the rest of the rewritten command reads.
+        special = {"\\": "", "`": "\\`"}
+        return [special.get(chr(value), chr(value)) for value in values]
+    padded = any(re.match(r"-?0\d", number) for number in (low, high))
+    width = max(len(low), len(high)) if padded else 0
+    return [f"{value:0{width}d}" for value in values]
 
-    for word in _extract_raw_words(cmd):
-        variants, unverifiable = expand_brace_word(word)
-        if unverifiable:
+
+def _expand_word(word: str, limit: int) -> list[str]:
+    """Return the words bash makes of ``word``; just ``[word]`` if none."""
+    variants = [""]
+    group: list[str] | None = None  # alternatives of the open brace, if any
+    has_list = unbalanced = False
+    for atom in _ATOM.findall(word):
+        if atom == "{":
+            unbalanced = unbalanced or group is not None
+            group = [""]
+        elif atom == "}" and group is not None:
+            alternatives = group if len(group) > 1 else _expand_range(group[0], limit)
+            if alternatives is None and ".." in group[0] and "," in group[0]:
+                # Bash quirk: `{..'x,y'}` counts the quoted comma and loses its braces.
+                alternatives = group
+            if alternatives is None:
+                alternatives = ["{" + group[0] + "}"]
+            else:
+                has_list = True
+            group = None
+            size = len(variants) * len(alternatives)
+            if size > limit or size * len(word) > MAX_BRACE_CHARS:
+                raise _Unverifiable
+            variants = [head + tail for head in variants for tail in alternatives]
+        elif group is not None:
+            if atom == ",":
+                has_list = True
+                group.append("")
+            else:
+                group[-1] += atom
+        else:
+            unbalanced = unbalanced or atom == "}"
+            # `{a},b}` is one list in bash, so this comma can matter too.
+            has_list = has_list or (atom == "," and "{" in word)
+            variants = [head + atom for head in variants]
+    unbalanced = unbalanced or group is not None
+    if not has_list:
+        return [word]
+    if unbalanced:
+        raise _Unverifiable
+    return variants
+
+
+def expand_braces(cmd: str) -> tuple[str, str | None]:
+    """Return ``cmd`` with its brace lists written out, and an unverifiable word.
+
+    The second value is the first path-shaped word whose expansion could not be
+    written out, or None. Such words stay as they are in the returned command.
+    """
+    if "{" not in cmd or "}" not in cmd:
+        return cmd, None
+
+    remaining = MAX_BRACE_WORDS
+    unverifiable: str | None = None
+
+    def write_out(match: re.Match[str]) -> str:
+        nonlocal remaining, unverifiable
+        word = match.group()
+        if "{" not in word or "}" not in word:
             return word
-        for variant in variants:
-            if is_secret_path(variant, workspace) or links_to_secret(
-                variant, workspace
-            ):
-                return variant
-    return None
+        try:
+            variants = _expand_word(word, remaining)
+        except _Unverifiable:
+            if unverifiable is None and _PATH_SHAPED.search(word):
+                unverifiable = word
+            return word
+        if len(variants) > 1:
+            remaining -= len(variants)
+        return " ".join(variants)
+
+    return _WORD.sub(write_out, cmd), unverifiable
