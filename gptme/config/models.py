@@ -1011,13 +1011,14 @@ class ProjectConfig:
         """Create a ProjectConfig instance from a dictionary. Warns about unknown keys."""
         # Before the presence record: a null declares nothing (it is omitted).
         _drop_null_keys(config_data.get("mcp"), _MCP_NULLABLE_KEYS)
-        # A ``hooks`` table whose only key was null declares nothing, so it
-        # keeps the inherited hooks. A bare ``[hooks]`` (empty from the start)
-        # stays explicit and still clears them.
-        hooks_table = config_data.get("hooks")
-        if _drop_null_keys(hooks_table, ("scripts",)) and not hooks_table:
-            del config_data["hooks"]
+        # ``scripts`` is the only recognised ``hooks`` key, so a null there
+        # declares nothing and keeps the inherited hooks, whatever unknown keys
+        # sit beside it. A bare ``[hooks]`` (empty from the start) stays
+        # explicit and still clears them.
+        hooks_scripts_null = _drop_null_keys(config_data.get("hooks"), ("scripts",))
         explicit_fields = _explicit_project_fields(config_data)
+        if hooks_scripts_null:
+            explicit_fields = explicit_fields - {"hooks"}
         # Support new "prompt" section or old-style base_prompt + files + context_cmd
         prompt_data = config_data.pop("prompt", None)
         system: str | None = None
