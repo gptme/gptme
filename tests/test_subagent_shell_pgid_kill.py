@@ -47,6 +47,20 @@ def _alive(pid: int) -> bool:
     return stat.split()[2] != "Z"
 
 
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+def test_alive_treats_esrch_from_stat_read_as_dead(monkeypatch):
+    """kill(pid, 0) succeeds, then the process is reaped before stat is read."""
+    real_read_text = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == Path(f"/proc/{os.getpid()}/stat"):
+            raise ProcessLookupError(3, "No such process")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert _alive(os.getpid()) is False
+
+
 def _wait_dead(pid: int, timeout: float = 5.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
