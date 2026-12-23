@@ -10,6 +10,7 @@ import os
 from typing import TYPE_CHECKING
 
 import pytest
+import tomllib
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -290,15 +291,22 @@ def test_torn_in_place_write_fails_closed(tmp_path, monkeypatch):
     assert is_trusted(h, ws) is True
 
     # The denial's in-place write dies right after the body is on disk, before
-    # the first byte is restored.
+    # the first byte is restored. Its body is a complete db that still carries
+    # the earlier approval, so a plain truncate-and-write would leave it valid.
+    body = db.read_text(encoding="utf-8")
+    assert "approved = true" in body
+
     def _die(fd: int) -> None:
         raise OSError(errno.EIO, "simulated crash")
 
     monkeypatch.setattr(trust_mod.os, "fsync", _die)
     with pytest.raises(OSError, match="simulated crash"):
-        trust_mod._write_in_place(db, "[workspaces]\n")
+        trust_mod._write_in_place(db, body)
     monkeypatch.undo()
     monkeypatch.setattr(trust_mod, "_trust_db_path", lambda: db)
 
+    assert db.read_bytes().startswith(b"\x00")
+    with pytest.raises(tomllib.TOMLDecodeError):
+        tomllib.loads(db.read_text(encoding="utf-8"))
     assert is_trusted(h, ws) is False
-    assert _is_denied(h, ws) is False  # no db content survives to be misread
+    assert _is_denied(h, ws) is False
