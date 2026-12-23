@@ -37,13 +37,14 @@ from gptme.tools.watch import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 _HEADERS = {"Authorization": "Bearer test-token"}
 
 
 @pytest.fixture
-def env_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def env_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     logs_dir = tmp_path / "logs"
     logs_dir.mkdir()
     monkeypatch.setenv("GPTME_LOGS_HOME", str(logs_dir))
@@ -68,6 +69,16 @@ def client(env_logs: Path):
     app = flask.Flask(__name__)
     app.register_blueprint(v2_api)
     return app.test_client()
+
+
+def _recorder(dispatched: list[str]) -> Callable[..., bool]:
+    """A _dispatch_reserved_step stand-in that records the conversation id."""
+
+    def dispatch(conversation_id: str, *args: object, **kwargs: object) -> bool:
+        dispatched.append(conversation_id)
+        return True
+
+    return dispatch
 
 
 def _create_conv(logs_dir: Path, cid: str, toml_text: str) -> Path:
@@ -130,7 +141,7 @@ def test_patch_config_enabling_watch_autowake_wakes_deferred_watch(
         with patch.object(
             SessionManager,
             "_dispatch_reserved_step",
-            side_effect=lambda c, *a, **kw: (dispatched.append(c), True)[1],
+            side_effect=_recorder(dispatched),
         ):
             resp = client.patch(
                 f"/api/v2/conversations/{cid}/config",
@@ -162,7 +173,7 @@ def test_patch_config_resetting_watch_autowake_null_wakes_deferred_subagent(
         with patch.object(
             SessionManager,
             "_dispatch_reserved_step",
-            side_effect=lambda c, *a, **kw: (dispatched.append(c), True)[1],
+            side_effect=_recorder(dispatched),
         ):
             resp = client.patch(
                 f"/api/v2/conversations/{cid}/config",
@@ -193,7 +204,7 @@ def test_patch_config_setting_model_wakes_deferred_watch(
             patch.object(
                 SessionManager,
                 "_dispatch_reserved_step",
-                side_effect=lambda c, *a, **kw: (dispatched.append(c), True)[1],
+                side_effect=_recorder(dispatched),
             ),
         ):
             resp = client.patch(
@@ -268,7 +279,7 @@ def test_disk_repair_of_degraded_config_wakes_deferred_watch(env_logs: Path) -> 
         with patch.object(
             SessionManager,
             "_dispatch_reserved_step",
-            side_effect=lambda c, *a, **kw: (dispatched.append(c), True)[1],
+            side_effect=_recorder(dispatched),
         ):
             _run_peer_wake_check()
         assert dispatched == [cid]
@@ -306,7 +317,7 @@ def test_repair_racing_the_degraded_load_is_still_retried(env_logs: Path) -> Non
         with patch.object(
             SessionManager,
             "_dispatch_reserved_step",
-            side_effect=lambda c, *a, **kw: (dispatched.append(c), True)[1],
+            side_effect=_recorder(dispatched),
         ):
             _run_peer_wake_check()
         assert dispatched == [cid]
@@ -331,7 +342,7 @@ def test_disk_repair_of_corrupt_toml_wakes_deferred_subagent(env_logs: Path) -> 
         with patch.object(
             SessionManager,
             "_dispatch_reserved_step",
-            side_effect=lambda c, *a, **kw: (dispatched.append(c), True)[1],
+            side_effect=_recorder(dispatched),
         ):
             _run_peer_wake_check()
         assert dispatched == [cid]
@@ -353,16 +364,16 @@ def test_disk_repair_of_degraded_config_wakes_deferred_shell_job(
     dispatched: list[str] = []
     try:
         job = BackgroundJob(
-            id="job1",
+            id=1,
             command="echo hi",
-            process=SimpleNamespace(poll=lambda: 0, returncode=0),  # type: ignore[arg-type]
+            process=SimpleNamespace(poll=lambda: 0, returncode=0),
             start_time=time.time(),
             conversation_id=cid,
             branch="main",
             server_session_id=sess.id,
         )
         job.stdout_buffer.append("hi\n")
-        _background_jobs[cid] = {"job1": job}
+        _background_jobs[cid] = {1: job}
         _shell_completion_queue.put(job)
         wake_server_for_completed_jobs(cid)
         assert not _shell_completion_queue.empty()
@@ -371,7 +382,7 @@ def test_disk_repair_of_degraded_config_wakes_deferred_shell_job(
         with patch.object(
             SessionManager,
             "_dispatch_reserved_step",
-            side_effect=lambda c, *a, **kw: (dispatched.append(c), True)[1],
+            side_effect=_recorder(dispatched),
         ):
             _run_peer_wake_check()
         assert dispatched == [cid]
@@ -431,7 +442,7 @@ def test_edit_still_broken_re_arms_for_next_repair(env_logs: Path) -> None:
         with patch.object(
             SessionManager,
             "_dispatch_reserved_step",
-            side_effect=lambda c, *a, **kw: (dispatched.append(c), True)[1],
+            side_effect=_recorder(dispatched),
         ):
             _run_peer_wake_check()
         assert dispatched == []
@@ -442,7 +453,7 @@ def test_edit_still_broken_re_arms_for_next_repair(env_logs: Path) -> None:
         with patch.object(
             SessionManager,
             "_dispatch_reserved_step",
-            side_effect=lambda c, *a, **kw: (dispatched.append(c), True)[1],
+            side_effect=_recorder(dispatched),
         ):
             _run_peer_wake_check()
         assert dispatched == [cid]
@@ -467,7 +478,7 @@ def test_retry_watch_wake_skips_subagent_and_preserves_fifo(env_logs: Path) -> N
         with patch.object(
             SessionManager,
             "_dispatch_reserved_step",
-            side_effect=lambda c, *a, **kw: (dispatched.append(c), True)[1],
+            side_effect=_recorder(dispatched),
         ):
             SessionManager.retry_deferred_watch_wakes(cid)
         assert dispatched == [cid]
