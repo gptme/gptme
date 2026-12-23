@@ -18,6 +18,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from ..hooks.confirm import confirm
 from ..message import Message
 from ..server.token_file import get_token_file, read_token_file
+from ..util.install import get_extras_install_command
 from .base import ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -132,8 +133,8 @@ def check_interface_available(target: Interface) -> None:
     """Raise RestartError if ``target`` can't run in this installation."""
     if target == "tui" and importlib.util.find_spec("textual") is None:
         raise RestartError(
-            "The TUI requires the 'textual' package. "
-            "Install with: pipx install 'gptme[tui]'"
+            "The TUI requires the 'textual' package. Install with: "
+            + get_extras_install_command("tui")
         )
 
 

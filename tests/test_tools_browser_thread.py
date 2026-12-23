@@ -24,6 +24,7 @@ from gptme.tools._browser_thread import (
     _is_connection_error,
     get_context_options,
 )
+from gptme.util.install import get_browser_install_command
 
 # =============================================================================
 # _is_connection_error tests
@@ -279,8 +280,9 @@ class TestBrowserThreadInit:
         mock_pw.chromium.launch.side_effect = RuntimeError(
             "Executable doesn't exist at /path/to/chromium"
         )
-        with pytest.raises(RuntimeError, match="Browser executable not found"):
+        with pytest.raises(RuntimeError, match="Browser executable not found") as e:
             BrowserThread()
+        assert str(e.value).endswith(f"Run: {get_browser_install_command()}")
 
     def test_init_error_generic(self, mock_playwright):
         mock_pw, _ = mock_playwright

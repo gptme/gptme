@@ -1,7 +1,12 @@
 """Utilities for detecting installation environment and generating install commands."""
 
 import os
+import shlex
+import subprocess
 import sys
+from pathlib import Path
+
+import tomllib
 
 
 def detect_install_environment() -> str:
@@ -36,33 +41,48 @@ def detect_install_environment() -> str:
     return "system"
 
 
-def get_package_install_command(package: str, env_type: str | None = None) -> str:
+def _uv_tool_extras() -> set[str]:
+    """The extras gptme was installed with, from the receipt that `uv tool` keeps."""
+    try:
+        receipt = tomllib.loads((Path(sys.prefix) / "uv-receipt.toml").read_text())
+        return {
+            extra
+            for requirement in receipt["tool"]["requirements"]
+            if requirement["name"] == "gptme"
+            for extra in requirement.get("extras", [])
+        }
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def get_extras_install_command(*extras: str) -> str:
+    """The command that adds extras such as "server" to this installation of gptme."""
+    env = detect_install_environment()
+    if env == "uvx":
+        # `uv tool install` replaces the list, so repeat the extras that are there.
+        extras = tuple(sorted({*extras, *_uv_tool_extras()}))
+    prefix = {
+        "pipx": "pipx inject gptme",
+        "uvx": "uv tool install",
+        "venv": "pip install",
+    }.get(env, "pip install --user")
+    return f'{prefix} "gptme[{",".join(extras)}]"'
+
+
+def get_upgrade_command() -> str:
+    """The command that upgrades this installation of gptme."""
+    return {
+        "pipx": "pipx upgrade gptme",
+        "uvx": "uv tool upgrade gptme",
+        "venv": "pip install --upgrade gptme",
+    }.get(detect_install_environment(), "pip install --user --upgrade gptme")
+
+
+def get_browser_install_command(browser: str = "chromium-headless-shell") -> str:
+    """The command that downloads a browser for the Playwright gptme uses.
+
+    It goes through gptme's own Python: after a pipx or uv install, `playwright` is not
+    on the PATH, and every version of it needs its own build of the browser.
     """
-    Get the install command for a package based on the current environment.
-
-    Args:
-        package: Package name (e.g., 'questionary' or 'gptme[browser]')
-        env_type: Environment type ('pipx', 'uvx', 'venv', 'system').
-                  If None, auto-detects using detect_install_environment()
-
-    Returns:
-        Installation command string appropriate for the environment
-
-    Examples:
-        >>> get_package_install_command('questionary')  # in pipx env
-        'pipx inject gptme questionary'
-        >>> get_package_install_command('questionary')  # in venv
-        'pip install questionary'
-    """
-    if env_type is None:
-        env_type = detect_install_environment()
-
-    if env_type == "pipx":
-        return f"pipx inject gptme {package}"
-    if env_type == "uvx":
-        # uvx runs in ephemeral environments, use uv pip with --system
-        return f"uv pip install {package}"
-    if env_type == "venv":
-        return f"pip install {package}"
-    # system
-    return f"pip install --user {package}"
+    command = [sys.executable, "-m", "playwright", "install", browser]
+    return subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
