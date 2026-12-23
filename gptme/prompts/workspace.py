@@ -911,36 +911,44 @@ def prompt_workspace(
 
     # 2. Walk from home down to workspace, loading any AGENT_FILES found
     #    Uses find_agent_files_in_tree() -- shared with the agents_md_inject hook
-    #    Skipped when include_user_context=False: eval workspaces often live under
-    #    ~/.local/share/gptme/, so without this guard ~/AGENTS.md would still leak.
-    if include_user_context:
-        checkout = (
-            _trusted_checkout(workspace)
-            if checkout_trust is None
-            else _checkout_for_workspace(checkout_trust, workspace)
-        )
-        for agent_file in find_agent_files_in_tree(
-            workspace_resolved,
-            exclude=seen_paths,
-            checkout=checkout,
-            discovery_aliases=instruction_aliases,
+    #    With include_user_context=False only files inside the workspace load:
+    #    eval workspaces often live under ~/.local/share/gptme/, so the walk would
+    #    otherwise leak ~/AGENTS.md, but the workspace's own AGENTS.md is the task's.
+    checkout = (
+        _trusted_checkout(workspace)
+        if checkout_trust is None
+        else _checkout_for_workspace(checkout_trust, workspace)
+    )
+    for agent_file in find_agent_files_in_tree(
+        workspace_resolved,
+        exclude=seen_paths,
+        checkout=checkout,
+        discovery_aliases=instruction_aliases,
+    ):
+        if not include_user_context and (
+            not agent_file.resolve().is_relative_to(workspace_resolved)
+            # a workspace that is the home dir: ~/AGENTS.md is the user's file.
+            # Not keyed on the discovered path's scope: a ~/AGENTS.md link into
+            # the workspace is the only path discovery returns for that target.
+            or workspace_resolved == Path.home().resolve()
         ):
-            try:
-                content = read_agent_file(agent_file, checkout=checkout)
-            except (OSError, UnicodeError) as exc:
-                logger.warning("Could not read agent file %s: %s", agent_file, exc)
-                continue
-            resolved = str(agent_file.resolve())
-            if resolved in seen_paths:
-                continue
-            content_hash = _content_hash(content)
-            agent_files.append(agent_file)
-            captured_instructions[agent_file] = content
-            captured_sources[resolved] = content_hash
-            seen_paths.add(resolved)
-            loaded_agent_files.add(resolved)
-            loaded_agent_files.add(f"{_HASH_PREFIX}{content_hash}")
-            logger.debug(f"Loaded agent file from tree: {agent_file}")
+            continue  # an ancestor's file, such as ~/AGENTS.md
+        try:
+            content = read_agent_file(agent_file, checkout=checkout)
+        except (OSError, UnicodeError) as exc:
+            logger.warning("Could not read agent file %s: %s", agent_file, exc)
+            continue
+        resolved = str(agent_file.resolve())
+        if resolved in seen_paths:
+            continue
+        content_hash = _content_hash(content)
+        agent_files.append(agent_file)
+        captured_instructions[agent_file] = content
+        captured_sources[resolved] = content_hash
+        seen_paths.add(resolved)
+        loaded_agent_files.add(resolved)
+        loaded_agent_files.add(f"{_HASH_PREFIX}{content_hash}")
+        logger.debug(f"Loaded agent file from tree: {agent_file}")
 
     # Determine which additional file patterns to use (from config or defaults)
     if project is None or project.files is None:

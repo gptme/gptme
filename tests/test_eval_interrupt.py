@@ -1,0 +1,278 @@
+"""Interrupted eval runs keep the results that finished (gptme/gptme#5902)."""
+
+import importlib
+from concurrent.futures import CancelledError
+from concurrent.futures.process import BrokenProcessPool
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from click.testing import CliRunner
+
+from gptme.eval import run as eval_run
+from gptme.eval.main import main
+from gptme.eval.run import EvalInterrupted, run_evals
+from gptme.eval.types import CaseResult, EvalResult, EvalSpec, ModelConfig
+
+_eval_main_module = importlib.import_module("gptme.eval.main")
+
+
+@pytest.mark.parametrize(
+    ("loop_ctrl_c", "second_ctrl_c", "broken_consumed"),
+    [
+        (True, False, False),
+        # Ctrl-C only lands in the executor's shutdown, outside the handler.
+        (False, True, False),
+        # A second Ctrl-C lands in the shutdown after the handler already ran.
+        (True, True, False),
+        # as_completed handed over a BrokenProcessPool future before the interrupt.
+        (True, False, True),
+    ],
+)
+def test_run_evals_interrupt_keeps_finished_results(
+    tmp_path, loop_ctrl_c, second_ctrl_c, broken_consumed
+):
+    """Ctrl-C mid-run returns the evals that finished (gptme/gptme#5902).
+
+    One eval finished, one was running (its worker got the same SIGINT), one
+    was still queued, one failed with a broken pool. Only the finished one is a result.
+    """
+
+    class FakeFuture:
+        """``running`` futures cannot be cancelled; on interrupt they finish
+        with the worker's KeyboardInterrupt, as ProcessPoolExecutor reports it."""
+
+        def __init__(self, result: EvalResult, running: bool, broken: bool = False):
+            self._result = result
+            self._running = running
+            self._broken = broken
+            self._cancelled = False
+
+        def cancel(self):
+            if self._running or self._broken:
+                return False
+            self._cancelled = True
+            return True
+
+        def cancelled(self):
+            return self._cancelled
+
+        def done(self):
+            return self._cancelled or self._running or self._broken
+
+        def exception(self, timeout=None):
+            if self._broken:
+                return BrokenProcessPool("idle worker killed by SIGINT")
+            return KeyboardInterrupt() if self._running else None
+
+        def result(self, timeout=None):
+            if self._cancelled:
+                raise CancelledError
+            if self._broken:
+                raise self.exception()
+            if self._running:
+                raise KeyboardInterrupt
+            return self._result
+
+    class FakeExecutor:
+        def __init__(self, max_workers, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            if second_ctrl_c:
+                raise KeyboardInterrupt
+            return False
+
+        def submit(self, fn, test, agent, *args, **kwargs) -> FakeFuture:
+            return FakeFuture(
+                EvalResult(
+                    name=test["name"],
+                    status="success",
+                    results=[CaseResult(name="ok", passed=True, duration=0.0)],
+                    timings={"gen": 0.0, "run": 0.0, "eval": 0.0},
+                    gen_stdout="",
+                    gen_stderr="",
+                    run_stdout="",
+                    run_stderr="",
+                    log_dir=agent.log_dir,
+                    workspace_dir=agent.workspace_dir,
+                ),
+                running=test["name"] == "running",
+                broken=test["name"] == "broken",
+            )
+
+    def fake_as_completed(futures, timeout):
+        yield futures[0]
+        if broken_consumed:
+            yield futures[3]
+        if loop_ctrl_c:
+            raise KeyboardInterrupt
+
+    evals: list[EvalSpec] = [
+        {"name": "fast", "files": {}, "run": "", "prompt": "", "expect": {}},
+        {"name": "running", "files": {}, "run": "", "prompt": "", "expect": {}},
+        {"name": "queued", "files": {}, "run": "", "prompt": "", "expect": {}},
+        {"name": "broken", "files": {}, "run": "", "prompt": "", "expect": {}},
+    ]
+    model_config = ModelConfig(model="fake/model", tool_format="markdown")
+    agent = SimpleNamespace(log_dir=tmp_path, workspace_dir=tmp_path)
+
+    with (
+        patch("gptme.eval.run.ProcessPoolExecutor", FakeExecutor),
+        patch("gptme.eval.run.as_completed", side_effect=fake_as_completed),
+        patch("gptme.eval.run.tqdm", side_effect=lambda iterable, **kwargs: iterable),
+        patch("gptme.eval.run.GPTMe", return_value=agent),
+        patch("gptme.eval.run.is_claude_code_model", return_value=False),
+        patch("gptme.eval.run.load_pass_rate_data", return_value=None),
+        patch(
+            "gptme.eval.run.apply_gate",
+            side_effect=lambda model, eval_name, no_lessons, data: (
+                no_lessons,
+                "default",
+            ),
+        ),
+        patch("gptme.eval.run.multiprocessing.active_children", return_value=[]),
+        pytest.raises(EvalInterrupted) as ei,
+    ):
+        run_evals(evals=evals, model_configs=[model_config], timeout=1, parallel=2)
+
+    assert isinstance(ei.value, KeyboardInterrupt)
+    results = ei.value.results[model_config]
+    assert [(r.name, r.status) for r in results] == [("fast", "success")]
+
+
+def test_eval_cli_writes_finished_results_on_interrupt():
+    """An interrupted run still writes the finished results, then exits 130."""
+    partial: dict[ModelConfig, list[EvalResult]] = {
+        ModelConfig(model="fake/model", tool_format="markdown"): []
+    }
+    written: list[object] = []
+
+    def interrupted_run_evals(*args, **kwargs):
+        raise EvalInterrupted(partial)
+
+    runner = CliRunner()
+    with (
+        patch.object(_eval_main_module, "run_evals", side_effect=interrupted_run_evals),
+        patch.object(_eval_main_module, "print_model_results", return_value=None),
+        patch.object(_eval_main_module, "print_model_results_table", return_value=None),
+        patch.object(
+            _eval_main_module,
+            "write_results",
+            side_effect=lambda results, **kwargs: written.append(results),
+        ),
+    ):
+        result = runner.invoke(main, ["hello", "--model", "anthropic"])
+
+    assert result.exit_code == 130, result.output
+    assert written == [partial]
+
+
+def _fake_execute(test, agent, *args, **kwargs):
+    return test["name"]
+
+
+def _submit_to_real_pool(event, n: int):
+    """Submit ``n`` evals to a real one-worker pool wired like ``run_evals``."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    ctx = multiprocessing.get_context("fork")
+    with ProcessPoolExecutor(
+        1,
+        mp_context=ctx,
+        initializer=eval_run._init_worker,
+        initargs=(event,),
+    ) as ex:
+        futures = [
+            ex.submit(eval_run._run_eval_worker, {"name": f"e{i}"}, None)
+            for i in range(n)
+        ]
+    return futures
+
+
+def test_prefetched_evals_do_not_start_after_interrupt():
+    """A prefetched eval is RUNNING for the pool, so cancel() cannot stop it;
+    it must skip itself once the run is interrupted (gptme/gptme#5902)."""
+    import multiprocessing
+
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("needs fork to inherit the patched execute")
+    event = multiprocessing.get_context("fork").Event()
+
+    with patch.object(eval_run, "execute", _fake_execute):
+        ran = _submit_to_real_pool(event, 2)
+        assert [f.result() for f in ran] == ["e0", "e1"]
+
+        event.set()
+        skipped = _submit_to_real_pool(event, 2)
+    assert all(
+        isinstance(f.exception(), eval_run._SkippedAfterInterrupt) for f in skipped
+    )
+
+
+def test_worker_hit_by_ctrl_c_stops_the_next_eval():
+    """A worker whose own eval gets the SIGINT flags the run as interrupted, so
+    the eval it would pick up next skips even before the parent sets the flag."""
+    import multiprocessing
+
+    event = multiprocessing.Event()
+
+    def raise_interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    eval_run._init_worker(event)
+    try:
+        with (
+            patch.object(eval_run, "execute", raise_interrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            eval_run._run_eval_worker({"name": "a"}, None)
+        assert event.is_set()
+        with pytest.raises(eval_run._SkippedAfterInterrupt):
+            eval_run._run_eval_worker({"name": "b"}, None)
+    finally:
+        eval_run._interrupt_event = None
+
+
+def test_terminated_worker_runs_execute_cleanup(tmp_path):
+    """``run_evals`` terminates leftover workers after a second Ctrl-C; SIGTERM
+    must unwind ``execute`` so its eval process group is cleaned up."""
+    import multiprocessing
+    import os
+    import signal
+    import time
+    from concurrent.futures import ProcessPoolExecutor
+
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("needs fork to inherit the patched execute")
+    started, cleaned = tmp_path / "started", tmp_path / "cleaned"
+
+    def slow_execute(test, agent, *args, **kwargs):
+        started.write_text(str(os.getpid()))
+        try:
+            time.sleep(60)
+        finally:
+            cleaned.write_text("ok")
+
+    ctx = multiprocessing.get_context("fork")
+    event = ctx.Event()
+    with (
+        patch.object(eval_run, "execute", slow_execute),
+        ProcessPoolExecutor(
+            1, mp_context=ctx, initializer=eval_run._init_worker, initargs=(event,)
+        ) as ex,
+    ):
+        ex.submit(eval_run._run_eval_worker, {"name": "e"}, None)
+        deadline = time.time() + 20
+        while not started.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert started.exists()
+        os.kill(int(started.read_text()), signal.SIGTERM)
+        deadline = time.time() + 20
+        while not cleaned.exists() and time.time() < deadline:
+            time.sleep(0.05)
+    assert cleaned.read_text() == "ok"
