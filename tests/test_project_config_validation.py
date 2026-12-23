@@ -81,6 +81,7 @@ def test_agent_name_none_rejected():
         ({"min_relevance": math.nan}, r"rag.min_relevance must be a finite number"),
         ({"min_relevance": math.inf}, r"rag.min_relevance must be a finite number"),
         ({"min_relevance": -math.inf}, r"rag.min_relevance must be a finite number"),
+        ({"min_relevance": 10**400}, r"rag.min_relevance must be a finite number"),
         ({"max_tokens": 0}, r"rag.max_tokens must be a positive integer"),
         ({"max_tokens": -10}, r"rag.max_tokens must be a positive integer"),
     ],

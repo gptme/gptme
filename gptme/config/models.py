@@ -793,10 +793,15 @@ class RagConfig:
             raise ValueError(
                 f"rag.max_tokens must be a positive integer, got {self.max_tokens}"
             )
-        if self.min_relevance is not None and not math.isfinite(self.min_relevance):
-            raise ValueError(
-                f"rag.min_relevance must be a finite number, got {self.min_relevance}"
-            )
+        if self.min_relevance is not None:
+            try:
+                finite = math.isfinite(self.min_relevance)
+            except OverflowError:  # int too large for a float
+                finite = False
+            if not finite:
+                raise ValueError(
+                    f"rag.min_relevance must be a finite number, got {self.min_relevance}"
+                )
         for key in ("post_process_model", "post_process_prompt"):
             _require_str(f"rag.{key}", getattr(self, key))
         _require_str_list("rag.paths", self.paths)
