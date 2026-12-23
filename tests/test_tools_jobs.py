@@ -209,6 +209,51 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "sudo -uroot kill 2",
         "sudo -Euroot kill 2",
         "sudo -cstaff kill 2",
+        # `env -S` re-splits its value into the command line it runs (gptme#6829).
+        "env -a foo kill 2",  # `-a` takes a value; kill is the command
+        "env --argv0 foo kill 2",
+        "env -aSx kill 2",  # `-a` takes the attached `Sx`
+        "env -S 'kill 2'",
+        "env -S 'nice -n 5' kill 2",
+        "env -Skill 2",
+        "env '-Skill 2'",
+        'env "--split-string=kill 2"',
+        "env --split-string 'sudo -u root' kill 2",
+        "env -iS 'kill 2'",
+        "env -S 'kill\\_2'",  # `\_` is a word separator inside an env -S value
+        "env -S 'kill 2\\c junk'",  # `\c` ends the command line; the kill is before it
+        "env -S 'FOO=1 kill 2'",
+        # A comment or `\\c` ends the split string; the outer words still run.
+        "env -S '#x' kill 2",
+        "env -S '\\c ignored' kill 2",
+        "env -S 'FOO=a#b kill 2'",  # `#` inside a word is not a comment
+        # Quotes and backslashes can also split the command word itself.
+        'k"i"ll 2',
+        "k$'i'll 2",
+        "k\\ill 2",
+        """env -S "k'i'll 2" """,
+        # Quotes inside an option word do not hide it from the option tables.
+        'sudo -E"u" root kill 2',
+        'sudo --us"er" root kill 2',
+        'env -"u" FOO kill 2',
+        'env --un"set" FOO kill 2',
+        'exec -"a" name kill 2',
+        'nice -"n" 5 kill 2',
+        'timeout -"s" KILL 5 kill 2',
+        # getopt_long accepts an unambiguous prefix of a long option.
+        "sudo --us root kill 2",
+        "timeout --sig KILL 5 kill 2",
+        "nice --adj 5 kill 2",
+        "env --uns FOO kill 2",
+        "env --sp 'kill 2'",
+        "env --split='kill 2'",
+        "sudo --login kill 2",  # a flag, although `--login-class` takes a value
+        "sudo -- kill 2",
+        # Whitespace and quote characters inside quotes stay literal: sudo's
+        # prompt is `-p ` (a space), so `kill 2` is the command that follows.
+        "sudo '-p ' kill 2",
+        'sudo -p"\'" kill 2',
+        "sudo -p'x y' kill 2",
         "env -u FOO kill 2",
         "exec -a name kill 2",
         "timeout 5 kill 2",
@@ -317,6 +362,15 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill -s 0 --signal 0 2",
         "kill -0 2 -s KILL",  # the trailing -s is an operand: still only a probe
         "kill --signal=0 2",
+        "env -S 'echo kill 2'",  # the split command is echo, not kill
+        "env -S 'FOO=kill 2' true",
+        "env -S 'echo #' kill 2",  # echo runs; `kill 2` is its argument
+        "env -S 'true \\c' kill 2",
+        "sudo --us kill echo 2",  # `kill` is the user name
+        "sudo -cu root kill 2",  # login class `u`; the command is `root`
+        "env -u S echo kill 2",  # `S` is the value of -u, not split-string
+        "sudo '-p kill' echo 2",  # the quoted value swallows `kill`; echo runs
+        'sudo -p"\'" echo kill 2',
     ],
 )
 def test_other_kill_commands_run(script):

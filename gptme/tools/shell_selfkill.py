@@ -132,11 +132,16 @@ _WRAPPERS: dict[str, frozenset[str]] = {
         | {"--auth-type", "--login-class"}
     ),
     "nohup": frozenset(),
-    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "env": frozenset(
+        {"-u", "-C", "-S", "-a", "--unset", "--chdir", "--split-string", "--argv0"}
+    ),
     "time": frozenset({"-f", "-o", "--format", "--output"}),
     "nice": frozenset({"-n", "--adjustment"}),
     "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
 }
+# Flags that take no value but are also a prefix of a valued option: the exact
+# spelling wins over the prefix (sudo's `--login` against `--login-class`).
+_EXACT_FLAGS = frozenset({"--login"})
 # Wrappers whose first non-option word is a value (`timeout 5 kill 2`).
 _WRAPPER_POSITIONAL = frozenset({"timeout"})
 
@@ -174,15 +179,107 @@ def _takes_next_word(option: str, valued: frozenset[str]) -> bool:
     ``env -iu FOO``), so the next word is the value. If any text follows the
     first value-taking letter the value is attached (``-uroot``, ``-cstaff``)
     and the next word is the command, not a value.
+
+    ``getopt_long`` also accepts an unambiguous prefix of a long option
+    (``sudo --us root``). An ambiguous prefix makes the wrapper exit with an
+    error, so it runs no ``kill`` whichever way it is read here.
     """
     if option in valued:
         return True
-    if not option.startswith("-") or option.startswith("--"):
+    if option.startswith("--"):
+        return (
+            len(option) > 2
+            and option not in _EXACT_FLAGS
+            and any(v.startswith(option) for v in valued)
+        )
+    if not option.startswith("-"):
         return False
     for pos, letter in enumerate(option[1:], start=1):
         if f"-{letter}" in valued:
             return pos == len(option) - 1
     return False
+
+
+# Escapes `env -S` turns into another character; `\_` is a space inside quotes.
+_ENV_SPLIT_ESCAPES = {
+    "_": " ",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
+
+
+def _env_split_string(option: str) -> tuple[bool, str | None]:
+    """Whether an ``env`` option is ``-S``/``--split-string``, and its attached value.
+
+    ``env`` splits that value into words and runs them as the command line, so
+    the value is not an opaque argument. Returns ``(True, value)`` when the value
+    is attached (``-Skill 2``, ``--split-string=kill 2``) and ``(True, None)``
+    when it is the next word.
+    """
+    name, eq, value = option.partition("=")
+    if len(name) > 2 and "--split-string".startswith(name):  # or a prefix: `--sp`
+        return True, value if eq else None
+    if not option.startswith("-") or option.startswith("--"):
+        return False, None
+    for pos, letter in enumerate(option[1:], start=1):
+        if letter in "uCa":  # another value-taking letter came first
+            return False, None
+        if letter == "S":
+            return True, option[pos + 1 :] or None
+    return False, None
+
+
+def _split_words(value: str) -> list[str]:
+    """Split a string the way GNU ``env -S`` does.
+
+    Close to shell splitting, with differences that decide which word runs:
+    ``\\_`` separates words outside quotes, ``\\c`` drops the rest of the string,
+    and ``#`` starts a comment only at the start of a word. ``${VAR}`` is kept as
+    source text. An invalid string makes ``env`` exit with an error.
+    """
+    words: list[str] = []
+    word: str | None = None  # None between words, so `''` is still a word
+    quote = ""
+    i = 0
+    while i < len(value):
+        ch = value[i]
+        i += 1
+        if ch == "\\" and i < len(value):
+            escaped = value[i]
+            if quote == "'" and escaped not in "\\'":
+                word = (word or "") + ch  # literal backslash
+                continue
+            i += 1
+            if not quote and escaped == "c":
+                break
+            if not quote and escaped == "_":
+                if word is not None:
+                    words.append(word)
+                word = None
+                continue
+            word = (word or "") + _ENV_SPLIT_ESCAPES.get(escaped, escaped)
+        elif quote:
+            if ch == quote:
+                quote = ""
+            else:
+                word = (word or "") + ch
+        elif ch in "'\"":
+            quote = ch
+            word = word or ""
+        elif ch in " \t\n\v\f\r":
+            if word is not None:
+                words.append(word)
+            word = None
+        elif ch == "#" and word is None:
+            break
+        else:
+            word = (word or "") + ch
+    if word is not None:
+        words.append(word)
+    return words
 
 
 def _strip_wrappers(words: list[str]) -> list[str]:
@@ -192,8 +289,18 @@ def _strip_wrappers(words: list[str]) -> list[str]:
         valued = _WRAPPERS[wrapper]
         words = words[1:]
         while words and (words[0].startswith("-") or "=" in words[0]):
-            takes_value = _takes_next_word(words[0], valued)
+            option = words[0]
+            takes_value = _takes_next_word(option, valued)
             words = words[1:]
+            if wrapper == "env":
+                is_split, attached = _env_split_string(option)
+                if is_split:
+                    if attached is None and words:
+                        attached, words = words[0], words[1:]
+                    # The value is a command line: it replaces the option, and
+                    # its words come before whatever followed.
+                    words = _split_words(attached or "") + words
+                    continue
             if takes_value and words:
                 words = words[1:]
         if wrapper in _WRAPPER_POSITIONAL and words:
@@ -272,11 +379,42 @@ def _signal_zero(args: list[str]) -> bool:
 
 
 def _unquote(text: str) -> str:
-    if text.startswith(("$'", '$"')):
-        text = text[1:]  # `$'2'` and `$"2"` expand to the plain text `2`
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
-        return text[1:-1]
-    return text
+    """Remove shell quoting from a word, keeping the characters inside it as-is.
+
+    Quote pairs are removed wherever they sit, so an option split by quotes
+    (``-E"u"``) reads as the option it is. Whitespace and quote characters inside
+    a quoted span are kept (``'-p '``, ``-p"'"``). ``$'..'`` and ``$".."`` expand
+    to their plain text. Expansions inside the word stay as unresolved source.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "$" and text[i + 1 : i + 2] in ("'", '"'):
+            i += 1  # `$'2'` and `$"2"` expand to the plain text `2`
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(text[i + 1])
+            i += 2
+        elif ch == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                out.append(text[i:])
+                break
+            out.append(text[i + 1 : end])
+            i = end + 1
+        elif ch == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and text[i + 1 : i + 2] in ('"', "\\", "$", "`"):
+                    i += 1
+                out.append(text[i])
+                i += 1
+            i += 1  # closing quote
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 def _job_stop_hint() -> str:
