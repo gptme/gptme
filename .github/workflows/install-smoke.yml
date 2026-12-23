@@ -46,7 +46,10 @@ jobs:
         run: |
           pipx --version
           pipx install gptme
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # Hosted images preset PIPX_BIN_DIR (already on PATH on Linux and
+          # Windows), so the shim does not land in ~/.local/bin there. Put the
+          # directory pipx actually used on PATH, as a native path.
+          echo "$(pipx environment --value PIPX_BIN_DIR)" >> "$GITHUB_PATH"
 
       - name: Install (uv tool install gptme)
         if: matrix.method == 'uv'
