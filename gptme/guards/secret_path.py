@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+from ._inert_text import blank_inert_text
 from ._secret_reach import find_secret_reach
 
 RULE = "secret-path"
@@ -345,7 +346,22 @@ def _find_secret_path_in_cmd(
 
     ``workspace`` anchors relative operands; ``exempt`` (default ``workspace``)
     is the directory exempted from broad system prefixes.
+
+    A quote in a comment or heredoc body is not a quote to bash, but it is to the
+    lexer below, and two of them hide the commands in between. The command is
+    also scanned with those parts blanked: a misread there can add a match, never
+    hide one.
     """
+    for reading in dict.fromkeys((cmd, blank_inert_text(cmd))):
+        if secret := _scan_for_secret_path(reading, workspace, exempt):
+            return secret
+    return None
+
+
+def _scan_for_secret_path(
+    cmd: str, workspace: Path | None, exempt: Path | None
+) -> str | None:
+    """Scan one reading of a command (see :func:`_find_secret_path_in_cmd`)."""
     if read := _substitution_read_secret(cmd, workspace, exempt):
         return read
 
