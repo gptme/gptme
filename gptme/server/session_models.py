@@ -1121,7 +1121,10 @@ class SessionManager:
                 # marker. Otherwise keep it for a few more polls, so an event
                 # queued just after this retry (or one whose retry raised) is
                 # still picked up, then drop it.
-                if cls._degraded_event_wake_stats.get(conversation_id) != prev_stat:
+                if (
+                    conversation_id not in cls._degraded_event_wake_stats
+                    or cls._degraded_event_wake_stats[conversation_id] != prev_stat
+                ):
                     cls._repaired_wake_polls.pop(conversation_id, None)
                     continue
                 polls = cls._repaired_wake_polls.get(conversation_id, 0) + 1

@@ -580,6 +580,33 @@ def test_repaired_marker_is_dropped_after_bounded_empty_polls(env_logs: Path) ->
         SessionManager.remove_session(sess.id)
 
 
+def test_cleared_unreadable_marker_leaves_no_poll_counter(env_logs: Path) -> None:
+    """A marker recorded for an unreadable config.toml holds None.
+
+    When the retry clears it, "marker removed" must not read as "marker still
+    holds None", or a poll counter is left behind for a conversation with no
+    marker.
+    """
+    cid = "repair-unreadable-marker"
+    logdir, sess = _degrade_then_repair(env_logs, cid)
+    try:
+        SessionManager._degraded_event_wake_stats[cid] = None
+
+        def wake_gets_past_the_config_check(conversation_id: str) -> None:
+            SessionManager._degraded_event_wake_stats.pop(conversation_id, None)
+
+        with patch.object(
+            SessionManager,
+            "retry_deferred_watch_wakes",
+            side_effect=wake_gets_past_the_config_check,
+        ):
+            _run_peer_wake_check()
+        assert cid not in SessionManager._degraded_event_wake_stats
+        assert cid not in SessionManager._repaired_wake_polls
+    finally:
+        SessionManager.remove_session(sess.id)
+
+
 def test_failed_repair_retry_keeps_the_marker_for_the_next_tick(
     env_logs: Path,
 ) -> None:
