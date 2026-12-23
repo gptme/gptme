@@ -939,7 +939,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "--context-budget",
     type=float,
     default=None,
-    help="Compaction threshold as a window fraction (0<x≤1) or absolute tokens (>1).",
+    help="Compaction threshold as a window fraction (0<x<=1) or absolute tokens (>1).",
 )
 @click.option(
     "--context",
