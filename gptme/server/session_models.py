@@ -4,6 +4,7 @@ Extracted from api_v2_sessions.py to separate data definitions from
 execution logic and Flask route handlers.
 """
 
+import hashlib
 import logging
 import sys
 import threading
@@ -404,13 +405,23 @@ class ConversationSession(BaseSession):
             )
 
 
-def _config_toml_stat(logdir: Path) -> tuple[int, int, int, int] | None:
-    """Return a cheap stat signature for ``logdir/config.toml``, or None."""
+_ConfigSig = tuple[int, int, int, int, str]
+
+
+def _config_toml_stat(logdir: Path) -> _ConfigSig | None:
+    """Return a change signature for ``logdir/config.toml``, or None.
+
+    Stat fields alone miss an in-place same-size rewrite that lands inside the
+    filesystem's timestamp granularity, so the file's content digest is part of
+    the signature. A conversation config is a few hundred bytes.
+    """
+    path = logdir / "config.toml"
     try:
-        st = (logdir / "config.toml").stat()
+        st = path.stat()
+        digest = hashlib.blake2b(path.read_bytes(), digest_size=8).hexdigest()
     except OSError:
         return None
-    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, digest)
 
 
 class SessionManager:
@@ -446,7 +457,17 @@ class SessionManager:
     # Conversations whose last event wake deferred because config.toml was
     # degraded/unreadable, mapped to that file's stat signature so the
     # background monitor retries once config.toml changes on disk.
-    _degraded_event_wake_stats: dict[str, tuple[int, int, int, int] | None] = {}
+    _degraded_event_wake_stats: dict[str, _ConfigSig | None] = {}
+    # Post-repair retry polls spent per conversation. The marker outlives the
+    # first retry for a few polls: the failing caller records it *before* it
+    # queues its event, so a repair landing in that gap would otherwise find
+    # an empty queue and drop the marker the late event needed.
+    _repaired_wake_polls: dict[str, int] = {}
+    _REPAIRED_WAKE_MAX_POLLS = 5
+    # Serializes retry_deferred_watch_wakes per conversation: concurrent
+    # callers (step end, config PATCH, the peer-wake monitor) would otherwise
+    # interleave take/requeue and deliver subagent completions out of order.
+    _retry_wake_locks: dict[str, threading.RLock] = {}
 
     @classmethod
     def set_server_default_model(cls, model: str | None) -> None:
@@ -909,9 +930,11 @@ class SessionManager:
                 if config._degraded is True or config._logdir is None:
                     with cls._lock:
                         cls._degraded_event_wake_stats[conversation_id] = config_stat
+                        cls._repaired_wake_polls.pop(conversation_id, None)
                     return False
                 with cls._lock:
                     cls._degraded_event_wake_stats.pop(conversation_id, None)
+                    cls._repaired_wake_polls.pop(conversation_id, None)
                 if config.watch_autowake is False:
                     return False
                 model = _resolve_watch_wake_model(config.model)
@@ -974,6 +997,15 @@ class SessionManager:
     @classmethod
     def retry_deferred_watch_wakes(cls, conversation_id: str) -> None:
         """Wake once if a completion or watch event arrived while busy."""
+        with cls._lock:
+            retry_lock = cls._retry_wake_locks.setdefault(
+                conversation_id, threading.RLock()
+            )
+        with retry_lock:
+            cls._retry_deferred_watch_wakes_locked(conversation_id)
+
+    @classmethod
+    def _retry_deferred_watch_wakes_locked(cls, conversation_id: str) -> None:
         from ..dirs import get_logs_dir
         from ..tools.subagent.hooks import (
             _completion_message,
@@ -1072,13 +1104,8 @@ class SessionManager:
             return
         logs_dir = get_logs_dir()
         for conversation_id, prev_stat in candidates:
-            curr_stat = _config_toml_stat(logs_dir / conversation_id)
-            if curr_stat == prev_stat:
+            if _config_toml_stat(logs_dir / conversation_id) == prev_stat:
                 continue
-            with cls._lock:
-                if cls._degraded_event_wake_stats.get(conversation_id) != prev_stat:
-                    continue
-                del cls._degraded_event_wake_stats[conversation_id]
             try:
                 cls.retry_deferred_watch_wakes(conversation_id)
             except Exception:
@@ -1087,6 +1114,20 @@ class SessionManager:
                     conversation_id,
                     exc_info=True,
                 )
+            with cls._lock:
+                # A wake that got past the config check already cleared the
+                # marker. Otherwise keep it for a few more polls, so an event
+                # queued just after this retry (or one whose retry raised) is
+                # still picked up, then drop it.
+                if cls._degraded_event_wake_stats.get(conversation_id) != prev_stat:
+                    cls._repaired_wake_polls.pop(conversation_id, None)
+                    continue
+                polls = cls._repaired_wake_polls.get(conversation_id, 0) + 1
+                if polls >= cls._REPAIRED_WAKE_MAX_POLLS:
+                    cls._degraded_event_wake_stats.pop(conversation_id, None)
+                    cls._repaired_wake_polls.pop(conversation_id, None)
+                else:
+                    cls._repaired_wake_polls[conversation_id] = polls
 
     @classmethod
     def request_peer_wake(cls, conversation_id: str, *, branch: str = "main") -> bool:
@@ -1462,6 +1503,8 @@ class SessionManager:
                 return
             cls._pending_continuations.pop(conversation_id, None)
             cls._degraded_event_wake_stats.pop(conversation_id, None)
+            cls._repaired_wake_polls.pop(conversation_id, None)
+            cls._retry_wake_locks.pop(conversation_id, None)
             from .session_cwd import clear_cwd
 
             clear_cwd(conversation_id)

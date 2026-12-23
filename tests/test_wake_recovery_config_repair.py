@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,13 +12,13 @@ import pytest
 
 flask = pytest.importorskip("flask")
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from gptme.config import ChatConfig
 from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.server.api_v2 import v2_api
-from gptme.server.session_models import SessionManager
+from gptme.server.session_models import SessionManager, _config_toml_stat
 from gptme.server.session_step import _run_peer_wake_check
 from gptme.tools.shell_background import (
     BackgroundJob,
@@ -55,6 +56,7 @@ def env_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         _shell_completion_queue.get_nowait()
     _background_jobs.clear()
     getattr(SessionManager, "_degraded_event_wake_stats", {}).clear()
+    getattr(SessionManager, "_repaired_wake_polls", {}).clear()
     yield logs_dir
     while not _subagent_completion_queue.empty():
         _subagent_completion_queue.get_nowait()
@@ -505,4 +507,140 @@ def test_retry_failed_subagent_wake_preserves_fifo(env_logs: Path) -> None:
         SessionManager.retry_deferred_watch_wakes(cid)
         assert _drain_subagent_ids(logdir.resolve()) == ["sub-A", "sub-B"]
     finally:
+        SessionManager.remove_session(sess.id)
+
+
+def test_signature_sees_same_size_rewrite_with_unchanged_stat(
+    env_logs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A same-size in-place edit inside the timestamp granularity still differs."""
+    logdir = _create_conv(env_logs, "sig-content", "[chat]\nmax_tokens = -5\n")
+    cfg = logdir / "config.toml"
+    before = _config_toml_stat(logdir)
+    frozen = cfg.stat()
+    cfg.write_text("[chat]\nmax_tokens = 50\n", encoding="utf-8")  # same length
+    assert cfg.stat().st_size == frozen.st_size
+    # A coarse-timestamp filesystem reports identical stat fields for the edit.
+    monkeypatch.setattr("pathlib.Path.stat", lambda self, **kw: frozen)
+    after = _config_toml_stat(logdir)
+    assert before is not None and after is not None
+    assert before[:4] == after[:4]
+    assert before != after
+
+
+def _degrade_then_repair(env_logs: Path, cid: str) -> tuple[Path, Any]:
+    logdir = _create_conv(
+        env_logs, cid, '[chat]\nmodel = "openai/gpt-4o"\nmax_tokens = -1\n'
+    )
+    sess = SessionManager.create_session(cid)
+    assert not SessionManager.request_watch_wake(
+        cid, Message("system", "watch fired"), branch="main"
+    )
+    _rewrite_config(logdir, '[chat]\nmodel = "openai/gpt-4o"\nmax_tokens = 4096\n')
+    return logdir, sess
+
+
+def test_event_queued_after_the_repair_poll_is_still_delivered(
+    env_logs: Path,
+) -> None:
+    """The failing caller records the marker before it queues its event."""
+    cid = "repair-before-queue"
+    logdir, sess = _degrade_then_repair(env_logs, cid)
+    dispatched: list[str] = []
+    try:
+        with patch.object(
+            SessionManager,
+            "_dispatch_reserved_step",
+            side_effect=_recorder(dispatched),
+        ):
+            _run_peer_wake_check()  # repair seen, nothing queued yet
+            assert dispatched == []
+            assert cid in SessionManager._degraded_event_wake_stats
+            # The subagent now finishes queueing the completion it deferred.
+            _subagent_completion_queue.put(
+                (logdir.resolve(), "sub-late", "success", "late", "main")
+            )
+            _run_peer_wake_check()
+        assert dispatched == [cid]
+        assert cid not in SessionManager._degraded_event_wake_stats
+    finally:
+        SessionManager.remove_session(sess.id)
+
+
+def test_repaired_marker_is_dropped_after_bounded_empty_polls(env_logs: Path) -> None:
+    cid = "repair-bounded"
+    _logdir, sess = _degrade_then_repair(env_logs, cid)
+    try:
+        for _ in range(SessionManager._REPAIRED_WAKE_MAX_POLLS):
+            assert cid in SessionManager._degraded_event_wake_stats
+            _run_peer_wake_check()
+        assert cid not in SessionManager._degraded_event_wake_stats
+        assert cid not in SessionManager._repaired_wake_polls
+    finally:
+        SessionManager.remove_session(sess.id)
+
+
+def test_failed_repair_retry_keeps_the_marker_for_the_next_tick(
+    env_logs: Path,
+) -> None:
+    cid = "repair-retry-raises"
+    _logdir, sess = _degrade_then_repair(env_logs, cid)
+    try:
+        with patch.object(
+            SessionManager,
+            "retry_deferred_watch_wakes",
+            side_effect=OSError("queue file unreadable"),
+        ):
+            _run_peer_wake_check()
+        assert cid in SessionManager._degraded_event_wake_stats
+    finally:
+        SessionManager.remove_session(sess.id)
+
+
+def test_concurrent_retries_do_not_deliver_subagents_out_of_order(
+    env_logs: Path,
+) -> None:
+    cid = "retry-concurrent-fifo"
+    logdir = _create_conv(env_logs, cid, '[chat]\nmodel = "openai/gpt-4o"\n')
+    sess = SessionManager.create_session(cid)
+    delivered: list[str] = []
+    in_first_attempt = threading.Event()
+    release_first = threading.Event()
+    calls = 0
+
+    def wake(conversation_id: str, message: Message, **kwargs: object) -> bool:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            in_first_attempt.set()
+            release_first.wait(timeout=10)
+            return False  # conversation busy: the first attempt fails
+        delivered.append(message.content)
+        return True
+
+    try:
+        _subagent_completion_queue.put(
+            (logdir.resolve(), "sub-A", "success", "A", "main")
+        )
+        _subagent_completion_queue.put(
+            (logdir.resolve(), "sub-B", "success", "B", "main")
+        )
+        with patch.object(SessionManager, "request_watch_wake", side_effect=wake):
+            first = threading.Thread(
+                target=SessionManager.retry_deferred_watch_wakes, args=(cid,)
+            )
+            first.start()
+            assert in_first_attempt.wait(timeout=10)
+            second = threading.Thread(
+                target=SessionManager.retry_deferred_watch_wakes, args=(cid,)
+            )
+            second.start()
+            time.sleep(0.3)  # an unserialized second retry would deliver B now
+            release_first.set()
+            first.join(timeout=10)
+            second.join(timeout=10)
+        assert len(delivered) == 1 and "sub-A" in delivered[0]
+        assert _drain_subagent_ids(logdir.resolve()) == ["sub-B"]
+    finally:
+        release_first.set()
         SessionManager.remove_session(sess.id)
