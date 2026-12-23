@@ -26,6 +26,7 @@ This module implements a **trust-on-first-use** (TOFU) gate:
 from __future__ import annotations
 
 import dataclasses
+import errno
 import hashlib
 import json
 import logging
@@ -250,6 +251,34 @@ def _log_save_failure(p: Path, exc: Exception, *, records_denial: bool) -> None:
         logger.warning("Could not write project trust db %s: %s", p, exc)
 
 
+def _publish(p: Path, text: str, *, records_denial: bool) -> None:
+    """Atomically replace the trust db; for a denial, fall back to an in-place write.
+
+    The atomic write stages a temp file beside the db and renames it over, which
+    needs write access to the directory (and a file that is not bind-mounted on
+    its own). An in-place write needs only the file. When the file is writable but
+    the rename is refused, a *denial* is still written in place: dropping it would
+    leave an earlier approval standing for the next unattended run. A torn
+    in-place write is acceptable here because a malformed db fails closed.
+    """
+    from .user import _write_config_text
+
+    try:
+        _write_config_text(p, text)
+    except OSError as exc:
+        if not records_denial or not (
+            isinstance(exc, PermissionError) or exc.errno == errno.EBUSY
+        ):
+            raise
+        logger.warning(
+            "Could not atomically replace project trust db %s (%s); writing "
+            "your denial in place.",
+            p,
+            exc,
+        )
+        p.write_text(text, encoding="utf-8")
+
+
 def _save_db(db: dict, *, records_denial: bool = False) -> None:
     """Write the trust db atomically, logging (not raising) if it cannot be written.
 
@@ -269,7 +298,6 @@ def _save_db(db: dict, *, records_denial: bool = False) -> None:
     from .user import (
         _back_up_before_reencoding,
         _encoding_unverified,
-        _write_config_text,
     )
 
     p = _trust_db_path()
@@ -287,12 +315,12 @@ def _save_db(db: dict, *, records_denial: bool = False) -> None:
                 p,
                 exc,
             )
-            _write_config_text(p, tomlkit.dumps(db))
+            _publish(p, tomlkit.dumps(db), records_denial=records_denial)
             # The file is UTF-8 now; there are no unpreserved bytes left to
             # protect, so later saves in this process need not retry the backup.
             _encoding_unverified.discard(str(p.resolve()))
             return
-        _write_config_text(p, tomlkit.dumps(db))
+        _publish(p, tomlkit.dumps(db), records_denial=records_denial)
     except Exception as exc:
         _log_save_failure(p, exc, records_denial=records_denial)
 

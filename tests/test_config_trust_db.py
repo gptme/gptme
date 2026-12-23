@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import logging
 import os
 from typing import TYPE_CHECKING
@@ -36,6 +37,11 @@ def _exercise_trust_gate(monkeypatch):
     trust_mod._session_decisions.clear()
 
 
+def _toml_key(path: Path) -> str:
+    """Quote a resolved path as a TOML key (Windows backslashes need escaping)."""
+    return json.dumps(str(path.resolve()), ensure_ascii=False)
+
+
 def _write_db(text: str) -> Path:
     db_path = trust_mod._trust_db_path()
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,9 +67,9 @@ def test_is_trusted_rejects_non_bool_approved(tmp_path, approved_toml):
 
     project = ProjectConfig(_workspace=ws, context_cmd="echo hi")
     h = compute_project_hash(project)
-    ws_key = str(ws.resolve())
+    ws_key = _toml_key(ws)
     _write_db(
-        f'[workspaces."{ws_key}"]\n"{h}" = {{ approved = {approved_toml} }}\n',
+        f'[workspaces.{ws_key}]\n"{h}" = {{ approved = {approved_toml} }}\n',
     )
 
     assert is_trusted(h, ws) is False
@@ -77,10 +83,10 @@ def test_is_trusted_rejects_non_bool_approved(tmp_path, approved_toml):
         'workspaces = "bad"\n',
         "workspaces = []\n",
         "workspaces = 42\n",
-        '[workspaces]\n"{ws}" = "bad"\n',
-        '[workspaces]\n"{ws}" = []\n',
-        '[workspaces."{ws}"]\n"{h}" = true\n',
-        '[workspaces."{ws}"]\n"{h}" = "yes"\n',
+        '[workspaces]\n{ws} = "bad"\n',
+        "[workspaces]\n{ws} = []\n",
+        '[workspaces.{ws}]\n"{h}" = true\n',
+        '[workspaces.{ws}]\n"{h}" = "yes"\n',
     ],
 )
 def test_malformed_db_structure_fails_closed(tmp_path, db_template):
@@ -90,7 +96,7 @@ def test_malformed_db_structure_fails_closed(tmp_path, db_template):
 
     project = ProjectConfig(_workspace=ws, context_cmd="echo hi")
     h = compute_project_hash(project)
-    ws_key = str(ws.resolve())
+    ws_key = _toml_key(ws)
     _write_db(db_template.format(ws=ws_key, h=h))
 
     assert is_trusted(h, ws) is False
@@ -126,8 +132,8 @@ def test_record_recovers_from_malformed_workspace_entry_preserving_siblings(
     h_ok = compute_shell_hash("echo ok", [])
     _write_db(
         f"[workspaces]\n"
-        f'"{ws_bad.resolve()}" = "corrupt"\n'
-        f'[workspaces."{ws_ok.resolve()}"]\n'
+        f'{_toml_key(ws_bad)} = "corrupt"\n'
+        f"[workspaces.{_toml_key(ws_ok)}]\n"
         f'"{h_ok}" = {{ approved = true }}\n',
     )
 
@@ -205,3 +211,39 @@ def test_record_logs_without_raising_on_readonly_config_dir(
         cfg_dir.chmod(0o755)
 
     assert any("Could not save your denial" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 0555 does not block writes on Windows or for root",
+)
+def test_denial_overwrites_earlier_approval_when_config_dir_is_read_only(
+    tmp_path, monkeypatch
+):
+    """A denial must displace an earlier approval even if the dir cannot be staged in.
+
+    The file is writable but its directory is not (a managed ~/.config/gptme),
+    so the temp-file-and-rename write fails. An in-place write still works, and
+    dropping the denial would let the next unattended run use the old approval.
+    """
+    cfg_dir = tmp_path / "cfg"
+    db_dir = cfg_dir / "gptme"
+    db_dir.mkdir(parents=True)
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    monkeypatch.setattr(
+        trust_mod, "_trust_db_path", lambda: db_dir / "project-trust.toml"
+    )
+
+    h = compute_shell_hash("echo hi", [])
+    _record(h, approved=True, workspace=ws)
+    assert is_trusted(h, ws) is True
+
+    db_dir.chmod(0o555)
+    try:
+        _record(h, approved=False, workspace=ws)
+    finally:
+        db_dir.chmod(0o755)
+
+    assert is_trusted(h, ws) is False
+    assert _is_denied(h, ws) is True
