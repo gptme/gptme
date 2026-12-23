@@ -77,6 +77,11 @@ def test_confirmation_boundary(
         "cat ~/.{aws,$(echo x)}/config",
         "cat ~/.{aws,`echo x`}/config",
         'cat "$(echo ~/.{aws,x}/config)"',
+        # A ")" in a quote inside the substitution does not end it
+        'echo "$(echo ")"; cat ~/.{aws,x}/config)"',
+        "echo $(echo ')'; cat ~/.{aws,x}/config)",
+        "echo $(echo \\); cat ~/.{aws,x}/config)",
+        'echo $(echo "$(echo ")")"; cat ~/.{aws,x}/config)',
     ],
 )
 def test_refuses_expanded_secret_path(cmd: str, tmp_path: Path) -> None:
@@ -147,6 +152,7 @@ def test_refuses_unverifiable_word(cmd: str, tmp_path: Path) -> None:
         'echo "$(date +%s)"',
         "echo `uname -s`",
         'cat "$(printf %s config)"',
+        'echo "$(echo ")")" ~/notes.{md,txt}',
     ],
 )
 def test_allows_benign_command(cmd: str, linked: Path) -> None:

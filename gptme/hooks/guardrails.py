@@ -374,12 +374,54 @@ def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 
 
+def _substitution_end(cmd: str, index: int) -> int:
+    """Return the index of the ``)`` closing a ``$(`` whose body starts at ``index``.
+
+    Quotes, escapes and nested substitutions inside the body are skipped the way
+    bash reads them, so ``$(echo ")"; cat x)`` ends after ``cat x``. Returns -1
+    when the substitution is never closed.
+    """
+    depth = 1
+    while index < len(cmd):
+        char = cmd[index]
+        if char == "\\":
+            index += 2
+        elif char == "'":
+            close = cmd.find("'", index + 1)
+            if close < 0:
+                return -1
+            index = close + 1
+        elif char == '"':
+            index += 1
+            while index < len(cmd) and cmd[index] != '"':
+                if cmd[index] == "\\":
+                    index += 2
+                elif cmd.startswith("$(", index):
+                    close = _substitution_end(cmd, index + 2)
+                    if close < 0:
+                        return -1
+                    index = close + 1
+                else:
+                    index += 1
+            index += 1
+        elif cmd.startswith("$(", index):
+            depth += 1
+            index += 2
+        else:
+            depth += {"(": 1, ")": -1}.get(char, 0)
+            if depth == 0:
+                return index
+            index += 1
+    return -1
+
+
 def _substitution_bodies(cmd: str) -> list[str]:
     """Return the bodies of ``$(...)`` and backtick substitutions in ``cmd``.
 
     They run as commands of their own, so their braces expand too, but the span
     is opaque to the outer scan (a quoted ``"$(cat ~/.{a,b}/x)"`` reads as one
-    quoted word).
+    quoted word). An unclosed ``$(`` yields the rest of the command, so misreading
+    one can add a finding but never hide one.
     """
     bodies: list[str] = []
     index = 0
@@ -388,18 +430,12 @@ def _substitution_bodies(cmd: str) -> list[str]:
         if char == "\\":
             index += 2
         elif cmd.startswith("$(", index):
-            depth, end = 1, index + 2
-            while end < len(cmd) and depth:
-                if cmd[end] == "\\":
-                    end += 2
-                    continue
-                depth += {"(": 1, ")": -1}.get(cmd[end], 0)
-                end += 1
-            if depth:
-                index += 2
-                continue
-            bodies.append(cmd[index + 2 : end - 1])
-            index = end
+            end = _substitution_end(cmd, index + 2)
+            if end < 0:
+                bodies.append(cmd[index + 2 :])
+                break
+            bodies.append(cmd[index + 2 : end])
+            index = end + 1
         elif char == "`":
             end = cmd.find("`", index + 1)
             if end < 0:
