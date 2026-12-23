@@ -281,6 +281,22 @@ def test_attached_short_option_link_value(secret_tree: Path) -> None:
     assert _find_secret_path_in_cmd("xargs -a./notes.txt cat") == "./notes.txt"
 
 
+@pytest.mark.parametrize("flag", ["-a", "-a "])
+def test_attached_short_option_honours_workspace_exemption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """A root container's workspace under /root stays readable after a cd.
+
+    The spaced form honours ``exempt``; the attached form must too.
+    """
+    monkeypatch.setenv("HOME", "/root")
+    exempt = Path("/root/project")
+    cmd = f"xargs {flag}/root/project/list.txt cat"
+    assert _find_secret_path_in_cmd(cmd, tmp_path, exempt) is None
+    # Without the exemption a path under /root is still blocked.
+    assert _find_secret_path_in_cmd(cmd, tmp_path) is not None
+
+
 @pytest.mark.parametrize("filename", ["-notes\n", "-no\ntes", "-\n"])
 @pytest.mark.parametrize("option", ["-a", "-ra", "-0a"])
 def test_attached_option_preserves_newlines(

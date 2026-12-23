@@ -445,7 +445,7 @@ def _find_secret_path_in_cmd(
             # spaced one (`xargs -a.env`, `grep -f.env`, gptme#5954).
             if not is_operand and token.startswith("-") and not token.startswith("--"):
                 for value in _attached_short_values(token):
-                    if _is_secret_path(value, workspace) or _links_to_secret(
+                    if _is_secret_path(value, workspace, exempt) or _links_to_secret(
                         value, workspace
                     ):
                         return value
