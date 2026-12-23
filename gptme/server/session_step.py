@@ -35,7 +35,12 @@ from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
-from ..prompt_queue import drain_steer_prompts, get_prompt_queue_path
+from ..prompt_queue import (
+    append_steer_prompts,
+    get_prompt_queue_path,
+    has_stranded_steers,
+)
+from ..prompts import _loaded_agent_files_var
 from ..telemetry import trace_function
 from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
@@ -557,8 +562,11 @@ def _reply_step_stopped(
 
 def _append_steer_prompts(manager: LogManager, session: ConversationSession) -> None:
     """Move queued steering messages into the log, in the order they were sent."""
-    for msg in drain_steer_prompts(manager.logdir, branch=manager.current_branch):
-        _append_and_notify(manager, session, msg)
+    append_steer_prompts(
+        manager.logdir,
+        lambda msg: _append_and_notify(manager, session, msg),
+        branch=manager.current_branch,
+    )
 
 
 def _keep_steer_prompts(
@@ -571,7 +579,10 @@ def _keep_steer_prompts(
     callers still have a reservation to release.
     """
     try:
-        if not get_prompt_queue_path(get_logs_dir() / conversation_id).exists():
+        logdir = get_logs_dir() / conversation_id
+        if not get_prompt_queue_path(logdir).exists() and not has_stranded_steers(
+            logdir, branch
+        ):
             return False
         manager = LogManager.load(conversation_id, branch=branch, lock=False)
         before = len(manager.log.messages)
@@ -911,6 +922,31 @@ _STATUS_LABEL_RE = re.compile(
 )
 
 
+# The prose after a 402 label, as in ``Error code: 402 - Daily limit reached.``
+# Braces, brackets and angle brackets mean a serialized payload or a raw HTML/XML
+# body, which is a dump rather than a reason.
+_PAYMENT_REASON_RE = re.compile(
+    r"^(?:error:\s*)?(?:error code|http(?: status)?)\s*:?\s*402\s*[-:]\s*"
+    r"([^\s{}\[\]<>][^{}\[\]<>\n]{0,399})$",
+    re.IGNORECASE,
+)
+
+
+def _is_uninformative_payment_reason(reason: str) -> bool:
+    """True for a status phrase, a bare machine code, or a null scalar."""
+    text = reason.strip().rstrip(".").strip("'\"")
+    if re.fullmatch(
+        r"(?:402 )?payment required",
+        re.sub(r"\W+", " ", text).strip().lower(),
+    ):
+        return True
+    return bool(
+        re.fullmatch(
+            r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+|none|null|nil", text, re.IGNORECASE
+        )
+    )
+
+
 def _has_provider_error_hint(error_message: str, hints: tuple[str, ...]) -> bool:
     """Match error labels, Responses stream codes, or quoted type/code fields."""
     labels = "|".join(re.escape(hint) for hint in hints)
@@ -950,6 +986,15 @@ def classify_generation_error(error_message: str) -> str:
         or re.match(r"^(?:error:\s*)?payment required\b", lowered)
         or _has_provider_error_hint(lowered, _PAYMENT_ERROR_HINTS)
     ):
+        # The provider's own sentence can carry what the user needs next (when a
+        # daily limit resets, where to add credits), so prefer it to a guess.
+        reason = _PAYMENT_REASON_RE.match(error_message.strip())
+        # A bare "Payment Required" (or "402 Payment Required") is the status
+        # phrase, and a lone machine code (``insufficient_credits``) or null
+        # scalar (``None``) says nothing a user can act on: repeating either
+        # would drop the generic line's guidance.
+        if reason and not _is_uninformative_payment_reason(reason.group(1)):
+            return f"Payment required — {reason.group(1).strip()}"
         return (
             "Payment required — the model account has no credits left. "
             "Add credits or switch models, then retry."
@@ -1517,6 +1562,9 @@ async def _acp_step(
 
         logdir = get_logs_dir() / conversation_id
         chat_config = ChatConfig.load_or_create(logdir)
+        if chat_config._degraded is True or chat_config._logdir is None:
+            _refuse_degraded_step(conversation_id, session, "main", my_step_seq)
+            return
         effective_max_tokens = (
             max_tokens if max_tokens is not None else chat_config.max_tokens
         )
@@ -1901,7 +1949,9 @@ def _start_acp_step_thread(
     # Propagate request-scoped ContextVars (model, config, tools) into the ACP
     # worker thread; hook/session vars are then set explicitly in that thread.
     ctx = contextvars.copy_context()
-    t = threading.Thread(target=ctx.run, args=(_run,), daemon=True)
+    t = threading.Thread(
+        target=ctx.run, args=(_run_with_fresh_loaded_files, _run), daemon=True
+    )
     t.start()
     return True
 
@@ -3759,7 +3809,9 @@ def start_tool_execution(
 
     worker, release_writer = _pin_writer_worker(session, execute_with_private_shell)
     try:
-        thread = threading.Thread(target=ctx.run, args=(worker,))
+        thread = threading.Thread(
+            target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
+        )
         thread.daemon = True
         thread.start()
     except Exception:
@@ -3774,6 +3826,18 @@ def start_tool_execution(
                     session.generating_since = None
         raise
     return thread
+
+
+def _run_with_fresh_loaded_files(worker: "Callable[[], None]") -> None:
+    """Run a step with no inherited agent-file dedup set.
+
+    ``copy_context()`` copies the ContextVar binding, not the set behind it, so
+    a set bound earlier on a pooled request thread would be shared with this
+    step. Starting from None makes the hooks derive the set from this
+    conversation's own log.
+    """
+    _loaded_agent_files_var.set(None)
+    worker()
 
 
 def _pin_writer_worker(
@@ -3963,7 +4027,9 @@ def _start_step_thread(
     ctx = contextvars.copy_context() if inherit_context else contextvars.Context()
     worker, release_writer = _pin_writer_worker(session, step_thread)
     try:
-        thread = threading.Thread(target=ctx.run, args=(worker,))
+        thread = threading.Thread(
+            target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
+        )
         thread.daemon = True
         thread.start()
     except Exception:

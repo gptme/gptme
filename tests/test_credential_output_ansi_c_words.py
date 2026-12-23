@@ -2,9 +2,9 @@
 
 import pytest
 
-from gptme.hooks._credential_output import credential_output_reason
-from gptme.hooks._credential_words import _split_words
-from gptme.tools.shell import _parse_bash
+from gptme.guards._bash_parse import _parse_bash
+from gptme.guards._credential_output import credential_output_reason
+from gptme.guards._credential_words import _split_words
 
 
 @pytest.mark.parametrize(

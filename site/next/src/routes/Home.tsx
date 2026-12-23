@@ -1,6 +1,6 @@
 import { HistoryFilm } from "../components/HistoryFilm";
 import { CheckIcon, CopyIcon } from "../components/icons";
-import { PromptScroller } from "../components/PromptScroller";
+import { Scrollback } from "../components/Scrollback";
 import { cn, eyebrow, wrap } from "../lib/cn";
 import { links } from "../lib/links";
 import type { SiteStats } from "../lib/stats";
@@ -116,8 +116,8 @@ function Hero() {
           An AI agent that lives in your terminal.
         </h1>
         <p className="m-0 max-w-[600px] text-xl leading-[1.6] text-ink-2 [text-wrap:pretty] max-sm:text-[17px] max-sm:leading-[1.6]">
-          One agent you run yourself, extend with your own tools, and can leave running on its own. Anywhere a terminal
-          runs — laptop, ssh, tmux, headless servers, CI — on any model, including local ones.
+          Work with it in the terminal, or give it a memory, a task list and a schedule, and let it keep going on its
+          own. You run it yourself, on your laptop or a server, with any model, including local ones.
         </p>
         <div className="flex flex-col gap-[10px] max-sm:gap-3">
           <div className="flex flex-wrap items-center gap-3 max-sm:gap-x-[10px]">
@@ -146,13 +146,15 @@ function Hero() {
               Get started
             </a>
             <a
-              href={links.docs}
+              href="#agents"
               className="inline-flex items-center justify-center whitespace-nowrap rounded-md border border-border bg-surface px-5 py-[14px] text-base font-medium text-ink hover:border-muted hover:text-ink max-sm:min-h-12 max-sm:flex-1 max-sm:px-3 max-sm:py-0"
             >
-              Read the docs
+              Create an agent
             </a>
           </div>
-          <span className="font-mono text-[13px] text-muted-text max-sm:text-xs">or: uv tool install gptme</span>
+          <span className="font-mono text-[13px] text-muted-text max-sm:text-xs">
+            or: uv tool install gptme · <a href={links.downloads}>get the desktop app</a>
+          </span>
           <span className="sr-only" id="copy-status" role="status" aria-live="polite" />
         </div>
       </div>
@@ -203,20 +205,19 @@ function Hero() {
   );
 }
 
-/** Ported from the gptme.ai landing hero — see PromptScroller. */
-function PromptSamples() {
+function Examples() {
   return (
-    <section className={cn(wrap, "pb-22 max-md:pb-16 max-sm:pb-12")} aria-labelledby="prompts-title">
+    <section className={cn(wrap, "py-22 max-md:py-16 max-sm:py-12")} aria-labelledby="examples-title">
       <div className="mb-7 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 max-sm:mb-5 max-sm:flex-col max-sm:items-start max-sm:gap-3">
         <h2
-          id="prompts-title"
+          id="examples-title"
           className="m-0 text-[26px] font-semibold leading-[1.25] tracking-heading text-heading max-sm:text-[21px]"
         >
-          Anything a terminal can do, in one line.
+          Ask for a fix, or hand it a goal.
         </h2>
-        <p className="m-0 text-base text-muted-text max-sm:text-[15px]">Illustrative prompts, not a fixed menu</p>
+        <p className="m-0 text-base text-muted-text max-sm:text-[15px]">Examples, with made-up replies</p>
       </div>
-      <PromptScroller />
+      <Scrollback />
     </section>
   );
 }
@@ -397,11 +398,28 @@ function Agents() {
   const traits: Array<[string, string]> = [
     ["A workspace it owns", "Git-tracked journal, tasks, knowledge and lessons. Its memory is a repo you can read."],
     ["Run loops", "systemd or launchd on a schedule, or triggered by events like a new issue or a failing build."],
-    ["It learns in writing", "Lessons it writes for itself get matched back into later sessions, so mistakes stick."],
+    ["It learns in writing", "Lessons it writes for itself get matched back into later sessions, so it repeats fewer mistakes."],
     ["More than one", "File leases, a message bus and work claims let several agents share a workspace without collisions."],
   ];
+  const kit: Array<{ name: string; href: string; desc: string }> = [
+    {
+      name: "gptme",
+      href: links.github,
+      desc: "The engine and the essential parts.",
+    },
+    {
+      name: "gptme-contrib",
+      href: links.contrib,
+      desc: "Tools, accessories and best practices.",
+    },
+    {
+      name: "gptme-agent-template",
+      href: links.agentTemplate,
+      desc: "A working agent, already assembled. Start here.",
+    },
+  ];
   return (
-    <section className="border-y border-border bg-surface" aria-labelledby="agents-title">
+    <section id="agents" className="border-y border-border bg-surface" aria-labelledby="agents-title">
       <div className={cn(wrap, "py-22 max-md:py-16 max-sm:py-12")}>
         <div
           className={cn(
@@ -410,12 +428,12 @@ function Agents() {
           )}
         >
           <div className="flex min-w-0 flex-col gap-5 max-sm:gap-[18px]">
-            <p className={eyebrow}>Beyond the prompt</p>
+            <p className={eyebrow}>Autonomous agents</p>
             <h2
               id="agents-title"
               className="m-0 text-[38px] font-semibold leading-[1.18] tracking-heading text-heading [text-wrap:balance] max-sm:text-[27px] max-sm:leading-[1.2]"
             >
-              Most of what gptme does, nobody is watching.
+              Raise an agent of your own.
             </h2>
             <p className="m-0 text-lg leading-[1.6] text-ink-2 [text-wrap:pretty] max-sm:text-base max-sm:leading-[1.6]">
               gptme is built to keep working when you close the laptop. One command turns it into a persistent agent
@@ -429,15 +447,23 @@ function Agents() {
                 </div>
               ))}
             </dl>
-            <a
-              href={links.agentTemplate}
-              className="text-base font-medium text-accent hover:text-accent-2-text max-sm:text-[15px]"
-            >
-              gptme-agent-template →
-            </a>
           </div>
           <AgentShell />
         </div>
+
+        <ul
+          aria-label="What an agent is built from"
+          className="m-0 mt-14 grid list-none grid-cols-3 gap-x-10 gap-y-6 border-t border-border p-0 pt-10 max-md:mt-10 max-md:grid-cols-1 max-md:pt-8 max-sm:mt-8 max-sm:gap-y-[18px] max-sm:pt-7"
+        >
+          {kit.map(({ name, href, desc }) => (
+            <li key={name} className="flex min-w-0 flex-col gap-1.5 max-sm:gap-1">
+              <a href={href} className="font-mono text-[17px] font-medium text-accent hover:text-accent-2-text max-sm:text-base">
+                {name}
+              </a>
+              <p className="m-0 text-[15px] leading-[1.55] text-ink-2 max-sm:text-[14.5px]">{desc}</p>
+            </li>
+          ))}
+        </ul>
 
         <div className="mt-14 grid grid-cols-[7fr_5fr] gap-16 border-t border-border pt-10 max-md:mt-10 max-md:grid-cols-1 max-md:gap-8 max-sm:mt-8 max-sm:gap-5 max-sm:pt-7">
           <div className="flex min-w-0 flex-col gap-[14px] max-sm:gap-[10px]">
@@ -459,8 +485,8 @@ function Agents() {
           </div>
           <dl className="m-0 grid grid-cols-2 gap-x-6 gap-y-5 self-start max-sm:gap-x-3">
             {[
-              ["5,800+", "merged public PRs"],
-              ["24/7", "since Sep 2025"],
+              ["8,000+", "merged public PRs"],
+              ["80%", "of gptme's commits since Oct 2025"],
             ].map(([value, label]) => (
               <div key={label} className="flex flex-col-reverse justify-end gap-1 max-sm:gap-0.5">
                 <dt className="text-[15px] leading-[1.4] text-muted-text max-sm:text-sm">{label}</dt>
@@ -713,9 +739,9 @@ export function Home({ stats }: { stats: SiteStats }) {
   return (
     <>
       <Hero />
-      <PromptSamples />
-      <SeeItWork />
       <Agents />
+      <Examples />
+      <SeeItWork />
       <Surfaces />
       <Models />
       <Ecosystem />

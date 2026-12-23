@@ -1,0 +1,93 @@
+"""Brace-delimited block resolution when the Python-oriented header scan miscounts (gptme#6160)."""
+
+from __future__ import annotations
+
+import pytest
+
+from gptme.tools.hashline_edit import _resolve_block_end
+
+
+@pytest.mark.parametrize(
+    ("content", "end"),
+    [
+        # gptme#6160: lifetime apostrophes miscount the header's brackets.
+        (
+            "fn first<'a>(x: &'a str) -> &'a str {\n    let y = x;\n    y\n}\n\nfn main() {}\n",
+            4,
+        ),
+        # gptme#6160: a `}` inside a `//` comment closes the count early.
+        ("function f() {\n    // done }\n    return 1;\n}\nafter();\n", 4),
+        # The fallback also follows `} else {` into the next clause.
+        (
+            "fn f<'a>(x: &'a str) {\n    a();\n} else {\n    b();\n}\nafter();\n",
+            5,
+        ),
+        # ... including one with a trailing comment, whose body must not stay behind.
+        (
+            "if (ready) {\n    // done }\n    a();\n} else { // fallback\n    b();\n}\nafter();\n",
+            6,
+        ),
+        # ... and a multi-line `} else if (` header.
+        (
+            "if (ready) {\n    // done }\n    a();\n} else if (\n    other\n) {\n    b();\n}\nafter();\n",
+            8,
+        ),
+        # The header's own `}` was found by the scan: a same-indent `}` after it
+        # closes an enclosing scope (unindented C++ namespace / extern "C").
+        ("void f() {\n  x();\n}\n}\n", 3),
+        # ... also when the closing brace follows a statement on its line.
+        ("void f() {\n  work(); }\n}\n", 2),
+        # ... or is followed by punctuation (`};`).
+        ("struct S {\n  int x;\n};\n}\n", 3),
+        # A `//` comment on the closing line must not open a phantom bracket.
+        ("fn f<'a>(x: &'a str) {\n    use_x(x);\n} // (\nfn main() {}\n", 3),
+        # A `}` inside a `/* */` comment is not the header's own closing brace.
+        ("function f() {\n    /* } */\n    return 1;\n}\nafter();\n", 4),
+        # `//` inside a string in a continuation header must not cut the line.
+        (
+            'if (ready) {\n    // done }\n    a();\n} else if (url.startsWith("https://")) {\n    b();\n}\nafter();\n',
+            6,
+        ),
+        # A balanced `{ ... }` on a body line that the scan miscounts
+        # (`'a>(&'` reads as a string) is not the header's closing brace.
+        (
+            "impl Foo {\n    fn get<'a>(&'a self) -> &'a str { self.s }\n    fn other() {}\n}\nafter();\n",
+            4,
+        ),
+        # A `)` inside a single-quoted JS string in the `else if` header
+        # must not close the clause early (greptile on gptme#6764).
+        (
+            "if (ready) {\n    // done }\n    a();\n} else if (s === 'done)') {\n    b();\n}\nafter();\n",
+            6,
+        ),
+        # Paired lifetimes on a balanced one-line method (greptile on gptme#6764):
+        # stripping `'a>(&'` would keep the `)` and read the line as the impl's end.
+        (
+            "impl Foo {\n    fn pair<'a>(&'a self) -> Pair<'a, 'a> { Pair(self.s, self.s) }\n    fn other() {}\n}\nafter();\n",
+            4,
+        ),
+        # An inner block's closing line with a commented `}` is not the header's
+        # own brace: the same-indent `}` below it must still be absorbed.
+        (
+            "void f() {\n  if (x) {\n    y();\n  } // done }\n  z();\n}\nafter();\n",
+            6,
+        ),
+        # A trailing `//` comment on the header must not hide its `{`.
+        ("fn f<'a>(x: &'a str) { // entry\n    use_x(x);\n}\nfn main() {}\n", 3),
+        # `//` inside a single-quoted string in the header must not hide its `{`.
+        (
+            "if (url.startsWith('https://')) {\n  // done }\n  a();\n}\nafter();\n",
+            4,
+        ),
+        # A bare `)` line from a Rust multi-line header lowers the count to 0 but
+        # closes no brace: the `impl`'s own `}` is still part of the block.
+        (
+            "impl Foo {\n    fn get<'a>(\n        &'a self,\n    ) -> &'a str\n    {\n        self.s\n    }\n}\nafter();\n",
+            8,
+        ),
+        # A `'{'` char literal is not a brace: the stray `}` below is not the header's.
+        ("void f() {\n  char c = '{';\n}\n}\nafter();\n", 3),
+    ],
+)
+def test_brace_block_survives_miscounted_header(content: str, end: int):
+    assert _resolve_block_end(content.splitlines(), 1) == end

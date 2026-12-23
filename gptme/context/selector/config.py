@@ -36,6 +36,45 @@ class ContextSelectorConfig:
     file_mention_weight: float = 2.0
     file_recency_weight: float = 1.0
 
+    def __post_init__(self) -> None:
+        """Reject values that would bypass a cap or crash at selection time.
+
+        Errors start with the dotted TOML key so config loaders can name it.
+        """
+
+        def fail(key: str, expected: str) -> None:
+            raise ValueError(
+                f"context.selector.{key} must be {expected}, got {getattr(self, key)!r}"
+            )
+
+        if self.strategy not in ("rule", "llm", "hybrid"):
+            fail("strategy", '"rule", "llm" or "hybrid"')
+        if not isinstance(self.llm_model, str):
+            fail("llm_model", "a string")
+        # A negative cap is a negative slice, which keeps nearly everything.
+        for key in ("max_candidates", "max_selected"):
+            value = getattr(self, key)
+            if type(value) is not int or value < 0:
+                fail(key, "a non-negative integer")
+        for key in ("max_tokens", "max_input_bytes", "max_provider_requests"):
+            value = getattr(self, key)
+            if value is not None and (type(value) is not int or value <= 0):
+                fail(key, "a positive integer")
+        boost = self.lesson_priority_boost
+        if not isinstance(boost, dict) or not all(
+            type(value) in (int, float) for value in boost.values()
+        ):
+            fail("lesson_priority_boost", "a table of numbers")
+        # Half-configured bounds would fail every LLM call, and HybridSelector
+        # swallows that ValueError, so reject them here.
+        if (self.max_input_bytes is None) != (self.max_provider_requests is None):
+            raise ValueError(
+                "context.selector.max_input_bytes and max_provider_requests "
+                "must be set together"
+            )
+        if self.max_input_bytes is not None and self.max_tokens is None:
+            fail("max_tokens", "set when request bounds are configured")
+
     @classmethod
     def from_dict(cls, config_dict: dict[str, Any]) -> "ContextSelectorConfig":
         """Create config from dictionary (typically from gptme.toml)."""

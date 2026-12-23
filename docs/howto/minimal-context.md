@@ -66,8 +66,8 @@ gptme --context cmd "summarize the current repo status"
 
 ### 4. Skip workspace context entirely with `--no-workspace`
 
-Use `--no-workspace` to skip all project-specific context (prompt files **and**
-`context_cmd` output) in a single flag. Tools and the core assistant prompt are
+Use `--no-workspace` to skip all project-specific context (prompt files,
+`context_cmd` output, and the dirty-tree diff) in a single flag. Tools and the core assistant prompt are
 still included — only the workspace layer is stripped:
 
 ```bash

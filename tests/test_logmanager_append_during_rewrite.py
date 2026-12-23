@@ -793,3 +793,43 @@ def test_append_right_after_replace_survives(
     saved = saved.append(Message("user", "d")).write_jsonl(path, append=True)
     saved.replace(messages=saved.messages[1:]).write_jsonl(path, append=True)
     assert "late" in _contents(Log.read_jsonl(path))
+
+
+def test_rewrite_keeps_append_between_tail_read_and_replace(tmp_path: Path) -> None:
+    """gptme#6123: the rewrite path must keep an append landing after the tail read.
+
+    The persisted prefix is edited, so the unsaved suffix cannot simply be
+    appended. Another writer's tail is already on disk, and a third append lands
+    right after ``_concurrent_tail`` reads it. The drift check before
+    ``os.replace`` has to notice that and merge again instead of replacing the
+    file with a copy that omits the late line.
+    """
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt"), Message("assistant", "a1")]).write_jsonl(
+        path, append=True
+    )
+    Log.read_jsonl(path).append(Message("user", "resume")).write_jsonl(
+        path, append=True
+    )
+    stale = stale.pop().append(Message("assistant", "a1-edited"))
+
+    real_read = Log.read_jsonl
+    armed = True
+
+    def read_then_inject(file: Path, limit: int | None = None) -> Log:
+        nonlocal armed
+        log = real_read(file, limit)
+        if armed and Path(file).resolve() == path.resolve():
+            armed = False
+            real_read(file).append(Message("user", "injected")).write_jsonl(
+                file, append=True
+            )
+        return log
+
+    with patch.object(Log, "read_jsonl", side_effect=read_then_inject):
+        saved = stale.write_jsonl(path, append=True)
+    assert not armed
+
+    disk = real_read(path)
+    assert _contents(disk) == ["prompt", "a1-edited", "resume", "injected"]
+    assert _contents(saved) == _contents(disk)
