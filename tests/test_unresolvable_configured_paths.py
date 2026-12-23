@@ -356,7 +356,7 @@ def test_unreadable_component_dir_keeps_readable_plugins_and_is_not_cached(
         first = discover_plugins([configured])
         assert first, "readable plugins must survive an unreadable hooks/ dir"
         modules = {m for p in first for m in p.tool_modules}
-        assert any(m.endswith("tools.my_tool") or m == "other" for m in modules)
+        assert any(m.endswith("tools.my_tool") for m in modules)
         assert not any(p.hook_modules for p in first)
         if layout != "child":
             assert "good" in modules
