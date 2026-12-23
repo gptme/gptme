@@ -60,6 +60,17 @@ def _unescape_double_quotes(node: "Node") -> bytes:
     return text
 
 
+def argument_word(node: "Node") -> str:
+    """The first word of `node`'s source, read as `_split_words` reads it.
+
+    Callers that key a table by an argument's raw text and look it up with a
+    word from `_split_words` need both spelled alike: plain `shlex.split` keeps
+    the backslash in `".e\\<newline>nv"` that `_split_words` drops. Raises
+    `ValueError`/`IndexError` as `shlex.split(...)[0]` does.
+    """
+    return shlex.split(_unescape_double_quotes(node).decode())[0]
+
+
 def _words(node: "Node") -> list[str]:
     """Read literal argv after leading assignment nodes, preserving quoted args."""
     return _split_words(node) or []

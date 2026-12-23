@@ -1875,3 +1875,31 @@ def test_unsplittable_reader_command_fails_closed(
 
 def test_splittable_ansi_c_word_is_not_refused(secret_tree: Path) -> None:
     assert _find_secret_path_in_cmd("cat README.md $'a\\tb'") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Bash drops the backslash-newline inside double quotes: this reads .env.
+        'cat ".e\\\nnv"',
+        'head -n1 ".en\\\nv"',
+        'grep OPENROUTER ".e\\\nnv"',
+        'rg OPENROUTER ".e\\\nnv"',
+    ],
+)
+def test_double_quoted_line_continuation_still_reaches_secret(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command) is not None
+
+
+@pytest.mark.parametrize("tool", ["rg TOKEN", "grep -r TOKEN"])
+def test_double_quoted_escaped_dollar_searches_literal_directory(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    # `"\$SCAN"` is the literal directory `$SCAN`, whatever $SCAN expands to.
+    (secret_tree / "public").mkdir()
+    (secret_tree / "$SCAN").mkdir()
+    (secret_tree / "$SCAN" / "prod.env").write_text("TOKEN=synthetic\n")
+    monkeypatch.setenv("SCAN", "public")
+    assert _find_secret_path_in_cmd(f'{tool} "\\$SCAN"') is not None
