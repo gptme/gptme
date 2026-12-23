@@ -22,6 +22,7 @@ from playwright.sync_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 
+from ..util.install import get_extras_install_command
 from ..util.workspace import current_workspace
 from ._browser_format import format_snapshot as _format_snapshot
 from ._browser_thread import (
@@ -1550,6 +1551,7 @@ def html_to_markdown(html: str) -> str:
         from ._browser_markdown import convert
     except ImportError as e:
         raise RuntimeError(
-            f"{e}. It belongs to gptme's browser extra: install gptme[browser]."
+            f"{e}. It belongs to gptme's browser extra. Install it with: "
+            + get_extras_install_command("browser")
         ) from e
     return convert(html)

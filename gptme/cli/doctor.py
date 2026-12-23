@@ -1558,6 +1558,17 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
     if not importlib.util.find_spec("playwright"):
         return results
 
+    # `pip install -U gptme` does not install what an extra has gained since.
+    if not importlib.util.find_spec("markdownify"):
+        results.append(
+            CheckResult(
+                name="Browser: markdownify",
+                status=CheckStatus.WARNING,
+                message="Not installed, so web pages can't be read",
+                fix_hint=get_extras_install_command("browser"),
+            )
+        )
+
     # Check if browsers are installed by looking at the standard cache directory
     # Playwright stores browsers in PLAYWRIGHT_BROWSERS_PATH or a platform-specific default
     browsers_path = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")

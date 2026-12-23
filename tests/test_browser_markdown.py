@@ -74,13 +74,13 @@ def test_code_in_a_table_keeps_its_lines():
 
 
 def test_tables_nested_deeply_are_walked_once(monkeypatch):
-    from bs4 import BeautifulSoup
+    from bs4 import BeautifulSoup, Tag
 
     from gptme.tools import _browser_markdown
 
     depth = 2000
     soup = BeautifulSoup("<table><tr><td>" * depth + "x", "html.parser")
-    monkeypatch.setattr(BeautifulSoup, "select", None)  # searches below every table
+    monkeypatch.setattr(Tag, "select", None)  # searches below every table
     _browser_markdown._unwrap_layout_tables(soup)
     assert len(soup.find_all("table")) == 1  # the innermost holds no table
 
@@ -99,5 +99,5 @@ def test_needs_no_installed_programs(monkeypatch):
 def test_missing_package_says_what_to_install(monkeypatch):
     monkeypatch.delitem(sys.modules, "gptme.tools._browser_markdown", raising=False)
     monkeypatch.setitem(sys.modules, "markdownify", None)
-    with pytest.raises(RuntimeError, match=r"install gptme\[browser\]"):
+    with pytest.raises(RuntimeError, match=r"Install it with: .*gptme\[browser\]"):
         html_to_markdown("<h1>Works</h1>")
