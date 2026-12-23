@@ -256,6 +256,101 @@ describe('live events while switching branches (gptme#6800)', () => {
     }
   });
 
+  // The 409 backoff sleep and a parked step have no live-write marker, so the
+  // user may browse a backup branch there. The Retry turn check must then read
+  // main's log, not the backup's (which would throw "Conversation has moved on").
+  describe('Retry of a saved prompt while a backup branch is browsed', () => {
+    // The store mutates messages in place, so every test gets a fresh copy.
+    const makeFailedPrompt = (): Message => ({
+      ...m('user', 'retry me', '2026-01-01T00:00:08Z'),
+      _status: 'failed',
+      _retry: { persistence: 'saved', options: {} },
+    });
+    let U: Message;
+    const busy = () => new ApiClientError('busy', 409);
+
+    beforeEach(() => {
+      U = makeFailedPrompt();
+      initConversation('c1', {
+        id: 'c1',
+        name: 'c1',
+        log: [A, B, U],
+        logfile: 'c1',
+        branches: { main: [A, B, U], backup: [A, X] },
+        workspace: '.',
+      });
+    });
+
+    it('retries after the 409 backoff instead of withholding the Retry', async () => {
+      const { hook } = await render();
+      client.step = jest.fn().mockRejectedValueOnce(busy()).mockResolvedValue(undefined);
+      jest.useFakeTimers();
+      try {
+        let retry!: Promise<void>;
+        act(() => {
+          retry = hook.result.current.retryMessage(U);
+        });
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(0);
+        });
+        expect(client.step).toHaveBeenCalledTimes(1);
+        // Mid-backoff: nothing is in flight, so browsing is allowed.
+        act(() => hook.result.current.switchBranch('backup'));
+        expect(conv().currentBranch.get()).toBe('backup');
+
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(300);
+          await retry;
+        });
+        expect(client.step).toHaveBeenCalledTimes(2);
+        expect(conv().currentBranch.get()).toBe('main');
+        expect(
+          conv()
+            .data.log.get()
+            .find((x) => x.timestamp === U.timestamp)?._status
+        ).toBe('sent');
+        expect(mockToast).not.toHaveBeenCalledWith(
+          expect.objectContaining({ title: 'Retry withheld' })
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('fires a parked Retry step from step_complete instead of withholding it', async () => {
+      const { hook, events } = await render();
+      client.step = jest.fn();
+      for (let i = 0; i < 5; i++) client.step.mockRejectedValueOnce(busy());
+      client.step.mockResolvedValue(undefined);
+      jest.useFakeTimers();
+      try {
+        let retry!: Promise<void>;
+        act(() => {
+          retry = hook.result.current.retryMessage(U);
+        });
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(4000);
+          await retry;
+        });
+        expect(client.step).toHaveBeenCalledTimes(5);
+        act(() => hook.result.current.switchBranch('backup'));
+        expect(conv().currentBranch.get()).toBe('backup');
+
+        await act(async () => {
+          events.onStepComplete();
+          await jest.advanceTimersByTimeAsync(0);
+        });
+        expect(client.step).toHaveBeenCalledTimes(6);
+        expect(conv().currentBranch.get()).toBe('main');
+        expect(mockToast).not.toHaveBeenCalledWith(
+          expect.objectContaining({ title: 'Retry withheld' })
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+  });
+
   it('switching back to main is always allowed while live writes are in flight', async () => {
     await render();
     setCurrentBranch('c1', 'backup');

@@ -1259,6 +1259,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   ) => {
     const resumingSavedMessage = messageSent;
     const checkRetryTurn = () => {
+      showMainForLiveEvent(conversationId); // validate main's log, not a backup browsed during 409 backoff or a parked step
       // step() always uses current history, not the message selected for Retry.
       // Never truncate newer turns or silently answer them with older settings.
       const log = conversation$?.data.log.get() ?? [];
@@ -1404,7 +1405,6 @@ export function useConversation(conversationId: string, serverId?: string) {
                 checkRetryTurn();
               } catch (error) {
                 const description = (error as Error).message;
-                showMainForLiveEvent(conversationId);
                 setMessageStatus(conversationId, userMessage.timestamp!, 'failed', description);
                 toast({ variant: 'destructive', title: 'Retry withheld', description });
                 return Promise.resolve();
