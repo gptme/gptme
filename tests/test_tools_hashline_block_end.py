@@ -118,6 +118,10 @@ from gptme.tools.hashline_edit import _resolve_block_end
         # ... even when a later `*/` glob could close it (unindented, so the
         # indentation fallback cannot hide the miscount).
         ("list_root() {\nprintf '%s\\n' /*\n}\n}\nprintf '%s\\n' */\n", 3),
+        # ... including a word ending in `}`, `~` or a digit (review of #6924).
+        ("list_root() {\nrm -f ${dir}/*\n}\n}\nprintf '%s\\n' */\n", 3),
+        ("list_root() {\nrm -f ~/*\n}\n}\nprintf '%s\\n' */\n", 3),
+        ("list_root() {\nrm -f tmp1/*\n}\n}\nprintf '%s\\n' */\n", 3),
         # A multi-line comment after code still opens after `;` and spaces.
         ("void f() {\n  work(); /*\n   * }\n   */\n}\nafter();\n", 5),
         # ... and after an operator or a number, with spaces (review of #6924).

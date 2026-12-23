@@ -399,14 +399,17 @@ _RE_C_SPAN_NOISE = re.compile(
     r"|`(?:\\.|[^`\\\n])*`"  # single-line template literal
     r"|//.*"  # line comment
     r"|/\*.*?\*/"  # single-line block comment
-    # Multi-line block comment. The opener must start its line or follow code
-    # that cannot end a shell argument (spaces allowed between): one of
-    # `{;(),=`, an operator (`+ & | ? : } ] ! < > ^ % ~`), a number, or `return`/`else`.
-    # Shell globs such as `dir/*`, `${dir}/*` or an argument `ls /*` do not
-    # start one, even when a later line holds a `*/` glob. Lexically a shell word
-    # and a C identifier look alike, so a comment after one (`int x /*`) is the
-    # price of that guard.
-    r"|(?:(?<![^\n{;(),=+&|?:}\]!<>^%~0-9])|(?<=\breturn)|(?<=\belse))[ \t]*/\*(?s:.*?)\*/"
+    # Multi-line block comment. The opener must start its line or follow one of
+    # `{;(),=` (spaces optional between). After an operator (`+ & | ? : } ] ! < > ^ % ~`),
+    # a number, or `return`/`else` it needs at least one space or tab before it, because
+    # those same characters end shell words: `${dir}/*`, `~/*` and `tmp1/*` are globs,
+    # while `x = a + /*` is a comment. Shell globs such as `dir/*` or `ls /*` do not
+    # start one, even when a later line holds a `*/` glob. Lexically a shell word and
+    # a C identifier look alike, so a comment after an identifier (`int x /*`) and an
+    # argument after a number (`du -d 1 /*`) are the price of that guard.
+    r"|(?:(?<![^\n{;(),=])[ \t]*"
+    r"|(?:(?<=[+&|?:}\]!<>^%~0-9])|(?<=\breturn)|(?<=\belse))[ \t]+)"
+    r"/\*(?s:.*?)\*/"
 )
 
 
