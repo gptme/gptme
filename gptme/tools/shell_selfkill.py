@@ -296,8 +296,12 @@ def _join_words(left: str, right: str) -> str:
     """Two word nodes that bash reads as one word (``k\\<newline>ill``)."""
     joined = _Word(left + right)
     if len(_spellings(left)) > 1 or len(_spellings(right)) > 1:
+        # Each join multiplies the spellings (`1$X\\<NL>1$X\\<NL>...` is 2**n),
+        # so the count is checked before the product is built.
+        if len(_spellings(left)) * len(_spellings(right)) > _BRACE_WORD_MAX:
+            raise _BraceOverflow
         joined.alternatives = tuple(
-            a + b for a in _spellings(left) for b in _spellings(right)
+            dict.fromkeys(a + b for a in _spellings(left) for b in _spellings(right))
         )[1:]
     return joined
 
@@ -524,6 +528,12 @@ def _peel_wrappers(
             if dropped not in seen_states:
                 seen_states.add(dropped)
                 pending.append((current[1:], seen))
+            # Not empty, it can be a wrapper (`SUDO=sudo`) that runs the `kill`
+            # binary: also read the word as one that forces it.
+            forced = (tuple(current[1:]), True, 0)
+            if forced not in seen_states:
+                seen_states.add(forced)
+                pending.append((current[1:], [*seen, (current[0], "env")]))
         names = (
             sorted({n for sp in _spellings(current[0]) for n in _wrapper_names(sp)})
             if current
@@ -1154,11 +1164,12 @@ def find_self_kill(cmd: str) -> str | None:
     protected: _Protected = functools.cache(protected_pids)
     try:
         return _find_self_kill_in(cmd, protected)
-    except _BraceOverflow:
+    except (_BraceOverflow, RecursionError):
         return (
-            "Not run: the brace expressions in this script expand to too many "
-            f"words (over {_BRACE_WORD_MAX} in one word or {_BRACE_TOTAL_MAX} in "
-            "one command), too many to check for a `kill` of gptme "
+            "Not run: the brace expressions, expansions or line continuations in "
+            f"this script make too many words (over {_BRACE_WORD_MAX} in one word "
+            f"or {_BRACE_TOTAL_MAX} in one command) or nest too deep, too many to "
+            "check for a `kill` of gptme "
             "itself. Split it into smaller expressions. No part of this script "
             "was run."
         )

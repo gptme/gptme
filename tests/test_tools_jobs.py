@@ -549,6 +549,47 @@ def test_other_kill_commands_run(script):
     bash.assert_called_once()
 
 
+def test_continuation_joined_expansion_words_are_capped():
+    """`1$X\\<NL>` words join into 2**n spellings; n=25 must not hang or run out of memory."""
+    import time
+
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        start = time.monotonic()
+        script = "echo " + "1$X\\\n" * 25 + "1 {a,b}"
+        assert "too many to check" in (find_self_kill(script) or "")
+        # A few joins stay under the cap and are still checked.
+        assert find_self_kill("echo 1$X\\\n1$X\\\n1 {a,b}") is None
+        assert find_self_kill("echo ok; kill 2 1$X\\\n1") is not None
+        assert time.monotonic() - start < 5
+
+
+def test_deeply_nested_substitution_is_refused_not_a_traceback():
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    script = "echo {a,b} " + "$(echo " * 1200 + ")" * 1200
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        assert "too many to check" in (find_self_kill(script) or "")
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        # `SUDO=sudo` makes this the procps binary, which reads `--signal 9`.
+        ("$SUDO kill -0 --signal 9 2", True),
+        ("sudo kill -0 --signal 9 2", True),
+        ("$SUDO kill -0 2", False),
+        ("$SUDO echo kill 2", False),
+    ],
+)
+def test_expansion_that_may_be_a_wrapper_reads_kill_as_binary(script, refused):
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        assert (find_self_kill(script) is not None) is refused
+
+
 def test_chained_glob_wrappers_are_not_enumerated():
     """Each `e[nx]*` names two wrappers; 30 of them must not make 2**30 readings."""
     import time
