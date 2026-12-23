@@ -1,41 +1,90 @@
 """Notice for configs written when ``[plugins] enabled = []`` meant "all"."""
 
+from __future__ import annotations
+
 import logging
-from pathlib import Path
-from typing import Any
+import os
+from functools import lru_cache
+from importlib.metadata import entry_points
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from .core import Config
 
 logger = logging.getLogger(__name__)
 
-# Config files already warned about, so reloads don't repeat the message
-_warned: set[Path] = set()
+# Files in which gptme, not the user, wrote ``enabled = []``: the project's by its
+# workspace, the user's under None.
+_generated: dict[Path | None, str] = {}
 
 
-def warn_legacy_empty_enabled(
-    config_file: Path, layers: list[tuple[str, dict[str, Any]]]
+def note_generated_empty_enabled(
+    workspace: Path | None, layers: list[tuple[str, dict[str, Any]]]
 ) -> None:
-    """Warn once per config file that an empty allowlist now loads no plugins.
+    """Remember the file if gptme wrote its empty allowlist.
 
     gptme <= 0.39 wrote ``paths = []`` and ``enabled = []`` into every new
-    config.toml, so those users would silently lose their plugins. ``enabled = []``
-    without ``paths`` was never generated: it is a deliberate "none".
-    ``gptme-agent create`` wrote the same pair into project ``gptme.toml`` files.
+    config.toml, and ``gptme-agent create`` into project ``gptme.toml`` files.
+    ``enabled = []`` without ``paths`` was never generated: it is a deliberate "none".
 
     ``layers`` are the ``(name, contents)`` config files, lowest precedence first.
     Only the file that decides ``enabled`` counts, not the merged result.
     """
-    if config_file in _warned:
-        return
+    _generated.pop(workspace, None)
     for source, doc in reversed(layers):
         plugins = doc.get("plugins")
         if not isinstance(plugins, dict) or "enabled" not in plugins:
             continue
         if plugins["enabled"] == [] and "paths" in plugins:
-            _warned.add(config_file)
-            logger.warning(
-                f"When trusted, this file enables no plugins on its own: {source} has "
-                "plugins.enabled = [], which now means none (it used to mean all). "
-                "Other config scopes may still enable plugins; an unapproved project "
-                "list is ignored. Remove the `enabled` line to request all plugins, "
-                "or remove `paths` to keep this empty list and hide this warning."
-            )
+            _generated[workspace] = source
         return
+
+
+def _plugins_kept_out(config: Config) -> list[str]:
+    """What an empty allowlist keeps from loading, without importing any of it."""
+    from ..util import path_with_tilde
+
+    paths, _ = config.get_plugin_config()
+    names = [str(path_with_tilde(path)) for path in paths if os.path.isdir(path)]
+    settings = {*config.user.plugin, *(config.project.plugin if config.project else ())}
+    for group in ("gptme.plugins", "gptme.providers"):
+        for ep in entry_points(group=group):
+            # gptme's own plugins do nothing until they are switched on.
+            if ep.dist is not None and ep.dist.name == "gptme":
+                switch = os.environ.get(f"GPTME_{ep.name.upper()}")
+                if ep.name not in settings and not switch:
+                    continue
+            names.append(ep.name)
+    return list(dict.fromkeys(names))
+
+
+def warn_plugins_kept_out(config: Config) -> None:
+    """Name the plugins that don't load because gptme once wrote an empty allowlist.
+
+    Says nothing when no plugin is affected, or when someone chose "none" themselves.
+    """
+    if not config.plugins_disabled():
+        return
+    files = []
+    if config.user.plugins.enabled == []:
+        files.append(_generated.get(None))
+    if config.project and config.project.plugins.enabled == []:
+        files.append(_generated.get(config.project._workspace))
+    if None in files:
+        return
+    if names := _plugins_kept_out(config):
+        _warn_once(", ".join(names), " and ".join(map(str, files)))
+
+
+@lru_cache
+def _warn_once(names: str, files: str) -> None:
+    """The CLI initializes plugins twice, before and after the trust check."""
+    logger.warning(
+        "Plugins not loaded: %s. `enabled = []` under [plugins] used to load all "
+        "plugins and now loads none. An older gptme wrote that line into %s. Remove it "
+        "to load them, or remove `paths` to keep them off without this message.",
+        names,
+        files,
+    )

@@ -19,6 +19,7 @@ from gptme.config import (
     set_config,
 )
 from gptme.config.user import load_user_config
+from gptme.init import _init_plugins
 from gptme.plugins import (
     _enabled_matcher,
     _plugin_cache,
@@ -174,84 +175,147 @@ def test_layers_union_declared_allowlists(user, project, expected):
     assert cfg.plugins_disabled() is (expected == [])
 
 
+@pytest.fixture
+def notice(env, monkeypatch, caplog):
+    """Start gptme's plugins; returns the notice about those that stay off, if any.
+
+    ``notice.installed`` holds the installed plugins as ``(package, name)``.
+    """
+    monkeypatch.setattr(_plugins_migration, "_generated", {})
+    monkeypatch.setattr("gptme.plugins.discover_all_plugins", lambda **_: [])
+    for name in ("GPTME_AUTO_SNAPSHOTS", "GPTME_AW_WATCHER_AGENT"):
+        monkeypatch.delenv(name, raising=False)
+
+    def _installed(group):
+        return [
+            SimpleNamespace(name=name, dist=SimpleNamespace(name=package))
+            for package, name in start.installed
+            if group
+            == ("gptme.providers" if "provider" in package else "gptme.plugins")
+        ]
+
+    monkeypatch.setattr(_plugins_migration, "entry_points", _installed)
+
+    def start() -> str:
+        env.load()
+        caplog.clear()
+        _plugins_migration._warn_once.cache_clear()
+        with caplog.at_level("WARNING", logger=_plugins_migration.__name__):
+            _init_plugins()
+            _init_plugins()  # like the CLI, before and after the trust check
+        return "\n".join(m for m in caplog.messages if "Plugins not loaded" in m)
+
+    start.installed = [("gptme", "auto_snapshots"), ("gptme-tts", "tts")]
+    return start
+
+
+GENERATED = "[plugins]\npaths = []\nenabled = []\n"  # by gptme <= 0.39
+
+
 @pytest.mark.parametrize(
     ("body", "warns"),
     [
-        ("paths = []\nenabled = []\n", True),  # written by gptme <= 0.39
-        ('paths = ["~/plugins"]\nenabled = []\n', True),
-        ("enabled = []\n", False),  # deliberate "none"
-        ("paths = []\n", False),
-        ('paths = []\nenabled = ["a"]\n', False),
+        (GENERATED, True),
+        ("[plugins]\nenabled = []\n", False),  # deliberate "none"
+        ("[plugins]\npaths = []\n", False),
+        ('[plugins]\npaths = []\nenabled = ["a"]\n', False),
+        ("", False),
     ],
 )
-def test_legacy_generated_empty_enabled_warns_once(env, caplog, body, warns):
-    _plugins_migration._warned.clear()
-    env.user_cfg.write_text("[plugins]\n" + body)
-    with caplog.at_level("WARNING", logger="gptme.config._plugins_migration"):
-        load_user_config(str(env.user_cfg))
-        load_user_config(str(env.user_cfg))
-    hits = [r for r in caplog.records if "enables no plugins" in r.getMessage()]
-    assert len(hits) == (1 if warns else 0)
+def test_generated_empty_enabled_names_what_is_not_loaded(env, notice, body, warns):
+    env.user_cfg.write_text(body)
+    said = notice()
+    assert said.count("Plugins not loaded: tts.") == (1 if warns else 0)
+    assert (str(env.user_cfg) in said) is warns
+    env.user_cfg.write_text("[plugins]\nenabled = []\n")  # as the notice advises
+    assert notice() == ""
+
+
+def test_nothing_is_said_to_users_without_plugins(env, notice):
+    """gptme <= 0.39 wrote the two lines for everybody, few have plugins."""
+    env.user_cfg.write_text(GENERATED)
+    notice.installed = [("gptme", "auto_snapshots"), ("gptme", "aw_watcher_agent")]
+    assert notice() == ""
+
+
+@pytest.mark.parametrize("switched_on_by", ["user", "project", "environment"])
+def test_a_bundled_plugin_in_use_is_named(env, notice, monkeypatch, switched_on_by):
+    env.user_cfg.write_text(GENERATED)
+    notice.installed = [("gptme", "auto_snapshots"), ("gptme", "aw_watcher_agent")]
+    if switched_on_by == "user":
+        env.user_cfg.write_text(GENERATED + "[plugin.auto_snapshots]\n")
+    elif switched_on_by == "project":
+        (env.ws / "gptme.toml").write_text("[plugin.auto_snapshots]\n")
+    else:
+        monkeypatch.setenv("GPTME_AUTO_SNAPSHOTS", "1")
+    assert "Plugins not loaded: auto_snapshots." in notice()
+
+
+def test_plugin_folders_and_providers_are_named(env, notice):
+    env.write_user("enabled = []\n")
+    notice.installed = [("gptme-provider-minimax", "minimax")]
+    assert f"Plugins not loaded: {env.plugdir}, minimax." in notice()
+    env.user_cfg.write_text('[plugins]\npaths = ["/nowhere"]\nenabled = []\n')
+    assert "Plugins not loaded: minimax." in notice()
 
 
 @pytest.mark.parametrize("other", ["config.runtime.toml", "config.toml"])
-def test_deliberate_empty_enabled_is_quiet_with_other_layers(env, caplog, other):
+def test_deliberate_empty_enabled_is_quiet_with_other_layers(env, notice, other):
     """``paths`` from another layer must not make a deliberate "none" warn."""
-    _plugins_migration._warned.clear()
     env.user_cfg.write_text("")
     (env.user_cfg.parent / other).write_text("[plugins]\npaths = []\n")
     own = "config.local.toml" if other == "config.toml" else "config.toml"
     (env.user_cfg.parent / own).write_text("[plugins]\nenabled = []\n")
-    with caplog.at_level("WARNING", logger="gptme.config._plugins_migration"):
-        assert load_user_config(str(env.user_cfg)).plugins.enabled == []
-    assert "enables no plugins" not in caplog.text
+    assert notice() == ""
+    assert Config.from_workspace(env.ws).user.plugins.enabled == []
 
 
-def test_legacy_project_config_warns(env, caplog):
+@pytest.mark.parametrize("trusted", [True, False])
+@pytest.mark.parametrize(
+    ("user", "named"),
+    [
+        ("", ["project"]),
+        (GENERATED, ["user", "project"]),
+        ("[plugins]\nenabled = []\n", []),  # off on purpose, whatever the project says
+        ('[plugins]\nenabled = ["tts"]\n', []),
+    ],
+)
+def test_the_files_to_edit_are_named(env, notice, monkeypatch, user, named, trusted):
     """``gptme-agent create`` generated the same two lines in gptme.toml."""
-    _plugins_migration._warned.clear()
-    env.write_user("")
-    env.write_project("paths = []\nenabled = []\n")
-    with caplog.at_level("WARNING", logger="gptme.config._plugins_migration"):
-        env.load()
-        env.load()
-    hits = [m for m in caplog.messages if "enables no plugins" in m]
-    assert len(hits) == 1
-    assert "gptme.toml" in hits[0]
-    assert "When trusted" in hits[0]
-    assert "on its own" in hits[0]
-    assert "Other config scopes may still enable plugins" in hits[0]
-    assert "unapproved project list is ignored" in hits[0]
+    monkeypatch.setattr("gptme.config.trust._launcher_trusts_all", trusted)
+    env.user_cfg.write_text(user)
+    (env.ws / "gptme.toml").write_text(GENERATED)
+    said = notice()
+    files = {"user": env.user_cfg, "project": env.ws / "gptme.toml"}
+    if not trusted:
+        named = [name for name in named if name == "user"]
+    assert {name for name, file in files.items() if str(file) in said} == set(named)
+    assert bool(said) is bool(named)
 
 
 @pytest.mark.parametrize("directory", ["", ".github"])
 @pytest.mark.parametrize("local", [None, "deliberate", "generated", "all"])
-def test_project_warning_uses_deciding_file(env, caplog, directory, local):
+def test_project_notice_names_the_deciding_file(env, notice, directory, local):
     """Use the real loader: local settings must not be mistaken for main's."""
-    _plugins_migration._warned.clear()
+    env.write_user("")
     root = env.ws / directory
     root.mkdir(exist_ok=True)
     main = root / "gptme.toml"
     override = root / "gptme.local.toml"
-    main.write_text("[plugins]\npaths = []\nenabled = []\n")
+    main.write_text(GENERATED)
     if local is not None:
         override.write_text(
             {
                 "deliberate": "[plugins]\nenabled = []\n",
-                "generated": "[plugins]\npaths = []\nenabled = []\n",
+                "generated": GENERATED,
                 "all": '[plugins]\nenabled = ["a"]\n',
             }[local]
         )
-    with caplog.at_level("WARNING", logger="gptme.config._plugins_migration"):
-        env.load()
-        env.load()
-    hits = [m for m in caplog.messages if "enables no plugins" in m]
+    said = notice()
     if local in ("deliberate", "all"):
-        assert hits == []
+        assert said == ""
     else:
-        assert len(hits) == 1
-        source = override if local == "generated" else main
-        assert f"{source} has plugins.enabled" in hits[0]
+        assert f"into {override if local == 'generated' else main}." in said
 
 
 def test_new_agent_config_does_not_turn_plugins_off(env):

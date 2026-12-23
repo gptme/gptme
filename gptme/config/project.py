@@ -12,7 +12,7 @@ from pathlib import Path
 import tomlkit
 
 from ..util import path_with_tilde
-from ._plugins_migration import warn_legacy_empty_enabled
+from ._plugins_migration import note_generated_empty_enabled
 from .models import ProjectConfig, _disable_malformed_mcp_flags
 from .trust import withhold_untrusted
 from .user import InvalidConfigError, _merge_config_data, _read_config_text
@@ -163,5 +163,5 @@ def _get_project_config_cached(
     if local_text is not None:
         config_data = _merge_config_data(config_data, local_config_data)
 
-    warn_legacy_empty_enabled(config_path, layers)
+    note_generated_empty_enabled(workspace, layers)
     return ProjectConfig.from_dict(config_data, workspace=workspace)
