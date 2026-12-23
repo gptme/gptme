@@ -47,8 +47,28 @@ _MAX_DIGITS = 18
 _PATH_SHAPED = re.compile(r"[/~]|\$HOME|\$\{HOME\}|(?:^|[{,}])['\"\\]*\.(?!\.)")
 
 
+# Stands in for substitution syntax in the flattened scan (see secret_path.py),
+# so a list that runs through a substitution stays one word.
+SUBSTITUTION_MARK = "\x01"
+
+
 class _Unverifiable(Exception):
     """The word has a brace list that is not written out."""
+
+
+def _has_open_alternation(word: str) -> bool:
+    """True if ``word`` ends inside a brace list that already has a comma."""
+    depth = 0
+    comma = False
+    for atom in _ATOM.findall(word):
+        if atom == "{":
+            depth += 1
+        elif atom == "}" and depth:
+            depth -= 1
+            comma = comma and depth > 0
+        elif atom == "," and depth:
+            comma = True
+    return depth > 0 and comma
 
 
 def _expand_range(body: str, limit: int) -> list[str] | None:
@@ -136,7 +156,24 @@ def expand_braces(cmd: str) -> tuple[str, str | None]:
     def write_out(match: re.Match[str]) -> str:
         nonlocal remaining, unverifiable
         word = match.group()
-        if unverifiable or "{" not in word or "}" not in word:
+        if unverifiable or "{" not in word:
+            return word
+        if "}" not in word:
+            # Bash reads a list through a whole `$(...)`, but the word ends early
+            # here when the substitution has parens or quotes the pattern cannot
+            # follow (`$((1+(2*3)))`, `$(echo ")")`, a case pattern). An open
+            # list cut short by one is not written out, so refuse it if path-shaped.
+            if (
+                _PATH_SHAPED.search(word)
+                and _has_open_alternation(word)
+                and (
+                    "$(" in word
+                    or "`" in word
+                    or SUBSTITUTION_MARK in word
+                    or cmd[match.end() : match.end() + 1] in ("(", ")")
+                )
+            ):
+                unverifiable = word
             return word
         try:
             variants = _expand_word(word)

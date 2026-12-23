@@ -140,6 +140,15 @@ def test_refuses_expanded_link_to_secret(operand: str, linked: Path) -> None:
         "cat {,{a,b}}.env",
         "cat {a},}.env",
         "cat {,x}.env" + "{,}" * 10,
+        # A list that runs through a substitution bash reads whole but a regex
+        # cannot (nested or quoted parens, case patterns, arithmetic)
+        "cat ~/.{aws,$((1+(2*3)))}/config",
+        "cat ~/.{aws,$(echo $(echo $(echo x)))}/config",
+        'cat ~/.{aws,$(echo ")")}/config',
+        "cat ~/.{aws,$(echo '(')}/config",
+        "cat ~/.{aws,$(case a in a) echo y;; esac)}/config",
+        'echo "$(cat ~/.{aws,$((1+(2*3)))}/config)"',
+        "cat ~/.{aws,`echo x y`}/config",
         # Over budget
         f"cat ./dir/{{1..{MAX_BRACE_WORDS + 1}}}.txt",
         "cat ~/{a..z}{a..z}{a..z}/config",
@@ -180,6 +189,9 @@ def test_refuses_unverifiable_word(cmd: str, tmp_path: Path) -> None:
         "echo `uname -s`",
         'cat "$(printf %s config)"',
         'echo "$(echo ")")" ~/notes.{md,txt}',
+        'echo "$(echo (a,b))" ~/notes.md',
+        "cat src/{a,b}.py $((1+(2*3)))",
+        'echo "$(cat ./other.{md,txt})" ~/notes.md',
         # Quoted prose is not flattened unless a substitution is present
         'git commit -m "fix: handle {} and never commit .env files"',
         'gh pr comment 1 --body "use ${VAR} not ~/.aws/credentials directly"',

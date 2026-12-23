@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+from ._brace_expand import SUBSTITUTION_MARK, expand_braces
 from ._secret_reach import find_secret_reach
 
 RULE = "secret-path"
@@ -342,7 +343,7 @@ _SUBSTITUTION_SYNTAX = re.compile(r"""[`'"]|\$\(|\)""")
 
 
 def _without_substitution_syntax(cmd: str) -> str:
-    """Return ``cmd`` with quotes removed and backticks, ``$(`` and ``)`` blanked.
+    """Return ``cmd`` with quotes removed and backticks, ``$(`` and ``)`` marked.
 
     Quotes are dropped rather than replaced, so a quoted prefix stays joined to
     the rest of its word, as bash joins it: ``"$HOME"/.{a,b}/x`` stays one word.
@@ -352,12 +353,17 @@ def _without_substitution_syntax(cmd: str) -> str:
     one quoted word). Finding where a substitution really starts and ends means
     parsing shell quoting (``$'it\\'s'``, ``'x`'``, nested ``")"``), and each
     heuristic for that has been one spelling short of hiding a read. With the
-    syntax gone there is nothing left to misread: every body becomes plain words,
-    in one linear pass, and a misread can only add a finding. Only commands
-    with a brace list and a substitution get this: it removes quoting that other checks rely on.
+    syntax gone every body becomes plain words, in one linear pass, and a
+    misread can only add a finding. Only commands with a brace list and a
+    substitution get this: it removes quoting that other checks rely on.
+
+    The syntax becomes ``SUBSTITUTION_MARK``, not a space, so a list that runs
+    through a substitution (``~/.{aws,$(echo x)}/config``) is still seen as cut
+    short and refused, instead of splitting into words with no list left. The
+    mark is turned into a space again before the secret scan.
     """
     return _SUBSTITUTION_SYNTAX.sub(
-        lambda match: "" if match.group() in "'\"" else " ", cmd
+        lambda match: "" if match.group() in "'\"" else SUBSTITUTION_MARK, cmd
     )
 
 
@@ -373,8 +379,6 @@ def _find_secret_path_in_cmd(
     one can add a finding but never hide one. Command substitutions are scanned
     the same way, since their braces expand when bash runs them.
     """
-    from ._brace_expand import expand_braces
-
     if secret := _scan_secret_path(cmd, workspace, exempt):
         return secret
     expanded, unverifiable = expand_braces(cmd)
@@ -392,7 +396,9 @@ def _find_secret_path_in_cmd(
     if unverifiable:
         return unverifiable
     if flat_expanded != flat:
-        return _scan_secret_path(flat_expanded, workspace, exempt)
+        return _scan_secret_path(
+            flat_expanded.replace(SUBSTITUTION_MARK, " "), workspace, exempt
+        )
     # No brace list was hidden: `${VAR}` and quoted prose are not one, so the
     # command was already scanned as written.
     return None
