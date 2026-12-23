@@ -472,6 +472,63 @@ def test_second_workspace_discovery_does_not_redirect_first_workspace_tool_calls
     clients[0].close.assert_called_once()
 
 
+def test_replaced_client_is_never_reachable_by_the_previous_owner_while_closing(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Between publishing ws_b's client and closing ws_a's, ws_a must not reach it.
+
+    ``previous.close()`` can block on an in-flight call, so the registry entry and
+    its recorded owner have to change together before the close starts.
+    """
+    from gptme.tools.mcp_adapter import _call_mcp_tool_with_retry
+
+    ws_a = isolated_env / "ws_a"
+    ws_b = isolated_env / "ws_b"
+    for ws in (ws_a, ws_b):
+        ws.mkdir()
+        _write_project_toml(ws)
+
+    clients: list[MagicMock] = []
+
+    def fake_mcp_client(config=None, *args, **kwargs):
+        client = _make_fake_mcp_client("revokable_proj_mcp", config)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
+    _trust_workspace(ws_a)
+    _trust_workspace(ws_b)
+    cfg_a = Config.from_workspace(ws_a)
+    cfg_b = Config.from_workspace(ws_b)
+    set_config(cfg_a)
+    create_mcp_tools(cfg_a)
+
+    seen: list[object] = []
+
+    def call_as_ws_a_while_closing() -> None:
+        # The registry already holds ws_b's client when the close starts.
+        assert _mcp_clients["revokable_proj_mcp"] is clients[1]
+        set_config(cfg_a)
+        try:
+            _call_mcp_tool_with_retry(
+                "revokable_proj_mcp",
+                "ping",
+                {},
+                cfg_a,
+                max_retries=0,
+                clients=_mcp_clients,
+            )
+        except RuntimeError as e:
+            seen.append(e)
+
+    clients[0].close.side_effect = call_as_ws_a_while_closing
+    set_config(cfg_b)
+    create_mcp_tools(cfg_b)
+
+    assert len(seen) == 1 and "No MCP client found" in str(seen[0])
+    assert clients[1].call_tool.call_count == 0
+
+
 def test_rebuilding_tool_cache_reuses_live_project_mcp_client(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ):

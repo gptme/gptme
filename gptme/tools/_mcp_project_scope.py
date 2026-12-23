@@ -10,6 +10,7 @@ defines. User-configured servers are not recorded and stay visible everywhere.
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING, Any
 
 from gptme.config import get_config
@@ -21,6 +22,11 @@ if TYPE_CHECKING:
 
 # Server name -> workspace (or project ``.mcp.json`` directory) that defined it.
 _project_mcp_servers: dict[str, Path] = {}
+
+# Held while a client and its owner are published together, and while a tool
+# call checks that pair, so a reader never sees workspace B's client next to
+# workspace A's owner (or the reverse).
+publish_lock = threading.RLock()
 
 
 def _project_workspace(config: Config) -> Path | None:
@@ -69,6 +75,27 @@ def record_project_mcp_server(
         _project_mcp_servers[name] = owner
     else:
         _project_mcp_servers.pop(name, None)
+
+
+def publish_client(
+    clients: dict[str, Any],
+    name: str,
+    client: Any,
+    *,
+    record: tuple[Config, MCPConfig | None] | None,
+) -> Any:
+    """Store *client* and its owner together; return the client it replaced.
+
+    The caller closes the returned client afterwards: closing can block on an
+    in-flight call, and the registry must not pair the new client with the old
+    workspace's owner meanwhile.
+    """
+    with publish_lock:
+        previous = clients.get(name)
+        clients[name] = client
+        if record is not None:
+            record_project_mcp_server(record[0], name, record[1], None)
+    return previous
 
 
 def live_client_reusable(
@@ -138,15 +165,16 @@ def registry_client(
     by another workspace (or one the active config no longer authorizes) must
     not serve this session's tool calls.
     """
-    client = clients.get(server_name)
-    if client is None:
-        return None
-    if clients is config_clients and not project_server_visible(
-        server_name, dynamic=False
-    ):
-        return None
-    if clients is dynamic_clients and not project_server_visible(
-        server_name, dynamic=True
-    ):
-        return None
-    return client
+    with publish_lock:
+        client = clients.get(server_name)
+        if client is None:
+            return None
+        if clients is config_clients and not project_server_visible(
+            server_name, dynamic=False
+        ):
+            return None
+        if clients is dynamic_clients and not project_server_visible(
+            server_name, dynamic=True
+        ):
+            return None
+        return client

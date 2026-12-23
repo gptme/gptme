@@ -30,6 +30,7 @@ from ._mcp_project_scope import (
     _project_mcp_servers,
     live_client_reusable,
     project_server_visible,
+    publish_client,
     record_project_mcp_server,
     registry_client,
 )
@@ -561,8 +562,14 @@ def create_mcp_tools(
             tools, session = client.connect(server_config.name)
 
             # Store the client in the caller-selected registry for execution/restart.
-            previous = client_registry.get(server_config.name)
-            client_registry[server_config.name] = client
+            previous = publish_client(
+                client_registry,
+                server_config.name,
+                client,
+                record=(config, _mcp_layer_for_server(config, server_config.name)[0])
+                if client_registry is _mcp_clients
+                else None,
+            )
             if previous is not None and previous is not client:
                 # A same-named server from another workspace (or an edited
                 # definition) is being replaced: close it rather than orphan it.
@@ -579,8 +586,6 @@ def create_mcp_tools(
                 _config_server_tool_names[server_config.name] = [
                     spec.name for spec in server_specs
                 ]
-                layer, _ = _mcp_layer_for_server(config, server_config.name)
-                record_project_mcp_server(config, server_config.name, layer, None)
             tool_specs.extend(server_specs)
 
         except (Exception, asyncio.CancelledError) as e:
