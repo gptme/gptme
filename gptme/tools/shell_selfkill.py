@@ -718,11 +718,17 @@ def _skip_quoted(cmd: str, i: int) -> int:
         end = cmd.find("`", i + 1)
         return i if end < 0 else end + 1
     if ch == "$" and cmd[i + 1 : i + 2] in ("(", "{"):
-        close = ")" if cmd[i + 1] == "(" else "}"
-        j = i + 2
-        while j < len(cmd) and cmd[j] != close:
+        opener = cmd[i + 1]
+        close = ")" if opener == "(" else "}"
+        depth, j = 0, i + 2
+        # Count nesting: `$((1+1))` and `${X:-${Y}}` end at the matching bracket.
+        while j < len(cmd) and (cmd[j] != close or depth):
             k = _skip_quoted(cmd, j)
-            j = k if k != j else j + 1
+            if k != j:
+                j = k
+                continue
+            depth += (cmd[j] == opener) - (cmd[j] == close)
+            j += 1
         return j + 1
     ansi = ch == "$" and cmd[i + 1 : i + 2] == "'"
     if ch in "'\"" or ansi:

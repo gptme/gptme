@@ -417,6 +417,8 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "echo {a,#} ; kill {1,2}",
         # Bash reads a command substitution inside braces as one unit.
         "kill {$(echo 3),2}",
+        "kill {$((0)),2}",  # arithmetic closes with `))`
+        "kill {$(echo $(echo 1)),2}",
         "kill {`echo 3`,2}",
         "kill {${X:-a b},2}",
         "echo ok # it's fine\nkill {1,2}",
