@@ -317,6 +317,35 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill $'\\x202'",
         "kill -9 +1",
         "kill -9 ' -2'",
+        # gptme/gptme#6852: the procps `kill` binary (path or non-builtin
+        # wrapper) keeps parsing options after targets and a later signal wins.
+        "/bin/kill -0 --signal 9 1",
+        "env kill -0 --signal 9 1",
+        "/usr/bin/kill -0 --signal=9 2",
+        "sudo kill -0 -s9 2",
+        "/bin/kill -0 2 -s 9",
+        "nohup kill -s 0 --signal KILL 2",
+        "env kill -9 --signal 0 2",  # implementations differ on which wins
+        # gptme/gptme#6856: GNU getopt_long prefixes of --signal.
+        "/bin/kill -0 --sig 9 2",
+        "/bin/kill -0 --si=9 2",
+        # gptme/gptme#6856: every `time` is treated as GNU time (the keyword
+        # is only the unquoted first word; quoting/assignments run the binary).
+        "/usr/bin/time kill -0 --signal 9 2",
+        "/bin/time kill -0 --signal 9 2",
+        "command time kill -0 --signal 9 2",
+        "time kill -0 --signal 9 2",
+        "\\time kill -0 --signal 9 2",
+        "'time' kill -0 --signal 9 2",
+        "FOO=1 time kill -0 --signal 9 2",
+        # env -S can expand one option into more words than it consumed, so the
+        # wrapper prefix is not `words[:len(words)-len(stripped)]`.
+        "env '-Skill -0 --signal 9 2'",
+        "env -S 'kill -0 --signal 9 2 2'",
+        # env -S can also split into exactly as many words as it consumed.
+        "env -S 'kill -0 --signal' 9 2",
+        "env '-Skill -0' --signal 9 2",
+        "command env -S 'kill -0 --signal' 9 2",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
@@ -371,6 +400,13 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "env -u S echo kill 2",  # `S` is the value of -u, not split-string
         "sudo '-p kill' echo 2",  # the quoted value swallows `kill`; echo runs
         'sudo -p"\'" echo kill 2',
+        # bash's builtin ignores the long option; `command` keeps the builtin.
+        "kill -0 --signal 9 2",
+        "command kill -0 --signal 9 2",
+        "time kill -0 2",  # keyword; no later signal, so still a probe
+        "/bin/kill -s 0 --signal 0 2",
+        "/bin/kill -0 -- --signal 9 2",  # `--` ends option parsing in procps too
+        "/bin/kill -0 --sig 0 2",  # a prefix of --signal 0 is still a probe
     ],
 )
 def test_other_kill_commands_run(script):
