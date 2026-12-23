@@ -9,6 +9,7 @@ import re
 import time
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from functools import lru_cache, wraps
+from itertools import takewhile
 from threading import Lock
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
@@ -462,14 +463,18 @@ def _warn_if_prompt_was_cut(
         return
     from ..util.tokens import len_tokens  # fmt: skip
 
-    instructions = len_tokens([m for m in messages if m.role == "system"], model)
+    # Only what gptme wrote: the system messages before the conversation and the tool
+    # descriptions. Later system messages are tool output, in any language, and the
+    # server may count that very differently.
+    leading = list(takewhile(lambda m: m.role == "system", messages))
+    instructions = len_tokens(leading, model)
+    if tools_dict:
+        instructions += len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
     # The server counts with its own tokenizer, so leave some room.
     if read >= 0.7 * instructions:
         return
     _cut_prompt_reported.add(model)
-    sent = len_tokens(messages, model)
-    if tools_dict:
-        sent += len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
+    sent = instructions + len_tokens(messages[len(leading) :], model)
     logger.warning(
         "The model server read only %s of about %s tokens. It cut off the start, "
         "where gptme's instructions are, so expect odd answers. Give the model a "

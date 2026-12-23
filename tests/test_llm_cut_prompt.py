@@ -12,7 +12,7 @@ from gptme.llm import llm_openai
 from gptme.message import Message
 from gptme.tools import get_tool, init_tools
 
-INSTRUCTIONS = "Use the shell tool to run commands. " * 1000  # 8,000 tokens
+INSTRUCTIONS = "Use the shell tool to run commands. " * 1000  # 9,000 tokens
 CONVERSATION = [Message("system", INSTRUCTIONS), Message("user", "hello")]
 
 
@@ -21,6 +21,9 @@ def ask(monkeypatch, caplog):
     """Send the conversation; returns what was logged when the server read N tokens."""
     monkeypatch.setattr(llm_openai, "_cut_prompt_reported", set())
     monkeypatch.setattr(llm_openai, "_is_proxy", lambda client: False)
+    # Count 4 characters as a token, whether or not tiktoken can be downloaded.
+    monkeypatch.setattr("gptme.util.tokens.get_tokenizer", lambda model: None)
+    monkeypatch.setattr("gptme.util.tokens._token_cache", {})
     mine = ProviderConfig(name="mine", base_url="http://localhost:11434/v1")
     monkeypatch.setattr(get_config().user, "providers", [mine])
 
@@ -68,7 +71,7 @@ def ask(monkeypatch, caplog):
 def test_cut_instructions_are_reported_once(ask, model, stream):
     # What Ollama reads with a window of 4096 and of 8192.
     said = ask(2050, model, stream)
-    assert "read only 2,050 of about 8,000 tokens" in said
+    assert "read only 2,050 of about 9,000 tokens" in said
     assert "https://docs.ollama.com/context-length" in said
     assert ask(2050, model, stream) == ""
     assert "read only 4,098 of" in ask(4098, model + "-other", stream)
@@ -80,7 +83,15 @@ def test_the_tools_count_as_sent(ask):
     assert shell
     said = ask(2050, tools=[shell])
     sent = int(said.split(" of about ")[1].split(" tokens")[0].replace(",", ""))
-    assert 8100 <= sent <= 9500
+    assert 9100 <= sent <= 10500
+
+
+def test_cut_tool_descriptions_are_reported(ask):
+    init_tools(allowlist=["shell"])
+    shell = get_tool("shell")
+    assert shell
+    chat = [Message("system", "Be brief."), Message("user", "hello")]
+    assert "read only 20 of" in ask(20, messages=chat, tools=[shell])
 
 
 @pytest.mark.parametrize("read", [8000, 7000, 9500, 0, None])
@@ -88,13 +99,15 @@ def test_nothing_is_said_when_the_instructions_were_read(ask, read):
     assert ask(read) == ""
 
 
-def test_a_long_conversation_is_not_mistaken_for_a_cut_one(ask):
+@pytest.mark.parametrize("role", ["user", "system"])  # tool output is "system"
+def test_a_long_conversation_is_not_mistaken_for_a_cut_one(ask, role):
     # Another tokenizer may need far fewer tokens for the user's language.
     chat = [
         Message("system", "Be brief."),
-        Message("user", "\u4f60\u597d\u5417" * 3000),
+        Message("user", "hello"),
+        Message(role, "\u4f60\u597d\u5417" * 3000),
     ]
-    assert ask(2000, messages=chat) == ""
+    assert ask(1000, messages=chat) == ""
 
 
 def test_hosted_providers_are_left_alone(ask):
