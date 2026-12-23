@@ -38,7 +38,7 @@ def _unwrap_layout_tables(soup: BeautifulSoup) -> None:
     parts = []
     layout = {}
     for tag in soup.find_all(True):
-        parent = tag.parent
+        parent: Any = tag.parent  # never None: the soup itself is not in the list
         table = parent if parent.name == "table" else table_of.get(id(parent))
         table_of[id(tag)] = table
         if id(parent) in in_code:
