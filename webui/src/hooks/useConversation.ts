@@ -32,6 +32,9 @@ import {
   updateBranches,
   selectBranch,
   setCurrentBranch,
+  showMainForLiveEvent,
+  showMainForOpenTurn,
+  branchSwitchBlockReason,
   initConversation,
   selectedConversation$,
   updateConversationName,
@@ -151,6 +154,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       } catch (error) {
         const { title, description } = getApiErrorPresentation(error);
         if (timestamp && (title === 'Payment required' || title === 'Authentication failed')) {
+          showMainForLiveEvent(conversationId);
           const log$ = conversation$?.data.log;
           const index = log$?.peek().findIndex((message) => message.timestamp === timestamp) ?? -1;
           const retry = index >= 0 ? log$?.[index]._retry.peek() : undefined;
@@ -401,6 +405,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         // a user message after the assistant currently receiving tokens.
         let streamingTimestamp: string | undefined;
         const streamingMessage = (options: { allowComplete?: boolean } = {}) => {
+          showMainForLiveEvent(conversationId);
           const messages = conversation$?.data.log.get() ?? [];
           // Only an incomplete row can still be receiving tokens. A row with a
           // matching timestamp that is already complete belongs to a finished
@@ -463,6 +468,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 void api.interruptGeneration(conversationId);
                 return;
               }
+              showMainForLiveEvent(conversationId);
               setGenerating(conversationId, true);
               // The server generates only once a turn's tools are settled.
               setAnnouncedTools(conversationId, []);
@@ -621,6 +627,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onMessageAdded: (message) => {
+              showMainForLiveEvent(conversationId);
               if (message.role === 'user') {
                 const wasSteered = conversation$?.pendingSteers
                   .peek()
@@ -812,6 +819,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               setExecutingTool(conversationId, null, null);
               messageJustCompleted.current = false;
 
+              showMainForLiveEvent(conversationId);
               // Mark the last message as interrupted
               const messages$ = conversation$?.data.log;
               const lastMessage$ = messages$?.[messages$.length - 1];
@@ -824,6 +832,7 @@ export function useConversation(conversationId: string, serverId?: string) {
             },
             onError: (error) => {
               console.error('[useConversation] Error:', error);
+              showMainForOpenTurn(conversationId);
               setGenerating(conversationId, false);
               setPendingTool(conversationId, null, null);
               setAnnouncedTools(conversationId, []);
@@ -1395,6 +1404,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 checkRetryTurn();
               } catch (error) {
                 const description = (error as Error).message;
+                showMainForLiveEvent(conversationId);
                 setMessageStatus(conversationId, userMessage.timestamp!, 'failed', description);
                 toast({ variant: 'destructive', title: 'Retry withheld', description });
                 return Promise.resolve();
@@ -1442,6 +1452,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         fallbackTitle: 'Failed to send',
         fallbackDescription: 'Failed to send message',
       });
+      showMainForLiveEvent(conversationId);
       setMessageStatus(conversationId, userMessage.timestamp!, 'failed', description);
       toast({
         variant: 'destructive',
@@ -1913,7 +1924,9 @@ export function useConversation(conversationId: string, serverId?: string) {
   };
 
   const switchBranch = (branchName: string) => {
-    selectBranch(conversationId, branchName);
+    const reason = branchSwitchBlockReason(conversationId, branchName);
+    if (reason) toast({ variant: 'destructive', ...reason });
+    else selectBranch(conversationId, branchName);
   };
 
   // Re-attempt loading the conversation after a load failure. Bumping the nonce

@@ -40,6 +40,7 @@ from ..prompt_queue import (
     get_prompt_queue_path,
     has_stranded_steers,
 )
+from ..prompts import _loaded_agent_files_var
 from ..telemetry import trace_function
 from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
@@ -1914,7 +1915,9 @@ def _start_acp_step_thread(
     # Propagate request-scoped ContextVars (model, config, tools) into the ACP
     # worker thread; hook/session vars are then set explicitly in that thread.
     ctx = contextvars.copy_context()
-    t = threading.Thread(target=ctx.run, args=(_run,), daemon=True)
+    t = threading.Thread(
+        target=ctx.run, args=(_run_with_fresh_loaded_files, _run), daemon=True
+    )
     t.start()
     return True
 
@@ -3772,7 +3775,9 @@ def start_tool_execution(
 
     worker, release_writer = _pin_writer_worker(session, execute_with_private_shell)
     try:
-        thread = threading.Thread(target=ctx.run, args=(worker,))
+        thread = threading.Thread(
+            target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
+        )
         thread.daemon = True
         thread.start()
     except Exception:
@@ -3787,6 +3792,18 @@ def start_tool_execution(
                     session.generating_since = None
         raise
     return thread
+
+
+def _run_with_fresh_loaded_files(worker: "Callable[[], None]") -> None:
+    """Run a step with no inherited agent-file dedup set.
+
+    ``copy_context()`` copies the ContextVar binding, not the set behind it, so
+    a set bound earlier on a pooled request thread would be shared with this
+    step. Starting from None makes the hooks derive the set from this
+    conversation's own log.
+    """
+    _loaded_agent_files_var.set(None)
+    worker()
 
 
 def _pin_writer_worker(
@@ -3976,7 +3993,9 @@ def _start_step_thread(
     ctx = contextvars.copy_context() if inherit_context else contextvars.Context()
     worker, release_writer = _pin_writer_worker(session, step_thread)
     try:
-        thread = threading.Thread(target=ctx.run, args=(worker,))
+        thread = threading.Thread(
+            target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
+        )
         thread.daemon = True
         thread.start()
     except Exception:
