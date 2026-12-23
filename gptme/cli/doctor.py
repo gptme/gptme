@@ -2356,9 +2356,11 @@ def _check_plugins(verbose: bool = False) -> list[CheckResult]:
                             (
                                 f"The scan of {ep_name!r} exceeded its fixed work "
                                 "budget, so its source was not fully inspected; "
-                                "there is no setting to raise the budget. Reduce "
-                                "the repetitive code at the file and line in the "
-                                "details, or remove it"
+                                "there is no setting to raise the budget. The "
+                                "budget is shared across the package's files, so "
+                                "reduce its repetitive code overall (run with "
+                                "--verbose to see where the budget ran out), or "
+                                "remove it"
                             )
                             if all(
                                 finding.category == "scan-budget"

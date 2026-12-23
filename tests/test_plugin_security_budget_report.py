@@ -192,7 +192,12 @@ def test_budget_advice_does_not_name_calls_the_plugin_may_not_use(
     )
     assert "[scan-budget]" in warning and "fixed work budget" in warning
     assert "open(" not in warning.split("fixed work budget", 1)[1]
+    # The budget is shared across files, so advice must not blame the reported spot.
+    assert "shared across the package's files" in warning
 
     hit = [r for r in doctor._check_plugins(verbose=False) if r.name == "Plugin: pkg"]
     assert hit and "work budget" in (hit[0].fix_hint or "")
     assert "open(" not in (hit[0].fix_hint or "")
+    # Details are hidden unless verbose, so the hint must say how to see them.
+    assert "--verbose" in (hit[0].fix_hint or "")
+    assert "shared across the package's files" in (hit[0].fix_hint or "")
