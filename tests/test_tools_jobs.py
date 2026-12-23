@@ -369,6 +369,12 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill -9 --table 2",
         "kill -9 --list -s 0 2",
         "kill -9 --table -s 0 2",
+        # The attached `-sNAME`/`-nNUM` forms re-select the signal and override
+        # a signal-0 probe, as in bash's kill.def (bob-ai-review on #6855).
+        "kill -0 -sKILL 2",
+        "kill -0 -n9 2",
+        "kill -s 0 -n9 2",
+        "kill -s 0 -sKILL 2",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
