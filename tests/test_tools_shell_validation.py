@@ -1752,6 +1752,26 @@ class TestSensitiveArgs:
         bring the name rule back for a command that never prints contents."""
         assert is_allowlisted(cmd, cwd=tmp_path)
 
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "tree --fromfile .env",
+            "tree --fromfile deploy/server.pem",
+            "tree --fromtabfile .env",
+            "tree --infofile .env",
+            "tree --infofile=.env",
+            "du --files0-from=.env",
+            "du --files0-from .env",
+        ],
+    )
+    def test_metadata_commands_that_print_a_file_ask(self, cmd: str, tmp_path: Path):
+        """These options read the file and print its lines, unlike ``tree .env``."""
+        assert not is_allowlisted(cmd)
+        assert not is_allowlisted(cmd, cwd=tmp_path)
+
+    def test_listing_from_an_ordinary_file_does_not_ask(self):
+        assert is_allowlisted("tree --fromfile listing.txt")
+
     @pytest.mark.parametrize("cmd", ["cat .env", "wc .env", "file .env"])
     def test_content_commands_still_ask_for_secret_names(self, cmd: str):
         assert not is_allowlisted(cmd)

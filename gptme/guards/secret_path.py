@@ -633,18 +633,20 @@ def _attached_short_values(word: str) -> Iterator[str]:
         yield glued
 
 
-def _drop_line_continuations(cmd: str) -> str:
-    """Remove backslash-newline before lexing, as bash does.
+def _command_readings(cmd: str) -> list[str]:
+    """``cmd`` as written, plus its readings with line continuations joined.
 
     ``shlex`` keeps a backslash-newline inside the word: ``cat .env\\`` plus a
-    newline lexes to ``".env\\ncat"``, so the raw lexer never sees the ``.env``
-    name even though bash joins the lines first. The shared line splitter
-    already drops continuations (and comment tails) outside single quotes, so
-    reuse it and rejoin the logical lines with a newline: that is still
-    whitespace to the lexer below, and it keeps the command boundary the reader
-    scan needs (``echo ready`` + newline + ``cat config/*`` is two commands).
+    newline lexes to ``".env\\ncat"``, so the raw text alone hides the name. But
+    no join is right everywhere (quotes, heredocs, comments ending in a
+    backslash), so each one is scanned *in addition to* the original. A wrong
+    join can then only add a match, never hide one. ``_split_lines`` drops what
+    it takes for a comment, which the plain replacement keeps.
     """
-    return "\n".join(_split_lines(cmd))
+    if "\\\n" not in cmd:
+        return [cmd]
+    joined = (cmd.replace("\\\n", ""), "\n".join(_split_lines(cmd)))
+    return list(dict.fromkeys((cmd, *joined)))
 
 
 def _find_secret_path_in_cmd(
@@ -655,8 +657,16 @@ def _find_secret_path_in_cmd(
     ``workspace`` anchors relative operands; ``exempt`` (default ``workspace``)
     is the directory exempted from broad system prefixes.
     """
-    cmd = _drop_line_continuations(cmd)
+    for reading in _command_readings(cmd):
+        if secret := _scan_for_secret_path(reading, workspace, exempt):
+            return secret
+    return None
 
+
+def _scan_for_secret_path(
+    cmd: str, workspace: Path | None, exempt: Path | None
+) -> str | None:
+    """Scan one reading of a command (see :func:`_command_readings`)."""
     if read := _substitution_read_secret(cmd, workspace, exempt):
         return read
 

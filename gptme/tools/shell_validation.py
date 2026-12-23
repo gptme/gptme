@@ -611,6 +611,11 @@ def _command_segments(
 # ``echo "edit your .env"`` into needless prompts (maintainer review,
 # 2026-12-23). Path traversal and sensitive-directory checks still apply.
 _NAME_ONLY_COMMANDS = frozenset({"echo", "ls", "stat", "du", "tree", "which", "type"})
+# Options that make ``tree`` or ``du`` read a file and print its lines, as entries
+# or in error messages. The exemption above does not hold when one is present.
+_CONTENT_PRINTING_OPTIONS = frozenset(
+    {"--fromfile", "--fromtabfile", "--infofile", "--files0-from"}
+)
 
 
 def _token_is_sensitive(
@@ -853,7 +858,10 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
             )
             if (value := _attached_option_value(name, token)) is not None:
                 candidates.append((value, False))
-        skip_name_rule = name in _NAME_ONLY_COMMANDS
+        skip_name_rule = name in _NAME_ONLY_COMMANDS and not (
+            name in ("tree", "du")
+            and any(arg.partition("=")[0] in _CONTENT_PRINTING_OPTIONS for arg in args)
+        )
         for token, is_pattern in candidates:
             if any(
                 _token_is_sensitive(

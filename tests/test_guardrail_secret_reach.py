@@ -2062,3 +2062,32 @@ def test_newline_boundary_does_not_hide_a_later_secret_glob(
     result = guardrail_hook(tool_use, preview=None)
     assert result is not None
     assert result.action.value == "skip"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # ``#`` is literal in each of these, so what follows it runs.
+        "echo $'a\\' #'; cat ~/.ssh/id_rsa",
+        "echo ${x:-a #}; cat ./.env",
+        "cat <<EOF\nit's fine\nEOF\necho ' #'; cat ~/.ssh/id_rsa",
+        "cat <<EOF\n# $(cat /etc/shadow)\nEOF",
+        # The same, with the name itself split by a line continuation.
+        "echo $'a\\' #'; cat ./.en\\\nv",
+        "cat <<EOF\n# $(cat ./.en\\\nv)\nEOF",
+        # A comment's trailing backslash does not continue it.
+        "# note \\\ncat confi\\\ng/*",
+    ],
+)
+def test_joining_continuations_never_hides_a_secret(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Joined readings are scanned in addition to the command as written."""
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    (secret_tree / "config").mkdir(exist_ok=True)
+    (secret_tree / "config" / "client.pem").write_text("synthetic certificate\n")
+    result = guardrail_hook(
+        ToolUse(tool="shell", args=[], content=command), preview=None
+    )
+    assert result is not None
+    assert result.action.value == "skip"
