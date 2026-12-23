@@ -179,7 +179,9 @@ def _is_glob(item: str) -> bool:
     return any(char in item for char in "*?[")
 
 
-def _unknown_tool_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
+def _unknown_tool_error(
+    chat_config: ChatConfig, *, fresh_workspace: bool = False
+) -> tuple[flask.Response, int] | None:
     """Reject saved tools naming a tool that init_tools() cannot load.
 
     Checks the names init_tools() would, against the conversation's workspace
@@ -187,6 +189,9 @@ def _unknown_tool_error(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     a conversation that every later /step and /rerun refuses. File paths are
     loaded at init time. MCP names (``server.tool``) and globs matching no
     built-in (``discord*``) need live discovery and are not checked here.
+
+    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
+    project config applies whatever ``chat_config.workspace`` currently points at.
     """
     from ..tools import UnknownToolError, get_available_tools, get_toolchain
     from ..tools._allowlist import (
@@ -199,7 +204,11 @@ def _unknown_tool_error(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     if not candidates:
         return None
     previous = get_config()
-    config = Config.from_workspace(workspace=chat_config.workspace)
+    config = (
+        Config(user=load_user_config(), project=None)
+        if fresh_workspace
+        else Config.from_workspace(workspace=chat_config.workspace)
+    )
     config.chat = chat_config
     set_config(config)
     try:
