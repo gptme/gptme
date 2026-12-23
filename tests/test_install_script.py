@@ -86,11 +86,16 @@ def test_installs_uv_when_no_installer_exists(machine):
     calls = (home / "calls").read_text()
     assert "curl -LsSf https://astral.sh/uv/install.sh" in calls
     # Without the upper bound uv fetches a Python that some dependencies lack wheels for.
-    assert "uv tool install --python >=3.11.5,<3.15 gptme[browser]" in calls
+    assert (
+        "uv tool install --upgrade --force --python >=3.11.5,<3.15 gptme[browser]"
+        in calls
+    )
     assert "pip3" not in calls
     assert "gptme installed: 1.2.3" in result.stdout
     # The script's own PATH change does not reach the user's shell, so say so.
     assert f'export PATH="{home}/.local/bin:$PATH"' in result.stderr
+    # The uv installer may not have edited the user's shell profile (UV_NO_MODIFY_PATH, other shells).
+    assert "uv tool update-shell" in result.stderr
 
 
 def test_finds_uv_installed_next_to_xdg_data_home(machine):
@@ -129,7 +134,7 @@ def test_existing_uv_on_path_is_used_without_path_warning(machine):
     assert result.returncode == 0, result.stderr
     calls = (home / "calls").read_text()
     assert "curl" not in calls
-    assert "uv tool install --python >=3.11.5,<3.15 gptme\n" in calls
+    assert "uv tool install --upgrade --force --python >=3.11.5,<3.15 gptme\n" in calls
     assert "not on your PATH" not in result.stderr
 
 
@@ -151,5 +156,7 @@ def test_pipx_is_used_only_with_a_supported_python(machine, python_ok, used):
 
     assert result.returncode == 0, result.stderr
     calls = (home / "calls").read_text()
-    assert ("pipx install --force gptme[browser]" in calls) == (used == "pipx")
+    assert ("pipx install --force --python python3 gptme[browser]" in calls) == (
+        used == "pipx"
+    )
     assert ("uv tool install" in calls) == (used == "uv")

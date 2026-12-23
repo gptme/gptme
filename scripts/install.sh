@@ -165,12 +165,14 @@ say "Installing gptme..."
 
 case "$INSTALLER" in
   uv)
-    uv tool install --python "$UV_PYTHON_RANGE" "$PKG"
+    # Running this again upgrades, and replaces a gptme that something else installed.
+    uv tool install --upgrade --force --python "$UV_PYTHON_RANGE" "$PKG"
     BIN_DIR=$(uv tool dir --bin)
     ;;
   pipx)
-    # --force handles re-installs cleanly (plain install exits 1 if already installed)
-    pipx install --force "$PKG"
+    # --force handles re-installs cleanly (plain install exits 1 if already installed).
+    # --python is the interpreter checked above; pipx would otherwise use its own.
+    pipx install --force --python python3 "$PKG"
     BIN_DIR="${PIPX_BIN_DIR:-$HOME/.local/bin}"
     ;;
 esac
@@ -185,9 +187,7 @@ ok "gptme installed: $VERSION"
 if ! (PATH="$USER_PATH"; has gptme); then
   warn "$BIN_DIR is not on your PATH yet. For this terminal, run:"
   warn "  export PATH=\"$BIN_DIR:\$PATH\""
-  if [ "$BOOTSTRAP_UV" -eq 1 ]; then
-    warn "New terminals already have it."
-  elif [ "$INSTALLER" = "uv" ]; then
+  if [ "$INSTALLER" = "uv" ]; then
     warn "For new terminals, run: uv tool update-shell"
   else
     warn "For new terminals, run: pipx ensurepath"
