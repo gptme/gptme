@@ -54,6 +54,7 @@ TOOL_EXECUTE_PRE (priority 200) for ``read``'s secret-path rule.
 import ast
 import logging
 import os
+import re
 from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -430,6 +431,419 @@ def _rag_index_secret_path_reason(
     return None
 
 
+# Cell/line magics whose body is Python, so it gets the literal rules; every
+# other magic (``%cat``, ``%sx``, ``%%bash``, ``%%writefile``, ...) takes
+# shell-style operands and gets the ``shell`` tool's rules.
+_IPYTHON_PYTHON_MAGICS = frozenset(
+    {"time", "timeit", "prun", "capture", "debug", "pdb", "memit", "lprun"}
+)
+# Cell magics whose body is data (written to a file, or only rendered): only the
+# line (a path) is checked.
+_IPYTHON_DATA_MAGICS = frozenset(
+    {"writefile", "file", "markdown", "html", "latex", "svg", "js", "javascript"}
+)
+_IPYTHON_SHELL_CALLS = frozenset({"system", "getoutput", "system_raw", "system_piped"})
+# Cell magics that run their body with a Python interpreter in a subprocess
+# (``%%python3``, ``%%script python3``): the body is Python, so it gets the
+# literal rules rather than the shell's command-name skip.
+_IPYTHON_PYTHON_INTERPRETERS = re.compile(r"^pypy\d*$|^python[\d.]*$")
+# Cell magics (or ``%%script`` interpreters) whose body is shell: it gets only
+# the shell rules. Parsing it as Python too would read ``key="example.key"`` as
+# a string literal naming a secret.
+_IPYTHON_SHELL_INTERPRETERS = frozenset(
+    {"sh", "bash", "dash", "zsh", "ksh", "csh", "tcsh", "fish"}
+)
+# Calls whose first string argument is handed to a shell (or run as a command
+# line): ``os.system("cat ~/.netrc")``. The string is one token to the literal
+# rules, so ``~`` is not expanded and the path is never seen.
+_PYTHON_SHELL_CALLS = {
+    "os": frozenset({"system", "popen"}),
+    "subprocess": frozenset(
+        {
+            "run",
+            "call",
+            "check_call",
+            "check_output",
+            "Popen",
+            "getoutput",
+            "getstatusoutput",
+        }
+    ),
+}
+# Keyword spellings of the command a ``_PYTHON_SHELL_CALLS`` runner executes.
+_PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd"})
+# ``-n 1``, ``-s cumulative``, ``-T out.txt``: a flag and an optional plain value.
+_IPYTHON_MAGIC_OPTIONS = re.compile(
+    r"^(?:\s*-\w+(?:\s+[^\s'\"()\[\]{}=-][^\s'\"()\[\]{}=]*(?=\s))?)+\s*"
+)
+_QUOTED = re.compile(r"""(['\"])(.+?)\1""")
+
+
+def _str_args(call: ast.Call) -> list[str]:
+    return [
+        a.value
+        for a in call.args
+        if isinstance(a, ast.Constant) and isinstance(a.value, str)
+    ]
+
+
+def _is_get_ipython_method(func: ast.expr) -> bool:
+    """Whether ``func`` is ``get_ipython().<attr>``."""
+    return (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Call)
+        and isinstance(func.value.func, ast.Name)
+        and func.value.func.id == "get_ipython"
+    )
+
+
+# IPython's magic runners and their parameter names, in call order.
+_IPYTHON_MAGIC_RUNNERS = {
+    "run_line_magic": ("magic_name", "line"),
+    "run_cell_magic": ("magic_name", "line", "cell"),
+}
+
+
+def _magic_runner_bound(call: ast.Call, func: ast.Attribute) -> dict[str, ast.expr]:
+    """Arguments of ``<x>.run_line_magic``/``run_cell_magic`` by parameter name,
+    whether passed by position or keyword."""
+    params = _IPYTHON_MAGIC_RUNNERS[func.attr]
+    bound: dict[str, ast.expr] = dict(zip(params, call.args))
+    bound.update({k.arg: k.value for k in call.keywords if k.arg in params})
+    return bound
+
+
+def _magic_runner_args(call: ast.Call, func: ast.Attribute) -> list[str]:
+    """Literal arguments of ``<x>.run_line_magic``/``run_cell_magic``, by position
+    or keyword; empty unless every parameter is a string literal."""
+    params = _IPYTHON_MAGIC_RUNNERS[func.attr]
+    bound = _magic_runner_bound(call, func)
+    texts: list[str] = []
+    for name in params:
+        node = bound.get(name)
+        if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+            return []
+        texts.append(node.value)
+    return texts
+
+
+def _python_shell_call_text(call: ast.Call) -> str | None:
+    """The shell text of ``os.system("...")``-style calls, if it is a literal."""
+    func = call.func
+    if not isinstance(func, ast.Attribute):
+        return None
+    module = func.value.id if isinstance(func.value, ast.Name) else None
+    # ``ip = get_ipython(); ip.system(...)``: IPython's shell runners on any
+    # reference to the shell, and the ``os``/``subprocess`` command runners.
+    if not (
+        func.attr in _IPYTHON_SHELL_CALLS
+        or func.attr in _PYTHON_SHELL_CALLS.get(module or "", ())
+    ):
+        return None
+    if call.args:
+        # A positional argument wins, because that is the one the call binds.
+        return _literal_command(call.args[0])
+    # The same command is often spelled as a keyword: ``subprocess.run(
+    # args="cat ~/.netrc", shell=True)``, ``os.system(command=...)``,
+    # ``subprocess.getoutput(cmd=...)``.
+    for keyword in call.keywords:
+        if keyword.arg in _PYTHON_SHELL_CALL_KEYWORDS:
+            return _literal_command(keyword.value)
+    return None
+
+
+def _literal_command(node: ast.expr) -> str | None:
+    """A command given as a string, or as a list/tuple of strings
+    (``subprocess.run(["sh", "-c", "cat ~/.netrc"])``), joined by spaces."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, (ast.List, ast.Tuple)):
+        parts = [
+            e.value
+            for e in node.elts
+            if isinstance(e, ast.Constant) and isinstance(e.value, str)
+        ]
+        return " ".join(parts) if parts else None
+    return None
+
+
+def _ipython_magic_block_reason(
+    call: ast.Call, workspace: Path | None, depth: int
+) -> str | None:
+    """Reason for an IPython-transformed ``get_ipython().<call>(...)`` node,
+    or for a Python call that hands a literal string to a shell."""
+    func = call.func
+    # ``ip = get_ipython(); ip.run_cell_magic(...)``: the magic runners on any
+    # reference to the shell, as for ``ip.system_raw`` below.
+    is_magic_runner = (
+        isinstance(func, ast.Attribute) and func.attr in _IPYTHON_MAGIC_RUNNERS
+    )
+    if not (
+        isinstance(func, ast.Attribute)
+        and (_is_get_ipython_method(func) or is_magic_runner)
+    ):
+        text = _python_shell_call_text(call)
+        if text is None or not text.strip():
+            return None
+        return _shell_text_block_reason(
+            text, "ipython shell command", workspace, workspace
+        )
+    args = _magic_runner_args(call, func) if is_magic_runner else _str_args(call)
+    if not args and func.attr in _IPYTHON_SHELL_CALLS:
+        # ``get_ipython().system(cmd="...")``: the keyword spelling of the command.
+        shell_text = _python_shell_call_text(call)
+        args = [shell_text] if shell_text is not None else []
+    texts: list[str] = []
+    nested: list[str] = []
+    if func.attr in _IPYTHON_SHELL_CALLS and args:
+        texts = args[:1]  # ``!cmd`` and ``x = !cmd``
+    elif func.attr == "run_line_magic" and len(args) == 2:
+        name, line = args
+        if name in _IPYTHON_PYTHON_MAGICS:
+            # Drop magic options (``%timeit -n 1 -r 3 expr``): not Python.
+            nested = [_IPYTHON_MAGIC_OPTIONS.sub("", line)]
+            reason = _quoted_secret_reason(line, workspace)
+            if reason is not None:
+                return reason
+        elif name in ("sx", "system"):
+            texts = [line]
+        else:
+            texts = [f"{name} {line}"]  # ``%cat``-style aliases, ``%run``, ``%load``
+    elif func.attr == "run_cell_magic" and len(args) == 3:
+        name, line, body = args
+        interpreter = line.split()[0] if name == "script" and line.split() else name
+        if name in _IPYTHON_PYTHON_MAGICS or _IPYTHON_PYTHON_INTERPRETERS.match(
+            interpreter.rsplit("/", 1)[-1]
+        ):
+            nested = [body]
+            if name in _IPYTHON_PYTHON_MAGICS:
+                # ``%%timeit -n1 setup``: the line is options plus setup code.
+                nested.append(_IPYTHON_MAGIC_OPTIONS.sub("", line))
+                reason = _quoted_secret_reason(line, workspace)
+                if reason is not None:
+                    return reason
+        else:
+            parts = (line,) if name in _IPYTHON_DATA_MAGICS else (line, body)
+            texts = [t for t in parts if t.strip()]
+            if (
+                name not in _IPYTHON_DATA_MAGICS
+                and interpreter.rsplit("/", 1)[-1] not in _IPYTHON_SHELL_INTERPRETERS
+            ):
+                # ``%%script --bg python3``, ``%%script /usr/bin/env python3``,
+                # ``%%script ipython``: an interpreter we cannot name from the
+                # line still runs a Python body. A known shell is skipped: its
+                # body can parse as Python (``key="example.key"``) and match.
+                nested = [body]
+                # ``%%script ruby``: not Python, so ``nested`` cannot parse it;
+                # its quoted strings are still checked for secret paths.
+                reason = _quoted_secret_reason(body, workspace)
+                if reason is not None:
+                    return reason
+    if is_magic_runner and not args:
+        # A parameter is not a literal (``m = "bash"; ip.run_cell_magic(m, "",
+        # "cat ~/.netrc")``): the magic cannot be named, so every literal passed
+        # to it is checked as shell text.
+        texts = [
+            a.value
+            for a in (*call.args, *(k.value for k in call.keywords))
+            if isinstance(a, ast.Constant)
+            and isinstance(a.value, str)
+            and a.value.strip()
+        ]
+    for text in texts:
+        reason = _shell_text_block_reason(
+            # IPython escapes run in the process's cwd, not the shell tool's.
+            text,
+            "ipython shell escape",
+            workspace,
+            workspace,
+        )
+        if reason is not None:
+            return reason
+    for text in nested:
+        reason = _ipython_secret_path_reason(text, workspace, depth + 1)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _walk_module_scope(tree: ast.AST) -> Generator[ast.AST, None, None]:
+    """``ast.walk`` that yields functions, lambdas and classes but not their bodies."""
+    todo: list[ast.AST] = [tree]
+    while todo:
+        node = todo.pop()
+        yield node
+        if not isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+        ):
+            todo.extend(ast.iter_child_nodes(node))
+
+
+def _ipython_shell_names(tree: ast.AST) -> set[str]:
+    """Names that, at the cell's top level, hold IPython's shell and nothing else.
+
+    ``ip = get_ipython()``. A name assigned more than once, or assigned inside a
+    function, may hold another object at the call, so its ``run_cell_magic`` is
+    ordinary code and gets no data-body exemption.
+    """
+    stores: dict[str, int] = {}
+    shells: set[str] = set()
+    for node in _walk_module_scope(tree):
+        # Every way to bind a name: assignment targets, ``import x as ip``,
+        # ``def ip`` / ``class ip``.
+        bound = (
+            [node.id]
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+            else [(node.asname or node.name).split(".")[0]]
+            if isinstance(node, ast.alias)
+            else [node.name]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            else []
+        )
+        for name in bound:
+            stores[name] = stores.get(name, 0) + 1
+        if (
+            isinstance(node, (ast.Assign, ast.AnnAssign))
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "get_ipython"
+        ):
+            for target in (
+                node.targets if isinstance(node, ast.Assign) else [node.target]
+            ):
+                if isinstance(target, ast.Name):
+                    shells.add(target.id)
+    rebound_in_function = {
+        name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Global, ast.Nonlocal))
+        for name in node.names
+    }
+    return {
+        name
+        for name in shells
+        if stores.get(name) == 1 and name not in rebound_in_function
+    }
+
+
+def _ipython_secret_path_reason(
+    code: str, workspace: Path | None = None, depth: int = 0
+) -> str | None:
+    """Return the block reason if an ``ipython`` cell names a secret path.
+
+    Like the other rules here this is a literal-input policy, not a sandbox:
+    it catches a string literal that is a secret path (``open("~/.ssh/id_rsa")``)
+    and the IPython escapes that run a shell or a magic (``!cmd``, ``x = !cmd``,
+    ``%cat path``, ``%%bash``), which get the ``shell`` tool's rules. A path
+    built at runtime is out of reach, as it is for shell text.
+
+    The cell is first run through IPython's own input transformer, so escapes
+    are recognised by its tokenizer (a ``!`` inside a string is just text) and
+    the result is valid Python for ``ast``.
+    """
+    if depth > 3:
+        # ``%%capture`` nested past the limit: unverifiable, so not allowed.
+        return (
+            "Secret path access blocked: ipython cell magics nested too deeply "
+            "to check. Split the cell."
+        )
+    try:
+        from IPython.core.inputtransformer2 import TransformerManager
+    except ImportError:
+        return None  # the ipython tool cannot run without IPython
+    if workspace is None:
+        from ..util.workspace import current_workspace
+
+        # Where the cell's relative paths resolve; the home-prefix exemption for a
+        # root container (HOME=/root) needs it, as in the rag_index rule.
+        try:
+            workspace = current_workspace()
+        except (OSError, ValueError, RuntimeError):
+            workspace = None
+    try:
+        tree = ast.parse(TransformerManager().transform_cell(code))
+    except (SyntaxError, ValueError):
+        return None  # the cell fails before it can read anything
+    # Bodies of data magics (``%%writefile``) are file content, not paths.
+    data_bodies: set[int] = set()
+    shell_names = _ipython_shell_names(tree)
+    for node in ast.walk(tree):
+        # IPython's own runner, directly or through a name bound to it, by
+        # position or keyword. Another object's method is ordinary code.
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run_cell_magic"
+            and (
+                _is_get_ipython_method(node.func)
+                or (
+                    isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in shell_names
+                )
+            )
+        ):
+            continue
+        bound = _magic_runner_bound(node, node.func)
+        name, cell = bound.get("magic_name"), bound.get("cell")
+        if (
+            cell is not None
+            and isinstance(name, ast.Constant)
+            and name.value in _IPYTHON_DATA_MAGICS
+        ):
+            data_bodies.add(id(cell))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            reason = _ipython_magic_block_reason(node, workspace, depth)
+            if reason is not None:
+                return reason
+        if not (
+            isinstance(node, ast.Constant)
+            and id(node) not in data_bodies
+            and isinstance(node.value, (str, bytes))
+        ):
+            continue
+        # ``open(b".env")``: the file APIs accept bytes paths too.
+        text = (
+            node.value.decode("utf-8", "replace")
+            if isinstance(node.value, bytes)
+            else node.value
+        )
+        if (
+            text.strip()
+            and "\n" not in text
+            # Long prose is not a path; a short name may contain spaces
+            # ("production secrets.env"), and a longer path has a separator.
+            and ("/" in text or len(text.split()) <= 3)
+            and (
+                _is_secret_path(text, workspace)
+                # ``open("notes.txt")`` where notes.txt links to ~/.ssh/id_rsa:
+                # a literal is one concrete path, so its symlinks are followed.
+                or _links_to_secret(text, workspace)
+            )
+        ):
+            return _secret_literal_reason(text)
+    return None
+
+
+def _quoted_secret_reason(line: str, workspace: Path | None) -> str | None:
+    """Check the quoted strings of a magic's line directly.
+
+    Options we cannot strip make the line unparseable; this keeps that from
+    hiding a literal path.
+    """
+    for _, text in _QUOTED.findall(line):
+        if _is_secret_path(text, workspace):
+            return _secret_literal_reason(text)
+    return None
+
+
+def _secret_literal_reason(value: str) -> str:
+    return (
+        f"Secret path access blocked: ipython code references {value!r}. "
+        "Use a dedicated secrets manager or explicit user approval."
+    )
+
+
 def _shell_cwd(workspace: Path | None) -> Path | None:
     """Where the ``shell`` tool will run: its persistent shell may have moved."""
     from ..tools.shell import _shell_var
@@ -626,6 +1040,22 @@ def guardrail_hook(
     return ConfirmationResult.skip(policy_block_message("guardrail", message).content)
 
 
+def _ipython_cell_text(tool_use: "ToolUse", preview: str | None) -> str:
+    """The cell ``execute_python`` will run, selected the way it selects it.
+
+    ``preview_content`` prefers ``command`` because the ``shell`` and ``tmux``
+    tools run that key. A tool-format ``ipython`` call with both ``command``
+    and ``code`` would then be checked as the harmless one while
+    ``execute_python`` runs ``code``.
+    """
+    if tool_use.content is not None and tool_use.args is not None:
+        return tool_use.content.strip()
+    if tool_use.kwargs is not None:
+        code = tool_use.kwargs.get("code")
+        return code.strip() if isinstance(code, str) else ""
+    return (tool_use.content or preview or "").strip()
+
+
 def _tool_block_reason(
     tool_use: "ToolUse", preview: str | None, workspace: Path | None
 ) -> str | None:
@@ -653,6 +1083,12 @@ def _tool_block_reason(
 
     elif tool_use.tool == "watch":
         block_reason = _watch_block_reason(tool_use, preview)
+
+    elif tool_use.tool == "ipython":
+        code = _ipython_cell_text(tool_use, preview)
+        if code:
+            # Not the hook's workspace (the logdir): the cell runs in the current one.
+            block_reason = _ipython_secret_path_reason(code)
 
     elif tool_use.tool in _FILE_PATH_TOOLS:
         block_reason = _file_tool_secret_path_reason(tool_use)
