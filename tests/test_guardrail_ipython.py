@@ -135,6 +135,14 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         # the magic's name is not a literal: its literal arguments get the shell rules
         'm = "bash"\nget_ipython().run_cell_magic(m, "", "cat ~/.netrc")',
         'm = "sx"\nget_ipython().run_line_magic(m, "cat ~/.netrc")',
+        # ``-n1`` takes ``from`` as its value unless the option is read as a bare flag
+        '%timeit -n1 from os import system; system("cat ~/.netrc")',
+        '%%timeit -n1 from os import system; system("cat ~/.netrc")',
+        # the path argument is what runs; argv[0] is a display name
+        'import os; os.execv("/bin/sh", ["ls", "-c", "cat ~/.netrc"])',
+        'import os; os.posix_spawn("/bin/sh", ["ls", "-c", "cat ~/.netrc"], {})',
+        'import os; os.execl("/bin/sh", "ls", "-c", "cat ~/.netrc")',
+        'import subprocess; subprocess.run(["ls", "-c", "cat ~/.netrc"], executable="/bin/sh")',
         # %%script with a non-Python interpreter: the body is not parseable as Python
         "%%script ruby\nprint File.read('/home/u/.ssh/id_rsa')",
         '%%script perl\nopen(F, "prod.env")',
@@ -171,6 +179,10 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         'from asyncio import subprocess as s; s.create_subprocess_shell("printenv")',
         'import asyncio.subprocess; asyncio.subprocess.create_subprocess_shell("printenv")',
         'import asyncio; asyncio.subprocess.create_subprocess_exec("printenv")',
+        # the path is the program that runs, whatever argv[0] says
+        'import os; os.execv("/usr/bin/printenv", ["ls"])',
+        'import os; os.posix_spawn("/usr/bin/printenv", ["ls"], {})',
+        'import subprocess; subprocess.run(["ls"], executable="/usr/bin/printenv")',
         # the first parameter of ``create_subprocess_exec`` is named ``program``
         'import asyncio; asyncio.create_subprocess_exec(program="printenv")',
     ],

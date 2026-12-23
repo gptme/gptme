@@ -691,7 +691,33 @@ def _python_shell_call_texts(
                 if q in _PYTHON_SHELL_CALLS
             }
         )
-    return [t for t in (_call_text_for_spec(call, *spec) for spec in specs) if t]
+    texts = [_call_text_for_spec(call, *spec) for spec in specs]
+    # ``os.execv(path, argv)``: the OS runs ``path``; ``argv[0]`` is only a
+    # display name. Read the call with ``path`` as the command as well.
+    texts += [_exec_path_text(call, *spec) for spec in specs if spec[0] > 0]
+    # ``subprocess.run(["ls"], executable="/usr/bin/printenv")``
+    texts += [_literal_command(k.value) for k in call.keywords if k.arg == "executable"]
+    return [t for t in texts if t]
+
+
+def _exec_path_text(call: ast.Call, start: int, variadic: bool) -> str | None:
+    """The literal command of an ``exec``/``spawn``-style call read as
+    ``path argv[1:]``, where ``path`` is the argument before the argv at ``start``."""
+    args = _positional_args(call)
+    if any(isinstance(a, ast.Starred) for a in args[:start]) or len(args) < start:
+        return None  # the position is unknown; the argv reading already covers it
+    path = _literal_command(args[start - 1])
+    if path is None:
+        return None
+    rest: list[ast.expr] = []
+    if len(args) > start:
+        argv = args[start]
+        if variadic:
+            rest = args[start + 1 :]
+        elif isinstance(argv, (ast.List, ast.Tuple)):
+            rest = list(argv.elts[1:])
+    parts = [path, *(t for t in (_literal_command(a) for a in rest) if t)]
+    return " ".join(parts)
 
 
 def _call_text_for_spec(call: ast.Call, start: int, variadic: bool) -> str | None:
@@ -778,7 +804,10 @@ def _ipython_magic_block_reason(
         name, line = args
         if name in _IPYTHON_PYTHON_MAGICS:
             # Drop magic options (``%timeit -n 1 -r 3 expr``): not Python.
-            nested = [_IPYTHON_MAGIC_OPTIONS.sub("", line)]
+            nested = [
+                _IPYTHON_MAGIC_OPTIONS.sub("", line),
+                _IPYTHON_MAGIC_FLAGS.sub("", line),
+            ]
             reason = _quoted_secret_reason(line, workspace)
             if reason is not None:
                 return reason
@@ -795,7 +824,12 @@ def _ipython_magic_block_reason(
             nested = [body]
             if name in _IPYTHON_PYTHON_MAGICS:
                 # ``%%timeit -n1 setup``: the line is options plus setup code.
-                nested.append(_IPYTHON_MAGIC_OPTIONS.sub("", line))
+                nested.extend(
+                    (
+                        _IPYTHON_MAGIC_OPTIONS.sub("", line),
+                        _IPYTHON_MAGIC_FLAGS.sub("", line),
+                    )
+                )
                 reason = _quoted_secret_reason(line, workspace)
                 if reason is not None:
                     return reason
