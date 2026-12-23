@@ -1845,6 +1845,27 @@ class TestPreviewOpensSafely:
         assert response.status_code == 200
         assert response.get_json()["metadata"]["size"] == 4
 
+    def test_preview_model_directory_returns_404_without_protected_open(
+        self, client: FlaskClient, workspace_conv, monkeypatch
+    ):
+        """A directory named like a 3D model is a 404 on every platform.
+
+        Windows has no ``dir_fd``/``O_NOFOLLOW``, so ``_open_beneath`` returns
+        ``None`` and ``_send_raw`` falls back to ``flask.send_file``. Without
+        the protected open in the model branch, ``send_file`` raises
+        ``IsADirectoryError`` and the route answers 500 instead of the 404 the
+        old ``is_file()`` guard returned.
+        """
+        from gptme.server import workspace_api
+
+        conv_id = workspace_conv["conversation_id"]
+        (workspace_conv["workspace"] / "scene.gltf").mkdir()
+        monkeypatch.setattr(workspace_api, "_open_beneath", lambda root, path: None)
+        response = client.get(
+            f"/api/v2/conversations/{conv_id}/workspace/scene.gltf/preview"
+        )
+        assert response.status_code == 404
+
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
     def test_preview_fifo_returns_404_without_blocking(
         self, client: FlaskClient, workspace_conv

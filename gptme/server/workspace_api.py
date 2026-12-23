@@ -893,9 +893,17 @@ def preview_file(conversation_id: str, filepath: str):
         mime_type = wfile.mime_type
 
         # glTF is JSON text, so model dispatch must precede text sniffing.
+        # Open through _open_preview first: on a platform without dir_fd or
+        # O_NOFOLLOW, _send_raw falls back to send_file(), which raises on a
+        # directory named e.g. ``scene.gltf`` instead of returning 404.
         ext = path.suffix.lower()
         if ext in _MODEL3D_MIME:
-            return _send_raw(path, workspace, mimetype=_MODEL3D_MIME[ext])
+            return _send_raw(
+                path,
+                workspace,
+                fobj=_open_preview(workspace, path),
+                mimetype=_MODEL3D_MIME[ext],
+            )
 
         # Open once, without following symlinks: the text/binary decision and
         # the bytes returned then come from the file that passed containment.
