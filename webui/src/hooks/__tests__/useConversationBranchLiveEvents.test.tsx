@@ -281,6 +281,26 @@ describe('live events while switching branches (gptme#6800)', () => {
       });
     });
 
+    it('retries the saved main prompt when Retry fires while a backup is shown', async () => {
+      const { hook } = await render();
+      client.step = jest.fn().mockResolvedValue(undefined);
+      // A settled failure is not in flight, so browsing a backup is allowed.
+      act(() => hook.result.current.switchBranch('backup'));
+      expect(conv().currentBranch.get()).toBe('backup');
+
+      await act(async () => {
+        await hook.result.current.retryMessage(U);
+      });
+      expect(client.step).toHaveBeenCalledTimes(1);
+      expect(conv().currentBranch.get()).toBe('main');
+      expect(
+        conv()
+          .data.log.get()
+          .find((x) => x.timestamp === U.timestamp)?._status
+      ).toBe('sent');
+      expect(conv().data.branches.get()!.backup).toEqual([A, X]);
+    });
+
     it('retries after the 409 backoff instead of withholding the Retry', async () => {
       const { hook } = await render();
       client.step = jest.fn().mockRejectedValueOnce(busy()).mockResolvedValue(undefined);

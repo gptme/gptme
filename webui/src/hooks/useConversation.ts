@@ -1452,7 +1452,6 @@ export function useConversation(conversationId: string, serverId?: string) {
         fallbackTitle: 'Failed to send',
         fallbackDescription: 'Failed to send message',
       });
-      showMainForLiveEvent(conversationId);
       setMessageStatus(conversationId, userMessage.timestamp!, 'failed', description);
       toast({
         variant: 'destructive',
@@ -1690,9 +1689,10 @@ export function useConversation(conversationId: string, serverId?: string) {
     await runGeneration(async (epoch) => {
       // Reuse the optimistic entry, uploaded paths, and original generation settings.
       // Another Retry may have completed while this one waited on the chain.
+      showMainForLiveEvent(conversationId);
       const current = conversation$?.data.log
         .get()
-        .find((message) => message.timestamp === failedMessage.timestamp);
+        .find((m) => m.timestamp === failedMessage.timestamp);
       if (
         current?._status !== 'failed' ||
         !current._retry ||
