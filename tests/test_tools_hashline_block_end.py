@@ -115,6 +115,8 @@ from gptme.tools.hashline_edit import _resolve_block_end
         ("clean() {\n  rm -f build/*\n}\n}\n", 3),
         ("clean() {\n  rm -f ${dir}/*\n}\n}\n", 3),
         ("clean() {\n  rm -f /*\n}\n}\n", 3),
+        # A `//` comment ends at its own line, so the braces after it count.
+        ("void f() {\n  work(); // done\n}\n}\n", 3),
         ("void f() {\n  work()/*\n   * }\n   */;\n}\nafter();\n", 5),
         # A bare rescued `}` does not end the statement before its `else`.
         ("if (ready) {\n  // done }\n  a();\n}\nelse {\n  b();\n}\nafter();\n", 7),

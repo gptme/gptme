@@ -434,8 +434,8 @@ def _c_bracket_delta(line: str) -> int:
 def _code_lines(lines: list[str]) -> list[str]:
     """*lines* without strings and comments, one entry per input line."""
     return _RE_C_SPAN_NOISE.sub(
-        lambda m: "\\n" * m.group().count("\\n"), "\\n".join(lines)
-    ).split("\\n")
+        lambda m: "\n" * m.group().count("\n"), "\n".join(lines)
+    ).split("\n")
 
 
 def _opens_c_brace(code: str) -> bool:
@@ -451,7 +451,7 @@ def _closes_header_brace(code: list[str]) -> bool:
     Python-oriented scan gets wrong, and a bare ``)`` line (a Rust
     ``) -> &'a str`` header continuation) closes no brace.
     """
-    text = "\\n".join(code)
+    text = "\n".join(code)
     return "}" in code[-1] and text.count("{") <= text.count("}")
 
 
