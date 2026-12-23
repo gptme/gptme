@@ -84,17 +84,15 @@ Add extras in brackets when installing:
 Browser binaries
 ----------------
 
-The ``browser`` extra installs the Playwright library, but not the browsers it
-drives. gptme tries to download them automatically; to do it yourself, use the
-same Playwright version that gptme installed:
+The ``browser`` extra installs the Playwright library, but not the browser it
+drives (about 110 MB). ``gptme-doctor`` prints the command that downloads the right
+version, for example:
 
 .. code-block:: bash
 
-    PW_VERSION=$(pipx runpip gptme show playwright | grep Version | cut -d' ' -f2)
-    pipx run playwright==$PW_VERSION install chromium-headless-shell
+    ~/.local/share/uv/tools/gptme/bin/python -m playwright install chromium-headless-shell
 
-    # or Firefox, for pages that block headless Chromium
-    pipx run playwright==$PW_VERSION install firefox
+For Firefox, which some pages block less often, put ``firefox`` at the end instead.
 
 See :doc:`tools/browser` for engine options.
 

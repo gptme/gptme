@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 from ..dirs import get_logs_dir
+from ..util.install import get_browser_install_command, get_extras_install_command
 
 if TYPE_CHECKING:
     from ..message import Message
@@ -1507,14 +1508,14 @@ def doctor_cmd(display: str | None):
             else "Playwright chromium not installed (browser tool disabled)",
             ok=True,
             warn=not ok_chromium,
-            hint="python -m playwright install chromium  (optional — needed for browser tool)",
+            hint=f"{get_browser_install_command('chromium')}  (optional — needed for browser tool)",
         )
     except ImportError:
         _check(
             "playwright not installed (browser tool disabled)",
             ok=True,
             warn=True,
-            hint="pip install playwright  &&  python -m playwright install chromium  (optional — needed for browser tool)",
+            hint=f"{get_extras_install_command('browser')}  (optional — needed for browser tool)",
         )
     click.echo()
 
@@ -1723,8 +1724,8 @@ def demo_cmd(text: str, milestone: str | None, run_all: bool, as_json: bool):
         msg = (
             "playwright is not installed — browser demo unavailable.\n"
             "Install it with:\n"
-            "  pip install playwright\n"
-            "  python -m playwright install chromium"
+            f"  {get_extras_install_command('browser')}\n"
+            f"  {get_browser_install_command('chromium')}"
         )
         if as_json:
             click.echo(

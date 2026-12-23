@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..util.install import get_extras_install_command
 from ..util.workspace import current_workspace
 from .shell_memory import Target as MemoryTarget
 from .shell_memory import group_alive, kill_group
@@ -668,7 +669,7 @@ class KernelBackend:
         except ImportError as exc:
             raise RuntimeError(
                 "jupyter_client is required for kernel mode. "
-                "Install with: pip install 'gptme[kernel]'"
+                "Install with: " + get_extras_install_command("kernel")
             ) from exc
 
         project_python = self._find_project_python()

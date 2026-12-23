@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -44,6 +45,11 @@ from ..credentials import (
     get_stored_api_key,
 )
 from ..info import get_config_info, get_installed_extras
+from ..util.install import (
+    get_browser_install_command,
+    get_extras_install_command,
+    get_upgrade_command,
+)
 
 # NOTE: gptme.llm (providers/models/validate) is imported inside the checks that
 # need it: it costs ~100+ ms and `gptme-doctor --help` does not use it.
@@ -767,7 +773,7 @@ def _check_python_deps(verbose: bool = False) -> list[CheckResult]:
                     name=f"Python: {extra.name}",
                     status=CheckStatus.SKIPPED,
                     message=f"Not installed - {extra.description}",
-                    fix_hint=f"pip install 'gptme[{extra.name}]'",
+                    fix_hint=get_extras_install_command(extra.name),
                 )
             )
 
@@ -1234,7 +1240,7 @@ def _check_version(verbose: bool = False) -> list[CheckResult]:
                                 name="Version: gptme",
                                 status=CheckStatus.WARNING,
                                 message=f"Update available: {current} → {latest}",
-                                fix_hint="pip install --upgrade gptme",
+                                fix_hint=get_upgrade_command(),
                             )
                         )
                     else:
@@ -1252,7 +1258,7 @@ def _check_version(verbose: bool = False) -> list[CheckResult]:
                         name="Version: gptme",
                         status=CheckStatus.WARNING,
                         message=f"Update available: {current} → {latest}",
-                        fix_hint="pip install --upgrade gptme",
+                        fix_hint=get_upgrade_command(),
                     )
                 )
     except Exception as e:
@@ -1578,7 +1584,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                     message="Installed browsers do not match the Playwright "
                     f"library's expected revision ({expected[0]})",
                     details=", ".join(sorted(browser_dirs)) if verbose else None,
-                    fix_hint="playwright install",
+                    fix_hint=get_browser_install_command(),
                 )
             )
         elif browser_dirs:
@@ -1596,7 +1602,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                     name="Browser: Playwright",
                     status=CheckStatus.WARNING,
                     message="Playwright installed but no browsers found",
-                    fix_hint="playwright install chromium",
+                    fix_hint=get_browser_install_command(),
                 )
             )
     else:
@@ -1605,7 +1611,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                 name="Browser: Playwright",
                 status=CheckStatus.WARNING,
                 message="Playwright installed but no browsers found",
-                fix_hint="playwright install chromium",
+                fix_hint=get_browser_install_command(),
             )
         )
 
@@ -2640,7 +2646,7 @@ def print_results(
                 result.status in (CheckStatus.ERROR, CheckStatus.WARNING)
                 or (verbose and result.status == CheckStatus.SKIPPED)
             ):
-                table.add_row("", "", f"  [dim]→ {result.fix_hint}[/dim]")
+                table.add_row("", "", f"  [dim]→ {escape(result.fix_hint)}[/dim]")
 
         console.print(table)
         console.print()

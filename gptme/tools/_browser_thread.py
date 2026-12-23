@@ -1,5 +1,4 @@
 import contextvars
-import importlib
 import logging
 import os
 import shutil
@@ -20,6 +19,8 @@ from playwright.sync_api import (
 )
 
 from gptme.config import get_config
+
+from ..util.install import get_browser_install_command
 
 logger = logging.getLogger(__name__)
 
@@ -356,14 +357,14 @@ class BrowserThread:
                             "Ensure the path exists and is executable."
                         )
                     else:
-                        pw_version = importlib.metadata.version("playwright")
                         install_target = (
                             "chromium-headless-shell"
                             if self.engine == "chromium"
                             else self.engine
                         )
                         error = RuntimeError(
-                            f"Browser executable not found. Run: pipx run playwright=={pw_version} install {install_target}"
+                            "Browser executable not found. Run: "
+                            + get_browser_install_command(install_target)
                         )
                 else:
                     error = e

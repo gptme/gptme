@@ -45,6 +45,7 @@ from gptme.cli.doctor import (
 )
 from gptme.config import Config, MCPConfig, MCPServerConfig, ModelsConfig, UserConfig
 from gptme.credentials import STORED_CREDENTIALS_SOURCE
+from gptme.util.install import get_browser_install_command
 
 
 def _details_blob(details: str | list[str] | None) -> str:
@@ -280,7 +281,7 @@ class TestCheckBrowser:
             assert len(results) == 1
             assert results[0].status == CheckStatus.WARNING
             assert "expected revision" in results[0].message
-            assert results[0].fix_hint == "playwright install"
+            assert results[0].fix_hint == get_browser_install_command()
 
     @patch(
         "gptme.cli.doctor._expected_playwright_browsers",
@@ -1197,6 +1198,17 @@ class TestPrintResults:
         ]
         assert "install bar" in self._run(results, verbose=False)
         assert "install bar" in self._run(results, verbose=True)
+
+    @pytest.mark.parametrize(
+        "hint",
+        ['pip install "gptme[server]"', "Add [mcp] enabled = true to gptme.toml"],
+    )
+    def test_brackets_in_hints_are_printed(self, hint):
+        """Rich takes [server] for markup and drops it."""
+        result = CheckResult(
+            name="Python: x", status=CheckStatus.ERROR, message="", fix_hint=hint
+        )
+        assert hint in self._run([result], verbose=False)
 
     def test_skipped_hint_only_in_verbose(self):
         """Fix hints for SKIPPED results appear only with --verbose."""
