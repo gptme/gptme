@@ -15,7 +15,7 @@ Rules
    :widths: 28 72
 
    * - Rule id
-     - Denies
+     - Stops
    * - ``tmux-kill-server``
      - ``tmux kill-server`` without ``-L``/``-S`` (or with one that still reaches
        your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
@@ -24,6 +24,11 @@ Rules
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
        ``--body-file``.
+   * - ``remote-exec``
+     - Asks before running code that the same command downloads or decodes, such
+       as ``bash -c "$(curl ...)"``, ``eval "$(... | base64 -d)"`` or
+       ``bash <(curl ...)``. Package installs are not judged. Where no one can
+       answer (gptme's ``enforce`` mode, Codex), asking blocks the command.
 
 Inside gptme
 ------------

@@ -1,0 +1,167 @@
+"""Rule: ask before running code fetched or decoded by the same command.
+
+``curl … | bash`` is on the denylist, but the same payload passes when a
+substitution delivers it: ``bash -c "$(curl …)"``, ``eval "$(… | base64 -d)"``,
+``bash <(curl …)`` or ``python3 -c "exec(urlopen(…).read())"``. The code never
+appears in the command, so nobody reviewing it can see what will run.
+
+Out of scope: here-strings, a variable holding the download
+(``x=$(curl …); eval "$x"``), programs nested in another ``-c`` string, and a
+download run by a later command. Package installs are not judged either.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import TYPE_CHECKING
+
+from .shell import (
+    _SHELLS,
+    Op,
+    _substitution_end,
+    simple_commands,
+    strip_wrappers,
+    tokenize,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+RULE = "remote-exec"
+
+REASON = (
+    "This runs code that the command itself downloads or decodes, so the code "
+    "cannot be reviewed first. Save it to a file, read the file, then run it."
+)
+
+_SHELL_VALUE_OPTIONS = frozenset({"--rcfile", "--init-file"})
+_PYTHON = re.compile(r"python[\d.]*")
+_PYTHON_EXEC = re.compile(r"\b(?:exec|eval)\s*\(")
+_PYTHON_FETCH = re.compile(r"\burlopen\b|\b(?:requests|httpx)\.get\b|\bb64decode\b")
+
+
+def _is_source(argv: Sequence[str]) -> bool:
+    """True if *argv* prints downloaded or base64-decoded data."""
+    args = strip_wrappers(argv)
+    if not args:
+        return False
+    name = os.path.basename(args[0])
+    if name in ("curl", "wget"):
+        return True
+    if name == "base64":
+        return any(
+            (len(a) > 3 and "--decode".startswith(a))
+            or re.fullmatch(r"-[a-zA-Z]*[dD]", a)
+            for a in args[1:]
+        )
+    return False
+
+
+def _fetches(command: str) -> bool:
+    """True if *command*, a substitution's body, prints fetched or decoded data."""
+    return any(map(_is_source, simple_commands(tokenize(command) or [])))
+
+
+def _is_fetched_program(program: str) -> bool:
+    """True if the shell text *program* starts with the output of a fetch.
+
+    Only the leading word names the command to run: ``echo $(curl …)`` prints
+    the download.
+    """
+    program = program.lstrip(" \t\n\"'")
+    if not program.startswith(("$(", "`")):
+        return False
+    end = _substitution_end(program, 0)
+    if end is None:
+        return False
+    return _fetches(program[1 if program[0] == "`" else 2 : end - 1])
+
+
+def _python_runs_fetched_code(program: str) -> bool:
+    """True if one statement has a download or decode after ``exec(``/``eval(``."""
+    for statement in re.split(r"[;\n]", program):
+        call = _PYTHON_EXEC.search(statement)
+        if call and _PYTHON_FETCH.search(statement, call.end()):
+            return True
+    return False
+
+
+def _shell_operand(args: Sequence[str]) -> tuple[str | None, bool]:
+    """A shell's first operand and whether ``-c`` makes it the program."""
+    inline = False
+    i = 0
+    while i < len(args) and args[i][:1] in ("-", "+") and len(args[i]) > 1:
+        opt = args[i]
+        i += 1
+        if opt == "--":
+            break
+        if opt.startswith("--"):
+            i += opt in _SHELL_VALUE_OPTIONS
+            continue
+        inline = inline or (opt[0] == "-" and "c" in opt)
+        i += opt[-1] in "oO"  # -o pipefail, -euo pipefail
+    return (args[i] if i < len(args) else None), inline
+
+
+def _runs_fetched_code(argv: Sequence[str]) -> bool:
+    args = strip_wrappers(argv)
+    if not args:
+        return False
+    name = os.path.basename(args[0])
+    if name == "eval":
+        return _is_fetched_program(" ".join(args[1:]))
+    if name in _SHELLS:
+        operand, inline = _shell_operand(args[1:])
+        return inline and operand is not None and _is_fetched_program(operand)
+    if _PYTHON.fullmatch(name):
+        for i, arg in enumerate(args[1:], start=1):
+            if re.fullmatch(r"-[A-Za-z]*c", arg):
+                return i + 1 < len(args) and _python_runs_fetched_code(args[i + 1])
+            if not arg.startswith("-"):
+                break
+    return False
+
+
+def _reads_process_substitution(argv: Sequence[str]) -> bool:
+    """True if a file right after *argv* would be run as a script."""
+    args = strip_wrappers(argv)
+    if not args:
+        return False
+    name = os.path.basename(args[0])
+    if name in ("source", "."):
+        return len(args) == 1
+    if name in _SHELLS:
+        operand, inline = _shell_operand(args[1:])
+        return operand is None and not inline
+    return False
+
+
+def _runs_process_substitution(tokens: Sequence[str]) -> bool:
+    """True for ``bash <(curl …)``: words directly followed by ``(``."""
+    argv: list[str] = []
+    run_as_script: list[bool] = []  # one entry per open parenthesis
+    depth = 0  # how many of them are True
+    for token in [*tokens, Op(";")]:
+        if not isinstance(token, Op):
+            argv.append(token)
+            continue
+        if depth and _is_source(argv):
+            return True
+        if token == "(":
+            run_as_script.append(_reads_process_substitution(argv))
+            depth += run_as_script[-1]
+        elif token == ")" and run_as_script:
+            depth -= run_as_script.pop()
+        argv = []
+    return False
+
+
+def detect(command: str) -> str | None:
+    """The reason to ask about *command*, or None."""
+    tokens = tokenize(command)
+    if tokens is None:
+        return None
+    if any(map(_runs_fetched_code, simple_commands(tokens))):
+        return REASON
+    return REASON if _runs_process_substitution(tokens) else None
