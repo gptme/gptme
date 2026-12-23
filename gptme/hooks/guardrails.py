@@ -781,6 +781,25 @@ _IPYTHON_DATA_MAGICS = frozenset(
     {"writefile", "file", "markdown", "html", "latex", "svg", "js", "javascript"}
 )
 _IPYTHON_SHELL_CALLS = frozenset({"system", "getoutput"})
+# Cell magics (and ``%%script`` interpreters) whose body is shell text: the
+# shell rules cover it, and scanning it as Python flags harmless assignments
+# (``key="example.key"`` stores a string; bash reads no file).
+_IPYTHON_SHELL_MAGICS = frozenset({"bash", "sh"})
+_IPYTHON_SHELL_INTERPRETERS = frozenset(
+    {
+        "bash",
+        "sh",
+        "zsh",
+        "dash",
+        "ksh",
+        "fish",
+        "csh",
+        "tcsh",
+        "cmd",
+        "powershell",
+        "pwsh",
+    }
+)
 # Cell magics that run their body with a Python interpreter in a subprocess
 # (``%%python3``, ``%%script python3``): the body is Python, so it gets the
 # literal rules rather than the shell's command-name skip.
@@ -845,11 +864,15 @@ def _ipython_magic_block_reason(
         else:
             parts = (line,) if name in _IPYTHON_DATA_MAGICS else (line, body)
             texts = [t for t in parts if t.strip()]
-            if name not in _IPYTHON_DATA_MAGICS:
+            shell_body = name in _IPYTHON_SHELL_MAGICS or (
+                name == "script"
+                and interpreter.rsplit("/", 1)[-1] in _IPYTHON_SHELL_INTERPRETERS
+            )
+            if name not in _IPYTHON_DATA_MAGICS and not shell_body:
                 # ``%%script --bg python3``, ``%%script /usr/bin/env python3``,
                 # ``%%script ipython``: an interpreter we cannot name from the
-                # line still runs a Python body. A shell body is a SyntaxError
-                # here and scans as nothing, so the literal rules add no noise.
+                # line may run a Python body. A known shell body stays on the
+                # shell-only path, where ``key="x.key"`` is a plain assignment.
                 nested = [body]
     for text in texts:
         reason = _shell_text_block_reason(

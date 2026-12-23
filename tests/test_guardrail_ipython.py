@@ -31,6 +31,7 @@ def _enforce(monkeypatch: pytest.MonkeyPatch) -> None:
         "%cat ~/.ssh/id_rsa",
         "%sx cat ~/.ssh/id_rsa",
         "%%bash\ncat ~/.ssh/id_rsa",
+        "%%script bash\ncat ~/.ssh/id_rsa",
         "%%writefile .env\nSECRET=1",
         "files = !ls\nopen('.env').read()",
         "out = !cat ~/.ssh/id_rsa",
@@ -75,6 +76,10 @@ def test_ipython_secret_path_is_blocked(code: str, tmp_path: Path) -> None:
         "s = '''multi\nline ~/.ssh/id_rsa mention'''",
         "files = !ls\nprint(files)",
         "%%bash\nls -la",
+        # a shell body only stores the text; bash reads no file
+        '%%bash\nkey="example.key"',
+        "%%sh\nkey = 'server.pem'",
+        '%%script bash\nkey="example.key"',
         "%%python3\nprint(1)",
         "get_ipython().run_cell_magic('writefile', 'README.md', 'example.key')",
         "%%writefile README.md\nprintenv  # example, saved as data",
