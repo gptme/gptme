@@ -48,6 +48,7 @@ def blocked_model(client, monkeypatch):
     leave a worker running while ``client`` and ``monkeypatch`` are torn down.
     """
     import gptme.server.session_step as step_mod
+    from gptme.server.session_models import SessionManager
 
     model = BlockedModel()
 
@@ -65,6 +66,14 @@ def blocked_model(client, monkeypatch):
     model.release.set()
     # A test can fail before the step thread reaches the model call.
     model.started.wait(timeout=5)
+    # A step starts the follow-up's thread before it exits, so wait for
+    # generation to end before collecting the threads to join.
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and any(
+        SessionManager.conversation_generating(conversation_id)
+        for conversation_id in SessionManager.active_conversation_ids()
+    ):
+        time.sleep(0.05)
     for thread in list(model.threads):
         thread.join(timeout=10)
         assert not thread.is_alive(), "step thread outlived the test"
