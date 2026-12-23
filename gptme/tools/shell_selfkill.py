@@ -102,13 +102,18 @@ def _kill_targets(args: list[str]) -> list[str]:
             skip = False
         elif arg == "--":
             in_targets = True
-        elif arg in _KILL_LIST_OPTS:
-            # `kill -l 9 2` prints signal names for every number: no signal is sent.
+        elif arg in ("-l", "-L") or (arg in _KILL_LIST_OPTS and not have_signal):
+            # bash's builtin lists only with `-l`/`-L`. `--list`/`--table` are
+            # procps options, so after a signal they are bad operands:
+            # `kill -9 --list 2` sends SIGKILL to PID 2.
             return []
         elif arg.startswith("-") and len(arg) > 1:
-            if have_signal and _legal_pid(arg) is not None:
-                # `kill -9 -1`: the signal is already given, so this is a group.
-                # legal_number() also takes trailing whitespace: `kill -9 '-2 '`.
+            # After a signal, bash ends option parsing on every dash word except
+            # `-s`/`-n` (those still re-enter). `--bogus`, `--signal`, `-KILL`
+            # and `-2` are then targets: `kill -9 --bogus -s 2` sends SIGKILL
+            # to PID 2. legal_number() also takes trailing whitespace, so
+            # `kill -9 '-2 '` is a group target here too.
+            if have_signal and arg not in ("-s", "-n"):
                 in_targets = True
                 targets.append(arg)
                 continue
@@ -436,13 +441,15 @@ def _effective_signal(args: list[str]) -> str | None:
         if arg == "--signal" or arg.startswith("--signal="):
             if signal is not None:
                 break
-        # After a selection every other dash word (`--bogus`, `-KILL`) is a bad
-        # operand that ends option parsing: `kill -9 --bogus -s 0 2` sends KILL.
+        # After a selection every other dash word (`--bogus`, `-KILL`,
+        # `--list`) is a bad operand that ends option parsing:
+        # `kill -9 --bogus -s 0 2` and `kill -9 --list -s 0 2` send KILL.
+        # Only `-l`/`-L` still list; `--list`/`--table` are procps options.
         if (
             signal is not None
             and arg.startswith("-")
             and arg not in _KILL_VALUE_OPTS
-            and arg not in _KILL_LIST_OPTS
+            and arg not in ("-l", "-L")
         ):
             break
         if arg in _KILL_VALUE_OPTS:

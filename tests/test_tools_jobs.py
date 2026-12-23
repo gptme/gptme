@@ -361,6 +361,14 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill -9 -- ' 2'",
         "kill -9 '-2 '",
         "kill -s 9 '-2 '",
+        # After a signal, a later `-s`/`--signal` is a target, not an option
+        # that consumes the PID (bob-ai-review on gptme/gptme#6855).
+        "kill -9 --bogus -s 2",
+        "kill -9 --signal 2",
+        "kill -9 --list 2",
+        "kill -9 --table 2",
+        "kill -9 --list -s 0 2",
+        "kill -9 --table -s 0 2",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
