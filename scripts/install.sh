@@ -16,6 +16,7 @@
 set -e
 
 SCRIPT_URL="https://gptme.ai/install.sh"
+UV_INSTALL_URL="https://astral.sh/uv/install.sh"
 
 usage() {
   cat <<EOF
@@ -71,6 +72,10 @@ DEV=0
 EXTRAS="browser"
 NO_EXTRAS=0
 YES=0
+BOOTSTRAP_UV=0
+# On a machine without Python, uv downloads the newest one, which can be too new for
+# some dependencies to have wheels; building them needs a compiler.
+UV_PYTHON_RANGE=">=3.11.5,<3.15"
 
 # --- parse args ---
 while [ $# -gt 0 ]; do
@@ -113,16 +118,12 @@ if has uv; then
 elif has pipx; then
   INSTALLER="pipx"
   ok "Found pipx"
-elif has pip3; then
-  INSTALLER="pip3"
-  warn "Neither uv nor pipx found; falling back to pip install --user"
-  warn "We recommend uv (https://docs.astral.sh/uv/) for better isolation"
-elif has pip; then
-  INSTALLER="pip"
-  warn "Neither uv nor pipx found; falling back to pip install --user"
-  warn "We recommend uv (https://docs.astral.sh/uv/) for better isolation"
 else
-  die "No supported package manager found. Install uv (https://docs.astral.sh/uv/) and retry."
+  # Not pip: recent Debian, Ubuntu and Homebrew refuse `pip install --user` (PEP 668),
+  # and the system Python may be too old. uv brings its own Python.
+  INSTALLER="uv"
+  BOOTSTRAP_UV=1
+  ok "Neither uv nor pipx found; uv will be installed first"
 fi
 
 # --- show plan ---
@@ -135,7 +136,11 @@ fi
 if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ]; then
   printf '  extras:   %s\n' "$EXTRAS"
 fi
-printf '  via:      %s\n\n' "$INSTALLER"
+if [ "$BOOTSTRAP_UV" -eq 1 ]; then
+  printf '  via:      uv (installed from %s)\n\n' "$UV_INSTALL_URL"
+else
+  printf '  via:      %s\n\n' "$INSTALLER"
+fi
 
 if ! confirm "Proceed with installation?"; then
   say "Installation cancelled."
@@ -143,35 +148,46 @@ if ! confirm "Proceed with installation?"; then
 fi
 
 # --- install ---
+# The PATH the user's shell has, to tell them if gptme is not on it.
+USER_PATH="$PATH"
+
+if [ "$BOOTSTRAP_UV" -eq 1 ]; then
+  say "Installing uv..."
+  curl -LsSf "$UV_INSTALL_URL" | sh
+  PATH="${UV_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}:$PATH"
+  export PATH
+  has uv || die "Could not install uv. Install it (https://docs.astral.sh/uv/) and retry."
+fi
+
 say "Installing gptme..."
 
 case "$INSTALLER" in
   uv)
-    uv tool install "$PKG"
+    uv tool install --python "$UV_PYTHON_RANGE" "$PKG"
+    BIN_DIR=$(uv tool dir --bin)
+    PLAYWRIGHT="$(uv tool dir)/gptme/bin/playwright"
     ;;
   pipx)
     # --force handles re-installs cleanly (plain install exits 1 if already installed)
     pipx install --force "$PKG"
-    ;;
-  pip3|pip)
-    $INSTALLER install --user "$PKG"
+    BIN_DIR="${PIPX_BIN_DIR:-$HOME/.local/bin}"
+    PLAYWRIGHT="$(pipx environment --value PIPX_LOCAL_VENVS)/gptme/bin/playwright"
     ;;
 esac
 
 # --- post-install ---
 say "Installation complete!"
 
-# Check gptme is on PATH
-if has gptme; then
-  VERSION=$(gptme --version 2>/dev/null | head -1 || echo "unknown")
-  ok "gptme installed: $VERSION"
-else
-  warn "gptme not found on PATH after installation."
-  warn "You may need to add the install location to your PATH:"
-  if [ "$INSTALLER" = "uv" ] || [ "$INSTALLER" = "pip3" ] || [ "$INSTALLER" = "pip" ]; then
-    warn "  export PATH=\"\$HOME/.local/bin:\$PATH\""
-  elif [ "$INSTALLER" = "pipx" ]; then
-    warn "  pipx ensurepath && source ~/.bashrc"
+VERSION=$("$BIN_DIR/gptme" --version 2>/dev/null | head -1)
+[ -n "$VERSION" ] || die "gptme was installed to $BIN_DIR but does not start. Run $BIN_DIR/gptme to see why."
+ok "gptme installed: $VERSION"
+
+if ! (PATH="$USER_PATH"; has gptme); then
+  warn "$BIN_DIR is not on your PATH yet. Open a new terminal, or run:"
+  warn "  export PATH=\"$BIN_DIR:\$PATH\""
+  if [ "$BOOTSTRAP_UV" -eq 0 ]; then
+    warn "To make it permanent:"
+    if [ "$INSTALLER" = "uv" ]; then warn "  uv tool update-shell"; else warn "  pipx ensurepath"; fi
   fi
 fi
 
@@ -179,7 +195,7 @@ fi
 if [ "$NO_EXTRAS" -eq 0 ] && [ -n "$EXTRAS" ] && printf '%s' "$EXTRAS" | grep -q browser; then
   printf '\n'
   say "Browser support requires Playwright browsers:"
-  printf '  playwright install chromium\n\n'
+  printf '  "%s" install chromium\n\n' "$PLAYWRIGHT"
 fi
 
 printf '\nRun \033[1mgptme\033[0m to get started.\n'

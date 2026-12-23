@@ -1,0 +1,109 @@
+"""scripts/install.sh, the documented one-line installer, run against stub tools."""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).parent.parent / "scripts" / "install.sh"
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX shell installer")
+
+# Stands in for uv: logs its arguments and "installs" a gptme that starts.
+UV_STUB = """#!/bin/sh
+echo "uv $*" >> "$HOME/calls"
+case "$*" in
+  "tool dir --bin") echo "$HOME/.local/bin" ;;
+  "tool dir") echo "$HOME/tools" ;;
+  "tool install"*)
+    mkdir -p "$HOME/.local/bin"
+    printf '#!/bin/sh\\necho 1.2.3\\n' > "$HOME/.local/bin/gptme"
+    chmod +x "$HOME/.local/bin/gptme" ;;
+esac
+"""
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def machine(tmp_path):
+    """A machine with basic tools but no Python, pip, pipx or uv."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("sh", "cat", "grep", "head", "mkdir", "chmod", "cp"):
+        path = shutil.which(tool)
+        assert path
+        (bin_dir / tool).symlink_to(path)
+    home = tmp_path / "home"
+    home.mkdir()
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        # On stdin, as in `curl ... | sh`.
+        return subprocess.run(
+            [str(bin_dir / "sh"), "-s", "--", "--yes", *args],
+            input=SCRIPT.read_text(),
+            env={"PATH": str(bin_dir), "HOME": str(home)},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    return bin_dir, home, run
+
+
+def test_installs_uv_when_no_installer_exists(machine):
+    bin_dir, home, run = machine
+    _write(home / "uv-stub", UV_STUB)
+    # curl prints an installer that puts uv in ~/.local/bin, as the real one does.
+    _write(
+        bin_dir / "curl",
+        '#!/bin/sh\necho "curl $*" >> "$HOME/calls"\n'
+        'echo \'mkdir -p "$HOME/.local/bin"; cp "$HOME/uv-stub" "$HOME/.local/bin/uv"\'\n',
+    )
+    # A pip that refuses, as on PEP 668 distros, must not be used.
+    _write(bin_dir / "pip3", '#!/bin/sh\necho "pip3 $*" >> "$HOME/calls"\nexit 1\n')
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    calls = (home / "calls").read_text()
+    assert "curl -LsSf https://astral.sh/uv/install.sh" in calls
+    # Without the upper bound uv fetches a Python that some dependencies lack wheels for.
+    assert "uv tool install --python >=3.11.5,<3.15 gptme[browser]" in calls
+    assert "pip3" not in calls
+    assert "gptme installed: 1.2.3" in result.stdout
+    # The script's own PATH change does not reach the user's shell, so say so.
+    assert f'export PATH="{home}/.local/bin:$PATH"' in result.stderr
+
+
+def test_failed_uv_bootstrap_is_an_error(machine):
+    bin_dir, _, run = machine
+    _write(bin_dir / "curl", "#!/bin/sh\nexit 22\n")
+
+    result = run()
+
+    assert result.returncode == 1
+    assert "Could not install uv" in result.stderr
+    assert "Installation complete" not in result.stdout
+
+
+def test_existing_uv_on_path_is_used_without_path_warning(machine):
+    bin_dir, home, run = machine
+    _write(bin_dir / "uv", UV_STUB)
+    _write(bin_dir / "curl", '#!/bin/sh\necho "curl $*" >> "$HOME/calls"\n')
+    (bin_dir / "gptme").symlink_to(home / ".local/bin/gptme")
+
+    result = run("--no-extras")
+
+    assert result.returncode == 0, result.stderr
+    calls = (home / "calls").read_text()
+    assert "curl" not in calls
+    assert "uv tool install --python >=3.11.5,<3.15 gptme\n" in calls
+    assert "not on your PATH" not in result.stderr

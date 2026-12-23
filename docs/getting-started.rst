@@ -14,7 +14,8 @@ The quickest way to install gptme is with the one-line installer:
 
     curl -sSf https://gptme.ai/install.sh | sh
 
-This auto-detects ``uv`` or ``pipx`` and installs gptme with browser support.
+This uses ``uv`` or ``pipx`` if you have one of them, and otherwise installs ``uv`` first,
+so it also works on a machine without Python. It installs gptme with browser support.
 Pass ``--help`` for options (``--dev``, ``--extras``, ``--no-extras``, ``--yes``).
 
 Alternatively, install directly with ``pipx`` or ``uv``:

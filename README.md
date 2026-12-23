@@ -699,7 +699,7 @@ Grok Bot, Devin). See [Alternatives][docs-alternatives] for the maintained table
 ### How do I install it?
 
 ```sh
-curl -sSf https://gptme.ai/install.sh | sh   # auto-detects uv or pipx
+curl -sSf https://gptme.ai/install.sh | sh   # uses uv or pipx, installs uv if you have neither
 ```
 
 Or install directly with `pipx install gptme` / `uv tool install gptme` (Python 3.11.5+).
