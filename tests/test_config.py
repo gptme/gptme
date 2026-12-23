@@ -4821,6 +4821,27 @@ def test_project_null_scripts_with_unknown_sibling_key_keeps_inherited_hooks():
     assert [h.command for h in merged.hooks.scripts] == ["echo hi"]
 
 
+def test_project_null_scripts_is_not_persisted_as_an_explicit_clear():
+    """A null ``hooks.scripts`` serializes to nothing, so the written file does
+    not wipe inherited hooks when it is layered later (review finding)."""
+    base = _project_base_with_mcp_and_hooks()
+    parsed = ProjectConfig.from_dict({"hooks": {"scripts": None}})
+    assert "hooks" not in parsed.to_dict()
+    reparsed = ProjectConfig.from_dict(parsed.to_dict())
+    merged = base.merge(reparsed)
+    assert [h.command for h in merged.hooks.scripts] == ["echo hi"]
+
+
+def test_project_invalid_top_level_system_is_ignored_not_fatal(caplog):
+    """A top-level ``system`` was an ignored key before to_dict() wrote it; a bad
+    hand-edited value must not fail the whole load (review finding)."""
+    with caplog.at_level(logging.WARNING):
+        config = ProjectConfig.from_dict({"system": "compact", "files": ["README.md"]})
+    assert config.system is None
+    assert config.files == ["README.md"]
+    assert "Invalid top-level system" in caplog.text
+
+
 def test_project_null_mcp_flag_in_local_layer_inherits(tmp_path):
     """A JSON null never comes from TOML, but the layer helper must not disable."""
     from gptme.config.models import _disable_malformed_mcp_flags

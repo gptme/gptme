@@ -1171,9 +1171,12 @@ class ProjectConfig:
         # explicit and still clears them.
         hooks_scripts_null = _drop_null_keys(config_data.get("hooks"), ("scripts",))
         explicit_fields = _explicit_project_fields(config_data)
+        explicit_keys = _explicit_project_keys(config_data)
         if hooks_scripts_null:
             explicit_fields = explicit_fields - {"hooks"}
-        explicit_keys = _explicit_project_keys(config_data)
+            # The null was dropped above, so ``hooks`` looks like a bare
+            # ``[hooks]`` clear to ``_explicit_project_keys``; it is not one.
+            explicit_keys.pop("hooks", None)
         # Support new "prompt" section or old-style base_prompt + files + context_cmd
         prompt_data = config_data.pop("prompt", None)
         system: str | None = None
@@ -1198,6 +1201,16 @@ class ProjectConfig:
             prompt = prompt_data
             # to_dict() writes system and exclude at the top level, so read them back here
             system = config_data.pop("system", None)
+            if system is not None and (
+                not isinstance(system, str)
+                or system not in VALID_PROJECT_SYSTEM_PROMPTS
+            ):
+                # A top-level ``system`` was an ignored unknown key before
+                # to_dict() wrote it, so a bad value must not fail the load.
+                logger.warning(
+                    f"Invalid top-level system {system!r} in project config (ignored)"
+                )
+                system = None
             base_prompt = _require_str(
                 "base_prompt", config_data.pop("base_prompt", None)
             )
