@@ -251,6 +251,37 @@ def test_a_bundled_plugin_in_use_is_named(env, notice, monkeypatch, switched_on_
     assert "Plugins not loaded: auto_snapshots." in notice()
 
 
+@pytest.mark.parametrize("value", ["0", "false", ""])
+def test_a_bundled_plugin_switched_off_is_not_named(env, notice, monkeypatch, value):
+    """The variable wins over the section, as in the plugin itself."""
+    env.user_cfg.write_text(GENERATED + "[plugin.auto_snapshots]\n")
+    env.installed = [("gptme", "auto_snapshots")]
+    monkeypatch.setenv("GPTME_AUTO_SNAPSHOTS", value)
+    assert notice() == ""
+
+
+@pytest.mark.parametrize("layout", ["empty", "no plugin", "itself", "src", "child src"])
+def test_only_folders_with_plugins_are_named(env, notice, tmp_path, layout):
+    folder = tmp_path / "folder"
+    package = {
+        "empty": folder,
+        "no plugin": folder / "notes",
+        "itself": folder,
+        "src": folder / "src" / "pkg",
+        "child src": folder / "child" / "src" / "pkg",
+    }[layout]
+    package.mkdir(parents=True)
+    has_plugin = layout not in ("empty", "no plugin")
+    if has_plugin:
+        (package / "__init__.py").write_text("")
+    if "src" in layout:
+        (package.parent.parent / "pyproject.toml").write_text("")
+    env.plugdir = folder
+    env.write_user("enabled = []\n")
+    env.installed = []
+    assert (str(folder) in notice()) is has_plugin
+
+
 def test_plugin_folders_and_providers_are_named(env, notice):
     env.write_user("enabled = []\n")
     env.installed = [("gptme-provider-minimax", "minimax")]

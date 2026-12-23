@@ -44,17 +44,20 @@ def note_generated_empty_enabled(
 
 def _plugins_kept_out(config: Config) -> list[str]:
     """What an empty allowlist keeps from loading, without importing any of it."""
+    from ..plugins import contains_plugins
     from ..util import path_with_tilde
 
     paths, _ = config.get_plugin_config()
-    names = [str(path_with_tilde(path)) for path in paths if os.path.isdir(path)]
+    names = [str(path_with_tilde(path)) for path in paths if contains_plugins(path)]
     settings = {*config.user.plugin, *(config.project.plugin if config.project else ())}
     for group in ("gptme.plugins", "gptme.providers"):
         for ep in entry_points(group=group):
-            # gptme's own plugins do nothing until they are switched on.
+            # gptme's own plugins do nothing until they are switched on. The
+            # variable wins over a [plugin.<name>] section, as in the plugins.
             if ep.dist is not None and ep.dist.name == "gptme":
-                switch = os.environ.get(f"GPTME_{ep.name.upper()}")
-                if ep.name not in settings and not switch:
+                default = "1" if ep.name in settings else ""
+                switch = os.environ.get(f"GPTME_{ep.name.upper()}", default)
+                if switch.lower() not in ("1", "true", "yes", "on"):
                     continue
             names.append(ep.name)
     return list(dict.fromkeys(names))
