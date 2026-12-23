@@ -277,6 +277,44 @@ def test_disk_repair_of_degraded_config_wakes_deferred_watch(env_logs: Path) -> 
         SessionManager.remove_session(sess.id)
 
 
+def test_repair_racing_the_degraded_load_is_still_retried(env_logs: Path) -> None:
+    """A repair landing between the config load and the stat is not missed."""
+    cid = "disk-repair-race"
+    logdir = _create_conv(
+        env_logs,
+        cid,
+        '[chat]\nmodel = "openai/gpt-4o"\nmax_tokens = -1\n',
+    )
+    sess = SessionManager.create_session(cid)
+    dispatched: list[str] = []
+    real_load = ChatConfig.load_or_create
+
+    def load_then_repair(path):
+        config = real_load(path)
+        # The repair lands after this load already read the broken file.
+        _rewrite_config(logdir, '[chat]\nmodel = "openai/gpt-4o"\nmax_tokens = 4096\n')
+        return config
+
+    try:
+        with patch.object(ChatConfig, "load_or_create", side_effect=load_then_repair):
+            assert not SessionManager.request_watch_wake(
+                cid, Message("system", "watch fired"), branch="main"
+            )
+        requeue_watch_event(
+            logdir, "w-race", "watch fired", branch="main", status="triggered"
+        )
+        with patch.object(
+            SessionManager,
+            "_dispatch_reserved_step",
+            side_effect=lambda c, *a, **kw: (dispatched.append(c), True)[1],
+        ):
+            _run_peer_wake_check()
+        assert dispatched == [cid]
+        assert take_queued_watch_events_with_branches(logdir) == []
+    finally:
+        SessionManager.remove_session(sess.id)
+
+
 def test_disk_repair_of_corrupt_toml_wakes_deferred_subagent(env_logs: Path) -> None:
     cid = "disk-repair-subagent"
     logdir = _create_conv(env_logs, cid, "[chat\nmodel = broken\n")
