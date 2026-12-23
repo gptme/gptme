@@ -76,8 +76,13 @@ def _words(node: "Node") -> list[str]:
     return _split_words(node) or []
 
 
-def _split_words(node: "Node") -> list[str] | None:
-    """`_words`, but None when the text will not split (`$'a\\'b'`)."""
+def _split_words(node: "Node", *, ansi_c: bool = False) -> list[str] | None:
+    """`_words`, but None when the text will not split (`$'a\\'b'`).
+
+    With `ansi_c`, every `$'...'` word is spelled out as bash makes of it, not
+    only when plain `shlex` fails: `echo $'printenv'` prints `printenv`, where
+    `shlex` reads `$printenv`.
+    """
     # Slice from the name first: a redirect can precede it (`<<<env bash`).
     name = node.child_by_field_name("name")
     start = name.start_byte if name is not None else node.start_byte
@@ -99,9 +104,10 @@ def _split_words(node: "Node") -> list[str] | None:
             return None
 
     base = [(s, e, b"") for s, e in removed] + double_quote_edits(node, removed, start)
-    words = split(base)
-    if words is not None:
-        return words
+    if not ansi_c:
+        words = split(base)
+        if words is not None:
+            return words
     # shlex does not know `$'...'`, where `\\'` is a quote character rather
     # than a terminator. Spell each one out as the plain word bash makes of it.
     try:

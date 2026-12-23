@@ -134,6 +134,14 @@ from gptme.guards._credential_output import credential_output_reason
         "source <(printf '%.3s' pri; echo ntenv)",
         "source <(printf '%1s' p; echo rintenv)",
         "source <(printf '%q' printenv)",
+        # an ANSI-C quoted producer word prints the decoded text, not `$printenv`
+        "source <(echo $'printenv')",
+        "source <(printf $'printenv')",
+        "source <(echo $'print''env')",
+        "source <(echo $'\\x70rintenv')",
+        "source <(echo $'printenv' | cat)",
+        # a producer word the guard cannot decode may be any text
+        "source <(echo $'\\cé')",
     ],
 )
 def test_source_fed_credential_dump_is_refused(command):

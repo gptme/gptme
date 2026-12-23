@@ -150,7 +150,12 @@ def source_procsub_reason(
     for inner in commands:
         # Unwrap the producer as the outer command is: `command echo x`,
         # `builtin printf x` and `exec echo x` print the same as `echo x`.
-        inner_words = _unwrap(_split_words(inner) or [])
+        # Decode `$'...'` words as bash does: `echo $'printenv'` prints
+        # `printenv`. A word that cannot be decoded may be any text.
+        producer_words = _split_words(inner, ansi_c=True)
+        if producer_words is None:
+            return _UNREADABLE_SOURCE_REASON
+        inner_words = _unwrap(producer_words)
         if not inner_words:
             readable = False
             continue
