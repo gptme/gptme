@@ -65,7 +65,7 @@ def _workspace_key(workspace: Path | None) -> str:
         return ""
     try:
         return str(workspace.resolve())
-    except OSError:
+    except (OSError, RuntimeError):
         return str(workspace)
 
 
@@ -703,14 +703,23 @@ def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
 
 
 def precommit_trust_hash(config_path: Path) -> str:
-    """Hash of a pre-commit config, keyed on its location and content."""
+    """Hash of a pre-commit config, keyed on its location and content.
+
+    Raises ``OSError`` if *config_path* cannot be resolved or read as a bounded
+    regular file (never hashes ``b""`` on failure, which would collide with an
+    approved empty file).
+    """
     try:
-        data = config_path.read_bytes()
-    except OSError:
-        data = b""
+        resolved = str(config_path.resolve())
+    except RuntimeError as exc:
+        raise OSError(str(exc)) from exc
+    # Bounded, non-blocking, regular files only: same read as repo .mcp.json.
+    from ..mcp.repo_json import read_repo_bytes
+
+    data = read_repo_bytes(config_path)
     return _hash_content(
         {
-            "precommit_config": str(config_path.resolve()),
+            "precommit_config": resolved,
             "sha256": hashlib.sha256(data).hexdigest(),
         }
     )
@@ -729,13 +738,18 @@ def find_precommit_config(workspace: Path | None) -> Path | None:
     import shutil
 
     runner = next((r for r in ("pre-commit", "prek") if shutil.which(r)), None)
-    # ``which`` returns an absolute path, so compare the binary name.
+    if runner is None:
+        return None
     names = (
         ("prek.toml", ".pre-commit-config.yaml")
-        if runner and os.path.basename(runner).lower() in ("prek", "prek.exe")
+        if runner == "prek"
         else (".pre-commit-config.yaml",)
     )
-    parents = (workspace, *workspace.parents)
+    try:
+        resolved = workspace.resolve()
+    except (OSError, RuntimeError):
+        resolved = workspace
+    parents = (resolved, *resolved.parents)
     git_root = next((p for p in parents if os.path.exists(p / ".git")), None)
     if git_root is None:
         # No repo: do not walk to /. Match runtime ``_resolve_check_config``.
@@ -816,7 +830,15 @@ def check_precommit_trust(
     config is approved like a project ``gptme.toml``: per workspace and per
     content hash. With ``prompt=False`` this only reports an existing approval.
     """
-    trust_hash = precommit_trust_hash(config_path)
+    try:
+        trust_hash = precommit_trust_hash(config_path)
+    except OSError as exc:
+        logger.warning(
+            "Could not read pre-commit config %s (%s); skipping pre-commit hooks.",
+            config_path,
+            exc,
+        )
+        return False
     if not prompt:
         return _is_approved(trust_hash, workspace)
     return _check_trust(
