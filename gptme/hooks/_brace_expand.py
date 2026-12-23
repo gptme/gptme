@@ -17,6 +17,11 @@ import re
 MAX_BRACE_WORDS = 1024
 MAX_BRACE_CHARS = 262_144
 
+# A command substitution is one atom: bash expands the braces of its body when
+# it runs, so the body is scanned separately, but it cannot open or close a
+# brace list of the word around it.
+_SUBST = r"\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`"
+
 # Text bash does not look for braces in: an escape, a quoted string, `${...}`.
 _OPAQUE = (
     r"\\[\s\S]"
@@ -25,8 +30,8 @@ _OPAQUE = (
     r'|"(?:\\[\s\S]|[^"\\])*"'
     r"|\$\{[^{}]*\}"
 )
-_ATOM = re.compile(rf"{_OPAQUE}|[\s\S]")
-_WORD = re.compile(rf"(?:{_OPAQUE}|[^\s;&|<>()])+")
+_ATOM = re.compile(rf"{_OPAQUE}|{_SUBST}|[\s\S]")
+_WORD = re.compile(rf"(?:{_OPAQUE}|{_SUBST}|[^\s;&|<>()])+")
 
 _RANGE = re.compile(
     r"(?:([-+]?\d+)\.\.([-+]?\d+)|([A-Za-z])\.\.([A-Za-z]))(?:\.\.([-+]?\d+))?",

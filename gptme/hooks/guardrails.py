@@ -374,20 +374,65 @@ def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
 _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 
 
+def _substitution_bodies(cmd: str) -> list[str]:
+    """Return the bodies of ``$(...)`` and backtick substitutions in ``cmd``.
+
+    They run as commands of their own, so their braces expand too, but the span
+    is opaque to the outer scan (a quoted ``"$(cat ~/.{a,b}/x)"`` reads as one
+    quoted word).
+    """
+    bodies: list[str] = []
+    index = 0
+    while index < len(cmd):
+        char = cmd[index]
+        if char == "\\":
+            index += 2
+        elif cmd.startswith("$(", index):
+            depth, end = 1, index + 2
+            while end < len(cmd) and depth:
+                if cmd[end] == "\\":
+                    end += 2
+                    continue
+                depth += {"(": 1, ")": -1}.get(cmd[end], 0)
+                end += 1
+            if depth:
+                index += 2
+                continue
+            bodies.append(cmd[index + 2 : end - 1])
+            index = end
+        elif char == "`":
+            end = cmd.find("`", index + 1)
+            if end < 0:
+                index += 1
+                continue
+            bodies.append(cmd[index + 1 : end])
+            index = end + 1
+        else:
+            index += 1
+    return bodies
+
+
 def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
     """Return the first token in ``cmd`` that looks like a secret path, or None.
 
     Brace lists are checked as written and as bash writes them out, so misreading
-    one can add a finding but never hide one.
+    one can add a finding but never hide one. Command substitutions are scanned
+    the same way, since their braces expand when bash runs them.
     """
     from ._brace_expand import expand_braces
 
     if secret := _scan_secret_path(cmd, workspace):
         return secret
     expanded, unverifiable = expand_braces(cmd)
-    if unverifiable or expanded == cmd:
+    if unverifiable:
         return unverifiable
-    return _scan_secret_path(expanded, workspace)
+    if expanded != cmd:
+        if secret := _scan_secret_path(expanded, workspace):
+            return secret
+    for body in _substitution_bodies(cmd):
+        if secret := _find_secret_path_in_cmd(body, workspace):
+            return secret
+    return None
 
 
 def _scan_secret_path(cmd: str, workspace: Path | None) -> str | None:

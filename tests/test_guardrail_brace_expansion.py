@@ -71,6 +71,12 @@ def test_confirmation_boundary(
         'cat ~/".config"/{gptme,x}/config.toml',
         'cat ./"client".{pem,txt}',
         'cat --file="./"client.{pem,txt}',
+        # A substitution runs its own braces, and is opaque to the word around it
+        'cat "$(cat ~/.{aws,x}/config)"',
+        "echo `cat ~/.{aws,x}/config`",
+        "cat ~/.{aws,$(echo x)}/config",
+        "cat ~/.{aws,`echo x`}/config",
+        'cat "$(echo ~/.{aws,x}/config)"',
     ],
 )
 def test_refuses_expanded_secret_path(cmd: str, tmp_path: Path) -> None:
@@ -137,6 +143,10 @@ def test_refuses_unverifiable_word(cmd: str, tmp_path: Path) -> None:
         "echo ${HOME}/notes.txt ${X,,}/a",
         "git show HEAD@{1}:./a,b",
         "find . -name '*.py' -exec echo ./{} ,",
+        # Substitutions without a secret path stay allowed
+        'echo "$(date +%s)"',
+        "echo `uname -s`",
+        'cat "$(printf %s config)"',
     ],
 )
 def test_allows_benign_command(cmd: str, linked: Path) -> None:
