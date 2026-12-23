@@ -699,6 +699,7 @@ def cleanup_shell_after():
     from gptme.util.workspace import (
         _promoted_next_cwd,
         _promoted_next_state,
+        _remote_cwd,
         _sandbox_root,
     )
 
@@ -725,6 +726,9 @@ def cleanup_shell_after():
     # into the promoting test's tmp_path.
     _promoted_next_cwd.set(None)
     _promoted_next_state.set(None)
+    # A remote executor's last-reported cwd outranks `_workspace_cwd`, so a
+    # leaked value redirects every later test's relative paths.
+    _remote_cwd.set(None)
     _sandbox_root.reset(sandbox_token)
 
 
