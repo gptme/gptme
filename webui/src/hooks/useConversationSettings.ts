@@ -151,8 +151,7 @@ export const formValuesToChatConfig = (
 };
 
 export const useConversationSettings = (conversationId: string, serverId?: string) => {
-  const { api: primaryApi, getClient, isConnected$ } = useApi();
-  const isConnected = use$(isConnected$);
+  const { api: primaryApi, getClient } = useApi();
   const conversation$ = conversations$.get(conversationId);
   // Load and save through the server that owns the conversation, as
   // useConversation does. The primary client would 404, or overwrite a
@@ -160,6 +159,9 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
   const storedOwner = use$(conversation$?.serverId);
   const ownerId = serverId ?? storedOwner;
   const api = ownerId ? getClient(ownerId) : primaryApi;
+  // The connection that matters is the owning server's: waiting on the primary's
+  // would stall the load while the owner is reachable and the primary is not.
+  const isConnected = use$(api.isConnected$);
   const storedConfig = use$(conversation$?.chatConfig);
   // The conversation cache is keyed by ID alone, so its config belongs to
   // whichever server last wrote the entry. A same-ID conversation on another
@@ -167,6 +169,11 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
   // An owner-less entry is trusted only when no owner is requested either;
   // otherwise its config may have come from any server.
   const cacheBelongsToOwner = storedOwner === ownerId;
+  // Writes re-read the live owner instead of reusing the render's answer: a load
+  // or save can resolve after the entry moved to a same-ID conversation on
+  // another server, and the entry is keyed by ID alone, so a captured decision
+  // would write that server's config or transcript into the wrong entry.
+  const ownsCacheEntry = () => conversation$?.serverId.peek() === ownerId;
   // A config loaded for an owner the cache entry does not belong to stays local.
   const [ownerConfig, setOwnerConfig] = useState<{ ownerId?: string; config: ChatConfig } | null>(
     null
@@ -251,7 +258,7 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
         .getChatConfig(conversationId)
         .then((config) => {
           if (requestId !== loadRequestIdRef.current) return;
-          if (cacheBelongsToOwner) updateConversation(conversationId, { chatConfig: config });
+          if (ownsCacheEntry()) updateConversation(conversationId, { chatConfig: config });
           else setOwnerConfig({ ownerId, config });
           setConfigError(null);
         })
@@ -264,7 +271,7 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
           // A cached config that belongs to another server is not this owner's
           // config: ignoring the error for it would leave neither a config nor
           // an error, and the load would retry forever.
-          if (cacheBelongsToOwner && conversation$?.chatConfig.peek()) return;
+          if (ownsCacheEntry() && conversation$?.chatConfig.peek()) return;
           console.error('Failed to load chat config:', error);
           const errorMessage =
             error instanceof Error ? error.message : 'Failed to load configuration';
@@ -330,11 +337,11 @@ export const useConversationSettings = (conversationId: string, serverId?: strin
 
       if (toolsChanged || mcpChanged || mcpServersChanged || systemPromptChanged) {
         const conversationData = await api.getConversation(conversationId);
-        if (cacheBelongsToOwner) updateConversation(conversationId, { data: conversationData });
+        if (ownsCacheEntry()) updateConversation(conversationId, { data: conversationData });
       }
       // Replace instead of merging: a merge keeps keys the saved config dropped
       // (such as inherited_mcp) and does not reset the form.
-      if (cacheBelongsToOwner) conversations$.get(conversationId)?.chatConfig.set(savedConfig);
+      if (ownsCacheEntry()) conversations$.get(conversationId)?.chatConfig.set(savedConfig);
       else setOwnerConfig({ ownerId, config: savedConfig });
       toast.success('Settings updated successfully!');
     } catch (error) {

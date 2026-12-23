@@ -24,8 +24,10 @@ const config = (): ChatConfig =>
     mcp: null,
   }) as never;
 
-const makeClient = (baseUrl: string, chatConfig?: ChatConfig) => ({
+const makeClient = (baseUrl: string, chatConfig?: ChatConfig, connected = true) => ({
   baseUrl,
+  // The hook waits for the owning server's connection, not the primary's.
+  isConnected$: observable(connected),
   updateChatConfig: jest.fn().mockResolvedValue(undefined),
   getChatConfig: chatConfig
     ? jest.fn().mockResolvedValue(chatConfig)
@@ -164,6 +166,69 @@ describe('useConversationSettings owning server', () => {
     // One request, not a loop.
     expect(failing.getChatConfig).toHaveBeenCalledTimes(1);
     errorSpy.mockRestore();
+  });
+
+  // Greptile P1 on #6747: the load waited on the primary's connection, so a
+  // conversation on a reachable secondary never loaded while the primary was down.
+  it('loads from the owner client while the primary is disconnected', async () => {
+    storeConversation(undefined, null);
+    primary = makeClient('http://primary', undefined, false);
+    secondary = makeClient('http://secondary', config(), true);
+    mockedUseApi.mockReturnValue({
+      api: primary,
+      isConnected$: primary.isConnected$,
+      getClient: (id?: string) => (id === 'srv-secondary' ? secondary : primary),
+    } as never);
+
+    renderHook(() => useConversationSettings('c1', 'srv-secondary'));
+
+    await waitFor(() => expect(secondary.getChatConfig).toHaveBeenCalledWith('c1'));
+    expect(primary.getChatConfig).not.toHaveBeenCalled();
+  });
+
+  // Greptile P1 on #6747: the save decided ownership before awaiting, so a save
+  // that resolved after the same id opened on another server overwrote that
+  // server's cached config.
+  it('does not write a save into an entry that moved to another server mid-flight', async () => {
+    storeConversation('srv-a', config());
+    const clientA = makeClient('http://a', config());
+    let resolveSave!: () => void;
+    clientA.updateChatConfig = jest.fn().mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveSave = resolve;
+      })
+    );
+    const clientB = makeClient('http://b', config());
+    mockedUseApi.mockReturnValue({
+      api: primary,
+      isConnected$: primary.isConnected$,
+      getClient: (id?: string) => (id === 'srv-a' ? clientA : clientB),
+    } as never);
+
+    const { result } = renderHook(() => useConversationSettings('c1', 'srv-a'));
+    act(() => result.current.form.setValue('chat.name', 'saved-on-a', { shouldDirty: true }));
+    let savePromise!: Promise<void>;
+    act(() => {
+      savePromise = result.current.onSubmit(result.current.form.getValues());
+    });
+    await waitFor(() =>
+      expect(clientA.updateChatConfig).toHaveBeenCalledWith('c1', expect.anything())
+    );
+
+    // The same id opens on another server before the save returns.
+    const bConfig = config();
+    bConfig.chat.name = 'from-server-b';
+    act(() => {
+      conversations$.get('c1')?.serverId.set('srv-b');
+      conversations$.get('c1')?.chatConfig.set(bConfig);
+    });
+    await act(async () => {
+      resolveSave();
+      await savePromise;
+    });
+
+    expect(conversations$.get('c1')?.chatConfig.peek()?.chat.name).toBe('from-server-b');
+    expect(conversations$.get('c1')?.serverId.peek()).toBe('srv-b');
   });
 
   it('drops a pending load when the owning server changes', async () => {
