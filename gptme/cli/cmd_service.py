@@ -92,6 +92,7 @@ Type=simple
 WorkingDirectory={work_dir}
 Environment=GPTME_AGENT_NAME={name}
 Environment="GPTME_AGENT_MODEL={model}"
+{path_line}
 ExecStart=:"{exec_work_dir}/gptme-agent-run.sh"
 StandardOutput=journal
 StandardError=journal
@@ -150,6 +151,8 @@ LAUNCHD_PLIST_TEMPLATE = """\
 		<string>{name}</string>
 		<key>GPTME_AGENT_MODEL</key>
 		<string>{model}</string>
+		<key>PATH</key>
+		<string>{path}</string>
 	</dict>
 	<key>StandardOutPath</key>
 	<string>{work_dir}/logs/stdout.log</string>
@@ -498,6 +501,8 @@ def _generate_launchd_plist(
     timer_schedule: str,
 ) -> str:
     """Generate a launchd .plist file for macOS agents."""
+    from ..agent.service import launchd_path
+
     schedule_section = ""
     if timer_schedule != "on-demand":
         interval = LAUNCHD_SCHEDULE_INTERVALS.get(timer_schedule, 86400)
@@ -510,6 +515,7 @@ def _generate_launchd_plist(
         name=_xml_escape(name),
         model=_xml_escape(model),
         work_dir=_xml_escape(work_dir),
+        path=_xml_escape(_XML10_FORBIDDEN.sub("", launchd_path())),
         schedule_section=schedule_section,
         run_at_load=run_at_load,
     )
@@ -776,6 +782,8 @@ def init(
         escaped_work_dir = _escape_systemd_value(str(work))
         escaped_exec_work_dir = _escape_systemd_exec_value(str(work))
         escaped_model = _escape_systemd_value(model)
+        from ..agent.service import systemd_path_line
+
         _write_file(
             out_dir / f"{name}.service",
             SYSTEMD_SERVICE_TEMPLATE.format(
@@ -783,6 +791,7 @@ def init(
                 model=escaped_model,
                 work_dir=escaped_work_dir,
                 exec_work_dir=escaped_exec_work_dir,
+                path_line=systemd_path_line(),
             ),
             force=force,
         )
@@ -900,13 +909,12 @@ def init(
         plist_file = out_dir / f"com.gptme.{name}.plist"
         click.echo(f'  launchctl load "{plist_file}"')
         click.echo(f"  launchctl start com.gptme.{name}")
-        click.echo(
-            f"  log stream --predicate 'eventMessage contains[cd] \"{name}\"'  # follow logs"
-        )
+        click.echo(f'  tail -f "{logs_dir}"/*.log   # follow logs')
     else:
         click.echo("  systemctl --user daemon-reload")
         if timer_schedule != "on-demand":
             click.echo(f"  systemctl --user enable --now {name}.timer")
+            click.echo("  loginctl enable-linger   # keep the timer when you log out")
         click.echo(f"  systemctl --user start {name}.service   # first run")
         click.echo(f"  journalctl --user -u {name}.service -f  # follow logs")
 

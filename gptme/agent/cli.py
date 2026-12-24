@@ -464,6 +464,8 @@ def install_cmd(name: str | None, workspace: str | None, schedule: str):
         click.echo(f"  gptme-agent status {agent_name}   # Check status")
         click.echo(f"  gptme-agent logs {agent_name}     # View logs")
         click.echo(f"  gptme-agent run {agent_name}      # Trigger immediate run")
+        if detect_service_manager() == "systemd":
+            click.echo("  loginctl enable-linger   # Keep the timer when you log out")
     else:
         click.echo("❌ Installation failed")
         sys.exit(1)

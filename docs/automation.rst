@@ -167,6 +167,9 @@ feature, runs tests, and creates a pull request:
 Scheduled Automation
 --------------------
 
+cron and systemd don't use your shell's ``PATH``, so the examples give the full path
+of gptme. ``command -v gptme`` prints yours.
+
 cron
 ~~~~
 
@@ -178,10 +181,10 @@ Run gptme on a schedule using cron:
    crontab -e
 
    # Run a daily summary every day at 8 AM
-   0 8 * * * cd /path/to/project && gptme -n "summarize yesterday's git activity and open issues" >> /var/log/gptme-daily.log 2>&1
+   0 8 * * * cd /path/to/project && ~/.local/bin/gptme -n "summarize yesterday's git activity and open issues" >> ~/gptme-daily.log 2>&1
 
    # Weekly dependency audit every Monday at 9 AM
-   0 9 * * 1 cd /path/to/project && gptme -n "check for outdated dependencies and security advisories. Output a summary." >> /var/log/gptme-weekly.log 2>&1
+   0 9 * * 1 cd /path/to/project && ~/.local/bin/gptme -n "check for outdated dependencies and security advisories. Output a summary." >> ~/gptme-weekly.log 2>&1
 
 systemd Timer
 ~~~~~~~~~~~~~
@@ -198,8 +201,8 @@ For more robust scheduling, use systemd user timers:
    Type=oneshot
    WorkingDirectory=%h/myproject
    Environment=ANTHROPIC_API_KEY=<your-key>
-   ExecStart=gptme -n "summarize today's commits and open issues"
-   StandardOutput=append:%h/logs/gptme-daily.log
+   ExecStart=%h/.local/bin/gptme -n "summarize today's commits and open issues"
+   StandardOutput=append:%h/gptme-daily.log
 
 .. code-block:: ini
 
@@ -219,6 +222,7 @@ Enable with:
 .. code-block:: bash
 
    systemctl --user enable --now gptme-daily.timer
+   loginctl enable-linger   # on a server: keep the timer running when you log out
 
 
 Multi-Step Pipelines
