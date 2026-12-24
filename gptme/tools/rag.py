@@ -556,6 +556,10 @@ tool = ToolSpec(
         for f in [rag_index, rag_search, rag_status, rag_index_conversations]
     ],
     available=_has_gptme_rag,
+    available_hint=(
+        "rag needs the gptme-rag command on PATH: uv tool install "
+        "'gptme-rag[full] @ git+https://github.com/gptme/gptme-contrib#subdirectory=packages/gptme-rag'"
+    ),
     init=init,
     hooks={
         "rag_context": ("generation.pre", _rag_context_hook, 0),

@@ -355,8 +355,13 @@ def _chunks(s: str, chunk_size: int) -> list[str]:
     return [s[i : i + chunk_size] for i in range(0, len(s), chunk_size)]
 
 
-def _get_display_resolution() -> tuple[int, int]:
-    """Get the physical display resolution."""
+def _get_display_resolution(display: str | None = None) -> tuple[int, int]:
+    """Get the physical display resolution.
+
+    On Linux, ``xrandr`` is asked about ``display`` (default: ``$DISPLAY`` or
+    ``:1``), the same display xdotool and scrot use, even when ``DISPLAY`` is unset.
+    """
+    disp = display or os.environ.get("DISPLAY") or ":1"
     try:
         if IS_MACOS:
             output = subprocess.check_output(
@@ -370,7 +375,12 @@ def _get_display_resolution() -> tuple[int, int]:
                     height = int(parts[1].split()[0].strip())
                     return width, height
         else:
-            output = subprocess.check_output(["xrandr"], text=True, timeout=10)
+            output = subprocess.check_output(
+                ["xrandr"],
+                text=True,
+                timeout=10,
+                env={**os.environ, "DISPLAY": disp},
+            )
             for line in output.splitlines():
                 if "*" in line:  # Current resolution has an asterisk
                     # Parse "2560x1440" from the line
@@ -383,7 +393,12 @@ def _get_display_resolution() -> tuple[int, int]:
         ValueError,
         IndexError,
     ) as e:
-        raise RuntimeError(f"Failed to get display resolution: {e}") from e
+        hint = (
+            ""
+            if IS_MACOS
+            else f" on DISPLAY={disp} (is an X server running there? Set DISPLAY or use xvfb-run)"
+        )
+        raise RuntimeError(f"Failed to get display resolution{hint}: {e}") from e
     raise RuntimeError("Failed to get display resolution")
 
 
@@ -2519,7 +2534,7 @@ def start_recording(
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     disp: str = display if display is not None else os.environ.get("DISPLAY", ":1")
-    width, height = _get_display_resolution()
+    width, height = _get_display_resolution(disp)
     cmd = _ffmpeg_record_cmd(output_path, fps, None, disp, width, height)
 
     stderr_log = tempfile.TemporaryFile()

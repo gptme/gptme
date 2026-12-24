@@ -171,6 +171,10 @@ tool = ToolSpec(
     name="screenshot",
     desc="Take a screenshot",
     available=_is_available,
+    available_hint=(
+        "screenshot needs screencapture (macOS), or scrot or gnome-screenshot "
+        "with DISPLAY set (Linux; use xvfb-run on a headless host)"
+    ),
     instructions=INSTRUCTIONS,
     functions=[ToolFunction.from_callable(screenshot)],
     examples=examples,
