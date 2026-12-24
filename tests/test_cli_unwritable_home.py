@@ -85,3 +85,11 @@ def test_existing_logs_dir_that_is_read_only(tmp_path: Path, extra: list[str]):
     finally:
         logs.chmod(0o755)
     _assert_one_error_line(result, logs)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ~user expansion")
+@pytest.mark.parametrize("args", [MAIN, RESUME, UTIL], ids=["gptme", "resume", "util"])
+def test_logs_home_of_an_unknown_user(tmp_path: Path, args: list[str]):
+    logs_home = "~gptme-no-such-user/logs"
+    result = _run(args, tmp_path, HOME=str(tmp_path), GPTME_LOGS_HOME=logs_home)
+    _assert_one_error_line(result, Path(logs_home))

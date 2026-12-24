@@ -146,7 +146,12 @@ def create_logs_dir(path: Path, *, exist_ok: bool = True) -> None:
 def get_logs_dir(*, create: bool = True) -> Path:
     """Get the conversation logs path, optionally without creating it."""
     if logs_home := _get_env_path("GPTME_LOGS_HOME"):
-        path = Path(logs_home).expanduser()
+        try:
+            path = Path(logs_home).expanduser()
+        except RuntimeError as e:  # ``~user`` that does not exist
+            raise LogsDirError(
+                f"Cannot expand GPTME_LOGS_HOME={logs_home}: no such user."
+            ) from e
     else:
         path = get_data_dir() / "logs"
     if create:
