@@ -508,6 +508,7 @@ async def test_invalid_utf8_viewed_markers_do_not_break_tui(
         marker.write_bytes(b"\xff\xfe")
         await pilot.press("enter")
         await pilot.pause()
+        await app.workers.wait_for_complete()
         assert isinstance(app._child_view, ChildView)
         assert work_key(manager.logdir, manager.current_branch, child) in load_viewed(
             manager.logdir
@@ -589,11 +590,11 @@ async def test_mark_viewed_merges_markers_from_another_tui(
     )
     monkeypatch.setattr("gptme.tools.watch.watch_snapshots", lambda *a, **kw: [])
     app = GptmeApp(manager, workspace=tmp_path)
-    async with app.run_test() as pilot:
+    async with app.run_test():
         assert other_key not in app._work_viewed
         assert save_viewed(manager.logdir, {other_key})
         app._mark_child_viewed(manager.logdir, None, child)
-        await pilot.pause()
+        await app.workers.wait_for_complete()
 
     loaded = load_viewed(manager.logdir)
     assert other_key in loaded
@@ -620,6 +621,7 @@ async def test_viewed_marker_survives_restart(
         await pilot.pause()
         await pilot.press("escape")
         await pilot.pause()
+        await app.workers.wait_for_complete()
         assert (manager.logdir / "tui-work-viewed.json").exists()
 
     app2 = GptmeApp(manager, workspace=tmp_path)
