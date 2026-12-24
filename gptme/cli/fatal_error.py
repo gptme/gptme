@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from contextlib import ExitStack
@@ -30,10 +31,25 @@ def _is_conversation_lock_error(e: BaseException) -> bool:
     return "another gptme instance" in msg and "is using" in msg
 
 
+def _is_bare_socks_proxy(name: str, value: str) -> bool:
+    return name.lower() in ("all_proxy", "http_proxy", "https_proxy") and (
+        value.lower().startswith("socks://")
+    )
+
+
 def _format_fatal_error(e: BaseException) -> str:
     """Message text for a fatal error, without KeyError's repr-style quoting."""
     if isinstance(e, KeyError) and len(e.args) == 1 and isinstance(e.args[0], str):
         return e.args[0]
+    if str(e).startswith("Unknown scheme for proxy URL"):
+        # GNOME sets socks://, which httpx rejects without naming the variable.
+        # Name it, but never print its value: proxy URLs can carry a password.
+        names = [n for n, v in os.environ.items() if _is_bare_socks_proxy(n, v)]
+        if names:
+            return (
+                f"Unsupported proxy scheme socks:// in {', '.join(sorted(names))}. "
+                "Use socks5:// instead."
+            )
     from ..llm.recovery import describe_connection_failure
 
     return describe_connection_failure(e) or str(e)

@@ -1200,3 +1200,20 @@ def test_lock_refusal_with_live_holder_leaves_conversation_log_untouched(
         assert log_file.read_text() == original_content
     finally:
         _stop_child(holder)
+
+
+@pytest.mark.parametrize("name", ["ALL_PROXY", "https_proxy"])
+def test_socks_proxy_error_names_the_variable(monkeypatch, name):
+    """GNOME sets socks://, and httpx's error did not say where it came from."""
+    for proxy_var in ("all_proxy", "http_proxy", "https_proxy"):
+        monkeypatch.delenv(proxy_var, raising=False)
+        monkeypatch.delenv(proxy_var.upper(), raising=False)
+    monkeypatch.setenv(name, "socks://user:hunter2@127.0.0.1:1080")
+
+    message = cli._format_fatal_error(
+        ValueError("Unknown scheme for proxy URL URL('socks://127.0.0.1:1080')")
+    )
+
+    assert message == (
+        f"Unsupported proxy scheme socks:// in {name}. Use socks5:// instead."
+    )

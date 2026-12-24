@@ -3382,3 +3382,12 @@ def test_format_shell_output_plain_output_keeps_triple_fence():
         allowlisted=True,
     )
     assert "\n```stdout\na\nb\n```" in msg
+
+
+@pytest.mark.skipif(os.name == "nt", reason="PATH lookup differs on Windows")
+def test_shell_without_bash_says_it_needs_bash(tmp_path, monkeypatch):
+    """A system without bash (Alpine) got a bare FileNotFoundError."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    with pytest.raises(RuntimeError, match="needs bash, which is not on PATH"):
+        ShellSession()

@@ -4,11 +4,14 @@ Handles initialization of configuration from CLI arguments,
 resolving precedence between CLI args, saved configs, env vars, and defaults.
 """
 
+import errno
 import logging
 from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
+
+import click
 
 from ..context.config import parse_context_budget
 from ..tools import get_available_tools, get_toolchain, interactive_default_tools
@@ -504,7 +507,15 @@ def setup_config_from_cli(
             interactive=saved_run_modes[1],
             no_confirm=saved_run_modes[2],
         )
-    persist_chat.save()
+    try:
+        persist_chat.save()
+    except OSError as e:
+        if e.errno != errno.ENOSPC:
+            raise
+        raise click.ClickException(
+            f"No space left on device: can't save {logdir / 'config.toml'}. "
+            "Free some disk space and try again."
+        ) from e
     # save() retires preservation for concrete replacements. Resume writes a
     # run-mode copy, so carry that successful-write metadata back to the live
     # object as well (otherwise clearing an explicit format keeps the old one).

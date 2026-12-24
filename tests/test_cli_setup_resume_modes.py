@@ -7,9 +7,11 @@
   'complete' to a throwaway list, so the run had no way to finish.
 """
 
+import errno
 import os
 from pathlib import Path
 
+import click
 import pytest
 
 from gptme.config import ChatConfig, setup_config_from_cli
@@ -305,3 +307,22 @@ def test_noninteractive_preset_resume_keeps_boundary_without_complete(tmp_path):
     assert cfg.chat is not None
     assert cfg.chat.tools == ["read-only"]
     assert ChatConfig.from_logdir(logdir).tools == ["read-only"]
+
+
+def test_full_disk_on_start_is_one_line_naming_the_file(tmp_path, monkeypatch):
+    """A full disk ended startup in a traceback that named no path."""
+
+    def disk_full(self):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(ChatConfig, "save", disk_full)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    logdir = tmp_path / "logs" / "conv"
+
+    with pytest.raises(click.ClickException) as error:
+        setup_config_from_cli(workspace=ws, logdir=logdir)
+
+    assert f"No space left on device: can't save {logdir / 'config.toml'}" in (
+        error.value.message
+    )
