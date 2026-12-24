@@ -441,6 +441,42 @@ def test_list_models_available_only(mock_configured, capsys):
     assert "\ngemini" not in output
 
 
+def test_custom_provider_without_default_model_says_how_to_name_one(monkeypatch):
+    from gptme.config import ProviderConfig, get_config
+
+    custom = ProviderConfig(name="mycustom", base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(get_config().user, "providers", [custom])
+
+    with pytest.raises(ValueError, match="gptme -m mycustom/your-model-name"):
+        get_model("mycustom")
+
+
+def test_servers_without_a_key_count_as_configured(monkeypatch):
+    """`models list --available` was empty for someone with only a local server."""
+    from gptme.config import ProviderConfig, get_config
+    from gptme.llm.models.listing import _get_configured_providers
+
+    url = "http://127.0.0.1:9/v1"
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.delenv("GATEWAY_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+    monkeypatch.setattr(
+        get_config().user,
+        "providers",
+        [
+            ProviderConfig(name="ollama", base_url=url),
+            ProviderConfig(name="gateway", base_url=url, api_key_env="GATEWAY_KEY"),
+        ],
+    )
+
+    configured = _get_configured_providers()
+    assert {"local", "ollama"} <= configured
+    assert "gateway" not in configured
+
+    monkeypatch.setenv("GATEWAY_KEY", "x")
+    assert "gateway" in _get_configured_providers()
+
+
 @patch("gptme.llm.models.listing._get_configured_providers")
 def test_list_models_shows_availability_markers(mock_configured, capsys):
     """Test that detailed format shows availability markers."""

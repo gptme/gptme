@@ -335,10 +335,23 @@ def _print_detailed_format(
 
 
 def _get_configured_providers() -> set[str]:
-    """Get the set of provider names that have API keys or OAuth configured."""
+    """Get the names of the providers that are ready to use.
+
+    Those with an API key or OAuth, and the servers that need no key: a local one
+    whose address is set, and ``[[providers]]`` entries that don't miss their key.
+    """
+    from ...config import get_config  # fmt: skip
     from ...llm import list_available_providers  # fmt: skip
 
-    return {provider for provider, _ in list_available_providers()}
+    config = get_config()
+    configured: set[str] = {provider for provider, _ in list_available_providers()}
+    if config.get_env("OPENAI_API_BASE") or config.get_env("OPENAI_BASE_URL"):
+        configured.add("local")
+    for custom in config.user.providers:
+        key_env = None if custom.api_key else custom.api_key_env
+        if not key_env or config.get_env(key_env):
+            configured.add(custom.name)
+    return configured
 
 
 def list_models(

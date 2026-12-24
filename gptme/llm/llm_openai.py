@@ -1197,8 +1197,16 @@ def _handle_openai_transient_error(
                         "402 payment required — the provider or gateway reports "
                         "the account is out of credits. Top up or switch the API "
                         "key / account; gptme will not retry. Detail: %s",
-                        combined_error[:500],
+                        str(e)[:500],
                     )
+            elif e.status_code == 400 and (
+                "does not support tools" in combined_error  # Ollama
+                or "tool choice requires" in combined_error  # vLLM
+            ):
+                logger.warning(
+                    "The server does not accept native tool calls for this model. "
+                    "Start gptme with --tool-format markdown to use tools without them."
+                )
     elif isinstance(e, APIError):
         # Plain APIError: the OpenAI SDK raises this (not APIStatusError) when
         # an OpenAI-compatible provider sends an error inside an HTTP-200
