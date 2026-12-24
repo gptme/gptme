@@ -1334,8 +1334,11 @@ export class ApiClient {
       // /api/v2 is intentionally unauthenticated (version/capability discovery).
       // After gptme#3430 a live local server still 200s that probe without a
       // bearer token, then 401-loops on conversations. Confirm auth against a
-      // protected route before reporting connected.
-      const authUrl = `${this.baseUrl}/api/v2/conversations?limit=1`;
+      // protected route before reporting connected. Not the conversation list:
+      // even with limit=1 the server reads every conversation for it, which
+      // takes longer than this timeout with a long history on a small machine,
+      // and the app then never connects.
+      const authUrl = `${this.baseUrl}/api/v2/user`;
       const authResponse = await this.fetchWithTimeout(authUrl, {}, 3000);
       if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
       if (authResponse.status === 401) {
