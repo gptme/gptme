@@ -230,7 +230,13 @@ def cmd_tools(ctx: CommandContext):
     """
     from ..config import ChatConfig  # fmt: skip
     from ..llm.models import get_default_model  # fmt: skip
-    from ..tools import get_available_tools, get_tool, get_tools, load_tool  # fmt: skip
+    from ..tools import (  # fmt: skip
+        get_available_tools,
+        get_tool,
+        get_tools,
+        load_tool,
+        unavailable_tools,  # fmt: skip
+    )
     from ..tools.base import get_tool_format  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
         escape_for_display,
@@ -267,7 +273,9 @@ def cmd_tools(ctx: CommandContext):
         # full generation so the provider sees one authoritative tool set.
         tool_format = get_tool_format()
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
-        chat_config.tools = [tool.name for tool in get_tools()]
+        # Keep saved tools that cannot run here, so they return where they can.
+        kept = unavailable_tools(chat_config._saved_tools)
+        chat_config.tools = list(dict.fromkeys([t.name for t in get_tools()] + [*kept]))
         chat_config.save()
         model = get_default_model()
         if model is None:

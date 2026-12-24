@@ -1,0 +1,87 @@
+"""A saved tool that cannot run here must not stop a conversation resuming.
+
+Releases up to 0.37.0 saved the full tool list into each conversation's
+config.toml, so moving to a machine without one of them refused the resume.
+A tool that was never saved is still an error.
+"""
+
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from gptme.config import ChatConfig
+from gptme.executor import prepare_execution_environment
+from gptme.tools import ToolSpec, clear_tools, init_tools
+
+WORKS = ToolSpec(name="works", desc="works")
+OFFLINE = ToolSpec(name="offline", desc="offline", available=False)
+
+
+@pytest.fixture(autouse=True)
+def fake_tools(monkeypatch):
+    monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
+    clear_tools()
+    with patch("gptme.tools.get_available_tools", return_value=[WORKS, OFFLINE]):
+        yield
+    clear_tools()
+
+
+def _saved_conversation(tmp_path: Path) -> ChatConfig:
+    logdir = tmp_path / "conversation"
+    ChatConfig(_logdir=logdir, workspace=tmp_path, tools=["works", "offline"]).save()
+    return ChatConfig.load_or_create(logdir)
+
+
+def test_resume_loads_the_rest_and_keeps_the_saved_list(tmp_path, caplog):
+    chat_config = _saved_conversation(tmp_path)
+
+    # The path the CLI, TUI and server all reach: init with the saved list.
+    _, tools = prepare_execution_environment(
+        workspace=tmp_path, tools=chat_config.tools, chat_config=chat_config
+    )
+
+    assert [t.name for t in tools] == ["works"]
+    assert "Tool 'offline' is unavailable" in caplog.text
+    chat_config.save()
+    assert ChatConfig.from_logdir(tmp_path / "conversation").tools == [
+        "works",
+        "offline",
+    ]
+
+
+def test_unsaved_unavailable_tool_still_errors(tmp_path):
+    chat_config = ChatConfig(workspace=tmp_path, tools=["works", "offline"])
+
+    with pytest.raises(ValueError, match="'offline' is unavailable"):
+        prepare_execution_environment(
+            workspace=tmp_path, tools=chat_config.tools, chat_config=chat_config
+        )
+
+
+def test_explicit_saved_tools_cover_a_resent_list():
+    """The server's settings PATCH echoes the saved list back."""
+    assert [
+        t.name
+        for t in init_tools(["works", "offline"], saved_tools=("works", "offline"))
+    ] == ["works"]
+
+
+def test_settings_patch_on_old_conversation(client):
+    """Unrelated edits and an echoed tool list both succeed and keep the list."""
+    pytest.importorskip("flask")
+    from gptme.dirs import get_logs_dir
+
+    conversation_id = f"unavailable-{uuid.uuid4().hex}"
+    url = f"/api/v2/conversations/{conversation_id}"
+    assert client.put(url, json={}).status_code == 200
+    logdir = get_logs_dir() / conversation_id
+    chat_config = ChatConfig.load_or_create(logdir)
+    chat_config.tools = ["works", "offline"]
+    chat_config.save()
+
+    for patch_body in ({"name": "renamed"}, {"tools": ["works", "offline"]}):
+        response = client.patch(f"{url}/config", json={"chat": patch_body})
+        assert response.status_code == 200, response.get_json()
+        assert ChatConfig.from_logdir(logdir).tools == ["works", "offline"]

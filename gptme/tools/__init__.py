@@ -595,6 +595,7 @@ def init_tools(
     include_mcp: bool = True,
     read_only: bool = False,
     interactive: bool | None = None,
+    saved_tools: tuple[str, ...] | None = None,
 ) -> list[ToolSpec]:
     """Initialize tools in a thread-safe manner.
 
@@ -619,6 +620,10 @@ def init_tools(
     ``interactive`` is the current frontend's mode when it is known. ``None``
     falls back to the chat config, which is persisted and may describe the run
     that created the conversation rather than the one resuming it.
+
+    ``saved_tools`` is the list the conversation already had on disk, by default
+    that of the current chat config. Its entries that cannot run on this machine
+    are skipped with a warning instead of raising.
     """
     from ..config import get_config  # fmt: skip
 
@@ -632,6 +637,15 @@ def init_tools(
                 allowlist = env_allowlist.split(",")
             elif config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
+
+        if saved_tools is None and config.chat is not None:
+            saved_tools = config.chat._saved_tools
+        if allowlist and saved_tools:
+            unavailable = unavailable_tools(saved_tools, include_mcp=include_mcp)
+            for name in allowlist:
+                if name in unavailable:
+                    logger.warning("%s Skipping.", unavailable[name])
+            allowlist = [name for name in allowlist if name not in unavailable]
 
         allowlist = expand_tool_allowlist_presets(allowlist)
         set_session_allowlist(allowlist)
@@ -781,6 +795,24 @@ class UnknownToolError(ValueError):
     ValueError so existing handlers keep working; CLI entry points catch it to
     report a one-line error instead of a traceback.
     """
+
+
+def unavailable_tools(
+    names: tuple[str, ...], *, include_mcp: bool = True
+) -> dict[str, str]:
+    """Map each name of a known tool that cannot run here to the reason.
+
+    Unknown names, file paths, presets and hint patterns are left out.
+    """
+    available = get_available_tools(include_mcp=include_mcp)
+    unavailable: dict[str, str] = {}
+    for name in names:
+        if is_tool_file_path(name) or is_hint_pattern(name):
+            continue
+        matched = matching_allowlist_tools(name, available)
+        if matched and not any(tool.is_available for tool in matched):
+            unavailable[name] = _unavailable_message(name, matched)
+    return unavailable
 
 
 def get_toolchain(
