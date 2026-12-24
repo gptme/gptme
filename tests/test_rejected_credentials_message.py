@@ -143,6 +143,22 @@ def test_other_statuses_keep_the_provider_text(monkeypatch: pytest.MonkeyPatch) 
     assert text == str(error)
 
 
+def test_no_credit_reads_as_a_sentence() -> None:
+    reason = "Your credit balance is too low to access the Anthropic API."
+    body = {
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": reason},
+    }
+    error = anthropic.BadRequestError(
+        f"Error code: 400 - {body}",
+        response=httpx2.Response(
+            400, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+        ),
+        body=body,
+    )
+    assert _format_fatal_error(error) == f"Error code: 400 - {reason}"
+
+
 def test_401_from_outside_a_reply_is_not_blamed_on_a_key() -> None:
     error = _openai_401()
     assert _format_fatal_error(error) == str(error)

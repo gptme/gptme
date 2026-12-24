@@ -72,16 +72,38 @@ def _key_advice(provider: str, reason: str) -> str | None:
     return advice
 
 
+def _status_code(error: BaseException) -> int | None:
+    status = getattr(error, "status_code", None)
+    if status is None:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+    return status
+
+
+def _describe_serialized_body(error: BaseException) -> str | None:
+    """The provider's sentence instead of a dict dump, or None if there is none.
+
+    The Anthropic SDK puts the whole body in its message, which buries what the
+    user needs ("Your credit balance is too low ...").
+    """
+    body = getattr(error, "body", None)
+    status = _status_code(error)
+    if (
+        status is None
+        or not isinstance(body, dict | list)
+        or str(body) not in str(error)
+    ):
+        return None
+    reason = _reason_in_body(body)
+    return f"Error code: {status} - {reason}" if reason else None
+
+
 def describe_rejected_credentials(error: BaseException) -> str | None:
     """Explain a provider 401 raised by ``reply()``, or None for other errors.
 
     The key itself is never printed.
     """
     provider = getattr(error, PROVIDER_ATTR, None)
-    status = getattr(error, "status_code", None)
-    if status is None:
-        status = getattr(getattr(error, "response", None), "status_code", None)
-    if not provider or status != 401:
+    if not provider or _status_code(error) != 401:
         return None
 
     reason = _reason_in_body(getattr(error, "body", None)) or str(error)
@@ -99,5 +121,6 @@ def describe_provider_failure(error: BaseException) -> str:
     return (
         describe_connection_failure(error)
         or describe_rejected_credentials(error)
+        or _describe_serialized_body(error)
         or str(error)
     )
