@@ -876,7 +876,9 @@ def _escape_markup_exact(text: str) -> str:
     # one backslash before non-tags like \[0-9] or an unmatched bracket.
     if r"\[" in text:
         text = re.sub(r"\\\[(?![a-z#/@][^[]*?])", r"\\\\[", text)
-    return escape_markup(text)
+    # Rich also doubles a trailing backslash, in case a tag follows. None does
+    # here, so the extra one would be shown; the newline keeps it from being added.
+    return escape_markup(text + "\n")[:-1]
 
 
 def format_msgs(

@@ -263,6 +263,7 @@ def test_print_msg_highlight_preserves_codeblocks(
         r"\[0-9] \[A-Z] \\[red] \[",
         r"keep \[red]tags\[/red] literal",
         "[bold]literal[/bold]",
+        "save to C:\\",
     ],
 )
 def test_print_msg_highlight_preserves_prose(
@@ -283,6 +284,12 @@ def test_print_msg_highlight_preserves_prose(
 
     print_msg(Message("assistant", f"see {text} here"), oneline=oneline, highlight=True)
     assert f"see {text} here" in Text.from_ansi(captured.getvalue()).plain
+
+    # Also when the text ends the message.
+    captured.truncate(0)
+    captured.seek(0)
+    print_msg(Message("assistant", f"see {text}"), oneline=oneline, highlight=True)
+    assert Text.from_ansi(captured.getvalue()).plain.rstrip().endswith(f"see {text}")
 
 
 def test_format_msgs_strips_think_sig():
