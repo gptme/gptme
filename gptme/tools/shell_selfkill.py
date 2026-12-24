@@ -1083,6 +1083,104 @@ def _command_words(node: Node, src: bytes) -> list[str]:
 # Nodes whose body is a script of its own, visited when the walk reaches them.
 _SUBSTITUTION_NODE_TYPES = frozenset({"command_substitution", "process_substitution"})
 
+# Horizontal whitespace or backslash-newline continuations that can sit between
+# an ERROR-split bare-glob command word and the rest of the same command
+# without crossing a newline or statement operator.
+_SAME_CMD_GAP_RE = re.compile(rb"(?:[ \t]|\\\n)*")
+_GLOB_BYTES = b"*?["
+_RECOVER_PREFIX = b"__gptme_cmd__ "
+_RECOVER_CONTAINERS = frozenset(
+    {"list", "pipeline", "redirected_statement", "negated_command"}
+)
+
+
+def _leading_command(node: Node | None) -> Node | None:
+    """Return ``node`` if it is a ``command``, or its leftmost leading ``command``."""
+    cur = node
+    while cur is not None and cur.type in _RECOVER_CONTAINERS:
+        if cur.type == "redirected_statement":
+            cur = cur.child_by_field_name("body")
+        else:
+            cur = cur.named_children[0] if cur.named_children else None
+    return cur if cur is not None and cur.type == "command" else None
+
+
+def _recover_glob_command(err: Node, src: bytes) -> bytes | None:
+    """Rejoin a bare-glob command word that tree-sitter-bash split into ERROR + command.
+
+    tree-sitter-bash parses ``k?ll 2`` as ``(ERROR "k")`` + ``(command "?ll 2")``
+    and ``kil[l] 2`` as ``(ERROR "kil[l]")`` + ``(command "2")`` (and inside
+    ``FOO=1 k?ll 2`` as an ``ERROR`` child before ``command_name``). Re-parsing
+    the joined command slice in argument position recovers the real words.
+    """
+    parent = err.parent
+    if parent is not None and parent.type == "command":
+        name = parent.child_by_field_name("name")
+        if name is None or name.start_byte < err.end_byte:
+            return None
+        gap = src[err.end_byte : name.start_byte]
+        if not _SAME_CMD_GAP_RE.fullmatch(gap):
+            return None
+        head_end = name.end_byte
+        cmd_end = parent.end_byte
+    else:
+        cmd = _leading_command(err.next_named_sibling)
+        if cmd is None:
+            return None
+        gap = src[err.end_byte : cmd.start_byte]
+        if not _SAME_CMD_GAP_RE.fullmatch(gap):
+            return None
+        name = cmd.child_by_field_name("name")
+        head_end = name.end_byte if name is not None else cmd.end_byte
+        cmd_end = cmd.end_byte
+
+    head = src[err.start_byte : head_end]
+    if not any(b in head for b in _GLOB_BYTES):
+        return None
+    return src[err.start_byte : cmd_end]
+
+
+def _recovered_command_words(raw: bytes) -> list[str]:
+    """Parse ``raw`` in argument position so bare-glob command words parse cleanly."""
+    from .shell import _parse_bash
+
+    wrapped = _RECOVER_PREFIX + raw
+    root = _parse_bash(wrapped)
+    cmd = _leading_command(root.named_children[0] if root.named_children else None)
+    if cmd is None:
+        return []
+    words = _command_words(cmd, wrapped)
+    if not words or words[0] != "__gptme_cmd__":
+        return []
+    return words[1:]
+
+
+def _check_command_words(words: list[str], protected: _Protected) -> str | None:
+    """Return a refusal message if ``words`` runs a ``kill`` aimed at ``protected``."""
+    for stripped, wrappers in _peel_wrappers(words):
+        if not stripped or not any(_is_kill_word(w) for w in _spellings(stripped[0])):
+            continue
+        args = stripped[1:]
+        probe = _signal_zero(args, binary=_runs_kill_binary(stripped, wrappers))
+        for target in [] if probe else _kill_targets(args):
+            # bash's kill accepts surrounding whitespace and a leading
+            # `+`, so `kill +2` and `kill ' 2'` signal PID 2.
+            for spelling in _spellings(target):
+                target_pid = _legal_pid(spelling)
+                if target_pid is not None and abs(target_pid) in protected():
+                    pid = abs(target_pid)
+                    what = (
+                        "PID 1"
+                        if pid == 1
+                        else f"PID {pid} (gptme or an ancestor of it)"
+                    )
+                    return (
+                        f"Not run: `kill {' '.join(args)}` would signal "
+                        f"{what}, which would kill gptme itself. No part of "
+                        f"this script was run.\n\n{_job_stop_hint()}"
+                    )
+    return None
+
 
 def _find_self_kill_in(
     cmd: str, protected: _Protected, depth: int = 0, skip_substitutions: bool = False
@@ -1118,32 +1216,25 @@ def _find_self_kill_in(
                     )
                 ):
                     return found
-        if node.type == "command":
-            words = _command_words(node, src)
-            for stripped, wrappers in _peel_wrappers(words):
-                if not stripped or not any(
-                    _is_kill_word(w) for w in _spellings(stripped[0])
+        if node.type == "ERROR":
+            raw = _recover_glob_command(node, src)
+            if raw is not None:
+                if depth < _BRACE_DEPTH_MAX and b"{" in raw:
+                    raw_text = raw.decode(errors="surrogateescape")
+                    expanded = _expand_braces(raw_text, protected)
+                    if expanded != raw_text and (
+                        found := _find_self_kill_in(
+                            expanded, protected, depth + 1, True
+                        )
+                    ):
+                        return found
+                if found := _check_command_words(
+                    _recovered_command_words(raw), protected
                 ):
-                    continue
-                args = stripped[1:]
-                probe = _signal_zero(args, binary=_runs_kill_binary(stripped, wrappers))
-                for target in [] if probe else _kill_targets(args):
-                    # bash's kill accepts surrounding whitespace and a leading
-                    # `+`, so `kill +2` and `kill ' 2'` signal PID 2.
-                    for spelling in _spellings(target):
-                        target_pid = _legal_pid(spelling)
-                        if target_pid is not None and abs(target_pid) in protected():
-                            pid = abs(target_pid)
-                            what = (
-                                "PID 1"
-                                if pid == 1
-                                else f"PID {pid} (gptme or an ancestor of it)"
-                            )
-                            return (
-                                f"Not run: `kill {' '.join(args)}` would signal "
-                                f"{what}, which would kill gptme itself. No part of "
-                                f"this script was run.\n\n{_job_stop_hint()}"
-                            )
+                    return found
+        if node.type == "command":
+            if found := _check_command_words(_command_words(node, src), protected):
+                return found
         if skip_substitutions and node.type in _SUBSTITUTION_NODE_TYPES:
             continue
         stack.extend(reversed(node.children))

@@ -965,3 +965,48 @@ def test_ps_ppid_reads_the_parent_from_ps():
         pytest.skip("ps here does not support `-o ppid= -p PID`")
     assert _ps_ppid(os.getpid()) == os.getppid()
     assert _ps_ppid(2**22 + 12345) is None  # no such process
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        ("k?ll 2", True),
+        ("kil[l] 2", True),
+        ("k[i]ll 2", True),
+        ("k?l[l] 2", True),
+        ("kil[[:lower:]] 2", True),
+        ("k?ll -9 2", True),
+        ("k?ll -9 --list 2", True),
+        ("kil[l] -9 --list 2", True),
+        ("echo ok && k?ll 2", True),
+        ("k?ll 2 && echo ok", True),
+        ("kil[l] 2 | cat", True),
+        ("echo ok | k?ll 2", True),
+        ("k?ll 2 >/dev/null", True),
+        ("FOO=1 k?ll 2", True),
+        ("FOO=1 kil[l] 2", True),
+        ("$(k?ll 2)", True),
+        ("$(kil[l] 2)", True),
+        ("if true; then k?ll 2; fi", True),
+        ("! k?ll 2", True),
+        ("e?v kill 2", True),
+        ("en[v] kill 2", True),
+        ("k?ll {1,2}", True),
+        # Safe / non-matching forms must not be refused.
+        ("k?ll -0 2", False),
+        ("kil[l] -0 2", False),
+        ("k?ll 999", False),
+        ("kil[l] 999", False),
+        ("k?ll\n2", False),
+        ("k?ll; echo 2", False),
+        ("k?ll 2>/dev/null", False),
+        ("echo k?ll 2", False),
+        ("cat file? 2", False),
+    ],
+)
+def test_bare_glob_command_word_self_kill(script, refused):
+    """tree-sitter-bash splits bare-glob command words (k?ll, kil[l]) into ERROR + command."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert (find_self_kill(script) is not None) is refused
