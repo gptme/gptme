@@ -690,6 +690,8 @@ class TestCLI:
         monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@test.com")
 
         workspace = tmp_path / "test-agent-e2e"
+        # an exported CLAUDE_HOME would get the memory link of fork.sh
+        monkeypatch.delenv("CLAUDE_HOME", raising=False)
         result = runner.invoke(
             main,
             [
