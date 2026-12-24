@@ -1421,6 +1421,7 @@ class ShellSession:
             and not _LONE_AMPERSAND_RE.search(command)
             else None
         )
+        self._stderr_marker = stderr_marker
 
         # Reset errexit after each block so that `set -e` set by the user does
         # not persist to later blocks. 41% of shell timeouts involve errexit
@@ -2447,6 +2448,16 @@ class ShellSession:
             partial_stderr = trim_blank_lines("".join(stderr))
             raise KeyboardInterrupt((partial_stdout, partial_stderr)) from None
 
+    # The current command's stderr sync marker, for the drains that bypass the reader.
+    _stderr_marker: str | None = None
+
+    def _decode_drained(self, fd: int, raw: bytes) -> str:
+        """Decode drained pipe bytes, leaving out the stderr sync marker."""
+        data = self._decode_output(fd, raw)
+        if fd == self.stderr_fd and self._stderr_marker:
+            data = data.replace(self._stderr_marker, "")
+        return data
+
     def _drain_closed_shell_pipes(
         self,
         stdout: list[str],
@@ -2480,7 +2491,7 @@ class ShellSession:
                     continue
                 read_any = True
                 captured_bytes += len(raw)
-                data = self._decode_output(fd, raw)
+                data = self._decode_drained(fd, raw)
                 target = stdout if fd == self.stdout_fd else stderr
                 stream = sys.stdout if fd == self.stdout_fd else sys.stderr
                 self._capture_output(target, data, stream=stream, output=output)
@@ -2574,7 +2585,7 @@ class ShellSession:
                     continue
                 drain_empty_count = 0
                 drain_budget -= len(drain_raw)
-                drain_data = self._decode_output(drain_fd, drain_raw)
+                drain_data = self._decode_drained(drain_fd, drain_raw)
                 self._capture_output(
                     stdout if drain_fd == self.stdout_fd else stderr,
                     drain_data,

@@ -179,6 +179,16 @@ def test_stderr_just_after_return_is_still_captured(command: str):
         shell.close()
 
 
+def test_drained_stderr_has_no_marker():
+    """Closed stdout: the shell exits and the leftovers on stderr are drained."""
+    shell = ShellSession()
+    try:
+        _rc, _out, err = shell.run("exec 1>&-; echo x >&2", output=False)
+        assert "END_OF_STDERR" not in err
+    finally:
+        shell.close()
+
+
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="the stderr marker is Linux-only"
 )
