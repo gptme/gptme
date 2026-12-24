@@ -609,8 +609,10 @@ export function ApiProvider({
       console.log('[ApiContext] Auth code detected, starting exchange...');
       setIsExchangingAuthCode(true);
 
+      let exchanged = false;
       try {
         const config = await processConnectionFromHash(currentHash);
+        exchanged = true;
         console.log('[ApiContext] Auth code exchange successful, connecting');
         // The exchange is the only step the UI must block on: once the token is
         // registered, the chat shell can render while the connection probe runs
@@ -619,8 +621,18 @@ export function ApiProvider({
         // "signing in" screen for the full probe round-trips — or many seconds
         // against a waking instance.
         setIsExchangingAuthCode(false);
-        await connect(config);
+        await connect(config, undefined, { suppressErrorToast: true });
       } catch (error) {
+        if (exchanged) {
+          // The token is registered; only the first probe failed. A cloud
+          // instance that just woke can take longer than the probe timeout, and
+          // connect() cancelled the auto-connect loop, so nothing would retry.
+          // Hand over to the loop: it retries quietly and reports what it
+          // cannot recover from (CORS, 401, exhausted budget).
+          console.warn('[ApiContext] First connection after the auth code exchange failed:', error);
+          void restartAutoConnect();
+          return;
+        }
         console.error('[ApiContext] Auth code exchange failed:', error);
         const message =
           error instanceof Error

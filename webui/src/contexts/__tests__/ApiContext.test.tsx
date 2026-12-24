@@ -1206,6 +1206,45 @@ describe('ApiProvider auth code exchange', () => {
     });
     window.history.replaceState(null, '', '/');
   });
+
+  it('keeps retrying when the first probe after the exchange times out', async () => {
+    window.history.replaceState(null, '', '/#code=test-code');
+    mockProcessConnectionFromHash.mockImplementation(async () => {
+      window.history.replaceState(null, '', '/');
+      return {
+        baseUrl: 'https://instance.example.com',
+        authToken: 'user-token',
+        useAuthToken: true,
+      };
+    });
+    // A cloud instance that just woke: the mount-time auto-connect probe and
+    // connect()'s probe both time out; the server answers from then on.
+    const timedOut = async () => {
+      lastConnectionResult$.set({
+        ok: false,
+        url: 'https://instance.example.com/api/v2/conversations?limit=1',
+        reason: 'timeout',
+        message: 'Request timed out after 3s — server may be slow or unreachable',
+      });
+      return false;
+    };
+    mockCheckConnection
+      .mockImplementationOnce(timedOut)
+      .mockImplementationOnce(timedOut)
+      .mockResolvedValue(true);
+
+    const queryClient = new QueryClient();
+    render(
+      <ApiProvider queryClient={queryClient}>
+        <div />
+      </ApiProvider>
+    );
+
+    await waitFor(() => expect(mockSetConnected).toHaveBeenCalledWith(true), { timeout: 5000 });
+    expect(mockCheckConnection.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(mockToastError).not.toHaveBeenCalled();
+    window.history.replaceState(null, '', '/');
+  });
 });
 
 describe('shouldSkipHostedLoopbackAutoConnect', () => {
