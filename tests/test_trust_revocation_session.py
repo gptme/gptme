@@ -64,9 +64,10 @@ if TYPE_CHECKING:
 
 def _raw_project(ws: Path):
     toml_path = ws / "gptme.toml"
-    return _get_project_config_cached(
+    config, _generated = _get_project_config_cached(
         ws, toml_path.read_text(encoding="utf-8"), None, toml_path
     )
+    return config
 
 
 def _trust_workspace(ws: Path) -> None:
