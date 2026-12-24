@@ -1541,6 +1541,7 @@ def tools_info(
     Output is truncated by default. Use -v for full output.
     """
     from ..tools import get_available_tools, get_tool  # fmt: skip
+    from ..tools.base import _loaded_tool_names, render_tool_conditionals  # fmt: skip
     from ..util.tool_format import format_tool_info, tool_to_dict  # fmt: skip
 
     # Suppress console output during init for JSON mode (e.g. rich console.log)
@@ -1581,7 +1582,9 @@ def tools_info(
     if as_json:
         d = tool_to_dict(tool)
         # Include full instructions and examples for info output
-        d["instructions"] = tool.instructions.strip() if tool.instructions else ""
+        d["instructions"] = render_tool_conditionals(
+            tool.instructions or "", _loaded_tool_names()
+        ).strip()
         examples = tool.get_examples()
         d["examples"] = examples.strip() if examples else ""
         print(json.dumps(d, indent=2))

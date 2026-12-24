@@ -867,6 +867,8 @@ def test_tools_info():
     result = runner.invoke(main, ["tools", "info", "shell", "--json"])
     assert result.exit_code == 0
     data = json.loads(result.output)
+    assert data["instructions"]
+    assert "{%" not in data["instructions"]
     assert data["name"] == "shell"
     assert data["available"] is True
     assert "instructions" in data
