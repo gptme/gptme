@@ -1562,9 +1562,10 @@ def api_session_delete(session_id: str):
     # Mark as not generating before removal so the step thread exits cleanly
     session.generating = False
     session.generating_since = None
-    session.pending_tools.clear()
     if session.conversation_id:
+        # One lock hold: a reconnect in between would restore the approvals.
         with SessionManager.conversation_lock(session.conversation_id):
+            session.pending_tools.clear()
             save_pending_approvals(session.conversation_id)
 
     # Notify SSE clients before removing so they can react (avoids zombie streams)

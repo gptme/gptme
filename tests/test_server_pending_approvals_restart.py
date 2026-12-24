@@ -5,9 +5,9 @@ restart dropped the card without a word.
 """
 
 import json
+import threading
 import uuid
 from datetime import timedelta
-from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -20,9 +20,6 @@ from gptme.message import Message
 from gptme.server.approval_policy import save_approval_policy
 from gptme.server.session_models import SessionManager
 from gptme.tools import ToolUse
-
-if TYPE_CHECKING:
-    import threading
 
 # The server ends a markdown reply at its first tool; native replies hold a batch.
 MARKDOWN = "One command:\n\n```shell\necho a\n```\n"
@@ -343,6 +340,34 @@ def test_one_broken_call_does_not_drop_the_others(client, broken):
         after = _connect(client, conversation_id)["pending_tools"]
         assert [t["tool_id"] for t in after] == [second["tool_id"]]
         _restart(conversation_id)
+
+
+def test_reconnect_during_session_delete_does_not_save_the_approvals(client):
+    """A viewer that connects just before DELETE takes the lock changes nothing."""
+    conversation_id = _waiting(client)
+    (owner,) = SessionManager.get_sessions_for_conversation(conversation_id)
+    assert owner.pending_tools
+    conversation_lock = SessionManager.conversation_lock
+    connected: list[dict] = []
+    viewers: list[threading.Thread] = []
+
+    def reconnect():
+        viewer = client.application.test_client()
+        connected.append(_connect(viewer, conversation_id))
+
+    def reconnect_first(*args):
+        if not viewers:
+            viewers.append(threading.Thread(target=reconnect))
+            viewers[0].start()
+            viewers[0].join(10)
+        return conversation_lock(*args)
+
+    with patch.object(SessionManager, "conversation_lock", side_effect=reconnect_first):
+        response = client.delete(f"/api/v2/sessions/{owner.id}")
+    assert response.status_code == 200, response.json
+    assert len(connected) == 1
+    _restart(conversation_id)
+    assert _connect(client, conversation_id)["pending_tools"] == []
 
 
 def test_deleted_conversation_leaves_no_record(client):
