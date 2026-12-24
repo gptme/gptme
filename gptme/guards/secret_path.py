@@ -53,6 +53,17 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.config/gptme",
 )
 
+# gptme's own user content below ``~/.config/gptme``. The model is pointed at
+# these (the memory index is in the prompt), and nothing gptme writes there holds
+# a key: the keys and tokens live in ``config*.toml``, ``credentials.toml``,
+# ``oauth/``, ``auth/`` and ``mcp-oauth/``. Only a plain spelling counts; ``..`` and symlinks leading out of
+# them are judged by where they end up.
+_USER_CONTENT_DIRS: tuple[str, ...] = (
+    "~/.config/gptme/memory",
+    "~/.config/gptme/lessons",
+    "~/.config/gptme/skills",
+)
+
 # Absolute path prefixes that are always sensitive.
 _SECRET_ABS_PREFIXES: tuple[str, ...] = (
     "/etc/shadow",
@@ -159,9 +170,20 @@ def _is_secret_path(
     )
 
 
+def _is_user_content(expanded: str) -> bool:
+    if ".." in Path(expanded).parts:
+        return False
+    return any(
+        _path_has_prefix(expanded, _normalize_path_token(d)) for d in _USER_CONTENT_DIRS
+    )
+
+
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
+    user_content = _is_user_content(expanded)
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
+            if user_content and secret_dir == "~/.config/gptme":
+                continue
             return True
 
     for prefix in _SECRET_ABS_PREFIXES:
