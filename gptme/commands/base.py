@@ -44,6 +44,11 @@ CommandCompleter = Callable[[str, list[str]], list[tuple[str, str]]]
 # Command registry
 _command_registry: dict[str, CommandHandler] = {}
 
+# Commands whose output is for the user to read: it is kept in the log, but the
+# model must not answer it. Commands that hand the model something to act on
+# (/shell, /commit, /rag, /skill:<name>, ...) stay out of this set.
+_INFO_COMMANDS = frozenset({"compact", "lesson", "mcp", "skills"})
+
 # Completer registry - maps command names to their completer functions
 _command_completers: dict[str, CommandCompleter] = {}
 
@@ -290,6 +295,11 @@ def _yield_json_command_output(
         yield next_msg
 
 
+def as_command_output(msg: "Message") -> "Message":
+    """Mark a message as command output the model should not answer."""
+    return msg.replace(metadata={**(msg.metadata or {}), "command_output": True})
+
+
 def handle_cmd(
     cmd: str,
     manager: "LogManager",
@@ -302,8 +312,6 @@ def handle_cmd(
     directly counts as approved by them. A user-role message is not enough:
     subagent prompts and queued prompts can be written by a model.
     """
-    from ..message import is_output_json  # fmt: skip
-
     cmd = cmd.lstrip("/")
     logger.debug(f"Executing command: {cmd}")
     # Slash-only input (e.g. "/") classifies as a command via
@@ -311,6 +319,20 @@ def handle_cmd(
     # name so it lands in the unknown-command path below instead of crashing
     # on empty-list unpacking.
     name, *args = [s for s in re.split(r"[\n\s]", cmd) if s] or [""]
+    for msg in _run_cmd(name, args, cmd, manager, from_user=from_user):
+        yield as_command_output(msg) if name in _INFO_COMMANDS else msg
+
+
+def _run_cmd(
+    name: str,
+    args: list[str],
+    cmd: str,
+    manager: "LogManager",
+    *,
+    from_user: bool,
+) -> Generator["Message", None, None]:
+    from ..message import is_output_json  # fmt: skip
+
     # Split args off at the same whitespace that ended the name (incl. newline).
     name_and_args = re.split(r"\s", cmd.lstrip(), maxsplit=1)
     full_args = name_and_args[1] if len(name_and_args) > 1 else ""
