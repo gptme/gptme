@@ -199,17 +199,20 @@ _QUOTE_CHARS = {_SINGLE: "'", _DOUBLE: '"'}
 # `$'...'` and the start of `$"..."`; a continued line may split off the `$`.
 _ANSI_C_RE = re.compile(r"\$(?:\\\n)*'((?:[^'\\]|\\.)*)'", re.DOTALL)
 _LOCALE_QUOTE_RE = re.compile(r'\$(?:\\\n)*"')
+# The start of `...`, $(...), <(...), >(...), and ${...} unless it's just a name.
+_NESTED_RE = re.compile(r"`|[<>]\(|\$(?:\\\n)*(?:\(|\{(?!\w+\}))")
 
 
-def _interpreter_args(rest: str) -> list[str] | None:
+def _interpreter_args(rest: str) -> list[str | None] | None:
     """The interpreter's arguments as the shell passes them, without
     redirects; None if they can't be read, as with a quote that is not closed.
 
     Reads up to the first comment, operator or newline outside quotes, so a
-    quoted inline program may span several lines."""
+    quoted inline program may span several lines. A last item None stands for
+    whatever follows the start of a `$(...)`, `<(...)` or the like."""
     text = rest + "\n"
     contexts = _shell_context(text)
-    args: list[str] = []
+    args: list[str | None] = []
     word: str | None = None  # "" is an empty argument, None is no argument
     bare_digits = False  # `2>out`: digits right before a redirect are its fd
     redirect_target = False
@@ -218,6 +221,13 @@ def _interpreter_args(rest: str) -> list[str] | None:
         char, context = text[i], contexts[i]
         if context == _COMMENT:
             return args
+        if context == _UNQUOTED and (nested := _NESTED_RE.match(text, i)):
+            # Its end isn't looked for, and it may leave nothing or an option.
+            return [
+                *args,
+                *([] if redirect_target else [(word or "") + nested[0]]),
+                None,
+            ]
         if context == _UNQUOTED and char in _OPERATOR_CHARS + " \t\n":
             end = i
             while text[end] in _OPERATOR_CHARS:
@@ -288,12 +298,13 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
     while i < len(args):
         arg = args[i]
         i += 1
+        if arg is None:
+            return _HINT_UNPARSED
         if arg == "--":
             if inline_seen:
                 return None
-            if i >= len(args):
-                return _HINT_NO_PROGRAM
-            return _script_path_problem(args[i])
+            script = args[i] if i < len(args) else None
+            return _HINT_NO_PROGRAM if script is None else _script_path_problem(script)
         if arg.startswith("--"):
             name, eq, _ = arg.partition("=")
             if name in spec.inline_long:
