@@ -10,6 +10,7 @@ import os
 import platform
 import plistlib
 import re
+import shutil
 import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -411,6 +412,26 @@ def parse_schedule(schedule: str) -> dict:
     return {"StartCalendarInterval": [{"Minute": 0}]}
 
 
+def launchd_path() -> str:
+    """PATH for a launchd agent: the installing shell's, plus the usual macOS directories.
+
+    launchd starts agents with /usr/bin:/bin:/usr/sbin:/sbin only, so neither gptme
+    (~/.local/bin after a uv or pipx install) nor Homebrew's tools would be found.
+    """
+    gptme = shutil.which("gptme")
+    dirs = [
+        *([str(Path(gptme).parent)] if gptme else []),
+        *os.environ.get("PATH", "").split(os.pathsep),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ]
+    return ":".join(dict.fromkeys(d for d in dirs if os.path.isabs(d)))
+
+
 def _build_launchd_plist(
     name: str,
     workspace: Path,
@@ -440,8 +461,7 @@ def _build_launchd_plist(
         elif "StartCalendarInterval" in schedule_config:
             plist["StartCalendarInterval"] = schedule_config["StartCalendarInterval"]
 
-    if env:
-        plist["EnvironmentVariables"] = env
+    plist["EnvironmentVariables"] = {"PATH": launchd_path(), **(env or {})}
 
     return plistlib.dumps(plist, sort_keys=False)
 
@@ -590,15 +610,14 @@ class LaunchdManager(ServiceManager):
         pid = None
         exit_code = None
 
-        for line in result.stdout.strip().split("\n"):
-            parts = line.split()
-            if len(parts) >= 3:
-                # Format: PID Status Label
-                try:
-                    pid = int(parts[0]) if parts[0] != "-" else None
-                    exit_code = int(parts[1]) if parts[1] != "-" else None
-                except ValueError:
-                    pass
+        # `launchctl list LABEL` prints a dictionary, unlike the table of `list`:
+        #     "LastExitStatus" = 256;
+        #     "PID" = 1234;
+        values = dict(re.findall(r'"(\w+)" = (-?\d+);', result.stdout))
+        if "PID" in values:
+            pid = int(values["PID"])
+        if "LastExitStatus" in values:
+            exit_code = os.waitstatus_to_exitcode(int(values["LastExitStatus"]))
 
         return ServiceStatus(
             name=name,

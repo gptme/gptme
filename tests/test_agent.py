@@ -1,5 +1,6 @@
 """Tests for gptme.agent module."""
 
+import os
 import plistlib
 import re
 import subprocess
@@ -207,7 +208,11 @@ class TestBuildLaunchdPlist:
         )
         plist = plistlib.loads(plist_bytes)
 
-        assert plist["EnvironmentVariables"] == {"FOO": "bar", "BAZ": "qux"}
+        env = plist["EnvironmentVariables"]
+        assert {k: v for k, v in env.items() if k != "PATH"} == {
+            "FOO": "bar",
+            "BAZ": "qux",
+        }
 
     def test_plist_escapes_special_characters(self, tmp_path):
         """Verify plistlib properly escapes XML-special characters."""
@@ -506,6 +511,30 @@ class TestLaunchdManager:
         assert plist["Label"] == "org.gptme.agent.test"
         assert plist["StartInterval"] == 1800
 
+    def test_agent_finds_gptme_and_homebrew(self, manager, tmp_path, monkeypatch):
+        """launchd's own PATH has neither ~/.local/bin nor /opt/homebrew/bin."""
+        local_bin = tmp_path / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+        (local_bin / "gptme").write_text("#!/bin/sh\n")
+        (local_bin / "gptme").chmod(0o755)
+        monkeypatch.setenv("PATH", os.pathsep.join(["relative", str(local_bin)]))
+        with (
+            patch.object(
+                manager, "_run_launchctl", return_value=MagicMock(returncode=0)
+            ),
+            patch.object(manager, "_is_loaded", return_value=False),
+        ):
+            manager.install("test", tmp_path, schedule="*:00", env={"A": "b"})
+
+        env = plistlib.loads(manager._plist_path("test").read_bytes())[
+            "EnvironmentVariables"
+        ]
+        assert env["A"] == "b"
+        dirs = env["PATH"].split(":")
+        assert dirs[0] == str(local_bin)
+        assert "relative" not in dirs
+        assert {"/opt/homebrew/bin", "/usr/bin", "/bin"} <= set(dirs)
+
     def test_install_unloads_existing(self, manager, tmp_path):
         """Test that install unloads existing agent before reinstalling."""
         workspace = tmp_path / "my-agent"
@@ -654,13 +683,26 @@ class TestLaunchdManager:
         plist_path = manager._plist_path("test")
         plist_path.write_bytes(plistlib.dumps({"Label": "org.gptme.agent.test"}))
 
-        mock_result = MagicMock(returncode=0, stdout="1234\t0\torg.gptme.agent.test\n")
+        stdout = """{
+\t"StandardOutPath" = "/Users/ann/Library/Logs/gptme/agent-test.log";
+\t"LimitLoadToSessionType" = "Aqua";
+\t"Label" = "org.gptme.agent.test";
+\t"OnDemand" = true;
+\t"LastExitStatus" = 768;
+\t"PID" = 1234;
+\t"ProgramArguments" = (
+\t\t"/Users/ann/agent/scripts/runs/autonomous/autonomous-run.sh";
+\t);
+};
+"""
+        mock_result = MagicMock(returncode=0, stdout=stdout)
         with patch.object(manager, "_run_launchctl", return_value=mock_result):
             result = manager.status("test")
 
         assert result is not None
         assert result.running is True
         assert result.pid == 1234
+        assert result.exit_code == 3
         assert result.enabled is True
 
     def test_logs_missing_file(self, manager):

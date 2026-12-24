@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 from typing import TYPE_CHECKING
@@ -798,6 +799,13 @@ def test_launchd_plist_contains_agent_variables(tmp_path: Path) -> None:
     assert "testagent" in plist_text
     assert "GPTME_AGENT_MODEL" in plist_text
     assert "gpt-4o-mini" in plist_text
+
+    # launchd's own PATH would not find gptme or anything from Homebrew
+    env = plistlib.loads(plist_file.read_bytes())["EnvironmentVariables"]
+    assert "/opt/homebrew/bin" in env["PATH"].split(":")
+
+    # The agent writes to files; `log stream` would show nothing
+    assert f'tail -f "{tmp_path}/logs"/*.log' in result.output
     # GPTME_NON_INTERACTIVE is deliberately absent: gptme never reads it (the
     # startup script passes --non-interactive as a flag), so shipping it in the
     # plist advertised a control that does nothing.
