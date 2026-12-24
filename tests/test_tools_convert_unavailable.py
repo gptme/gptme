@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -116,10 +117,14 @@ def test_documents_python_docx_cannot_read_need_libreoffice(
     assert "python-docx" not in result.error
 
 
+@pytest.mark.parametrize("magic_package", [False, True])
 def test_unknown_file_type_is_not_called_unsupported(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, magic_package: bool
 ) -> None:
     _bare_system(monkeypatch)
+    # The package can be there without the libmagic library: its import fails.
+    monkeypatch.setattr(convert.get_availability(), "python_magic", magic_package)
+    monkeypatch.setitem(sys.modules, "magic", None)
     src = tmp_path / "upload"
     src.write_bytes(PNG)
 
