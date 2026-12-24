@@ -294,6 +294,13 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill -KILL --signal=0 2",
         "kill -9 --bogus -s 0 2",
         "kill -KILL -TERM -s 0 2",
+        # bash's kill.def records a leading `--word` as the invalid sigspec
+        # `-word` and keeps parsing, so a later -s/-n replaces it and the
+        # signal is sent (erbot on gptme/gptme#6899).
+        "kill --signal=9 -s 9 2",
+        "kill --signal=9 -n 9 2",
+        "kill --bogus -sKILL 2",
+        "kill --bogus -s 9 2",
         "kill -TERM --signal 0 2",
         "kill -SIGKILL --signal=0 2",
         "kill -n 0 -n 9 2",
@@ -375,6 +382,44 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill -0 -n9 2",
         "kill -s 0 -n9 2",
         "kill -s 0 -sKILL 2",
+        # gptme/gptme#6886: bash's builtin has no long options. After a signal
+        # selection any other dash word is an operand, and so is every word
+        # after it; `-sNAME`/`-nDIGITS` still re-select.
+        "time kill -9 --signal 2",
+        "sudo -i kill -9 --signal 2",  # sudo runs a shell: its builtin
+        "sudo -Es kill -9 --signal 2",
+        "sudo --shell kill -9 --signal 2",
+        # gptme/gptme#6886: an unresolved expansion before `--` can split into
+        # options (`X='-s 9'`, `OPT=--signal=9`), so it voids the probe.
+        "kill -0 $X 2",
+        'kill -0 "$X" 2',
+        "/bin/kill -0 2 $OPT",
+        "/bin/kill -0 $X 2",
+        "/bin/kill -0 $(printf -- --signal=9) 2",
+        "time kill -0 2 $OPT",
+        # An expansion as a signal value can split too: `S='9 2'`.
+        "kill -s $S -s 9 2",
+        "/bin/kill -q $V 2",
+        # An unresolved value slot may split into more words, so the literal
+        # options behind it cannot be skipped as values (bob-ai-review and
+        # greptile on gptme/gptme#6899).
+        "/bin/kill -s $S -q 2",
+        "/bin/kill -s $S -s 9 2",
+        "/bin/kill --timeout $X 2 4242",
+        "/bin/kill --timeout 1 $X 2",
+        # The attached `env -S` forms keep the outer expansion unresolved.
+        'env "-Skill -0 $X 2"',
+        'env "--split-string=kill -0 $X 2"',
+        # POSIXLY_CORRECT stops option parsing at the first operand: the
+        # trailing listing word is an operand and PID 2 still gets TERM.
+        "POSIXLY_CORRECT=1 /bin/kill 2 -l",
+        "/bin/kill 2 -l",
+        "/bin/kill -9 2 --list",
+        # After the first target the later words are operands (util-linux,
+        # procps under POSIXLY_CORRECT): the value words are targets too.
+        "/bin/kill 4242 -q 2",
+        "/bin/kill 4242 -s 1",
+        "/bin/kill 4242 --timeout 1 2",
         # gptme/gptme#6840: globs and braces can spell the command word.
         "/bin/k?ll 2",
         "/bin/kil[l] 2",
@@ -512,6 +557,29 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "/bin/kill -0 --sig 0 2",  # a prefix of --signal 0 is still a probe
         "/bin/kill -s0 2",
         "/bin/kill --signal=0 2 3",
+        # gptme/gptme#6884: the binary consumes the value of a --signal prefix,
+        # so it is not a target.
+        "/bin/kill --sig 1 4242",
+        # The literal MS of `--timeout` is consumed before an unresolved word.
+        "/bin/kill --timeout 1 $SIG 4242",
+        # The builtin reads `-q 1 4242` as operands of a probe, the binary takes
+        # `1` as -q's value; neither signals PID 1.
+        "time kill -0 -q 1 4242",
+        "/bin/kill --si 2 4242",
+        "/bin/kill -q 2 4242",  # -q takes a value in procps and util-linux
+        "/bin/kill -l 2",  # a leading listing option prints and exits
+        "/bin/kill -9 -l 2",
+        "/bin/kill -s 9 --list 2",
+        # `--signal 1` takes its value; only the `${PID}` word holds an expansion.
+        "env -S 'kill --signal 1 ${PID}'",
+        "kill -0 -s9 2",  # `-s9` is no selection in bash: an operand, probe
+        "kill --signal=9 2",  # the invalid sigspec `-signal=9`: nothing sent
+        "kill --bogus 2",  # the invalid sigspec `-bogus` is still selected
+        # gptme/gptme#6886: expansions as targets are not resolved.
+        "kill -0 $PID",
+        "/bin/kill -0 $PID",
+        "kill -9 $PID",
+        "kill -0 -- $X 2",  # after `--` an expansion is only an operand
         # gptme/gptme#6840: braces and globs that do not produce a protected kill.
         "echo {kill,2}",
         "echo '{kill,2}'",

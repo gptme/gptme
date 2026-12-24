@@ -27,13 +27,20 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-# kill options that take a value, so the value is not mistaken for a target.
-_KILL_VALUE_OPTS = frozenset({"-s", "-n", "--signal"})
 # Listing modes: their arguments are signal numbers or names, never targets.
-_KILL_LIST_OPTS = frozenset({"-l", "-L", "--list", "--table"})
-# bash's kill.def selects a signal from `-sNAME` and `-nNUM` (letter or digit
-# right after the option letter) at any position, even after a signal is set.
-_ATTACHED_SIGNAL_RE = re.compile(r"-(?:s[A-Za-z]|n[0-9])")
+# bash's builtin only knows `-l`/`-L`; the binary also has the long spellings.
+_BUILTIN_LIST_OPTS = frozenset({"-l", "-L"})
+_BINARY_LIST_OPTS = frozenset({"-l", "-L", "--list", "--table"})
+# Options of the procps and util-linux kill binaries that take the next word.
+# `--timeout MS SIGNAL` (util-linux) takes two and is handled on its own.
+_BINARY_VALUE_OPTS = frozenset({"-s", "-q", "--signal", "--queue"})
+
+
+def _is_unresolved(word: str) -> bool:
+    """Whether ``word`` holds an expansion, so bash may split it into options."""
+    return getattr(word, "unresolved", False)
+
+
 # bash's legal_number(): strtoimax() skips leading C whitespace and an optional
 # sign, and bash allows trailing whitespace. int() would also strip non-ASCII
 # whitespace (e.g. \x1c), so match the C set explicitly and convert only the
@@ -97,41 +104,120 @@ def protected_pids() -> set[int]:
     return pids
 
 
-def _kill_targets(args: list[str]) -> list[str]:
-    targets: list[str] = []
-    skip = False
-    in_targets = False
-    have_signal = False
-    for arg in args:
-        if in_targets:
-            targets.append(arg)
-        elif skip:
-            skip = False
+def _builtin_parse(args: list[str]) -> tuple[bool, list[str]]:
+    """Read ``args`` the way bash's ``kill`` builtin does: ``(probe, targets)``.
+
+    Mirrors ``kill_builtin()`` (bash 5.2). ``-l``/``-L`` list signals and send
+    none. ``-s V``, ``-n V``, ``-sNAME`` and ``-nDIGITS`` select a signal
+    wherever they appear in the option prefix, and the last one wins
+    (``kill -0 -sKILL 2`` sends KILL). The first other dash word selects the
+    signal (``-9``, ``-KILL``, ``-0``). There are no long options: a leading
+    ``--signal`` selects the invalid sigspec ``-signal`` and parsing continues,
+    so a later ``-s 9``/``-sKILL``/``-n 9``/``-n9`` replaces it
+    (``kill --signal=9 -s 9 2`` sends KILL) and it sends nothing only when it is
+    still the selection at the end. Once a signal is selected, any other dash
+    word (``--signal``, ``--list``, ``-9``) ends option parsing and is an
+    operand like every word after it, so ``kill -9 --signal 2`` still SIGKILLs
+    PID 2. ``--`` or the first non-dash word also ends it.
+
+    An unresolved expansion can split into options, so every word from the
+    first one on is a target and the command is never a probe.
+    """
+    signal: str | None = None
+    invalid_signal = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if _is_unresolved(arg):
+            return False, args[i:]
+        if arg in _BUILTIN_LIST_OPTS:
+            return True, []
+        if arg in ("-s", "-n"):
+            if i + 1 >= len(args):
+                return True, []  # "option requires an argument": nothing sent
+            if _is_unresolved(args[i + 1]):
+                return False, args[i + 1 :]
+            signal = args[i + 1]
+            invalid_signal = False
+            i += 2
+            continue
+        if re.fullmatch(r"-s[A-Za-z].*|-n[0-9].*", arg):
+            signal = arg[2:]
+            invalid_signal = False
         elif arg == "--":
-            in_targets = True
-        elif arg in ("-l", "-L") or (arg in _KILL_LIST_OPTS and not have_signal):
-            # bash's builtin lists only with `-l`/`-L`. `--list`/`--table` are
-            # procps options, so after a signal they are bad operands:
-            # `kill -9 --list 2` sends SIGKILL to PID 2.
-            return []
-        elif arg.startswith("-") and len(arg) > 1:
-            # After a signal, bash ends option parsing on every dash word except
-            # `-s`/`-n` (those still re-enter). `--bogus`, `--signal`, `-KILL`
-            # and `-2` are then targets: `kill -9 --bogus -s 2` sends SIGKILL
-            # to PID 2. legal_number() also takes trailing whitespace, so
-            # `kill -9 '-2 '` is a group target here too.
-            if (
-                have_signal
-                and arg not in ("-s", "-n")
-                and not _ATTACHED_SIGNAL_RE.match(arg)
-            ):
-                in_targets = True
-                targets.append(arg)
-                continue
-            have_signal = True
-            skip = arg in _KILL_VALUE_OPTS
+            i += 1
+            break
+        elif arg.startswith("-") and len(arg) > 1 and signal is None:
+            # `--signal`, `--list`: bash has no long options, so the word is the
+            # sigspec `-signal`, which is no signal. It still counts as a
+            # selection: a later `-s`/`-n` replaces it, and any other dash word
+            # after it is an operand. It sends nothing if it is still selected
+            # at the end (kill.def checks the signal only after the loop).
+            signal = arg[1:]
+            invalid_signal = arg.startswith("--")
         else:
-            in_targets = True
+            break
+        i += 1
+    probe = signal is not None and (invalid_signal or _legal_pid(signal) == 0)
+    return probe and not _unresolved_option_slot(args), args[i:]
+
+
+def _unresolved_option_slot(args: list[str]) -> bool:
+    """Whether an unresolved expansion sits before the first ``--``.
+
+    It could split into options (``X='-s 9'`` in ``kill -0 $X 2``, or
+    ``--signal=9`` after a target for the binary), so a command holding one
+    there is not a probe. Its targets are still checked: ``kill -0 $PID`` has
+    no literal protected target and runs.
+    """
+    head = args[: args.index("--")] if "--" in args else args
+    return any(_is_unresolved(a) for a in head)
+
+
+def _binary_targets(args: list[str]) -> list[str]:
+    """Targets of the procps/util-linux ``kill`` binary (GNU getopt).
+
+    Options are permuted, so a target can come before them. ``-s``, ``-q``,
+    ``--signal``, ``--queue`` (and their unambiguous prefixes) take the next
+    word, ``--timeout`` the next two. A listing option anywhere before ``--``
+    makes it print and exit. A negative number after the first word is a
+    process group (``kill -9 -1``). Once an unresolved expansion is seen it
+    may shift which word is a value, so every later word counts as a target.
+    """
+    targets: list[str] = []
+    i = 0
+    loose = False
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if loose or targets or _is_unresolved(arg):
+            # After the first target util-linux (which parses by hand) and procps
+            # under POSIXLY_CORRECT treat every later word as an operand, so
+            # `kill 4242 -q 2` and `kill 2 -l` still signal PID 2.
+            loose = loose or _is_unresolved(arg)
+            targets.append(arg)
+        elif arg == "--":
+            targets.extend(args[i:])
+            break
+        elif arg in _BINARY_LIST_OPTS or arg.startswith("--list="):
+            return []
+        elif len(arg) > 3 and "--timeout".startswith(arg.partition("=")[0]):
+            # Consume the literal value words; from the first unresolved one on
+            # the expansion may split, so every later word is a target.
+            for _ in range(1 if "=" in arg else 2):
+                if i < len(args) and _is_unresolved(args[i]):
+                    loose = True
+                    break
+                i += 1
+        elif arg.startswith("-") and len(arg) > 1:
+            if i > 1 and re.fullmatch(r"-[0-9]+", arg):
+                targets.append(arg)
+            elif _takes_next_word(arg, _BINARY_VALUE_OPTS):
+                if i < len(args) and _is_unresolved(args[i]):
+                    loose = True  # `-s $S`: the value may split into targets
+                else:
+                    i += 1
+        else:
             targets.append(arg)
     return targets
 
@@ -286,6 +372,9 @@ class _Word(str):
     """
 
     alternatives: tuple[str, ...] = ()
+    # True when the word holds an expansion (`$X`, `$(...)`): bash may split it
+    # into no word, an option, or several words at run time.
+    unresolved: bool = False
 
 
 def _spellings(word: str) -> tuple[str, ...]:
@@ -295,6 +384,7 @@ def _spellings(word: str) -> tuple[str, ...]:
 def _join_words(left: str, right: str) -> str:
     """Two word nodes that bash reads as one word (``k\\<newline>ill``)."""
     joined = _Word(left + right)
+    joined.unresolved = _is_unresolved(left) or _is_unresolved(right)
     if len(_spellings(left)) > 1 or len(_spellings(right)) > 1:
         # Each join multiplies the spellings (`1$X\\<NL>1$X\\<NL>...` is 2**n),
         # so the count is checked before the product is built.
@@ -416,22 +506,45 @@ def _split_words(value: str) -> list[str]:
     return words
 
 
-# Wrappers after which a bare `kill` is still bash's builtin. The others
-# (`env`, `sudo`, `exec`, `nohup`, `nice`, `timeout`, `time`) run the `kill`
-# binary from PATH. `time` is only a reserved word when it is the unquoted
-# first word; `\time`, `'time'`, `/usr/bin/time` and `FOO=1 time` all run GNU
-# time. Treating every `time` as the binary over-refuses
-# `time kill -0 --signal 9 2` (the keyword ignores `--signal`) and closes those
-# bypasses.
+def _sudo_runs_shell(options: list[str]) -> bool:
+    """Whether ``sudo``'s options run the command through a shell (``-i``, ``-s``)."""
+    for option in options:
+        if option in ("--login", "--shell") or (
+            len(option) > 3 and "--shell".startswith(option)
+        ):
+            return True
+        if option.startswith("-") and not option.startswith("--"):
+            for letter in option[1:]:
+                if letter in "is":
+                    return True
+                if f"-{letter}" in _WRAPPERS["sudo"]:
+                    break  # the rest is that option's attached value
+    return False
+
+
+# Wrappers that run the next word as a command without changing which program
+# it is. Every other wrapper (`env`, `sudo`, `exec`, `nohup`, `nice`,
+# `timeout`) runs `kill` from PATH, i.e. the binary.
 _BUILTIN_KEEPING_WRAPPERS = frozenset({"command", "builtin"})
 
 
-def _runs_kill_binary(stripped: list[str], wrappers: list[tuple[str, str]]) -> bool:
-    """Whether a command whose stripped form starts with kill runs the
-    procps/util-linux ``kill`` binary rather than bash's builtin."""
+def _kill_parsers(
+    stripped: list[str], wrappers: list[tuple[str, str, list[str]]]
+) -> frozenset[str]:
+    """Which ``kill`` implementations this command might run.
+
+    A path (``/bin/kill``) is the binary. A bare ``kill`` is bash's builtin
+    unless a wrapper execs it from PATH (``env``, ``sudo``, ``exec``, ``nohup``,
+    ``nice``, ``timeout``). Where it cannot be told statically the result is
+    both: ``time`` is a keyword only as the unquoted first word (``\time`` and
+    ``FOO=1 time`` run GNU time), ``sudo -i``/``-s`` run a shell whose builtin
+    takes over, and a ``command`` reached through an exec is the
+    ``/usr/bin/command`` shell script. The caller refuses if either reading
+    hits gptme.
+    """
     if stripped and stripped[0] != "kill":
-        return True  # `/bin/kill`, `/usr/bin/kill`
-    return _wrappers_force_binary(wrappers)
+        return frozenset({"binary"})
+    return _wrapper_parsers(wrappers)
 
 
 def _signal_long_opt(arg: str) -> tuple[bool, str | None]:
@@ -471,7 +584,7 @@ def _binary_probe(args: list[str]) -> bool:
         if arg == "--":
             break
         is_signal, attached = _signal_long_opt(arg)
-        if arg in _KILL_VALUE_OPTS or (is_signal and attached is None):
+        if arg in _BINARY_VALUE_OPTS or (is_signal and attached is None):
             if i + 1 >= len(args) or _legal_pid(args[i + 1]) != 0:
                 return False
             i += 2
@@ -501,11 +614,15 @@ def _binary_probe(args: list[str]) -> bool:
     return selections > 0
 
 
+def _binary_probe_literal(args: list[str]) -> bool:
+    return _binary_probe(args) and not _unresolved_option_slot(args)
+
+
 def _peel_wrappers(
     words: list[str],
-) -> list[tuple[list[str], list[tuple[str, str]]]]:
+) -> list[tuple[list[str], list[tuple[str, str, list[str]]]]]:
     """Drop leading wrappers; return each reading as ``(remaining, [(wrapper
-    word, wrapper name)] in order)``.
+    word, wrapper name, its options)] in order)``.
 
     ``env -S`` can replace one option with several words, so the wrappers are
     not a prefix of ``words`` of length ``len(words) - len(remaining)``. A glob
@@ -513,40 +630,42 @@ def _peel_wrappers(
     way, so there is one reading per candidate.
     """
     # Readings that leave the same words and differ only in which wrapper names
-    # were picked are merged: `_runs_kill_binary` only asks whether any wrapper
-    # forces the binary, so one representative per (words, flag) is enough. Without
-    # this, N chained globs that each name two wrappers make 2**N readings.
-    done: dict[tuple[tuple[str, ...], bool], list[tuple[str, str]]] = {}
-    seen_states: set[tuple[tuple[str, ...], bool, int]] = set()
-    pending: list[tuple[list[str], list[tuple[str, str]]]] = [(words, [])]
+    # were picked are merged: only the resulting parser set matters, so one
+    # representative per (words, parsers) is enough. Without this, N chained
+    # globs that each name two wrappers make 2**N readings.
+    done: dict[
+        tuple[tuple[str, ...], frozenset[str]], list[tuple[str, str, list[str]]]
+    ] = {}
+    seen_states: set[tuple[tuple[str, ...], frozenset[str], int]] = set()
+    pending: list[tuple[list[str], list[tuple[str, str, list[str]]]]] = [(words, [])]
     while pending:
         current, seen = pending.pop()
         if current and "" in getattr(current[0], "alternatives", ()):
             # An unquoted expansion that can be empty vanishes from command
             # position: `SUDO=; $SUDO kill 2` runs `kill 2`.
-            dropped = (tuple(current[1:]), _wrappers_force_binary(seen), 0)
+            dropped = (tuple(current[1:]), _wrapper_parsers(seen), 0)
             if dropped not in seen_states:
                 seen_states.add(dropped)
                 pending.append((current[1:], seen))
             # Not empty, it can be a wrapper (`SUDO=sudo`) that runs the `kill`
             # binary: also read the word as one that forces it.
-            forced = (tuple(current[1:]), True, 0)
+            forced = (tuple(current[1:]), frozenset({"binary"}), 0)
             if forced not in seen_states:
                 seen_states.add(forced)
-                pending.append((current[1:], [*seen, (current[0], "env")]))
+                pending.append((current[1:], [*seen, (current[0], "env", [])]))
         names = (
             sorted({n for sp in _spellings(current[0]) for n in _wrapper_names(sp)})
             if current
             else []
         )
         if not names:
-            flag = _wrappers_force_binary(seen)
-            done.setdefault((tuple(current), flag), seen)
+            parsers = _wrapper_parsers(seen)
+            done.setdefault((tuple(current), parsers), seen)
             continue
         for wrapper in names:
-            rest = _skip_wrapper_options(wrapper, current[1:])
-            nxt = [*seen, (current[0], wrapper)]
-            key = (tuple(rest), _wrappers_force_binary(nxt), 0)
+            rest, options = _skip_wrapper_options(wrapper, current[1:])
+            nxt = [*seen, (current[0], wrapper, options)]
+            key = (tuple(rest), _wrapper_parsers(nxt), 0)
             if key in seen_states:
                 continue
             seen_states.add(key)
@@ -554,17 +673,33 @@ def _peel_wrappers(
     return [(list(rem), seen) for (rem, _), seen in done.items()]
 
 
-def _wrappers_force_binary(wrappers: list[tuple[str, str]]) -> bool:
-    return any(
-        "/" in word or name not in _BUILTIN_KEEPING_WRAPPERS for word, name in wrappers
-    )
+def _wrapper_parsers(
+    wrappers: list[tuple[str, str, list[str]]],
+) -> frozenset[str]:
+    """Which ``kill`` implementations the wrapper chain allows."""
+    parsers = {"builtin"}
+    for word, name, options in wrappers:
+        if name in _BUILTIN_KEEPING_WRAPPERS:
+            if "/" in word or parsers != {"builtin"}:
+                parsers = {"builtin", "binary"}
+        elif name == "time":
+            parsers.add("binary")
+        elif name == "sudo" and _sudo_runs_shell(options):
+            parsers = {"builtin", "binary"}
+        else:
+            parsers = {"binary"}
+    return frozenset(parsers)
 
 
-def _skip_wrapper_options(wrapper: str, words: list[str]) -> list[str]:
-    """``words`` after the options (and positional value) of ``wrapper``."""
+def _skip_wrapper_options(
+    wrapper: str, words: list[str]
+) -> tuple[list[str], list[str]]:
+    """``words`` after ``wrapper``'s options, and the options it consumed."""
     valued = _WRAPPERS[wrapper]
+    options: list[str] = []
     while words and (words[0].startswith("-") or "=" in words[0]):
         option = words[0]
+        options.append(option)
         takes_value = _takes_next_word(option, valued)
         words = words[1:]
         if wrapper == "env":
@@ -574,93 +709,30 @@ def _skip_wrapper_options(wrapper: str, words: list[str]) -> list[str]:
                     attached, words = words[0], words[1:]
                 # The value is a command line: it replaces the option, and
                 # its words come before whatever followed.
-                words = _split_words(attached or "") + words
+                # Only the words that hold an expansion are unresolved: in
+                # `env -S 'kill --signal 1 ${PID}'` the literal `--signal`
+                # and `1` stay literal. An outer expansion (`env -S "$X"`)
+                # keeps its source text, so `$` and backticks mark it too.
+                outer = _is_unresolved(attached or "") or _is_unresolved(option)
+                words = [
+                    _unresolved_word(w)
+                    if "${" in w or (outer and ("$" in w or "`" in w))
+                    else w
+                    for w in _split_words(attached or "")
+                ] + words
                 continue
         if takes_value and words:
             words = words[1:]
     if wrapper in _WRAPPER_POSITIONAL and words:
         words = words[1:]
-    return words
+    return words, options
 
 
-def _effective_signal(args: list[str]) -> str | None:
-    """Return the last signal selection in ``args``, or ``None``.
-
-    A bare ``-N`` only counts in the leading option slot: in ``kill -9 -0 2``
-    the signal is ``-9``, so ``-0`` is a process group target. ``-s``/``-n``
-    re-enter signal parsing wherever they appear, and the last one wins:
-    ``kill -0 -s KILL 2`` sends KILL, while ``kill -0 -s 0 2`` still probes.
-    ``--`` or the first target ends option parsing, so ``kill -0 -- -s 2`` only
-    probes PID 2 and ``kill -9 2 -s 0`` still sends SIGKILL.
-    """
-    signal: str | None = None
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg == "--":
-            break
-        # bash's `kill` builtin has no long options: once a signal is selected,
-        # `--signal`/`--signal=V` are bad operands that end option parsing, so
-        # `kill -9 --signal=0 2` still sends SIGKILL. Only a leading one (procps
-        # `/bin/kill`) selects the signal.
-        if arg == "--signal" or arg.startswith("--signal="):
-            if signal is not None:
-                break
-        # The attached forms `-sNAME` and `-nNUM` select the signal wherever they
-        # appear, like `-s NAME`: `kill -0 -sKILL 2` and `kill -0 -n9 2` send KILL.
-        if _ATTACHED_SIGNAL_RE.match(arg):
-            signal = arg[2:]
-            i += 1
-            continue
-        # After a selection every other dash word (`--bogus`, `-KILL`,
-        # `--list`) is a bad operand that ends option parsing:
-        # `kill -9 --bogus -s 0 2` and `kill -9 --list -s 0 2` send KILL.
-        # Only `-l`/`-L` still list; `--list`/`--table` are procps options.
-        if (
-            signal is not None
-            and arg.startswith("-")
-            and arg not in _KILL_VALUE_OPTS
-            and arg not in ("-l", "-L")
-        ):
-            break
-        if arg in _KILL_VALUE_OPTS:
-            if i + 1 >= len(args):
-                break
-            signal = args[i + 1]
-            i += 2
-            continue
-        if arg.startswith("--signal="):
-            signal = arg.split("=", 1)[1]
-        elif i == 0 and re.fullmatch(r"-[0-9]+", arg):
-            signal = arg[1:]
-        elif (
-            i == 0
-            and re.fullmatch(r"-[A-Za-z][A-Za-z0-9+]*", arg)
-            and arg not in _KILL_LIST_OPTS
-        ):
-            # A leading named signal (`-KILL`, `-TERM`, `-SIGKILL`) selects the
-            # signal like `-9` does, so a later `--signal=0` is a bad operand.
-            signal = arg[1:]
-        elif not arg.startswith("-") or arg == "-" or re.fullmatch(r"-[0-9]+", arg):
-            # The first target ends option parsing, like `--`: in
-            # `kill -9 2 -s 0` the signal is already fixed at 9 and `-s`, `0` are
-            # operands (`0` signals the whole process group).
-            break
-        i += 1
-    return signal
-
-
-def _signal_zero(args: list[str], binary: bool = False) -> bool:
-    """``kill -0`` and ``kill -s 0`` only test whether a process exists."""
-    if not args:
-        return False
-    if binary:
-        return _binary_probe(args)
-    signal = _effective_signal(args)
-    if signal is None:
-        return False
-    signal_num = _legal_pid(signal)
-    return signal_num == 0
+def _unresolved_word(word: str) -> _Word:
+    """``word`` as a decoded word that holds an expansion."""
+    marked = _Word(word)
+    marked.unresolved = True
+    return marked
 
 
 def _unquote(text: str) -> str:
@@ -797,6 +869,7 @@ def _decode_word(node: Node) -> str:
     text = (node.text or b"").decode(errors="surrogateescape")
     if _has_expansion(node):
         word = _Word(_unquote(text))
+        word.unresolved = True
         try:
             parts = _shlex_literal(node, _HOLE)
         except ValueError:
@@ -1126,8 +1199,22 @@ def _find_self_kill_in(
                 ):
                     continue
                 args = stripped[1:]
-                probe = _signal_zero(args, binary=_runs_kill_binary(stripped, wrappers))
-                for target in [] if probe else _kill_targets(args):
+                parsers = _kill_parsers(stripped, wrappers)
+                builtin_probe, builtin_targets = _builtin_parse(args)
+                binary_probe = _binary_probe_literal(args)
+                # A probe needs every parser that might run to agree, so a
+                # command one implementation would signal on is refused. Targets
+                # come from the parsers that do not read it as a probe.
+                probe = all(
+                    builtin_probe if parser == "builtin" else binary_probe
+                    for parser in parsers
+                )
+                targets: list[str] = []
+                if "builtin" in parsers and not builtin_probe:
+                    targets.extend(builtin_targets)
+                if "binary" in parsers and not binary_probe:
+                    targets.extend(_binary_targets(args))
+                for target in [] if probe else targets:
                     # bash's kill accepts surrounding whitespace and a leading
                     # `+`, so `kill +2` and `kill ' 2'` signal PID 2.
                     for spelling in _spellings(target):
