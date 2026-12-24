@@ -299,7 +299,12 @@ export function mergeReconnectSnapshot(
     // spelling and the client-only `_` fields.
     const clientFields = Object.fromEntries(
       Object.entries(previous).filter(([key]) => key.startsWith('_'))
-    );
+    ) as Partial<Message>;
+    // The server has the row, so a save we could not confirm did happen.
+    if (previous._status === 'failed' && previous._retry?.persistence === 'unknown') {
+      clientFields._retry = { ...previous._retry, persistence: 'saved' };
+      clientFields._error = 'Message saved, but sending it did not finish';
+    }
     return {
       ...entry,
       ...clientFields,

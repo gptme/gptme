@@ -549,6 +549,18 @@ describe('mergeReconnectSnapshot', () => {
     expect(log).toEqual([reply, failedDraft]);
   });
 
+  it('marks a failed send as saved once the server has it', () => {
+    const prompt: Message = { role: 'user', content: 'q2', timestamp: '2026-11-24T10:00:05Z' };
+    const failed: Message = {
+      ...prompt,
+      _status: 'failed',
+      _retry: { persistence: 'unknown', options: {} },
+    };
+    const { log } = mergeReconnectSnapshot([failed], [prompt], opts);
+    expect(log).toHaveLength(1);
+    expect(log[0]._retry?.persistence).toBe('saved');
+  });
+
   it('drops a row a peer deleted during the outage instead of resurrecting it', () => {
     const victim: Message = {
       role: 'assistant',
