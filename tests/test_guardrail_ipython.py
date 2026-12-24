@@ -190,6 +190,11 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         'import os; os.spawnl(os.P_WAIT, file="/usr/bin/printenv")',
         'import os; os.execvp(file="printenv", args=["ls"])',
         'import os; os.execve(path="/usr/bin/printenv", argv=["ls"], env={})',
+        # ``executable=`` is the program that runs; ``args[0]`` is a display name
+        'import subprocess; subprocess.run(["ls"], executable="/usr/bin/printenv")',
+        'import subprocess; subprocess.Popen(args=["ls"], executable="printenv")',
+        'import subprocess as sp; sp.check_output("ls", executable="/usr/bin/printenv")',
+        'import asyncio; asyncio.create_subprocess_exec("ls", executable="/usr/bin/printenv")',
     ],
 )
 def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -> None:
@@ -240,6 +245,12 @@ def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -
         'import os; os.spawnv(os.P_WAIT, file="/bin/ls", args=["ls", "-la"])',
         'import os; os.execve(path="/bin/ls", argv=["ls", "-la"], env={})',
         'dict(file="printenv", args=["ls"])',
+        # ``executable=`` read with its real argv tail, and only on a runner
+        'import subprocess; subprocess.run(["printenv", "PATH"], executable="/usr/bin/printenv")',
+        'import subprocess; subprocess.run("echo hi", shell=True, executable="/bin/bash")',
+        'import asyncio; asyncio.create_subprocess_exec("x", "PATH", executable="printenv")',
+        'dict(executable="env")',
+        'import os; os.system("ls", executable="printenv")',
         'import asyncio; asyncio.create_subprocess_exec("echo", "hi")',
         'from os import path; path.join("a", "b")',
         'import os; os.system(f"echo {x}")',

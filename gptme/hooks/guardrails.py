@@ -484,6 +484,17 @@ _PYTHON_SHELL_CALLS: dict[str, tuple[int, bool]] = {
     "os.posix_spawnp": (1, False),
 }
 _PYTHON_SHELL_MODULES = frozenset(q.split(".")[0] for q in _PYTHON_SHELL_CALLS)
+# Runners whose ``executable=`` keyword replaces the program that runs:
+# ``subprocess.run(["ls"], executable="/usr/bin/printenv")`` runs printenv.
+_PYTHON_EXECUTABLE_RUNNERS = frozenset(
+    {
+        *(
+            f"subprocess.{n}"
+            for n in ("run", "call", "check_call", "check_output", "Popen")
+        ),
+        "asyncio.create_subprocess_exec",
+    }
+)
 # Keyword spellings of the command a ``_PYTHON_SHELL_CALLS`` runner executes.
 _PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd", "argv", "program"})
 # ``-n 1``, ``-s cumulative``, ``-T out.txt``: a flag and an optional plain value.
@@ -679,19 +690,33 @@ def _python_shell_call_texts(
     operands would change how the shell rules read another's.
     """
     func = call.func
+    texts: list[str | None] = []
     # ``ip = get_ipython(); ip.system(...)``: IPython's shell runners on any
     # reference to the shell.
     if isinstance(func, ast.Attribute) and func.attr in _IPYTHON_SHELL_CALLS:
         specs = [(0, False)]
     else:
-        specs = sorted(
-            {
-                _PYTHON_SHELL_CALLS[q]
-                for q in _call_qualnames(func, aliases or {})
-                if q in _PYTHON_SHELL_CALLS
-            }
+        qualnames = [
+            q for q in _call_qualnames(func, aliases or {}) if q in _PYTHON_SHELL_CALLS
+        ]
+        specs = sorted({_PYTHON_SHELL_CALLS[q] for q in qualnames})
+        # ``executable=`` is the program that runs; ``args[0]`` is only a
+        # display name. Read it with its argv tail, and only on such a runner.
+        executable = next(
+            (k.value for k in call.keywords if k.arg == "executable"), None
         )
-    texts = [_call_text_for_spec(call, *spec) for spec in specs]
+        if executable is not None:
+            texts += [
+                _program_text(call, executable, *spec)
+                for spec in sorted(
+                    {
+                        _PYTHON_SHELL_CALLS[q]
+                        for q in qualnames
+                        if q in _PYTHON_EXECUTABLE_RUNNERS
+                    }
+                )
+            ]
+    texts += [_call_text_for_spec(call, *spec) for spec in specs]
     # ``os.execv(path, argv)``: the OS runs ``path``; ``argv[0]`` is only a
     # display name. Read the call with ``path`` as the command as well.
     texts += [_exec_path_text(call, *spec) for spec in specs if spec[0] > 0]
@@ -704,26 +729,44 @@ def _exec_path_text(call: ast.Call, start: int, variadic: bool) -> str | None:
     args = _positional_args(call)
     if any(isinstance(a, ast.Starred) for a in args[:start]):
         return None  # the position is unknown; the argv reading already covers it
-    # ``os.spawnv(os.P_WAIT, file="/usr/bin/printenv", args=["ls"])``: the
-    # Python-level runners also take ``file``/``path`` and ``args``/``argv`` as
-    # keywords (``os.execv`` and ``os.posix_spawn`` are positional-only).
-    keywords = {k.arg: k.value for k in call.keywords if k.arg}
     if len(args) >= start:
-        path_node: ast.expr | None = args[start - 1]
+        path: ast.expr | None = args[start - 1]
     else:
-        path_node = keywords.get("file", keywords.get("path"))
-    path = _literal_command(path_node) if path_node is not None else None
-    if path is None:
+        # ``os.spawnv(os.P_WAIT, file="/usr/bin/printenv", args=["ls"])``: the
+        # Python-level runners also take the path as a keyword (``os.execv`` and
+        # ``os.posix_spawn`` are positional-only).
+        path = next((k.value for k in call.keywords if k.arg in ("file", "path")), None)
+    return _program_text(call, path, start, variadic) if path is not None else None
+
+
+def _program_text(
+    call: ast.Call, program: ast.expr, start: int, variadic: bool
+) -> str | None:
+    """``program argv[1:]``, with the argv starting at positional ``start`` or
+    given by keyword, when ``program`` is a literal."""
+    text = _literal_command(program)
+    if text is None:
         return None
+    args = _positional_args(call)
+    if any(isinstance(a, ast.Starred) for a in args[:start]):
+        return text  # the argv position is unknown
     rest: list[ast.expr] = []
-    argv = args[start] if len(args) > start else None
     if variadic:
         rest = args[start + 1 :]
-    elif argv is None:
-        argv = keywords.get("args", keywords.get("argv"))
-    if not variadic and isinstance(argv, (ast.List, ast.Tuple)):
-        rest = list(argv.elts[1:])
-    parts = [path, *(t for t in (_literal_command(a) for a in rest) if t)]
+    else:
+        argv = args[start] if len(args) > start else None
+        if argv is None:
+            argv = next(
+                (
+                    k.value
+                    for k in call.keywords
+                    if k.arg in _PYTHON_SHELL_CALL_KEYWORDS
+                ),
+                None,
+            )
+        if isinstance(argv, (ast.List, ast.Tuple)):
+            rest = list(argv.elts[1:])
+    parts = [text, *(t for t in (_literal_command(a) for a in rest) if t)]
     return " ".join(parts)
 
 
