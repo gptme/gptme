@@ -476,3 +476,78 @@ def test_cli_resume_without_model_flag_catches_up_after_failed_startup(tmp_path)
     again = _run_cli(tmp_path, "once more")
     assert again.returncode == 0, again.stderr
     assert len(_generations(_log_rows(tmp_path))) == 1
+
+
+def _provider_context(tmp_path: Path) -> str:
+    """What the model sees: the log with superseded prompt generations dropped."""
+    from gptme.logmanager import Log, prepare_messages
+
+    path = tmp_path / "logs" / "resume-fmt" / "conversation.jsonl"
+    return "\n".join(m.content for m in prepare_messages(Log.read_jsonl(path).messages))
+
+
+@pytest.mark.parametrize("switch", [["-m", "mock/static"], ["/model mock/static", "-"]])
+def test_model_switch_keeps_explicit_prompt_choices(tmp_path, switch):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("WORKSPACE-MARKER\n")
+    choices = ["--no-workspace", "--system", "CUSTOM-MARKER be brief"]
+    first = _run_cli(tmp_path, *choices, "-m", "mock/echo", "hi")
+    assert first.returncode == 0, first.stderr
+
+    second = _run_cli(tmp_path, *switch, "again")
+    assert second.returncode == 0, second.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 1
+    context = _provider_context(tmp_path)
+    assert "CUSTOM-MARKER" in context
+    assert "WORKSPACE-MARKER" not in context
+
+    # The replacement carries the choices on to the next switch.
+    third = _run_cli(tmp_path, "-m", "mock/echo", "back")
+    assert third.returncode == 0, third.stderr
+    assert len(_generations(_log_rows(tmp_path))) == 2
+    context = _provider_context(tmp_path)
+    assert "CUSTOM-MARKER" in context
+    assert "WORKSPACE-MARKER" not in context
+
+
+def test_prompt_stamped_without_a_model_is_not_stale():
+    # The server stamps an empty model when none is configured.
+    from gptme.commands.resume_prompt import _prompt_is_stale
+
+    log = _stamped_log("", "markdown")
+    assert not _prompt_is_stale(log, ANTHROPIC, "markdown", fallback=True)
+    assert _prompt_is_stale(log, ANTHROPIC, "tool", fallback=False)
+
+
+def test_unstamped_log_keeps_its_prompt_unless_the_format_changed(
+    tmp_path, monkeypatch
+):
+    import gptme.commands.llm as llm_module
+    from gptme.commands.resume_prompt import (
+        ResumePromptArgs,
+        append_cli_resume_prompt,
+    )
+    from gptme.message import Message
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        llm_module,
+        "_replacement_prompt",
+        lambda *a, **kw: calls.append(kw["tool_format"]) or [],
+    )
+
+    class Manager:
+        log = [Message("system", "old custom prompt", pinned=True, hide=True)]
+
+    for new_model, tool_format, expected in (
+        ("anthropic/claude-opus-4-20250514", "markdown", []),
+        (OPENAI, "tool", ["tool"]),
+    ):
+        ws, logdir = _start(tmp_path, ANTHROPIC)
+        cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model=new_model)
+        assert cfg.chat is not None and cfg.chat.tool_format == tool_format
+        cfg._cli_resume_prompt = ResumePromptArgs()
+        append_cli_resume_prompt(Manager(), model=new_model, tool_format=tool_format)
+        assert calls == expected
+        (logdir / "config.toml").unlink()

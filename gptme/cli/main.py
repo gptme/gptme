@@ -1228,7 +1228,11 @@ def main(
     # Everything below is an actual chat session: import the heavy parts of
     # gptme now, after the cheap early-exit paths (--help/--version/dispatch).
     from ..chat import chat
-    from ..commands.resume_prompt import ResumePromptArgs, context_selection
+    from ..commands.resume_prompt import (
+        ResumePromptArgs,
+        context_selection,
+        stamp_prompt_args,
+    )
     from ..config import ensure_workspace_dir, get_config, setup_config_from_cli
     from ..init import init_logging
     from ..llm import get_provider_from_model, is_custom_provider
@@ -1650,7 +1654,7 @@ def main(
             )
         initial_msgs = []
         # With -m, chat() appends a replacement prompt for the new model and tool
-        # format from this run's prompt choices (they are not persisted).
+        # format, from this run's prompt choices or else the recorded ones.
         config._cli_resume_prompt = ResumePromptArgs(
             explicit_system, *context_selection(context_include, no_workspace)
         )
@@ -1692,6 +1696,12 @@ def main(
         )
         if no_workspace:
             initial_msgs = mark_no_workspace(initial_msgs)
+        initial_msgs = stamp_prompt_args(
+            initial_msgs,
+            ResumePromptArgs(
+                explicit_system, effective_context_mode, effective_context_include
+            ),
+        )
 
     # register a handler for Ctrl-C
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready

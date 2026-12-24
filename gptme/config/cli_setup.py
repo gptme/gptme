@@ -556,5 +556,7 @@ def setup_config_from_cli(
     # replacement system prompt, as /model does, or the persisted prompt keeps
     # instructions for the previous model and tool format.
     config._cli_resume_model_changed = cli_model_changed if cli_resume_model else None
+    if existing_chat_config is not None:
+        config._cli_resume_saved_format = existing_chat_config.tool_format
     set_config(config)
     return config

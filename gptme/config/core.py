@@ -68,6 +68,8 @@ class Config:
     # False if it names the same one, None when -m was not passed or the
     # conversation is new. See gptme.commands.resume_prompt.
     _cli_resume_model_changed: bool | None = field(default=None, repr=False)
+    # Runtime-only, set with it: the tool format saved before this resume.
+    _cli_resume_saved_format: str | None = field(default=None, repr=False)
     # Runtime-only, set by the CLI/TUI on a resume: the prompt choices of this run.
     _cli_resume_prompt: "ResumePromptArgs | None" = field(default=None, repr=False)
 

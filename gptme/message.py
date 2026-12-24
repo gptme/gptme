@@ -400,6 +400,9 @@ class MessageMetadata(TypedDict, total=False):
     # stamped on its first message so a resume can tell a stale prompt apart.
     prompt_model: str
     prompt_tool_format: str
+    # Explicit --system/--no-workspace/--context-include choices behind a startup
+    # prompt (gptme.commands.resume_prompt.ResumePromptArgs as a dict).
+    prompt_args: dict[str, Any]
     # Provenance marker for system messages generated around a compaction checkpoint.
     compaction_artifact: str
     skill_invocation_id: str  # Explicit skill invocation that queued this prompt
