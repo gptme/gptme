@@ -2623,6 +2623,8 @@ class GptmeAgent:
         """Set the model for a specific session."""
         logger.info("set_session_model: session=%s, model=%s", session_id, model_id)
         self._session_models[session_id] = model_id
+        if stopped := self._stopped_sessions.get(session_id):
+            stopped.model = model_id
         return
 
     async def set_session_mode(
@@ -2646,6 +2648,8 @@ class GptmeAgent:
             return
         logger.info("set_session_mode: session=%s, mode=%s", session_id, mode_id)
         self._session_modes[session_id] = mode_id
+        if stopped := self._stopped_sessions.get(session_id):
+            stopped.mode = mode_id
 
     async def ext_method(
         self,

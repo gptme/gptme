@@ -3,7 +3,6 @@
 import asyncio
 import importlib
 import threading
-import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -148,16 +147,45 @@ def test_stop_also_ends_the_wait(agent, chat, tmp_path):
         waiting = asyncio.create_task(_prompt(agent, sid, "next"))
         await asyncio.sleep(0.1)
         await agent.cancel(session_id=sid)
-        started = time.monotonic()
+        stopped = await asyncio.wait_for(waiting, 3)
+        assert agent._session_is_finishing(sid)  # the command still runs
         chat.release.set()
-        stopped = await asyncio.wait_for(waiting, 5)
-        assert time.monotonic() - started < 3
         return stopped, await asyncio.wait_for(_prompt(agent, sid, "last"), 5)
 
     stopped, last = asyncio.run(scenario())
     assert stopped.stop_reason == "cancelled"
     assert last.stop_reason == "end_turn"
     assert chat.seen[-1] == ["slow", "last"]
+
+
+def test_mode_and_model_set_after_the_stop_win(agent, chat, tmp_path):
+    async def scenario():
+        sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+        await agent.set_session_mode(mode_id="auto", session_id=sid)
+        await agent.cancel(session_id=sid)
+        await agent.set_session_mode(mode_id="default", session_id=sid)
+        await agent.set_session_model(model_id="local/other", session_id=sid)
+        await _prompt(agent, sid, "next")
+        return sid
+
+    sid = asyncio.run(scenario())
+    assert agent._session_modes[sid] == "default"
+    assert agent._session_models[sid] == "local/other"
+
+
+def test_forgets_old_stopped_sessions(agent, tmp_path, monkeypatch):
+    monkeypatch.setattr("gptme.acp.reopen._MAX_STOPPED", 2)
+
+    async def scenario():
+        sids = []
+        for _ in range(3):
+            new = await agent.new_session(cwd=str(tmp_path), mcp_servers=[])
+            sids.append(new.session_id)
+            await agent.cancel(session_id=new.session_id)
+        return sids
+
+    sids = asyncio.run(scenario())
+    assert list(agent._stopped_sessions) == sids[1:]
 
 
 def test_says_why_it_cannot_continue(agent, chat, tmp_path):

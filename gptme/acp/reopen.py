@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 # A stopped command can take a while to end. Say so after this long.
 _TELL_AFTER_S = 2.0
+# Most stopped sessions are never continued. Keep this many, newest first.
+_MAX_STOPPED = 50
 
 
 @dataclass
@@ -37,6 +39,7 @@ class StoppedSession:
 def remember(agent: GptmeAgent, session_id: str) -> None:
     """Note what a session needs to continue, before cancel() drops its state."""
     stopped = agent._stopped_sessions
+    previous = stopped.pop(session_id, None)
     if session := agent._registry.get(session_id):
         stopped[session_id] = StoppedSession(
             cwd=session.cwd,
@@ -46,10 +49,12 @@ def remember(agent: GptmeAgent, session_id: str) -> None:
             permission_policies=dict(agent._permission_policies.get(session_id, {})),
             tool_prompts=agent._session_tool_prompts.get(session_id),
         )
-    elif previous := stopped.get(session_id):
+    elif previous:
         # Stopped again before it was reopened. A new object tells a prompt
         # that is waiting in reopen() that it was stopped as well.
         stopped[session_id] = replace(previous)
+    while len(stopped) > _MAX_STOPPED:
+        del stopped[next(iter(stopped))]
 
 
 async def reopen(agent: GptmeAgent, session_id: str) -> bool:
@@ -59,6 +64,8 @@ async def reopen(agent: GptmeAgent, session_id: str) -> bool:
     told = False
     # The stopped turn may still be writing to the conversation.
     while agent._session_is_finishing(session_id):
+        if agent._stopped_sessions.get(session_id) is not stopped:
+            return False
         if not told and time.monotonic() - started > _TELL_AFTER_S:
             told = True
             await _tell(
