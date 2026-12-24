@@ -1977,14 +1977,19 @@ def _start_acp_step_thread(
     # Propagate request-scoped ContextVars (model, config, tools) into the ACP
     # worker thread; hook/session vars are then set explicitly in that thread.
     ctx = contextvars.copy_context()
-    worker, release_writer = _pin_writer_worker(session, _run)
+    release_writer: Callable[[], None] = lambda: None  # noqa: E731
     try:
+        worker, release_writer = _pin_writer_worker(session, _run)
         t = threading.Thread(
             target=ctx.run, args=(_run_with_fresh_loaded_files, worker), daemon=True
         )
         t.start()
     except Exception:
         release_writer()
+        with session.step_lock:
+            if step_seq is None or session.step_seq == step_seq:
+                session.generating = False
+                session.generating_since = None
         raise
     return True
 
@@ -3840,8 +3845,9 @@ def start_tool_execution(
         with independent_shell_context():
             execute_tool_thread()
 
-    worker, release_writer = _pin_writer_worker(session, execute_with_private_shell)
+    release_writer: Callable[[], None] = lambda: None  # noqa: E731
     try:
+        worker, release_writer = _pin_writer_worker(session, execute_with_private_shell)
         thread = threading.Thread(
             target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
         )
@@ -3887,14 +3893,14 @@ def _pin_writer_worker(
             lock.enter_context(
                 hold_conversation(get_logs_dir() / session.conversation_id)
             )
-        except (OSError, RuntimeError):
-            # Opened elsewhere since the request was admitted. The reservation
-            # is already made, so work on as before instead of leaving it stuck.
-            logger.warning(
-                "Working on %s without its lock",
-                session.conversation_id,
-                exc_info=True,
-            )
+        except (OSError, RuntimeError) as e:
+            # A terminal opened the conversation between admission and now.
+            # Working on without the lock would let both answer the same turn
+            # and run its tools twice, so refuse; callers roll their
+            # reservation back.
+            raise RuntimeError(
+                f"Conversation {session.conversation_id} was opened elsewhere"
+            ) from e
     pinned = session.retain_writer_worker()
 
     def release() -> None:
@@ -4077,8 +4083,9 @@ def _start_step_thread(
     # Watch-wake must NOT inherit: it is invoked from the completing subagent
     # thread, whose tools/hooks/config would otherwise leak into the parent step.
     ctx = contextvars.copy_context() if inherit_context else contextvars.Context()
-    worker, release_writer = _pin_writer_worker(session, step_thread)
+    release_writer: Callable[[], None] = lambda: None  # noqa: E731
     try:
+        worker, release_writer = _pin_writer_worker(session, step_thread)
         thread = threading.Thread(
             target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
         )

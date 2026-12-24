@@ -242,6 +242,29 @@ def test_terminal_is_refused_only_while_the_server_works(
     assert opened
 
 
+def test_step_dispatch_is_refused_when_a_terminal_opens_after_admission(
+    conversation, monkeypatch
+) -> None:
+    """The terminal wins the lock after admission: no worker, no stuck reservation."""
+    from gptme.server import session_step
+
+    _, logdir, session_id = conversation
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    with (
+        other_process(logdir),
+        patch("gptme.server.session_step.threading.Thread") as thread,
+        pytest.raises(RuntimeError, match="opened elsewhere"),
+    ):
+        session_step._start_step_thread(
+            "shared", session, "local/test", logdir, stream=False
+        )
+    thread.assert_not_called()
+    assert not session.generating
+    assert session._writer_workers == 0
+
+
 def test_unlocking_at_exit_does_not_keep_managers_alive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
