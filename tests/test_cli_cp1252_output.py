@@ -14,14 +14,14 @@ import pytest
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("module", "args"),
+    ("module", "args", "final_line"),
     [
-        ("gptme.cli.util_entry", ["tools", "list"]),
-        ("gptme.cli.doctor", []),
+        ("gptme.cli.util_entry", ["tools", "list"], b"Available tools"),
+        ("gptme.cli.doctor", [], b"Summary:"),
     ],
     ids=["util-tools-list", "doctor"],
 )
-def test_cp1252_stdout_does_not_crash(tmp_path, module, args):
+def test_cp1252_stdout_does_not_crash(tmp_path, module, args, final_line):
     env = dict(
         os.environ,
         PYTHONIOENCODING="cp1252",
@@ -39,5 +39,9 @@ def test_cp1252_stdout_does_not_crash(tmp_path, module, args):
         check=False,
     )
     assert b"UnicodeEncodeError" not in result.stderr, result.stderr.decode("cp1252")
+    assert b"Traceback" not in result.stderr, result.stderr.decode("cp1252")
+    # the doctor exits non-zero when it finds problems; a crash is not that
+    assert result.returncode in (0, 1), result.returncode
+    assert final_line in result.stdout
     # the symbol is escaped, and the command still prints its report
     assert b"\\u2" in result.stdout or b"\\U0001" in result.stdout

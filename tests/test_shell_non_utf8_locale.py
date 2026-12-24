@@ -24,6 +24,14 @@ finally:
 """
 
 
+HEREDOC_SCRIPT = SCRIPT.replace(
+    "echo 'Gr\\xfc\\xdfe \\u65e5\\u672c \\U0001f44b'",
+    # bash warns about this here-document, which sends the script through the
+    # second syntax probe
+    "msg=$(cat <<EOF\\n\\u65e5\\u672c\\nEOF)\\necho ok",
+)
+
+
 @pytest.mark.slow
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_command_outside_the_locale_encoding_runs(tmp_path):
@@ -49,3 +57,28 @@ def test_command_outside_the_locale_encoding_runs(tmp_path):
     assert result.stdout.decode().strip() == (
         "0 Gr\\xfc\\xdfe \\u65e5\\u672c \\U0001f44b"
     ), stderr
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_unicode_heredoc_in_command_substitution_runs(tmp_path):
+    env = dict(
+        os.environ,
+        LC_ALL="C",
+        PYTHONUTF8="0",
+        PYTHONCOERCECLOCALE="0",
+        PYTHONIOENCODING="utf-8",
+        HOME=str(tmp_path),
+    )
+    env.pop("XDG_CONFIG_HOME", None)
+    result = subprocess.run(
+        [sys.executable, "-c", HEREDOC_SCRIPT],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    stderr = result.stderr.decode("utf-8", "replace")
+    assert "UnicodeEncodeError" not in stderr, stderr
+    assert result.stdout.decode().strip() == "0 ok", stderr

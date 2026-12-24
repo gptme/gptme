@@ -40,6 +40,9 @@ def _heredoc_swallows_trailer(bash: str, script: str, env: dict[str, str]) -> bo
             input=script + "\n}\n",
             capture_output=True,
             text=True,
+            # not the locale default: cp1252 on Windows rejects most of Unicode
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
             env=env,
