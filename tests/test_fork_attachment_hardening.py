@@ -80,11 +80,21 @@ def test_symlink_escape_attachment_file_is_not_copied(tmp_path: Path) -> None:
     (src / "attachments").mkdir(parents=True)
     (src / "attachments" / "link.txt").symlink_to(outside)
 
-    msg = Message("user", "x", files=[Path("attachments/link.txt")])
+    (src / "files").mkdir()
+    (src / "files" / "aaaa1111.txt").write_text("snapshot", encoding="utf-8")
+
+    msg = Message(
+        "user",
+        "x",
+        files=[Path("attachments/link.txt")],
+        file_hashes={"attachments/link.txt": "aaaa1111"},
+    )
     copied = copy_messages_for_fork([msg], src, dst)
 
     assert not os.path.lexists(dst / "attachments" / "link.txt")
-    assert copied[0].files == []  # no dangling reference to the skipped file
+    # No dangling reference to the skipped file, not even with a snapshot.
+    assert copied[0].files == []
+    assert copied[0].file_hashes == {}
 
 
 @_POSIX_ONLY

@@ -156,8 +156,10 @@ def copy_messages_for_fork(
                     )
                 if not live_path.is_file():
                     dead_refs.add(new_path)
-        # Without a snapshot nothing backs a reference whose file was skipped.
-        dead_refs |= unsafe_refs - new_file_hashes.keys()
+        # A skipped file is missing in the fork, and image readers open it directly.
+        dead_refs |= unsafe_refs
+        for ref in unsafe_refs:
+            new_file_hashes.pop(ref, None)
         filtered_files = [f for f in new_files if str(f) not in dead_refs]
         copied_messages.append(
             replace(msg, files=filtered_files, file_hashes=new_file_hashes)
