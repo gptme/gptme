@@ -547,6 +547,14 @@ export function updateServer(
   if (next.isPageServer && normalizeUrl(next.baseUrl) !== normalizeUrl(current.baseUrl)) {
     next.isPageServer = false;
   }
+  // Likewise: a URL set by hand is no longer the app's own bundled server.
+  if (
+    next.sidecarManaged &&
+    updates.sidecarManaged === undefined &&
+    normalizeUrl(next.baseUrl) !== normalizeUrl(current.baseUrl)
+  ) {
+    next.sidecarManaged = false;
+  }
   serverRegistry$.servers[idx].set(next);
 }
 

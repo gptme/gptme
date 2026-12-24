@@ -281,6 +281,20 @@ describe('same-origin discovery', () => {
     serverRegistry$.set(previous);
   });
 
+  it("stops treating an entry as the app's own server once its URL is edited by hand", () => {
+    const previous = serverRegistry$.peek();
+    const registry = makeRegistry();
+    registry.servers[0].sidecarManaged = true;
+    serverRegistry$.set(registry);
+    // The app moving the entry to the port it got keeps the marker.
+    updateServer('local', { baseUrl: 'http://127.0.0.1:5703', sidecarManaged: true });
+    expect(serverRegistry$.peek().servers[0].sidecarManaged).toBe(true);
+    // A URL typed by the user does not.
+    updateServer('local', { baseUrl: 'http://127.0.0.1:8000' });
+    expect(serverRegistry$.peek().servers[0].sidecarManaged).toBe(false);
+    serverRegistry$.set(previous);
+  });
+
   it.each([
     ['a user-added server on the same origin', 'https://host.example/other', false],
     ['a preset on a different origin', 'https://other.example.com/chat', true],
