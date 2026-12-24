@@ -176,7 +176,9 @@ The recommended approach is to use ``[models].default`` in your config:
 
 ``summary`` selects the model for conversation titles and shared summary-model
 consumers (such as tool-output pruning). Without it, gptme uses the main
-provider's summary recommendation, or the main model if none is defined.
+provider's summary recommendation, or the main model if none is defined. A free
+OpenRouter main model (``openrouter/openrouter/free`` or an ID ending in ``:free``)
+is also used for summaries, so they cost nothing either.
 A provider-only value for ``default`` follows recommendations when gptme is
 updated; an explicit model ID pins your choice. ``summary`` requires a full
 ``provider/model`` ID.

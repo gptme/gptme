@@ -42,6 +42,52 @@ def test_summary_resolution(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
+    "model",
+    [
+        "openrouter/openrouter/free",
+        "openrouter/cohere/north-mini-code:free",
+        "openrouter/cohere/north-mini-code:free@cohere",
+    ],
+)
+def test_free_main_model_is_its_own_summary_model(monkeypatch, model: str) -> None:
+    _configure(monkeypatch, None)
+    assert get_summary_model_for(model) == model
+    _configure(monkeypatch, "openai/gpt-5-mini")
+    assert get_summary_model_for(model) == "openai/gpt-5-mini"
+
+
+def test_paid_openrouter_model_keeps_recommended_summary(monkeypatch) -> None:
+    from gptme.llm.models.recommended import SUMMARY_MODELS
+
+    _configure(monkeypatch, None)
+    expected = f"openrouter/{SUMMARY_MODELS['openrouter']}"
+    assert get_summary_model_for("openrouter/z-ai/glm-5") == expected
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [RuntimeError("402 no credits"), "<think>unfinished", "I cannot name this"],
+)
+def test_failed_naming_does_not_warn(monkeypatch, caplog, outcome) -> None:
+    from gptme.util.auto_naming import auto_generate_display_name
+
+    _configure(monkeypatch, None)
+    complete = Mock(
+        side_effect=[outcome if isinstance(outcome, Exception) else (outcome, None)]
+    )
+    monkeypatch.setattr("gptme.llm._chat_complete", complete)
+    messages = [Message("user", "Help me debug a Python script that fails to parse.")]
+    with caplog.at_level("DEBUG", logger="gptme.util.auto_naming"):
+        assert (
+            auto_generate_display_name(messages, "openrouter/openrouter/free") is None
+        )
+    assert complete.call_args.args[1] == "openrouter/openrouter/free"
+    naming = [r for r in caplog.records if r.name == "gptme.util.auto_naming"]
+    assert naming
+    assert all(r.levelname == "DEBUG" for r in naming)
+
+
+@pytest.mark.parametrize(
     ("status", "error_type"),
     [(404, NotFoundError), (401, AuthenticationError), (429, RateLimitError)],
 )
