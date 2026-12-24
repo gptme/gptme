@@ -66,8 +66,9 @@ export class ErrorBoundary extends Component<Props, State> {
     return { hasError: true, error };
   }
 
-  componentDidUpdate(prevProps: Props) {
-    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+  componentDidUpdate(prevProps: Props, prevState: State) {
+    // Only an error from before this update: the new view may have just failed itself.
+    if (this.state.hasError && prevState.hasError && prevProps.resetKey !== this.props.resetKey) {
       this.setState({ hasError: false, error: null });
     }
   }
