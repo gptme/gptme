@@ -60,7 +60,9 @@ AGENT_BINARIES: dict[str, str] = {
 # Fallback patterns for interpreter-wrapped invocations (e.g. ``python3 /path/to/gptme``).
 # Matched against the first 3 cmdline args only to avoid false positives.
 AGENT_CMDLINE_PATTERNS: list[tuple[str, str]] = [
-    (r"/bin/gptme\b", "gptme"),
+    # Only the entry points that run an agent. ``gptme\b`` would also match every
+    # ``gptme-*`` helper, e.g. the gptme-codegraph-mcp server gptme itself starts.
+    (r"/bin/gptme-(tui|server|acp|eval(-swebench|-tbench)?)(\.exe)?(\s|$)", "gptme"),
     (r"/bin/claude\b", "claude-code"),
     (r"/bin/codex\b", "codex"),
     (r"/bin/aider\b", "aider"),

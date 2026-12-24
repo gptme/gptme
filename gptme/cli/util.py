@@ -1459,6 +1459,31 @@ def llm_generate(
         sys.exit(1)
 
 
+def _init_plugins_quietly() -> None:
+    # Click runs group callbacks before leaf --help; initialize only in command
+    # bodies so help does not load gptme.init, the LLM stack, or the tools package.
+    # Provider plugins registered via the ``gptme.plugins`` entry-point group are
+    # only visible once the plugin registry is initialised (``gptme`` does this
+    # in ``init()``); without it, listing sees just the legacy ``gptme.providers``
+    # group and reports plugin models as unknown, and ``tools`` omits plugin tools.
+    previous_logging_disable = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    try:
+        # Imports and init callbacks can print before the subcommand's JSON
+        # guard runs. Keep startup diagnostics off stdout for all formats,
+        # including --simple and recommended --format json.
+        with redirect_stdout(sys.stderr):
+            from ..init import _init_plugins  # fmt: skip
+
+            _init_plugins()
+    except Exception as exc:
+        # Restore logging first so the failure is visible with --verbose.
+        logging.disable(previous_logging_disable)
+        logging.getLogger(__name__).debug("Plugin discovery failed: %s", exc)
+    finally:
+        logging.disable(previous_logging_disable)
+
+
 @main.group()
 def tools():
     """Tool-related utilities."""
@@ -1484,6 +1509,7 @@ def tools_list(available: bool, langtags: bool, compact: bool, as_json: bool):
         tool_to_dict,
     )
 
+    _init_plugins_quietly()
     # Suppress console output during init for JSON mode (e.g. rich console.log)
     if as_json:
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -1534,6 +1560,7 @@ def tools_info(
     from ..tools import get_available_tools, get_tool, init_tools  # fmt: skip
     from ..util.tool_format import format_tool_info, tool_to_dict  # fmt: skip
 
+    _init_plugins_quietly()
     # Suppress console output during init for JSON mode (e.g. rich console.log)
     if as_json:
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -1615,6 +1642,7 @@ def tools_call(tool_name: str, function_name: str, arg: list[str]):
     # when the tool is available (has its runtime deps installed); tools that
     # are discovered but unavailable (is_available=False) fall through to the
     # default init so get_toolchain's strict-mode dep check is never hit.
+    _init_plugins_quietly()
     available_names = {t.name for t in get_available_tools() if t.is_available}
     if tool_name in available_names:
         init_tools(allowlist=[tool_name])
@@ -1808,33 +1836,6 @@ def models():
     """Model-related utilities."""
 
 
-def _init_model_plugins() -> None:
-    # Click runs group callbacks before leaf --help; initialize only in command
-    # bodies so help does not load gptme.init, the LLM stack, or the tools package.
-    # Provider plugins registered via the ``gptme.plugins`` entry-point group are
-    # only visible once the plugin registry is initialised (``gptme`` does this
-    # in ``init()``); without it, listing sees just the legacy ``gptme.providers``
-    # group and reports plugin models as unknown.
-    previous_logging_disable = logging.root.manager.disable
-    logging.disable(logging.CRITICAL)
-    try:
-        # Imports and init callbacks can print before the subcommand's JSON
-        # guard runs. Keep startup diagnostics off stdout for all formats,
-        # including --simple and recommended --format json.
-        with redirect_stdout(sys.stderr):
-            from ..init import _init_plugins  # fmt: skip
-
-            _init_plugins()
-    except Exception as exc:
-        # Restore logging first so the failure is visible with --verbose.
-        logging.disable(previous_logging_disable)
-        logging.getLogger(__name__).debug(
-            "Plugin discovery failed for models command: %s", exc
-        )
-    finally:
-        logging.disable(previous_logging_disable)
-
-
 @models.command("list")
 @click.option("--provider", help="Filter by provider (e.g., openai, anthropic, gemini)")
 @click.option("--pricing", is_flag=True, help="Show pricing information")
@@ -1867,7 +1868,7 @@ def models_list(
     as_json: bool,
 ):
     """List available models."""
-    _init_model_plugins()
+    _init_plugins_quietly()
 
     def validate_provider() -> None:
         if not provider:
@@ -1948,7 +1949,7 @@ def models_recommended(fmt: str):
     This is what ``gptme -m <provider>`` resolves to when no model is given,
     and what the docs advertise (docs/evals.rst renders this at build time).
     """
-    _init_model_plugins()
+    _init_plugins_quietly()
     from ..llm.models import format_recommended_models  # fmt: skip
     from ..llm.models.recommended import RecommendedFormat  # fmt: skip
 
@@ -1960,7 +1961,7 @@ def models_recommended(fmt: str):
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def models_info(model_name: str, as_json: bool):
     """Show detailed information about a specific model."""
-    _init_model_plugins()
+    _init_plugins_quietly()
     from ..llm.models import get_model  # fmt: skip
 
     # Model resolution can log fallback warnings. Keep JSON stdout machine-readable
@@ -2067,7 +2068,7 @@ def models_test(model_name: str | None, as_json: bool):
         gptme-util models test anthropic/claude-opus-4-7  # specific model
         gptme-util models test --json anthropic   # machine-readable output
     """
-    _init_model_plugins()
+    _init_plugins_quietly()
     from ..llm import (
         PROVIDER_API_KEYS,
         get_provider_from_model,

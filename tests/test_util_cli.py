@@ -2252,6 +2252,36 @@ def test_models_startup_noise_goes_to_stderr(
     assert logging.root.manager.disable == logging.NOTSET
 
 
+@pytest.mark.parametrize(
+    "args", [["list", "--all"], ["list", "--json"], ["info", "fakeplug_tool"]]
+)
+def test_tools_commands_show_entry_point_plugin_tools(
+    monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    """A tool from an installed plugin is listed, as a chat would load it."""
+    from gptme.plugins import registry
+    from gptme.plugins.plugin import GptmePlugin
+    from gptme.tools import clear_tools
+    from gptme.tools.base import ToolSpec
+
+    plugin = GptmePlugin(
+        name="fakeplug", tools=[ToolSpec(name="fakeplug_tool", desc="From a plugin")]
+    )
+    monkeypatch.setattr(
+        registry, "discover_entrypoint_plugins", lambda _enabled, errors=None: [plugin]
+    )
+    registry.clear_registry()
+    clear_tools()
+    try:
+        result = CliRunner().invoke(main, ["tools", *args])
+    finally:
+        registry.clear_registry()
+        clear_tools()
+
+    assert result.exit_code == 0, result.output
+    assert "fakeplug_tool" in result.stdout
+
+
 def test_models_plugin_startup_failure_is_logged(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
