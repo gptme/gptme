@@ -70,6 +70,7 @@ from .approval_policy import (
     SOURCE_TURN,
     session_policy_allows,
 )
+from .pending_approvals import forget_pending_approval, save_pending_approvals
 from .risk_approval import assess_tool_risk
 from .session_cwd import publish_cwd, start_cwd
 from .session_models import (
@@ -2752,6 +2753,8 @@ def step(
                         first_auto_id = tool_id
 
             session._unregistered_tool_branch = None
+            if tooluses:
+                save_pending_approvals(conversation_id)
 
         # A tool-free response ends the invocation only after prior tools have
         # drained. TURN_POST and generation_complete happen before this boundary.
@@ -3232,6 +3235,10 @@ def start_tool_execution(
                 # can see pending_tools empty while this thread hasn't yet
                 # added itself to _executing_tools.
                 with SessionManager.conversation_lock(conversation_id):
+                    if current_tool_id in session.pending_tools:
+                        # Before the pop: if this fails, the call stays
+                        # approvable instead of running unrecorded.
+                        forget_pending_approval(conversation_id, current_tool_id)
                     tool_exec = session.pending_tools.pop(current_tool_id, None)
                     if tool_exec is not None:
                         session.remember_handled_tool(current_tool_id)
@@ -3581,6 +3588,9 @@ def start_tool_execution(
                             if tid in session._executing_tools or (
                                 texec.step_seq is not None and texec.step_seq > my_seq
                             ):
+                                continue
+                            if texec.restored:
+                                risk_open = False
                                 continue
                             if (
                                 texec.approval_source == SOURCE_SESSION_POLICY

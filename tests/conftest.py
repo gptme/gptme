@@ -1018,7 +1018,13 @@ def cleanup_tmux_sessions():
 
 
 @pytest.fixture
-def server_thread(monkeypatch):
+def server_state_home(tmp_path_factory, monkeypatch):
+    """Keep server-owned records (approvals, policies) out of the real state dir."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
+
+
+@pytest.fixture
+def server_thread(monkeypatch, server_state_home):
     """Start a server in a thread for testing."""
     # Skip if flask not installed
     pytest.importorskip(
@@ -1106,7 +1112,7 @@ def server_error_records() -> Iterator[list[logging.LogRecord]]:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, server_state_home):
     pytest.importorskip("flask", reason="flask not installed; install -E server")
     from gptme.server.app import create_app  # fmt: skip
 

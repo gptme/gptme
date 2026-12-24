@@ -133,13 +133,7 @@ from .api_v2_common import (
     msg2dict,
     uploaded_file_size,
 )
-from .api_v2_sessions import (
-    SessionManager,
-    _discard_pending_approvals,
-    _has_queued_execution,
-    _publish_tool_state,
-    sessions_api,
-)
+from .api_v2_sessions import SessionManager, _publish_tool_state, sessions_api
 from .approval_policy import clear_approval_policy
 from .auth import require_auth
 from .external_sessions import (
@@ -198,6 +192,12 @@ from .openapi_docs import (
     UserSettingsResponse,
     api_doc,
     api_doc_simple,
+)
+from .pending_approvals import (
+    _discard_pending_approvals,
+    _has_queued_execution,
+    clear_pending_approvals,
+    save_pending_approvals,
 )
 from .workspace_api import _open_beneath, _send_raw
 
@@ -1563,7 +1563,11 @@ def api_session_delete(session_id: str):
     # Mark as not generating before removal so the step thread exits cleanly
     session.generating = False
     session.generating_since = None
-    session.pending_tools.clear()
+    if session.conversation_id:
+        # One lock hold: a reconnect in between would restore the approvals.
+        with SessionManager.conversation_lock(session.conversation_id):
+            session.pending_tools.clear()
+            save_pending_approvals(session.conversation_id)
 
     # Notify SSE clients before removing so they can react (avoids zombie streams)
     if session.conversation_id:
@@ -3076,6 +3080,7 @@ def _create_conversation(
             request_config.workspace = (logdir / "workspace").resolve()
         # A reused id (e.g. a logdir removed outside the server) starts at Ask.
         clear_approval_policy(conversation_id)
+        clear_pending_approvals(conversation_id)
         discard_stranded_steers(logdir)
 
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
@@ -4063,6 +4068,7 @@ def api_conversation_delete(conversation_id: str):
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500
         clear_approval_policy(conversation_id)
+        clear_pending_approvals(conversation_id)
         discard_stranded_steers(logdir)
 
         # Evict before releasing the lock. If this runs after the lock
