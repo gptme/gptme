@@ -104,11 +104,12 @@ def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     A saved ``chat.tools`` entry naming an unknown tool is a client config
     error, reported as a 400 like the message route, not a 500.
     """
-    from ..tools import init_tools
+    from ..tools import clear_tools, init_tools
 
     config = Config.from_workspace(workspace=chat_config.workspace)
     config.chat = chat_config
     set_config(config)
+    clear_tools()
     try:
         init_tools(chat_config.tools)
     except ValueError as exc:

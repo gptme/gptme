@@ -323,10 +323,10 @@ def init_hooks(
         else:
             logger.warning(f"Hook '{hook_name}' not found")
 
-    # Register plugin hooks (unified registry)
-    from ..plugins.registry import get_all_plugins
+    # Register plugin hooks (scoped to current config)
+    from ..plugins.registry import get_active_plugins
 
-    for plugin in get_all_plugins():
+    for plugin in get_active_plugins(config):
         if plugin.register_hooks:
             try:
                 plugin.register_hooks()
