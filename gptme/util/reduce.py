@@ -88,12 +88,28 @@ def reduce_log(
     # of one message's content, so they are computed once and only refreshed for
     # the message a pass changed, instead of rescanning the whole log per pass.
     log = list(log)
-    counts = [len_tokens(m.content, model.model) for m in log]
-    tokens = sum(counts)  # same counting basis as the per-message deltas below
+    counts: list[int] = []
+    exhausted: set[int] = set()
+
+    def recount() -> bool:
+        """Recount every message on one basis; True if any count changed.
+
+        A tokenizer that finishes downloading mid-call switches ``len_tokens``
+        from estimates to real counts. Cached counts and "cannot be reduced"
+        verdicts from before the switch are then stale, so they are dropped.
+        """
+        nonlocal counts, tokens
+        fresh = [len_tokens(m.content, model.model) for m in log]
+        changed = fresh != counts
+        counts, tokens = fresh, sum(fresh)
+        if changed:
+            exhausted.clear()
+        return changed
+
+    recount()
     # Filter out pinned messages and assistant tool-call messages. Tool-call
     # messages must remain parseable so paired tool results keep their anchor.
     protected = [m.pinned or message_contains_tool_use(m) for m in log]
-    exhausted: set[int] = set()
 
     while True:
         eligible = [i for i, is_protected in enumerate(protected) if not is_protected]
@@ -139,12 +155,9 @@ def reduce_log(
             exhausted.add(i)
 
         if tokens <= limit:
-            # The running total is adjusted by per-message deltas. A tokenizer
-            # that finished downloading mid-call changes how messages count
-            # (estimates -> real counts), so before declaring success recount
-            # on one basis; the recursive version did this on every pass.
-            counts = [len_tokens(m.content, model.model) for m in log]
-            tokens = sum(counts)
+            # Confirm on one counting basis before declaring success; the
+            # recursive version recounted on every pass.
+            recount()
         if tokens <= limit:
             if _initial_tokens is not None:
                 saved = _initial_tokens - tokens
@@ -161,6 +174,9 @@ def reduce_log(
         # keep going until we are below the limit
         # but if prev_len == tokens, we are not making progress, so just return the log as-is
         if prev_len == tokens:
+            if recount():
+                prev_len = None
+                continue
             logger.warning("Not making progress, returning log as-is")
             if _initial_tokens is not None:
                 blocks_str = (

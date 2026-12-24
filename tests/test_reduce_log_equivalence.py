@@ -10,8 +10,7 @@ import random
 
 import pytest
 
-from gptme.llm.models import get_default_model, get_model
-from gptme.message import Message, len_tokens
+from gptme.message import Message
 from gptme.util import reduce as reduce_mod
 from gptme.util.reduce import message_contains_tool_use, reduce_log, truncate_msg
 
@@ -19,7 +18,7 @@ MODEL = "gpt-4"
 
 
 def _reference_reduce_log(log, limit, prev_len=None):
-    tokens = len_tokens(log, model=MODEL)
+    tokens = _count(log, model=MODEL)
     if tokens <= limit:
         return list(log)
 
@@ -32,7 +31,7 @@ def _reference_reduce_log(log, limit, prev_len=None):
         return list(log)
 
     for i, candidate in sorted(
-        non_pinned, key=lambda t: len_tokens(t[1].content, MODEL), reverse=True
+        non_pinned, key=lambda t: _count(t[1].content, MODEL), reverse=True
     ):
         if candidate.role == "assistant" and any(
             marker in candidate.content
@@ -42,11 +41,11 @@ def _reference_reduce_log(log, limit, prev_len=None):
         truncated = truncate_msg(candidate)
         if truncated is not None:
             candidate_log = log[:i] + [truncated] + log[i + 1 :]
-            if len_tokens(candidate_log, MODEL) < tokens:
+            if _count(candidate_log, MODEL) < tokens:
                 log = candidate_log
                 break
 
-    tokens = len_tokens(log, MODEL)
+    tokens = _count(log, MODEL)
     if tokens <= limit or prev_len == tokens:
         return list(log)
     return _reference_reduce_log(log, limit, prev_len=tokens)
@@ -93,24 +92,27 @@ def _mixed_log(n: int, seed: int) -> list[Message]:
     return msgs
 
 
+def _count(c, model=MODEL, **_k):
+    """Deterministic 4 chars/token, so no test depends on a tokenizer download."""
+    if isinstance(c, list):
+        return sum(_count(m) for m in c)
+    if isinstance(c, Message):
+        c = c.content
+    return len(c) // 4
+
+
 @pytest.fixture(autouse=True)
 def _quiet_console(monkeypatch):
     monkeypatch.setattr(reduce_mod.console, "log", lambda *_a, **_k: None)
-    # The reference counts with MODEL's tokenizer, so reduce_log must too,
-    # whatever default model the environment sets.
-    monkeypatch.setattr(
-        reduce_mod,
-        "len_tokens",
-        lambda c, model=MODEL, **_k: len_tokens(c, MODEL),
-    )
-    assert (get_default_model() or get_model(MODEL)).model
+    # reduce_log and the reference below must count with the same function.
+    monkeypatch.setattr(reduce_mod, "len_tokens", _count)
 
 
 @pytest.mark.parametrize("seed", range(6))
 @pytest.mark.parametrize("fraction", [0.9, 0.6, 0.3, 0.05])
 def test_reduce_log_matches_reference(seed, fraction):
     msgs = _mixed_log(60, seed)
-    limit = int(len_tokens(msgs, MODEL) * fraction)
+    limit = int(_count(msgs, MODEL) * fraction)
 
     assert list(reduce_log(msgs, limit=limit)) == _reference_reduce_log(msgs, limit)
 
@@ -118,7 +120,7 @@ def test_reduce_log_matches_reference(seed, fraction):
 def test_reduce_log_equal_sized_messages_keep_reference_order():
     """Ties in size are broken by position, so a tie must not reorder picks."""
     msgs = [Message("system", _block("out", 60, 1)) for _ in range(8)]
-    limit = len_tokens(msgs, MODEL) // 2
+    limit = _count(msgs, MODEL) // 2
 
     assert list(reduce_log(msgs, limit=limit)) == _reference_reduce_log(msgs, limit)
 
@@ -126,7 +128,7 @@ def test_reduce_log_equal_sized_messages_keep_reference_order():
 def test_reduce_log_does_not_mutate_its_input():
     msgs = _mixed_log(30, 3)
     before = list(msgs)
-    list(reduce_log(msgs, limit=len_tokens(msgs, MODEL) // 3))
+    list(reduce_log(msgs, limit=_count(msgs, MODEL) // 3))
     assert msgs == before
 
 
@@ -153,7 +155,8 @@ def test_reduce_log_recounts_when_the_tokenizer_becomes_available(monkeypatch):
         return out
 
     msgs = [Message("system", _block("out", 60, i)) for i in range(8)]
-    all_truncated = sum(len(truncate_msg(m).content) // 2 for m in msgs)
+    cut = [truncate_msg(m) for m in msgs]
+    all_truncated = sum(len(t.content) // 2 for t in cut if t is not None)
     limit = int(all_truncated * 1.1)
     assert limit < fake_len_tokens(msgs)  # estimate basis says: reduce
 
@@ -162,3 +165,37 @@ def test_reduce_log_recounts_when_the_tokenizer_becomes_available(monkeypatch):
     out = list(reduce_log(msgs, limit=limit))
 
     assert fake_len_tokens(out) <= limit  # real basis (switch already happened)
+
+
+def test_reduce_log_retries_messages_rejected_on_a_stale_basis(monkeypatch):
+    """A message rejected while counts were mixed must get another chance.
+
+    The estimate (4 chars/token) is replaced by real counts (1 char/token) right
+    after the first truncation, so a genuine truncation looks like growth
+    against the stale cached count and is rejected. Once the counts are
+    refreshed those messages are truncatable again.
+    """
+    real = {"on": False}
+
+    def fake_len_tokens(c, model=MODEL, **_k):
+        if isinstance(c, list):
+            return sum(fake_len_tokens(m) for m in c)
+        if isinstance(c, Message):
+            c = c.content
+        return len(c) // (1 if real["on"] else 4)
+
+    def truncate_then_switch(msg, *a, **k):
+        out = truncate_msg(msg, *a, **k)
+        real["on"] = True
+        return out
+
+    msgs = [Message("system", _block("out", 60, i)) for i in range(8)]
+    limit = fake_len_tokens(msgs) - 1000  # estimate basis says: reduce
+    assert limit > 0
+
+    monkeypatch.setattr(reduce_mod, "len_tokens", fake_len_tokens)
+    monkeypatch.setattr(reduce_mod, "truncate_msg", truncate_then_switch)
+    out = list(reduce_log(msgs, limit=limit))
+
+    # The limit is unreachable on the real basis, so every message gets cut.
+    assert all("[...]" in m.content for m in out)
