@@ -679,11 +679,23 @@ def _drop_malformed_config_env(config: dict, source: str | Path) -> None:
 
 
 def _validate_mcp_server_flags(config: dict, source: str | Path) -> None:
-    """Reject invalid activation flags before merge can discard an override."""
+    """Reject invalid activation flags before merge can discard an override.
+
+    A table-shaped ``servers`` (``[mcp.servers.NAME]`` instead of
+    ``[[mcp.servers]]``) must also fail here: the merge replaces a
+    non-list override with ``[]``, so a disable written that way would
+    be silently dropped and the server would stay enabled.
+    """
     mcp = config.get("mcp")
-    servers = mcp.get("servers") if isinstance(mcp, dict) else None
-    if not isinstance(servers, list):
+    if not isinstance(mcp, dict) or "servers" not in mcp:
         return
+    servers = mcp["servers"]
+    if not isinstance(servers, list):
+        raise InvalidConfigError(
+            f"Invalid config {source}: mcp.servers must be a list of "
+            f"tables, got {type(servers).__name__}; declare each server "
+            f"with [[mcp.servers]] (not [mcp.servers.NAME])"
+        )
     for server in servers:
         if isinstance(server, dict) and "enabled" in server:
             try:
