@@ -458,10 +458,13 @@ def test_rerun_assesses_against_the_requested_branch_directory(
     started: list[object] = []
     started_kwargs: list[dict] = []
     events: list[dict] = []
+
+    def fake_start_tool_execution(*a: object, **kw: object) -> None:
+        started.append(a)
+        started_kwargs.append(kw)
+
     monkeypatch.setattr(
-        api_v2_sessions,
-        "start_tool_execution",
-        lambda *a, **kw: started.append(a) or started_kwargs.append(kw),
+        api_v2_sessions, "start_tool_execution", fake_start_tool_execution
     )
     monkeypatch.setattr(
         api_v2_sessions.SessionManager,
