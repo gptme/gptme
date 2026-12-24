@@ -33,6 +33,7 @@ from ..executor import prepare_execution_environment
 from ..hooks import HookType, get_hooks, trigger_hook
 from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
+from ..llm.recovery import describe_connection_failure
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
 from ..prompt_queue import (
@@ -2850,7 +2851,9 @@ def step(
             skill_outcome = "failed"
             skill_error_type = type(e).__name__
             logger.exception(f"Error during step execution: {e}")
-            error_message = str(e) or "Generation failed"
+            error_message = (
+                describe_connection_failure(e) or str(e) or "Generation failed"
+            )
             session.last_error = error_message
             try:
                 # Same stale manager as the reply commit: serialize with
