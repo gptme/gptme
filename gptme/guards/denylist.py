@@ -276,8 +276,9 @@ def _interpreter_args(rest: str) -> list[str | None] | None:
 
 def _is_plain_path(arg: str) -> bool:
     """Not stdin and not something the shell expands (an empty variable or a
-    glob matching nothing would leave the interpreter reading stdin)."""
-    return arg != "-" and not set(arg) & set("$`*?[{")
+    glob matching nothing would leave the interpreter reading stdin, and a
+    command in `<(...)` can read it)."""
+    return arg != "-" and not set(arg) & set("$`*?[{<>")
 
 
 def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
