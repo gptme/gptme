@@ -496,7 +496,7 @@ def test_config_edit_preserves_security_metadata_inode(
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux xattrs")
 @pytest.mark.parametrize("verb", ["install", "uninstall"])
-def test_config_edit_refuses_unpreservable_metadata(isolated_home: Path, verb: str):
+def test_config_edit_keeps_extended_metadata(isolated_home: Path, verb: str):
     path = _write(
         _path(isolated_home, "cursor"),
         json.dumps({"mcpServers": {"gptme": {**AGENT_ENTRY, "args": []}}}),
@@ -505,13 +505,12 @@ def test_config_edit_refuses_unpreservable_metadata(isolated_home: Path, verb: s
         os.setxattr(path, "user.gptme-test", b"retain")
     except OSError:
         pytest.skip("filesystem does not support user xattrs")
-    original = path.read_bytes()
     before = path.stat()
     options = ["--tools", "shell"] if verb == "install" else []
     result = _run(verb, "--client", "cursor", *options)
-    assert result.exit_code == 1
-    assert "extended metadata" in result.output
-    assert path.read_bytes() == original
+    assert result.exit_code == 0, result.output
+    servers = json.loads(path.read_text())["mcpServers"]
+    assert set(servers) == ({"gptme"} if verb == "install" else set())
     assert path.stat().st_ino == before.st_ino
     assert os.getxattr(path, "user.gptme-test") == b"retain"
 
