@@ -858,7 +858,10 @@ def _call_text_for_spec(call: ast.Call, start: int, variadic: bool) -> str | Non
             for a in (args[start:] if variadic else args[start : start + 1])
         ]
         texts = [t for t in parts if t]
-        return " ".join(texts) if texts else None
+        if texts:
+            return " ".join(texts)
+        # ``os.spawnv(*a, args=[...])``: ``*a`` binds only the leading
+        # parameters, so the keyword is the command and is read below.
     # The same command is often spelled as a keyword: ``subprocess.run(
     # args="cat ~/.netrc", shell=True)``, ``os.system(command=...)``,
     # ``subprocess.getoutput(cmd=...)``.

@@ -216,6 +216,9 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         # a literal starred list is expanded: the real argv is ``ls -c printenv``
         'import subprocess; subprocess.run([*["ls", "-c"], "printenv"], executable="/bin/sh")',
         'import os; os.execv("/bin/sh", [*("ls", "-c"), "printenv"])',
+        # ``*a`` binds only the leading parameters: the keyword argv is the command
+        'import os; a = (os.P_WAIT, "/bin/sh"); os.spawnv(*a, args=["sh", "-c", "printenv"])',
+        'import os; a = ("/bin/sh",); os.execvp(*a, args=["sh", "-c", "printenv"])',
         # ``executable`` is also the third positional parameter of ``Popen``
         'import subprocess; subprocess.run(["ls"], -1, "/usr/bin/printenv")',
         'import subprocess; subprocess.check_output(["ls"], -1, "printenv")',
