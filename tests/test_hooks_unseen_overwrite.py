@@ -1,0 +1,146 @@
+"""Tests for the unseen_overwrite hook."""
+
+from pathlib import Path
+
+import pytest
+
+from gptme.hooks.types import ToolExecutePreData
+from gptme.hooks.unseen_overwrite import unseen_overwrite_hook
+from gptme.logmanager import Log
+from gptme.message import Message
+from gptme.tools import ToolUse
+
+CALL = Message("assistant", "```save test_pages.py\nnew\n```")
+
+
+def denials(messages, path="test_pages.py", tool="save") -> list[str]:
+    data = ToolExecutePreData(
+        log=Log(messages), tool_use=ToolUse(tool, [str(path)], "new")
+    )
+    assert list(unseen_overwrite_hook(data)) == []
+    return data.denials
+
+
+@pytest.fixture
+def existing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "test_pages.py"
+    path.write_text("the user's tests\n")
+    return path
+
+
+def test_first_save_is_refused_and_the_second_goes_through(existing):
+    messages = [Message("user", "fix pages.py"), CALL]
+    (reason,) = denials(messages)
+    assert "test_pages.py already exists" in reason
+    messages += [Message("system", f"Tool execution denied: {reason}"), CALL]
+    assert denials(messages) == []
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        Message("user", "rewrite test_pages.py"),
+        Message("system", "Ran command: `ls`\npages.py\ntest_pages.py\n"),
+        Message("system", "Saved to ./test_pages.py"),
+        Message("system", "Ran command: `cat test_pages.py`\n```\nimport x\n```"),
+        Message("system", "Ran command: `cd . && sed -n '1,9p' ./test_pages.py | nl`"),
+        Message("system", "Ran command:\n```bash\nls docs\nhead test_pages.py\n```\nx"),
+        Message("user", "rewrite this", files=[Path("tests/test_pages.py")]),
+    ],
+)
+def test_known_file_can_be_replaced(existing, earlier):
+    assert denials([Message("user", "hello"), earlier, CALL]) == []
+
+
+def test_examples_in_the_system_prompt_are_not_a_mention(existing):
+    prompt = Message("system", "Example:\n> save test_pages.py")
+    request = Message("user", "fix pages.py")
+    assert denials([prompt, request, CALL])
+    files = Message("system", "## Selected files\n\n- test_pages.py")
+    assert denials([prompt, files, request, CALL]) == []
+
+
+def test_the_models_own_words_are_not_a_mention(existing):
+    plan = Message("assistant", "I'll check it with a quick test_pages.py")
+    result = Message("system", "Ran command: `ls docs`\nindex.md")
+    assert denials([Message("user", "fix pages.py"), plan, result, CALL])
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        "Ran command: `git add pages.py test_pages.py`\nNo output",
+        "Ran allowlisted command: `ls test_pages.py.bak`",
+        "Ran command: `cat pages.py > tmp/test_pages.py`\nNo output",
+        "Ran command:\n```bash\ncat <<'E' > tmp/test_pages.py\nhi\nE\n```\nNo output",
+        "Ran command:\n```bash\nmkdir tmp\necho hi > tmp/test_pages.py\n```\nNo output",
+    ],
+)
+def test_the_commands_echo_is_not_a_mention(existing, echo):
+    assert denials([Message("user", "fix pages.py"), Message("system", echo), CALL])
+
+
+def test_save_after_another_tool_in_the_same_reply(existing):
+    """The server appends the first tool's result before it runs the next one."""
+    reply = Message("assistant", f"```shell\nls docs\n```\n{CALL.content}")
+    result = Message("system", "Ran command: `ls docs`\nindex.md")
+    assert denials([Message("user", "fix pages.py"), reply, result])
+
+
+def test_second_save_in_the_same_reply_is_refused_too(existing):
+    """The model has not read the first refusal when its second save runs."""
+    messages = [Message("user", "fix pages.py"), CALL]
+    (reason,) = denials(messages)
+    messages.append(Message("system", f"Tool execution denied: {reason}"))
+    assert denials(messages)
+    assert denials([*messages, CALL]) == []
+
+
+def test_part_of_another_name_is_not_a_mention(existing):
+    text = "see my_test_pages.py, test_pages.python and test_pages.py.bak"
+    assert denials([Message("user", text), CALL])
+
+
+def test_absolute_path_and_keyword_arguments(existing):
+    log = Log([Message("user", "fix it"), CALL])
+    use = ToolUse("save", None, None, {"path": str(existing), "content": "new"})
+    data = ToolExecutePreData(log=log, tool_use=use)
+    list(unseen_overwrite_hook(data))
+    assert data.denied
+
+
+def test_new_empty_and_other_tools_are_left_alone(existing, tmp_path):
+    (tmp_path / "empty.py").touch()
+    messages = [Message("user", "fix it"), CALL]
+    assert denials(messages, "new.py") == []
+    assert denials(messages, "empty.py") == []
+    assert denials(messages, tmp_path) == []
+    assert denials(messages, tool="append") == []
+
+
+def test_without_a_conversation_nothing_is_refused(existing):
+    data = ToolExecutePreData(tool_use=ToolUse("save", ["test_pages.py"], "new"))
+    list(unseen_overwrite_hook(data))
+    assert not data.denied
+
+
+@pytest.fixture
+def only_this_hook():
+    from gptme.hooks import clear_hooks, init_hooks
+    from gptme.tools import clear_tools, init_tools
+
+    clear_hooks()
+    init_tools(["save"])
+    init_hooks(allowlist=["unseen_overwrite"])
+    yield
+    clear_hooks()
+    clear_tools()
+
+
+def test_refused_call_does_not_touch_the_file(existing, only_this_hook):
+    """Through ToolUse.execute, with the hook registered by name."""
+    log = Log([Message("user", "fix pages.py"), CALL])
+    results = list(ToolUse("save", ["test_pages.py"], "new").execute(log))
+    assert "already exists" in results[-1].content
+    assert existing.read_text() == "the user's tests\n"
