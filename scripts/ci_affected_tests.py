@@ -247,24 +247,24 @@ def select(
     for path in changed:
         needles = names_for(path)
         own = module_name(path)
-        mods = [own] if own else []
+        reached = [own] if own else []
         if not own and path.startswith(("gptme/", "tests/")):
             # Tests reach a template or data file through the modules that read it.
-            mods = [
+            reached = [
                 m
                 for f in files
                 if f not in tests and any(n in sources[f] for n in needles)
                 if (m := module_name(f))
             ]
-            if not mods and path.startswith("gptme/"):
+            if not reached and path.startswith("gptme/"):
                 return None, [f"{path}: no module names it, running all"]
         found: dict[str, str] = {}
-        for mod in mods:
+        for mod in reached:
             if conftest := every.get(mod):
                 return None, [f"{mod}: loaded by {conftest}, running all"]
             for f in importers.get(mod, ()):
                 found.setdefault(f, f"imports {mod}")
-        for mod in mods:
+        for mod in reached:
             for mid in sorted(importers.get(mod, ())):
                 mid_mod = module_name(mid)
                 for f in importers.get(mid_mod or "", ()):
