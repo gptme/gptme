@@ -391,6 +391,11 @@ class TestMalformedDescriptors:
         assert len(arts) == 1
         assert arts[0].mime_type is None
 
+    def test_empty_unused_path_keeps_the_artifact(self, tmp_path):
+        desc = {"source_type": "external", "url": "https://example.com/r.png"}
+        arts = derive_artifacts(_manager(tmp_path, [_desc(**desc, path="")]))
+        assert _titles(arts) == ["https://example.com/r.png"]
+
 
 class TestArtifactRoutesHardening:
     def test_malformed_descriptor_route_returns_200(self, client: FlaskClient):

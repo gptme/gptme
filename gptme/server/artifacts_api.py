@@ -303,7 +303,7 @@ def _artifact_from_descriptor(
     if source_type not in _SOURCE_TYPES:
         return None
 
-    path = desc.get("path")
+    path = desc.get("path") or None  # an unused field may be sent as ""
     url = desc.get("url")
     # Malformed field types must not break the whole list (see docstring).
     if path is not None and not _is_valid_path_string(path):
