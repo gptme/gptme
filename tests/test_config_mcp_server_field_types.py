@@ -25,7 +25,8 @@ BAD_FIELDS = [
     ("args", [1]),
     ("env", None),
     ("env", ["A=1"]),
-    ("env", {"PORT": 8080}),
+    ("env", {"PORT": None}),
+    ("env", {"PORT": [8080]}),
     ("headers", None),
     ("headers", {"X": None}),
     ("oauth_client_id", None),
@@ -67,6 +68,23 @@ def test_valid_server_still_round_trips_to_toml():
     tomlkit.dumps({"mcp": config.to_dict()})
 
 
+def test_scalar_env_and_header_values_become_strings():
+    # Rejecting them would fail the whole project config over one server.
+    config = MCPConfig.from_dict(
+        {
+            "servers": [
+                {
+                    "name": "srv",
+                    "env": {"PORT": 8080, "DEBUG": True, "A": "x"},
+                    "headers": {"X-Version": 2},
+                }
+            ]
+        }
+    )
+    assert config.servers[0].env == {"PORT": "8080", "DEBUG": "true", "A": "x"}
+    assert config.servers[0].headers == {"X-Version": "2"}
+
+
 def test_empty_name_is_still_allowed():
     # Imports build unnamed configs and filter them out by name afterwards.
     assert MCPServerConfig(name="").name == ""
@@ -76,7 +94,6 @@ def test_empty_name_is_still_allowed():
 def test_put_user_mcp_rejects_wrong_type_without_writing(
     client, isolate_user_config, monkeypatch, field, value
 ):
-    pytest.importorskip("flask")
     monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
     isolate_user_config.write_text("[mcp]\nenabled = true\n")
     original = isolate_user_config.read_bytes()
@@ -93,7 +110,6 @@ def test_put_user_mcp_rejects_wrong_type_without_writing(
 
 @pytest.mark.parametrize("method", ["create", "patch"])
 def test_conversation_config_rejects_null_server_field(client, method: str):
-    pytest.importorskip("flask")
     mcp = {
         "enabled": True,
         "servers": [{"name": "srv", "command": "srv-mcp", "env": None}],

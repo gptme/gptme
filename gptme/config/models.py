@@ -282,9 +282,12 @@ class MCPServerConfig:
         for key in ("env", "headers"):
             table = getattr(self, key)
             if not isinstance(table, dict) or not all(
-                isinstance(k, str) and isinstance(v, str) for k, v in table.items()
+                isinstance(k, str) and v is not None and not isinstance(v, (dict, list))
+                for k, v in table.items()
             ):
                 raise ValueError(f"{where}.{key} must map strings to strings")
+            # Hand-written `env = { PORT = 8080 }` means "8080", as in `[env]`.
+            setattr(self, key, _stringify_env(table))
         port = self.oauth_redirect_port
         if not isinstance(port, int) or isinstance(port, bool):
             raise ValueError(f"{where}.oauth_redirect_port must be an integer")
