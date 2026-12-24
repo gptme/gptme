@@ -173,16 +173,25 @@ interface ReplyImagesProps extends Props {
   message$: Observable<Message>;
   /** Whether the turn is still going (tracked); nothing shows until it is over. */
   isUnfinished?: () => boolean;
+  /** An image finished loading and made the row taller. */
+  onImageLoad?: () => void;
 }
 
 /** The images a finished reply is about, at reading size under its text. */
-export const ReplyImages: FC<ReplyImagesProps> = ({ images, message$, isUnfinished, ...props }) => {
+export const ReplyImages: FC<ReplyImagesProps> = ({
+  images,
+  message$,
+  isUnfinished,
+  onImageLoad,
+  ...props
+}) => {
   // Waiting for the end keeps an image from appearing and then moving away.
   const reply = use$(() => (isUnfinished?.() ? '' : (message$.content.get() ?? '')));
   const named = imagesNamedInReply(images, reply);
   if (named.length === 0) return null;
   return (
-    <div className="mx-auto max-w-3xl px-4">
+    // `load` does not bubble, so capture it from the images below.
+    <div className="mx-auto max-w-3xl px-4" onLoadCapture={onImageLoad}>
       <div className="md:px-12">
         <div className="flex flex-wrap gap-2 px-3 pb-2">
           <ImageList {...props} images={named} large />
