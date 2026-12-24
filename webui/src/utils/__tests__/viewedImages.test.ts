@@ -81,6 +81,30 @@ describe('images a reply is about', () => {
     ]);
   });
 
+  it('picks between files that share a name by the directory in the reply', () => {
+    const before = { ...chart, source: '/ws/before/chart.png' };
+    const after = { ...chart, source: '/ws/after/chart.png' };
+    const pick = (reply: string) =>
+      imagesNamedInReply([before, after], reply).map(({ source }) => source);
+    expect(pick('See `./before/chart.png`.')).toEqual([before.source]);
+    expect(pick('See /ws/after/chart.png')).toEqual([after.source]);
+    expect(pick('See chart.png')).toEqual([before.source, after.source]);
+    expect(pick('See /mnt/other/chart.png')).toEqual([before.source, after.source]);
+  });
+
+  it('include an output that shares its name with an upload', () => {
+    const roles = buildStepRoles(
+      [
+        { role: 'user', content: 'redo it', files: ['attachments/chart.png'] },
+        { role: 'assistant', content: "```ipython\nview_image('chart.png')\n```" },
+        view('Viewing image at `/ws/chart.png`', ['chart.png']),
+        { role: 'assistant', content: 'chart.png is ready' },
+      ],
+      () => false
+    );
+    expect(roles.get(3)).toMatchObject({ viewed: [{ source: '/ws/chart.png' }] });
+  });
+
   it('leave out an upload from before the loaded messages', () => {
     const roles = buildStepRoles(
       [

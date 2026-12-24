@@ -47,25 +47,33 @@ export function isUpload({ source }: ViewedImage): boolean {
 
 const THINKING = /<(think|thinking)>[\s\S]*?(<\/\1>|$)/gi;
 
-/** Whether `text` mentions the file name itself, not a longer name ending in it. */
-function namesFile(text: string, name: string): boolean {
+/** The paths `text` uses for files called `name`; not longer names ending in it. */
+function mentions(text: string, name: string): string[] {
+  const found: string[] = [];
   for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
-    const before = text.slice(0, at);
     const after = text.slice(at + name.length);
-    if (!/[\p{L}\p{N}_.-]$/u.test(before) && !/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(after)) {
-      return true;
-    }
+    if (/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(after)) continue;
+    const before = /[\p{L}\p{N}_.\-/\\]*$/u.exec(text.slice(Math.max(0, at - 500), at))![0];
+    if (before && !/[/\\]$/.test(before)) continue;
+    found.push(before.replace(/^(?:\.{1,2}[/\\])+/, '') + name);
   }
-  return false;
+  return found;
 }
 
 /**
  * Images a reply is about: the ones it names among those its steps viewed. An
  * agent checks a chart it made with `view_image`, so this is how a result shows
- * up in the log. A file viewed more than once counts as its last version.
+ * up in the log. A file viewed more than once counts as its last version. When
+ * several files share a name, the directories in the reply pick between them.
  */
 export function imagesNamedInReply(viewed: ViewedImage[], reply: string): ViewedImage[] {
   const text = reply.replace(THINKING, '');
-  const latest = new Map(viewed.map((image) => [image.source, image]));
-  return [...latest.values()].filter((image) => namesFile(text, image.name));
+  const latest = [...new Map(viewed.map((image) => [image.source, image])).values()];
+  const named = latest.filter((image) => mentions(text, image.name).length > 0);
+  const hasItsPath = ({ source, name }: ViewedImage) =>
+    mentions(text, name).some((path) => path !== name && source.endsWith(path));
+  return named.filter(
+    (image) =>
+      hasItsPath(image) || !named.some((other) => other.name === image.name && hasItsPath(other))
+  );
 }

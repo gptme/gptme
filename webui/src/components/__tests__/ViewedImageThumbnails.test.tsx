@@ -167,14 +167,19 @@ describe('ViewedImageThumbnails', () => {
 describe('ReplyImages', () => {
   it('shows the image a reply names, once the reply is finished', () => {
     const message$ = observable<Message>({ role: 'assistant', content: 'Saved shot' });
-    const isWriting$ = observable(true);
+    const isGenerating$ = observable(true);
     render(
-      <ReplyImages images={images} message$={message$} isWriting$={isWriting$} conversationId="c" />
+      <ReplyImages
+        images={images}
+        message$={message$}
+        isUnfinished={() => isGenerating$.get()}
+        conversationId="c"
+      />
     );
     act(() => message$.content.set('Saved shot.png'));
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
 
-    act(() => isWriting$.set(false));
+    act(() => isGenerating$.set(false));
     expect(screen.getByTestId('reply-image')).toContainElement(screen.getByAltText('shot.png'));
   });
 

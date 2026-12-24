@@ -171,14 +171,14 @@ export const ViewedImageThumbnails: FC<Props> = (props) =>
 
 interface ReplyImagesProps extends Props {
   message$: Observable<Message>;
-  /** Set while the reply may still change; nothing shows until it is false. */
-  isWriting$?: Observable<boolean>;
+  /** Whether the turn is still going (tracked); nothing shows until it is over. */
+  isUnfinished?: () => boolean;
 }
 
 /** The images a finished reply is about, at reading size under its text. */
-export const ReplyImages: FC<ReplyImagesProps> = ({ images, message$, isWriting$, ...props }) => {
+export const ReplyImages: FC<ReplyImagesProps> = ({ images, message$, isUnfinished, ...props }) => {
   // Waiting for the end keeps an image from appearing and then moving away.
-  const reply = use$(() => (isWriting$?.get() ? '' : (message$.content.get() ?? '')));
+  const reply = use$(() => (isUnfinished?.() ? '' : (message$.content.get() ?? '')));
   const named = imagesNamedInReply(images, reply);
   if (named.length === 0) return null;
   return (

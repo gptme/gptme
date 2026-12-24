@@ -151,7 +151,7 @@ export function buildStepRoles(
 ): Map<number, StepRole> {
   const roles = new Map<number, StepRole>();
 
-  // Names of the files the user attached so far: showing those back is no result.
+  // Files the user attached so far: showing those back is no result.
   // `isUpload` covers uploads from before the loaded part of the conversation.
   const attached = new Set<string>();
 
@@ -166,7 +166,7 @@ export function buildStepRoles(
 
     // Found a user message at index i.
     for (const file of messages[i].files ?? []) {
-      attached.add(file.split(/[\\/]/).pop() || file);
+      attached.add(file);
     }
 
     // Scan forward to find the next user message (or end).
@@ -291,7 +291,7 @@ export function buildStepRoles(
         const results = stepIndices
           .filter((idx) => idx < responseIdx)
           .flatMap((idx) => viewedImages(messages[idx]))
-          .filter((image) => !attached.has(image.name) && !isUpload(image));
+          .filter((image) => !attached.has(image.path) && !isUpload(image));
         roles.set(logOffset + responseIdx, {
           type: 'response',
           ...(results.length > 0 ? { viewed: results } : {}),

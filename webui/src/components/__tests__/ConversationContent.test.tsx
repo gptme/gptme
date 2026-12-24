@@ -511,6 +511,8 @@ describe('step role recomputation', () => {
     ]);
     const view = renderComponent();
     expect(screen.getByAltText('a.png')).toBeInTheDocument();
+    act(() => mockConversation$.pendingElicitation.set({} as PendingElicitation));
+    expect(screen.queryByAltText('a.png')).not.toBeInTheDocument();
 
     mockStepRoles = new Map([
       [1, { type: 'response', viewed: [{ path: 'b.png', source: '/ws/b.png', name: 'b.png' }] }],

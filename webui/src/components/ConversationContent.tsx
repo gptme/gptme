@@ -1628,8 +1628,14 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                     <ReplyImages
                       images={stepRole.viewed}
                       message$={msg$}
-                      // Text still being written may turn out to be another step.
-                      isWriting$={nextMessage$ ? undefined : conversation$.isGenerating}
+                      // The last message may still turn out to be another step.
+                      isUnfinished={() =>
+                        !nextMessage$ &&
+                        (conversation$.isGenerating.get() ||
+                          !!conversation$.pendingTool.get() ||
+                          !!conversation$.executingTool.get() ||
+                          !!conversation$.pendingElicitation.get())
+                      }
                       conversationId={conversationId}
                       serverId={serverId}
                     />
