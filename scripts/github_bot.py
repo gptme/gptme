@@ -236,6 +236,35 @@ def post_resolve_failure_comment(
     set_github_env("GPTME_BOT_HANDLED_FAILURE", "1")
 
 
+def post_pr_create_failure(
+    repository: str, issue_number: int, branch_name: str, error: str
+) -> None:
+    """Tell the user where the pushed changes are when `gh pr create` fails."""
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    message = (
+        f"The changes are pushed to `{branch_name}`, but I could not open the pull "
+        f"request. Open it here: {server}/{repository}/compare/{branch_name}?expand=1"
+    )
+    if "not permitted to create" in error:
+        message += (
+            "\n\nTo let the bot open pull requests, turn on *Settings → Actions → "
+            "General → Allow GitHub Actions to create and approve pull requests*."
+        )
+    run_command(
+        [
+            "gh",
+            "issue",
+            "comment",
+            str(issue_number),
+            "--repo",
+            repository,
+            "--body",
+            message,
+        ]
+    )
+    set_github_env("GPTME_BOT_HANDLED_FAILURE", "1")
+
+
 def check_allowlist(author: str, allowlist: str) -> bool:
     """Check if the comment author is on the allowlist."""
     allowed_users = [u.strip() for u in allowlist.split(",")]
@@ -480,35 +509,6 @@ def post_response(
             str(response_file),
         ]
     )
-
-
-def post_pr_create_failure(
-    repository: str, issue_number: int, branch_name: str, error: str
-) -> None:
-    """Tell the user where the pushed changes are when `gh pr create` fails."""
-    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
-    message = (
-        f"The changes are pushed to `{branch_name}`, but I could not open the pull "
-        f"request. Open it here: {server}/{repository}/compare/{branch_name}?expand=1"
-    )
-    if "not permitted to create" in error:
-        message += (
-            "\n\nTo let the bot open pull requests, turn on *Settings → Actions → "
-            "General → Allow GitHub Actions to create and approve pull requests*."
-        )
-    run_command(
-        [
-            "gh",
-            "issue",
-            "comment",
-            str(issue_number),
-            "--repo",
-            repository,
-            "--body",
-            message,
-        ]
-    )
-    set_github_env("GPTME_BOT_HANDLED_FAILURE", "1")
 
 
 def commit_and_push(
