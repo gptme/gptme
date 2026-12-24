@@ -702,9 +702,9 @@ _ARITHMETIC_CLOSE = re.compile(r"[ \t]*\)\)")
 _SUBSTITUTION_START = re.compile(r"\\.|\$\(|`", re.DOTALL)
 _BACKTICK_TOKEN = re.compile(r"\\.|`", re.DOTALL)
 # A comment is matched so that a ``)`` inside it does not close the substitution.
-# The comment arms take the blank before ``#``, so ``\ #`` stays one escaped word.
+# The comment arms take the character before ``#``, so ``\ #`` and ``\;#`` stay escapes.
 _PAREN_TOKEN = re.compile(
-    r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|\s#[^\n]*|(?<=[;&|()])(?<!\\.)#[^\n]*|[()]",
+    r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|[\s;&|]#[^\n]*|(?<=\()#[^\n]*|[()]",
     re.DOTALL,
 )
 
