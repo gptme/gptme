@@ -84,6 +84,15 @@ def _is_empty_reply_marker(m: "Message") -> bool:
     return m.role == "system" and (m.metadata or {}).get("empty_reply") is True
 
 
+def is_turn_end_marker(m: "Message") -> bool:
+    """A hidden marker that chat's step() leaves instead of an empty last reply."""
+    return (
+        m.role == "system"
+        and m.ui_only
+        and not {"session_stop_outcome", "empty_reply"}.isdisjoint(m.metadata or {})
+    )
+
+
 def ended_on_empty_reply(messages: "list[Message]") -> bool:
     """Whether the last reply was empty (only system messages after the marker).
 

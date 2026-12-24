@@ -55,7 +55,11 @@ from .tools import (
 )
 from .tools._url_safety import set_session_allow_hosts
 from .tools.base import unanswered_call_ids
-from .tools.complete import SessionCompleteException, answered_auto_reply_nudge
+from .tools.complete import (
+    SessionCompleteException,
+    answered_auto_reply_nudge,
+    is_turn_end_marker,
+)
 from .util import console, path_with_tilde
 from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
 from .util.content import is_message_command
@@ -1104,12 +1108,7 @@ def _process_message_conversation(
         # step() ended the turn on an empty reply (see _empty_reply_ends_turn):
         # the last assistant message still holds the previous tool call, so
         # the runnable check below would otherwise generate again.
-        if any(
-            msg.role == "system"
-            and msg.ui_only
-            and {"session_stop_outcome", "empty_reply"} & (msg.metadata or {}).keys()
-            for msg in response_msgs
-        ):
+        if any(is_turn_end_marker(msg) for msg in response_msgs):
             break
 
         # Tool execution can consume Ctrl-C itself and yield paired results.
@@ -1410,7 +1409,7 @@ def _should_prompt_for_input(log: Log) -> bool:
                 msg.content in (INTERRUPT_CONTENT, DECLINED_CONTENT)
                 or msg.content.startswith(LLM_REQUEST_FAILED_PREFIX)
                 or (msg.metadata or {}).get("max_steps_stop") is True
-                or (msg.ui_only and "session_stop_outcome" in (msg.metadata or {}))
+                or is_turn_end_marker(msg)
             )
         ):
             has_recent_return_to_prompt = True

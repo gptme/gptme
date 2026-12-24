@@ -237,6 +237,19 @@ def test_auto_reply_hook_treats_empty_reply_as_reply_without_tools():
         hook(AFTER_TOOL + [MARKER, first, MARKER, second, MARKER])
 
 
+@pytest.mark.parametrize("nudges", [0, 2], ids=["killed-early", "after-two-nudges"])
+def test_resume_after_an_empty_reply_asks_for_input(nudges):
+    """The marker ends the turn like a text reply does: reopening the chat must
+    not generate against the stale tool result or nudge."""
+    from gptme.chat import _should_prompt_for_input
+
+    ended = AFTER_TOOL + [MARKER] + [NUDGE, MARKER] * nudges
+    assert _should_prompt_for_input(Log(ended))
+    # What comes after the marker owes a reply: the nudge itself, or a new prompt.
+    assert not _should_prompt_for_input(Log(ended + [NUDGE]))
+    assert not _should_prompt_for_input(Log(ended + [Message("user", "go on")]))
+
+
 def test_interactive_keeps_replaying(offline):
     chat, calls = offline
     init_tools(allowlist=["shell"])
