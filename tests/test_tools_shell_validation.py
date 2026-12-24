@@ -1898,10 +1898,7 @@ class TestSensitiveArgs:
         assert not _glob_may_name_secret("notes.txt")  # no metacharacters
         assert _glob_may_name_secret("***")  # expands to every visible file
         assert _glob_may_name_secret("a{b*")  # unbalanced brace: confirm
-        assert _glob_may_name_secret("????????")  # too wide to enumerate
-        # Wide braces share one candidate budget instead of one each.
-        # Each alternative alone (625 candidates) fits; together (40000) do not.
-        assert _glob_may_name_secret("{a,b,c,d,e,f,g,h}{a,b,c,d,e,f,g,h}??")
+        assert _glob_may_name_secret("????????")  # prod.env
         assert not _glob_may_name_secret("{a,b}{c,d}??")
 
     @pytest.mark.parametrize(

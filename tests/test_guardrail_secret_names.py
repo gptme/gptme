@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from gptme.guards import secret_path
 from gptme.hooks.guardrails import _find_secret_path_in_cmd, guardrail_hook
 from gptme.tools.base import ToolUse
 
@@ -124,3 +125,49 @@ def test_joining_continuations_never_hides_a_secret(
     )
     assert result is not None
     assert result.action.value == "skip"
+
+
+@pytest.mark.parametrize(
+    ("glob", "secret"),
+    [
+        # The wildcard stands for the stem and part of the marker, before a
+        # qualifier no list knows.
+        ("*v.qa", "prod.env.qa"),
+        ("*nv.ci", "prod.env.ci"),
+        ("staging*v.preview", "staging.env.preview"),
+        ("a????.qa", "a.env.qa"),
+        (".e{m..o}v", ".env"),
+        (".env{,.example}", ".env"),
+        ("ID_RS[!b-z]", "ID_RSA"),
+    ],
+)
+def test_glob_that_reaches_a_secret_name(glob: str, secret: str) -> None:
+    assert secret_path._is_secret_basename(secret)
+    assert secret_path._glob_may_name_secret(glob)
+
+
+@pytest.mark.parametrize(
+    "glob",
+    [
+        # ``*`` alone would have to supply all of ``.env``.
+        "*.py",
+        "*.qa",
+        "test_*.py",
+        "package*.json",
+        # A trailing ``*`` would have to supply the dot.
+        "log*",
+        "dev*",
+        # Only templates match.
+        "*.env.example",
+        ".env.{example,sample}",
+        "file{1..3}.txt",
+    ],
+)
+def test_ordinary_glob_does_not_name_a_secret(glob: str) -> None:
+    assert not secret_path._glob_may_name_secret(glob)
+
+
+def test_glob_check_is_bounded() -> None:
+    """A hostile token is refused or answered quickly, never enumerated."""
+    assert secret_path._glob_may_name_secret("*a" * 5000)
+    assert not secret_path._glob_may_name_secret("*x" * 500 + "y")

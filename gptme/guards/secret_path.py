@@ -7,9 +7,7 @@ secret-path shell command checks without importing ``gptme.hooks`` or
 
 from __future__ import annotations
 
-import fnmatch
 import functools
-import itertools
 import os
 import re
 import shlex
@@ -198,7 +196,7 @@ def _is_secret_basename(name: str) -> bool:
         if basename.endswith(ext):
             return True
     # Common literal filenames without extensions
-    if basename in ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials"):
+    if basename in _SECRET_LITERAL_NAMES:
         return True
 
     # .env and its environment variants (.env.production, .env.test.local,
@@ -219,45 +217,11 @@ def _is_secret_basename(name: str) -> bool:
 
 
 _SECRET_LITERAL_NAMES = ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials")
-# A ``*`` stands for part of a secret name, and which part depends on where it
-# sits: the tail after a literal (``cred*`` -> ``credentials``), the head before
-# one (``*_rsa`` -> ``id_rsa``), or the middle (``c*ls``). Plus a few fixed
-# strings for plain gaps.
-_GLOB_NAME_PARTS = (*_SECRET_LITERAL_NAMES, *_SECRET_EXTENSIONS)
-# "nv"/"v" finish ``.e*``/``.en*`` to ``.env``; a whole ".env" filler is left
-# out so ``test_*.py`` does not become ``test_.env.py``.
-_GLOB_FILLER_BASE = {"", "x", ".", "x.", "env", "local", "nv", "v"}
-_GLOB_STAR_TAILS: tuple[str, ...] = tuple(
-    sorted(_GLOB_FILLER_BASE | {n[i:] for n in _GLOB_NAME_PARTS for i in range(len(n))})
-)
-_GLOB_STAR_HEADS: tuple[str, ...] = tuple(
-    sorted(
-        _GLOB_FILLER_BASE
-        | {n[:i] for n in _GLOB_NAME_PARTS for i in range(1, len(n) + 1)}
-    )
-)
-_GLOB_STAR_MIDDLES: tuple[str, ...] = tuple(
-    sorted(
-        _GLOB_FILLER_BASE
-        | {
-            n[i:j]
-            for n in _GLOB_NAME_PARTS
-            for i in range(len(n))
-            for j in range(i + 1, len(n) + 1)
-        }
-    )
-)
-# "env" is spelled out: no other secret name has a "v", so ``.en?`` and
-# ``.en[v]`` could not complete to ``.env`` without it.
-_GLOB_CHAR_ALPHABET = tuple(
-    sorted(set("x" + "".join(_SECRET_LITERAL_NAMES + _SECRET_EXTENSIONS) + "._-env"))
-)
-_GLOB_MAX_CANDIDATES = 20000
-# A wildcard can stand for the *separator* inside an env marker, so the filler
-# fragments above cannot complete ``.e*local`` to ``.env.local`` (they contain
-# no ``nv.``). Match the pattern against concrete marker-bearing names instead,
-# which also handles several wildcards at once (``.e*.l*al``).
-_GLOB_ENV_QUALIFIERS = (
+# What a secret name looks like, as globs. :func:`_globs_overlap` decides exactly
+# whether a command's glob can match one, so no wildcard spelling needs its own
+# rule. Only common ``.env`` qualifiers are listed: with any qualifier, ``*.py``
+# would prompt because it matches ``prod.env.py``.
+_ENV_QUALIFIERS = (
     "local",
     "production",
     "prod",
@@ -266,27 +230,116 @@ _GLOB_ENV_QUALIFIERS = (
     "dev",
     "development",
     "secret",
-    "x",
 )
-_GLOB_ENV_TAILS: tuple[str, ...] = (
-    ".env",
-    *(
-        f"{marker}{qualifier}"
-        for marker in (".env.", ".env-", ".env_")
-        for qualifier in _GLOB_ENV_QUALIFIERS
-    ),
+_SECRET_NAME_GLOBS: tuple[str, ...] = (
+    *_SECRET_LITERAL_NAMES,
+    *(f"*{ext}" for ext in _SECRET_EXTENSIONS),
+    "*.env",
+    *(f"*.env[._-]{qualifier}" for qualifier in _ENV_QUALIFIERS),
 )
-_GLOB_ENV_CANONICAL: tuple[str, ...] = tuple(
-    f"{prefix}{marker}{qualifier}"
-    for marker in (".env.", ".env-", ".env_")
-    for prefix in ("", "app", "prod", "dev")
-    for qualifier in _GLOB_ENV_QUALIFIERS
+# Any qualifier (``.env.docker``) counts once the pattern itself supplies part of
+# the ``.env`` marker (``.e*docker``, ``*v.qa``).
+_ENV_ANY_QUALIFIER_GLOB = "*.env[._-]*"
+
+_TEMPLATE_TAILS = tuple(
+    f"{sep}{word}" for sep in "._-" for word in sorted(_ENV_TEMPLATE_WORDS)
 )
+# Longer than any file name; bounds the work on a hostile token.
+_GLOB_MAX_LENGTH = 1024
+
+# One pattern element: a set of characters, its complement, or ``*``.
+_GlobElement = tuple[str, bool] | None
+
+
+def _parse_glob(pattern: str) -> list[_GlobElement]:
+    """Split a bash glob into elements; ``None`` stands for ``*``."""
+    elements: list[_GlobElement] = []
+    for part in re.findall(r"\*+|\[[^\]]+\]|.", pattern, re.DOTALL):
+        if part[0] == "*":
+            elements.append(None)
+        elif part == "?":
+            elements.append(("", True))
+        elif part[0] == "[" and len(part) > 2:
+            negated = part[1] in "!^"
+            body = part[2:-1] if negated else part[1:-1]
+            chars = re.sub(
+                r"(.)-(.)",
+                lambda m: "".join(map(chr, range(ord(m[1]), ord(m[2]) + 1))),
+                body,
+                flags=re.DOTALL,
+            )
+            # ``_is_secret_basename`` ignores case, so ``ID_RS[A]`` counts. A
+            # negated class only excludes a letter if it excludes both cases.
+            if negated:
+                chars = "".join(
+                    c for c in chars.lower() if {c, c.upper()} <= set(chars)
+                )
+            elements.append((chars.lower(), negated))
+        else:
+            elements.append((part.lower(), False))
+    return elements
+
+
+def _elements_meet(a: tuple[str, bool], b: tuple[str, bool]) -> bool:
+    """Whether some character satisfies both elements."""
+    (a_chars, a_not), (b_chars, b_not) = a, b
+    if a_not and b_not:
+        return True
+    if a_not:
+        return any(c not in a_chars for c in b_chars)
+    if b_not:
+        return any(c not in b_chars for c in a_chars)
+    return any(c in b_chars for c in a_chars)
+
+
+def _globs_overlap(
+    pattern: list[_GlobElement], name: list[_GlobElement], *, anchor_env: bool = False
+) -> bool:
+    """Whether some file name matches both ``pattern`` and ``name``.
+
+    A trailing ``*`` in ``pattern`` does not supply a dot: ``log*`` could match
+    ``log.pem``, but prompting for every prefix glob is noise (maintainer
+    review, 2026-12-23). With ``anchor_env``, ``*`` alone may not supply the
+    whole ``.env`` marker of ``name`` (``_ENV_ANY_QUALIFIER_GLOB``).
+    """
+    last = len(pattern) - 1
+    marker = range(1, 5)  # ".env" in "*.env[._-]*"
+    seen: set[tuple[int, int, bool]] = set()
+    todo = [(0, 0, not anchor_env)]
+    while todo:
+        state = todo.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        i, j, anchored = state
+        if i == len(pattern) and j == len(name):
+            if anchored:
+                return True
+            continue
+        p = pattern[i] if i < len(pattern) else None
+        n = name[j] if j < len(name) else None
+        p_star = i < len(pattern) and p is None
+        n_star = j < len(name) and n is None
+        if p_star:
+            todo.append((i + 1, j, anchored))
+        if n_star:
+            todo.append((i, j + 1, anchored))
+        if p_star and n is not None:
+            if i != last or n[1] or n[0] != ".":
+                todo.append((i, j + 1, anchored))
+        elif n_star and p is not None:
+            todo.append((i + 1, j, anchored))
+        elif p is not None and n is not None and _elements_meet(p, n):
+            todo.append((i + 1, j + 1, anchored or j in marker))
+    return False
 
 
 def _brace_expand(pattern: str, limit: int = 64) -> list[str] | None:
-    """Expand flat ``{a,b}`` groups; ``None`` if nested or over ``limit``."""
-    out = [pattern]
+    """Expand flat ``{a,b}`` groups; ``None`` if unbalanced or over ``limit``.
+
+    A range (``{a..z}``) becomes ``*``, which covers whatever it expands to.
+    """
+    out = [re.sub(r"\{[^{},]*\.\.[^{},]*\}", "*", pattern)]
     while any("{" in p for p in out):
         nxt: list[str] = []
         for p in out:
@@ -303,171 +356,41 @@ def _brace_expand(pattern: str, limit: int = 64) -> list[str] | None:
     return out
 
 
-def _glob_can_end_with(pattern: str, suffix: str) -> bool:
-    """Whether some string matched by ``pattern`` ends with ``suffix``.
-
-    Walks the pattern backwards: ``*`` absorbs whatever is left, ``?`` matches
-    one character, a class matches a member, and a literal run must end with
-    the character. A leftover pattern is a free prefix, so it is satisfiable.
-    This catches ``prod*.pe?``, where the wildcard stands for the whole file
-    stem and the filler fragments above cannot know the stem.
-    """
-    parts = re.findall(r"\*+|\?|\[[^\]]*\]|[^*?\[]+|\[", pattern)
-    index = len(parts) - 1
-    pos = len(suffix) - 1
-    while pos >= 0:
-        if index < 0:
-            return False
-        part = parts[index]
-        if part.startswith("*"):
-            return True
-        if part == "?":
-            pos -= 1
-        elif part.startswith("[") and part.endswith("]") and len(part) > 2:
-            cls = "[!" + part[2:] if part.startswith("[^") else part
-            char = suffix[pos]
-            if not (
-                fnmatch.fnmatchcase(char, cls) or fnmatch.fnmatchcase(char.upper(), cls)
-            ):
-                return False
-            pos -= 1
-        else:
-            if part[-1] != suffix[pos]:
-                return False
-            pos -= 1
-            if len(part) > 1:
-                parts[index] = part[:-1]
-                continue
-        index -= 1
-    return True
-
-
-def _glob_anchors_env_marker(pattern: str) -> bool:
-    """Whether a literal run beside a wildcard can reach the ``.env`` marker.
-
-    ``.e*r`` and ``.e*docker`` can expand to ``.env`` and ``.env.docker``: the
-    literal before the wildcard already ends in the marker or its stem. A
-    leading ``e*``/``en*``/``env*`` reaches ``.env`` from the other side.
-    ``log*``, ``test_*`` and a bare ``*`` cannot, and prompting for them is
-    noise (maintainer review, 2026-12-23).
-    """
-    runs = re.split(r"[*?\[\]]+", pattern.lower())
-    if runs and runs[0] in ("e", "en", "env"):
-        return True
-    return any(run.endswith((".", ".e", ".en", ".env")) for run in runs[:-1])
-
-
 @functools.lru_cache(maxsize=512)
 def _glob_may_name_secret(pattern: str) -> bool:
     """Whether a slash-free glob or brace pattern can expand to a secret name.
 
     The shell expands these after validation, so ``cat .env*`` reads ``.env``
-    even though the literal token is not a secret name. Candidates are built by
-    filling wildcards with fragments of secret names; a pattern too wide to
-    enumerate is treated as sensitive. A bare ``*`` stays sensitive: it does
-    not match dotfiles, but it does match ``id_rsa`` and ``credentials`` in the
-    cwd, so ``cat *`` can print a secret. A *trailing* ``*`` that would have to
-    supply a dot to reach a name (``log*`` -> ``log.pem``) is not.
+    even though the literal token is not a secret name. Two trade-offs keep
+    ordinary globs quiet: see :func:`_globs_overlap`.
     """
     if not any(char in pattern for char in "*?[{"):
         return False
-    # A space is a legal filename character and can come from a quoted segment
-    # of a glob (``cat 'prod '*.pe?`` reads ``prod server.pem``). Regex intent
-    # is carried by the caller's ``is_pattern`` flag, not by whitespace.
-    # Bracket forms the tokenizer below cannot read (``[]n]``, ``[[:alpha:]]``,
+    # Bracket forms ``_parse_glob`` cannot read (``[]n]``, ``[[:alpha:]]``,
     # ``[.x.]``, ``[=x=]``) fail closed instead of mis-splitting.
     if re.search(r"\[[!^]?\]|\[:|\[\.[^\]]*\.\]|\[=[^\]]*=\]", pattern):
         return True
     expanded = _brace_expand(pattern)
-    if expanded is None:
+    if expanded is None or len(pattern) > _GLOB_MAX_LENGTH:
         return True
-    budget = _GLOB_MAX_CANDIDATES  # shared by every brace alternative
     for alt in expanded:
-        # A literal next to a wildcard can already commit the pattern to the
-        # ``.env`` marker (``.e*r`` -> ``.env``, ``.e*docker`` ->
-        # ``.env.docker``) without any fragment of a full secret name.
-        if _glob_anchors_env_marker(alt):
+        if not any(char in alt for char in "*?["):
+            if _is_secret_basename(alt):
+                return True
+            continue
+        # Everything it matches is a template (``*.env.example``).
+        if alt.lower().endswith(_TEMPLATE_TAILS):
+            continue
+        # Maintainer review (2026-12-23): ``e*``, ``en*`` and ``env*`` ask too.
+        if re.match(r"(e|en|env)[*?\[]", alt.lower()):
             return True
-        # A wildcard may stand for the whole file stem (``prod*.pe?``) or for
-        # the separator inside an env marker (``.e*local``); neither shape is
-        # reachable by filling wildcards with fragments of secret names.
-        # A *trailing* ``*`` matches any suffix, so it would make every
-        # ``log*`` look like it could end in a key extension; only trust the
-        # suffix test when a literal tail follows the last wildcard.
-        # ``.env`` is not in ``_SECRET_EXTENSIONS`` but ends the same family of
-        # names (``*nv`` -> ``prod.env``), so test it explicitly.
-        if not alt.endswith("*") and any(
-            _glob_can_end_with(alt, ext) for ext in (*_SECRET_EXTENSIONS, ".env")
+        elements = _parse_glob(alt)
+        if any(
+            _globs_overlap(elements, _parse_glob(name)) for name in _SECRET_NAME_GLOBS
+        ) or _globs_overlap(
+            elements, _parse_glob(_ENV_ANY_QUALIFIER_GLOB), anchor_env=True
         ):
             return True
-        # The leading literal can be the stem of an env file the canonical
-        # stems do not know (``staging*v`` -> ``staging.env``, ``st*.local`` ->
-        # ``st.env.local``). A trailing ``*`` is left out: ``log*`` would match
-        # ``log.env`` and prompt for every ordinary prefix glob.
-        if not alt.endswith("*"):
-            stem = re.split(r"[*?\[{]", alt, maxsplit=1)[0]
-            if any(
-                fnmatch.fnmatchcase(f"{stem}{tail}", alt) for tail in _GLOB_ENV_TAILS
-            ):
-                return True
-        # ``fnmatch`` lets ``*`` match a leading dot, unlike bash. Keep the
-        # concrete-name check for anchored patterns (``*v.local``) but not for
-        # a pattern that is nothing but wildcards (``*``, ``**``).
-        if not re.fullmatch(r"\*+", alt) and any(
-            fnmatch.fnmatchcase(name, alt) for name in _GLOB_ENV_CANONICAL
-        ):
-            return True
-        # Split into literal runs and wildcard slots.
-        parts = re.findall(r"\*+|\?|\[[^\]]*\]|[^*?\[]+|\[", alt)
-        slots: list[tuple[str, ...]] = []
-        for part_index, part in enumerate(parts):
-            if part.startswith("*"):
-                slots.append(
-                    _GLOB_STAR_HEADS
-                    if part_index == 0
-                    else _GLOB_STAR_TAILS
-                    if part_index == len(parts) - 1
-                    else _GLOB_STAR_MIDDLES
-                )
-            elif part == "?":
-                slots.append(_GLOB_CHAR_ALPHABET)
-            elif part.startswith("[") and part.endswith("]") and len(part) > 2:
-                # Bash negates with ``[^..]`` too; fnmatch only knows ``[!..]``.
-                cls = "[!" + part[2:] if part.startswith("[^") else part
-                # Case-insensitive: ``_is_secret_basename`` lowercases, so
-                # ``ID_RS[A]`` must reach ``id_rsa``.
-                chars = [
-                    c
-                    for c in _GLOB_CHAR_ALPHABET
-                    if fnmatch.fnmatchcase(c, cls)
-                    or fnmatch.fnmatchcase(c.upper(), cls)
-                ]
-                if not cls.startswith("[!"):
-                    # Members outside the alphabet (``[w]eb.key``) still count.
-                    chars.extend(c for c in part[1:-1] if c != "-" and c not in chars)
-                slots.append(tuple(chars) or ("x",))
-            else:
-                slots.append((part,))
-        total = 1
-        for slot in slots:
-            total *= max(len(slot), 1)
-            if total > budget:
-                return True
-        budget -= total
-        # ``*``/``?`` at the start never match a leading dot in bash.
-        no_dot = alt.startswith(("*", "?"))
-        # A trailing ``*`` that has to supply a dot only reaches an extension
-        # (``log*`` -> ``log.pem``), which is the false positive the maintainer
-        # rejected. A dotless tail (``cred*`` -> ``credentials``) is real.
-        trailing_star = bool(parts) and parts[-1].startswith("*")
-        for combo in itertools.product(*slots):
-            name = "".join(combo)
-            if no_dot and name.startswith("."):
-                continue
-            if trailing_star and combo[-1].startswith("."):
-                continue
-            if name and _is_secret_basename(name):
-                return True
     return False
 
 
