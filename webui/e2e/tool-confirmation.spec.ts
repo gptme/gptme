@@ -754,4 +754,13 @@ test('a mouse can use the whole composer toolbar', async ({ page }) => {
   const field = page.getByRole('dialog').locator('input').first();
   await field.click();
   await expect(field).toBeFocused();
+
+  // Nor may a click on a disabled control: on a phone that opens the keyboard.
+  await page.goto('/');
+  const send = toolbar.locator('button:disabled').last();
+  await expect(send).toBeVisible();
+  await input.blur();
+  const box = (await send.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(input).not.toBeFocused();
 });

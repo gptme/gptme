@@ -1795,9 +1795,10 @@ export const ChatInput: FC<Props> = ({
                 ) : (
                   /* Normal mode: full toolbar. It lies over the textarea: opaque, so long
                      text does not show behind the controls, and a tap between them
-                     focuses the textarea. Its popovers bubble clicks here too. */
+                     focuses the textarea. A disabled button must catch its own tap, or
+                     it would count as a gap. Popovers bubble their clicks here too. */
                   <div
-                    className="absolute bottom-px left-px right-px flex items-center gap-2 rounded-b-[1.2rem] bg-background pb-[3px] pl-[5px] pr-[3px]"
+                    className="absolute bottom-px left-px right-px flex items-center gap-2 rounded-b-[1.2rem] bg-background pb-[3px] pl-[5px] pr-[3px] [&_button:disabled]:pointer-events-auto"
                     data-testid="composer-toolbar"
                     onClick={({ target, currentTarget }) => {
                       if (!(target instanceof Element) || !currentTarget.contains(target)) return;
