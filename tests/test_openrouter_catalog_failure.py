@@ -13,6 +13,7 @@ class _Network:
     def __init__(self) -> None:
         self.calls = 0
         self.down = True
+        self.body = b'{"data": []}'
 
     def get(self, url, **kwargs):
         self.calls += 1
@@ -21,7 +22,7 @@ class _Network:
             raise requests.ConnectTimeout("timed out")
         response = requests.Response()
         response.status_code = 200
-        response._content = b'{"data": []}'
+        response._content = self.body
         return response
 
 
@@ -50,6 +51,15 @@ def test_lookups_after_a_failure_do_not_wait_again(network, caplog) -> None:
     assert network.calls == 1
     assert caplog.text.count("Failed to retrieve models from openrouter") == 1
     assert network.timeout[0] <= 5  # seconds to connect
+
+
+def test_unreadable_catalog_is_not_downloaded_again(network) -> None:
+    network.down = False
+    network.body = b'{"data": [{"id": "a/b", "pricing": {"prompt": null}}]}'
+    for _ in range(3):
+        with pytest.raises((TypeError, requests.RequestException)):
+            _list()
+    assert network.calls == 1
 
 
 def test_retried_after_a_while(network, monkeypatch: pytest.MonkeyPatch) -> None:

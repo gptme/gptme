@@ -3518,15 +3518,13 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
             openrouter_model_to_modelmeta(model, proxied=proxied)
             for model in raw_models
         ]
-    except requests.RequestException as e:
+    except Exception as e:
+        # Also a catalog entry we cannot read: fetching it again will not help.
         logger.error(f"Failed to retrieve models from {provider}: {e}")
         _catalog_failures[url, api_key] = (
             time.monotonic() + _CATALOG_RETRY_SECONDS,
             str(e),
         )
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error retrieving models from {provider}: {e}")
         raise
 
 
