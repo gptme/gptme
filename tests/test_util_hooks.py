@@ -273,6 +273,11 @@ def test_codex_lifecycle_keeps_other_hooks(
     assert _is_hook_installed(cfg, "PreToolUse")
     assert not (tmp_path / ".claude").exists()
 
+    # Installing again changes nothing, but still says what Codex needs.
+    result = runner.invoke(main, ["hooks", "install", "--codex", *where])
+    assert "already present" in result.output
+    assert "/hooks" in result.output
+
     result = runner.invoke(main, ["hooks", "status", *where])
     codex_status = result.output.split("[codex]")[1]
     assert str(hooks_file) in codex_status

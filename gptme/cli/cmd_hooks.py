@@ -53,6 +53,11 @@ _MAX_PRETOOLUSE = 3
 # Minimum seconds between PreToolUse lesson matches (throttle)
 _PRETOOLUSE_COOLDOWN = 15
 
+_CODEX_APPROVAL_HINT = (
+    "Next: start codex, enter /hooks, and approve the two hooks.\n"
+    "Codex does not run a hook you have not approved."
+)
+
 
 @click.group()
 def hooks() -> None:
@@ -155,6 +160,8 @@ def install(workspace: Path, global_install: bool, codex: bool, force: bool) -> 
             f"ℹ  gptme lesson hooks already present in {settings_path}.\n"
             "   Use --force to overwrite."
         )
+        if codex:
+            click.echo(_CODEX_APPROVAL_HINT)
         return
 
     # Build hook entries
@@ -196,10 +203,7 @@ def install(workspace: Path, global_install: bool, codex: bool, force: bool) -> 
     )
     if codex:
         click.echo()
-        click.echo(
-            "Next: start codex, enter /hooks, and approve the two hooks.\n"
-            "Codex does not run a hook you have not approved."
-        )
+        click.echo(_CODEX_APPROVAL_HINT)
 
 
 @hooks.command("uninstall")
