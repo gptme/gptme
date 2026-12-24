@@ -7906,6 +7906,7 @@ is not available in server mode; use the Web UI's conversation export instead.
 
    /export                   # Export to <conversation-name>.html
    /export my-chat.html      # Export to specific filename
+   /export ~/my chat.html    # ~ and spaces work, without quotes
 
 Model & Token Management
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -22943,7 +22944,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 368,874 source lines · 559,883 test lines · generated 2026-12-24T22:25:01+00:00
+Profile: **monorepo** · 368,889 source lines · 559,950 test lines · generated 2026-12-24T22:57:15+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22996,7 +22997,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 137,614 | 11,724 | 8% | 2026-12-24 |
+| Core | 137,629 | 11,724 | 8% | 2026-12-24 |
 | Tools | 66,845 | 0 | 0% | 2026-12-24 |
 | Web UI | 63,605 | 68,652 | 52% | 2026-12-24 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
@@ -23007,7 +23008,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 726 | 0 | 0% | 2026-12-24 |
 | .github | 88 | 0 | 0% | 2026-12-24 |
-| Tests | 0 | 478,734 | 100% | 2026-12-24 |
+| Tests | 0 | 478,801 | 100% | 2026-12-24 |
 
 # Trend (weekly git samples)
 
@@ -23020,7 +23021,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | c5c2ab911b | 368,874 | 559,883 | `gptme/server/api_v2.py` (6,486) |
+| 2026-W52 | b773d1f8eb | 368,889 | 559,950 | `gptme/server/api_v2.py` (6,486) |
 
 
    :parser: myst_parser.parsers.docutils_
