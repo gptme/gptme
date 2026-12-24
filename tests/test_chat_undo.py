@@ -4,9 +4,13 @@ import importlib
 
 import pytest
 
-from gptme.logmanager import LogManager
+from gptme.commands import handle_cmd
+from gptme.logmanager import Log, LogManager
 from gptme.message import Message
 from gptme.tools import init_tools
+
+# What a running subagent leaves at the prompt
+NOTICE = Message("system", "still working", metadata={"idle_notification": True})
 
 TURN = [
     Message("system", "instructions"),
@@ -27,6 +31,9 @@ TURN = [
         # a command in between is not a reason to answer either
         (["/undo", "/log"], []),
         (["/undo 3", "/undo"], []),
+        # nor is a notice, neither at Ctrl-D nor at the next command
+        (["/undo 3", NOTICE], []),
+        (["/undo 3", NOTICE, "/log"], []),
         # the user's next message is answered, once
         (["/undo 3", "write two lines"], ["write two lines"]),
         (["/undo", "/log", "go on"], ["go on"]),
@@ -40,8 +47,11 @@ def test_undo_waits_for_the_user(tmp_path, monkeypatch, typed, asked_with):
     asked = []
 
     def prompt():
-        if inputs:
-            return inputs.pop(0)
+        while inputs:
+            item = inputs.pop(0)
+            if isinstance(item, str):
+                return item
+            manager.append(item)
         raise EOFError
 
     def reply(manager, *args, **kwargs):
@@ -64,3 +74,22 @@ def test_unanswered_message_is_still_answered_on_resume(tmp_path):
     chat = importlib.import_module("gptme.chat")
     manager = LogManager(TURN[:2], logdir=tmp_path / "log", lock=False)
     assert not chat._should_prompt_for_input(manager.log, manager)
+
+
+def test_undo_is_over_once_answered(tmp_path, monkeypatch):
+    """Editing the log back to what an earlier /undo left is a new decision."""
+    init_tools(allowlist=["shell"])
+    chat = importlib.import_module("gptme.chat")
+    manager = LogManager(list(TURN), logdir=tmp_path / "log", lock=False)
+    list(handle_cmd("/undo 3", _with_command(manager, "/undo 3")))
+    assert chat._should_prompt_for_input(manager.log, manager)
+
+    manager.append(Message("user", "more"))
+    manager.append(Message("assistant", "a new answer"))
+    manager.edit(Log(TURN[:2]))
+    assert not chat._should_prompt_for_input(manager.log, manager)
+
+
+def _with_command(manager: LogManager, command: str) -> LogManager:
+    manager.append(Message("user", command))
+    return manager

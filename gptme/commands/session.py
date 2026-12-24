@@ -212,6 +212,8 @@ def cmd_edit(ctx: CommandContext) -> None:
 @command("undo")
 def cmd_undo(ctx: CommandContext) -> None:
     """Undo the last action(s)."""
+    from ..message import turn_messages  # fmt: skip
+
     # auto_undo already removed the '/undo' command itself
     # if int, undo n messages. Restrict to ASCII decimals: str.isdigit() is also
     # true for non-ASCII digits such as '²' or '३', where int() either raises or
@@ -220,7 +222,7 @@ def cmd_undo(ctx: CommandContext) -> None:
     n = int(arg) if arg.isascii() and arg.isdecimal() else 1
     ctx.manager.undo(n)
     # The chat loop waits for the user instead of answering what is last now.
-    ctx.manager.undone_to = ctx.manager.log.messages
+    ctx.manager.undone_to = turn_messages(ctx.manager.log)
 
 
 @command("clear", aliases=["cls"])
