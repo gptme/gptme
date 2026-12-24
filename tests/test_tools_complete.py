@@ -1953,6 +1953,22 @@ class TestClassifyStuckReason:
         cls, evidence = _classify_stuck_reason(msgs)
         assert cls == "tool-error"
 
+    def test_quoted_exception_names_in_a_successful_result_are_not_errors(self):
+        """A file or page that mentions an exception is not a failed tool call."""
+        for output in (
+            "def check(name):\n    if not name:\n        raise ValueError('empty')",
+            "src/a.py:3:    except KeyError:\nsrc/b.py:9:    except (TypeError, ValueError):",
+        ):
+            msgs = [_assistant("```shell\ncat src/a.py\n```"), _system(output)]
+            cls, _ = _classify_stuck_reason(msgs)
+            assert cls != "tool-error", output
+
+    def test_tool_error_bare_exception_line(self):
+        """An exception line without a traceback header is still an error."""
+        msgs = [_assistant("```ipython\nf()\n```"), _system("KeyError: 'missing'")]
+        cls, _ = _classify_stuck_reason(msgs)
+        assert cls == "tool-error"
+
     def test_tool_error_command_not_found(self):
         """Classifies 'command not found' as tool-error."""
         msgs = [
