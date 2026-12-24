@@ -101,6 +101,17 @@ def test_hook_reads_workspace_from_manager(git_repo):
     assert "+changed" in out[0].content
 
 
+def test_hook_skips_the_patch_when_no_tracked_file_changed(git_repo, monkeypatch):
+    """The patch takes most of a second in a large tree; don't ask for an empty one."""
+    calls: list[Path] = []
+    monkeypatch.setattr("gptme.hooks.dirty_diff._get_dirty_diff", calls.append)
+
+    assert _run([], git_repo) == []
+    (git_repo / "new.txt").write_text("new\n")
+    assert "new.txt" in _run([], git_repo)[0].content
+    assert calls == []
+
+
 def test_hook_truncates_large_diffs(git_repo):
     from gptme.hooks.dirty_diff import _MAX_DIFF_CHARS
 
@@ -706,3 +717,32 @@ def test_hook_skips_conversation_started_without_workspace(git_repo, fmt):
     assert _run(reloaded, git_repo) == []
     # Resume and TURN_PRE pass the history through the manager only.
     assert _run([], git_repo, manager=_FakeManager(reloaded, git_repo)) == []
+
+
+def test_hook_checks_a_clean_tree_once_per_conversation(
+    git_repo, tmp_path, monkeypatch
+):
+    """A clean result counts as checked: gptme's own later edit is not reported,
+    and later turns run no git command."""
+    from types import SimpleNamespace
+
+    from gptme.hooks import dirty_diff
+
+    manager = SimpleNamespace(workspace=git_repo, logdir=tmp_path / "conv", log=[])
+    assert _run([], None, manager) == []
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        dirty_diff, "_get_dirty_summary", lambda ws: calls.append("summary")
+    )
+    monkeypatch.setattr(
+        dirty_diff, "_get_untracked", lambda ws: calls.append("untracked")
+    )
+    (git_repo / "file.txt").write_text("edited by gptme\n")
+    assert _run([], None, manager) == []
+    assert calls == []
+
+    # Another conversation in the same workspace still sees the change.
+    monkeypatch.undo()
+    other = SimpleNamespace(workspace=git_repo, logdir=tmp_path / "other", log=[])
+    assert "file.txt" in _run([], None, other)[0].content
