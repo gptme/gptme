@@ -790,6 +790,37 @@ def test_read_stdin_error_and_timeout_propagation(monkeypatch):
         read_file.close()
 
 
+def test_read_stdin_says_when_it_keeps_waiting(monkeypatch, capsys):
+    """A writer that pauses for long is waited for, visibly; a quick one is silent."""
+    monkeypatch.setattr(piped_input, "_NOTICE_AFTER", 0.05)
+
+    def read(pause: float) -> tuple[str, str]:
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, b"part1\n")
+
+        def _writer():
+            time.sleep(pause)
+            os.write(write_fd, b"part2\n")
+            os.close(write_fd)
+
+        writer = threading.Thread(target=_writer)
+        with os.fdopen(read_fd) as read_file:
+            monkeypatch.setattr(piped_input.sys, "stdin", read_file)
+            writer.start()
+            try:
+                return piped_input.read_stdin(), capsys.readouterr().err
+            finally:
+                writer.join()
+
+    text, err = read(pause=0.3)
+    assert text == "part1\npart2\n"
+    assert err.count("Still reading piped input") == 1
+
+    text, err = read(pause=0)
+    assert text == "part1\npart2\n"
+    assert err == ""
+
+
 @pytest.mark.parametrize("bad_name", ["../bad-name", ".", "..", "foo/bar", "foo\\bar"])
 def test_name_rejects_path_traversal(bad_name: str, runner: CliRunner):
     result = runner.invoke(

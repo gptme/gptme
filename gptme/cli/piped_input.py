@@ -7,11 +7,23 @@ import contextlib
 import os
 import select
 import sys
+import threading
 import time
 
 # How long to wait for the first byte. In automation stdin is often an open pipe
 # that nobody writes to.
 _STDIN_PIPE_GRACE_PERIOD = 1.0
+
+# Once input has begun, say after this many seconds that gptme is still reading.
+_NOTICE_AFTER = 3.0
+
+
+def _say_still_reading() -> None:
+    print(
+        "Still reading piped input, until the other command ends (Ctrl-C to stop)",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def _read_first_chunk_windows(
@@ -169,6 +181,11 @@ def read_stdin() -> str:
         parts.append(decoder.decode(initial_chunk))
         saw_data = True
 
+    # Only the end of the input ends the wait, as with cat or jq. Say so when it
+    # takes a while, or a writer that never closes the pipe looks like a hang.
+    notice = threading.Timer(_NOTICE_AFTER, _say_still_reading)
+    notice.daemon = True
+    notice.start()
     try:
         while True:
             try:
@@ -191,6 +208,9 @@ def read_stdin() -> str:
         raise
     except (OSError, ValueError):
         pass
+    finally:
+        notice.cancel()
+        notice.join()
 
     parts.append(decoder.decode(b"", final=True))
     return "".join(parts)
