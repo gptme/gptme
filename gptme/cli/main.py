@@ -6,14 +6,12 @@ import importlib
 import importlib.metadata as _ilm
 import logging
 import os
-import select
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
-import time
 import traceback
 from datetime import datetime, timezone
 from difflib import get_close_matches
@@ -44,6 +42,7 @@ from .fatal_error import (
 )
 from .named_resume import ensure_new_conversation, warn_named_resume
 from .persist_option import persist_option
+from .piped_input import read_stdin
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -312,13 +311,6 @@ def _validate_model_param(
 
 
 script_path = Path(os.path.realpath(__file__))
-_STDIN_PIPE_GRACE_PERIOD = 1.0
-
-# Sub-timeout used by the inner read loop in `_read_stdin` to disambiguate
-# "data ready" from "pipe fd is readable but write end is open and idle".
-# Tuned to 100ms — generous enough to bridge small producer gaps without
-# being so long that an idle pipe stalls the prompt for a noticeable beat.
-_STDIN_PIPE_INTER_CHUNK_TIMEOUT = 0.1
 
 
 class CommaSeparatedChoice(click.ParamType):
@@ -1274,7 +1266,7 @@ def main(
     piped_input = None
     if not sys.stdin.isatty():
         # fetch prompt from stdin
-        piped_input = _read_stdin()
+        piped_input = read_stdin()
         if piped_input:
             was_piped = True
 
@@ -1952,48 +1944,3 @@ def _cleanup_aborted_new_logdir(logdir: Path, *, preexisting: bool) -> None:
         shutil.rmtree(logdir)
     except OSError:
         pass
-
-
-def _read_stdin() -> str:
-    # In automation, stdin is often an open pipe with no bytes pending yet.
-    # Wait briefly for readability so we don't block forever on read-until-EOF,
-    # while still giving moderately slow pipeline producers time to write.
-    try:
-        readable, _, _ = select.select(
-            [sys.stdin.fileno()], [], [], _STDIN_PIPE_GRACE_PERIOD
-        )
-    except (AttributeError, OSError, ValueError):
-        readable = [True]
-
-    if not readable:
-        return ""
-
-    # stdin is readable (data available or pipe open but idle).
-    # Use os.read + select with sub-timeouts rather than sys.stdin.read() which
-    # blocks until EOF on a pipe — "readable" from select on a pipe fd can
-    # fire even when the write end is open but idle (e.g. under uv run).
-    try:
-        fd = sys.stdin.fileno()
-    except (OSError, ValueError, AttributeError):
-        # No real fd (e.g. StringIO in tests or piped stdin where fileno fails).
-        # Use blocking read — safe because non-pipe fds return immediately.
-        return sys.stdin.read()
-
-    all_data = ""
-    deadline = time.monotonic() + _STDIN_PIPE_GRACE_PERIOD
-
-    try:
-        while time.monotonic() < deadline:
-            r, _, _ = select.select([fd], [], [], _STDIN_PIPE_INTER_CHUNK_TIMEOUT)
-            if not r:
-                # No data arrived within the sub-timeout — pipe is open but idle.
-                # Don't block on read; return what we have.
-                break
-            chunk = os.read(fd, 4096)
-            if not chunk:
-                break  # EOF
-            all_data += chunk.decode("utf-8", errors="replace")
-    except (OSError, ValueError):
-        pass
-
-    return all_data

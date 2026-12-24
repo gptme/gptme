@@ -1338,7 +1338,7 @@ def _run_subagent_subprocess(
     # This avoids ARG_MAX limits for large prompts and keeps argv clean.
     # gptme reads stdin when it's not a TTY and uses the content as the prompt.
     # Write UTF-8, not the locale codec: the child decodes stdin bytes as UTF-8
-    # (cli.main._read_stdin), and a legacy code page cannot encode most prompts.
+    # (cli.piped_input.read_stdin), and a legacy code page cannot encode most prompts.
     with tempfile.NamedTemporaryFile(
         mode="w",
         suffix=".txt",

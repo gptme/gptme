@@ -1,0 +1,196 @@
+"""Read what another command pipes into gptme (``make test | gptme 'fix it'``)."""
+
+from __future__ import annotations
+
+import codecs
+import contextlib
+import os
+import select
+import sys
+import time
+
+# How long to wait for the first byte. In automation stdin is often an open pipe
+# that nobody writes to.
+_STDIN_PIPE_GRACE_PERIOD = 1.0
+
+
+def _read_first_chunk_windows(
+    fd: int, timeout: float
+) -> tuple[bool, bytes | None]:  # pragma: no cover - Windows
+    """Bounded initial read on Windows using ``PeekNamedPipe`` for pipes."""
+    if sys.platform != "win32":
+        return False, None
+
+    import ctypes
+    import msvcrt
+
+    file_type_disk = 0x0001
+    file_type_pipe = 0x0003
+    error_broken_pipe = 109
+
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetFileType.argtypes = [ctypes.c_void_p]
+        kernel32.GetFileType.restype = ctypes.c_uint32
+        file_type = kernel32.GetFileType(handle)
+        if file_type == file_type_disk:
+            return False, os.read(fd, 4096)
+        if file_type != file_type_pipe:
+            return True, None
+
+        kernel32.PeekNamedPipe.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_void_p,
+        ]
+        kernel32.PeekNamedPipe.restype = ctypes.c_int
+
+        deadline = time.monotonic() + timeout
+        avail = ctypes.c_uint32(0)
+        while True:
+            if kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
+                if avail.value > 0:
+                    return False, os.read(fd, 4096)
+            else:
+                return (
+                    False,
+                    b"" if ctypes.get_last_error() == error_broken_pipe else None,
+                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True, None
+            time.sleep(min(0.01, remaining))
+    except TimeoutError:
+        raise
+    except (OSError, ValueError):
+        return False, None
+
+
+def _read_first_chunk_with_timeout(
+    fd: int, timeout: float
+) -> tuple[bool, bytes | None]:
+    """Read an initial chunk from ``fd`` with a bounded wait.
+
+    Used when ``select.select`` is unsupported on ``fd`` (e.g. Windows pipes,
+    or POSIX fds above ``FD_SETSIZE``) so an open idle pipe still returns
+    promptly without leaving a background reader blocking on ``fd`` and
+    swallowing late bytes.
+
+    Returns ``(timed_out, chunk)``. When ``timed_out`` is False, ``chunk`` is
+    the bytes read (``b""`` on EOF) or ``None`` if reading failed.
+    """
+    if sys.platform == "win32":  # pragma: no cover - Windows
+        return _read_first_chunk_windows(fd, timeout)
+
+    changed_blocking = False
+    deadline = time.monotonic() + timeout
+    try:
+        if os.get_blocking(fd):
+            os.set_blocking(fd, False)
+            changed_blocking = True
+        while True:
+            try:
+                return False, os.read(fd, 4096)
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return True, None
+                time.sleep(min(0.01, remaining))
+    except TimeoutError:
+        raise
+    except (OSError, ValueError):
+        return False, None
+    finally:
+        if changed_blocking:
+            with contextlib.suppress(OSError):
+                os.set_blocking(fd, True)
+
+
+def _wait_for_fd_readable(fd: int, timeout: float | None) -> bool:
+    """Wait until ``fd`` is readable (data or EOF) or ``timeout`` expires.
+
+    Returns True if the caller should retry ``os.read``, False if ``timeout``
+    expired without readability.
+    """
+    try:
+        readable, _, _ = select.select([fd], [], [], timeout)
+        return bool(readable)
+    except TimeoutError:
+        raise
+    except (OSError, ValueError):
+        # select() unsupported on this fd; sleep briefly before retrying os.read.
+        time.sleep(0.01 if timeout is None else min(0.01, timeout))
+        return True
+
+
+def read_stdin() -> str:
+    try:
+        fd = sys.stdin.fileno()
+    except (OSError, ValueError, AttributeError):
+        # No real fd (e.g. StringIO in tests or piped stdin where fileno fails).
+        # Use blocking read — safe because non-pipe fds return immediately.
+        return sys.stdin.read()
+
+    # In automation, stdin is often an open pipe with no bytes pending yet.
+    # Wait briefly for readability so we don't block forever on read-until-EOF,
+    # while still giving moderately slow pipeline producers time to write.
+    initial_deadline = time.monotonic() + _STDIN_PIPE_GRACE_PERIOD
+    initial_chunk: bytes | None = None
+    try:
+        readable, _, _ = select.select([fd], [], [], _STDIN_PIPE_GRACE_PERIOD)
+    except TimeoutError:
+        raise
+    except (OSError, ValueError):
+        # select() does not support pipe/file fds on some platforms (e.g. Windows)
+        # or fds >= FD_SETSIZE on POSIX. Fall back to a bounded initial read so
+        # an idle open pipe still returns "" promptly instead of blocking.
+        timed_out, initial_chunk = _read_first_chunk_with_timeout(
+            fd, _STDIN_PIPE_GRACE_PERIOD
+        )
+        if timed_out or not initial_chunk:
+            return ""
+    else:
+        if not readable:
+            return ""
+
+    # stdin is readable (data available or EOF). Read raw bytes until EOF and
+    # decode incrementally so multibyte UTF-8 characters split across 4096-byte
+    # read boundaries are preserved and producers pausing between chunks are
+    # not truncated.
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    parts: list[str] = []
+    saw_data = False
+
+    if initial_chunk is not None:
+        parts.append(decoder.decode(initial_chunk))
+        saw_data = True
+
+    try:
+        while True:
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                # Non-blocking fd with no data ready yet (producer paused).
+                # Wait for more data or EOF without finalizing the decoder.
+                if not saw_data:
+                    remaining = initial_deadline - time.monotonic()
+                    if remaining <= 0 or not _wait_for_fd_readable(fd, remaining):
+                        break
+                else:
+                    _wait_for_fd_readable(fd, None)
+                continue
+            if not chunk:
+                break  # EOF
+            saw_data = True
+            parts.append(decoder.decode(chunk))
+    except TimeoutError:
+        raise
+    except (OSError, ValueError):
+        pass
+
+    parts.append(decoder.decode(b"", final=True))
+    return "".join(parts)
