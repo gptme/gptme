@@ -46,6 +46,11 @@ def _sources(data: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
+# Fenced blocks (to their close, or the end of an unclosed one) and inline code
+# spans: indexing such as ``xs[3]`` there is not a citation marker.
+_CODE = re.compile(r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`", re.DOTALL)
+
+
 def _with_sources(content: str, sources: list[tuple[str, str]]) -> str:
     """Append the links behind the ``[n]`` markers in ``content``.
 
@@ -53,7 +58,9 @@ def _with_sources(content: str, sources: list[tuple[str, str]]) -> str:
     or all of them when the answer has no usable marker.
     """
     numbered = [(n, title, url) for n, (title, url) in enumerate(sources, 1) if url]
-    markers = {int(n) for n in re.findall(r"\[(\d+)\]", content)}
+    # Markers follow words directly ("France[1][2]"), so they cannot be told
+    # apart from indexing by the preceding character; only code is skipped.
+    markers = {int(n) for n in re.findall(r"\[(\d+)\]", _CODE.sub("", content))}
     cited = [source for source in numbered if source[0] in markers]
     lines = [
         f"[{n}] {title} - {url}" if title else f"[{n}] {url}"

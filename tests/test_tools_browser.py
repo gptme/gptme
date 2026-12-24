@@ -136,6 +136,28 @@ def test_perplexity_links_native_api_sources(monkeypatch, fields, line):
     assert result == f"Alpha.[1]\n\nSources:\n{line}"
 
 
+def test_perplexity_ignores_indexing_inside_code(monkeypatch):
+    """``xs[3]`` in code is not a citation; ``France[1][2]`` outside code is."""
+    content = "Paris is in France[1][2]. Use `xs[3]`:\n\n```python\nm[4] = xs[3]\n```"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=[f"https://{c}.example" for c in "abcd"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
+def test_perplexity_code_index_alone_falls_back_to_all_sources(monkeypatch):
+    result = _perplexity_answer(
+        monkeypatch,
+        "Write `arr[1]` for the second item.",
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result.endswith("[1] https://a.example\n[2] https://b.example")
+
+
 def test_perplexity_lists_all_sources_without_usable_markers(monkeypatch):
     result = _perplexity_answer(
         monkeypatch,
