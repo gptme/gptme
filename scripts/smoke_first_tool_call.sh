@@ -16,7 +16,9 @@
 set -euo pipefail
 
 work=$(mktemp -d)
-trap 'cd / && rm -rf "$work"' EXIT
+# Windows can refuse to delete a directory that is still in use; a leftover temp
+# directory must not turn a passing run red.
+trap 'cd / && rm -rf "$work" || true' EXIT
 mkdir "$work/home" "$work/project"
 cd "$work/project"
 # A scratch home, so a local run on Linux or macOS neither reads nor writes your

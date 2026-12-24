@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(
 
 def run_smoke(tmp_path: Path, gptme_body: str) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     wrapper = bin_dir / "gptme"
     wrapper.write_text(f"#!/bin/sh\n{gptme_body}\n")
     wrapper.chmod(0o755)
@@ -58,3 +58,14 @@ def test_fails_when_the_tools_did_not_run(tmp_path: Path, body: str, reason: str
     result = run_smoke(tmp_path, body)
     assert result.returncode != 0
     assert reason in result.stderr
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_failed_cleanup_does_not_change_the_result(tmp_path: Path, works: bool):
+    (tmp_path / "bin").mkdir()
+    rm = tmp_path / "bin" / "rm"
+    rm.write_text("#!/bin/sh\nexit 1\n")
+    rm.chmod(0o755)
+    body = f'exec "{sys.executable}" -m gptme "$@"' if works else "true"
+    result = run_smoke(tmp_path, body)
+    assert (result.returncode == 0) == works, result.stdout + result.stderr
