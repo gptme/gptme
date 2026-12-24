@@ -147,6 +147,12 @@ def test_files_in_a_submodule_keep_the_worktree(repo: Path, tmp_path: Path) -> N
     )
     assert not has_changes(path), "a new worktree does not check out submodules"
 
+    git(path, "update-index", "--skip-worktree", "sub")
+    (path / "sub").rmdir()
+    assert not has_changes(path), "a sparse checkout can leave the directory out"
+    (path / "sub").mkdir()
+    git(path, "update-index", "--no-skip-worktree", "sub")
+
     (path / "sub" / "new").write_text("not checked out: git status never lists this")
     assert has_changes(path)
     (path / "sub" / "new").unlink()

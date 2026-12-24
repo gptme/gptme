@@ -99,6 +99,13 @@ def has_changes(worktree_path: Path) -> bool:
         return True
 
 
+def _has_files(directory: Path) -> bool:
+    try:
+        return any(directory.iterdir())
+    except FileNotFoundError:
+        return False  # left out by a sparse checkout
+
+
 def has_uncommitted_changes(worktree_path: Path) -> bool:
     """Return True if the worktree has staged/unstaged/untracked files.
 
@@ -135,7 +142,7 @@ def has_uncommitted_changes(worktree_path: Path) -> bool:
         )
         # Mode 160000 is a submodule.  `git worktree add` leaves it empty.
         return index.returncode != 0 or any(
-            any((worktree_path / entry.split("\t", 1)[1]).iterdir())
+            _has_files(worktree_path / entry.split("\t", 1)[1])
             for entry in index.stdout.split("\0")
             if entry.startswith("160000 ")
         )
