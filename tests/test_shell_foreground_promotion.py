@@ -342,6 +342,41 @@ def test_interrupt_without_promotion_ends_list_and_replaces_shell(
     assert not (tmp_path / "finished").exists()
 
 
+def test_interrupt_waits_for_the_worker_that_replaces_the_shell(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two threads replacing the shell at once left the call hanging.
+
+    Before Python 3.13 an interrupt inside ``Thread.join()`` marks the running
+    worker as finished, so ``is_alive()`` cannot tell whether it is done.
+    """
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "30")
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    real_restart = shell._restart_after_death
+    restarts = []
+
+    def slow_restart(status: int | None, when: str) -> None:
+        restarts.append(when)
+        time.sleep(0.5)
+        real_restart(status, when)
+
+    monkeypatch.setattr(shell, "_restart_after_death", slow_restart)
+
+    def interrupt_once_started() -> None:
+        while not (tmp_path / "started").exists():
+            time.sleep(0.02)
+        time.sleep(0.1)
+        _thread.interrupt_main()
+
+    threading.Thread(target=interrupt_once_started, daemon=True).start()
+    with pytest.raises(KeyboardInterrupt):
+        list(execute_shell_impl("touch started; sleep 30", logdir=None, timeout=60))
+
+    assert restarts == ["during this command"]
+    assert get_shell().run("printf ok", output=False)[:2] == (0, "ok")
+
+
 @pytest.mark.parametrize("foreground_timeout", ["0", "30"])
 def test_command_runs_after_an_interrupted_restart(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, foreground_timeout: str

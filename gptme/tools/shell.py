@@ -3562,13 +3562,24 @@ def execute_shell_impl(
         ctx = copy_context()
         worker = threading.Thread(target=ctx.run, args=(run_foreground,), daemon=True)
         worker.start()
+
+        # Not worker.is_alive(): before Python 3.13 an interrupt that lands in
+        # join() marks the thread as finished while it still runs.
+        def worker_running() -> bool:
+            return not (result or error)
+
+        def wait_for_worker(seconds: float) -> None:
+            end = time.monotonic() + seconds
+            while worker_running() and time.monotonic() < end:
+                time.sleep(0.02)
+
         try:
             # Short joins, not one long one: an interrupt raised into this
             # thread from another (the TUI's Ctrl+C) lands only between them.
             deadline = time.monotonic() + (
                 math.inf if foreground_timeout is None else foreground_timeout
             )
-            while worker.is_alive() and (left := deadline - time.monotonic()) > 0:
+            while worker_running() and (left := deadline - time.monotonic()) > 0:
                 worker.join(min(left, 0.2))
         except KeyboardInterrupt as e:
             # Ctrl-C lands on the main thread while it is blocked in join.
@@ -3580,14 +3591,14 @@ def execute_shell_impl(
                 # In `make test; git push`, killing only the running child
                 # would let Bash go on to the push.
                 shell.interrupt_list()
-                worker.join(5.0)  # includes starting the replacement shell
+                wait_for_worker(5.0)  # includes starting the replacement shell
             else:
                 _kill_descendants(shell._command_parent_pid())
-                worker.join(1.0)
-            if worker.is_alive():
+                wait_for_worker(1.0)
+            if worker_running():
                 _terminate_interrupted_shell(shell)
-                worker.join(1.0)
-            if worker.is_alive():
+                wait_for_worker(1.0)
+            if worker_running():
                 try:
                     shell.close()
                 except Exception:
@@ -3608,7 +3619,7 @@ def execute_shell_impl(
             byte_cap_exceeded = False
             promoted = False
         else:
-            if worker.is_alive():
+            if worker_running():
                 # The command is already executing in ``shell``. Register that
                 # shell as the job and let the existing worker publish its
                 # eventual result.
