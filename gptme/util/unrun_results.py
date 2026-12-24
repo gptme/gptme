@@ -1,0 +1,323 @@
+"""Keep the model from reporting a result it did not get.
+
+Two checks, both against what the tools really returned:
+
+- A reply that contains gptme's own tool-result text ("Ran command: …" and the
+  output block) was written by the model, not by a tool. It is cut there, so it
+  never shows as a result (:func:`cut_invented_result`, gptme/gptme#6520).
+- A final answer that says tests pass or names a file it saved, when the tool
+  results say otherwise, gets one correction round
+  (:func:`correction_after_step`, gptme/gptme#6541).
+
+``GPTME_CHECK_CLAIMS=0`` turns the second check off.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ..codeblock import _line_fence_states
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from ..message import Message
+
+REMOVED_MARKER = "*[gptme removed a tool result that the model wrote itself]*"
+
+# gptme's own framing of tool results. Every alternative must be followed by the
+# output it announces, so that a sentence mentioning the words is left alone.
+_FRAMING = re.compile(
+    r"Ran (?:allowlisted )?command: ?(?:`[^\n]*`)?[ \t]*\n\s*`"
+    r"|Executed code block\.[ \t]*\n\s*`"
+    r"|Patch successfully applied to `[^`\n]+`\nNote: The patch was big"
+)
+_MARKERS = ("Ran ", "Executed code block.", "Patch successfully applied to `")
+# Reasoning and XML tool calls, where the fence parser sees plain text.
+_UNPARSED_BLOCKS = (
+    ("<think>", "</think>"),
+    ("<thinking>", "</thinking>"),
+    ("<tool-use>", "</tool-use>"),
+    ("<function_calls>", "</function_calls>"),
+)
+
+
+def may_start_invented_result(text: str) -> bool:
+    """Cheap pre-check for streaming callers, before parsing fences."""
+    return any(marker in text for marker in _MARKERS)
+
+
+def invented_result_start(text: str) -> int | None:
+    """Where the model starts writing a tool result itself, or None.
+
+    Text inside code blocks and tool calls is left alone: a saved file or a
+    quoted log may well contain these words.
+    """
+    if not may_start_invented_result(text):
+        return None
+    matches = list(_FRAMING.finditer(text))
+    if not matches:
+        return None
+    states = _line_fence_states(text)
+    for match in matches:
+        start = match.start()
+        row = text.count("\n", 0, start)
+        line_start = text.rfind("\n", 0, start) + 1
+        prefix = text[line_start:start]
+        before = text[:start]
+        if any(before.count(o) > before.count(c) for o, c in _UNPARSED_BLOCKS):
+            continue
+        depth, is_delimiter, _ = states[row]
+        if is_delimiter and re.fullmatch(r"`{3,}", prefix):
+            # gptme's framing glued onto a closing fence.
+            return start
+        # `Ran command: …` in inline code, a quote or a list is a mention.
+        if prefix and (prefix[-1] in " \t`\"'([*_-" or prefix.startswith(">")):
+            continue
+        if depth == 0 and not is_delimiter:
+            return start
+    return None
+
+
+def cut_invented_result(text: str) -> str | None:
+    """``text`` without the invented result and everything after it, or None."""
+    start = invented_result_start(text)
+    if start is None:
+        return None
+    kept = text[:start].rstrip()
+    return f"{kept}\n\n{REMOVED_MARKER}" if kept else REMOVED_MARKER
+
+
+def cut_while_streaming(output: str) -> str | None:
+    """:func:`cut_invented_result` for a partial reply, checked once per fence.
+
+    The invented output begins on the line after the framing, so only the first
+    backtick of a line can complete a match.
+    """
+    if output[output.rfind("\n") + 1 :].lstrip() != "`":
+        return None
+    return cut_invented_result(output)
+
+
+# --- claims in the final answer ---------------------------------------------
+
+_TESTS_PASS = re.compile(
+    r"\b(?:all (?:of )?(?:the )?(?:\d+ )?(?:unit |regression )?tests? (?:now )?"
+    r"(?:pass(?:es|ed|ing)?|succeed(?:ed)?)"
+    r"|\d+ tests? (?:all )?pass(?:ed)?"
+    r"|tests? (?:all |now |both )?(?:pass|passes|passed|are passing)"
+    r"|test suite (?:now )?(?:passes|passed))\b",
+    re.IGNORECASE,
+)
+_FILE_WRITTEN = re.compile(
+    r"\b(?:saved|created|wrote|written|generated|regenerated|exported)\b"
+    r"[^.\n`]{0,50}`(?P<path>~?[\w./-]*\w\.[A-Za-z0-9]{1,6})`",
+    re.IGNORECASE,
+)
+# Words before a claim that make it a plan, a condition or a denial.
+_HEDGE = re.compile(
+    r"\b(?:not|no|never|if|once|until|when|whether|should|would|will|can|could|"
+    r"may|might|must|to|so|ensure|sure|expect\w*|before|after)\b|n't\b",
+    re.IGNORECASE,
+)
+_TEST_COMMAND = re.compile(
+    r"\bpytest\b|-m unittest\b|\b(?:tox|nox|jest|vitest|mocha|ctest|rspec|phpunit)\b"
+    r"|\b(?:cargo|go|deno|dotnet) test\b|\b(?:npm|pnpm|yarn|bun)(?: run)? test"
+    r"|\bmake [\w-]*test|\b(?:python3?|node|bash|sh)\s+(?:-\S+\s+)*\S*test\S*\.\w+"
+)
+_TESTS_FAILED = re.compile(
+    r"^Return code: [1-9]\d*$|^FAILED\b|^FAIL:|\b[1-9]\d* failed\b|\bRan 0 tests\b"
+    r"|\bNO TESTS RAN\b|^Process interrupted|^Command (?:timed out|exceeded)",
+    re.MULTILINE,
+)
+_TEST_OUTPUT = re.compile(r"\b\d+ passed\b|\bRan \d+ tests?\b|test result: ok")
+
+
+def _prose(content: str) -> str:
+    """The reply without reasoning and code blocks."""
+    from ..context.compress import remove_reasoning
+
+    text = remove_reasoning(content, drop_unclosed=True)
+    lines = text.split("\n")
+    states = _line_fence_states(text)
+    return "\n".join(
+        line
+        for line, (depth, delim, _) in zip(lines, states, strict=True)
+        if depth == 0 and not delim
+    )
+
+
+def _claims(pattern: re.Pattern[str], text: str) -> list[re.Match[str]]:
+    """Matches that state something as done."""
+    found = []
+    for match in pattern.finditer(text):
+        sentence = re.split(r"[.!?:;\n]", text[: match.start()])[-1]
+        if not _HEDGE.search(sentence) and not text[match.end() :].startswith("?"):
+            found.append(match)
+    return found
+
+
+def _ran_command(result: str) -> str | None:
+    """The command of a shell result message, else None."""
+    match = re.match(
+        r"(?:Ran (?:allowlisted )?command|Command): ?(?:`(.*)`|\n(`{3,})bash\n(.*?)\n\2)",
+        result,
+        re.DOTALL,
+    )
+    if not match:
+        return None
+    return match.group(1) or match.group(3)
+
+
+def _test_claim_problem(results: list[Message]) -> str | None:
+    """Why "the tests pass" is not backed by the tool results, or None."""
+    for msg in reversed(results):
+        command = _ran_command(msg.content)
+        if command is None:
+            # Some other tool that reports a test run counts as evidence.
+            if _TEST_OUTPUT.search(msg.content):
+                return None
+            continue
+        if not (_TEST_COMMAND.search(command) or _TEST_OUTPUT.search(msg.content)):
+            continue
+        failed = _TESTS_FAILED.search(msg.content) or (msg.metadata or {}).get(
+            "tool_status"
+        )
+        if failed:
+            short = command.strip().split("\n")[0][:120]
+            return (
+                "Your answer says the tests pass, but the last test run "
+                f"(`{short}`) did not succeed. Fix it and run the tests again, or "
+                "tell the user plainly that they fail."
+            )
+        return None
+    return (
+        "Your answer says the tests pass, but no tool call in this conversation "
+        "ran a test. Run them now, or say plainly that you did not run them."
+    )
+
+
+def _file_claim_problem(
+    paths: list[str], evidence: str, workspace: Path | None
+) -> str | None:
+    """Why "I saved `x`" is not backed by anything, or None."""
+    from .workspace import current_workspace
+
+    bases = [current_workspace()]
+    if workspace:
+        bases.append(workspace)
+    for raw in paths:
+        path = Path(raw).expanduser()
+        try:
+            if any((base / path).exists() for base in bases):
+                continue
+        except OSError:
+            continue
+        # A tool call or result that names it may have moved or removed it.
+        if path.name in evidence:
+            continue
+        return (
+            f"Your answer says `{raw}` was written, but that file does not exist and "
+            "no tool call produced it. Create it, or correct your answer."
+        )
+    return None
+
+
+def _correction(kind: str, text: str) -> Message:
+    from ..message import Message
+
+    return Message(
+        "system", f"<system>{text}</system>", metadata={"unrun_correction": kind}
+    )
+
+
+def correction_after_step(
+    messages: Sequence[Message], workspace: Path | None = None
+) -> Message | None:
+    """The correction the latest reply calls for, or None.
+
+    The caller appends it and takes one more step. Each kind is bounded per user
+    message, so a model that does not listen ends its turn anyway.
+    """
+    from ..config import get_config
+    from ..tools.base import ToolUse
+
+    reply_at = next(
+        (
+            i
+            for i in range(len(messages) - 1, -1, -1)
+            if messages[i].role == "assistant"
+        ),
+        None,
+    )
+    if reply_at is None:
+        return None
+    reply = messages[reply_at]
+    turn_at = next(
+        (
+            i
+            for i in range(reply_at - 1, -1, -1)
+            if messages[i].role == "user"
+            and not (messages[i].metadata or {}).get("harness_nudge")
+        ),
+        0,
+    )
+    sent = [
+        (m.metadata or {}).get("unrun_correction")
+        for m in messages[turn_at:]
+        if (m.metadata or {}).get("unrun_correction")
+    ]
+    # Already corrected, or the user has spoken since.
+    if any(
+        (m.metadata or {}).get("unrun_correction")
+        or (m.role == "user" and not (m.metadata or {}).get("harness_nudge"))
+        for m in messages[reply_at + 1 :]
+    ):
+        return None
+
+    if (reply.metadata or {}).get("invented_result_removed"):
+        if sent.count("invented") >= 2:
+            return None
+        return _correction(
+            "invented",
+            "Your reply contained a tool result that you wrote yourself, so gptme "
+            "removed it: nothing ran there. Real results only arrive in messages "
+            "after your reply. If something still has to run, call the tool now. "
+            "To quote an earlier result, put it in a code block.",
+        )
+
+    if "claim" in sent or get_config().get_env_bool("GPTME_CHECK_CLAIMS") is False:
+        return None
+    calls = list(ToolUse.iter_from_content(reply.content))
+    # Claims are judged on the final answer, not beside calls still to run.
+    if any(c.tool != "complete" for c in calls if c.is_runnable or c.call_id):
+        return None
+    answer = _prose(reply.content)
+    for call in calls:
+        answer += "\n" + str((call.kwargs or {}).get("result") or call.content or "")
+
+    # Tool results only exist after the first user message.
+    first_user = next(
+        (i for i, m in enumerate(messages[:reply_at]) if m.role == "user"), reply_at
+    )
+    history = messages[first_user:reply_at]
+    results = [m for m in history if m.role == "system" and not m.pinned]
+    if _claims(_TESTS_PASS, answer) and (problem := _test_claim_problem(results)):
+        return _correction("claim", problem)
+
+    paths = [m.group("path") for m in _claims(_FILE_WRITTEN, answer)]
+    if paths:
+        evidence = "\n".join(
+            [m.content for m in results]
+            + [
+                str(c.content or "") + str(c.args or "") + str(c.kwargs or "")
+                for m in history
+                if m.role == "assistant"
+                for c in ToolUse.iter_from_content(m.content)
+            ]
+        )
+        if problem := _file_claim_problem(paths, evidence, workspace):
+            return _correction("claim", problem)
+    return None

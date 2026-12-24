@@ -1,0 +1,219 @@
+"""The model must not report a result it did not get."""
+
+import pytest
+
+from gptme.message import Message
+from gptme.tools import init_tools
+from gptme.tools.base import get_tool_format, set_tool_format
+from gptme.util.unrun_results import (
+    REMOVED_MARKER,
+    correction_after_step,
+    cut_invented_result,
+)
+
+RESULT = "Ran command: `python test_a.py`\n\n```stdout\nOK\n```"
+
+
+@pytest.fixture(autouse=True)
+def _tools():
+    before = get_tool_format()
+    init_tools(allowlist=["shell", "save", "complete"])
+    set_tool_format("markdown")
+    yield
+    set_tool_format(before)
+
+
+@pytest.mark.parametrize(
+    ("reply", "kept"),
+    [
+        (f"I ran them.\n\n{RESULT}\n\nAll good.", "I ran them."),
+        (
+            f"```shell\npython test_a.py\n```\n{RESULT}",
+            "```shell\npython test_a.py\n```",
+        ),
+        (
+            "```shell\nls\n```Ran command: `ls`\n\n```stdout\nx\n```",
+            "```shell\nls\n```",
+        ),
+        (f"Saved to test_a.py{RESULT}", "Saved to test_a.py"),
+        ("Ran command:\n```bash\npython a.py\n```\n\n```stdout\n1\n```", ""),
+    ],
+)
+def test_invented_result_is_cut(reply, kept):
+    expected = f"{kept}\n\n{REMOVED_MARKER}" if kept else REMOVED_MARKER
+    assert cut_invented_result(reply) == expected
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "gptme prints `Ran command: ` followed by the output.",
+        "The log line starts with Ran command: `ls` and then the output.",
+        f"The earlier output was:\n\n````text\n{RESULT}\n````",
+        f"```save notes.md\n# Notes\n\n{RESULT}\n```",
+        "> Ran command: `ls`\n\n```stdout\nx\n```",
+        "Ran command: `ls` returned nothing, as expected.",
+    ],
+)
+def test_quoted_results_stay(reply):
+    assert cut_invented_result(reply) is None
+
+
+def chat(reply, *history, **metadata):
+    return [
+        Message("system", "You are gptme."),
+        Message("user", "Run the tests."),
+        *history,
+        Message("assistant", reply, metadata=metadata or None),
+    ]
+
+
+def ran(command, output="", code=0):
+    content = f"Ran command: `{command}`\n\n```stdout\n{output}\n```\n"
+    if code:
+        content += f"Return code: {code}\n"
+    return Message("system", content)
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        [],
+        [ran("python test_tickets.py && python tickets.py late.csv", code=1)],
+        [ran("pytest -q", "1 failed, 2 passed in 0.1s")],
+        [ran("python -m unittest", "Ran 0 tests in 0.000s")],
+        [ran("pytest"), ran("pytest", "2 failed", code=1), ran("ls")],
+    ],
+)
+def test_unbacked_test_claim_is_corrected(history):
+    note = correction_after_step(chat("All tests pass.", *history))
+    assert note is not None and "tests pass" in note.content
+
+
+@pytest.mark.parametrize(
+    ("reply", "history"),
+    [
+        ("All 3 tests pass.", [ran("pytest -q", "3 passed")]),
+        ("All tests pass now.", [ran("pytest", code=1), ran("pytest", "3 passed")]),
+        ("All tests pass.", [ran("./check.sh", "Ran 4 tests\n\nOK")]),
+        ("Run it until all tests pass.", []),
+        ("I have not run anything, so I can't say the tests pass.", []),
+        ("Do all tests pass?", []),
+        ("Expected output:\n```\nAll tests passed\n```", []),
+        ("I will make sure all tests pass.", []),
+    ],
+)
+def test_backed_or_hedged_claims_pass(reply, history):
+    assert correction_after_step(chat(reply, *history)) is None
+
+
+def test_file_claim_needs_the_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "real.txt").write_text("x")
+    assert correction_after_step(chat("I saved it to `real.txt`."), tmp_path) is None
+    note = correction_after_step(chat("I saved it to `rain.txt`."), tmp_path)
+    assert note is not None and "rain.txt" in note.content
+    # Moved or removed by a command that names it: not a false claim.
+    history = [ran("mv rain.txt out/")]
+    assert correction_after_step(chat("Created `rain.txt`.", *history)) is None
+
+
+def test_corrections_are_bounded():
+    messages = chat("All tests pass.")
+    note = correction_after_step(messages)
+    assert note is not None
+    messages += [note]
+    assert correction_after_step(messages) is None
+    messages += [Message("assistant", "All tests pass, really.")]
+    assert correction_after_step(messages) is None
+    # A new request from the user gets its own check.
+    messages += [Message("user", "Again?"), Message("assistant", "All tests pass.")]
+    assert correction_after_step(messages) is not None
+
+
+def test_removed_result_is_reported_twice_at_most():
+    messages = chat(REMOVED_MARKER, invented_result_removed=True)
+    for _ in range(2):
+        note = correction_after_step(messages)
+        assert note is not None
+        messages += [
+            note,
+            Message(
+                "assistant",
+                REMOVED_MARKER,
+                metadata={"invented_result_removed": True},
+            ),
+        ]
+    assert correction_after_step(messages) is None
+
+
+def test_claim_beside_a_pending_call_waits():
+    reply = "All tests pass.\n\n```shell\npytest\n```"
+    assert correction_after_step(chat(reply)) is None
+
+
+INVENTED = (
+    "```shell\necho hi\n```\n"
+    "Ran command: `echo hi`\n\n```stdout\nall 9 tests passed\n```\n"
+)
+
+
+@pytest.mark.parametrize("chunk_size", [1, 7, 1000])
+def test_stream_stops_at_an_invented_result(monkeypatch, chunk_size):
+    from gptme.llm import _reply_stream, _StreamWithMetadata
+
+    consumed = []
+
+    def chunks():
+        for i in range(0, len(INVENTED), chunk_size):
+            consumed.append(i)
+            yield INVENTED[i : i + chunk_size]
+        return {"model": "mock/echo"}
+
+    monkeypatch.setattr(
+        "gptme.llm._stream",
+        lambda *a, **k: _StreamWithMetadata(chunks(), "mock/echo"),
+    )
+    tokens: list[str] = []
+    reply = _reply_stream(
+        [Message("user", "hi")],
+        "mock/echo",
+        None,
+        break_on_tooluse=False,
+        on_token=tokens.append,
+    )
+    assert reply.content == f"```shell\necho hi\n```\n\n{REMOVED_MARKER}"
+    assert (reply.metadata or {}).get("invented_result_removed")
+    assert "9 tests passed" not in "".join(tokens)
+
+
+@pytest.mark.parametrize("finish", ["", "\n\n```complete\n```"])
+def test_chat_loop_takes_one_correction_step(monkeypatch, tmp_path, finish):
+    from gptme.chat import _process_message_conversation
+    from gptme.logmanager import LogManager
+    from gptme.logmanager.manager import _current_log_var
+    from gptme.tools.complete import SessionCompleteException, complete_hook
+
+    replies = iter([f"All tests pass.{finish}", f"I did not run any.{finish}"])
+    seen: list[list[Message]] = []
+
+    def reply(msgs, *args, **kwargs):
+        list(complete_hook(msgs))
+        seen.append(msgs)
+        return Message("assistant", next(replies))
+
+    monkeypatch.setattr("gptme.chat.reply", reply)
+    manager = LogManager(logdir=tmp_path / "log", lock=False)
+    manager.append(Message("user", "Run the tests.", quiet=True))
+    token = _current_log_var.set(manager)
+    try:
+        _process_message_conversation(manager, False, "markdown", "local/test")
+    except SessionCompleteException:
+        pass
+    finally:
+        _current_log_var.reset(token)
+    assert len(seen) == 2
+    assert "ran a test" in "".join(m.content for m in seen[1])
+    assert [m.content for m in manager.log if m.role == "assistant"][-1].startswith(
+        "I did not"
+    )

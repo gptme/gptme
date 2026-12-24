@@ -74,6 +74,8 @@ from .util.program_status import (
 from .util.reduce import ContextLimitError
 from .util.sound import print_bell
 from .util.terminal import flush_stdin, set_current_conv_name, terminal_state_title
+from .util.turn_state import has_pending_tooluse as _has_pending_tooluse
+from .util.unrun_results import correction_after_step
 
 logger = logging.getLogger(__name__)
 
@@ -1210,6 +1212,12 @@ def _process_message_conversation(
                 tooluse.is_runnable or tooluse.call_id
                 for tooluse in ToolUse.iter_from_content(last_content)
             )
+        # A reply that reports what no tool did gets one more step.
+        if not (mid_turn_compacted or checkpoint_requested) and (
+            correction := correction_after_step(manager.log.messages, manager.workspace)
+        ):
+            manager.append(correction)
+            has_runnable = True
         if not has_runnable:
             break
 
@@ -1321,22 +1329,6 @@ def _close_interrupted_tool_calls(manager: LogManager, *, quiet: bool = False) -
         )
     manager.append(Message("system", INTERRUPT_CONTENT, quiet=quiet))
     return True
-
-
-def _has_pending_tooluse(log: Log) -> bool:
-    """True if the latest assistant message has a tool use whose result the model needs.
-
-    That is a runnable tool use, or any native call: one to a tool that isn't
-    runnable is answered with an error result.
-    """
-    last_content = next(
-        (m.content for m in reversed(log) if m.role == "assistant"),
-        "",
-    )
-    return any(
-        tooluse.is_runnable or tooluse.call_id
-        for tooluse in ToolUse.iter_from_content(last_content)
-    )
 
 
 def _run_post_tool_compaction(manager: LogManager) -> bool:

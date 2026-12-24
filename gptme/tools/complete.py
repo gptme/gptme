@@ -1,6 +1,7 @@
 """Complete tool - signals that the autonomous session is finished."""
 
 import contextlib
+import itertools
 import json
 import logging
 import os
@@ -597,6 +598,14 @@ def _complete_hook(
             # compacted view that lost the anchor and earlier pushbacks.
             owner = _owning_manager(messages, kwargs.get("manager"))
             history = _history_messages(messages, owner)
+            # The answer with this call is being corrected: one more step
+            # (gptme.util.unrun_results). Read the log, not the prepared view,
+            # which merges system messages and drops their metadata.
+            after_reply = itertools.takewhile(
+                lambda m: m.role != "assistant", reversed(history)
+            )
+            if any((m.metadata or {}).get("unrun_correction") for m in after_reply):
+                return
             episode = current_episode(history)
             from ..util.persist import (
                 already_pushed_back,

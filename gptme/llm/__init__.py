@@ -26,6 +26,11 @@ from ..telemetry import trace_function
 from ..tools import ToolSpec, ToolUse, get_tool_format
 from ..util import console
 from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
+from ..util.unrun_results import (
+    REMOVED_MARKER,
+    cut_invented_result,
+    cut_while_streaming,
+)
 from .models import (
     MODELS,
     PROVIDERS_OPENAI,
@@ -608,6 +613,11 @@ def _reply_after_hooks(
     except Exception as exc:
         mark_llm_reply_origin(exc)
         raise
+    if (cut := cut_invented_result(response)) is not None:
+        response = cut
+        metadata = cast(
+            MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
+        )
     if not json_mode and not is_output_quiet():
         rprint(" " * shutil.get_terminal_size().columns, end="\r")
         rprint(f"{prompt_assistant(agent_name)}: ", end="")
@@ -1014,6 +1024,8 @@ def _reply_stream(
     emit_active = on_token is not None or _chunk_hooks_active
 
     chunk_hook_emitted = False
+    # Set when the reply was cut where the model wrote a tool result itself.
+    invented = False
 
     def _emit_chunk(text: str) -> None:
         nonlocal chunk_hook_emitted
@@ -1226,6 +1238,13 @@ def _reply_stream(
                     normal_display_buffer.clear()
                 sys.stdout.flush()
 
+            # The model may start writing a tool result itself: stop there
+            # (gptme/gptme#6520).
+            if char == "`" and (cut := cut_while_streaming(output)) is not None:
+                output, invented = cut, True
+                _drain_toolbreak_stream(stream)
+                break
+
             # Trigger tool detection at cheap format-specific breakpoints.
             # Markdown tools need line completion; XML/tool formats can finish
             # before a trailing newline, so waiting only for "\n" can leak
@@ -1263,6 +1282,13 @@ def _reply_stream(
         if emit_active and line_buffer and not are_thinking:
             _emit_chunk("".join(line_buffer))
             line_buffer.clear()
+        if not invented and (cut := cut_invented_result(output)) is not None:
+            output, invented = cut, True
+        if invented:
+            if display_enabled:
+                rprint(Text(f"\n{REMOVED_MARKER}"), end="")
+            if on_token is not None:
+                on_token(f"\n{REMOVED_MARKER}")
 
     except Exception as exc:
         setattr(exc, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)
@@ -1364,7 +1390,12 @@ def _reply_stream(
         )
         raise err
 
-    return Message("assistant", output, metadata=stream.metadata)
+    metadata = stream.metadata
+    if invented:
+        metadata = cast(
+            MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
+        )
+    return Message("assistant", output, metadata=metadata)
 
 
 @trace_function(name="llm.summarize", attributes={"component": "llm"})
