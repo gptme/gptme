@@ -155,7 +155,8 @@ Use gptme as a pre-commit hook to catch issues before they land:
            "List any bugs or serious issues in this diff. Answer only OK if there are none." |
        jq -Rrn '[inputs | fromjson? | select(.role? == "assistant") | .content] | last // empty')
 
-   if [ "$issues" != "OK" ]; then
+   # Compare only the letters, so that "OK." and "**OK**" pass too
+   if ! echo "$issues" | tr -cd '[:alpha:]' | grep -qix "ok"; then
        echo "⚠️  Potential issues found:"
        echo "$issues"
        echo ""
