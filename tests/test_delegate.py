@@ -8,7 +8,6 @@ import pytest
 from click.testing import CliRunner
 
 from gptme.cli.delegate_option import delegate_option
-from gptme.message import Message
 from gptme.util import delegate as d
 
 GIB = 1024**3
@@ -177,54 +176,6 @@ def test_invalid_project_config_is_ignored(monkeypatch, bad):
         assert "max_concurrent=3" in (d.delegation_prompt({"subagent"}) or "")
 
 
-def test_fork_drops_parent_delegation_section():
-    parent = [
-        Message("system", "You are gptme."),
-        Message("system", d.DELEGATION_HEADER + "\n\nDelegation is on."),
-        Message("user", "build it"),
-    ]
-    fork = d.strip_delegation_messages(parent)
-    assert [m.content for m in fork] == ["You are gptme.", "build it"]
-    # A user message that merely quotes the header is not the section.
-    quote = Message("user", d.DELEGATION_HEADER + " please delegate")
-    assert d.strip_delegation_messages([quote]) == [quote]
-
-
-def test_fork_strips_embedded_section_from_joined_prompt(monkeypatch):
-    """The real fork input: the section joined into the core prompt.
-
-    ``get_prompt`` joins every core section into one system message, so the
-    delegation block is embedded mid-content rather than being a standalone
-    message. Dropping only standalone messages (or only a leading section)
-    left the child instructed to fan work out again.
-    """
-    from gptme.prompts import get_prompt
-    from gptme.tools import get_tools, init_tools
-
-    monkeypatch.setenv(d.DELEGATE_ENV, "2")
-    init_tools(["subagent"])
-    startup = get_prompt(get_tools(), prompt="short", interactive=False)
-    parent = list(startup) + [Message("user", "build it")]
-    assert any(
-        isinstance(m.content, str) and d.DELEGATION_HEADER in m.content for m in parent
-    )
-
-    fork = d.strip_delegation_messages(parent)
-
-    assert not any(
-        isinstance(m.content, str) and d.DELEGATION_HEADER in m.content for m in fork
-    )
-    # The rest of the joined system prompt survives: only the section is cut.
-    joined_before = max(
-        (m.content for m in parent if isinstance(m.content, str)), key=len
-    )
-    joined_after = max((m.content for m in fork if isinstance(m.content, str)), key=len)
-    assert joined_after != joined_before
-    assert joined_after in joined_before
-    assert joined_after.strip()
-    assert [m.content for m in fork if m.role == "user"] == ["build it"]
-
-
 @pytest.mark.parametrize("bad", ["0", "20", "yes"])
 def test_invalid_env_does_not_abort_cli(monkeypatch, bad):
     """A stray GPTME_DELEGATE must not break every command (Bob review P2).
@@ -296,46 +247,6 @@ def test_tool_allowlist_untouched_without_delegation_or_in_subagent(monkeypatch)
     assert d.delegate_tool_allowlist(None) is None
 
 
-def test_fork_strips_delegation_from_regenerated_prompt():
-    """``/model`` and ``/tools load`` re-append the prompt; the fork must strip it.
-
-    The regenerated prompt lands later in the log with a ``prompt_generation``
-    marker and carries the delegation section again, so a fork that only
-    stripped the leading block would still tell the child to fan out.
-    """
-    parent = [
-        Message("system", "You are gptme."),
-        Message("user", "go"),
-        Message("assistant", "ok"),
-        Message(
-            "system",
-            f"# Other\n\nkeep\n\n{d.DELEGATION_HEADER}\n\nUse subagents.",
-            metadata={"prompt_generation": "abc123"},
-        ),
-    ]
-
-    fork = d.strip_delegation_messages(parent)
-
-    assert not any(
-        isinstance(m.content, str) and d.DELEGATION_HEADER in m.content for m in fork
-    )
-    assert fork[-1].content == "# Other\n\nkeep"
-
-
-def test_fork_keeps_tool_result_that_prints_the_header():
-    """A shell result containing the heading is data, not the prompt (Greptile P2)."""
-    shell = Message(
-        "system",
-        f"Ran command: `cat NOTES.md`\n```\n\n{d.DELEGATION_HEADER}\nkeep me\n\n# Next\n```",
-    )
-    parent = [
-        Message("system", "You are gptme."),
-        Message("user", "show notes"),
-        shell,
-    ]
-    assert d.strip_delegation_messages(parent)[-1] is shell
-
-
 @pytest.mark.parametrize(
     ("argv", "cap", "prompts"),
     [
@@ -363,17 +274,6 @@ def test_real_cli_argv_keeps_the_prompt(monkeypatch, argv, cap, prompts):
     ctx = main.make_context("gptme", list(argv))
     assert list(ctx.params["prompts"]) == prompts
     assert d.configured_delegate() == cap
-
-
-def test_fork_keeps_prompt_whose_heading_only_shares_the_prefix():
-    """``# Delegation models`` is the user's own prompt, not our section (reviewer P2)."""
-    custom = "# Delegation models\n\nPreserve these instructions."
-    assert not d._has_delegation_section(custom)
-    assert d.strip_delegation_section(custom) == custom
-    parent = [Message("system", custom), Message("user", "go")]
-    assert d.strip_delegation_messages(parent)[0].content == custom
-    ours = f"# Other\n\nkeep\n\n{d.DELEGATION_HEADER}\n\nUse subagents."
-    assert d.strip_delegation_section(ours) == "# Other\n\nkeep"
 
 
 def test_other_options_value_is_not_rewritten(monkeypatch):

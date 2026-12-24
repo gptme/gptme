@@ -1568,7 +1568,9 @@ def main(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
-    dopt.warn_if_unsteered(tools, log_file if is_existing_conversation else None)
+    delegation = dopt.resume_delegation(
+        tools, log_file if is_existing_conversation else None
+    )
     if is_existing_conversation and name != "random" and not resume:
         warn_named_resume(logdir, config.chat.workspace, prompt_given=bool(prompt_msgs))
 
@@ -1640,7 +1642,7 @@ def main(
         os.environ["GPTME_NO_EXAMPLES"] = "1"
 
     # Messages to apply *after* an existing log loads (it discards ``initial_msgs``).
-    resume_msgs: list[Message] | None = None
+    resume_msgs: list[Message] = []
 
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
@@ -1658,7 +1660,7 @@ def main(
         # the same identity without passing the flag again. ``resume_key`` makes
         # the application idempotent across resumes without content sniffing.
         if selected_profile and selected_profile.system_prompt:
-            resume_msgs = [
+            resume_msgs.append(
                 Message(
                     "system",
                     f"# Agent Profile: {selected_profile.name}\n\n{selected_profile.system_prompt}",
@@ -1666,7 +1668,9 @@ def main(
                     pinned=True,
                     metadata={"resume_key": "agent_profile"},
                 )
-            ]
+            )
+        if delegation:
+            resume_msgs.append(delegation)
     else:
         # Infer context mode: --context-include / --no-workspace both imply selective mode
         effective_context_mode: ContextMode | None = (

@@ -692,10 +692,10 @@ def init_tools(
                 )
         if allowlist is None and config.chat is not None and config.chat.delegate:
             # Added to the defaults, not listed: an allowlist would restrict.
-            selected_tools.extend(
-                get_toolchain(
-                    ["subagent"], include_mcp=include_mcp, warn_skipped_mcp=False
-                )
+            # In front: ipython's init() exposes only the functions of tools
+            # loaded before it.
+            selected_tools[:0] = get_toolchain(
+                ["subagent"], include_mcp=include_mcp, warn_skipped_mcp=False
             )
         if default_completion:
             # The lookup above already reported skipped MCP tools. Repeating the

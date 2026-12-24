@@ -7,8 +7,8 @@ artifacts before calling ``complete``. It also caps subagent concurrency at
 ``N``, below ``GPTME_SUBAGENT_MAX_CONCURRENT`` and bounded by the project's
 ``[subagent] max_concurrent`` (a project limit is a ceiling, never raised).
 
-The section is part of the startup prompt, so it applies to the conversation
-it was started in. Resuming a conversation keeps its saved prompt.
+The section is part of the startup prompt. A resumed conversation keeps its
+saved prompt, so there the section is added as a resume message.
 
 This is a harness policy, not an effort level: it works for every provider.
 Without a push, models rarely delegate on their own; a GPT-6.3 Astra run in
@@ -24,11 +24,13 @@ import logging
 import os
 from pathlib import Path
 
+from ..message import Message
+
 logger = logging.getLogger(__name__)
 
 DELEGATE_ENV = "GPTME_DELEGATE"
 MAX_CONCURRENT_ENV = "GPTME_SUBAGENT_MAX_CONCURRENT"
-# Prefix that identifies the delegation system-prompt section in a log.
+# Heading that identifies the delegation system-prompt section in a log.
 DELEGATION_HEADER = "# Delegation mode"
 DEFAULT_DELEGATE = 3
 MAX_DELEGATE = 16
@@ -173,7 +175,8 @@ def delegation_prompt(tool_names: set[str]) -> str | None:
         '"done" means. Use `subagent_parallel` with '
         f"`max_concurrent={n}`. Keep integration and final decisions yourself.\n"
         "- **Don't delegate** work that needs your full context or is quicker "
-        "to do directly than to brief.\n"
+        "to do directly than to brief. If you are told you are a subagent, do "
+        "the task yourself.\n"
         "- **Independent review before `complete`.** When you believe the work "
         "is done, spawn one reviewer subagent with fresh context. Its only job "
         "is to inspect the actual artifacts (run the program, look at "
@@ -184,85 +187,6 @@ def delegation_prompt(tool_names: set[str]) -> str | None:
         "`complete`. A builder reviewing its own output tends to confirm it "
         "works rather than notice what is off."
     )
-
-
-def _section_starts(content: str):
-    """Yield the index of each delegation section heading in ``content``.
-
-    A heading is the exact line ``# Delegation mode`` at the start or after a
-    blank line. A longer heading that merely begins with it (for example
-    ``# Delegation models``) is somebody's own prompt and is left alone.
-    """
-    idx = content.find(DELEGATION_HEADER)
-    while idx != -1:
-        end = idx + len(DELEGATION_HEADER)
-        at_line_start = idx == 0 or content[idx - 2 : idx] == "\n\n"
-        whole_line = end == len(content) or content[end] in "\r\n"
-        if at_line_start and whole_line:
-            yield idx
-        idx = content.find(DELEGATION_HEADER, idx + 1)
-
-
-def _has_delegation_section(content: str) -> bool:
-    """True when ``content`` carries the delegation section as its own block.
-
-    The section is appended last to the core prompt sections and then joined
-    with its neighbours into one system message, so it is usually *embedded*
-    in a larger message rather than being the whole content.
-    """
-    return next(_section_starts(content), None) is not None
-
-
-def strip_delegation_section(content: str) -> str:
-    """Remove the delegation section from a (possibly joined) prompt string.
-
-    The section runs until the next top-level section header (``# `` after a
-    blank line) or the end of the message. Only the section is removed; the
-    rest of the joined system prompt survives.
-    """
-    while (idx := next(_section_starts(content), None)) is not None:
-        end = content.find("\n\n# ", idx + len(DELEGATION_HEADER))
-        if end == -1:
-            content = content[:idx].rstrip()
-        else:
-            content = content[:idx] + content[end + 2 :]
-    return content
-
-
-def is_delegation_message(msg) -> bool:
-    """True when ``msg`` carries the delegation system-prompt section."""
-    content = msg.content if isinstance(msg.content, str) else ""
-    return msg.role == "system" and _has_delegation_section(content)
-
-
-def strip_delegation_messages(msgs: list) -> list:
-    """Drop delegation sections from a message list (forked subagent context).
-
-    A fork copies the parent's log verbatim, so the parent's delegation section
-    would otherwise tell the child to fan work out to subagents, recursion the
-    prompt itself forbids. The section is embedded in the joined startup
-    prompt, so it is excised from that message rather than the whole message
-    being dropped.
-
-    The leading system block and later *regenerated* prompts are touched.
-    ``/model`` and ``/tools load`` re-evaluate the prompt mid-conversation and
-    append it with a ``prompt_generation`` marker, so it carries the delegation
-    section again. Other later system messages are tool results, and one that
-    merely prints a ``# Delegation mode`` heading must reach the child intact.
-    """
-    out = []
-    in_prompt = True
-    for m in msgs:
-        if m.role != "system":
-            in_prompt = False
-        regenerated = m.role == "system" and "prompt_generation" in (m.metadata or {})
-        if (in_prompt or regenerated) and is_delegation_message(m):
-            stripped = strip_delegation_section(m.content)
-            if not stripped.strip():
-                continue
-            m = m.replace(content=stripped)
-        out.append(m)
-    return out
 
 
 def delegation_active() -> bool:
@@ -285,24 +209,32 @@ def delegate_tool_allowlist(spec: str | None) -> str | None:
     return f"{spec},subagent"
 
 
-def warn_if_unsteered(tools: list, resumed_log: Path | None) -> None:
-    """Warn when delegation was asked for but the model will not be steered.
+def resume_delegation(tools: list, resumed_log: Path | None) -> Message | None:
+    """The section to add to a resumed conversation that was not started with it.
 
     ``resumed_log`` is the log of an existing conversation, which keeps its saved
-    prompt: it has the section only if it was started with delegation.
+    prompt. Also warns when a tool restriction leaves delegation without its tool.
     """
     if not delegation_active():
-        return
-    if "subagent" not in {t.name for t in tools}:
+        return None
+    names = {t.name for t in tools}
+    if "subagent" not in names:
         logger.warning(
             "Delegation is off: your tool restriction (--tools, TOOL_ALLOWLIST or "
             "the resumed conversation's tools) leaves out the subagent tool."
         )
-    elif resumed_log and f"{DELEGATION_HEADER}\\n\\nDelegation is on" not in (
+        return None
+    if resumed_log is None or f"{DELEGATION_HEADER}\\n\\nDelegation is on" in (
         resumed_log.read_text(encoding="utf-8", errors="replace")
     ):
-        logger.warning(
-            "--delegate does not add its instructions to an existing conversation; "
-            "only the subagent tool and concurrency cap apply. Start a new "
-            "conversation to have the model steered to delegate."
-        )
+        return None
+    section = delegation_prompt(names)
+    if section is None:
+        return None
+    return Message(
+        "system",
+        section,
+        hide=True,
+        pinned=True,
+        metadata={"resume_key": "delegation"},
+    )

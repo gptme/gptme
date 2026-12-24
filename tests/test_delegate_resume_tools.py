@@ -120,18 +120,33 @@ def _run_cli(*args, **env):
     return " ".join(out.split())
 
 
-def test_cli_says_when_delegate_does_not_steer(tmp_path, monkeypatch):
+def test_resume_with_delegate_steers_the_model_once(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    no_steering = "--delegate does not add its"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+
+    def _sections(name):
+        log = tmp_path / "logs" / name / "conversation.jsonl"
+        return log.read_text(encoding="utf-8").count("Delegation is on, with up to")
 
     _run_cli("--name", "plain", "hello")
-    assert no_steering in _run_cli("--name", "plain", "--delegate", "again")
+    assert _sections("plain") == 0
+    _run_cli("--name", "plain", "--delegate", "again")
+    assert _sections("plain") == 1
+    _run_cli("--name", "plain", "--delegate", "once more")
+    assert _sections("plain") == 1
 
     # Started with delegation: the saved prompt has the instructions.
-    out = _run_cli("--name", "steered", "--delegate", "hello")
-    assert no_steering not in out
-    assert "Delegation is off" not in out
-    assert no_steering not in _run_cli("--name", "steered", "--delegate", "again")
+    _run_cli("--name", "steered", "--delegate", "hello")
+    _run_cli("--name", "steered", "--delegate", "again")
+    assert _sections("steered") == 1
+
+
+def test_delegated_functions_exist_in_ipython(tmp_path, monkeypatch):
+    """The section tells the model to call these, so they must be callable."""
+    pytest.importorskip("IPython")
+    monkeypatch.chdir(tmp_path)
+    out = _run_cli("--delegate", "/ipython print(subagent_parallel.__name__ * 2)")
+    assert "subagent_parallelsubagent_parallel" in out
 
 
 def test_cli_says_when_tool_allowlist_turns_delegation_off(tmp_path, monkeypatch):

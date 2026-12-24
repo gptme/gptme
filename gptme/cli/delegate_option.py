@@ -13,8 +13,8 @@ from ..util.delegate import (
     apply_delegate,
     delegate_tool_allowlist,
     parse_delegate,
+    resume_delegation,
     set_delegate,
-    warn_if_unsteered,
 )
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ __all__ = [
     "delegate_option",
     "delegate_tool_allowlist",
     "normalize_delegate_args",
-    "warn_if_unsteered",
+    "resume_delegation",
 ]
 
 

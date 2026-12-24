@@ -505,11 +505,9 @@ This file currently supports a few options:
   subagent inspect the artifacts before ``complete``. ``N`` is lowered to fit
   available memory (about 2 GiB per subagent). The limit is ``min(N,
   max_concurrent)`` when ``max_concurrent`` is set here, and an explicit
-  ``GPTME_SUBAGENT_MAX_CONCURRENT`` still wins over both. The section is part of
-  the startup prompt, so it applies to the conversation it was started in;
-  resuming keeps that conversation's saved prompt, and passing ``--delegate``
-  then warns that only the tool and limit apply. Subagents do not get the
-  section, so delegation does not recurse. The flag applies to that run only; an
+  ``GPTME_SUBAGENT_MAX_CONCURRENT`` still wins over both. On a resumed
+  conversation the section is added to its saved prompt. Subagents do the work
+  themselves, so delegation does not recurse. The flag applies to that run only; an
   exported ``GPTME_DELEGATE`` also reaches ``gptme`` commands the agent runs.
 
   ``drain_timeout`` (seconds, default ``0``) sets how long a non-interactive run

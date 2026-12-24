@@ -860,14 +860,7 @@ def _spawn_subagent(
     fork_messages = None
     if context_mode == "fork":
         if parent_log is not None:
-            # The parent's delegation section must not reach the child: a fork
-            # would otherwise be instructed to fan work out again, and the
-            # prompt's own no-recursion rule only covers freshly built prompts.
-            from ...util.delegate import strip_delegation_messages
-
-            fork_messages = strip_delegation_messages(
-                _without_in_flight_step(list(parent_log.log))
-            )
+            fork_messages = _without_in_flight_step(list(parent_log.log))
         else:
             logger.warning(
                 "context_mode='fork' set but no active LogManager found; "
