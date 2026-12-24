@@ -117,3 +117,30 @@ def held_by_another_process(logdir: Path) -> bool:
     except OSError:
         pass
     return True
+
+
+@contextmanager
+def hold_conversation(logdir: Path) -> Iterator[None]:
+    """Own the conversation without loading its log.
+
+    Managers of this process share the lock, so its readers and writers go on;
+    another process is refused until the last owner here is done.
+    """
+    from .manager import LogManager, _msvcrt, fcntl
+
+    if (
+        (fcntl is None and _msvcrt is None)
+        or not logdir.is_dir()
+        or "PYTEST_CURRENT_TEST" in os.environ  # as in LogManager.__init__
+    ):
+        yield
+        return
+    holder = LogManager.__new__(LogManager)
+    holder.logdir = logdir
+    holder._lock_pid = os.getpid()
+    with conversation_lifecycle_lock(logdir):
+        holder._open_lock()
+    try:
+        yield
+    finally:
+        holder._release_lock()

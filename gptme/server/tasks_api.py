@@ -649,8 +649,8 @@ def create_task_conversation(task: Task) -> str:
     messages.append(Message("user", task_prompt))
 
     # Create and write conversation
-    manager = LogManager(messages, logdir=logdir)
-    manager.write()
+    with LogManager(messages, logdir=logdir) as manager:
+        manager.write()
 
     # Save chat config
     chat_config.save()

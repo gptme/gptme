@@ -9,6 +9,7 @@ handlers in api_v2_sessions.py.
 
 import asyncio
 import atexit
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -34,6 +35,7 @@ from ..hooks import HookType, get_hooks, trigger_hook
 from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
+from ..logmanager.locking import hold_conversation
 from ..message import Message, MessageMetadata
 from ..prompt_queue import (
     append_steer_prompts,
@@ -1975,10 +1977,15 @@ def _start_acp_step_thread(
     # Propagate request-scoped ContextVars (model, config, tools) into the ACP
     # worker thread; hook/session vars are then set explicitly in that thread.
     ctx = contextvars.copy_context()
-    t = threading.Thread(
-        target=ctx.run, args=(_run_with_fresh_loaded_files, _run), daemon=True
-    )
-    t.start()
+    worker, release_writer = _pin_writer_worker(session, _run)
+    try:
+        t = threading.Thread(
+            target=ctx.run, args=(_run_with_fresh_loaded_files, worker), daemon=True
+        )
+        t.start()
+    except Exception:
+        release_writer()
+        raise
     return True
 
 
@@ -3869,7 +3876,25 @@ def _run_with_fresh_loaded_files(worker: "Callable[[], None]") -> None:
 def _pin_writer_worker(
     session: ConversationSession, target: "Callable[[], None]"
 ) -> tuple["Callable[[], None]", "Callable[[], None]"]:
-    """Pin a peer writer before thread dispatch, with an idempotent rollback."""
+    """Own the conversation for one worker, with an idempotent rollback.
+
+    Pins a peer writer and holds the conversation lock before thread dispatch,
+    so a terminal cannot open the conversation while the server works on it.
+    """
+    lock = contextlib.ExitStack()
+    if session.conversation_id:
+        try:
+            lock.enter_context(
+                hold_conversation(get_logs_dir() / session.conversation_id)
+            )
+        except (OSError, RuntimeError):
+            # Opened elsewhere since the request was admitted. The reservation
+            # is already made, so work on as before instead of leaving it stuck.
+            logger.warning(
+                "Working on %s without its lock",
+                session.conversation_id,
+                exc_info=True,
+            )
     pinned = session.retain_writer_worker()
 
     def release() -> None:
@@ -3877,6 +3902,7 @@ def _pin_writer_worker(
         if pinned:
             pinned = False
             session.release_writer_worker()
+        lock.close()
 
     def run() -> None:
         try:

@@ -4,9 +4,13 @@ Steps and tools load the log with ``lock=False``. Without a check, server and
 terminal both answer an unanswered turn, and both can run its tool call.
 """
 
+import gc
 import os
 import subprocess
 import sys
+import threading
+import time
+import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -164,3 +168,64 @@ def test_own_lock_and_short_probes_are_not_another_owner(
     with other_process(logdir):
         assert held_by_another_process(logdir)
     assert not held_by_another_process(logdir)
+
+
+def _can_open(logdir: Path) -> bool:
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}
+    process = subprocess.run(
+        [sys.executable, "-c", _OWN, str(logdir)],
+        input="",
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert process.returncode == 0 or "Another gptme instance" in process.stderr
+    return process.returncode == 0
+
+
+@pytest.mark.parametrize("content", ["hello", "/tokens"], ids=["message", "command"])
+def test_terminal_can_open_after_a_web_message(
+    client, conversation, monkeypatch, content
+) -> None:
+    url, logdir, _ = conversation
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    response = client.post(url, json={"role": "user", "content": content})
+    assert response.status_code == 200
+    assert _can_open(logdir)
+
+
+def test_terminal_is_refused_only_while_the_server_works(
+    client, conversation, monkeypatch
+) -> None:
+    url, logdir, session_id = conversation
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    working, finish = threading.Event(), threading.Event()
+
+    def step(**kwargs) -> None:
+        SessionManager.add_event("shared", {"type": "generation_progress"})
+        working.set()
+        assert finish.wait(30)
+
+    with patch("gptme.server.session_step.step", side_effect=step):
+        body = {"session_id": session_id, "model": "local/test"}
+        try:
+            assert client.post(f"{url}/step", json=body).status_code == 200
+            assert working.wait(10)
+            assert not _can_open(logdir)
+        finally:
+            finish.set()
+        deadline = time.monotonic() + 10
+        while not (opened := _can_open(logdir)) and time.monotonic() < deadline:
+            time.sleep(0.05)
+    assert opened
+
+
+def test_unlocking_at_exit_does_not_keep_managers_alive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    with LogManager.preserve_current():
+        manager = weakref.ref(LogManager(logdir=tmp_path / "conversation"))
+    gc.collect()
+    assert manager() is None
