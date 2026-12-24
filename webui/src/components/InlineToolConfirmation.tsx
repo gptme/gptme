@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import type { PendingTool } from '@/stores/conversations';
+import type { ExecutingTool, PendingTool } from '@/stores/conversations';
 import {
   Loader2,
   Play,
@@ -42,6 +42,8 @@ function escapeInvisibleChars(text: string, keepNewlines = false): string {
 
 interface InlineToolConfirmationProps {
   pendingTool$: Observable<PendingTool | null>;
+  /** Set on tool_executing: proof that an approved tool left the pending state. */
+  executingTool$?: Observable<ExecutingTool | null>;
   onConfirm: () => Promise<void>;
   onEdit: (content: string) => Promise<void>;
   onSkip: () => Promise<void>;
@@ -54,6 +56,7 @@ interface InlineToolConfirmationProps {
 
 export function InlineToolConfirmation({
   pendingTool$,
+  executingTool$,
   onConfirm,
   onEdit,
   onSkip,
@@ -70,12 +73,15 @@ export function InlineToolConfirmation({
   const [customCount, setCustomCount] = useState(10);
   const [showCustomInput, setShowCustomInput] = useState(false);
   const pendingTool = use$(pendingTool$);
+  const executingToolId = use$(() => executingTool$?.get()?.id ?? null);
 
   // Use a ref to track pending requests synchronously (prevents render-time race conditions)
   const isConfirmingRef = React.useRef(false);
   // Track which tool was being confirmed so reconnect restoring the same tool doesn't
   // prematurely clear the lock (Greptile: "Reconnect releases confirmation lock").
   const confirmedToolId = React.useRef<string | null>(null);
+  // Skip has no tool_executing event, so a null releases its lock at once.
+  const isSkipLockRef = React.useRef(false);
   // The tool whose content the editor was last reset to. Reconnect and
   // tool_state snapshots re-deliver the same pending tool (often after a
   // transient null); comparing against this, not only confirmedToolId, keeps
@@ -98,6 +104,7 @@ export function InlineToolConfirmation({
     lockTokenRef.current += 1;
     isConfirmingRef.current = false;
     confirmedToolId.current = null;
+    isSkipLockRef.current = false;
     setConfirmLoading(false);
     setIsConfirmed(false);
   }, []);
@@ -150,10 +157,13 @@ export function InlineToolConfirmation({
       // else: same tool restored while its confirmation is outstanding — keep the
       // lock so it cannot be submitted twice.
     } else {
-      // pendingTool became null — tool_executing SSE arrived, canonical release point.
-      releaseLock();
+      // A reconnect can null the pending tool briefly and restore it (#6887), so
+      // an approval stays locked until that tool is seen executing. A new tool
+      // id or the safety timeout also ends the lock.
+      const approvedId = isSkipLockRef.current ? null : confirmedToolId.current;
+      if (approvedId === null || approvedId === executingToolId) releaseLock();
     }
-  }, [pendingTool, releaseLock]);
+  }, [pendingTool, executingToolId, releaseLock]);
 
   const handleConfirm = React.useCallback(async () => {
     // Check synchronously before any async work (prevents render-time race)
@@ -236,6 +246,7 @@ export function InlineToolConfirmation({
     isConfirmingRef.current = true;
     const requestedId = pendingTool?.id ?? null;
     confirmedToolId.current = requestedId;
+    isSkipLockRef.current = true;
     const token = ++lockTokenRef.current;
     setConfirmLoading(true);
     try {

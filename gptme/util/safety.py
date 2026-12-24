@@ -380,7 +380,7 @@ def _score_segment(text: str, index: int) -> SegmentScore:
     # Deduplicate full-match phrases while preserving order
     seen: set[str] = set()
     for m in hedging_iter:
-        phrase = m.group(0).strip().lower()
+        phrase = m.group(0).strip().lower().replace("’", "'")
         if phrase and phrase not in seen:
             seen.add(phrase)
             seg.hedging_phrases.append(phrase)

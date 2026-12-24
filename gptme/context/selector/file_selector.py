@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from ...message import Message
+from ...util import resolve_path
 from ...util.git_cmd import GIT_CMD
 from .base import check_cap
 from .file_config import FileSelectorConfig
@@ -43,17 +44,26 @@ def get_workspace_files(workspace: Path) -> list[Path]:
         files = [
             f
             for f in workspace.rglob("*")
-            if f.is_file() and not any(p.startswith(".") for p in f.parts)
+            if f.is_file()
+            and not any(p.startswith(".") for p in f.relative_to(workspace).parts)
         ]
-    root = workspace.resolve()
+    try:
+        root = workspace.resolve()
+    except (OSError, RuntimeError):
+        return []
     resolved_files: dict[Path, None] = {}
     for file in files:
         try:
             resolved = file.resolve()
-            # Automatic discovery must not read external symlink targets.
+            # Automatic discovery must not follow symlinks at any component:
+            # a leaf link or a swapped-in parent-directory link can point at
+            # an ignored file inside the workspace. A link-free path resolves
+            # to itself under the resolved root.
+            if resolved != root / file.relative_to(workspace):
+                continue
             if resolved.is_relative_to(root) and resolved.is_file():
                 resolved_files[resolved] = None
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             # A broken or looping link must not abort selection for other files.
             continue
     return list(resolved_files)
@@ -98,7 +108,10 @@ def get_git_status_files(workspace: Path) -> dict[Path, str]:
             filepath = entry[3:]
             if "R" in status_code or "C" in status_code:
                 next(entries, None)
-            path = (root / filepath).resolve()
+            try:
+                path = resolve_path(root / filepath)
+            except OSError:
+                continue  # e.g. a looping symlink; keep the rest of the status
 
             # Determine status priority. Unmerged (UU/AA/DD/AU/UA/DU/UD),
             # intent-to-add (" A") and typechange (" T") entries are active work
