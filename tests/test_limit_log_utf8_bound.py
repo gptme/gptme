@@ -114,7 +114,9 @@ def test_limit_log_counts_tokens_linearly():
     from gptme.util.tokens import get_tokenizer
     from gptme.util.tokens import len_tokens as real_len_tokens
 
-    model = get_model("anthropic/claude-sonnet-4-20250514")
+    model = dataclasses.replace(
+        get_model("anthropic/claude-sonnet-4-20250514"), context=200_000
+    )
     # ~100k tokens (~300 KB UTF-8): exceeds the 200k-context UTF-8 byte bound
     # (~190 KB) while still fitting comfortably within the token limit.
     log = [Message("system", "System instructions. " * 200, pinned=True)]
@@ -141,6 +143,7 @@ def test_limit_log_counts_tokens_linearly():
         result = reduce_mod.limit_log(log)
 
     assert [id(m) for m in result] == [id(m) for m in log]
+    assert counted_messages > 0, "log too small: the exact count never ran"
     # Every message should be counted at most once (initial system + tail).
     assert counted_messages <= len(log), (
         f"Expected O(N) token counts (<= {len(log)}), got {counted_messages}"
