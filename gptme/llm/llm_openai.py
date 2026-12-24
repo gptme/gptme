@@ -1193,6 +1193,9 @@ def _handle_openai_transient_error(
                     # or gateway (e.g. the gptme.ai LLM gateway). Non-transient:
                     # the account/key needs a top-up or switch, retrying will not
                     # help. See: https://github.com/gptme/gptme-cloud/issues/61
+                    from .recovery import restore_provider_reason  # fmt: skip
+
+                    restore_provider_reason(e)  # str(e) can be just the code
                     logger.warning(
                         "402 payment required — the provider or gateway reports "
                         "the account is out of credits. Top up or switch the API "

@@ -2102,7 +2102,9 @@ class TestOpenAIRetryLogic:
         )
 
     @staticmethod
-    def _warnings_for(caplog, status: int, message: str) -> list[str]:
+    def _warnings_for(
+        caplog, status: int, message: str, text: str | None = None
+    ) -> list[str]:
         import httpx
         from openai import APIStatusError
 
@@ -2110,9 +2112,9 @@ class TestOpenAIRetryLogic:
 
         response = httpx.Response(status, request=httpx.Request("POST", "http://x"))
         error = APIStatusError(
-            f"Error code: {status} - {message}",
+            text or f"Error code: {status} - {message}",
             response=response,
-            body={"message": message},
+            body={"detail" if text else "message": message},
         )
         with caplog.at_level("WARNING"), pytest.raises(APIStatusError):
             _handle_openai_transient_error(
@@ -2125,6 +2127,13 @@ class TestOpenAIRetryLogic:
         (warning,) = self._warnings_for(caplog, 402, reason)
         assert warning.count(reason) == 1
         assert "{" not in warning
+
+    def test_out_of_credits_reason_only_in_the_body(self, caplog):
+        """openai 3 leaves just the code in the text for some body shapes."""
+        (warning,) = self._warnings_for(
+            caplog, 402, "Insufficient credits", text="Error code: 402"
+        )
+        assert "Insufficient credits" in warning
 
     @pytest.mark.parametrize(
         "message",

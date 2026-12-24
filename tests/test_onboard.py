@@ -398,3 +398,20 @@ class TestServersWithoutKey:
         assert _test_provider("local")[0]
         assert not _test_provider("nokey")[0]
         assert _get_default_model("vllm") == "vllm/my-model"
+
+
+def test_broken_config_does_not_stop_a_provider_with_a_key(monkeypatch):
+    """Setup must get as far as offering to replace the broken file."""
+
+    def broken():
+        raise ValueError("invalid TOML")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test1234567890abcdef")
+    monkeypatch.setattr("gptme.config.get_config", broken)
+    monkeypatch.setattr("gptme.cli.onboard.get_config", broken)
+    with patch("gptme.llm.validate.validate_api_key_status") as validate:
+        from gptme.llm.validate import ApiKeyValidationStatus
+
+        validate.return_value = (ApiKeyValidationStatus.UNSUPPORTED, "")
+        assert _test_provider("openai")[0]
+    assert _get_default_model("openai").startswith("openai/")

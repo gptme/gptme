@@ -136,6 +136,7 @@ def _detect_providers() -> dict[str, tuple[bool, str | None]]:
 def _test_provider(provider: str) -> tuple[bool, str]:
     """Test if a provider is working (checks env vars and config file)."""
     from ..llm import PROVIDER_API_KEYS, list_available_providers
+    from ..llm.models import PROVIDERS
     from ..llm.models.listing import get_configured_servers
     from ..llm.validate import (
         OAUTH_PROVIDERS,
@@ -143,7 +144,11 @@ def _test_provider(provider: str) -> tuple[bool, str]:
         validate_api_key_status,
     )
 
-    if provider in get_configured_servers():
+    # Only these can be such a server. Reading the config for the others would stop
+    # setup on a broken file, before it offers to replace it.
+    if (
+        provider == "local" or provider not in PROVIDERS
+    ) and provider in get_configured_servers():
         return True, "Server address found (not contacted during onboarding)"
 
     if provider in OAUTH_PROVIDERS:
@@ -242,9 +247,10 @@ def _get_default_model(provider: str) -> str:
             return f"{provider}/{rec}"
         except ValueError:
             pass
-    for custom in get_config().user.providers:
-        if custom.name == provider and custom.default_model:
-            return f"{provider}/{custom.default_model}"
+    else:
+        for custom in get_config().user.providers:
+            if custom.name == provider and custom.default_model:
+                return f"{provider}/{custom.default_model}"
     # Fallback: first model in the static MODELS dict, if any.
     # MODELS keys are Literal types; cast provider str to avoid the mypy overload mismatch.
     provider_models = list(MODELS.get(cast("BuiltinProvider", provider), {}).keys())
