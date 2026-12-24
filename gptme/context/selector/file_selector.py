@@ -46,15 +46,23 @@ def get_workspace_files(workspace: Path) -> list[Path]:
             for f in workspace.rglob("*")
             if f.is_file() and not any(p.startswith(".") for p in f.parts)
         ]
-    root = workspace.resolve()
+    try:
+        root = workspace.resolve()
+    except (OSError, RuntimeError):
+        return []
     resolved_files: dict[Path, None] = {}
     for file in files:
         try:
             resolved = file.resolve()
-            # Automatic discovery must not read external symlink targets.
+            # Automatic discovery must not follow symlinks at any component:
+            # a leaf link or a swapped-in parent-directory link can point at
+            # an ignored file inside the workspace. A link-free path resolves
+            # to itself under the resolved root.
+            if resolved != root / file.relative_to(workspace):
+                continue
             if resolved.is_relative_to(root) and resolved.is_file():
                 resolved_files[resolved] = None
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             # A broken or looping link must not abort selection for other files.
             continue
     return list(resolved_files)
