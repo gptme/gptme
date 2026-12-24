@@ -34,7 +34,12 @@ def detect_install_environment() -> str:
 
 def _runs_from_uv_cache() -> bool:
     """Whether gptme was started with `uvx`, so there is no installed tool to change."""
-    return "archive-v" in sys.prefix
+    # uv marks its cache with CACHEDIR.TAG and keeps each environment in archive-v0/<id>.
+    archive = Path(sys.prefix).parent
+    return (
+        archive.name.startswith("archive-v")
+        and (archive.parent / "CACHEDIR.TAG").exists()
+    )
 
 
 def _uvx_package(*extras: str) -> str:

@@ -40,6 +40,21 @@ def test_a_python_from_uv_is_not_an_installed_tool(monkeypatch, tmp_path):
     assert detect_install_environment() == "system"
 
 
+@pytest.mark.parametrize("folder", ["archive-viewer/.venv", "archive-v2/.venv"])
+def test_a_project_named_like_uvs_cache_is_not_uvx(monkeypatch, tmp_path, folder):
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / folder))
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+    assert detect_install_environment() == "venv"
+
+
+@pytest.fixture
+def run_with_uvx(monkeypatch, tmp_path):
+    """Pretend that gptme was started with uvx, from uv's cache."""
+    (tmp_path / "CACHEDIR.TAG").touch()
+    prefix = tmp_path / "archive-v0" / "t1SHSaYywpxfisTy"
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+
+
 @pytest.fixture
 def installed_with(monkeypatch, tmp_path):
     """Pretend that gptme was installed with pipx, uv, pip in a venv, or pip."""
@@ -207,9 +222,8 @@ def test_upgrade_with_uv_gets_past_a_pinned_version(installed_with, specifier, c
     assert get_upgrade_command() == command
 
 
-def test_commands_when_run_with_uvx(monkeypatch):
+def test_commands_when_run_with_uvx(run_with_uvx, monkeypatch):
     """uvx runs from uv's cache: there is no installed tool to upgrade or add to."""
-    monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
     monkeypatch.setattr("gptme.info.get_complete_extras", list)
     assert get_upgrade_command() == "uvx gptme@latest"
     assert get_extras_install_command("server") == 'uvx --from "gptme[server]" gptme'
@@ -221,9 +235,8 @@ def test_commands_when_run_with_uvx(monkeypatch):
     assert start.startswith('uvx --from "gptme[browser]" gptme  #')
 
 
-def test_uvx_commands_keep_the_extras_in_use(monkeypatch):
+def test_uvx_commands_keep_the_extras_in_use(run_with_uvx, monkeypatch):
     """`uvx --from` starts from nothing: an extra that isn't named is gone."""
-    monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
     monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["server", "tui"])
     assert (
         get_extras_install_command("browser")
