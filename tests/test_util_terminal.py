@@ -283,6 +283,8 @@ def test_collapse_progress_keeps_a_message_between_repaints():
         "Rebasing (1/2)\rRebasing (2/2)\rdone\n",  # a few repaints
         "a,b\r" + "".join(f"{i},{i}%\r" for i in range(10)),  # percent column
         "".join(f"12:00:{i:02} 12:01:{i:02}\r" for i in range(10)),  # two stamps
+        "\rone\rtwo\rthree\rfour\rfive\n",  # leading CR
+        "a\r\r \r\r\rb",  # empty and blank rows
         "",
     ],
 )

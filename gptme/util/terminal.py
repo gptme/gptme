@@ -88,7 +88,8 @@ def collapse_progress(text: str) -> str:
             ):
                 run = [f"[{len(run) - 1} progress updates omitted] {run[-1].strip()}"]
             kept.extend(run)
-        lines[i] = "\r".join(kept) + end
+        if len(kept) < len(frames):  # otherwise keep the line byte for byte
+            lines[i] = "\r".join(kept) + end
     return "\n".join(lines)
 
 
