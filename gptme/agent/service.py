@@ -144,7 +144,8 @@ class SystemdManager(ServiceManager):
         if env:
             env_lines = "\n".join(f"Environment={k}={v}" for k, v in env.items())
 
-        # Service file content
+        # Service file content. The template's run script stops a session itself
+        # after 50 minutes and records it; systemd must not kill it before that.
         service_content = f"""[Unit]
 Description=gptme agent: {name}
 After=network.target
