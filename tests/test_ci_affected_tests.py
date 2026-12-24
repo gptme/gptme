@@ -54,6 +54,13 @@ def test_two_import_hops_are_selected_three_are_not(repo: Path) -> None:
     assert "tests/test_b.py: imports gptme.pkg.b, which imports gptme.pkg.a" in reasons
 
 
+def test_changed_package_init_counts_for_every_import_below_it(repo: Path) -> None:
+    # test_c.py reaches gptme/pkg/__init__.py only through gptme.c -> gptme.pkg.b.
+    selected, reasons = cat.select(["gptme/pkg/__init__.py"], repo)
+    assert selected == ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
+    assert "tests/test_c.py: imports gptme.c, which imports gptme.pkg" in reasons
+
+
 def test_changed_test_file_is_selected(repo: Path) -> None:
     selected, _ = cat.select(["tests/test_other.py"], repo)
     assert selected == ["tests/test_other.py"]

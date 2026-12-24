@@ -183,6 +183,13 @@ def select(
             why[test] = reason
 
     changed_mods = sorted({m for p in changed if (m := module_name(p))})
+    # Python runs a package's __init__.py for every import below the package, so a
+    # changed one counts as imported there. Doing this for unchanged packages too
+    # would add every user of gptme.tools.* to any module gptme/tools/__init__.py loads.
+    for path in changed:
+        if path.endswith("/__init__.py") and (pkg := module_name(path)):
+            below = [m for m in importers if m.startswith(f"{pkg}.")]
+            importers[pkg].update(*(importers[m] for m in below))
     for mod in changed_mods:
         for f in sorted(importers.get(mod, ())):
             if mod in helpers.values() and f.rsplit("/", 1)[-1] in FULL_RUN_BASENAMES:

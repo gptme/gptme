@@ -150,6 +150,8 @@ jobs:
             - 'pyproject.toml'
             - 'Makefile'
             - '.github/workflows/test.yml'
+            # Splits the tests of the no-extras job (gptme/gptme#7030).
+            - 'scripts/ci_shard_tests.py'
           # Slow server/shell tests otherwise first run in the merge queue
           # (gptme/gptme#5837: #5785 broke three there).
           server-shell:
