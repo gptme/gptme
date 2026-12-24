@@ -654,6 +654,8 @@ class ShellSession:
         self._restart_notice = None
         self._restarting = False
         self._starting = False
+        # Set when a replacement shell could not be started during a call.
+        self._restart_failed = False
         self._closed = False
         self._prior_jobs: dict[int, int] = {}
         self._prior_pgids: set[int] = set()
@@ -1002,7 +1004,8 @@ class ShellSession:
         )
         res_code: int | None = None
         res_stdout, res_stderr = "", ""
-        for cmd in commands:
+        self._restart_failed = False
+        for i, cmd in enumerate(commands):
             res_cur = self._run(
                 cmd,
                 output=output,
@@ -1018,6 +1021,11 @@ class ShellSession:
                 # (-124) now keeps bash alive (or restores from the snapshot
                 # on the stuck-bash fallback), so do not wipe a verified cwd.
                 self._invalidate_cwd()
+            if self._restart_failed and not self._closed and i + 1 < len(commands):
+                # Running on would raise, and lose the output collected so far.
+                # A closed session still raises: that is a cancellation.
+                res_stderr += "\n[gptme] The remaining commands were not run.\n"
+                res_code = res_code or -1
             if res_code != 0:
                 break
         # Trim presentation-only blank lines after concatenation: each command's
@@ -1705,7 +1713,7 @@ class ShellSession:
                             "Shell output cap (%d MiB) exceeded; killing process",
                             int(cap_mib),
                         )
-                        self._terminate_process()
+                        self._terminate_process(after_exit=True)
                         stop_event.set()
                         return (
                             -125,
@@ -1791,7 +1799,7 @@ class ShellSession:
                                     " killing process",
                                     int(cap_mib),
                                 )
-                                self._terminate_process()
+                                self._terminate_process(after_exit=True)
                                 stop_event.set()
                                 return (
                                     -125,
@@ -1820,7 +1828,7 @@ class ShellSession:
                                 "Shell output cap (%d MiB) exceeded; killing process",
                                 int(cap_mib),
                             )
-                            self._terminate_process()
+                            self._terminate_process(after_exit=True)
                             stop_event.set()
                             return (
                                 -125,
@@ -1848,7 +1856,7 @@ class ShellSession:
                             "Shell output cap (%d MiB) exceeded; killing process",
                             int(cap_mib),
                         )
-                        self._terminate_process()
+                        self._terminate_process(after_exit=True)
                         stop_event.set()
                         return (
                             -125,
@@ -1876,7 +1884,7 @@ class ShellSession:
                                 "Shell output cap (%d MiB) exceeded; killing process",
                                 int(cap_mib),
                             )
-                            self._terminate_process()
+                            self._terminate_process(after_exit=True)
                             stop_event.set()
                             return (
                                 -125,
@@ -1924,7 +1932,7 @@ class ShellSession:
                             "Shell output cap (%d MiB) exceeded; killing process",
                             int(cap_mib),
                         )
-                        self._terminate_process()
+                        self._terminate_process(after_exit=True)
                         stop_event.set()
                         return (
                             -125,
@@ -2476,6 +2484,7 @@ class ShellSession:
             if cause:
                 stderr.append(f"\n[gptme] {cause}")
             stderr.append(f"\n[gptme] A fresh shell could not be started: {e}\n")
+            self._restart_failed = True
             return False
         return True
 
@@ -2601,11 +2610,16 @@ class ShellSession:
             trim_blank_lines("".join(stderr)),
         )
 
-    def _terminate_process(self, *, process_group: bool = True) -> None:
-        """Terminate the shell process, platform-aware."""
+    def _terminate_process(
+        self, *, process_group: bool = True, after_exit: bool = False
+    ) -> None:
+        """Terminate the shell process, platform-aware.
+
+        ``after_exit``: on Windows, also kill what an exited shell left running.
+        """
         try:
             if _is_windows and process_group:  # pragma: no cover - Windows only
-                kill_process_tree(self.process)
+                kill_process_tree(self.process, after_exit=after_exit)
                 self.process.wait(timeout=1.0)
             elif not process_group:
                 self.process.terminate()

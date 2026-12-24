@@ -3432,6 +3432,26 @@ def test_shell_exit_keeps_cause_when_restart_fails():
 
 
 @pytest.mark.timeout(30)
+def test_split_commands_keep_output_when_restart_after_exit_0_fails():
+    """``exit`` returns 0, but no further command can run without a shell."""
+    from unittest.mock import patch
+
+    from gptme.tools.shell import ShellSession
+
+    shell = ShellSession()
+    try:
+        with patch.object(
+            shell, "_start_replacement", side_effect=FileNotFoundError("no bash")
+        ):
+            rc, stdout, stderr = shell.run("echo before\nexit\necho after")
+        assert (rc, stdout) == (-1, "before")
+        assert "A fresh shell could not be started: no bash" in stderr
+        assert "The remaining commands were not run" in stderr
+    finally:
+        shell.close()
+
+
+@pytest.mark.timeout(30)
 def test_windows_producer_stops_when_readable_after_stop(monkeypatch):
     """A continuously readable pipe must not keep the producer alive.
 
