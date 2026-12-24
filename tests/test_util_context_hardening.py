@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 import threading
@@ -243,6 +244,32 @@ class TestResourceToCodeblockLongProse:
         )
         assert result is not None
         assert "hello world" in result
+
+    def test_overlong_url_token_is_still_tried_as_url(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        # A signed S3 link's last component (obj + query) exceeds NAME_MAX, so
+        # exists() raises ENAMETOOLONG on Python 3.11-3.13 (3.14+ swallows it,
+        # so emulate the older behaviour here). The token is not a path, but it
+        # is a URL and must still reach the URL fetch.
+        url = "https://bucket.s3.amazonaws.com/obj?X-Amz-Signature=" + "a" * 300
+        real_exists = Path.exists
+
+        def exists_or_enametoolong(self: Path) -> bool:
+            if len(self.name.encode()) > 255:
+                raise OSError(errno.ENAMETOOLONG, "File name too long", str(self))
+            return real_exists(self)
+
+        monkeypatch.setattr(Path, "exists", exists_or_enametoolong)
+        monkeypatch.setattr(
+            "gptme.util.context.has_tool", lambda name: name == "browser"
+        )
+        monkeypatch.setattr("gptme.tools.browser.read_url", lambda _url: "remote body")
+        result = _resource_to_codeblock(
+            f"please read {url} for me", confirmed_urls=[url], literal_path=False
+        )
+        assert result is not None
+        assert "remote body" in result
 
 
 class TestIncludePathsLongToken:

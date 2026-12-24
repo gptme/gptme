@@ -1519,9 +1519,10 @@ def _resource_to_codeblock(
             logger.warning("Skipping unreadable file: %s", word)
             continue
         except OSError as oserr:
-            if oserr.errno == errno.ENAMETOOLONG:
-                continue
-            raise
+            # An overlong token can only fail as a path; it may still be a URL
+            # (e.g. a signed link whose query component exceeds NAME_MAX).
+            if oserr.errno != errno.ENAMETOOLONG:
+                raise
         try:
             p = urllib.parse.urlparse(word)
             if p.scheme and p.netloc:
