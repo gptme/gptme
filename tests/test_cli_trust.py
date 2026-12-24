@@ -1,5 +1,6 @@
 """``gptme-util trust``: a "yes" to a project's gptme.toml can be taken back."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -79,3 +80,28 @@ def test_revoke_reports_a_failed_save(project, monkeypatch):
     result = _run("revoke", str(project))
     assert result.exit_code == 1
     assert "may still be approved" in result.output
+
+
+def test_revoke_names_a_parent_that_is_still_approved(project):
+    sub = project / "sub"
+    for path in (project, sub):
+        assert trust._record("sha256:x", approved=True, workspace=path)
+    result = _run("revoke", str(sub))
+    assert result.exit_code == 0
+    assert f"{project} is still approved" in result.output
+    assert trust.approved_workspaces() == [str(project)]
+    assert "still approved" not in _run("revoke", str(project)).output
+
+
+def test_prompt_names_the_directory_to_revoke(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    # The approval belongs to the repository root, also when started below it.
+    root = tmp_path / ("long-name-" * 12) / "my repo"
+    (root / "sub").mkdir(parents=True)
+    monkeypatch.chdir(root / "sub")
+    monkeypatch.setattr("builtins.input", lambda: "n")
+    assert not trust._prompt_user(["echo hi"], root)
+    quote = '"' if os.name == "nt" else "'"
+    command = f"gptme-util trust revoke {quote}{root}{quote}"
+    assert command in capsys.readouterr().err

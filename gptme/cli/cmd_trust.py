@@ -37,9 +37,14 @@ def trust_revoke(directory: Path) -> None:
     running keeps the settings it started with, such as environment variables,
     plugins and MCP servers. End it if you no longer trust the project.
     """
-    from ..config.trust import revoke_approvals, sanitize_for_prompt
+    from ..config.trust import (
+        approved_workspaces,
+        revoke_approvals,
+        sanitize_for_prompt,
+    )
 
-    shown = sanitize_for_prompt(str(path_with_tilde(directory.resolve())))
+    directory = directory.resolve()
+    shown = sanitize_for_prompt(str(path_with_tilde(directory)))
     revoked, saved = revoke_approvals(directory)
     if not revoked:
         click.echo(f"Nothing is approved for {shown}")
@@ -49,3 +54,8 @@ def trust_revoke(directory: Path) -> None:
         click.echo(f"❌ Could not save this; {shown} may still be approved", err=True)
         sys.exit(1)
     click.echo(f"✅ {shown} is no longer approved; gptme will ask again")
+    # A repository's approvals can be split between its root and a subdirectory.
+    for workspace in map(Path, approved_workspaces()):
+        if workspace in directory.parents:
+            parent = sanitize_for_prompt(str(path_with_tilde(workspace)))
+            click.echo(f"⚠ Its parent directory {parent} is still approved")

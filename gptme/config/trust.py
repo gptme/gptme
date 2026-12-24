@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import stat
 import sys
 import threading
@@ -673,10 +674,19 @@ def _prompt_user(
             border_style="yellow",
         )
     )
+    if workspace:
+        # Name the directory: the approval may belong to a parent of the cwd.
+        # Not wrapped, so the command can be copied.
+        path = _workspace_key(workspace)
+        quoted = f'"{path}"' if os.name == "nt" else shlex.quote(path)
+        console.print(
+            Text(f"Undo later: gptme-util trust revoke {sanitize_for_prompt(quoted)}"),
+            style="dim",
+            soft_wrap=True,
+        )
     console.print(
         "[bold]Trust and run these commands?[/bold] "
-        "([green]y[/green]es / [red]N[/red]o, stored per workspace, "
-        "undo with `gptme-util trust revoke`): ",
+        "([green]y[/green]es / [red]N[/red]o, stored per workspace): ",
         end="",
     )
 
