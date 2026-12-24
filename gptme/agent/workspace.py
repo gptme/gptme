@@ -250,10 +250,10 @@ def create_workspace_from_template(
             # The fork script copies out of the clone, so the clone is left over
             # after a successful run too.
             shutil.rmtree(temp_dir, ignore_errors=True)
-        elif not _success and path.exists():
-            # If move already happened but subsequent steps failed, clean up the
-            # partially-created workspace so callers can retry without hitting
-            # "Destination path already exists".
+        if not _success and path.exists():
+            # If a step failed after something was written to the destination,
+            # clean up the partially-created workspace so callers can retry
+            # without hitting "Destination path already exists".
             shutil.rmtree(path, ignore_errors=True)
 
 

@@ -152,6 +152,7 @@ def test_create_workspace_leaves_no_clone_behind(
     if exit_code:
         with pytest.raises(WorkspaceError, match="Fork command failed"):
             create()
+        assert not dest.exists(), "a retry would fail on the half-made workspace"
     else:
         assert create() == dest
         assert (dest / "NAME").read_text() == "test-agent\n"
