@@ -2541,8 +2541,8 @@ export class ApiClient {
           replaceMessageByTimestamp(conversationId, message.timestamp!, {
             ...attachedMessage,
             _status: 'failed',
-            _error:
-              'Message could not be saved. Use Retry; uncertain saves require refreshing history first.',
+            // The message row adds what to do: Retry, or check the history first.
+            _error: 'Message could not be saved',
             _retry: {
               persistence: rejected ? 'rejected' : 'unknown',
               options: {
