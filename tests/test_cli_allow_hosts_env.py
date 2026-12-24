@@ -22,6 +22,13 @@ class _Stop(Exception):
         ("docs.example.com", [], ["docs.example.com"]),
         (None, ["--allow-hosts", ""], []),
         ("", ["--allow-hosts", "docs.example.com"], ["docs.example.com"]),
+        # A resolved value always wins over the environment.
+        ("docs.example.com", ["--allow-hosts", ""], []),
+        (
+            "other.example.com",
+            ["--allow-hosts", "docs.example.com"],
+            ["docs.example.com"],
+        ),
     ],
 )
 def test_allow_hosts_from_env(

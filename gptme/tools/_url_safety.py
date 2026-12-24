@@ -62,8 +62,10 @@ def allow_hosts_from_cli(value: str | None) -> list[str] | None:
 
     click reads an empty environment variable as "not set" and passes ``None``.
     Look again, so that an empty ``GPTME_ALLOW_HOSTS`` blocks every host like
-    ``--allow-hosts ""`` does, instead of lifting the restriction. Only for the
-    CLI: sessions in a server must not read a process-level value.
+    ``--allow-hosts ""`` does, instead of lifting the restriction. Any value click
+    did resolve (flag or non-empty variable) is used as is and never replaced by
+    the environment. Call this only from the CLI entry point: server sessions
+    take their allowlist from their own config, not from the process environment.
     """
     if value is None:
         value = os.environ.get("GPTME_ALLOW_HOSTS")
