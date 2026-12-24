@@ -42,6 +42,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -420,10 +421,10 @@ def determine_action_type(command: str, model: str) -> str:
     )
 
     answer = first_assistant_message(result.stdout).lower()
-    # a reasoning model may name both before it answers, so the last one counts
-    if answer.rfind("make_changes") > answer.rfind("respond"):
-        return "make_changes"
-    return "respond"
+    # A reasoning model may name both before it answers, so the last one counts.
+    # Whole words only: a reason after the answer may say "corresponding".
+    named = re.findall(r"\b(?:make_changes|respond)\b", answer)
+    return named[-1] if named else "respond"
 
 
 def first_assistant_message(output: str) -> str:

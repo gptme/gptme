@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,8 @@ def _jsonl(*messages: tuple[str, str]) -> str:
         ("respond", "respond"),
         ("make_changes", "make_changes"),
         ("<thinking>make_changes or respond?</thinking>\nrespond", "respond"),
+        ("make_changes (update the corresponding tests)", "make_changes"),
+        ("I am not sure", "respond"),
     ],
 )
 def test_action_type_comes_from_the_reply_not_the_prompt(
@@ -41,6 +44,49 @@ def test_action_type_comes_from_the_reply_not_the_prompt(
     )
 
     assert github_bot.determine_action_type("What is this?", "m") == expected
+
+
+def test_reply_is_posted_from_outside_the_workspace(monkeypatch, tmp_path):
+    context_dir = tmp_path / "context"
+    workspace = tmp_path / "workspace"
+    context_dir.mkdir()
+    workspace.mkdir()
+    # an earlier version of the bot committed its reply
+    stale = workspace / "response.md"
+    stale.write_text("old answer")
+    posted: list[str] = []
+
+    def fake_gptme(cmd, cwd, **_kwargs):
+        assert Path(cwd) == workspace
+        path = re.search(r"Write the response to '(.+?)'", cmd[-1])
+        assert path is not None
+        (Path(cwd) / path[1]).write_text("new answer")
+        return SimpleNamespace(returncode=0)
+
+    def fake_run_command(cmd, **_kwargs):
+        if cmd[:3] == ["gh", "issue", "comment"]:
+            posted.append(Path(cmd[cmd.index("--body-file") + 1]).read_text())
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("ALLOWLIST", "maintainer")
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.delenv("DRY_RUN", raising=False)
+    monkeypatch.setattr(github_bot.subprocess, "run", fake_gptme)
+    monkeypatch.setattr(github_bot, "run_command", fake_run_command)
+    monkeypatch.setattr(
+        github_bot, "get_context", lambda *_a: {"dir": str(context_dir)}
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        ["bot", "--issue", "1", "--author", "maintainer", "--comment-body"]
+        + ["@gptme What is this?", "--workspace", str(workspace)],
+    )
+
+    assert github_bot.main() == 0
+    assert posted == ["new answer"]
+    assert stale.read_text() == "old answer"
 
 
 def test_failed_pr_create_says_where_the_changes_are(monkeypatch, tmp_path):
