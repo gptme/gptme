@@ -106,3 +106,90 @@ def test_fitting_log_does_not_load_tokenizer(tmp_path):
         env={"PYTHONPATH": _REPO_ROOT, "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
     )
     assert r.returncode == 0, r.stderr
+
+
+def test_limit_log_counts_tokens_linearly():
+    """Once the UTF-8 byte bound is crossed, limit_log must count tokens in O(N),
+    not recount the growing tail list on every message (which was O(N^2))."""
+    from gptme.util.tokens import len_tokens as real_len_tokens
+
+    model = get_model("anthropic/claude-sonnet-4-20250514")
+    # ~100k tokens (~300 KB UTF-8): exceeds the 200k-context UTF-8 byte bound
+    # (~190 KB) while still fitting comfortably within the token limit.
+    log = [Message("system", "System instructions. " * 200, pinned=True)]
+    for i in range(200):
+        role = "user" if i % 2 == 0 else "assistant"
+        log.append(Message(role, f"Message {i}: " + ("word " * 300)))
+
+    counted_messages = 0
+
+    def counting_len_tokens(content, model_name):
+        nonlocal counted_messages
+        if isinstance(content, list):
+            counted_messages += len(content)
+        else:
+            counted_messages += 1
+        return real_len_tokens(content, model_name)
+
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=model),
+        patch.object(reduce_mod, "len_tokens", side_effect=counting_len_tokens),
+    ):
+        result = reduce_mod.limit_log(log)
+
+    assert [id(m) for m in result] == [id(m) for m in log]
+    # Every message should be counted at most once (initial system + tail).
+    assert counted_messages <= len(log), (
+        f"Expected O(N) token counts (<= {len(log)}), got {counted_messages}"
+    )
+
+
+def test_limit_log_incremental_matches_recounting_boundary():
+    """Incremental accumulation must select the exact same messages as recounting
+    the full candidate list on every iteration, including right at the cutoff."""
+    from gptme.util.context_budget import get_request_input_limit
+    from gptme.util.tokens import len_tokens
+
+    base_model = get_model("openai/gpt-4o")
+    rng = random.Random(123)
+    log = [
+        Message("system", "System prompt " * 20, pinned=True),
+        Message("user", "Pinned task " * 15, pinned=True),
+    ]
+    for i in range(60):
+        role = rng.choice(["user", "assistant"])
+        text = "".join(
+            rng.choice(rng.choice(_ALPHABETS)) for _ in range(rng.randint(20, 200))
+        )
+        log.append(Message(role, f"{i}: {text}", pinned=(i == 10)))
+
+    def reference_tail_ids(model_meta) -> list[int]:
+        # Mirrors the pre-optimization O(N^2) recounting selection.
+        context = model_meta.context
+        input_limit = get_request_input_limit(model_meta)
+        initial_sys = [log[0]]
+        log_tail = log[1:]
+        extra_pinned_ids = {id(m) for m in log_tail if m.pinned}
+        always_msgs = initial_sys + [m for m in log_tail if id(m) in extra_pinned_ids]
+        always_tokens = len_tokens(always_msgs, model_meta.model)
+        room = max(0, context - always_tokens)
+        tail_budget = max(
+            input_limit - always_tokens,
+            min(reduce_mod._MIN_TAIL_TOKENS, room // 2),
+        )
+        picked: list[Message] = []
+        for m in reversed(log_tail):
+            if id(m) in extra_pinned_ids:
+                continue
+            picked.append(m)
+            if len_tokens(picked, model_meta.model) > tail_budget:
+                picked.pop()
+                break
+        kept = {id(m) for m in always_msgs} | {id(m) for m in picked}
+        return [id(m) for m in log if id(m) in kept]
+
+    for context in (100, 500, 1200, 3000, 8000, 128000):
+        fake = dataclasses.replace(base_model, context=context)
+        with patch("gptme.llm.models.get_default_model", return_value=fake):
+            got = [id(m) for m in reduce_mod.limit_log(log)]
+            assert got == reference_tail_ids(fake)

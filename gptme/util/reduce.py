@@ -445,36 +445,33 @@ def limit_log(log: list[Message]) -> list[Message]:
     # critical path of the first request. The byte bound (see _utf8_bound) is
     # used only to *prove* that a candidate fits; when it cannot, we count
     # exactly against the exact budget, so the selection is identical to
-    # counting every time.
+    # counting every time. The count is a running sum: recounting the whole
+    # tail for each message is quadratic in long conversations.
     always_msgs = initial_system_msgs + extra_pinned
     # Lower bound on the tail budget: real always-tokens <= always-bytes.
     tail_budget_lb = _tail_budget(_utf8_bound(always_msgs))
     tail_budget: int | None = None
 
-    def _exceeds_tail_budget(candidate: list[Message], candidate_bytes: int) -> bool:
-        nonlocal tail_budget
-        if candidate_bytes <= tail_budget_lb:
-            return False  # tokens <= bytes <= lower bound of the budget
-        if tail_budget is None:
-            always_tokens = len_tokens(always_msgs, model.model)
-            tail_budget = _tail_budget(always_tokens)
-        return len_tokens(candidate, model.model) > tail_budget
-
     # Pick the non-pinned messages in latest-first order within the remaining budget.
     msgs: list[Message] = []
     msgs_bytes = 0
+    msgs_tokens = 0  # exact, once msgs_bytes no longer proves a fit
     for msg in reversed(log_tail):
         if id(msg) in extra_pinned_ids:
             continue  # already included
         msgs.append(msg)
         msgs_bytes += _utf8_bound([msg])
-        if _exceeds_tail_budget(msgs, msgs_bytes):
+        if msgs_bytes <= tail_budget_lb:
+            continue  # tokens <= bytes <= lower bound of the budget
+        if tail_budget is None:
+            tail_budget = _tail_budget(len_tokens(always_msgs, model.model))
+            msgs_tokens = len_tokens(msgs, model.model)
+        else:
+            msgs_tokens += len_tokens(msg, model.model)
+        if msgs_tokens > tail_budget:
+            # Remove the message that put us over the limit
+            msgs.pop()
             break
-
-    # Remove the message that put us over the limit
-    if _exceeds_tail_budget(msgs, msgs_bytes):
-        # skip the last message
-        msgs.pop()
 
     # Reconstruct in original log order, preserving initial + pinned + tail selection.
     kept_ids = (
