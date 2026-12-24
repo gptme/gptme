@@ -97,3 +97,14 @@ def test_logs_home_of_an_unknown_user(tmp_path: Path, args: list[str]):
     logs_home = "~gptme-no-such-user/logs"
     result = _run(args, tmp_path, HOME=str(tmp_path), GPTME_LOGS_HOME=logs_home)
     _assert_one_error_line(result, Path(logs_home))
+
+
+def test_file_in_place_of_a_conversation(tmp_path: Path):
+    """The logs directory is fine, so the error must not suggest moving it."""
+    (tmp_path / "x").touch()
+    result = _run([*MAIN, "--name", "x"], tmp_path, GPTME_LOGS_HOME=str(tmp_path))
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "Traceback" not in output
+    assert f"File exists ({tmp_path / 'x'})" in "".join(output.splitlines())
+    assert "GPTME_LOGS_HOME" not in output
