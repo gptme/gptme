@@ -426,6 +426,10 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "${X:+/bin/}kill -9 --signal 2",
         "${X-/bin/}kill -9 -q 2",
         "$(:||echo /)kill -9 --signal 2",
+        # An unquoted expansion before the slash can split the word:
+        # `K="kill "` makes `$K/bin/kill` the builtin followed by `/bin/kill`
+        # as a word (erbot review on gptme/gptme#6899).
+        "$K/bin/kill -9 --signal 2",
         # An unresolved value slot may split into more words, so the literal
         # options behind it cannot be skipped as values (bob-ai-review and
         # greptile on gptme/gptme#6899).

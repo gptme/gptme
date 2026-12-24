@@ -557,8 +557,12 @@ def _kill_parsers(
         # the wrappers decide: a bare `kill` through `env`/`sudo` is the binary,
         # while `time`/`sudo -i` leave the builtin in play.
         # Judge the spellings that read as `kill`: `${X:+/bin/}kill` holds a
-        # slash only inside the expansion, and bare `kill` when X is unset.
-        if all("/" in w for w in _spellings(stripped[0]) if _is_kill_word(w)):
+        # slash only inside the expansion, and bare `kill` when X is unset. An
+        # unquoted expansion can also split the word, so `$K/bin/kill` with
+        # `K="kill "` runs the builtin: any expansion keeps both parsers.
+        if not _is_unresolved(stripped[0]) and all(
+            "/" in w for w in _spellings(stripped[0]) if _is_kill_word(w)
+        ):
             return frozenset({"binary"})
         return _wrapper_parsers(wrappers) | {"binary"}
     return _wrapper_parsers(wrappers)
