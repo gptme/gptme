@@ -97,7 +97,7 @@ from ..util.context import md_codeblock
 from ..util.context_savings import record_context_savings
 from ..util.output_storage import save_large_output
 from ..util.redact import redact_secret_values_from_output
-from ..util.terminal import strip_csi_sequences
+from ..util.terminal import collapse_progress, strip_csi_sequences
 from ..util.tokens import get_tokenizer, len_tokens
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
@@ -2393,11 +2393,22 @@ class ShellSession:
         )
         if captured_bytes > max_output_bytes:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
+        # A signal came from somewhere else (memory guard, `kill`), so don't
+        # blame what the command itself can do. A sandbox wrapper reports it as
+        # 128 + the signal number.
+        signalled = rc is not None and (
+            rc < 0 or (getattr(self, "_shell_wrapped", False) and rc > 128)
+        )
         self._restart_after_death(rc, "during this command")
+        hint = (
+            ""
+            if signalled
+            else " `exit`, `exec` and a failure under `set -e` or `set -u` end "
+            "the tool shell: run those in a subshell, `( ... )`."
+        )
         stderr.append(
             f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
-            "fresh shell was started (see note below). Don't run `exit` in the "
-            "tool shell — it never needs to be exited.\n"
+            f"fresh shell was started (see note below).{hint}\n"
         )
         return (
             rc if rc is not None else -1,
@@ -3272,6 +3283,7 @@ def _format_shell_output(
         stdout, n_out = redact_secret_values_from_output(stdout)
         stderr, n_err = redact_secret_values_from_output(stderr)
         redacted_lines = n_out + n_err
+    stdout, stderr = collapse_progress(stdout), collapse_progress(stderr)
 
     # Keep configured foreground previews, naming the one sanitized capture
     # instead of writing a second post-hoc representation.

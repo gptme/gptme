@@ -1,6 +1,7 @@
 """Utilities for terminal manipulation."""
 
 import importlib
+import itertools
 import os
 import re
 import sys
@@ -45,6 +46,51 @@ def strip_csi_sequences(text: str) -> str:
     its own.
     """
     return _CSI_SEQUENCE.sub("", text)
+
+
+# Fewer repaints than this are left alone.
+_PROGRESS_MIN_FRAMES = 5
+# What a repaint shows and a data row rarely does. A bare percentage or two
+# timestamps are not enough: CSV rows and log lines have those too. Each repeat
+# that could rescan a long run is bounded or anchored.
+_CURL_TIME = r"[\d-]{1,3}:[\d-]{2}:[\d-]{2}"  # `--:--:--` while unknown
+_PROGRESS_MARK = re.compile(
+    r"\d ?%(?:\|| *\[| \(\d{1,12}/\d{1,12}\))"  # tqdm `41%|`, wget `41% [`, git
+    r"|[\]━╸╺] +\d{1,3}(?:\.\d)?%"  # `[=>  ] 41%`, rich
+    r"|\A[#=O -]*\d{1,3}\.\d%\s*\Z"  # curl -#
+    rf"|(?:{_CURL_TIME} +){{2}}{_CURL_TIME}"  # curl's three time columns
+)
+
+
+def collapse_progress(text: str) -> str:
+    """Keep the last repaint of a progress line (``\\r 41%\\r 42%...``).
+
+    A terminal shows only that one, but captured output holds all of them: a
+    minute of `tqdm` is thousands. Frames are only dropped in a run that has the
+    same letters throughout, so a message printed between two repaints stays, and
+    only if they show progress, so the rows of a file with bare ``\\r`` stay too.
+    """
+    if text.count("\r") < _PROGRESS_MIN_FRAMES:
+        return text
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if line.count("\r") < _PROGRESS_MIN_FRAMES:
+            continue
+        end = "\r" if line.endswith("\r") else ""
+        frames = [f for f in line.split("\r") if f.strip()]
+        kept: list[str] = []
+        for _, group in itertools.groupby(
+            frames, key=lambda f: "".join(filter(str.isalpha, f))
+        ):
+            run = list(group)
+            if len(run) >= _PROGRESS_MIN_FRAMES and all(
+                map(_PROGRESS_MARK.search, run)
+            ):
+                run = [f"[{len(run) - 1} progress updates omitted] {run[-1].strip()}"]
+            kept.extend(run)
+        if len(kept) < len(frames):  # otherwise keep the line byte for byte
+            lines[i] = "\r".join(kept) + end
+    return "\n".join(lines)
 
 
 def strip_terminal_controls(text: str) -> str:
