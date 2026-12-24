@@ -139,3 +139,40 @@ def test_wrong_option_is_one_error_line(command, option, message) -> None:
     assert result.exit_code == 2
     assert message in result.output
     assert "Traceback" not in result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
+def test_interrupt_ends_a_loop(tmp_path) -> None:
+    """Before Python 3.13 an interrupt inside Thread.join() marks the running
+    thread as finished: the shell tool returned and the loop went on."""
+    from gptme.tools.shell import ShellSession, _shell_var, execute_shell_impl
+    from gptme.util.interrupt import raise_in_thread
+
+    shell = ShellSession(cwd=str(tmp_path))
+    ticks = tmp_path / "ticks"
+    ticks.touch()
+    interrupted = threading.Event()
+
+    def run() -> None:
+        _shell_var.set(shell)
+        command = "for i in $(seq 1 60); do echo $i >> ticks; sleep 0.2; done"
+        try:
+            list(execute_shell_impl(command, None))
+        except KeyboardInterrupt:
+            interrupted.set()
+
+    thread = threading.Thread(target=run, daemon=True)
+    try:
+        thread.start()
+        deadline = time.monotonic() + 10
+        while not ticks.read_text():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert thread.ident
+        raise_in_thread(thread.ident, KeyboardInterrupt)
+        assert interrupted.wait(10)
+        count = len(ticks.read_text().split())
+        time.sleep(1)
+        assert len(ticks.read_text().split()) == count
+    finally:
+        shell.close()

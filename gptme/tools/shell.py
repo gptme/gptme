@@ -3495,6 +3495,7 @@ def execute_shell_impl(
     if promoted:
         result: dict[str, tuple[int | None, str, str]] = {}
         error: list[BaseException] = []
+        finished = threading.Event()
 
         def run_foreground() -> None:
             try:
@@ -3507,6 +3508,8 @@ def execute_shell_impl(
                 )
             except BaseException as exc:
                 error.append(exc)
+            finally:
+                finished.set()
 
         # copy_context() is required: Thread.start() does not propagate
         # ContextVars, and shell.run() reads workspace cwd from one.
@@ -3514,13 +3517,16 @@ def execute_shell_impl(
         worker = threading.Thread(target=ctx.run, args=(run_foreground,), daemon=True)
         worker.start()
         try:
-            # Short joins, not one long one: an interrupt raised into this
+            # Short waits, not one long one: an interrupt raised into this
             # thread from another (the TUI's Ctrl+C) lands only between them.
+            # Not worker.join(): before Python 3.13, an interrupt inside it
+            # marks the running thread as finished.
             deadline = time.monotonic() + (
                 math.inf if foreground_timeout is None else foreground_timeout
             )
             while worker.is_alive() and (left := deadline - time.monotonic()) > 0:
-                worker.join(min(left, 0.2))
+                if finished.wait(min(left, 0.2)):
+                    worker.join()
         except KeyboardInterrupt as e:
             # Ctrl-C lands on the main thread while it is blocked in join.
             # Kill the command (not bash): SIGINT-to-pgid waits for bash to
