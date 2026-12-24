@@ -65,6 +65,7 @@ let mockStepRoles = new Map<
     count?: number;
     tools?: string[];
     responseIndex?: number;
+    viewed?: { path: string; name: string }[];
   }
 >();
 
@@ -497,6 +498,26 @@ describe('step role recomputation', () => {
     });
 
     expect(mockBuildStepRoles).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it('follows a changed list of images for a reply already on screen', () => {
+    mockConversation$.data.log.set([
+      message('user', 'Chart it'),
+      message('assistant', 'Saved a.png and b.png'),
+    ]);
+    mockStepRoles = new Map([
+      [1, { type: 'response', viewed: [{ path: 'a.png', name: 'a.png' }] }],
+    ]);
+    const view = renderComponent();
+    expect(screen.getByAltText('a.png')).toBeInTheDocument();
+
+    mockStepRoles = new Map([
+      [1, { type: 'response', viewed: [{ path: 'b.png', name: 'b.png' }] }],
+    ]);
+    act(() => mockConversation$.data.log.push(message('user', 'Thanks')));
+    expect(screen.getByAltText('b.png')).toBeInTheDocument();
+    expect(screen.queryByAltText('a.png')).not.toBeInTheDocument();
     view.unmount();
   });
 

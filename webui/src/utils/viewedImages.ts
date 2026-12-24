@@ -32,3 +32,28 @@ export function viewedImageFile({ path, hash }: ViewedImage): string {
   const suffix = /\.[^./\\]+$/.exec(path)?.[0] ?? '';
   return `files/${hash}${suffix}`;
 }
+
+const THINKING = /<(think|thinking)>[\s\S]*?(<\/\1>|$)/gi;
+
+/** Whether `text` mentions the file name itself, not a longer name ending in it. */
+function namesFile(text: string, name: string): boolean {
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    const before = text.slice(0, at);
+    const after = text.slice(at + name.length);
+    if (!/[\p{L}\p{N}_.-]$/u.test(before) && !/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(after)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Images a reply is about: the ones it names among those its steps viewed. An
+ * agent checks a chart it made with `view_image`, so this is how a result shows
+ * up in the log. A file viewed more than once counts as its last version.
+ */
+export function imagesNamedInReply(viewed: ViewedImage[], reply: string): ViewedImage[] {
+  const text = reply.replace(THINKING, '');
+  const latest = new Map(viewed.map((image) => [image.name, image]));
+  return [...latest.values()].filter((image) => namesFile(text, image.name));
+}

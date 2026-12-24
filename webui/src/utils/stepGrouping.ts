@@ -33,7 +33,11 @@ export type StepRole =
     }
   | { type: 'grouped'; groupId: number } // hidden step (collapsed)
   | { type: 'tool-result'; groupId: number } // tool result indented under its step (hidden when collapsed)
-  | { type: 'response' }; // final assistant response — always visible
+  | {
+      type: 'response'; // final assistant response — always visible
+      /** Images its steps viewed that the user did not attach: possible results. */
+      viewed?: ViewedImage[];
+    };
 
 /**
  * Detect tool names from a system message's content.
@@ -147,6 +151,9 @@ export function buildStepRoles(
 ): Map<number, StepRole> {
   const roles = new Map<number, StepRole>();
 
+  // Names of the files the user attached so far: showing those back is no result.
+  const attached = new Set<string>();
+
   // Walk through messages finding user-to-user spans
   let i = 0;
   while (i < messages.length) {
@@ -157,6 +164,10 @@ export function buildStepRoles(
     }
 
     // Found a user message at index i.
+    for (const file of messages[i].files ?? []) {
+      attached.add(file.split(/[\\/]/).pop() || file);
+    }
+
     // Scan forward to find the next user message (or end).
     let j = i + 1;
     while (j < messages.length && (messages[j].role !== 'user' || isHidden(j))) {
@@ -276,7 +287,14 @@ export function buildStepRoles(
 
       // Mark response
       if (responseIdx >= 0) {
-        roles.set(logOffset + responseIdx, { type: 'response' });
+        const results = stepIndices
+          .filter((idx) => idx < responseIdx)
+          .flatMap((idx) => viewedImages(messages[idx]))
+          .filter((image) => !attached.has(image.name));
+        roles.set(logOffset + responseIdx, {
+          type: 'response',
+          ...(results.length > 0 ? { viewed: results } : {}),
+        });
       }
     }
 

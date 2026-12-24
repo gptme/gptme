@@ -22,7 +22,7 @@ import {
   type ToolFoldView,
 } from '@/utils/inlineToolFolds';
 import { ToolFoldRow } from './ToolFoldRow';
-import { ViewedImageThumbnails } from './ViewedImageThumbnails';
+import { ReplyImages, ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
 import { useReadingAnchor } from '@/hooks/useReadingAnchor';
 import { BranchIndicator } from './BranchIndicator';
@@ -1623,6 +1623,16 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                     />
                   ) : (
                     <ChatMessage message$={msg$} {...messageProps} />
+                  )}
+                  {stepRole?.type === 'response' && stepRole.viewed && (
+                    <ReplyImages
+                      images={stepRole.viewed}
+                      message$={msg$}
+                      // Text still being written may turn out to be another step.
+                      isWriting$={nextMessage$ ? undefined : conversation$.isGenerating}
+                      conversationId={conversationId}
+                      serverId={serverId}
+                    />
                   )}
                   {/* Branch indicator at fork points */}
                   <Memo>

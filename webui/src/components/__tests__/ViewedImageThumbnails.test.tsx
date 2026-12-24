@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { ViewedImageThumbnails } from '../ViewedImageThumbnails';
+import { observable } from '@legendapp/state';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { Message } from '@/types/conversation';
+import { ReplyImages, ViewedImageThumbnails } from '../ViewedImageThumbnails';
 
 let authHeader: string | null = null;
 const getClient = jest.fn(() => ({ baseUrl: 'http://owner:5700/', authHeader }));
@@ -156,5 +158,33 @@ describe('ViewedImageThumbnails', () => {
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:2'));
     authHeader = null;
+  });
+});
+
+describe('ReplyImages', () => {
+  it('shows the image a reply names, once the reply is finished', () => {
+    const message$ = observable<Message>({ role: 'assistant', content: 'Saved shot' });
+    const isWriting$ = observable(true);
+    render(
+      <ReplyImages images={images} message$={message$} isWriting$={isWriting$} conversationId="c" />
+    );
+    act(() => message$.content.set('Saved shot.png'));
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+
+    act(() => isWriting$.set(false));
+    expect(screen.getByTestId('reply-image')).toContainElement(screen.getByAltText('shot.png'));
+  });
+
+  it('shows nothing for a reply that names no image', () => {
+    const message$ = observable<Message>({ role: 'assistant', content: 'Done.' });
+    const { container, rerender } = render(
+      <ReplyImages images={images} message$={message$} conversationId="c" />
+    );
+    expect(container).toBeEmptyDOMElement();
+
+    // Loading older messages puts another message in the same row.
+    const other$ = observable<Message>({ role: 'assistant', content: 'See shot.png' });
+    rerender(<ReplyImages images={images} message$={other$} conversationId="c" />);
+    expect(screen.getByAltText('shot.png')).toBeInTheDocument();
   });
 });
