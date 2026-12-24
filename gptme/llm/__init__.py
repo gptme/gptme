@@ -534,7 +534,9 @@ def reply(
                 )
             )
         except Exception as e:
-            setattr(e, PROVIDER_ATTR, model.split("/", 1)[0])
+            # Hooks and callbacks also run in there; their errors are not ours.
+            if is_provider_error(e):
+                setattr(e, PROVIDER_ATTR, model.split("/", 1)[0])
             raise
 
 

@@ -12,7 +12,7 @@ from gptme import llm
 from gptme.cli.fatal_error import _classify_fatal_error, _format_fatal_error
 from gptme.config import Config, set_config
 from gptme.credentials import set_stored_api_key
-from gptme.llm import PROVIDER_API_KEYS
+from gptme.llm import PROVIDER_API_KEYS, mark_llm_reply_origin
 from gptme.message import Message
 
 SECRET = "sk-very-secret"
@@ -21,7 +21,12 @@ SECRET = "sk-very-secret"
 @pytest.fixture(autouse=True)
 def _no_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """No credential of the developer's own may decide what the message says."""
-    for name in (*PROVIDER_API_KEYS.values(), "LLM_PROXY_API_KEY", "LLM_PROXY_URL"):
+    for name in (
+        *PROVIDER_API_KEYS.values(),
+        "LLM_PROXY_API_KEY",
+        "LLM_PROXY_URL",
+        "GPTME_CLOUD_API_KEY",
+    ):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(f"GPTME_{name}", raising=False)
     monkeypatch.setattr("gptme.credentials.get_credentials_dir", lambda: tmp_path)
@@ -59,6 +64,7 @@ def _message(
     """What the user reads when the provider call inside ``reply()`` raises."""
 
     def fail(*args, **kwargs):
+        mark_llm_reply_origin(error)  # as the real provider call does
         raise error
 
     monkeypatch.setattr(llm, "_reply_after_hooks", fail)
@@ -115,13 +121,50 @@ def test_stored_key(monkeypatch: pytest.MonkeyPatch) -> None:
     assert SECRET not in text
 
 
-def test_proxy_key_replaces_the_provider_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-good")
+@pytest.mark.parametrize("provider", ["openai", "openrouter", "requesty", "gptme"])
+def test_proxy_key_replaces_the_provider_key(
+    monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    own = "GPTME_CLOUD_API_KEY" if provider == "gptme" else PROVIDER_API_KEYS[provider]
+    monkeypatch.setenv(own, "sk-good")
     monkeypatch.setenv("LLM_PROXY_API_KEY", SECRET)
-    text, _ = _message(monkeypatch, "openai/gpt-5", _openai_401())
+    monkeypatch.setenv("LLM_PROXY_URL", "https://proxy.example.com/v1")
+    text, _ = _message(monkeypatch, f"{provider}/m", _openai_401())
     assert "the LLM_PROXY_API_KEY environment variable" in text
-    assert "OPENAI_API_KEY" not in text
-    assert "platform.openai.com" not in text
+    assert own not in text
+    assert "Get one at" not in text
+
+
+def test_gptme_cloud_key_is_not_a_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GPTME_CLOUD_API_KEY", SECRET)
+    monkeypatch.setattr("gptme.llm.llm_gptme._load_token", lambda: None)
+    text, _ = _message(monkeypatch, "gptme/m", _openai_401())
+    assert "the GPTME_CLOUD_API_KEY environment variable" in text
+    assert "gptme-auth" not in text
+
+
+def test_gptme_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The stored sign-in wins over the variable, so it is what was rejected.
+    monkeypatch.setenv("GPTME_CLOUD_API_KEY", SECRET)
+    monkeypatch.setattr(
+        "gptme.llm.llm_gptme._load_token", lambda: {"access_token": "t"}
+    )
+    text, _ = _message(monkeypatch, "gptme/m", _openai_401())
+    assert text.endswith("Sign in again with: gptme-auth login")
+
+
+def test_hook_error_is_not_blamed_on_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A speech hook with its own OpenAI key can fail inside the same call."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
+    error = _openai_401()
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(llm, "_reply_after_hooks", fail)
+    with pytest.raises(openai.APIStatusError):
+        llm.reply([Message("user", "hi")], "anthropic/claude-sonnet-5-5", stream=False)
+    assert _format_fatal_error(error) == str(error)
 
 
 def test_subscription_asks_for_a_new_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:

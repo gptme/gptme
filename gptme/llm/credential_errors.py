@@ -18,7 +18,7 @@ PROVIDER_ATTR = "_gptme_llm_provider"
 
 # Providers whose key ``LLM_PROXY_API_KEY`` replaces (see ``llm_openai.init``
 # and ``llm_anthropic.init``).
-_PROXY_KEY_PROVIDERS = frozenset({"openai", "anthropic", "openrouter"})
+_PROXY_KEY_PROVIDERS = frozenset({"openai", "anthropic", "openrouter", "requesty"})
 
 _SIGN_IN_COMMANDS = {
     "openai-subscription": "gptme-auth openai-subscription",
@@ -40,6 +40,20 @@ def _env_key_source(config: "Config", env_var: str) -> str | None:
     return f"{env_var} in your gptme config"
 
 
+def _is_sign_in(provider: str) -> bool:
+    """Whether the request used a sign-in rather than a key."""
+    if provider != "gptme":
+        return provider in _SIGN_IN_COMMANDS
+    # gptme.ai takes either: see the "gptme" branch of ``llm_openai.init``.
+    from ..config import get_config
+    from .llm_gptme import _load_token
+
+    config = get_config()
+    if config.get_env("LLM_PROXY_URL") and config.get_env("LLM_PROXY_API_KEY"):
+        return False
+    return bool((_load_token() or {}).get("access_token"))
+
+
 def _key_advice(provider: str, reason: str) -> str | None:
     """Name the source of ``provider``'s API key and how to replace it."""
     from ..config import get_config
@@ -48,13 +62,18 @@ def _key_advice(provider: str, reason: str) -> str | None:
     from .validate import PROVIDER_DOCS
 
     config = get_config()
-    if provider in _PROXY_KEY_PROVIDERS and (
-        source := _env_key_source(config, "LLM_PROXY_API_KEY")
-    ):
+    uses_proxy_key = provider in _PROXY_KEY_PROVIDERS or (
+        provider == "gptme" and config.get_env("LLM_PROXY_URL")
+    )
+    if uses_proxy_key and (source := _env_key_source(config, "LLM_PROXY_API_KEY")):
         # The proxy issued this key, so the provider's key page does not help.
         return f"The key comes from {source}. {_FIX_THERE}"
 
-    env_var = PROVIDER_API_KEYS.get(provider)
+    env_var = (
+        "GPTME_CLOUD_API_KEY"
+        if provider == "gptme"
+        else PROVIDER_API_KEYS.get(provider)
+    )
     if env_var is None:
         return None
     if source := _env_key_source(config, env_var):
@@ -107,7 +126,7 @@ def describe_rejected_credentials(error: BaseException) -> str | None:
         return None
 
     reason = _reason_in_body(getattr(error, "body", None)) or str(error)
-    sign_in = _SIGN_IN_COMMANDS.get(provider)
+    sign_in = _SIGN_IN_COMMANDS[provider] if _is_sign_in(provider) else None
     credential = "sign-in" if sign_in else "API key"
     text = f"{provider} rejected the {credential} (401: {reason.rstrip('.')})."
     advice = (
