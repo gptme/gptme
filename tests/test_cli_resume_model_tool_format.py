@@ -5,6 +5,7 @@ when ``-m`` switched to a model with a different default, and it kept the
 persisted system prompt written for the old model/format.
 """
 
+import contextlib
 import json
 import os
 import subprocess
@@ -379,6 +380,10 @@ def test_tui_resume_writes_prompt_to_reloaded_config(tmp_path, monkeypatch):
     monkeypatch.setattr(tui, "set_output_format", lambda *args: None)
     monkeypatch.setattr(tui, "init_logging", lambda *args: None)
     monkeypatch.setattr(GptmeApp, "run", lambda self: None)
+    # Skip session-end cleanup: it installs process-wide SIGINT handlers and a
+    # shutdown hook that would leak into the rest of the pytest run.
+    monkeypatch.setattr(tui, "_quiet_sigint_during_shutdown", contextlib.nullcontext)
+    monkeypatch.setattr(tui, "_finish_session", lambda *args: None)
     monkeypatch.setattr("gptme.commands.llm._replacement_prompt", lambda *a, **kw: [])
 
     result = CliRunner().invoke(
