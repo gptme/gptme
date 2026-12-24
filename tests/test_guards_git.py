@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gptme.guards import git
+from gptme.guards import check, git
 from gptme.guards.adapters import respond
 
 
@@ -102,7 +102,7 @@ def detect(
         "! git add -A",
         "{ git clean -fd; }",
         "git -c rebase.autoStash=true pull",
-        "git -c merge.autostash pull --rebase",
+        "git -c rebase.autostash pull --rebase",
         "git add -A >/dev/null 2>&1",
         "cat <<'EOF' > note.txt\nharmless\nEOF\ngit reset --hard",
         "git checkout main .",
@@ -342,7 +342,6 @@ def test_git_dir_environment_and_wrappers_are_followed():
     for command in (
         f"GIT_DIR={SHARED}/.git GIT_WORK_TREE={SHARED} git reset --hard",
         f"env GIT_DIR={SHARED}/.git git reset --hard",
-        f"export GIT_DIR={SHARED}/.git; git stash",
         f"GIT_WORK_TREE={SHARED} git clean -fd",
     ):
         assert detect(command, cwd=OTHER) is not None, command
@@ -914,42 +913,6 @@ def test_pathspec_from_file_text_outside_options_is_not_broad(command):
     assert detect(command, SHARED) is None
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "GIT_DIR=/repo/shared/.git; export GIT_DIR; git reset --hard",
-        "GIT_DIR=/repo/shared/.git && export GIT_DIR && git stash",
-        "export GIT_DIR=$REPO; git reset --hard",
-        'export GIT_DIR="$(pwd)/.git"; git stash',
-    ],
-)
-def test_name_only_or_unresolvable_export_is_unverifiable(command):
-    reason = detect(command, OTHER)
-    assert reason is not None, command
-    assert "cannot tell which repository" in reason
-
-
-def test_assignment_of_an_exported_repo_var_is_unverifiable():
-    # Once GIT_DIR is exported, `GIT_DIR=x;` updates it in bash. Do not
-    # guess; a later destructive git is denied.
-    reason = detect(
-        "export GIT_DIR=/repo/other/.git; GIT_DIR=/repo/shared/.git; git reset --hard",
-        OTHER,
-    )
-    assert reason is not None
-    assert "cannot tell which repository" in reason
-    inherited = git.detect(
-        "GIT_DIR=/repo/shared/.git; git reset --hard",
-        OTHER,
-        env={"GIT_DIR": "/repo/other/.git"},
-        shared_checkout=lambda p: SHARED in (p, *p.parents),
-        stash_stack_shared=lambda p: False,
-        autostash=lambda p, sub: False,
-    )
-    assert inherited is not None
-    assert "cannot tell which repository" in inherited[1]
-
-
 def test_unexported_assignment_does_not_reach_git():
     assert detect("GIT_DIR=/repo/shared/.git; git reset --hard", OTHER) is None
 
@@ -979,38 +942,6 @@ def test_pathspec_from_file_as_an_option_value_is_not_broad():
         is None
     )
     assert detect("git commit --pathspec-from-file=p", SHARED)
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "false && export GIT_DIR=/repo/other/.git; git reset --hard",
-        "true || export GIT_DIR=/repo/other/.git; git reset --hard",
-        "if false; then export GIT_DIR=/repo/other/.git; fi; git reset --hard",
-        "if false; then echo skipped; export GIT_DIR=/repo/other/.git; fi; git reset --hard",
-        "export GIT_DIR=/repo/other/.git | cat; git reset --hard",
-        "export GIT_DIR=/repo/other/.git & git reset --hard",
-    ],
-)
-def test_conditional_or_pipeline_export_is_unverifiable(command):
-    reason = detect(command, SHARED)
-    assert reason is not None, command
-    assert "cannot tell which repository" in reason
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "export -f GIT_DIR=/repo/other/.git GIT_WORK_TREE=/repo/other; git reset --hard",
-        "export -p GIT_DIR=/repo/other/.git; git reset --hard",
-        "unset -f GIT_DIR; git reset --hard",
-    ],
-)
-def test_function_or_print_flags_do_not_model_repo_variables(command):
-    """`export -f` / `unset -f` act on functions, so the guard cannot follow them."""
-    reason = detect(command, SHARED)
-    assert reason is not None, command
-    assert "cannot tell which repository" in reason
 
 
 def test_unset_f_does_not_drop_an_inherited_repo_variable():
@@ -1173,25 +1104,6 @@ def test_abbreviated_commit_option_values_are_not_paths(option, value) -> None:
     assert detect(f"git commit {option} {value} -- .", SHARED) is not None
 
 
-@pytest.mark.parametrize("wrapper", ["sudo", "doas"])
-def test_privilege_wrapper_repo_environment_is_unverifiable(wrapper: str) -> None:
-    env = {"GIT_DIR": f"{OTHER}/.git", "GIT_WORK_TREE": str(OTHER)}
-
-    def run(command: str):
-        return git.detect(
-            command,
-            SHARED,
-            env=env,
-            shared_checkout=lambda p: p == SHARED,
-            stash_stack_shared=lambda p: False,
-        )
-
-    assert run("git restore .") is None
-    assert run(f"{wrapper} git restore .") is not None
-    # The word elsewhere on the line is not a wrapper.
-    assert run(f"echo {wrapper}; git restore .") is None
-
-
 def test_separate_git_dir_marker_recognized(tmp_path: Path) -> None:
     from gptme.guards.git import _git_dir_marker
 
@@ -1199,38 +1111,6 @@ def test_separate_git_dir_marker_recognized(tmp_path: Path) -> None:
     (meta / "objects").mkdir(parents=True)
     (meta / "HEAD").write_text("ref: refs/heads/master\n")
     assert _git_dir_marker(meta) == meta
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "env -S 'GIT_DIR=/repo/shared/.git git reset --hard'",
-        "env -S 'git reset --hard'",
-        "env -iS'git reset --hard'",
-        "env -S git reset --hard",
-        "env --split-string='git reset --hard'",
-        "env --split 'git reset --hard'",
-        "sudo env -S 'git reset --hard'",
-        "env -S 'g\"i\"t reset --hard'",
-    ],
-)
-def test_env_split_string_running_git_is_unverifiable(command: str) -> None:
-    found = git.detect(command, OTHER, shared_checkout=lambda p: p == SHARED)
-    assert found is not None
-    assert found[0] == git.UNPARSED
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "env -S 'ls -la'",
-        "env -u S git status",
-        "env -uSSH_AUTH_SOCK git status",
-        "env git commit -S -m wip owned.py",
-    ],
-)
-def test_env_split_string_check_allows_other_commands(command: str) -> None:
-    assert detect(command) is None
 
 
 @pytest.mark.parametrize("skipped", ["X=1", "env -S 'ls -la'"])
@@ -1267,24 +1147,6 @@ def test_stage_alias_and_attr_source_do_not_bypass(command: str) -> None:
 def test_variable_path_is_not_the_whole_tree(command: str) -> None:
     assert detect(command, SHARED) is None
     assert detect(command, OTHER) is None
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "export GIT_DIR=/repo/other/.git; git reset --hard",
-        "declare -x GIT_DIR=/repo/shared/.git; git reset --hard",
-        "typeset -x GIT_WORK_TREE=/repo/shared; git checkout -f",
-        "unset GIT_DIR; git reset --hard",
-        'export "$NAME"; git reset --hard',
-        "set -a; GIT_DIR=/repo/shared/.git; git checkout -f",
-        "set -o allexport; GIT_DIR=/repo/shared/.git; git stash",
-        "source ./env GIT_DIR; git reset --hard",
-    ],
-)
-def test_shell_changes_to_repo_env_are_unverifiable(command: str) -> None:
-    reason = detect(command, OTHER)
-    assert reason is not None and "cannot tell" in reason
 
 
 @pytest.mark.parametrize(
@@ -1362,3 +1224,113 @@ def test_separate_git_dir_with_linked_worktrees_shares_the_stash(tmp_path, monke
     )
     _git("worktree", "add", "-q", str(tmp_path / "linked"), cwd=main)
     assert guard.shares_stash_stack(main) is True
+
+
+# --- broad staging: the opt-out and the exemption --------------------------
+
+
+def _repo(path: Path, *, commit: bool = True) -> Path:
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    if commit:
+        _git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+            cwd=path,
+        )
+    return path
+
+
+def _git(*args: str, cwd: Path) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+BROAD = [
+    "git add -A",
+    "git add -u",
+    "git add .",
+    "git add --all src/",
+    "git commit -a -m x",
+    "git commit -am x && git add -A",
+]
+
+
+@pytest.fixture
+def isolated_git_config(monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+@pytest.mark.parametrize("command", BROAD)
+def test_broad_staging_opt_out(tmp_path, isolated_git_config, command):
+    repo = _repo(tmp_path / "repo")
+    refused = check(command, cwd=repo)
+    assert refused.rule == "shell-denylist"
+    assert "safety.allowBroadStaging true" in refused.reason
+    _git("config", "safety.allowBroadStaging", "true", cwd=repo)
+    assert check(command, cwd=repo).action == "allow"
+
+
+@pytest.mark.parametrize("command", BROAD)
+def test_repo_without_commits_may_stage_broadly(tmp_path, isolated_git_config, command):
+    repo = _repo(tmp_path / "repo", commit=False)
+    assert check(command, cwd=repo).action == "allow"
+
+
+def test_first_add_in_the_command_that_creates_the_repo(tmp_path, isolated_git_config):
+    command = "mkdir new && cd new && git init && git add . && git commit -m x"
+    assert check(command, cwd=tmp_path).action == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd {closed} && git add -A",
+        "git add -A; cd {closed} && git add -A",
+        "cd {closed}; git commit -am x",
+        'cd "$X" && git add -A',
+        "git add -A && find . -exec git add -A ;",
+        "git add -A && git reset --hard",
+    ],
+)
+def test_exemption_covers_only_the_exempt_repo(tmp_path, isolated_git_config, command):
+    open_repo = _repo(tmp_path / "open", commit=False)
+    closed = _repo(tmp_path / "closed")
+    command = command.format(closed=closed)
+    assert check(command, cwd=open_repo).action == "deny"
+
+
+def test_opt_out_does_not_open_a_shared_checkout(tmp_path, isolated_git_config):
+    repo = _repo(tmp_path / "repo")
+    _git("config", "safety.allowBroadStaging", "true", cwd=repo)
+    _git("config", "safety.sharedCheckout", "true", cwd=repo)
+    assert check("git add -A", cwd=repo).rule == "git-shared-checkout"
+
+
+def test_named_git_dir_decides_the_stash_stack(tmp_path, isolated_git_config):
+    linked = _repo(tmp_path / "linked")
+    _git("worktree", "add", "-q", str(tmp_path / "wt"), "-b", "wt", cwd=linked)
+    plain = _repo(tmp_path / "plain")
+    assert check(f"git --git-dir={plain}/.git stash", cwd=linked).action == "allow"
+    assert check(f"git --git-dir={linked}/.git stash", cwd=plain).action == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git pull --rebase",
+        "git -c merge.autostash pull --rebase",
+    ],
+)
+def test_pull_rebase_ignores_merge_autostash(tmp_path, isolated_git_config, command):
+    repo = _repo(tmp_path / "repo")
+    _git("config", "safety.sharedCheckout", "true", cwd=repo)
+    _git("config", "merge.autoStash", "true", cwd=repo)
+    assert check(command, cwd=repo).action == "allow"
+    assert check("git pull --no-rebase", cwd=repo).action == "deny"

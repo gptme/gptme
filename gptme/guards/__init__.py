@@ -71,7 +71,7 @@ def register_rule(name: str, rule: Rule) -> None:
 
 
 def _denylist_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
-    reason = denylist.detect(command)
+    reason = denylist.detect(command, cwd, env)
     return Decision("deny", reason, denylist.RULE) if reason else None
 
 

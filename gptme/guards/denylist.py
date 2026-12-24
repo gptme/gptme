@@ -7,17 +7,32 @@ same denylist without importing ``gptme.tools``.
 from __future__ import annotations
 
 import io
+import os
 import re
 import shlex
 from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+from typing import TYPE_CHECKING
 
+from . import git
 from ._shell_heredoc import (
     _find_heredoc_regions,
     _find_quotes,
     _is_in_quoted_region,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
 RULE = "shell-denylist"
+
+# The one group with exits: see :func:`gptme.guards.git.allows_broad_staging`.
+_BROAD_STAGING_REASON = (
+    "Instead of bulk git operations, use selective commands: `git add <specific-files>` "
+    "to stage only intended files, then `git commit`. In a repository where only you "
+    "work, `git config safety.allowBroadStaging true` allows them."
+)
 
 # Commands that should be denied without user confirmation due to their dangerous nature
 # Define deny groups with shared reasons
@@ -40,7 +55,7 @@ deny_groups = [
             r"git\s+commit\s+-a[a-zA-Z]*(?:\s|$|[;&|)])",  # -a / -am, not -ma / --amend
             r"git\s+commit\s+--all(?:\s|$|[;&|)])",
         ],
-        "Instead of bulk git operations, use selective commands: `git add <specific-files>` to stage only intended files, then `git commit`.",
+        _BROAD_STAGING_REASON,
     ),
     (
         [
@@ -325,10 +340,18 @@ def _script_path_problem(arg: str) -> str | None:
     return None if _is_plain_path(arg) else _HINT_EXPANDED_PATH.format(arg)
 
 
-def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
+def _matches_any(patterns: list[str], words: str) -> bool:
+    return any(re.match(p, words, re.IGNORECASE) for p in patterns)
+
+
+def is_denylisted(
+    cmd: str, cwd: Path | None = None, env: Mapping[str, str] | None = None
+) -> tuple[bool, str | None, str | None]:
     """Check if a command contains dangerous patterns that should be denied.
 
     Only checks actual commands, not content in quoted strings or heredocs.
+    *cwd* (default: the process's) and *env* say which repository broad staging
+    targets, as some repositories allow it.
 
     Returns:
         tuple[bool, str | None, str | None]: (is_denied, reason_if_denied, matched_command)
@@ -344,6 +367,7 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
     # Check deny groups against the original command
     # We don't normalize because it would break heredoc detection
     for patterns, reason in deny_groups:
+        found: list[re.Match[str]] = []
         for pattern in patterns:
             for match in re.finditer(pattern, cmd, re.IGNORECASE):
                 # Skip quoted/heredoc text. Keep scanning so a later
@@ -358,7 +382,18 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
                     match.end() - 1, safe_regions
                 ):
                     continue
-                return True, reason, match.group(0)
+                found.append(match)
+        if not found:
+            continue
+        if reason == _BROAD_STAGING_REASON and git.broad_staging_exempt(
+            cmd,
+            (cwd or Path.cwd()).resolve(),
+            partial(_matches_any, patterns),
+            len({match.start() for match in found}),
+            env=os.environ if env is None else env,
+        ):
+            continue
+        return True, reason, found[0].group(0)
 
     for match in _INTERPRETER_PIPE_RE.finditer(cmd):
         if _is_in_quoted_region(match.start(), safe_regions):
@@ -371,9 +406,11 @@ def is_denylisted(cmd: str) -> tuple[bool, str | None, str | None]:
     return False, None, None
 
 
-def detect(cmd: str) -> str | None:
+def detect(
+    cmd: str, cwd: Path | None = None, env: Mapping[str, str] | None = None
+) -> str | None:
     """Return a denial reason if *cmd* matches the shell denylist, else None."""
-    denied, reason, matched = is_denylisted(cmd)
+    denied, reason, matched = is_denylisted(cmd, cwd, env)
     if not denied:
         return None
     block_reason = f"Destructive shell command blocked: {reason}"
