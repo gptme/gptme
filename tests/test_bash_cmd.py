@@ -34,6 +34,8 @@ def test_bash_that_dies_on_startup_is_an_error_not_a_restart_loop(
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}:/usr/bin:/bin")
     monkeypatch.delenv("GPTME_SHELL_MEMORY_LIMIT", raising=False)
+    # A sandbox wrapper would fail first on this PATH, or launch instead of bash.
+    monkeypatch.delenv("GPTME_SANDBOX", raising=False)
 
     with pytest.raises(RuntimeError, match="bash exited while starting"):
         ShellSession()
@@ -58,6 +60,8 @@ def test_output_survives_when_the_replacement_shell_cannot_start(monkeypatch):
 def test_missing_bash_reports_the_original_error(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.delenv("GPTME_SHELL_MEMORY_LIMIT", raising=False)
+    # A sandbox wrapper would fail first on this PATH, or launch instead of bash.
+    monkeypatch.delenv("GPTME_SANDBOX", raising=False)
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     with pytest.raises(FileNotFoundError):
         ShellSession()
