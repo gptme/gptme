@@ -178,7 +178,7 @@ def create_workspace_from_template(
     temp_dir.mkdir(parents=True, exist_ok=True)
 
     _success = False
-    writes_path = False
+    owns_path = False
     try:
         # Clone template repository
         clone_cmd = [GIT_CMD, "clone"]
@@ -208,10 +208,15 @@ def create_workspace_from_template(
             )
 
         # The clone can take minutes, and somebody else may have created the
-        # destination meanwhile. Theirs is not ours to write to or clean up.
-        if path.exists():
-            raise WorkspaceError(f"Destination path already exists: {path}")
-        writes_path = True
+        # destination meanwhile. Theirs is not ours to write to or clean up, so
+        # claim it with mkdir: of several creates, only one can succeed.
+        # The fork script accepts an existing directory if it is empty.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.mkdir()
+        except FileExistsError:
+            raise WorkspaceError(f"Destination path already exists: {path}") from None
+        owns_path = True
 
         # Run the allowlisted template fork script if provided
         if fork_script:
@@ -238,9 +243,10 @@ def create_workspace_from_template(
                 error_msg = result.stderr.decode() or result.stdout.decode()
                 raise WorkspaceError(f"Fork command failed: {error_msg}")
         else:
-            # No fork command - move temp dir and create clean git history
+            # No fork command - move the clone and create clean git history
             # (without this, the full template repo history would be included)
-            shutil.move(str(temp_dir), str(path))
+            for item in temp_dir.iterdir():
+                shutil.move(str(item), str(path / item.name))
             _replace_template_strings(path, agent_name)
             _reset_git_history(path, agent_name)
 
@@ -257,7 +263,7 @@ def create_workspace_from_template(
             # The fork script copies out of the clone, so the clone is left over
             # after a successful run too.
             shutil.rmtree(temp_dir, ignore_errors=True)
-        if writes_path and not _success and path.exists():
+        if owns_path and not _success and path.exists():
             # If a step failed after something was written to the destination,
             # clean up the partially-created workspace so callers can retry
             # without hitting "Destination path already exists".

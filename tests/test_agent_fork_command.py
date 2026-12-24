@@ -7,6 +7,7 @@ run, as argv [script, dest_path, agent_name].
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -144,6 +145,55 @@ def test_create_workspace_keeps_a_destination_made_during_the_clone(
 
     assert [p.name for p in dest.iterdir()] == ["NAME"]
     assert (dest / "NAME").read_text() == "theirs"
+
+
+@pytest.mark.parametrize("fork_command", [DEFAULT_FORK_SCRIPT, None])
+def test_create_workspace_claims_the_destination_before_writing(
+    tmp_path: Path, fork_command: str | None
+):
+    """Of two creates that finish cloning together, only one gets the path."""
+    dest = tmp_path / "parent" / "new-agent"
+    second_error: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[1] == "clone":
+            script = Path(cmd[-1]) / "scripts" / "fork.sh"
+            script.parent.mkdir(parents=True)
+            script.touch()
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    def second_create(*args, **kwargs):
+        # The first create is past its check and has not written anything yet.
+        if not second_error:
+            second_error.append("")
+            with pytest.raises(WorkspaceError) as exc_info:
+                create_workspace_from_template(dest, "second", fork_command=None)
+            second_error[0] = str(exc_info.value)
+
+    def fake_argv(*args):
+        second_create()
+        return ["./scripts/fork.sh", str(dest)]
+
+    real_move = shutil.move
+
+    def fake_move(src, dst):
+        second_create()
+        return real_move(src, dst)
+
+    with (
+        patch("gptme.agent.workspace.subprocess.run", side_effect=fake_run),
+        patch("gptme.agent.workspace._fork_script_argv", side_effect=fake_argv),
+        patch("gptme.agent.workspace.shutil.move", side_effect=fake_move),
+        patch("gptme.agent.workspace._replace_template_strings"),
+        patch("gptme.agent.workspace._reset_git_history"),
+        patch("gptme.agent.workspace._merge_project_config"),
+    ):
+        create_workspace_from_template(dest, "first", fork_command=fork_command)
+
+    assert "Destination path already exists" in second_error[0]
+    assert dest.is_dir()
+    if fork_command is None:
+        assert [p.name for p in dest.iterdir()] == ["scripts"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
