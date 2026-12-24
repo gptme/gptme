@@ -409,7 +409,7 @@ describe('WelcomeView', () => {
       screen.getByText(/Start a local gptme server or point the app at another server/i)
     ).toBeInTheDocument();
     // Brand-new users need the install step before the server command (#2479)
-    expect(screen.getByText("pipx install 'gptme[server]'")).toBeInTheDocument();
+    expect(screen.getByText("pipx install --force 'gptme[server]'")).toBeInTheDocument();
     expect(
       screen.getByText(/New to gptme\? Install it, then start a server:/i)
     ).toBeInTheDocument();
@@ -457,7 +457,7 @@ describe('WelcomeView', () => {
     expect(screen.getByRole('button', { name: /get started/i })).toBeInTheDocument();
     expect(screen.getByText(/The setup guide walks you through/i)).toBeInTheDocument();
     // Returning-user clutter is hidden for first-timers
-    expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+    expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /copy start command/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /server settings/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /use gptme\.ai/i })).not.toBeInTheDocument();
@@ -615,7 +615,7 @@ describe('WelcomeView', () => {
     expect(screen.getByText(/Cannot reach/i)).toBeInTheDocument();
     expect(screen.getByText(/Check the server URL and auth token/i)).toBeInTheDocument();
     // Install step is only for new users on the default local server
-    expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+    expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
     expect(screen.queryByText(/New to gptme\?/i)).not.toBeInTheDocument();
     // Cloud CTA is local-server-only; a custom server user already chose their path
     expect(screen.queryByRole('button', { name: /use gptme\.ai/i })).not.toBeInTheDocument();
@@ -1059,7 +1059,7 @@ describe('WelcomeView', () => {
       expect(screen.getByText(/The built-in server failed to start/i)).toBeInTheDocument();
       // CLI-oriented messages must not appear for desktop users
       expect(screen.queryByText(/The gptme server is not running/i)).not.toBeInTheDocument();
-      expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
+      expect(screen.queryByText("pipx install --force 'gptme[server]'")).not.toBeInTheDocument();
       expect(screen.queryByText(/gptme-server --cors-origin/i)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /copy start command/i })).not.toBeInTheDocument();
     });

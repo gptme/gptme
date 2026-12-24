@@ -126,7 +126,7 @@ export const WelcomeView = () => {
   );
   const isDefaultLocalServer = isDefaultLocalServerUrl(activeServerBaseUrl);
   const hostHandlesConnection = hideLocalConnectionHelp && isDefaultLocalServer;
-  const installCommand = `pipx install 'gptme[server]'`;
+  const installCommand = `pipx install --force 'gptme[server]'`;
   const serverCommand = `gptme-server --cors-origin='${window.location.origin}'`;
   // Chrome 142+ Local Network Access only gates requests from a non-local page
   // origin to a loopback/local server, so the permission hint below is only
