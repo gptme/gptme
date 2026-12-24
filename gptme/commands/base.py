@@ -222,14 +222,18 @@ def execute_cmd(msg: "Message", log: "LogManager", *, from_user: bool = False) -
     ``from_user``: see :func:`handle_cmd`.
     """
     from ..util.content import is_message_command  # fmt: skip
+    from ..util.interrupt import interruptible  # fmt: skip
 
     assert msg.role == "user"
 
     # if message starts with / treat as command
     # absolute paths dont trigger false positives by checking for single /
     if is_message_command(msg.content):
-        for resp in handle_cmd(msg.content, log, from_user=from_user):
-            log.append(resp)
+        # The prompt that read this command turned Ctrl-C off. Without turning it
+        # back on, `/shell sleep 60` could not be stopped.
+        with interruptible():
+            for resp in handle_cmd(msg.content, log, from_user=from_user):
+                log.append(resp)
         return True
     return False
 
