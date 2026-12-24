@@ -94,10 +94,10 @@ from ..lessons.skill_events import (
     record_skill_phase,
     skill_invocation_owner,
 )
+from ..llm.credential_errors import describe_provider_failure
 from ..llm.models import ModelMeta, get_default_model
 from ..llm.recovery import (
     RetryNotice,
-    describe_connection_failure,
     describe_failed_attempt,
     recovery_notifications,
 )
@@ -5348,7 +5348,7 @@ class GptmeApp(App):
             error_type = type(e).__name__
             self.call_from_thread(self._generation_failed)
             logger.exception("Error in generation worker")
-            reason = describe_connection_failure(e) or e
+            reason = describe_provider_failure(e)
             self.call_from_thread(self._show_info, f"Error: {reason}", True)
         finally:
             if self._interrupt_event.is_set() or self._quitting:
