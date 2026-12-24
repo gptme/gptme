@@ -1382,7 +1382,6 @@ def _should_prompt_for_input(log: Log) -> bool:
     Determine if we should ask for user input or generate response directly.
 
     Returns True if we should prompt for input, False if we should generate response.
-    This preserves the original logic for handling edge cases like crash recovery.
     """
     # Context-only hook messages carry data for the provider, not turn intent.
     # Remove them from all control-marker and crash-recovery decisions.
@@ -1420,7 +1419,7 @@ def _should_prompt_for_input(log: Log) -> bool:
 
     # Ask for input when:
     # - No messages at all
-    # - Last non-reminder message was from assistant
+    # - Last non-reminder message was from assistant, or command output for the user
     # - There was an interrupt, decline, or provider error after the last assistant
     # - Last message was pinned (except resume-only prompts like a re-applied
     #   agent profile: those are appended after saved turns, so treating them
@@ -1447,6 +1446,7 @@ def _should_prompt_for_input(log: Log) -> bool:
     return (
         not effective_last
         or effective_last.role == "assistant"
+        or (effective_last.metadata or {}).get("command_output") is True
         or has_recent_return_to_prompt
         or (
             effective_last is not None

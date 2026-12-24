@@ -1497,6 +1497,20 @@ describe('useConversation', () => {
     expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('approval');
   });
 
+  it.each([
+    ['/skills list', { awaiting_reply: false }, 0],
+    ['/skill:demo', { awaiting_reply: true }, 1],
+    ['/skills list', { status: 'ok' }, 1], // older server
+  ])('steps after %s only when a reply is awaited (%j)', async (message, response, steps) => {
+    sendMessageApi.mockResolvedValueOnce(response);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await act(async () => {
+      await result.current.sendMessage({ message });
+    });
+    expect(sendMessageApi).toHaveBeenCalledTimes(1);
+    expect(step).toHaveBeenCalledTimes(steps);
+  });
+
   it('retries generation without reposting a saved user message', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
     step.mockRejectedValueOnce(new Error('generation unavailable'));

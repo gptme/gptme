@@ -3431,8 +3431,24 @@ def api_conversation_post(conversation_id: str):
                     "message": msg2dict(error_msg, log.workspace, log.logdir),
                 },
             )
+        from ..chat import _should_prompt_for_input  # fmt: skip
+
         return flask.jsonify(
-            {"status": "ok", "command": True, "responses": len(responses)}
+            {
+                "status": "ok",
+                "command": True,
+                "responses": len(responses),
+                # Clients call /step only if the command left something for the
+                # model to answer. The terminal's decision is not enough alone:
+                # /commit and /pre-commit remove their own line, so their work
+                # may be in a log with no user message left.
+                "awaiting_reply": not _should_prompt_for_input(log.log)
+                or bool(
+                    responses
+                    and responses[-1].role == "system"
+                    and not (responses[-1].metadata or {}).get("command_output")
+                ),
+            }
         )
     finally:
         SessionManager.finish_command(conversation_id)
