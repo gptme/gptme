@@ -1743,9 +1743,20 @@ def main(
         # Do not append a terminal-error row to a transcript we cannot read.
         # That row would make it appear resumable on the next attempt.
         raise click.ClickException(str(e)) from e
+    except KeyboardInterrupt:
+        # e.g. Ctrl-C at the first-run setup prompt, before anything was saved
+        if name == "random" and not resume:
+            _cleanup_aborted_new_logdir(logdir, preexisting=False)
+        raise
     except (RuntimeError, Exception) as e:
         _log_fatal_error(e, verbose=verbose)
         lock_error = _is_conversation_lock_error(e)
+        from ..init import NoProviderError
+
+        # A missing provider stops a new conversation before the prompt is
+        # saved. Unless the caller named it, leave nothing behind.
+        if isinstance(e, NoProviderError) and name == "random" and not resume:
+            _cleanup_aborted_new_logdir(logdir, preexisting=False)
         if not config.chat.interactive:
             error_class, exit_code = _classify_fatal_error(e)
             if not lock_error:
@@ -1760,8 +1771,6 @@ def main(
         # (gptme#2607).
         # So is a missing provider in a new conversation: it stops before the
         # prompt is saved, so there is nothing to resume.
-        from ..init import NoProviderError
-
         if not lock_error and (
             logdir_preexisting or not isinstance(e, NoProviderError)
         ):
