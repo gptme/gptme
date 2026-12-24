@@ -52,6 +52,8 @@ def test_cmd_model_appends_replacement_prompt_and_persists_generation(
 
     with (
         patch("gptme.config.ChatConfig.from_logdir") as from_logdir,
+        # init_llm would load, and may refresh, tokens saved by a real login
+        patch("gptme.llm.init_llm"),
         patch("gptme.llm.llm_openai_subscription.get_auth"),
         patch("gptme.llm.models.set_default_model"),
         patch("gptme.llm.models.get_default_model", return_value=model_meta),

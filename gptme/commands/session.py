@@ -351,7 +351,7 @@ def _edit_until_valid(text: str) -> list["Message"] | None:
         except (KeyboardInterrupt, EOFError):
             return None
         except OSError as e:
-            print(f"Can't open the editor: {e}. Set $EDITOR to one you have.")
+            print(f"Can't edit: {e}")
             return None
         except RuntimeError as e:  # also how vim cancels (:cq)
             print(e)
