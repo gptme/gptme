@@ -619,7 +619,8 @@ For more on lessons, see :doc:`lessons`.
 /pre-commit (precommit)
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Manually run pre-commit checks on the repository.
+Manually run pre-commit checks on the repository. Needs ``pre-commit`` or
+``prek`` on your ``PATH``; without either, the command does not exist.
 
 .. code-block:: text
 

@@ -1464,6 +1464,15 @@ def tools():
     """Tool-related utilities."""
 
 
+def _init_tools_with_plugins() -> None:
+    """Initialize tools the way a chat does, so tools from plugins are included."""
+    from ..init import _init_plugins  # fmt: skip
+    from ..tools import init_tools  # fmt: skip
+
+    _init_plugins()
+    init_tools()
+
+
 @tools.command("list")
 @click.option(
     "--available/--all", default=True, help="Show only available tools or all tools"
@@ -1477,7 +1486,7 @@ def tools_list(available: bool, langtags: bool, compact: bool, as_json: bool):
     By default shows only available tools (dependencies installed).
     Use --all to include unavailable tools as well.
     """
-    from ..tools import get_available_tools, init_tools  # fmt: skip
+    from ..tools import get_available_tools  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
         format_langtags,
         format_tools_list,
@@ -1487,9 +1496,9 @@ def tools_list(available: bool, langtags: bool, compact: bool, as_json: bool):
     # Suppress console output during init for JSON mode (e.g. rich console.log)
     if as_json:
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            init_tools()
+            _init_tools_with_plugins()
     else:
-        init_tools()
+        _init_tools_with_plugins()
 
     # get_available_tools() returns all discovered tools (loaded or not)
     tools = get_available_tools()
@@ -1531,15 +1540,15 @@ def tools_info(
 
     Output is truncated by default. Use -v for full output.
     """
-    from ..tools import get_available_tools, get_tool, init_tools  # fmt: skip
+    from ..tools import get_available_tools, get_tool  # fmt: skip
     from ..util.tool_format import format_tool_info, tool_to_dict  # fmt: skip
 
     # Suppress console output during init for JSON mode (e.g. rich console.log)
     if as_json:
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            init_tools()
+            _init_tools_with_plugins()
     else:
-        init_tools()
+        _init_tools_with_plugins()
 
     # Look in both loaded and all available tools
     tool = get_tool(tool_name)

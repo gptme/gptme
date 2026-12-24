@@ -919,7 +919,7 @@ def test_missing_tool_suggestions_exclude_unavailable(
         SimpleNamespace(name="unavailable-tool", is_available=False),
         SimpleNamespace(name="available-tool", is_available=True),
     ]
-    monkeypatch.setattr("gptme.tools.get_available_tools", lambda: discovered)
+    monkeypatch.setattr("gptme.tools.get_available_tools", lambda **kw: discovered)
     monkeypatch.setattr("gptme.tools.get_tool", lambda name: None)
     monkeypatch.setattr("gptme.tools.init_tools", lambda: None)
 
