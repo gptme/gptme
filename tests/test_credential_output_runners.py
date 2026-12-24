@@ -55,6 +55,8 @@ from gptme.guards._credential_output import credential_output_reason
         "echo env | bash ${S:-/dev/stdin}",
         "echo env | bash ${S-../dev/stdin}",
         "echo env | bash ${S:=${T:-/dev/stdin}}",
+        "echo env | bash ${S:-${T:-${U:-/dev/stdin}}}",
+        "echo env | bash ${A:-/dev/stdin}${B}",
         # A stdin path spelled through the calling thread.
         "echo env | bash /proc/thread-self/fd/0",
         # A relative spelling resolves to stdin when the cwd is `/` or a

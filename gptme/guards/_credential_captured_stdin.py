@@ -661,9 +661,10 @@ def _herestring_offsets(node: "Node") -> list[tuple[bytes, int]]:
 
 _BRACE_GROUP = re.compile(r"\{([^{}]*)\}")
 # Expansions the shell resolves at run time: any file name can come out of them.
-_EXPANSION = re.compile(r"\$\([^)]*\)|\$\{[^}]*\}|\$\w+|`[^`]*`")
+_EXPANSION = re.compile(r"\$\([^)]*\)|\$\{[^{}]*\}|\$\w+|`[^`]*`")
 # `${S:-word}` / `${S=word}` / `${S:+word}`: the literal word may be the path.
-_DEFAULTED = re.compile(r"\$\{\w+:?[-=+](.*)\}")
+# The word may nest one `${...}`; a lone `}` ends it, so `${A:-x}${B}` is not one.
+_DEFAULTED = re.compile(r"\$\{\w+:?[-=+]((?:[^{}]|\$\{[^{}]*\})*)\}")
 # A bash bracket expression, `[^x]` and `[[:alpha:]]` included. fnmatch reads
 # both differently, and each stands for one character, so it is globbed as `?`.
 _BRACKET = re.compile(r"\[[!^]?\]?(?:\[[:.=][^\]]*[:.=]\]|[^\]])*\]")
@@ -708,6 +709,8 @@ def glob_may_name_path(word: str, paths: Iterable[str]) -> bool:
         return glob_may_name_path(default.group(1), paths)
     if _EXPANSION.fullmatch(word):
         return False  # a script named by a variable (`"$SCRIPT"`) stays allowed
-    choices = _brace_choices(_BRACKET.sub("?", _EXPANSION.sub("*", word)))
+    while (flat := _EXPANSION.sub("*", word)) != word:  # innermost first
+        word = flat
+    choices = _brace_choices(_BRACKET.sub("?", word))
     patterns = [posixpath.normpath("/" + c.lstrip("/")) for c in choices]
     return any(fnmatch.fnmatchcase(path, pat) for pat in patterns for path in paths)
