@@ -341,6 +341,36 @@ def _send_raw(
     return response
 
 
+def _resolve_strict_or_lax(target: Path, label: str) -> Path:
+    """Resolve ``target``, raising ``ValueError`` on symlink loops or OS errors.
+
+    Strict resolution detects symlink loops on every Python version
+    (``RuntimeError`` before 3.13, ``OSError(ELOOP)`` on 3.13+; lax
+    ``resolve()`` stops raising on 3.13+). Any other ``OSError`` (missing,
+    dangling, unreadable) keeps the lax behaviour.
+    """
+    try:
+        try:
+            return target.resolve(strict=True)
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise
+            return target.resolve()
+    except (OSError, RuntimeError) as e:
+        raise ValueError(f"Path cannot be resolved: '{label}' ({e})") from e
+
+
+def _ensure_attachments_dir(logdir: Path) -> Path:
+    """Return ``<logdir>/attachments``, creating it only if nothing exists there."""
+    attachments = logdir / "attachments"
+    if not os.path.lexists(attachments):
+        try:
+            attachments.mkdir(parents=True, exist_ok=True)
+        except FileExistsError:
+            pass
+    return attachments
+
+
 def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
     """
     Safely resolve a path within a workspace.
@@ -355,7 +385,7 @@ def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
     Raises:
         ValueError: If path would escape workspace, or if path is too long
     """
-    workspace = workspace.resolve()
+    workspace = _resolve_strict_or_lax(workspace, str(workspace))
     if not path:
         return workspace
 
@@ -370,19 +400,7 @@ def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
         raise ValueError(f"Path too long ({len(path.encode())} bytes)")
 
     # Resolve the full path
-    # Strict resolution detects symlink loops on every Python version (RuntimeError
-    # before 3.13, OSError(ELOOP) after; lax resolve() stops raising on 3.13+).
-    # Any other OSError (missing, dangling, unreadable) keeps the lax behaviour.
-    target = workspace / path
-    try:
-        try:
-            full_path = target.resolve(strict=True)
-        except OSError as e:
-            if e.errno == errno.ELOOP:
-                raise
-            full_path = target.resolve()
-    except (OSError, RuntimeError) as e:
-        raise ValueError(f"Path cannot be resolved: '{path}' ({e})") from e
+    full_path = _resolve_strict_or_lax(workspace / path, path)
 
     # Check if path is within workspace
     if not full_path.is_relative_to(workspace):
@@ -539,15 +557,14 @@ def browse_workspace(
                 {"error": "root must be 'workspace' or 'attachments'"}
             ), 400
         if root_param == "attachments":
-            workspace = manager.logdir / "attachments"
-            if not workspace.exists():
-                workspace.mkdir(parents=True, exist_ok=True)
+            workspace = _ensure_attachments_dir(manager.logdir)
         else:
             workspace = manager.workspace
 
         if not workspace.is_dir():
             return flask.jsonify({"error": "Workspace not found"}), 404
 
+        workspace = safe_workspace_path(workspace)
         path = safe_workspace_path(workspace, subpath)
         show_hidden = request.args.get("show_hidden", "").lower() == "true"
 
@@ -569,7 +586,7 @@ def browse_workspace(
                 return _send_raw(path, workspace, mimetype="application/octet-stream")
             # Return single file metadata for other files
             return flask.jsonify(WorkspaceFile(path, workspace).to_dict())
-        if not path.exists():
+        if not path.is_dir():
             return flask.jsonify({"error": "File or directory not found"}), 404
         # Return directory listing
         return flask.jsonify(list_directory(path, workspace, show_hidden))
@@ -783,8 +800,10 @@ def serve_conversation_file(conversation_id: str, filepath: str):
         workspace = manager.workspace
 
         # Resolve path against logdir (covers workspace/ and attachments/)
+        serve_root: Path
         try:
             path = safe_workspace_path(logdir, filepath)
+            serve_root = logdir
         except ValueError:
             # `<logdir>/workspace` is normally a symlink to the real workspace,
             # so resolving `workspace/x` through it lands outside the logdir.
@@ -797,6 +816,7 @@ def serve_conversation_file(conversation_id: str, filepath: str):
                 ), 400
             try:
                 path = safe_workspace_path(workspace, filepath[len(prefix) :])
+                serve_root = workspace
             except ValueError:
                 return flask.jsonify(
                     {"error": "Path escapes conversation directory"}
@@ -805,7 +825,10 @@ def serve_conversation_file(conversation_id: str, filepath: str):
         if not path.exists():
             # Fallback: try workspace-relative (for backwards compat)
             try:
-                path = safe_workspace_path(workspace, filepath)
+                ws_path = safe_workspace_path(workspace, filepath)
+                if ws_path.exists():
+                    path = ws_path
+                    serve_root = workspace
             except ValueError:
                 # filepath is valid within logdir but escapes workspace
                 # (unusual config); fall through to 404
@@ -816,16 +839,23 @@ def serve_conversation_file(conversation_id: str, filepath: str):
         if not path.is_file() and (
             snapshot := re.fullmatch(r"files/([0-9a-f]+)(\.\w+)?", filepath)
         ):
-            path = get_stored_path(logdir, snapshot[1], snapshot[2] or "") or path
+            stored = get_stored_path(logdir, snapshot[1], snapshot[2] or "")
+            if stored is not None:
+                try:
+                    resolved_logdir = safe_workspace_path(logdir)
+                    try:
+                        rel_stored = stored.relative_to(logdir)
+                    except ValueError:
+                        rel_stored = stored.relative_to(resolved_logdir)
+                    path = safe_workspace_path(resolved_logdir, str(rel_stored))
+                    serve_root = resolved_logdir
+                except ValueError:
+                    return flask.jsonify({"error": "File not found"}), 404
 
         if not path.is_file():
             return flask.jsonify({"error": "File not found"}), 404
 
         mime_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-        serve_root = next(
-            (r for r in (logdir, workspace) if path.is_relative_to(r.resolve())),
-            None,
-        )
         return _send_raw(path, serve_root, mimetype=mime_type)
 
     except FileNotFoundError:
@@ -879,14 +909,14 @@ def preview_file(conversation_id: str, filepath: str):
                 {"error": "root must be 'workspace' or 'attachments'"}
             ), 400
         if root_param == "attachments":
-            workspace = manager.logdir / "attachments"
-            workspace.mkdir(parents=True, exist_ok=True)
+            workspace = _ensure_attachments_dir(manager.logdir)
         else:
             workspace = manager.workspace
 
         if not workspace.is_dir():
             return flask.jsonify({"error": "Workspace not found"}), 404
 
+        workspace = safe_workspace_path(workspace)
         path = safe_workspace_path(workspace, filepath)
 
         wfile = WorkspaceFile(path, workspace)
@@ -975,14 +1005,14 @@ def download_file(conversation_id: str, filepath: str):
                 {"error": "root must be 'workspace' or 'attachments'"}
             ), 400
         if root_param == "attachments":
-            workspace = manager.logdir / "attachments"
-            workspace.mkdir(parents=True, exist_ok=True)
+            workspace = _ensure_attachments_dir(manager.logdir)
         else:
             workspace = manager.workspace
 
         if not workspace.is_dir():
             return flask.jsonify({"error": "Workspace not found"}), 404
 
+        workspace = safe_workspace_path(workspace)
         path = safe_workspace_path(workspace, filepath)
         if not path.is_file():
             return flask.jsonify({"error": "File not found"}), 404
