@@ -1034,6 +1034,7 @@ describe('WelcomeView', () => {
 
   describe('Tauri desktop app', () => {
     beforeEach(() => {
+      mockInvokeTauri.mockResolvedValue({ running: false });
       mockIsTauriEnvironment.mockReturnValue(true);
       mockUseTauriServerStatus.mockReturnValue({
         isLoading: false,
@@ -1062,6 +1063,47 @@ describe('WelcomeView', () => {
       expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
       expect(screen.queryByText(/gptme-server --cors-origin/i)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /copy start command/i })).not.toBeInTheDocument();
+    });
+
+    it('says the server is starting while its process runs and auto-connect retries', async () => {
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockResolvedValue({ running: true });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('get_server_status'));
+      expect(screen.getByText(/The built-in server is starting/i)).toBeInTheDocument();
+      expect(screen.queryByText(/failed to start/i)).not.toBeInTheDocument();
+
+      // The process dies: the next failed probe must report it.
+      mockInvokeTauri.mockResolvedValue({ running: false });
+      act(() => {
+        lastConnectionResult$.set({
+          ok: false,
+          url: 'http://localhost:5700/api/v2',
+          reason: 'network',
+          message: 'Could not reach server (connection refused), again',
+        });
+      });
+      expect(await screen.findByText(/The built-in server failed to start/i)).toBeInTheDocument();
+    });
+
+    it('reports a failure once auto-connect gives up on a running process', async () => {
+      isAutoConnecting$.set(false);
+      mockInvokeTauri.mockResolvedValue({ running: true });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('get_server_status'));
+      expect(screen.getByText(/The built-in server failed to start/i)).toBeInTheDocument();
     });
 
     it('shows "Restart server" button in Tauri that invokes start_server then retries', async () => {

@@ -44,6 +44,7 @@ export const WelcomeView = () => {
   const {
     api,
     isConnected$,
+    isAutoConnecting$,
     connectionConfig,
     switchServer,
     connect,
@@ -95,6 +96,8 @@ export const WelcomeView = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRetryingConnection, setIsRetryingConnection] = useState(false);
   const [isRestartingServer, setIsRestartingServer] = useState(false);
+  // Whether the desktop app's bundled server process is alive; null until asked.
+  const [sidecarRunning, setSidecarRunning] = useState<boolean | null>(null);
   const [providerConfigured, setProviderConfigured] = useState<boolean | null>(null);
   const navigate = useNavigate();
   const serverEpoch = useRef(0);
@@ -111,6 +114,7 @@ export const WelcomeView = () => {
   const { managesLocalServer } = useTauriServerStatus();
   const queryClient = useQueryClient();
   const isConnected = use$(isConnected$);
+  const isAutoConnecting = use$(isAutoConnecting$);
   const connectionStatus = useConnectionStatus();
   const lastConnectionResult = use$(api.lastConnectionResult$);
   const compatibilityWarning = use$(api.compatibilityWarning$);
@@ -126,6 +130,27 @@ export const WelcomeView = () => {
   );
   const isDefaultLocalServer = isDefaultLocalServerUrl(activeServerBaseUrl);
   const hostHandlesConnection = hideLocalConnectionHelp && isDefaultLocalServer;
+
+  // The bundled server can take longer to boot than the connection grace period,
+  // so a failed probe alone does not mean it failed to start. Ask the app again
+  // after each probe (useTauriServerStatus caches its first answer).
+  const usesBundledServer = isTauri && !!managesLocalServer && isDefaultLocalServer;
+  useEffect(() => {
+    if (!usesBundledServer || connectionStatus !== 'disconnected') return;
+    let cancelled = false;
+    invokeTauri<{ running: boolean }>('get_server_status')
+      .then((status) => {
+        if (!cancelled) setSidecarRunning(status.running);
+      })
+      .catch(() => {
+        if (!cancelled) setSidecarRunning(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [usesBundledServer, connectionStatus, lastConnectionResult]);
+  // Once the retry loop gives up, a live but silent process counts as failed.
+  const isServerStarting = usesBundledServer && isAutoConnecting && sidecarRunning !== false;
   const installCommand = `pipx install 'gptme[server]'`;
   const serverCommand = `gptme-server --cors-origin='${window.location.origin}'`;
   // Chrome 142+ Local Network Access only gates requests from a non-local page
@@ -407,6 +432,9 @@ export const WelcomeView = () => {
   const disconnectedDesc = (() => {
     if (isTauri && managesLocalServer) {
       // Desktop app: the bundled server is managed by the app — no CLI commands needed.
+      if (isServerStarting && (errorBucket === 'network' || errorBucket === 'timeout')) {
+        return 'The built-in server is starting. This can take a few seconds.';
+      }
       if (errorBucket === 'network' || errorBucket === 'timeout' || errorBucket === 'unknown') {
         return 'The built-in server failed to start. Click "Restart server" to try again.';
       }
