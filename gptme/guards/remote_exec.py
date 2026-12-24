@@ -63,7 +63,7 @@ def _fetches(command: str) -> bool:
     return any(map(_is_source, simple_commands(tokenize(command) or [])))
 
 
-def _is_fetched_program(program: str) -> bool:
+def _is_fetched_program(program: str, leading_only: bool = False) -> bool:
     """True if the shell text *program* holds a substitution that fetches.
 
     The position does not matter. In double quotes the outer shell expands the
@@ -72,13 +72,25 @@ def _is_fetched_program(program: str) -> bool:
     and ``eval "echo $(curl …)"`` run a downloaded line as surely as
     ``bash -c "$(curl …)"``. Quotes are already gone here, so the single-quoted
     form, where the inner shell would only print it, asks too.
+
+    An escaped backtick or a substitution that never closes is skipped, not the
+    end of the scan: a later substitution can still run. With *leading_only*
+    only a substitution that starts the text counts (Python source cannot start
+    with ``$(``, so there it was spliced in by the outer shell).
     """
     i = 0
     while i < len(program):
-        if program[i] == "`" or program.startswith("$(", i):
+        if leading_only and i:
+            return False
+        if program[i] == "`" and program[i - 1 : i] == "\\":
+            i += 1
+        elif program[i] == "`" or program.startswith("$(", i):
             end = _substitution_end(program, i)
             if end is None:
-                return False
+                if leading_only:
+                    return False
+                i += 1
+                continue
             if _fetches(program[i + (1 if program[i] == "`" else 2) : end - 1]):
                 return True
             i = end
@@ -157,7 +169,9 @@ def _runs_fetched_code(argv: Sequence[str]) -> bool:
         return inline and operand is not None and _is_fetched_program(operand)
     if _PYTHON.fullmatch(name):
         program = _python_inline_program(args[1:])
-        return _python_runs_fetched_code(program) or _is_fetched_program(program)
+        return _python_runs_fetched_code(program) or _is_fetched_program(
+            program.lstrip(), leading_only=True
+        )
     return False
 
 
