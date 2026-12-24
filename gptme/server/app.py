@@ -444,8 +444,9 @@ def create_app(
         return flask.Response(
             response=flask.json.dumps(
                 {
-                    "error": "This conversation is open in another gptme process, "
-                    "for example in a terminal. Close it there and try again."
+                    "error": "This conversation is in use. If it is open in another "
+                    "gptme process, for example in a terminal, close it there. "
+                    "Then try again."
                 }
             ),
             status=409,

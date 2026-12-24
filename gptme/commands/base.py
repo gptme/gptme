@@ -240,6 +240,7 @@ def execute_cmd(
             for resp in handle_cmd(msg.content, log, from_user=from_user):
                 log.append(resp)
         except Exception as e:
+            from ..message import is_output_json  # fmt: skip
             from ..tools.complete import SessionCompleteException  # fmt: skip
 
             # Ctrl-D at a command's own prompt and a completed session still end it.
@@ -247,7 +248,11 @@ def execute_cmd(
                 raise
             logger.debug("Command failed", exc_info=True)
             reason = str(e).strip() or f"({type(e).__name__})"
-            print(f"❌ {msg.content.split()[0]} failed: {reason}")
+            notice = f"❌ {msg.content.split()[0]} failed: {reason}"
+            if is_output_json():
+                _emit_json_command_output(notice)
+            else:
+                print(notice)
             # A command that failed before removing its own line would otherwise
             # be answered by the model as if it were a prompt.
             last = log.log[-1] if len(log.log) else None

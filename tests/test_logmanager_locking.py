@@ -207,4 +207,4 @@ def test_server_says_when_a_terminal_holds_the_conversation(
     finally:
         holder.communicate("")
     assert response.status_code == 409
-    assert "open in another gptme process" in response.get_json()["error"]
+    assert "This conversation is in use" in response.get_json()["error"]
