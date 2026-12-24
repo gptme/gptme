@@ -22,6 +22,7 @@ from ..util.interrupt import (
     start_tracking,
     stop_tracking,
 )
+from .session_models import SessionManager
 
 
 class ToolStopped(Exception):
@@ -74,7 +75,10 @@ _running_lock = threading.Lock()
 
 
 def stop_running_tools(conversation_id: str) -> None:
-    """Stop every tool of a conversation that is running now."""
+    """Stop every tool of a conversation that is running or about to run."""
+    for session in SessionManager.get_sessions_for_conversation(conversation_id):
+        with session.step_lock:
+            session._stopped_tools.update(session._executing_tools)
     with _running_lock:
         tools = [t for t in _running if t.conversation_id == conversation_id]
     for tool in tools:
@@ -84,23 +88,23 @@ def stop_running_tools(conversation_id: str) -> None:
 def run_stoppable(
     conversation_id: str,
     messages: Iterable[Message],
-    revoked: set[str],
+    stopped: set[str],
     tool_id: str,
 ) -> tuple[list[Message], bool]:
     """Collect a tool's messages, letting ``stop_running_tools`` end it early.
 
     Returns the messages and whether the tool was stopped. Raises ToolStopped
-    if a stopped tool left no message. ``revoked`` is the session's live set of
-    revoked tool IDs: a stop that came before the registration is found there.
+    if a stopped tool left no message. ``stopped`` is the session's live set of
+    stopped tool IDs: a stop that came before the registration is found there.
     """
     outputs: list[Message] = []
     processes = start_tracking()
     tool = _RunningTool(conversation_id, threading.get_ident(), processes)
-    with _running_lock:
-        _running.add(tool)
     try:
         try:
-            if tool_id in revoked:
+            with _running_lock:
+                _running.add(tool)
+            if tool_id in stopped:
                 raise ToolStopped
             for message in messages:
                 outputs.append(message)  # noqa: PERF402 - keep partial output

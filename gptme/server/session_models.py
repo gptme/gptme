@@ -220,6 +220,8 @@ class ConversationSession(BaseSession):
     _executing_tool_branches: dict[str, str] = field(default_factory=dict)
     # Claimed tools revoked by an interrupt, which already answered their call.
     _revoked_tools: set[str] = field(default_factory=set)
+    # Claimed tools that a user stop reached; they must not start any more.
+    _stopped_tools: set[str] = field(default_factory=set)
     # Bounded, conversation-local approval receipts. Guard with conversation_lock;
     # duplicates must not schedule another worker or masquerade as missing tools.
     handled_tools: dict[str, None] = field(default_factory=dict)

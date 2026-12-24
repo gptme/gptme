@@ -3323,6 +3323,7 @@ def start_tool_execution(
                         session._executing_tool_epochs.pop(current_tool_id, None)
                         session._executing_tool_branches.pop(current_tool_id, None)
                         session._revoked_tools.discard(current_tool_id)
+                        session._stopped_tools.discard(current_tool_id)
                     raise
 
                 claimed_tool_id = current_tool_id
@@ -3371,7 +3372,7 @@ def start_tool_execution(
                         tool_outputs, stopped = run_stoppable(
                             conversation_id,
                             tooluse.execute(**execute_kwargs),
-                            session._revoked_tools,
+                            session._stopped_tools,
                             current_tool_id,
                         )
                         if stopped:
@@ -3647,6 +3648,7 @@ def start_tool_execution(
                         session._executing_tool_epochs.pop(claimed_tool_id, None)
                         session._executing_tool_branches.pop(claimed_tool_id, None)
                         session._revoked_tools.discard(claimed_tool_id)
+                        session._stopped_tools.discard(claimed_tool_id)
                         if (
                             session.step_seq == my_seq
                             and not session._executing_tools

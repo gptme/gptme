@@ -251,6 +251,37 @@ def test_keyboard_interrupt_does_not_run_rest_of_list(
     assert not (tmp_path / "finished").exists()
 
 
+def test_interrupt_without_promotion_does_not_run_rest_of_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A child that handles SIGINT and exits 0 must not let Bash continue."""
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0")
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    real_run = shell._run_pipe
+
+    def interrupted_run(*args, **kwargs):
+        worker = threading.Thread(target=real_run, args=args, kwargs=kwargs)
+        worker.start()
+        while not (tmp_path / "started").exists():
+            time.sleep(0.02)
+        raise KeyboardInterrupt(("", ""))
+
+    monkeypatch.setattr(shell, "_run_pipe", interrupted_run)
+    child = "bash -c 'trap \"exit 0\" INT; touch started; while :; do sleep 0.1; done'"
+    with pytest.raises(KeyboardInterrupt):
+        list(
+            execute_shell_impl(
+                f"{child}; touch finished; sleep 30", logdir=None, timeout=60
+            )
+        )
+    time.sleep(0.5)
+    assert not (tmp_path / "finished").exists()
+    monkeypatch.undo()
+    assert get_shell().run("printf ok", output=False)[:2] == (0, "ok")
+    assert not shell._list_interrupted
+
+
 def test_fast_command_is_not_promoted(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

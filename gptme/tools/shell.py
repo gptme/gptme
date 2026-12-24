@@ -871,6 +871,7 @@ class ShellSession:
             _describe_exit_status(status),
             when,
         )
+        self._list_interrupted = False
         restored = self._has_state_snapshot()
         self.restart()
         cwd = str(getattr(self, "_cwd", None) or os.getcwd())
@@ -1940,8 +1941,8 @@ class ShellSession:
     def interrupt_list(self) -> None:
         """Kill a running command list without letting Bash reach its next statement.
 
-        Called from another thread than the one in run(), which sees EOF and
-        starts the replacement shell.
+        A run() still in progress on another thread sees EOF and starts the
+        replacement shell. Otherwise the next command does.
         """
         with self._lifecycle_lock:
             if self._closed:
@@ -2414,10 +2415,9 @@ class ShellSession:
         )
         if captured_bytes > max_output_bytes:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
+        interrupted = self._list_interrupted
         self._restart_after_death(rc, "during this command")
-        if self._list_interrupted:
-            self._list_interrupted = False
-        else:
+        if not interrupted:
             stderr.append(
                 f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
                 "fresh shell was started (see note below). Don't run `exit` in the "
@@ -3675,7 +3675,16 @@ def execute_shell_impl(
             if e.args and isinstance(e.args[0], tuple) and len(e.args[0]) == 2:
                 stdout, stderr = e.args[0]
 
-            _terminate_interrupted_shell(shell)
+            if not _is_windows and _restart_on_timeout(cmd):
+                # A child may handle SIGINT and exit normally (pytest does),
+                # and Bash then goes on to the next statement.
+                shell.interrupt_list()
+                try:
+                    shell.process.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    logger.warning("Shell did not exit after an interrupt")
+            else:
+                _terminate_interrupted_shell(shell)
 
             returncode = shell.process.returncode
             interrupted = True

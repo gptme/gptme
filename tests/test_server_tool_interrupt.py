@@ -82,12 +82,12 @@ def test_interrupt_stops_running_tool(client: FlaskClient, tmp_path: Path, tool:
     assert not tool_interrupt._running
 
 
-def _run_in_thread(messages, conversation_id="conv", revoked=frozenset()):
+def _run_in_thread(messages, conversation_id="conv", stopped=frozenset()):
     result: list = []
 
     def target():
         try:
-            result.append(run_stoppable(conversation_id, messages, set(revoked), "t"))
+            result.append(run_stoppable(conversation_id, messages, set(stopped), "t"))
         except BaseException as e:
             result.append(e)
 
@@ -122,18 +122,37 @@ def test_stop_only_reaches_its_own_conversation():
     assert [m.content for m in outputs] == ["first", "second"]
 
 
-def test_tool_revoked_before_it_starts_does_not_run():
+def test_tool_stopped_before_it_starts_does_not_run():
     ran = []
 
     def messages():
         ran.append(True)
         yield Message("system", "ran")
 
-    thread, result = _run_in_thread(messages(), revoked={"t"})
+    thread, result = _run_in_thread(messages(), stopped={"t"})
     thread.join(5)
     assert isinstance(result[0], ToolStopped)
     assert not ran
     assert not tool_interrupt._running
+
+
+def test_stop_marks_tools_that_have_not_registered_yet(client: FlaskClient):
+    """Even if the interrupt could not close the call in the log."""
+    from gptme.server.session_models import SessionManager
+
+    name = f"test-stop-early-{time.time_ns()}"
+    response = client.put(
+        f"/api/v2/conversations/{name}", json={"prompt": "none", "messages": []}
+    )
+    session = SessionManager.get_session(response.get_json()["session_id"])
+    assert session is not None
+    session._executing_tools.add("claimed")
+    try:
+        stop_running_tools(name)
+        assert session._stopped_tools == {"claimed"}
+        assert not session._revoked_tools
+    finally:
+        session._executing_tools.clear()
 
 
 def test_stop_racing_with_completion_never_escapes():
