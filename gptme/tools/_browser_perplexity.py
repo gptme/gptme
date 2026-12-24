@@ -46,12 +46,15 @@ def _sources(data: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
-# Fenced blocks (opened at the start of a line, closed at one or by the end of
-# the answer) and inline code spans (a backtick run closed by one of the same
+# Fenced blocks (opened at the start of a line, optionally behind blockquote
+# markers or a list bullet, and closed the same way or by the end of the
+# answer) and inline code spans (a backtick run closed by one of the same
 # length): indexing such as ``xs[3]`` there is not a citation marker. A triple
 # backtick mentioned mid-sentence opens nothing.
+_LINE_START = r"^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?"
 _CODE = re.compile(
-    r"^ {0,3}(```|~~~)(?s:.*?)(?:^ {0,3}\1|\Z)|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\2(?!`)",
+    rf"{_LINE_START}(```|~~~)(?s:.*?)(?:{_LINE_START}\1|\Z)"
+    r"|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\2(?!`)",
     re.MULTILINE,
 )
 
@@ -65,7 +68,7 @@ def _with_sources(content: str, sources: list[tuple[str, str]]) -> str:
     numbered = [(n, title, url) for n, (title, url) in enumerate(sources, 1) if url]
     # Markers follow words directly ("France[1][2]"), so they cannot be told
     # apart from indexing by the preceding character; only code is skipped.
-    markers = {int(n) for n in re.findall(r"\[(\d+)\]", _CODE.sub("", content))}
+    markers = {int(n) for n in re.findall(r"\[(\d+)\]", _CODE.sub(" ", content))}
     cited = [source for source in numbered if source[0] in markers]
     lines = [
         f"[{n}] {title} - {url}" if title else f"[{n}] {url}"

@@ -175,6 +175,36 @@ def test_perplexity_inline_span_cannot_start_inside_a_longer_backtick_run(
     assert result == f"{content}\n\nSources:\n[1] https://a.example"
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "> ~~~python\n> arr[1]\n> ~~~",
+        "- Example:\n  ```python\n  arr[1]\n  ```",
+        "1. ```py\n   arr[1]\n   ```",
+    ],
+)
+def test_perplexity_ignores_indexing_in_fences_inside_quotes_and_lists(
+    monkeypatch, content
+):
+    """Fences behind a blockquote marker or list bullet are still code."""
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result.endswith("[1] https://a.example\n[2] https://b.example")
+
+
+def test_perplexity_deleting_code_does_not_join_a_marker(monkeypatch):
+    """``[`x`2]`` is not the citation ``[2]`` once the span is removed."""
+    result = _perplexity_answer(
+        monkeypatch,
+        "See [`x`2] for details.[1]",
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result.endswith("\n\nSources:\n[1] https://a.example")
+
+
 def test_perplexity_code_index_alone_falls_back_to_all_sources(monkeypatch):
     result = _perplexity_answer(
         monkeypatch,
