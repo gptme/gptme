@@ -64,6 +64,7 @@ from .types import (
     ReturnType,
     _subagents,
     _subagents_lock,
+    ended_now,
     preserved_notice,
     set_subagent_result_if_absent,
     update_subagent_result_with_branch,
@@ -2259,10 +2260,11 @@ def _run_planner(
                             exc_info=True,
                         )
                         from .hooks import notify_completion
-                        from .types import ReturnType, set_subagent_result_if_absent
 
                         if set_subagent_result_if_absent(
-                            _sa.agent_id, ReturnType("failure", str(e)), attempt=_sa
+                            _sa.agent_id,
+                            ended_now("failure", str(e), _sa.started_at),
+                            attempt=_sa,
                         ):
                             notify_completion(
                                 _sa.agent_id,
@@ -2348,6 +2350,24 @@ def _run_planner(
                         context_window=subtask_context_window,
                         reasoning_effort=reasoning_effort,
                     )
+                except Exception as e:
+                    # Without a saved result a restarted parent shows the time
+                    # since the start as the run's duration, still growing.
+                    logger.error(
+                        f"Executor {executor_agent_id} thread failed: {e}",
+                        exc_info=True,
+                    )
+                    if set_subagent_result_if_absent(
+                        executor_agent_id,
+                        ended_now("failure", str(e), cleanup_subagent.started_at),
+                    ):
+                        notify_completion(
+                            executor_agent_id,
+                            "failure",
+                            f"Executor thread failed: {e}",
+                            parent_logdir=cleanup_subagent.parent_logdir,
+                            parent_branch=cleanup_subagent.parent_branch,
+                        )
                 finally:
                     release_thread()
                     try:
