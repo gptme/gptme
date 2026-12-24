@@ -1633,6 +1633,9 @@ export class ApiClient {
     // This eliminates the race condition where SSE connects before cookie is set.
     if (this.authCookiePromise) {
       await this.authCookiePromise;
+      // Closed or replaced meanwhile: a stream opened now would belong to nobody.
+      const current = this.eventStreamTimers.get(conversationId)?.sessionIdTimeout;
+      if (current !== sessionIdTimeout) return;
     }
 
     // Only bypass the sseToken when cookie auth is actually available right now.
@@ -1979,6 +1982,15 @@ export class ApiClient {
       }
     };
     eventSource.onerror = () => handleStreamError();
+  }
+
+  /** Close the stream of a hidden page until it is shown again, then replay what it missed. */
+  pauseEventStream(conversationId: string): void {
+    if (!this.eventCallbacks.has(conversationId)) return;
+    window.clearTimeout(this.deadStreamRetries.get(conversationId)?.timer);
+    this.teardownEventStream(conversationId);
+    this.deadStreamRetries.set(conversationId, { attempt: 1 });
+    this.installWakeListeners();
   }
 
   /** The app no longer wants events for this conversation. */

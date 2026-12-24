@@ -37,7 +37,6 @@ import {
   showMainForOpenTurn,
   branchSwitchBlockReason,
   initConversation,
-  selectedConversation$,
   updateConversationName,
   clearInitialStepState,
   setMaxTokens,
@@ -60,8 +59,7 @@ import { toastStepStartError } from '@/utils/stepErrorHandling';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
 import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
-
-const MAX_CONNECTED_CONVERSATIONS = 3;
+import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
 
 // Delays between step() retries when the server still holds the generating
 // reservation (409) after the message is persisted.
@@ -217,6 +215,8 @@ export function useConversation(conversationId: string, serverId?: string) {
     }
     conversation$?.serverId.set(requestedOwner);
   }, [conversation$, conversationId, requestedOwner]);
+
+  useEffect(() => showOnScreen(conversationId, api), [conversationId, api]);
 
   // Ensure the conversation's chat config is loaded whenever it's missing.
   // The main load+connect effect below early-returns for already-connected
@@ -374,28 +374,12 @@ export function useConversation(conversationId: string, serverId?: string) {
         // reconnect the old owner's stream after the ownership reset closed it.
         if (cancelled) return;
 
-        // Check number of connected conversations
-        const connectedConvs = Array.from(conversations$.get().entries())
-          .filter(([_, state]) => state.isConnected)
-          .map(([id]) => id);
-
-        // If we're at the limit, disconnect the oldest one that isn't selected
-        if (connectedConvs.length >= MAX_CONNECTED_CONVERSATIONS) {
-          const selectedId = selectedConversation$.get();
-          const toDisconnect = connectedConvs
-            .filter((id) => id !== selectedId)
-            .slice(0, connectedConvs.length - MAX_CONNECTED_CONVERSATIONS + 1);
-
-          for (const id of toDisconnect) {
-            api.closeEventStream(id);
-            setConnected(id, false);
-          }
-        }
+        makeRoomForStream(conversationId);
 
         // The first handshake follows the load above; later ones are reconnects
         // (the callbacks survive api.ts retries) and must re-sync the log.
-        // Re-subscribing a cached window skips the load (eviction by the
-        // connection cap, credential-driven client replacement), so when an
+        // Re-subscribing a cached window skips the load (a background chat gave
+        // up its stream, credential-driven client replacement), so when an
         // earlier stream existed its outage must be recovered on the first
         // handshake too. streamClientGeneration is recorded just below.
         const resubscribedWithoutLoad =
