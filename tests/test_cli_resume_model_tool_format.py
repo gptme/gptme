@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import tomllib
 
-from gptme.config import ChatConfig, setup_config_from_cli
+from gptme.config import ChatConfig, get_config, reload_config, setup_config_from_cli
 
 ANTHROPIC = "anthropic/claude-sonnet-4-20250514"  # default_tool_format None -> markdown
 OPENAI = "openai/gpt-4o"  # default_tool_format "tool"
@@ -316,7 +316,10 @@ def _stamped_log(model: str, tool_format: str):
     ]
 
 
-def test_replacement_uses_this_runs_prompt_choices_and_mode(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reload_during_init", [False, True])
+def test_replacement_uses_this_runs_prompt_choices_and_mode(
+    tmp_path, monkeypatch, reload_during_init
+):
     import gptme.commands.llm as llm_module
     from gptme.commands.resume_prompt import (
         ResumePromptArgs,
@@ -334,6 +337,9 @@ def test_replacement_uses_this_runs_prompt_choices_and_mode(tmp_path, monkeypatc
     cfg._cli_resume_prompt = ResumePromptArgs(
         "custom-system", *context_selection(("a.md,b.md",), False)
     )
+    if reload_during_init:
+        reload_config()
+        assert get_config()._cli_resume_model_changed is True
 
     seen: dict = {}
 
@@ -357,6 +363,29 @@ def test_replacement_uses_this_runs_prompt_choices_and_mode(tmp_path, monkeypatc
     assert seen["context_mode"] == "selective"
     assert seen["context_include"] == ["a.md", "b.md"]
     assert seen["tool_format"] == "tool"
+
+
+def test_tui_resume_writes_prompt_to_reloaded_config(tmp_path, monkeypatch):
+    pytest.importorskip("textual")
+    from click.testing import CliRunner
+
+    from gptme.tui import main as tui
+    from gptme.tui.app import GptmeApp
+
+    ws, logdir = _start(tmp_path, ANTHROPIC)
+    (logdir / "conversation.jsonl").write_text('{"role":"user","content":"hello"}\n')
+    monkeypatch.setattr(tui, "get_logs_dir", lambda: logdir.parent)
+    monkeypatch.setattr(tui, "init", lambda *args, **kwargs: reload_config())
+    monkeypatch.setattr(tui, "set_output_format", lambda *args: None)
+    monkeypatch.setattr(tui, "init_logging", lambda *args: None)
+    monkeypatch.setattr(GptmeApp, "run", lambda self: None)
+    monkeypatch.setattr("gptme.commands.llm._replacement_prompt", lambda *a, **kw: [])
+
+    result = CliRunner().invoke(
+        tui.main, ["--name", logdir.name, "--workspace", str(ws), "-m", OPENAI]
+    )
+    assert result.exit_code == 0, result.exception
+    assert get_config()._cli_resume_prompt is not None
 
 
 def test_context_selection_matches_cli_flags():
