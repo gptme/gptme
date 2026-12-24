@@ -501,6 +501,7 @@ def test_looping_workspace_link_of_a_real_conversation(
         assert ws_client.get(f"{url}/files/missing.txt").status_code == 404
 
 
+@pytest.mark.usefixtures("requires_symlinks")
 @pytest.mark.parametrize("dir_fd", [True, False])
 def test_create_exclusive_never_reuses_a_name(
     tmp_path: Path, monkeypatch, dir_fd: bool
