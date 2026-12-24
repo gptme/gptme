@@ -22,6 +22,7 @@ def make_client(server: MCPServerConfig) -> Any:
     # Mirrors MCPClient.__init__: the helper skips it on purpose.
     client._oauth_provider = None
     client._errlog = None
+    client.loop = Mock()
     return client
 
 
