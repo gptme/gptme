@@ -76,6 +76,7 @@ from .session_models import (
     SessionManager,
     ToolExecution,
     ToolStatus,
+    run_stoppable,
 )
 
 if TYPE_CHECKING:
@@ -3323,6 +3324,7 @@ def start_tool_execution(
                         session._executing_tool_epochs.pop(current_tool_id, None)
                         session._executing_tool_branches.pop(current_tool_id, None)
                         session._revoked_tools.discard(current_tool_id)
+                        session._stopped_tools.discard(current_tool_id)
                     raise
 
                 claimed_tool_id = current_tool_id
@@ -3368,7 +3370,14 @@ def start_tool_execution(
                         }
                         if call_index is not None:
                             execute_kwargs["call_index"] = call_index
-                        tool_outputs = list(tooluse.execute(**execute_kwargs))
+                        tool_outputs, stopped = run_stoppable(
+                            conversation_id,
+                            tooluse.execute(**execute_kwargs),
+                            session._stopped_tools,
+                            current_tool_id,
+                        )
+                        if stopped:
+                            tool_exec.status = ToolStatus.FAILED
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000
                         for i in range(len(tool_outputs) - 1, -1, -1):
                             output = tool_outputs[i]
@@ -3640,6 +3649,7 @@ def start_tool_execution(
                         session._executing_tool_epochs.pop(claimed_tool_id, None)
                         session._executing_tool_branches.pop(claimed_tool_id, None)
                         session._revoked_tools.discard(claimed_tool_id)
+                        session._stopped_tools.discard(claimed_tool_id)
                         if (
                             session.step_seq == my_seq
                             and not session._executing_tools

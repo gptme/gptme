@@ -628,6 +628,7 @@ class ShellSession:
     _restart_notice: str | None  # pending note for the model about a restart
     _restarting: bool
     _closed: bool
+    _list_interrupted: bool = False  # killed by interrupt_list, not replaced yet
     _active_output: tuple[list[str], list[str]] | None
     # Every command's (stdout, stderr) chunk lists for the ``run()`` in flight,
     # in order.  A promoted job adopts this capture instead of re-reading it.
@@ -872,6 +873,7 @@ class ShellSession:
             _describe_exit_status(status),
             when,
         )
+        self._list_interrupted = False
         restored = self._has_state_snapshot()
         self.restart()
         cwd = str(getattr(self, "_cwd", None) or os.getcwd())
@@ -1321,6 +1323,9 @@ class ShellSession:
         # SESSION_END would leak an unregistered process.
         if getattr(self, "_closed", False):
             raise RuntimeError("Shell session is closed")
+        if self._list_interrupted:
+            # Stopped between two commands of this call: start no more of them.
+            return -signal.SIGKILL, "", ""
         if self.process.poll() is not None or self.process.stdin.closed:
             self._restart_after_death(self.process.returncode, "before this command")
             protected_pids = None
@@ -1436,6 +1441,8 @@ class ShellSession:
             # already have delivered a complete statement (newline inside the
             # first PIPE_BUF), so re-sending would double-execute.
             status = self.process.poll()
+            if self._list_interrupted:
+                return -signal.SIGKILL, "", ""
             if tries == 0 and sent == 0:
                 self._restart_after_death(status, "before this command was received")
                 return self._run_pipe(
@@ -1954,6 +1961,45 @@ class ShellSession:
             trim_blank_lines("".join(stderr)),
         )
 
+    def interrupt_list(self) -> None:
+        """Kill a running command list without letting Bash reach its next statement.
+
+        A run() still in progress on another thread starts none of its remaining
+        commands. Call ``restart_after_interrupt`` once it has returned.
+        """
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._list_interrupted = True
+            root = self._command_parent_pid()
+            try:
+                os.kill(root, signal.SIGSTOP)
+                try:
+                    _kill_descendants(root)
+                finally:
+                    os.kill(root, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def restart_after_interrupt(self) -> None:
+        """Replace a shell that ``interrupt_list`` killed, within the same call.
+
+        Does nothing if the interrupted run() saw EOF and already replaced it.
+        Without this the next command restarts it, and the note about the lost
+        state lands on that unrelated command, which then reports as failed.
+        """
+        with self._lifecycle_lock:
+            if self._closed or not self._list_interrupted:
+                return
+            process = self.process
+        try:
+            process.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            logger.warning("Shell did not exit after an interrupt")
+        self._restart_after_death(
+            process.returncode, "when the command was interrupted"
+        )
+
     def _abort_timed_out_list(self, protected: dict[int, int | None] | None) -> None:
         """Discard pending Bash control flow, keeping earlier jobs alive."""
         with self._lifecycle_lock:
@@ -2418,12 +2464,14 @@ class ShellSession:
         )
         if captured_bytes > max_output_bytes:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
+        interrupted = self._list_interrupted
         self._restart_after_death(rc, "during this command")
-        stderr.append(
-            f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
-            "fresh shell was started (see note below). Don't run `exit` in the "
-            "tool shell — it never needs to be exited.\n"
-        )
+        if not interrupted:
+            stderr.append(
+                f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
+                "fresh shell was started (see note below). Don't run `exit` in the "
+                "tool shell — it never needs to be exited.\n"
+            )
         return (
             rc if rc is not None else -1,
             trim_blank_lines("".join(stdout)),
@@ -3481,6 +3529,7 @@ def execute_shell_impl(
 ) -> Generator[Message, None, None]:
     """Execute shell command and format output."""
     shell = get_shell()
+    shell.restart_after_interrupt()  # a second Ctrl+C may have cut the first one's short
     allowlisted = is_allowlisted(cmd, cwd=shell.get_cwd())
 
     start_time = time.monotonic()
@@ -3521,6 +3570,7 @@ def execute_shell_impl(
     if promoted:
         result: dict[str, tuple[int | None, str, str]] = {}
         error: list[BaseException] = []
+        finished = threading.Event()
 
         def run_foreground() -> None:
             try:
@@ -3533,6 +3583,8 @@ def execute_shell_impl(
                 )
             except BaseException as exc:
                 error.append(exc)
+            finally:
+                finished.set()
 
         # copy_context() is required: Thread.start() does not propagate
         # ContextVars, and shell.run() reads workspace cwd from one.
@@ -3540,21 +3592,31 @@ def execute_shell_impl(
         worker = threading.Thread(target=ctx.run, args=(run_foreground,), daemon=True)
         worker.start()
         try:
-            # Short joins, not one long one: an interrupt raised into this
+            # Short waits, not one long one: an interrupt raised into this
             # thread from another (the TUI's Ctrl+C) lands only between them.
+            # Not worker.join(): before Python 3.13, an interrupt inside it
+            # marks the running thread as finished.
             deadline = time.monotonic() + (
                 math.inf if foreground_timeout is None else foreground_timeout
             )
             while worker.is_alive() and (left := deadline - time.monotonic()) > 0:
-                worker.join(min(left, 0.2))
+                if finished.wait(min(left, 0.2)):
+                    worker.join()
         except KeyboardInterrupt as e:
             # Ctrl-C lands on the main thread while it is blocked in join.
             # Kill the command (not bash): SIGINT-to-pgid waits for bash to
             # exit, but bash survives a child SIGINT, so that wait burns the
             # 10s fast-CI budget and leaves a busy shell for the next call.
             stdout, stderr = _partial_output_from_interrupt(e, shell)
-            _kill_descendants(shell._command_parent_pid())
-            worker.join(1.0)
+            stopped_process = shell.process  # not the one that may replace it below
+            if _restart_on_timeout(cmd):
+                # In `make test; git push`, killing only the running child
+                # would let Bash go on to the push.
+                shell.interrupt_list()
+                worker.join(5.0)  # includes starting the replacement shell
+            else:
+                _kill_descendants(shell._command_parent_pid())
+                worker.join(1.0)
             if worker.is_alive():
                 _terminate_interrupted_shell(shell)
                 worker.join(1.0)
@@ -3568,10 +3630,12 @@ def execute_shell_impl(
                 _unregister_worker_shell(shell)
                 if _shell_var.get() is shell:
                     _shell_var.set(None)
+            else:
+                shell.restart_after_interrupt()
             if "value" in result:
                 returncode, stdout, stderr = result["value"]
             else:
-                returncode = shell.process.returncode
+                returncode = stopped_process.returncode
             interrupted = True
             timed_out = False
             byte_cap_exceeded = False
@@ -3671,9 +3735,16 @@ def execute_shell_impl(
             if e.args and isinstance(e.args[0], tuple) and len(e.args[0]) == 2:
                 stdout, stderr = e.args[0]
 
-            _terminate_interrupted_shell(shell)
+            if not _is_windows and _restart_on_timeout(cmd):
+                # A child may handle SIGINT and exit normally (pytest does),
+                # and Bash then goes on to the next statement.
+                shell.interrupt_list()
+                returncode = -signal.SIGKILL
+                shell.restart_after_interrupt()
+            else:
+                _terminate_interrupted_shell(shell)
+                returncode = shell.process.returncode
 
-            returncode = shell.process.returncode
             interrupted = True
             timed_out = False
             byte_cap_exceeded = False
