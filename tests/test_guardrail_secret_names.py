@@ -172,6 +172,8 @@ def test_glob_check_is_bounded() -> None:
     """A hostile token is refused or answered quickly, never enumerated."""
     assert secret_path._glob_may_name_secret("*a" * 5000)
     assert not secret_path._glob_may_name_secret("*x" * 500 + "y")
+    # Every brace alternative counts towards the limit.
+    assert secret_path._glob_may_name_secret("{a,b}" * 6 + "*x" * 490 + "y")
     # A range is cut to ASCII instead of expanded to a million characters.
     element = secret_path._parse_glob("[a-\U0010ffff]")[0]
     assert element is not None and len(element[0]) < 128

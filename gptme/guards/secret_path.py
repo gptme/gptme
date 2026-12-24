@@ -244,7 +244,7 @@ _ENV_ANY_QUALIFIER_GLOB = "*.env[._-]*"
 _TEMPLATE_TAILS = tuple(
     f"{sep}{word}" for sep in "._-" for word in sorted(_ENV_TEMPLATE_WORDS)
 )
-# Longer than any file name; bounds the work on a hostile token.
+# Total length after brace expansion; bounds the work on a hostile token.
 _GLOB_MAX_LENGTH = 1024
 
 # One pattern element: a set of characters, its complement, or ``*``.
@@ -374,7 +374,7 @@ def _glob_may_name_secret(pattern: str) -> bool:
     if re.search(r"\[[!^]?\]|\[:|\[\.[^\]]*\.\]|\[=[^\]]*=\]", pattern):
         return True
     expanded = _brace_expand(pattern)
-    if expanded is None or len(pattern) > _GLOB_MAX_LENGTH:
+    if expanded is None or sum(map(len, expanded)) > _GLOB_MAX_LENGTH:
         return True
     for alt in expanded:
         if not any(char in alt for char in "*?["):
