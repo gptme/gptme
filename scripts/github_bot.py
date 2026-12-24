@@ -242,6 +242,29 @@ def check_allowlist(author: str, allowlist: str) -> bool:
     return author in allowed_users
 
 
+def post_not_allowed_comment(
+    repository: str, issue_number: int, author: str, dry_run: bool = False
+) -> None:
+    """Say why nothing ran, instead of the action's generic apology."""
+    if dry_run:
+        print(f"[DRY RUN] Would post not-allowed comment on issue {issue_number}")
+        return
+    run_command(
+        [
+            "gh",
+            "issue",
+            "comment",
+            str(issue_number),
+            "--repo",
+            repository,
+            "--body",
+            f"`{author}` is not on this bot's `allowlist`, so nothing was run. "
+            "The list is set in the workflow file.",
+        ]
+    )
+    set_github_env("GPTME_BOT_HANDLED_FAILURE", "1")
+
+
 def react_to_comment(
     repository: str, comment_id: int, token: str, dry_run: bool = False
 ) -> None:
@@ -347,22 +370,43 @@ def get_context(
 
 
 def determine_action_type(command: str, model: str) -> str:
-    """Determine if the command requires changes or just a response."""
+    """Determine if the command requires changes or just a response.
+
+    Only the model's reply is read: gptme's normal output repeats the prompt,
+    which contains both answers.
+    """
     result = run_command(
         [
             "gptme",
             "--non-interactive",
             "--model",
             model,
+            "--tools",
+            "none",
+            "--output-format",
+            "json",
             f"Determine if this command requires changes to be made or just a response. Respond with ONLY 'make_changes' or 'respond'. Command: {command}",
         ],
         capture=True,
     )
 
-    output = result.stdout.lower()
-    if "make_changes" in output:
+    answer = first_assistant_message(result.stdout).lower()
+    # a reasoning model may name both before it answers, so the last one counts
+    if answer.rfind("make_changes") > answer.rfind("respond"):
         return "make_changes"
     return "respond"
+
+
+def first_assistant_message(output: str) -> str:
+    """Return the first assistant message of `gptme --output-format json`."""
+    for line in output.splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            return str(message.get("content", ""))
+    return ""
 
 
 def run_gptme(
@@ -391,9 +435,11 @@ def run_gptme(
         "</system>",
     ]
     if write_response:
+        # outside the workspace, so it is never committed and never stale
+        response_file = Path(context_dir) / "response.md"
         cmd += [
             "-",
-            "Write the response to 'response.md', it will be posted as a comment.",
+            f"Write the response to '{response_file}', it will be posted as a comment.",
         ]
 
     try:
@@ -410,10 +456,10 @@ def run_gptme(
 
 
 def post_response(
-    repository: str, issue_number: int, workspace: str, dry_run: bool = False
+    repository: str, issue_number: int, response_dir: str, dry_run: bool = False
 ) -> None:
     """Post the response.md as a comment."""
-    response_file = Path(workspace) / "response.md"
+    response_file = Path(response_dir) / "response.md"
     if not response_file.exists():
         print("No response.md generated")
         return
@@ -434,6 +480,35 @@ def post_response(
             str(response_file),
         ]
     )
+
+
+def post_pr_create_failure(
+    repository: str, issue_number: int, branch_name: str, error: str
+) -> None:
+    """Tell the user where the pushed changes are when `gh pr create` fails."""
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    message = (
+        f"The changes are pushed to `{branch_name}`, but I could not open the pull "
+        f"request. Open it here: {server}/{repository}/compare/{branch_name}?expand=1"
+    )
+    if "not permitted to create" in error:
+        message += (
+            "\n\nTo let the bot open pull requests, turn on *Settings → Actions → "
+            "General → Allow GitHub Actions to create and approve pull requests*."
+        )
+    run_command(
+        [
+            "gh",
+            "issue",
+            "comment",
+            str(issue_number),
+            "--repo",
+            repository,
+            "--body",
+            message,
+        ]
+    )
+    set_github_env("GPTME_BOT_HANDLED_FAILURE", "1")
 
 
 def commit_and_push(
@@ -524,7 +599,10 @@ def commit_and_push(
         ]
         if draft:
             pr_cmd.append("--draft")
-        result = run_command(pr_cmd, capture=True)
+        result = run_command(pr_cmd, capture=True, check=False)
+        if result.returncode != 0:
+            post_pr_create_failure(repository, issue_number, branch_name, result.stderr)
+            sys.exit(1)
         pr_url = result.stdout.strip()
         run_command(
             [
@@ -738,6 +816,9 @@ Examples:
     # Check allowlist
     if not check_allowlist(event.comment_author, allowlist):
         print(f"User {event.comment_author} is not on the allowlist")
+        post_not_allowed_comment(
+            event.repository, event.issue_number, event.comment_author, dry_run
+        )
         return 1
 
     # React to comment
@@ -759,7 +840,7 @@ Examples:
         print("[ERROR] Cannot make changes without a valid git workspace")
         return 1
 
-    branch_name = f"gptme/bot-changes-{event.issue_number}"
+    branch_name = f"gptme/bot-changes-{event.issue_number}-{event.comment_id}"
 
     if event.is_pull_request:
         # Get PR branch name
@@ -791,7 +872,7 @@ Examples:
         return 1
 
     # Post response
-    post_response(event.repository, event.issue_number, workspace, dry_run)
+    post_response(event.repository, event.issue_number, context["dir"], dry_run)
 
     # Commit and push if making changes
     if action_type == "make_changes":
