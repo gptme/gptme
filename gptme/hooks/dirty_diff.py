@@ -472,7 +472,9 @@ def _get_untracked(workspace: Path) -> tuple[list[str], bool]:
     return _untracked_from_capture(_capture_untracked(workspace))
 
 
-def _capture_dirty_summary(workspace: Path) -> tuple[str, bool] | None:
+def _capture_dirty_summary(
+    workspace: Path, against: str = "HEAD"
+) -> tuple[str, bool] | None:
     """Raw ``git diff --name-status`` read; ``None`` when git failed."""
     return _git_capture_bounded(
         workspace,
@@ -482,7 +484,7 @@ def _capture_dirty_summary(workspace: Path) -> tuple[str, bool] | None:
         "--no-color",
         "--no-renames",
         "--name-status",
-        "HEAD",
+        against,
         max_chars=_MAX_SUMMARY_CHARS,
     )
 
@@ -577,6 +579,10 @@ def inject_dirty_diff(
         # The summary covers every tracked change, so without one there is no
         # patch to ask for. Each command takes most of a second in a large tree.
         summary_capture = _capture_dirty_summary(workspace)
+        head = 0 if summary_capture is not None else _head_status(workspace)
+        if head == 1:
+            # No commit yet, so nothing to compare with but the staged files.
+            summary_capture = _capture_dirty_summary(workspace, "--cached")
         summary = _summary_from_capture(summary_capture)
         diff_result = _get_dirty_diff(workspace) if summary is not None else None
         untracked_capture = _capture_untracked(workspace)
@@ -585,13 +591,14 @@ def inject_dirty_diff(
         # looks clean but is not, and a dirty result is deduplicated by its
         # message in the log. Caching it here would also hide the changes when
         # a resumed conversation drops the message this hook yields.
-        confirmed_clean = False
-        if summary is None and not untracked:
-            head = 0 if summary_capture is not None else _head_status(workspace)
-            no_tracked_change = summary_capture is not None or head == 1
-            confirmed_clean = head == 128 or (
-                no_tracked_change and untracked_capture is not None
+        confirmed_clean = (
+            summary is None
+            and not untracked
+            and (
+                head == 128
+                or (summary_capture is not None and untracked_capture is not None)
             )
+        )
         if key is not None and confirmed_clean:
             with _checked_lock:
                 _checked_conversations.add(key)

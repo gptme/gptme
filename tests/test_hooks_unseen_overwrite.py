@@ -75,6 +75,7 @@ def test_the_models_own_words_are_not_a_mention(existing):
         "Ran command: `cat pages.py > tmp/test_pages.py`\nNo output",
         "Ran command:\n```bash\ncat <<'E' > tmp/test_pages.py\nhi\nE\n```\nNo output",
         "Ran command:\n```bash\nmkdir tmp\necho hi > tmp/test_pages.py\n```\nNo output",
+        "Ran command: `cd tmp && echo hi > test_pages.py`\nNo output",
     ],
 )
 def test_the_commands_echo_is_not_a_mention(existing, echo):
@@ -105,11 +106,22 @@ def test_save_after_another_tool_in_the_same_reply(existing):
 
 def test_second_save_in_the_same_reply_is_refused_too(existing):
     """The model has not read the first refusal when its second save runs."""
-    messages = [Message("user", "fix pages.py"), CALL]
+    reply = Message("assistant", f"{CALL.content}\n{CALL.content}")
+    messages = [Message("user", "fix pages.py"), reply]
     (reason,) = denials(messages)
     messages.append(Message("system", f"Tool execution denied: {reason}"))
     assert denials(messages)
     assert denials([*messages, CALL]) == []
+
+
+@pytest.mark.parametrize("saves", [1, 2])
+def test_the_next_reply_goes_through_in_the_terminal(existing, saves):
+    """The terminal passes the log from before the reply whose tools run now."""
+    reply = Message("assistant", "\n".join([CALL.content] * saves))
+    (reason,) = denials([Message("user", "fix pages.py")])
+    refusal = Message("system", f"Tool execution denied: {reason}")
+    messages = [Message("user", "fix pages.py"), reply, *[refusal] * saves]
+    assert denials(messages) == []
 
 
 def test_part_of_another_name_is_not_a_mention(existing):

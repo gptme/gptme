@@ -63,9 +63,13 @@ def _mentions(messages: "list[Message]", path: Path, target: Path) -> bool:
     pattern = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)")
 
     def reads(echo: re.Match[str]) -> str:
-        written = _WRITTEN_FILE.findall(echo[0])
-        if any(os.path.normpath(file) in same_file for file in written):
-            return name
+        # After a cd in the command, only an absolute path is surely the same file.
+        moved = re.search(r"(?<![\w./-])(?:cd|pushd)\s", echo[0])
+        for file in _WRITTEN_FILE.findall(echo[0]):
+            if os.path.normpath(file) in same_file and (
+                not moved or os.path.isabs(file)
+            ):
+                return name
         return "\n".join(_READ_COMMAND.findall(echo[0]))
 
     return any(
@@ -73,6 +77,36 @@ def _mentions(messages: "list[Message]", path: Path, target: Path) -> bool:
         or any(PurePath(str(f)).name == name for f in msg.files)
         for msg in messages
     )
+
+
+def _unread_refusals(log: "list[Message]", path: Path) -> "list[Message]":
+    """Refusals to save ``path`` that the model has not read yet.
+
+    When one reply saves the same file twice, the second save runs before the
+    model sees the first refusal. The server's log then has the running reply;
+    the terminal's log ends before it. So a refusal after the last reply in the
+    log is unread only while that reply still has a save without an answer.
+    """
+    from ..tools.base import ToolUse, get_path
+
+    last = max((i for i, m in enumerate(log) if m.role == "assistant"), default=None)
+    if last is None:
+        return []
+    refusals = [
+        msg
+        for msg in log[last + 1 :]
+        if msg.content.startswith(TOOL_DENIAL_PREFIX)
+        and f"{path} already exists" in msg.content
+    ]
+    saves = 0
+    for use in ToolUse.iter_from_content(log[last].content):
+        try:
+            saves += use.tool == "save" and path == get_path(
+                use.content, use.args, use.kwargs
+            )
+        except ValueError:
+            continue  # a save without a path is answered with its own error
+    return refusals if len(refusals) < saves else []
 
 
 def unseen_overwrite_hook(
@@ -85,24 +119,6 @@ def unseen_overwrite_hook(
     if tool_use is None or tool_use.tool != "save" or data.log is None:
         return
 
-    # A refusal after the last reply is not a mention yet: when one reply saves
-    # the same file twice, the model has not read the first refusal.
-    last_reply = max(
-        (i for i, msg in enumerate(data.log) if msg.role == "assistant"), default=-1
-    )
-    messages = [
-        msg
-        for i, msg in enumerate(data.log)
-        if msg.role != "assistant"
-        and not (i > last_reply and msg.content.startswith(TOOL_DENIAL_PREFIX))
-    ]
-    # A log starts with gptme's own instructions, whose examples use names such
-    # as hello.py. The project's files come in later messages.
-    if messages and data.log[0].role == "system":
-        messages = messages[1:]
-    if not messages:
-        return
-
     try:
         path = get_path(tool_use.content, tool_use.args, tool_use.kwargs)
         target = resolve_in_workspace(path)
@@ -110,6 +126,17 @@ def unseen_overwrite_hook(
             return
     except (OSError, ValueError, RuntimeError):
         return  # save reports an unusable path itself
+
+    unread = {id(msg) for msg in _unread_refusals(list(data.log), path)}
+    messages = [
+        msg for msg in data.log if msg.role != "assistant" and id(msg) not in unread
+    ]
+    # A log starts with gptme's own instructions, whose examples use names such
+    # as hello.py. The project's files come in later messages.
+    if messages and data.log[0].role == "system":
+        messages = messages[1:]
+    if not messages:
+        return
 
     if _mentions(messages, path, target):
         return

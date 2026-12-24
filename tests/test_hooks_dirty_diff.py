@@ -794,3 +794,10 @@ def test_hook_does_not_report_gptmes_own_file_in_a_new_project(tmp_path, init):
         subprocess.run(["git", "init", "-q"], cwd=project, check=True)
     (project / "main.py").write_text("print('written by gptme')\n")
     assert _run([], None, manager) == []
+
+
+def test_hook_reports_files_staged_before_the_first_commit(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "a.py").write_text("1\n")
+    subprocess.run(["git", "add", "a.py"], cwd=tmp_path, check=True)
+    assert "a.py" in _run([], tmp_path)[0].content
