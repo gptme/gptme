@@ -1110,3 +1110,104 @@ def test_endpoint_reports_command_without_live_session(
         SessionManager.finish_command("active")
     data = client.get("/api/v2/session-catalog").get_json()
     assert data["sessions"][0]["runtime_state"] == "unknown"
+
+
+def test_build_catalog_memoizes_canonical_workspace(monkeypatch):
+    """Repeated identical workspaces in build_catalog only canonicalize once."""
+    import gptme.server.session_catalog as sc
+
+    calls = 0
+    real_canonical = sc.canonical_workspace
+
+    def counting_canonical(path):
+        nonlocal calls
+        calls += 1
+        return real_canonical(path)
+
+    monkeypatch.setattr(sc, "canonical_workspace", counting_canonical)
+
+    native = [
+        NativeSessionInput(
+            id=f"c-{i}",
+            name=f"conv {i}",
+            workspace=f"/tmp/ws_{i % 2}",
+            agent_name=None,
+            agent_path=None,
+            model=None,
+            created=1000.0 + i,
+            modified=2000.0 + i,
+        )
+        for i in range(40)
+    ]
+    rows = build_catalog(native, [])
+    assert len(rows) == 40
+    assert rows[0].route_id == "c-39"
+    assert rows[-1].route_id == "c-0"
+    assert calls == 2
+
+
+def test_query_catalog_precanonicalizes_workspace_filter(monkeypatch):
+    """CatalogFilters canonicalizes its workspace once instead of per row/facet."""
+    import gptme.server.session_catalog as sc
+
+    native = [
+        NativeSessionInput(
+            id=f"c-{i}",
+            name=f"conv {i}",
+            workspace=f"/tmp/ws_{i % 3}",
+            agent_name=None,
+            agent_path=None,
+            model=None,
+            created=1000.0 + i,
+            modified=2000.0 + i,
+        )
+        for i in range(30)
+    ]
+    rows = build_catalog(native, [])
+
+    calls = 0
+    real_canonical = sc.canonical_workspace
+
+    def counting_canonical(path):
+        nonlocal calls
+        calls += 1
+        return real_canonical(path)
+
+    monkeypatch.setattr(sc, "canonical_workspace", counting_canonical)
+
+    filters = CatalogFilters(workspace="/tmp/ws_0")
+    assert calls == 1
+    result = query_catalog(rows, filters, limit=50)
+    assert result["total"] == 10
+    assert calls == 1
+
+
+def test_endpoint_reuses_conversations_cache_and_honors_refresh(
+    client: FlaskClient, monkeypatch
+):
+    """GET /api/v2/session-catalog reuses _conversations_cache until refresh=1."""
+    from datetime import datetime, timezone
+
+    import gptme.server.api_v2 as api_v2_mod
+
+    api_v2_mod._invalidate_conversations_cache()
+    _use_provider(monkeypatch, _FakeProvider())
+    calls = 0
+    now = datetime.now(timezone.utc).timestamp()
+
+    def counting_convs(**kw):
+        nonlocal calls
+        calls += 1
+        return [_native(f"conv-{calls}", None, modified=now)]
+
+    monkeypatch.setattr(api_v2_mod, "get_user_conversations", counting_convs)
+
+    first = client.get("/api/v2/session-catalog").get_json()
+    second = client.get("/api/v2/session-catalog").get_json()
+    assert calls == 1
+    assert first["sessions"][0]["route"]["id"] == "conv-1"
+    assert second["sessions"][0]["route"]["id"] == "conv-1"
+
+    refreshed = client.get("/api/v2/session-catalog?refresh=1").get_json()
+    assert calls == 2
+    assert refreshed["sessions"][0]["route"]["id"] == "conv-2"

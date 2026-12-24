@@ -2007,6 +2007,53 @@ def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput
         return _session_catalog_scan_cache
 
 
+_conversations_cache_getter: object = None
+
+
+def _get_cached_conversations_full(
+    *, force_refresh: bool = False
+) -> list[ConversationMeta]:
+    """Return the full non-detail conversation list, using ``_conversations_cache``."""
+    global \
+        _conversations_cache, \
+        _conversations_cache_logs_dir, \
+        _conversations_cache_time, \
+        _conversations_cache_complete, \
+        _conversations_cache_getter
+    logs_dir = conversations_module.get_logs_dir()
+    getter = get_user_conversations
+    if not force_refresh:
+        with _conversations_cache_lock:
+            _cached = _conversations_cache
+            _cached_complete = _conversations_cache_complete
+            _cached_logs_dir = _conversations_cache_logs_dir
+            _cached_time = _conversations_cache_time
+            _cached_getter = _conversations_cache_getter
+        if (
+            _cached is not None
+            and _cached_complete
+            and _cached_logs_dir == logs_dir
+            and (_cached_getter is None or _cached_getter is getter)
+            and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
+        ):
+            record_cache_result(hit=True)
+            return _cached
+    with _conversations_cache_lock:
+        fill_generation = _conversations_cache_generation
+    full_list = list(getter(detail=False))
+    with _conversations_cache_lock:
+        if _conversations_cache_generation == fill_generation:
+            _conversations_cache = full_list
+            _conversations_cache_logs_dir = logs_dir
+            _conversations_cache_time = time.monotonic()
+            _conversations_cache_complete = True
+            _conversations_cache_getter = getter
+    record_cache_result(hit=False)
+    n_msgs = sum(getattr(c, "messages", 0) for c in full_list)
+    update_conversation_metrics(len(full_list), n_msgs)
+    return full_list
+
+
 @v2_api.route("/api/v2/session-catalog")
 @require_auth
 @api_doc_simple(
@@ -2076,9 +2123,10 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
     days = min(days, 365)
     cutoff = datetime.now(tz=timezone.utc).timestamp() - days * 86400
 
+    force_refresh = request.args.get("refresh", "").lower() in ("1", "true", "yes")
     native: list[NativeSessionInput] = []
     # Newest first, so stop at the first conversation older than the window.
-    for conv in get_user_conversations(detail=False):
+    for conv in _get_cached_conversations_full(force_refresh=force_refresh):
         if conv.modified < cutoff:
             break
         native.append(
@@ -2109,7 +2157,7 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
             live_states[native_session.id] = "running"
 
     external: list[ExternalSessionInput] = []
-    if request.args.get("refresh", "").lower() in ("1", "true", "yes"):
+    if force_refresh:
         reset_external_session_provider_cache()
     provider = get_external_session_provider()
     if provider is None:
