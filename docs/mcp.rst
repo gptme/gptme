@@ -432,8 +432,8 @@ MCP Server Examples
 
 The package examples below use ``<version>`` as a placeholder, not a recommended
 release. Replace it with an exact version you have reviewed before running them.
-For an ``npx`` package, ``npm view <package> version`` prints the latest one; for a
-``uvx`` package, look it up on `PyPI <https://pypi.org/>`_;
+For an ``npx`` package, ``npm view <package> versions`` lists the published ones; for a
+``uvx`` package, look them up on `PyPI <https://pypi.org/>`_;
 see `Pinning and updating servers`_ for the limits of this protection.
 
 SQLite Server
@@ -623,9 +623,10 @@ approval policy. Server output is still untrusted input; see :doc:`security`.
 What confirmations mask
 -----------------------
 
-This is the reference for what you see before a server starts: which arguments and
-environment values the ``/mcp load`` confirmation hides. As a rule, a value that could
-be code about to run is shown, even if it may also be a secret.
+This is the reference for which arguments and environment values the ``/mcp load``
+confirmation hides. As a rule, a value that could be code about to run is shown, even
+if it may also be a secret. ``gptme-util mcp list``, ``test`` and ``info`` do not follow
+these rules: they show the arguments of a configured server as they are.
 
 Arguments
 ~~~~~~~~~
