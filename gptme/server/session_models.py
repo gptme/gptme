@@ -71,6 +71,12 @@ class ToolStatus(Enum):
     DENIED = "denied"
 
 
+# Shown on a restored approval. An idle session is evicted like a restart does.
+RESTORED_NOTE = (
+    "Not run: the server restarted or this chat went idle before you answered."
+)
+
+
 @dataclass
 class ToolExecution:
     """Tracks a tool execution."""
@@ -104,6 +110,12 @@ class ToolExecution:
     # Set with approval_source "risk_class", for clients to show.
     risk_class: str | None = None
     approval_reason: str | None = None
+    registered_at: datetime = field(
+        default_factory=lambda: datetime.now(tz=timezone.utc)
+    )
+    # Left waiting by an earlier server run (see pending_approvals). It never
+    # started, and only an explicit approval of this very call may start it.
+    restored: bool = False
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -125,8 +137,11 @@ class ToolExecution:
             "content": self.tooluse.content,
             "kwargs": self.tooluse.kwargs,
         }
-        if self.tooluse.confirmation_header is not None:
-            tooluse["confirmation_header"] = self.tooluse.confirmation_header
+        header = self.tooluse.confirmation_header
+        if self.restored:
+            header = f"{RESTORED_NOTE}\n\n{header}" if header else RESTORED_NOTE
+        if header is not None:
+            tooluse["confirmation_header"] = header
         return {
             "tool_id": self.tool_id,
             "tooluse": tooluse,

@@ -1,0 +1,336 @@
+"""An approval waiting when the server restarts comes back, and never runs by itself.
+
+Approvals used to live only in ``ConversationSession.pending_tools``, so a
+restart dropped the card without a word.
+"""
+
+import json
+import uuid
+from datetime import timedelta
+from typing import TYPE_CHECKING
+from unittest.mock import patch
+
+import pytest
+
+pytest.importorskip("flask", reason="flask not installed; install -E server")
+
+from gptme.config import ChatConfig
+from gptme.logmanager import LogManager
+from gptme.message import Message
+from gptme.server.approval_policy import save_approval_policy
+from gptme.server.session_models import SessionManager
+from gptme.tools import ToolUse
+
+if TYPE_CHECKING:
+    import threading
+
+# The server ends a markdown reply at its first tool; native replies hold a batch.
+MARKDOWN = "One command:\n\n```shell\necho a\n```\n"
+NATIVE = (
+    '@shell(call_a): {"command": "echo a"}\n\n@shell(call_b): {"command": "echo b"}'
+)
+
+
+def _waiting(client, reply: str = NATIVE, tool_format: str = "tool"):
+    """Run one step whose reply asks for tools; return the conversation id."""
+    from gptme.server.session_step import step
+
+    conversation_id = f"restart-approval-{uuid.uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}", json={"prompt": "Test"}
+    )
+    assert response.status_code == 200
+    session = SessionManager.get_session(response.json["session_id"])
+    assert session is not None
+    manager = LogManager.load(conversation_id, lock=False)
+    config = ChatConfig.load_or_create(manager.logdir, ChatConfig())
+    config.tool_format = tool_format  # type: ignore[assignment]
+    config.save()
+    manager.append(Message("user", "run both"))
+    session.generating = True
+    with (
+        patch("gptme.server.session_step.prepare_execution_environment"),
+        patch(
+            "gptme.server.session_step._chat_complete",
+            side_effect=lambda *a, **k: (reply, None),
+        ),
+        patch("gptme.server.session_step._try_auto_name_and_notify"),
+        patch("gptme.server.session_step.assess_tool_risk", return_value=None),
+    ):
+        step(
+            conversation_id,
+            session,
+            "anthropic/claude-sonnet-4-5",
+            manager.workspace,
+            stream=False,
+        )
+    assert session.pending_tools, session.last_error
+    return conversation_id
+
+
+def _restart(conversation_id: str) -> None:
+    """Drop every in-memory trace of the conversation, as a process exit does."""
+    with SessionManager._lock:
+        for session_id in SessionManager._conversation_sessions.pop(
+            conversation_id, set()
+        ):
+            SessionManager._sessions.pop(session_id, None)
+        SessionManager._conversation_locks.pop(conversation_id, None)
+
+
+def _connect(client, conversation_id: str) -> dict:
+    """Open the event stream and return its `connected` snapshot."""
+    response = client.get(f"/api/v2/conversations/{conversation_id}/events")
+    assert response.status_code == 200
+    try:
+        for chunk in response.response:
+            text = chunk.decode() if isinstance(chunk, bytes) else chunk
+            event = json.loads(text.removeprefix("data: "))
+            if event["type"] == "connected":
+                return event
+    finally:
+        response.close()
+    raise AssertionError("no connected event")
+
+
+def _run(client, conversation_id: str, connected: dict, tool_id: str):
+    """Confirm one tool; return (response, commands that ran)."""
+    ran: list[str] = []
+    threads: list[threading.Thread] = []
+
+    def execute(self, *args, **kwargs):
+        ran.append(self.kwargs["command"])
+        yield Message("system", "ran", call_id=self.call_id)
+
+    from gptme.server import session_step
+
+    def start(*args, **kwargs):
+        thread = session_step.start_tool_execution(*args, **kwargs)
+        threads.append(thread)
+        return thread
+
+    with (
+        patch("gptme.server.session_step.prepare_execution_environment"),
+        patch("gptme.server.api_v2_sessions.start_tool_execution", side_effect=start),
+        patch("gptme.server.session_step._start_step_thread"),
+        patch.object(ToolUse, "execute", execute),
+    ):
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/tool/confirm",
+            json={
+                "session_id": connected["session_id"],
+                "tool_id": tool_id,
+                "action": "confirm",
+            },
+        )
+        for thread in threads:
+            thread.join(10)
+            assert not thread.is_alive()
+    return response, ran
+
+
+@pytest.mark.parametrize(
+    ("reply", "tool_format", "count"), [(MARKDOWN, "markdown", 1), (NATIVE, "tool", 2)]
+)
+def test_waiting_approvals_return_after_restart(client, reply, tool_format, count):
+    conversation_id = _waiting(client, reply, tool_format)
+    before = _connect(client, conversation_id)["pending_tools"]
+    assert len(before) == count
+    assert all("confirmation_header" not in t["tooluse"] for t in before)
+
+    _restart(conversation_id)
+    after = _connect(client, conversation_id)["pending_tools"]
+
+    assert [t["tool_id"] for t in after] == [t["tool_id"] for t in before]
+    for old, new in zip(before, after):
+        header = new["tooluse"].pop("confirmation_header")
+        assert header.startswith("Not run")
+        assert new["tooluse"] == old["tooluse"]
+        assert new["auto_confirm"] is False
+    # A second viewer sees the same cards, not copies.
+    again = _connect(client, conversation_id)["pending_tools"]
+    assert [t["tool_id"] for t in again] == [t["tool_id"] for t in before]
+
+
+def test_restored_approval_needs_a_click_each_even_under_session_policy(client):
+    """Neither the reconnect nor a sibling's approval may start a restored call."""
+    conversation_id = _waiting(client)
+    with SessionManager.conversation_lock(conversation_id):
+        save_approval_policy(conversation_id, "session")
+    _restart(conversation_id)
+    connected = _connect(client, conversation_id)
+    first, second = connected["pending_tools"]
+    assert not first["auto_confirm"]
+    assert not second["auto_confirm"]
+
+    response, ran = _run(client, conversation_id, connected, first["tool_id"])
+    assert response.status_code == 200, response.json
+    assert ran == ["echo a"]
+    # Clicking again does not run it again.
+    response, ran = _run(client, conversation_id, connected, first["tool_id"])
+    assert response.json["message"] == "Tool already handled"
+    assert ran == []
+
+    # A second restart returns only the call that has not started.
+    _restart(conversation_id)
+    connected = _connect(client, conversation_id)
+    assert [t["tool_id"] for t in connected["pending_tools"]] == [second["tool_id"]]
+    _, ran = _run(client, conversation_id, connected, second["tool_id"])
+    assert ran == ["echo b"]
+    _restart(conversation_id)
+    assert _connect(client, conversation_id)["pending_tools"] == []
+
+
+def test_call_killed_while_running_is_not_offered_as_not_run(client):
+    """The record is dropped before the tool starts, so a crash cannot lie."""
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    first, second = connected["pending_tools"]
+    seen: list[list[str]] = []
+
+    from gptme.server.pending_approvals import _record_path
+
+    def execute(self, *args, **kwargs):
+        record = json.loads(_record_path(conversation_id).read_text())
+        seen.append([call["tool_id"] for call in record["calls"]])
+        yield Message("system", "ran")
+
+    owner = next(
+        s
+        for s in SessionManager.get_sessions_for_conversation(conversation_id)
+        if s.pending_tools
+    )
+    from gptme.server.session_step import start_tool_execution
+
+    with (
+        patch("gptme.server.session_step.prepare_execution_environment"),
+        patch("gptme.server.session_step.assess_tool_risk", return_value=None),
+        patch.object(ToolUse, "execute", execute),
+    ):
+        start_tool_execution(
+            conversation_id,
+            owner,
+            first["tool_id"],
+            None,
+            "local/test",
+            ChatConfig(),
+        ).join(10)
+    assert seen == [[second["tool_id"]]]
+
+
+def test_call_does_not_start_while_the_record_still_lists_it(client):
+    """Starting anyway could offer a call that ran as "not run" after a crash."""
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    first = connected["pending_tools"][0]["tool_id"]
+    with patch(
+        "gptme.server.session_step.forget_pending_approval",
+        side_effect=OSError("read-only state dir"),
+    ):
+        _, ran = _run(client, conversation_id, connected, first)
+    assert ran == []
+    assert first in [
+        t["tool_id"] for t in _connect(client, conversation_id)["pending_tools"]
+    ]
+    _, ran = _run(client, conversation_id, connected, first)
+    assert ran[0] == "echo a"  # the read-only sibling may follow by itself
+
+
+@pytest.mark.parametrize("how", ["interrupt", "skip", "delete-session"])
+def test_answered_approval_does_not_return(client, how):
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    owner = next(
+        s
+        for s in SessionManager.get_sessions_for_conversation(conversation_id)
+        if s.pending_tools
+    )
+    if how == "interrupt":
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/interrupt",
+            json={"session_id": owner.id},
+        )
+        assert response.status_code == 200
+    elif how == "delete-session":
+        assert client.delete(f"/api/v2/sessions/{owner.id}").status_code == 200
+    else:
+        with patch(
+            "gptme.server.api_v2_sessions._start_step_thread", return_value=True
+        ):
+            for tool in connected["pending_tools"]:
+                response = client.post(
+                    f"/api/v2/conversations/{conversation_id}/tool/confirm",
+                    json={"tool_id": tool["tool_id"], "action": "skip"},
+                )
+                assert response.status_code == 200, response.json
+    _restart(conversation_id)
+    assert _connect(client, conversation_id)["pending_tools"] == []
+
+
+@pytest.mark.parametrize("change", ["user", "assistant", "edited", "removed"])
+def test_history_that_moved_on_drops_the_approval(client, change, caplog):
+    """Another process may have continued or edited the log meanwhile."""
+    conversation_id = _waiting(client)
+    _restart(conversation_id)
+    manager = LogManager.load(conversation_id, lock=False)
+    messages = manager.log.messages
+    if change in ("user", "assistant"):
+        manager.append(Message(change, "later"))
+    elif change == "edited":
+        manager.edit([*messages[:-1], messages[-1].replace(content="nothing to run")])
+    else:
+        manager.edit(messages[:-1])
+    assert _connect(client, conversation_id)["pending_tools"] == []
+    # Dropped by the check, not by an error on the way.
+    assert "Could not restore" not in caplog.text
+
+
+def test_answered_native_call_is_not_offered_again(client):
+    conversation_id = _waiting(client)
+    _restart(conversation_id)
+    LogManager.load(conversation_id, lock=False).append(
+        Message("system", "a", call_id="call_a")
+    )
+    pending = _connect(client, conversation_id)["pending_tools"]
+    assert [t["tooluse"]["kwargs"]["command"] for t in pending] == ["echo b"]
+
+
+def test_hook_message_saved_before_the_approval_keeps_it(client):
+    """Hooks may append user context between the reply and its approvals."""
+    conversation_id = _waiting(client)
+    _restart(conversation_id)
+    manager = LogManager.load(conversation_id, lock=False)
+    reply = manager.log.messages[-1]
+    manager.append(
+        Message(
+            "user",
+            "hook context",
+            timestamp=reply.timestamp + timedelta(microseconds=1),
+        )
+    )
+    assert len(_connect(client, conversation_id)["pending_tools"]) == 2
+
+
+@pytest.mark.parametrize(
+    "content", ["not json", "[]", '{"calls": [{}]}', '{"calls": 1}']
+)
+def test_unreadable_record_restores_nothing(client, content):
+    from gptme.server.pending_approvals import _record_path
+
+    conversation_id = _waiting(client)
+    _restart(conversation_id)
+    _record_path(conversation_id).write_text(content)
+    assert _connect(client, conversation_id)["pending_tools"] == []
+
+
+def test_deleted_conversation_leaves_no_record(client):
+    from gptme.server.pending_approvals import _record_path
+
+    conversation_id = _waiting(client)
+    path = _record_path(conversation_id)
+    assert path.is_file()
+    assert path.stat().st_mode & 0o077 == 0
+    _restart(conversation_id)
+    response = client.delete(f"/api/v2/conversations/{conversation_id}")
+    assert response.status_code == 200, response.json
+    assert not path.exists()
