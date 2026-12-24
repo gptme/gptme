@@ -889,12 +889,14 @@ def _strip_think_sig(content: str) -> str:
     return "".join(parts)
 
 
-def _escape_code_markup(code: str) -> str:
+def _escape_markup_exact(text: str) -> str:
     # Rich's escape handles tags like \[red], but its renderer also consumes
     # one backslash before non-tags like \[0-9] or an unmatched bracket.
-    if r"\[" in code:
-        code = re.sub(r"\\\[(?![a-z#/@][^[]*?])", r"\\\\[", code)
-    return escape_markup(code)
+    if r"\[" in text:
+        text = re.sub(r"\\\[(?![a-z#/@][^[]*?])", r"\\\\[", text)
+    # Rich also doubles a trailing backslash, in case a tag follows. None does
+    # here, so the extra one would be shown; the newline keeps it from being added.
+    return escape_markup(text + "\n")[:-1]
 
 
 def format_msgs(
@@ -942,7 +944,7 @@ def format_msgs(
                 _clip_for_echo(stripped_content) if echo_limits else stripped_content
             ).replace("\n", "\\n")
             if highlight:
-                content = escape_markup(content)
+                content = _escape_markup_exact(content)
             output += textwrap.shorten(content, width=max_len, placeholder="...")
             if len(output) < 20 and len(content) > max_len:
                 # shorten() collapsed to (almost) nothing, e.g. one very long word
@@ -1014,7 +1016,7 @@ def format_msgs(
                     continue
                 if isinstance(part, Text):
                     output += textwrap.indent(
-                        escape_markup(part.plain) if highlight else part.plain,
+                        _escape_markup_exact(part.plain) if highlight else part.plain,
                         prefix=indent * " ",
                     )
                     continue
@@ -1022,7 +1024,7 @@ def format_msgs(
                     if i % 2 == 0:
                         # Escape Rich markup in non-code-block content
                         if highlight:
-                            block = escape_markup(block)
+                            block = _escape_markup_exact(block)
                         output += textwrap.indent(block, prefix=indent * " ")
                         continue
                     if highlight:
@@ -1031,13 +1033,13 @@ def format_msgs(
                         fmt = "underline blue"
                         # Escape label and newline together: escaping the label
                         # alone doubles a trailing backslash, which then renders.
-                        lang_line = escape_markup(lang + "\n")
+                        lang_line = _escape_markup_exact(lang + "\n")
                         # Escape the rendered code, not the source: markup escapes
                         # must not affect syntax highlighting or line wrapping.
                         rendered = rich_to_str(
                             Syntax(content.rstrip(), lang), force_terminal=False
                         )
-                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _escape_code_markup(
+                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _escape_markup_exact(
                             rendered
                         )
                     output += f"```{block.rstrip()}\n```"
