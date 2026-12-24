@@ -101,6 +101,7 @@ development.
 
 ## 📢 News
 
+- **2026-12-24** - [v0.40.0](https://github.com/gptme/gptme/releases/tag/v0.40.0): Fewer confirmation prompts and clickable file names in the web UI, `/btw` for side questions, and clearer errors with local models
 - **2026-12-02** - [v0.39.0](https://github.com/gptme/gptme/releases/tag/v0.39.0): MCP tools for coding agents (`ask_model` and `search_chats`), realtime voice gateway mode, attention hooks for blocked turns, and fixes for MCP configuration, ACP sessions, and shell safety
 - **2026-09** - [v0.34.0](https://github.com/gptme/gptme/releases/tag/v0.34.0): Cross-harness memory (`gptme-util memory`, Claude Code & Codex integration), skills as slash commands, `gptme service init` for headless agents, context-scout pre-pass
 - **2026-08** - [v0.33.0](https://github.com/gptme/gptme/releases/tag/v0.33.0): Hashline edit format, sandboxed Python/shell execution (Docker, Wasmtime), non-interactive exit taxonomy, `gptme explain`, server auth hardening

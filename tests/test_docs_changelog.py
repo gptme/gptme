@@ -38,7 +38,7 @@ def test_stable_release_notes_in_published_changelog(tmp_path: Path) -> None:
     assert build.returncode == 0, build.stdout + build.stderr
 
     changelog = (output / "changelog.html").read_text(encoding="utf-8")
-    versions = ("v0.39.0", "v0.38.0", "v0.37.0", "v0.36.0", "v0.35.1")
+    versions = ("v0.40.0", "v0.39.0", "v0.38.0", "v0.37.0", "v0.36.0", "v0.35.1")
     release_links = [f'href="releases/{version}.html"' for version in versions]
     for version, link in zip(versions, release_links, strict=True):
         assert link in changelog, f"{version} is missing from the rendered changelog"
