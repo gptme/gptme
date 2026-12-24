@@ -277,6 +277,8 @@ class MessageMetadata(TypedDict, total=False):
     no_workspace: bool
     # Marks a persisted --persist pushback so later turns still see the instruction.
     persist_pushback: bool
+    # Marks the instruction to a silent ``complete`` to tell the user the result.
+    answer_pushback: bool
     model: str
     # Parser active when the assistant message was generated. Replay must not
     # infer executable syntax from examples in another tool format.

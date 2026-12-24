@@ -1,6 +1,7 @@
 """Complete tool - signals that the autonomous session is finished."""
 
 import contextlib
+import itertools
 import json
 import logging
 import os
@@ -647,6 +648,10 @@ def _complete_hook(
             if awaits_correction(history):
                 return
             episode = current_episode(history)
+            from ..util.final_answer import (
+                count_answer_pushbacks,
+                missing_answer_pushback,
+            )
             from ..util.persist import (
                 already_pushed_back,
                 count_pushbacks,
@@ -674,6 +679,19 @@ def _complete_hook(
                     # continues the session.
                     if not already_pushed_back(messages, prepared=True):
                         yield pushback
+                    return
+                ask = missing_answer_pushback(episode)
+                if ask is not None:
+                    logger.info("No answer for the user yet; pushing back on complete")
+                    if ask not in episode:
+                        owner.append(ask)
+                    # Only after this complete: an earlier request may have
+                    # been asked with the same words.
+                    after_complete = itertools.takewhile(
+                        lambda m: m.role != "assistant", reversed(messages)
+                    )
+                    if not any(ask.content in m.content for m in after_complete):
+                        yield ask
                     return
             # Run completion verification if configured or safely inferred.
             verify_cfg = _select_verify_command(messages, workspace)
@@ -822,9 +840,13 @@ def _complete_hook(
                 )
                 # Subtract 1 to exclude the current attempt's own marker
                 # (already present before GENERATION_PRE fires), and every
-                # complete that --persist pushed back: it never ran verification.
+                # complete that was pushed back: it never ran verification.
                 prior_attempts = max(
-                    0, _episode_count - 1 - count_pushbacks(_verify_episode)
+                    0,
+                    _episode_count
+                    - 1
+                    - count_pushbacks(_verify_episode)
+                    - count_answer_pushbacks(_verify_episode),
                 )
                 if prior_attempts < max_retries:
                     try:
