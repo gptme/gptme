@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 
 # The real stdout while ``reserve_json_stdout()`` is in effect.
 _json_stdout: TextIO | None = None
+# Its fd, if ``reserve_json_stdout()`` redirected fd 1 (not for an embedded stdout).
+_real_stdout_fd: int | None = None
 
 
 def allow_unencodable_stdout() -> None:
@@ -74,7 +76,7 @@ def reserve_json_stdout() -> Iterator[None]:
     An embedded stdout (``CliRunner``, pytest) has no fd 1 of its own: there only
     ``sys.stdout`` is swapped, and put back on exit.
     """
-    global _json_stdout
+    global _json_stdout, _real_stdout_fd
     if _json_stdout is not None:
         yield
         return
@@ -87,8 +89,9 @@ def reserve_json_stdout() -> Iterator[None]:
 
     if owns_fd:
         stdout.flush()
+        _real_stdout_fd = os.dup(1)
         _json_stdout = open(
-            os.dup(1), "w", encoding=stdout.encoding, errors=stdout.errors
+            _real_stdout_fd, "w", encoding=stdout.encoding, errors=stdout.errors
         )
         os.dup2(2, 1)
         if isinstance(stdout, io.TextIOWrapper):
@@ -105,12 +108,8 @@ def reserve_json_stdout() -> Iterator[None]:
 
 def release_json_stdout() -> None:
     """Point fd 1 back at the real stdout, for a process that replaces this one."""
-    if _json_stdout is None or _json_stdout is sys.stdout:
+    if _json_stdout is None or _real_stdout_fd is None:
         return
-    try:
-        fd = _json_stdout.fileno()
-    except (OSError, ValueError):
-        return  # embedded stdout: fd 1 was never redirected
     sys.stdout.flush()
     _json_stdout.flush()
-    os.dup2(fd, 1)
+    os.dup2(_real_stdout_fd, 1)

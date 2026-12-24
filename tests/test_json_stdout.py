@@ -129,3 +129,22 @@ def test_embedded_stdout_is_restored(capsys: pytest.CaptureFixture[str]):
     assert sys.stdout is stdout
     assert json_stdout() is stdout
     assert capsys.readouterr() == ("event\n", "tool output\n")
+
+
+def test_embedded_file_stdout_leaves_fd_1_alone(tmp_path: Path):
+    """An embedder's stdout can be a file with an fd of its own."""
+    result = run_code(
+        """
+import os, sys
+from gptme.util.stdio import json_stdout, release_json_stdout, reserve_json_stdout
+
+with open("out.log", "w") as sys.stdout:
+    with reserve_json_stdout():
+        print("event", file=json_stdout())
+        release_json_stdout()
+os.write(1, b"host\\n")
+""",
+        tmp_path,
+    )
+    assert result.stdout == "host\n"
+    assert (tmp_path / "out.log").read_text() == "event\n"
