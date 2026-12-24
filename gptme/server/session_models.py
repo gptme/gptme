@@ -1578,7 +1578,11 @@ class ToolStopped(Exception):
     """The user stopped a tool before it returned a result."""
 
     def __init__(self) -> None:
-        super().__init__("Stopped by the user before it finished.")
+        # The stop can land after the work is done but before its result.
+        super().__init__(
+            "Stopped by the user before it returned a result. "
+            "Its work may be partly or completely done."
+        )
 
 
 @dataclass(eq=False)

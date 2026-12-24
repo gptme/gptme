@@ -181,12 +181,20 @@ def test_interrupt_fallback_unregisters_closed_worker_shell(
 
     def join(self: threading.Thread, timeout: float | None = None) -> None:
         if threading.current_thread() is threading.main_thread() and timeout:
-            if not interrupted["done"]:
-                interrupted["done"] = True
-                raise KeyboardInterrupt
             timeout = min(timeout, 0.05)
         return real_join(self, timeout)
 
+    real_wait = threading.Event.wait
+
+    def wait(self: threading.Event, timeout: float | None = None) -> bool:
+        # The shell tool waits for a foreground command on an event.
+        main = threading.current_thread() is threading.main_thread()
+        if main and timeout is not None and not interrupted["done"]:
+            interrupted["done"] = True
+            raise KeyboardInterrupt
+        return real_wait(self, timeout)
+
+    monkeypatch.setattr(threading.Event, "wait", wait)
     monkeypatch.setattr(threading.Thread, "join", join)
 
     def run() -> None:
@@ -238,12 +246,20 @@ def test_interrupt_kills_command_under_inner_bash_not_sandbox_wrapper(
 
     def join(self: threading.Thread, timeout: float | None = None) -> None:
         if threading.current_thread() is threading.main_thread() and timeout:
-            if not interrupted["done"]:
-                interrupted["done"] = True
-                raise KeyboardInterrupt
             timeout = min(timeout, 0.05)
         return real_join(self, timeout)
 
+    real_wait = threading.Event.wait
+
+    def wait(self: threading.Event, timeout: float | None = None) -> bool:
+        # The shell tool waits for a foreground command on an event.
+        main = threading.current_thread() is threading.main_thread()
+        if main and timeout is not None and not interrupted["done"]:
+            interrupted["done"] = True
+            raise KeyboardInterrupt
+        return real_wait(self, timeout)
+
+    monkeypatch.setattr(threading.Event, "wait", wait)
     monkeypatch.setattr(threading.Thread, "join", join)
 
     def run() -> None:

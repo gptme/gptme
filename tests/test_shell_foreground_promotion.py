@@ -193,10 +193,10 @@ def test_keyboard_interrupt_before_promotion_terminates_command(
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.5")
     shell = ShellSession(cwd=str(tmp_path))
     set_shell(shell)
-    real_join = threading.Thread.join
+    real_wait = threading.Event.wait
     interrupted = {"done": False}
 
-    def join_soft_timeout(self: threading.Thread, timeout: float | None = None) -> None:
+    def wait_soft_timeout(self: threading.Event, timeout: float | None = None) -> bool:
         if (
             not interrupted["done"]
             and timeout is not None  # the soft-timeout wait (polled in slices)
@@ -204,9 +204,9 @@ def test_keyboard_interrupt_before_promotion_terminates_command(
         ):
             interrupted["done"] = True
             raise KeyboardInterrupt
-        return real_join(self, timeout)
+        return real_wait(self, timeout)
 
-    monkeypatch.setattr(threading.Thread, "join", join_soft_timeout)
+    monkeypatch.setattr(threading.Event, "wait", wait_soft_timeout)
 
     with pytest.raises(KeyboardInterrupt):
         list(execute_shell_impl("sleep 30", logdir=None, timeout=60))
@@ -226,18 +226,17 @@ def test_keyboard_interrupt_does_not_run_rest_of_list(
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "30")
     set_shell(ShellSession(cwd=str(tmp_path)))
     get_shell().run("export KEPT=yes", output=False)
-    real_join = threading.Thread.join
+    real_wait = threading.Event.wait
     interrupted = {"done": False}
 
-    def join_until_started(
-        self: threading.Thread, timeout: float | None = None
-    ) -> None:
-        if not interrupted["done"] and (tmp_path / "started").exists():
+    def wait_until_started(self: threading.Event, timeout: float | None = None) -> bool:
+        main = threading.current_thread() is threading.main_thread()
+        if main and not interrupted["done"] and (tmp_path / "started").exists():
             interrupted["done"] = True
             raise KeyboardInterrupt
-        return real_join(self, timeout)
+        return real_wait(self, timeout)
 
-    monkeypatch.setattr(threading.Thread, "join", join_until_started)
+    monkeypatch.setattr(threading.Event, "wait", wait_until_started)
     command = f"touch started && sleep 30{separator}touch finished"
     messages = []
     with pytest.raises(KeyboardInterrupt):
@@ -266,7 +265,7 @@ def test_keyboard_interrupt_between_commands_runs_nothing_more(
     set_shell(shell)
     between, stopped = threading.Event(), threading.Event()
     real_run, real_kill = shell._run, shell.interrupt_list
-    real_join = threading.Thread.join
+    real_wait = threading.Event.wait
 
     def run_then_pause(command: str, **kwargs):
         result = real_run(command, **kwargs)
@@ -281,16 +280,15 @@ def test_keyboard_interrupt_between_commands_runs_nothing_more(
         real_kill()
         stopped.set()
 
-    def join_until_between(
-        self: threading.Thread, timeout: float | None = None
-    ) -> None:
-        if between.is_set() and not stopped.is_set():
+    def wait_until_between(self: threading.Event, timeout: float | None = None) -> bool:
+        main = threading.current_thread() is threading.main_thread()
+        if main and between.is_set() and not stopped.is_set():
             raise KeyboardInterrupt
-        return real_join(self, timeout)
+        return real_wait(self, timeout)
 
     monkeypatch.setattr(shell, "_run", run_then_pause)
     monkeypatch.setattr(shell, "interrupt_list", interrupt_list)
-    monkeypatch.setattr(threading.Thread, "join", join_until_between)
+    monkeypatch.setattr(threading.Event, "wait", wait_until_between)
     messages = []
     with pytest.raises(KeyboardInterrupt):
         for message in execute_shell_impl(

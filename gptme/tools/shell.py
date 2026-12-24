@@ -3544,6 +3544,7 @@ def execute_shell_impl(
     if promoted:
         result: dict[str, tuple[int | None, str, str]] = {}
         error: list[BaseException] = []
+        finished = threading.Event()
 
         def run_foreground() -> None:
             try:
@@ -3556,49 +3557,44 @@ def execute_shell_impl(
                 )
             except BaseException as exc:
                 error.append(exc)
+            finally:
+                finished.set()
 
         # copy_context() is required: Thread.start() does not propagate
         # ContextVars, and shell.run() reads workspace cwd from one.
         ctx = copy_context()
         worker = threading.Thread(target=ctx.run, args=(run_foreground,), daemon=True)
         worker.start()
-
-        # Not worker.is_alive(): before Python 3.13 an interrupt that lands in
-        # join() marks the thread as finished while it still runs.
-        def worker_running() -> bool:
-            return not (result or error)
-
-        def wait_for_worker(seconds: float) -> None:
-            end = time.monotonic() + seconds
-            while worker_running() and time.monotonic() < end:
-                time.sleep(0.02)
-
         try:
-            # Short joins, not one long one: an interrupt raised into this
+            # Short waits, not one long one: an interrupt raised into this
             # thread from another (the TUI's Ctrl+C) lands only between them.
+            # Not worker.join(): before Python 3.13, an interrupt inside it
+            # marks the running thread as finished.
             deadline = time.monotonic() + (
                 math.inf if foreground_timeout is None else foreground_timeout
             )
-            while worker_running() and (left := deadline - time.monotonic()) > 0:
-                worker.join(min(left, 0.2))
+            while worker.is_alive() and (left := deadline - time.monotonic()) > 0:
+                if finished.wait(min(left, 0.2)):
+                    worker.join()
         except KeyboardInterrupt as e:
             # Ctrl-C lands on the main thread while it is blocked in join.
             # Kill the command (not bash): SIGINT-to-pgid waits for bash to
             # exit, but bash survives a child SIGINT, so that wait burns the
             # 10s fast-CI budget and leaves a busy shell for the next call.
             stdout, stderr = _partial_output_from_interrupt(e, shell)
+            stopped_process = shell.process  # not the one that may replace it below
             if _restart_on_timeout(cmd):
                 # In `make test; git push`, killing only the running child
                 # would let Bash go on to the push.
                 shell.interrupt_list()
-                wait_for_worker(5.0)  # includes starting the replacement shell
+                worker.join(5.0)  # includes starting the replacement shell
             else:
                 _kill_descendants(shell._command_parent_pid())
-                wait_for_worker(1.0)
-            if worker_running():
+                worker.join(1.0)
+            if worker.is_alive():
                 _terminate_interrupted_shell(shell)
-                wait_for_worker(1.0)
-            if worker_running():
+                worker.join(1.0)
+            if worker.is_alive():
                 try:
                     shell.close()
                 except Exception:
@@ -3613,13 +3609,13 @@ def execute_shell_impl(
             if "value" in result:
                 returncode, stdout, stderr = result["value"]
             else:
-                returncode = shell.process.returncode
+                returncode = stopped_process.returncode
             interrupted = True
             timed_out = False
             byte_cap_exceeded = False
             promoted = False
         else:
-            if worker_running():
+            if worker.is_alive():
                 # The command is already executing in ``shell``. Register that
                 # shell as the job and let the existing worker publish its
                 # eventual result.
