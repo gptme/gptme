@@ -310,15 +310,19 @@ def selected_fraction(selected: Sequence[str], *, include_slow: bool = False) ->
 def ran_nothing(junit: Path) -> bool:
     """True when a pytest run failed only because it had no test to run.
 
-    A selection can hold nothing but slow tests, which PRs leave out. pytest then
-    exits 5, and ``make`` hides that code. A crash counts as an error in the file.
+    A selection can hold nothing but slow tests, which PRs leave out, or files
+    skipped as a whole. pytest then exits 5, and ``make`` hides that code. A
+    crash counts as an error in the file, and a test that ran and skipped is no
+    reason for a failure, so something else failed.
     """
     suite = ET.parse(junit).getroot().find("testsuite")
-    if suite is None:
+    if suite is None or suite.get("errors") != "0" or suite.get("failures") != "0":
         return False
-    count = {k: int(suite.get(k, "1")) for k in ("errors", "failures", "tests")}
-    ran = count["tests"] - int(suite.get("skipped", "0"))
-    return count["errors"] == count["failures"] == ran == 0
+    skips = [case.find("skipped") for case in suite.iter("testcase")]
+    return all(
+        skip is not None and skip.get("message") == "collection skipped"
+        for skip in skips
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

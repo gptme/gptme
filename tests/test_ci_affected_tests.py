@@ -214,6 +214,7 @@ def test_main_prints_paths_and_reasons(
         ("def test_x(): pass", False),
         ("def test_x(): assert 0", False),
         ("import no_such_module", False),
+        ("def test_x(): pytest.skip('no key')", False),
     ],
 )
 def test_ran_nothing_tells_an_empty_run_from_a_failure(
