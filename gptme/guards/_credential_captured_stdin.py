@@ -278,6 +278,180 @@ def last_command_piped(body: "Node") -> bool:
     return False
 
 
+def stdin_consumers(node: "Node") -> list["Node"]:
+    """Commands a redirect over ``node`` feeds: the last of a list, all of a group.
+
+    `{ bash; }` is one compound_statement, so a heredoc on the group reaches
+    `bash`. A nested redirected command (`bash < /dev/null`) is returned as
+    that redirected_statement so its own stdin can be inspected.
+    """
+    while node.type in {"pipeline", "list"} and node.named_children:
+        node = node.named_children[-1]
+    if node.type in {"compound_statement", "subshell"}:
+        return [c for child in node.named_children for c in _group_commands(child)]
+    return [node]
+
+
+def _group_commands(node: "Node") -> list["Node"]:
+    if node.type in {"pipeline", "list", "compound_statement", "subshell"}:
+        return [c for child in node.named_children for c in _group_commands(child)]
+    return [node]
+
+
+def _command_redirects(node: "Node") -> list["Node"]:
+    """Stdin-relevant redirects attached to this command or its wrapper."""
+    redirects = [c for c in node.named_children if c.type.endswith("_redirect")]
+    if node.type == "redirected_statement":
+        inner = node.child_by_field_name("body")
+        if inner is not None:
+            redirects = [
+                *redirects,
+                *[c for c in inner.named_children if c.type.endswith("_redirect")],
+            ]
+    return redirects
+
+
+def _span(node: "Node") -> tuple[int, int, str]:
+    return (node.start_byte, node.end_byte, node.type)
+
+
+def _closes_stdin(redirects: list["Node"]) -> bool:
+    """True when a redirect closes fd 0 (`<&-`, `<>`) without supplying a feed."""
+    for redirect in redirects:
+        operator = _redirect_operator(redirect)
+        if _redirect_target(redirect, operator) != 0:
+            continue
+        if operator in {"<>", "<&-", ">&-"}:
+            return True
+        if operator in {"<&", ">&"}:
+            source = next(
+                (
+                    re.sub(rb"""["'\\]""", b"", c.text or b"")
+                    for c in redirect.children
+                    if c.type not in {"file_descriptor", operator}
+                ),
+                b"",
+            )
+            if source == b"-":
+                return True
+    return False
+
+
+def consumes_inherited_stdin(node: "Node") -> bool:
+    """False when ``node`` replaces inherited stdin with its own redirect.
+
+    `{ bash < /dev/null; } <<EOF` must not treat the outer heredoc as bash's
+    script: bash reads `/dev/null`. `< /dev/stdin` reopens the inherited feed.
+    """
+    redirects = _command_redirects(node)
+    if _last_stdin_redirect(redirects) is not None:
+        return False
+    return not _closes_stdin(redirects)
+
+
+def consumes_outer_stdin(
+    statement: "Node", body: "Node", outer_redirects: list["Node"]
+) -> bool:
+    """Whether ``body`` still reads ``statement``'s redirect after its own apply.
+
+    Redirects on the statement body and on the statement itself are one
+    command (`bash <<< : 2>&1 <<< printenv`): last stdin redirect wins, in
+    source order. A nested group member inherits the group's feed first, then
+    applies its own (`{ bash < /dev/null; } <<EOF` reads `/dev/null`).
+    """
+    top = statement.child_by_field_name("body")
+    last = top
+    while (
+        last is not None and last.type in {"pipeline", "list"} and last.named_children
+    ):
+        last = last.named_children[-1]
+    own = _command_redirects(body)
+    if last is not None and _span(body) == _span(last):
+        feed = _last_stdin_redirect([*own, *outer_redirects])
+        if feed is None:
+            return not _closes_stdin([*own, *outer_redirects])
+        return _span(feed) in {_span(redirect) for redirect in outer_redirects}
+    return consumes_inherited_stdin(body)
+
+
+def compound_consumer_reason(
+    statement: "Node",
+    body: "Node",
+    outer_redirects: list["Node"],
+    body_piped: bool,
+    depth: int,
+    herestring_overridden: set[tuple[int, int, str]],
+) -> str | None:
+    """Refuse if ``body`` would run ``statement``'s heredoc/here-string as code."""
+    from ._credential_output import (
+        _SHELLS,
+        _herestring_raw_reason,
+        _shell_options,
+        _unwrap,
+        credential_output_reason,
+    )
+    from ._credential_words import _hoisted_words, _split_words
+
+    command = (
+        body.child_by_field_name("body")
+        if body.type == "redirected_statement"
+        else body
+    )
+    body_words = (
+        _split_words(command, decode_ansi_c=True) if command is not None else []
+    )
+    if body_words is None:
+        # Fail closed: a body that will not split cannot be told from a shell.
+        body_words = ["bash"]
+    raw_words = [
+        *body_words,
+        *_hoisted_words(_command_redirects(body)),
+        *_hoisted_words(outer_redirects),
+    ]
+    words = _unwrap(raw_words)
+    reads_outer = consumes_outer_stdin(statement, body, outer_redirects)
+    if (
+        body_piped
+        and reads_outer
+        and (reason := captured_redirect_reason(statement, raw_words, body_piped))
+    ):
+        return reason
+    if not reads_outer or not words:
+        return None
+    if PurePosixPath(words[0]).name not in _SHELLS:
+        return None
+    child_shell = PurePosixPath(words[0]).name
+    _, _, stdin_code = _shell_options(child_shell, words[1:])
+    if not stdin_code:
+        return None
+    if reason := captured_redirect_reason(statement, words, body_piped):
+        return reason
+    # A child shell only governs its own code. Reassigning the enclosing
+    # `shell` would re-check earlier siblings under the wrong shell:
+    # `zsh -c 'typeset TOKEN; bash <<EOF...'` must still apply zsh's
+    # named-value printing rule.
+    for redirect in statement.named_children:
+        for child in redirect.named_children:
+            if child.type == "heredoc_body":
+                if reason := credential_output_reason(
+                    (child.text or b"").decode(),
+                    depth + 1,
+                    shell=child_shell,
+                ):
+                    return reason
+    # Several here-strings feeding one shell: bash applies the last, so an
+    # earlier operand the parser did surface is overridden and must not
+    # decide on its own. Let the raw recovery below judge the last operand.
+    marked = command if command is not None else body
+    if len(_herestring_offsets(statement)) > 1:
+        herestring_overridden.add((marked.start_byte, marked.end_byte, marked.type))
+    # tree-sitter-bash drops the `<<<` operator when it follows another
+    # redirect: `bash 2>&1 <<< env` parses as an ERROR plus a plain
+    # file_redirect, so the here-string never appears as a
+    # herestring_redirect node. Recover the operand from the raw statement.
+    return _herestring_raw_reason(statement, depth, shell=child_shell)
+
+
 def _reads_copying_substitution(node: "Node") -> bool:
     """Whether `<(cat)`, a file holding the inherited stdin, is under ``node``."""
     pending = [node]
