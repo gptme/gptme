@@ -388,7 +388,7 @@ Forgetting a memory
 This shows the memory, asks, and deletes its file, its line in ``MEMORY.md`` and
 its place in ``.memory-index.json``. It cannot be undone. Scripts and agents pass
 ``--yes``. When the same name exists in several roots, choose one with
-``--scope``. In a chat, "forget that ..." works too: the agent runs this command.
+``--scope``; within one root, use the file name. In a chat, "forget that ..." works too: the agent runs this command.
 
 If a memory replaced another one, delete the replaced one first. To keep the old
 text for reference, use ``supersede`` instead.

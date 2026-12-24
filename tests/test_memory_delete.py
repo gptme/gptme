@@ -77,6 +77,20 @@ def test_delete_refuses_a_name_in_two_roots(roots):
     assert all(str(p) in result.output and p.exists() for p in paths)
 
 
+def test_delete_refuses_a_name_in_two_files_of_one_root(roots):
+    near, _ = roots
+    save(near, "note")
+    twin = near / "twin.md"
+    twin.write_text("---\nname: note\ndescription: another one\n---\n")
+    result = run("delete", "note", "--yes")
+    assert result.exit_code == 1
+    assert "note.md" in result.output and "twin.md" in result.output
+    assert twin.exists() and (near / "note.md").exists()
+    # The file name tells them apart.
+    assert run("delete", "twin", "--yes").exit_code == 0
+    assert not twin.exists() and (near / "note.md").exists()
+
+
 def test_delete_keeps_supersession_links_consistent(roots):
     near, _ = roots
     save(near, "old")

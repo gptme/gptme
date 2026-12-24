@@ -611,13 +611,13 @@ class MemoryStore:
         """The one entry ``name`` stands for, for changes that can't be undone.
 
         Unlike :meth:`get`, a name that only shares its slug with an entry does
-        not match ("C# tips" is not "C++ tips"), and a name used in several
-        roots needs a ``scope``.
+        not match ("C# tips" is not "C++ tips"), and a name that several files
+        use is refused: ``scope`` or the file name tells them apart.
         """
         wanted = name.strip()
         found: list[MemoryEntry] = []
         for root in self.roots if scope is None else [self.root(scope)]:
-            for e in type(self)([root]).entries():
+            for e in self._entries_from_roots([root], deduplicate=False):
                 source = str(e.metadata.get("source_name") or "")
                 if (
                     wanted == e.name
@@ -627,7 +627,10 @@ class MemoryStore:
                     found.append(e)
         if len(found) > 1:
             where = ", ".join(f"{e.path} ({e.scope})" for e in found)
-            raise ValueError(f"{name!r} names {len(found)} memories: {where}")
+            raise ValueError(
+                f"{name!r} names {len(found)} memories, choose one by scope or "
+                f"file name: {where}"
+            )
         if not found:
             similar = self.get(name, scope=scope)
             hint = f"; did you mean {similar.name!r}?" if similar else ""
