@@ -8,6 +8,7 @@ const sent: Record<string, unknown>[] = [];
 const portPosted: Record<string, unknown>[] = [];
 let fromWorker: Listener;
 let fromDisconnect: () => void;
+let onSettings: (changes: Record<string, unknown>) => void;
 let confirmResp: Record<string, unknown> | Promise<Record<string, unknown>> = { ok: true };
 
 beforeEach(() => {
@@ -18,7 +19,14 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = jest.fn();
   Object.assign(globalThis, {
     chrome: {
+      storage: {
+        onChanged: {
+          addListener: (fn: typeof onSettings) => void (onSettings = fn),
+          removeListener: jest.fn(),
+        },
+      },
       runtime: {
+        openOptionsPage: jest.fn(),
         onMessage: { addListener: jest.fn(), removeListener: jest.fn() },
         sendMessage: async (msg: Record<string, unknown>) => {
           sent.push(msg);
@@ -928,4 +936,193 @@ it('reports a final drop and offers Reconnect when the server is busy but no str
   await act(async () => fromDisconnect());
   expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(4);
   expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+});
+
+describe('first use', () => {
+  let answers: Record<string, Record<string, unknown>>;
+  beforeEach(() => {
+    jest.useFakeTimers();
+    answers = {};
+    Object.assign(chrome.runtime, {
+      sendMessage: async (msg: Record<string, unknown>) => {
+        sent.push(msg);
+        return answers[String(msg.type)] ?? { ok: true, conversations: [] };
+      },
+    });
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it('connects by itself once the server is started', async () => {
+    answers.PING = { ok: false };
+    render(<ExtensionChat />);
+    expect(await screen.findByText(/Server offline — run `gptme-server`/)).toBeInTheDocument();
+
+    delete answers.PING;
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+  });
+
+  it('keeps trying when the server fails to start a conversation', async () => {
+    answers.CREATE_CONV = { ok: false, error: 'Failed to fetch' };
+    render(<ExtensionChat />);
+    expect(await screen.findByText(/Server error — Failed to fetch/)).toBeInTheDocument();
+
+    delete answers.CREATE_CONV;
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+  });
+
+  it('asks for the token, links to the settings, and connects once it is saved', async () => {
+    answers.LIST_CONVS = { ok: false, error: 'getConversations failed: 401' };
+    answers.CREATE_CONV = { ok: false, error: 'createConversation failed: 401' };
+    render(<ExtensionChat />);
+    expect(await screen.findByText(/Token needed — run `gptme-server token`/)).toBeInTheDocument();
+    expect(screen.queryByText(/401/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(chrome.runtime.openOptionsPage).toHaveBeenCalled();
+
+    answers = {};
+    onSettings({ apiKey: { newValue: 'tok' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+  });
+
+  it('sends a selection once, and not at all after it is dismissed', async () => {
+    answers.GET_SELECTION = { lastSelection: 'line one\n\nline two' };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    const input = screen.getByRole('textbox');
+    const ask = async (value: string) => {
+      fireEvent.change(input, { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await worker({ type: 'REPLY', content: 'ok' });
+      await worker({ type: 'STEP_COMPLETE' });
+      return portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content;
+    };
+    expect(await ask('explain')).toBe(
+      '[Page context]\nSelected text:\n> line one\n> \n> line two\n\nexplain'
+    );
+    expect(sent).toContainEqual({ type: 'SELECTION', selection: '' });
+    expect(await ask('and now?')).toBe('and now?');
+
+    const update = (chrome.runtime.onMessage.addListener as jest.Mock).mock.calls[0][0];
+    act(() => update({ type: 'SELECTION_UPDATE', selection: 'other' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ask without the selection' }));
+    expect(await ask('third')).toBe('third');
+  });
+
+  it('sends the open page once, when asked to, and hides it on reopening', async () => {
+    const page = {
+      title: 'Heron\nfacts',
+      url: 'http://x/a',
+      text: 'Herons\n\neat fish',
+      cut: true,
+    };
+    const sendMessage = jest.fn(async () => page);
+    Object.assign(chrome, { tabs: { query: async () => [{ id: 7 }], sendMessage } });
+    const { unmount } = render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    const ask = async (value: string) => {
+      fireEvent.change(screen.getByRole('textbox'), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await worker({ type: 'REPLY', content: 'ok' });
+      await worker({ type: 'STEP_COMPLETE' });
+      return portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content;
+    };
+    const add = () =>
+      act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add this page' })));
+
+    expect(await ask('hi')).toBe('hi');
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    await add();
+    expect(sendMessage).toHaveBeenCalledWith(7, { type: 'GET_PAGE' });
+    expect(screen.getByText(/^Page: Heron/)).toBeInTheDocument();
+    expect(screen.getByText('(only the beginning)')).toBeInTheDocument();
+    const content = await ask('what is it about?');
+    expect(content).toBe(
+      '[Page context]\nPage: Heron facts\nURL: http://x/a\nPage text (only the beginning):\n' +
+        '> Herons\n> \n> eat fish\n\nwhat is it about?'
+    );
+    expect(await ask('more')).toBe('more');
+
+    await add();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask without the page' }));
+    expect(await ask('without')).toBe('without');
+
+    sendMessage.mockRejectedValue(new Error('Receiving end does not exist'));
+    await add();
+    expect(screen.getByRole('alert')).toHaveTextContent("Can't read this page");
+    unmount();
+
+    answers.GET_SELECTION = { lastConversationId: 'c1' };
+    const log = [{ role: 'user', content }];
+    answers.LOAD_CONV = { ok: true, conversation: { id: 'c1', log } };
+    render(<ExtensionChat />);
+    expect(await screen.findByText('what is it about?')).toBeInTheDocument();
+  });
+
+  it('reopens a conversation without its prompt and quoted selection', async () => {
+    answers.GET_SELECTION = { lastConversationId: 'c1' };
+    const log = [
+      { role: 'system', content: 'Output format: web interface' },
+      { role: 'user', content: '[Page context]\nSelected text:\n> one\n> \n> two\n\nexplain' },
+      { role: 'assistant', content: 'It means one' },
+      { role: 'system', content: 'Saved to a.txt' },
+      // Older versions quoted only the first line of a selection.
+      {
+        role: 'user',
+        content: '[Page context]\nSelected text:\n> old one\nold two\n\nold question',
+      },
+      { role: 'user', content: '[Page context]\nSelected text:\n> foo\n\n> my own quote\n\nwhy?' },
+    ];
+    answers.LOAD_CONV = { ok: true, conversation: { id: 'c1', log } };
+    render(<ExtensionChat />);
+    expect(await screen.findByText('explain')).toBeInTheDocument();
+    expect(screen.queryByText(/Output format/)).not.toBeInTheDocument();
+    expect(screen.getByText('Saved to a.txt')).toBeInTheDocument();
+    expect(screen.getByText('old question')).toBeInTheDocument();
+    expect(screen.queryByText(/old two/)).not.toBeInTheDocument();
+    // A question that itself starts with a quote keeps it.
+    expect(screen.getByText(/my own quote/)).toBeInTheDocument();
+    expect(screen.queryByText(/foo/)).not.toBeInTheDocument();
+  });
+
+  it('waits for the page before sending, so it reaches this question', async () => {
+    let answerPage: (page: unknown) => void = () => {};
+    const sendMessage = jest.fn(() => new Promise((resolve) => (answerPage = resolve)));
+    Object.assign(chrome, { tabs: { query: async () => [{ id: 7 }], sendMessage } });
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add this page' })));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'what is it?' } });
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(0);
+
+    await act(async () => answerPage({ title: 'T', url: 'http://x', text: 'body', cut: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content).toBe(
+      '[Page context]\nPage: T\nURL: http://x\nPage text:\n> body\n\nwhat is it?'
+    );
+  });
+
+  it('applies changed settings after the answer, not during it', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hi' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await worker({ type: 'REPLY', content: 'partial' });
+    const pings = () => sent.filter((m) => m.type === 'PING').length;
+    const before = pings();
+
+    onSettings({ serverUrl: { newValue: 'http://other:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    expect(pings()).toBe(before);
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+
+    await worker({ type: 'STEP_COMPLETE' });
+    await act(async () => jest.advanceTimersByTimeAsync(0));
+    expect(pings()).toBe(before + 1);
+  });
 });

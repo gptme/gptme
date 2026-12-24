@@ -492,3 +492,16 @@ it('releases ownership after the last pending call is skipped and the reply fini
   expect(b.posted).toEqual([]);
   expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(2);
 });
+
+it('sends the panel prompt where the server reads it', async () => {
+  await new Promise((resolve) =>
+    onMessage.listeners[0](
+      { type: 'CREATE_CONV', convId: 'c9', systemMsg: 'Be brief' },
+      {},
+      resolve
+    )
+  );
+  expect(requests.find((r) => r.url.endsWith('/conversations/c9'))?.body).toEqual({
+    config: { chat: { system_prompt: 'Be brief' } },
+  });
+});
