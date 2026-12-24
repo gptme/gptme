@@ -619,12 +619,22 @@ def test_message_conversion_tool_response_with_image():
         image_path.unlink(missing_ok=True)
 
 
-def test_message_conversion_tool_response_names_a_file_that_cannot_be_shown(tmp_path):
-    """A vision model must also learn that a picture did not arrive."""
+@pytest.mark.parametrize(
+    ("name", "size", "reason"),
+    [
+        ("scan.tiff", 4, "only local PNG, JPEG, GIF and WebP"),
+        ("scan.png", 20 * 1024 * 1024 + 1, "Image size exceeds 20MB"),
+    ],
+)
+def test_message_conversion_tool_response_says_why_a_file_is_not_shown(
+    tmp_path, name, size, reason
+):
+    """A vision model must learn why a picture did not arrive, and not that it lacks vision."""
     init_tools(allowlist=["save"])
-    scan = tmp_path / "scan.tiff"
-    scan.write_bytes(b"II*\x00")
-    call = '@ipython(call1): {"code": "view_image(\'scan.tiff\')"}'
+    scan = tmp_path / name
+    with scan.open("wb") as f:
+        f.truncate(size)
+    call = '@ipython(call1): {"code": "view_image(\'scan\')"}'
     messages = [
         Message(role="user", content="Can you view this image?"),
         Message(role="assistant", content=call),
@@ -635,7 +645,17 @@ def test_message_conversion_tool_response_names_a_file_that_cannot_be_shown(tmp_
     model = get_model("openai/gpt-4o")
     messages_dicts, _ = _prepare_messages_for_api(messages, model.full, [tool_save])
     assert messages_dicts[-1]["role"] == "user"
-    assert f"doesn't support viewing file: {scan}" in str(messages_dicts[-1]["content"])
+    content = str(messages_dicts[-1]["content"])
+    assert reason in content
+    assert name in content
+    assert "Model doesn't support" not in content
+
+    # The same file attached to a user message gets the same reason
+    attached = [Message(role="user", content="What is this?", files=[scan])]
+    messages_dicts, _ = _prepare_messages_for_api(attached, model.full, None)
+    content = str(messages_dicts[-1]["content"])
+    assert reason in content
+    assert "Model doesn't support" not in content
 
 
 def test_message_conversion_tool_response_with_image_no_vision():

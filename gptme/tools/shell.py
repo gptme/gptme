@@ -286,8 +286,8 @@ _python_package_hint = (
     "\n"
     if os.name == "nt"
     else """
-Python package missing for a one-off task (xlsx, pdf)?
-`python3 -m venv ~/.cache/gptme/venv && ~/.cache/gptme/venv/bin/pip install NAME`
+Missing Python package (one-off task)?
+`python3 -m venv ~/.cache/gptme/venv && ~/.cache/gptme/venv/bin/pip install NAME`, then use its `bin/python`
 
 """
 )

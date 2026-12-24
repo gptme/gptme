@@ -3382,3 +3382,19 @@ def test_format_shell_output_plain_output_keeps_triple_fence():
         allowlisted=True,
     )
     assert "\n```stdout\na\nb\n```" in msg
+
+
+@pytest.mark.parametrize("tools", [["shell"], ["shell", "jobs"]])
+def test_description_fits_openai_limit_with_every_program_installed(tools):
+    """OpenAI rejects tool descriptions over 1024 characters."""
+    from gptme.llm.llm_openai import _spec2tool
+    from gptme.llm.models import get_model
+    from gptme.tools import init_tools
+
+    init_tools(allowlist=tools)
+    spec = _spec2tool(shell_module.tool, get_model("openai/gpt-4o"))
+    description = spec["function"]["description"]
+    listed = shell_module.shell_programs_str
+    assert listed in description
+    every_program = "\n".join(f"- {prog}" for prog in shell_module.candidates)
+    assert len(description.replace(listed, every_program, 1)) <= 1024

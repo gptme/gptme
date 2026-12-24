@@ -3124,6 +3124,16 @@ def _merge_tool_results_with_same_call_id(
     return messages_new
 
 
+def _not_shown_warning(file: Any, model: ModelMeta) -> str:
+    """Say why a picture is missing: the model has no vision, or the file is unusable."""
+    if not model.supports_vision:
+        return f"[WARNING: Model doesn't support viewing file: {file}]"
+    return (
+        f"[WARNING: Can't show {file}: only local PNG, JPEG, GIF and WebP files "
+        "can be viewed. Convert other images to PNG first.]"
+    )
+
+
 def _process_file(msg: dict[str, Any], model: ModelMeta) -> dict[str, Any]:
     """Process remaining file attachments (images only) for non-tool-response messages.
 
@@ -3159,6 +3169,7 @@ def _process_file(msg: dict[str, Any], model: ModelMeta) -> dict[str, Any]:
         def check_vision():
             return model.supports_vision
 
+        n_parts = len(content)
         result = process_image_file(
             f,
             content,
@@ -3167,12 +3178,9 @@ def _process_file(msg: dict[str, Any], model: ModelMeta) -> dict[str, Any]:
             check_vision_support=check_vision,
         )
         if result is None:
-            content.append(
-                {
-                    "type": "text",
-                    "text": f"[WARNING: Model doesn't support viewing file: {f}]",
-                }
-            )
+            # A file that is too large or unreadable already got its reason
+            if len(content) == n_parts:
+                content.append({"type": "text", "text": _not_shown_warning(f, model)})
             continue
 
         data, media_type = result
@@ -3225,7 +3233,7 @@ def _process_msgs(
                 msg["content"].append(
                     {
                         "type": "text",
-                        "text": f"[WARNING: Model doesn't support viewing file: {names}]",
+                        "text": _not_shown_warning(names, model),
                     }
                 )
             yield msg
@@ -3234,6 +3242,7 @@ def _process_msgs(
             if files and model.supports_vision:
                 followup_content: list[dict[str, Any]] = []
                 for f in files:
+                    n_parts = len(followup_content)
                     result = process_image_file(
                         f,
                         followup_content,
@@ -3242,12 +3251,11 @@ def _process_msgs(
                         check_vision_support=lambda: model.supports_vision,
                     )
                     if result is None:
-                        followup_content.append(
-                            {
-                                "type": "text",
-                                "text": f"[WARNING: Model doesn't support viewing file: {f}]",
-                            }
-                        )
+                        # A file that is too large or unreadable already got its reason
+                        if len(followup_content) == n_parts:
+                            followup_content.append(
+                                {"type": "text", "text": _not_shown_warning(f, model)}
+                            )
                         continue
                     data, media_type = result
                     followup_content.append(
