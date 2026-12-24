@@ -20,7 +20,13 @@ WORKED = [("assistant", SHELL), ("system", "1540.37")]
 
 
 @pytest.fixture
-def run(monkeypatch, tmp_path):
+def delivered() -> list[Message]:
+    """What the hook handed out in the latest run."""
+    return []
+
+
+@pytest.fixture
+def run(monkeypatch, tmp_path, delivered):
     """Run the hook on a transcript; return (manager, whether the run ended)."""
     from gptme.tools.base import get_tool_format, set_tool_format
 
@@ -43,8 +49,9 @@ def run(monkeypatch, tmp_path):
             )
             manager.append(Message(role, content, quiet=True, metadata=metadata))
         try:
-            delivered = complete_hook(manager.log.messages, tmp_path, manager=manager)
-            _run.delivered = list(delivered)
+            delivered[:] = complete_hook(
+                manager.log.messages, tmp_path, manager=manager
+            )
         except SessionCompleteException:
             return manager, True
         return manager, False
@@ -132,12 +139,12 @@ def test_subagents_are_not_asked(run, monkeypatch):
     assert run([ASK, *WORKED, *END])[1]
 
 
-def test_an_earlier_request_does_not_use_up_the_pushback(run):
+def test_an_earlier_request_does_not_use_up_the_pushback(run, delivered):
     manager, _ = run([ASK, *WORKED, *END])
     _, ended = run([("user", "And next month?"), *WORKED, *END], manager)
     assert not ended
     # The model gets the instruction again, not only the log.
-    assert ["not written your result" in m.content for m in run.delivered] == [True]
+    assert ["not written your result" in m.content for m in delivered] == [True]
 
 
 def test_markdown_tool_calls_are_not_an_answer(run):
