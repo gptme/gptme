@@ -1013,7 +1013,7 @@ def format_msgs(
                         fmt = "underline blue"
                         # Escape label and newline together: escaping the label
                         # alone doubles a trailing backslash, which then renders.
-                        lang_line = escape_markup(lang + "\n")
+                        lang_line = _escape_markup_exact(lang + "\n")
                         # Escape the rendered code, not the source: markup escapes
                         # must not affect syntax highlighting or line wrapping.
                         rendered = rich_to_str(

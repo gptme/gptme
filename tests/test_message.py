@@ -227,6 +227,8 @@ def test_print_msg_highlight_path_like_bracket_is_escaped(monkeypatch):
         ("stdout", r"\[0-9] \[A-Z] \\[red] \["),
         ("stdout", r"\[link=https://example.org/]visit\[/link]"),
         ("stdout", "[bold]literal[/bold]\\"),
+        (r"save C:\new\[0]", "x = 1"),
+        (r"txt \[0-9]", "plain"),
     ],
 )
 def test_print_msg_highlight_preserves_codeblocks(
@@ -272,6 +274,8 @@ def test_print_msg_highlight_preserves_prose(
 
     from gptme.message import print_msg
 
+    # One-line mode shortens to the terminal width, which is not the console's.
+    monkeypatch.setenv("COLUMNS", "200")
     captured = StringIO()
     console = Console(file=captured, force_terminal=True, no_color=False, width=200)
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
