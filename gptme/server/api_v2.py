@@ -127,6 +127,8 @@ from .api_v2_common import (
     _tools_unset,
     _unknown_tool_error,
     _validate_branch,
+    _validate_chat_config_types,
+    _validate_chat_workspace,
     _validate_conversation_id,
     client_file_hashes,
     msg2dict,
@@ -141,10 +143,6 @@ from .api_v2_sessions import (
 )
 from .approval_policy import clear_approval_policy
 from .auth import require_auth
-from .chat_config_validation import (
-    _validate_chat_config_types,
-    _validate_chat_workspace,
-)
 from .external_sessions import (
     CLIExternalSessionProvider,
     ExternalSessionProviderStatus,

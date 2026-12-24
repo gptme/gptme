@@ -41,21 +41,21 @@ def test_workspace_component_length_uses_host_name_unit(monkeypatch):
     import os
     import types
 
-    from gptme.server import chat_config_validation
+    from gptme.server import api_v2_common
 
     name = "\u00e9" * 128
     # Swap in a stand-in rather than mutating the process-wide os.name: setting
     # that to "nt" makes pathlib.Path raise for every concurrent thread.
     monkeypatch.setattr(
-        chat_config_validation,
+        api_v2_common,
         "os",
         types.SimpleNamespace(name="posix", fsencode=os.fsencode),
     )
-    assert chat_config_validation._path_component_len(name) == 256
-    assert chat_config_validation._path_component_len("\ud800") == 3
-    monkeypatch.setattr(chat_config_validation, "os", types.SimpleNamespace(name="nt"))
-    assert chat_config_validation._path_component_len(name) == 128
-    assert chat_config_validation._path_component_len("\U0001f600" * 128) == 256
+    assert api_v2_common._path_component_len(name) == 256
+    assert api_v2_common._path_component_len("\ud800") == 3
+    monkeypatch.setattr(api_v2_common, "os", types.SimpleNamespace(name="nt"))
+    assert api_v2_common._path_component_len(name) == 128
+    assert api_v2_common._path_component_len("\U0001f600" * 128) == 256
 
 
 def test_create_conversation_rejects_unknown_tool(client: FlaskClient):
