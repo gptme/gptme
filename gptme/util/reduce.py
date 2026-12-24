@@ -89,6 +89,7 @@ def reduce_log(
     # the message a pass changed, instead of rescanning the whole log per pass.
     log = list(log)
     counts = [len_tokens(m.content, model.model) for m in log]
+    tokens = sum(counts)  # same counting basis as the per-message deltas below
     # Filter out pinned messages and assistant tool-call messages. Tool-call
     # messages must remain parseable so paired tool results keep their anchor.
     protected = [m.pinned or message_contains_tool_use(m) for m in log]
@@ -137,6 +138,13 @@ def reduce_log(
                     break
             exhausted.add(i)
 
+        if tokens <= limit:
+            # The running total is adjusted by per-message deltas. A tokenizer
+            # that finished downloading mid-call changes how messages count
+            # (estimates -> real counts), so before declaring success recount
+            # on one basis; the recursive version did this on every pass.
+            counts = [len_tokens(m.content, model.model) for m in log]
+            tokens = sum(counts)
         if tokens <= limit:
             if _initial_tokens is not None:
                 saved = _initial_tokens - tokens

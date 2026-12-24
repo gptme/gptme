@@ -96,20 +96,21 @@ def _mixed_log(n: int, seed: int) -> list[Message]:
 @pytest.fixture(autouse=True)
 def _quiet_console(monkeypatch):
     monkeypatch.setattr(reduce_mod.console, "log", lambda *_a, **_k: None)
-    assert (get_default_model() or get_model(MODEL)).model
-
-
-@pytest.mark.parametrize("seed", range(6))
-@pytest.mark.parametrize("fraction", [0.9, 0.6, 0.3, 0.05])
-def test_reduce_log_matches_reference(seed, fraction, monkeypatch):
-    msgs = _mixed_log(60, seed)
-    model_name = (get_default_model() or get_model(MODEL)).model
+    # The reference counts with MODEL's tokenizer, so reduce_log must too,
+    # whatever default model the environment sets.
     monkeypatch.setattr(
         reduce_mod,
         "len_tokens",
         lambda c, model=MODEL, **_k: len_tokens(c, MODEL),
     )
-    limit = int(len_tokens(msgs, model_name) * fraction)
+    assert (get_default_model() or get_model(MODEL)).model
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("fraction", [0.9, 0.6, 0.3, 0.05])
+def test_reduce_log_matches_reference(seed, fraction):
+    msgs = _mixed_log(60, seed)
+    limit = int(len_tokens(msgs, MODEL) * fraction)
 
     assert list(reduce_log(msgs, limit=limit)) == _reference_reduce_log(msgs, limit)
 
@@ -127,3 +128,37 @@ def test_reduce_log_does_not_mutate_its_input():
     before = list(msgs)
     list(reduce_log(msgs, limit=len_tokens(msgs, MODEL) // 3))
     assert msgs == before
+
+
+def test_reduce_log_recounts_when_the_tokenizer_becomes_available(monkeypatch):
+    """Estimated and real counts must not be mixed in one running total.
+
+    ``len_tokens`` estimates (4 chars/token) until the tokenizer download
+    finishes, then counts for real. Here the switch lands right after the first
+    truncation: the total started on the estimate basis while every later
+    truncation is measured on the real one.
+    """
+    real = {"on": False}
+
+    def fake_len_tokens(c, model=MODEL, **_k):
+        if isinstance(c, list):
+            return sum(fake_len_tokens(m) for m in c)
+        if isinstance(c, Message):
+            c = c.content
+        return len(c) // (2 if real["on"] else 4)
+
+    def truncate_then_switch(msg, *a, **k):
+        out = truncate_msg(msg, *a, **k)
+        real["on"] = True
+        return out
+
+    msgs = [Message("system", _block("out", 60, i)) for i in range(8)]
+    all_truncated = sum(len(truncate_msg(m).content) // 2 for m in msgs)
+    limit = int(all_truncated * 1.1)
+    assert limit < fake_len_tokens(msgs)  # estimate basis says: reduce
+
+    monkeypatch.setattr(reduce_mod, "len_tokens", fake_len_tokens)
+    monkeypatch.setattr(reduce_mod, "truncate_msg", truncate_then_switch)
+    out = list(reduce_log(msgs, limit=limit))
+
+    assert fake_len_tokens(out) <= limit  # real basis (switch already happened)
