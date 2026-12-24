@@ -1127,6 +1127,28 @@ class TestExecuteGh:
         assert str(ws) in messages[0].content
         assert "gh CLI not found" not in messages[0].content
 
+    def test_passthrough_session_cwd_is_a_file(self, tmp_path):
+        """A workspace replaced by a file is reported, not raised.
+
+        POSIX raises NotADirectoryError here, as Windows does for a missing
+        directory too, so this covers that handler on every platform.
+        """
+        import contextvars
+
+        from gptme.util.workspace import set_workspace_cwd
+
+        ws = tmp_path / "workspace"
+        ws.write_text("not a directory", encoding="utf-8")
+
+        def run():
+            set_workspace_cwd(str(ws))
+            return list(_passthrough_gh(["--version"], None))
+
+        messages = contextvars.copy_context().run(run)
+        assert len(messages) == 1
+        assert "working directory" in messages[0].content
+        assert str(ws) in messages[0].content
+
     def test_passthrough_no_command(self):
         """Pass-through rejects empty invocations explicitly."""
         messages = list(_passthrough_gh(None, None))
