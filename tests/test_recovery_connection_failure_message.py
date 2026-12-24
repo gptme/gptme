@@ -151,6 +151,7 @@ def test_proxy_that_wants_a_login_is_named(monkeypatch: pytest.MonkeyPatch) -> N
     ("verify_error", "hint"),
     [
         ("self-signed certificate", "SSL_CERT_FILE"),
+        ("self signed certificate in certificate chain", "SSL_CERT_FILE"),
         ("unable to get local issuer certificate", "SSL_CERT_FILE"),
         ("certificate is not yet valid", "date and time"),
         ("certificate has expired", "date and time"),

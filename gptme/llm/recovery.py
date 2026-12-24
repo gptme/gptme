@@ -463,7 +463,8 @@ def _connection_hint(reason: str, host: str, proxy: str | None) -> str:
     if "CERTIFICATE_VERIFY_FAILED" in reason:
         if "not yet valid" in reason or "has expired" in reason:
             return "Check that this computer's date and time are right"
-        if "self-signed" in reason or "local issuer" in reason:
+        # OpenSSL 1.1 and LibreSSL write "self signed", OpenSSL 3 "self-signed".
+        if "self signed" in reason.replace("-", " ") or "local issuer" in reason:
             return (
                 "If you trust this server or your network inspects HTTPS, "
                 "point SSL_CERT_FILE at its CA certificate"

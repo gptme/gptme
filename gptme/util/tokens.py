@@ -173,13 +173,14 @@ class _GetTokenizer:
                     def _do_load() -> None:
                         try:
                             result_holder[0] = _load_encoding(_enc)
-                            # A slow download that finished after the caller gave
-                            # up is usable from the next call on.
-                            _retry_after.pop(_enc, None)
                         except Exception as exc:
                             result_holder[0] = exc
                         finally:
                             with _inflight_lock:
+                                # A slow download that finished after the caller
+                                # gave up is usable from the next call on.
+                                if not isinstance(result_holder[0], Exception):
+                                    _retry_after.pop(_enc, None)
                                 _inflight_loads.pop(_enc, None)
 
                     t = threading.Thread(
@@ -194,7 +195,10 @@ class _GetTokenizer:
                 # Thread still running after timeout.  Leave it in _inflight_loads
                 # so the next call for this encoding joins the same thread rather
                 # than spawning yet another one.
-                _retry_after[encoding_name] = time.monotonic() + _RETRY_SECONDS
+                with _inflight_lock:
+                    # Not if the download finished since the check above.
+                    if encoding_name in _inflight_loads:
+                        _retry_after[encoding_name] = time.monotonic() + _RETRY_SECONDS
                 logger.warning(
                     f"tiktoken encoding '{encoding_name}' fetch timed out after"
                     f" {_TIKTOKEN_TIMEOUT:.1f}s. Using character-based approximation"
