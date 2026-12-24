@@ -388,6 +388,158 @@ def test_command_runs_after_an_interrupted_restart(
     assert (tmp_path / "ran").exists()
 
 
+def test_interrupting_a_tty_statement_keeps_the_idle_shell(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ctrl+C on a TTY-path statement kills its own ``bash -c``, not the idle shell.
+
+    gptme/gptme#7052: the persistent Bash and its background jobs survive, and
+    the statements after the interrupted one still never run.
+    """
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0")
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    # Stand-in for `sudo ...` on an interactive terminal.
+    monkeypatch.setattr(shell, "_can_use_tty", lambda: True)
+    monkeypatch.setattr(shell, "_command_needs_tty", lambda c: c.startswith("TTY="))
+    _, job_pid, _ = shell.run("sleep 300 & echo $!; kept=yes", output=False)
+    bash_pid = shell.process.pid
+
+    def interrupt_once_started() -> None:
+        while not (tmp_path / "started").exists():
+            time.sleep(0.02)
+        _thread.interrupt_main()
+
+    threading.Thread(target=interrupt_once_started, daemon=True).start()
+    messages = []
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            for message in execute_shell_impl(
+                "TTY=1 sh -c 'touch started; sleep 30'\ntouch finished",
+                logdir=None,
+                timeout=60,
+            ):
+                messages.append(message)  # noqa: PERF402
+
+        assert "Command interrupted" in messages[-1].content
+        assert "the shell exited" not in messages[-1].content
+        assert not (tmp_path / "finished").exists()
+        assert get_shell() is shell
+        assert shell.process.pid == bash_pid
+        assert shell.process.poll() is None
+        os.kill(int(job_pid), 0)  # the background job is still running
+        assert shell.run("printf %s $kept", output=False)[:2] == (0, "yes")
+        assert shell.consume_restart_notice() is None
+    finally:
+        try:
+            os.kill(int(job_pid), 9)
+        except ProcessLookupError:
+            pass
+
+
+@pytest.mark.parametrize("cut", ["before-start", "after-start"])
+def test_second_interrupt_during_restart_keeps_the_note(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: str
+) -> None:
+    """A Ctrl+C inside restart() must not lose the note about the lost state.
+
+    gptme/gptme#7052: the flag was cleared before restart(), so the next call
+    neither replaced the shell again nor told the model why its state was gone.
+    """
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0")
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    real_init = shell._init
+    calls = 0
+
+    def init_cut_short() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            if cut == "after-start":
+                real_init()
+            raise KeyboardInterrupt  # the second Ctrl+C
+        real_init()
+
+    monkeypatch.setattr(shell, "_init", init_cut_short)
+    shell.interrupt_list()
+    with pytest.raises(KeyboardInterrupt):
+        shell.restart_after_interrupt()
+
+    started = time.monotonic()
+    messages = list(execute_shell_impl("printf ok", logdir=None, timeout=60))
+
+    assert time.monotonic() - started < 2.0  # no wait on a live replacement
+    assert calls == 2
+    assert "ok" in messages[-1].content
+    assert "when the command was interrupted" in messages[-1].content
+    assert shell.consume_restart_notice() is None
+    assert shell.run("printf ok", output=False)[:2] == (0, "ok")
+
+
+def test_interrupt_just_before_the_next_command_starts_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stop that lands while the next command looks at the shell still counts."""
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    process = shell.process
+    real_poll = process.poll
+    caller = threading.current_thread()
+    ran = tmp_path / "ran"
+
+    def poll_after_interrupt() -> int | None:
+        # Not for the memory guard, which polls from its own thread.
+        if threading.current_thread() is caller and not shell._list_interrupted:
+            shell.interrupt_list()
+            process.wait(timeout=5)
+        return real_poll()
+
+    monkeypatch.setattr(process, "poll", poll_after_interrupt)
+    shell.run(f"touch {ran}", output=False)
+
+    assert not ran.exists()
+    shell.restart_after_interrupt()
+    assert shell.run("printf ok", output=False)[:2] == (0, "ok")
+
+
+def test_next_command_waits_for_a_restart_still_in_progress(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """After a second Ctrl+C the old worker may still be replacing the shell.
+
+    The next command must not start a second restart of the same session.
+    """
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    real_init = shell._init
+    restarting = threading.Event()
+    calls = 0
+
+    def slow_init() -> None:
+        nonlocal calls
+        calls += 1
+        restarting.set()
+        time.sleep(0.5)
+        real_init()
+
+    monkeypatch.setattr(shell, "_init", slow_init)
+    worker = threading.Thread(
+        target=shell.run, args=("sleep 30; true",), kwargs={"output": False}
+    )
+    worker.start()
+    time.sleep(0.3)
+    shell.interrupt_list()
+    assert restarting.wait(5)
+
+    messages = list(execute_shell_impl("printf ok", logdir=None, timeout=60))
+    worker.join(5)
+
+    assert calls == 1
+    assert not worker.is_alive()
+    assert "ok" in messages[-1].content
+
+
 def test_fast_command_is_not_promoted(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
