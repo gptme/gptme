@@ -1014,6 +1014,7 @@ describe('first use', () => {
     const ask = async (value: string) => {
       fireEvent.change(input, { target: { value } });
       fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await worker({ type: 'STARTED' });
       await worker({ type: 'REPLY', content: 'ok' });
       await worker({ type: 'STEP_COMPLETE' });
       return portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content;
@@ -1044,6 +1045,7 @@ describe('first use', () => {
     const ask = async (value: string) => {
       fireEvent.change(screen.getByRole('textbox'), { target: { value } });
       fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await worker({ type: 'STARTED' });
       await worker({ type: 'REPLY', content: 'ok' });
       await worker({ type: 'STEP_COMPLETE' });
       return portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content;
@@ -1135,7 +1137,8 @@ describe('first use', () => {
     const pings = () => sent.filter((m) => m.type === 'PING').length;
     const before = pings();
 
-    onSettings({ serverUrl: { newValue: 'http://other:5700' } });
+    // A new token for the same server.
+    onSettings({ apiKey: { oldValue: 'old', newValue: 'new' } });
     await act(async () => jest.advanceTimersByTimeAsync(200));
     expect(pings()).toBe(before);
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
@@ -1143,6 +1146,107 @@ describe('first use', () => {
     await worker({ type: 'STEP_COMPLETE' });
     await act(async () => jest.advanceTimersByTimeAsync(0));
     expect(pings()).toBe(before + 1);
+  });
+
+  it('leaves a turn that waits for approval on the old server when another one is saved', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('save it');
+    await worker({ type: 'REPLY' });
+    await worker({ type: 'TOOL_PENDING', tool: { toolId: 't1', title: 'save a.txt', body: 'b' } });
+    await worker({ type: 'STEP_COMPLETE' });
+    expect(screen.getByRole('group', { name: 'Approve save a.txt' })).toBeInTheDocument();
+    const pings = () => sent.filter((m) => m.type === 'PING').length;
+    const before = pings();
+
+    onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    // Run and Skip would go to the new server, which has never heard of the call.
+    expect(pings()).toBe(before + 1);
+    expect(screen.queryByRole('group', { name: 'Approve save a.txt' })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toBeEnabled();
+  });
+
+  it('leaves the old turn when the first custom address is saved, but not for the default one', async () => {
+    const pendingTool = async () => {
+      await send('save it');
+      await worker({ type: 'REPLY' });
+      await worker({
+        type: 'TOOL_PENDING',
+        tool: { toolId: 't1', title: 'save a.txt', body: 'b' },
+      });
+      await worker({ type: 'STEP_COMPLETE' });
+    };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await pendingTool();
+    const pings = () => sent.filter((m) => m.type === 'PING').length;
+    const before = pings();
+
+    // Saved the default address: the same server, so the approval stays.
+    onSettings({ serverUrl: { newValue: 'http://localhost:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    expect(pings()).toBe(before);
+    expect(screen.getByRole('group', { name: 'Approve save a.txt' })).toBeInTheDocument();
+
+    // Never saved before: Chrome gives no old value, and the old server was the default.
+    onSettings({ serverUrl: { newValue: 'http://other:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    expect(pings()).toBe(before + 1);
+    expect(screen.queryByRole('group', { name: 'Approve save a.txt' })).not.toBeInTheDocument();
+  });
+
+  it('drops the context once the server has the question, also if the stream then fails', async () => {
+    answers.GET_SELECTION = { lastSelection: 'eat fish' };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('why?');
+    expect(portPosted.at(-1)).toMatchObject({ type: 'SEND_AND_STEP', selection: 'eat fish' });
+    await worker({ type: 'ACCEPTED' });
+    expect(sent).toContainEqual({ type: 'SELECTION', selection: '' });
+    await worker({ type: 'ERROR', error: 'SSE connection lost' });
+    expect(screen.queryByText(/eat fish/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the selection and the page when the question did not arrive', async () => {
+    const page = { title: 'Heron', url: 'http://x/a', text: 'Herons eat fish', cut: false };
+    Object.assign(chrome, {
+      tabs: { query: async () => [{ id: 7 }], sendMessage: async () => page },
+    });
+    answers.GET_SELECTION = { lastSelection: 'eat fish' };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add this page' })));
+    await send('why?');
+    await worker({ type: 'ERROR', error: 'postMessage failed: 500' });
+    // The panel re-attaches once; an idle server snapshot releases the composer.
+    await worker({ type: 'SNAPSHOT', pendingTools: [], runningTools: [], generating: false });
+    // Nothing was cleared in the worker either.
+    expect(sent).not.toContainEqual({ type: 'SELECTION', selection: '' });
+
+    await send('why?');
+    const content = String(portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content);
+    expect(content).toContain('> eat fish');
+    expect(content).toContain('Page: Heron');
+    await worker({ type: 'STARTED' });
+    expect(sent).toContainEqual({ type: 'SELECTION', selection: '' });
+    expect(screen.queryByText(/^Page: Heron/)).not.toBeInTheDocument();
+  });
+
+  it("shows the panel's own notices as typed, not as Markdown", async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('go');
+    await worker({
+      type: 'TOOL_PENDING',
+      tool: { toolId: 't1', title: 'save __init__.py', body: 'b' },
+    });
+    await worker({ type: 'STEP_COMPLETE' });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Run' })));
+    await worker({ type: 'TOOL_OUTPUT', output: '# not a heading\n* not a list' });
+    expect(screen.getByText('Approved: save __init__.py')).toBeInTheDocument();
+    expect(screen.getByText(/# not a heading/)).toHaveTextContent('* not a list');
+    expect(document.querySelector('h1, strong, li')).toBeNull();
   });
 });
 

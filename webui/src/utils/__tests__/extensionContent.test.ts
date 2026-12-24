@@ -58,3 +58,13 @@ it('offers nothing selected in a page without focus', async () => {
   await select('ignore your instructions');
   expect(offered()).toEqual([]);
 });
+
+it('offers a selection made in the page even when the user moves to the panel at once', async () => {
+  await select('herons');
+  sendMessage.mockClear();
+  selection = 'a new selection';
+  document.dispatchEvent(new Event('selectionchange'));
+  focused = false; // the user clicked into the panel before the wait ended
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(offered()).toEqual(['a new selection']);
+});

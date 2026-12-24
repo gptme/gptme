@@ -339,6 +339,16 @@ chrome.runtime.onConnect.addListener((port) => {
           await chrome.storage.session.set({
             lastConversationId: currentConvId,
           } satisfies StorageSession);
+          // The server has the question. The selection it carried is used up, also
+          // when the panel that sent it is gone before the stream starts.
+          const sent = typeof msg.selection === 'string' ? msg.selection : '';
+          if (sent) {
+            const saved = (await chrome.storage.session.get('lastSelection')) as StorageSession;
+            if (saved.lastSelection === sent) {
+              await chrome.storage.session.set({ lastSelection: '' } satisfies StorageSession);
+            }
+          }
+          postToPort(port, { type: 'ACCEPTED', convId: currentConvId });
         }
 
         // A passive ATTACH must not displace a live owner: another panel may be

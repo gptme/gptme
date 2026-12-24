@@ -3,11 +3,7 @@
 let lastSelection = '';
 let settle: ReturnType<typeof setTimeout>;
 
-function relaySelection() {
-  // Only what the user selects: a background tab, or a page script changing the
-  // selection while the user is in the panel, must not choose what is sent.
-  if (!document.hasFocus()) return;
-  const sel = window.getSelection()?.toString().trim() ?? '';
+function relaySelection(sel: string) {
   // An empty selection is sent once: it withdraws the text offered before.
   if (!sel && !lastSelection) return;
   lastSelection = sel;
@@ -27,8 +23,13 @@ function relaySelection() {
 // Fires for mouse and keyboard, and not for a click that leaves the selection
 // alone. A drag fires it many times, so wait until it settles.
 document.addEventListener('selectionchange', () => {
+  // Only what the user selects: a background tab, or a page script changing the
+  // selection while the user is in the panel, must not choose what is sent. Focus is
+  // read now, not after the wait: the user may be in the panel by then.
+  if (!document.hasFocus()) return;
+  const sel = window.getSelection()?.toString().trim() ?? '';
   clearTimeout(settle);
-  settle = setTimeout(relaySelection, 150);
+  settle = setTimeout(() => relaySelection(sel), 150);
 });
 
 /** Longer pages are cut, to stay within a model's context. */

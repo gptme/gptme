@@ -79,13 +79,14 @@ it('steps with the stream session and keeps streaming past a tool request', asyn
   await tick();
 
   expect(posted.map((m) => m.type)).toEqual([
+    'ACCEPTED',
     'STARTED',
     'REPLY',
     'TOOL_PENDING',
     'STEP_COMPLETE',
     'TOOL_OUTPUT',
   ]);
-  expect(posted[2].tool).toEqual({ toolId: 't1', title: 'save a.txt', body: 'body' });
+  expect(posted[3].tool).toEqual({ toolId: 't1', title: 'save a.txt', body: 'body' });
 
   const response = await new Promise((resolve) =>
     onMessage.listeners[0](
@@ -362,7 +363,7 @@ it('does not let a passive attach take over another panel, including before conn
   b.send({ type: 'ATTACH', convId: 'c1' });
   await tick();
   expect(requests.filter((r) => r.url.endsWith('/events'))).toHaveLength(1);
-  expect(a.posted).toEqual([]);
+  expect(a.posted.filter((m) => m.type !== 'ACCEPTED')).toEqual([]);
   emit({ type: 'connected', session_id: 's1' });
   emit({ type: 'generation_progress', token: 'still here' });
   await tick();
@@ -385,7 +386,7 @@ it('does not notify the owner when its own send replaces the stream or it cancel
   await tick();
   a.send({ type: 'CANCEL' });
   await tick();
-  expect(a.posted).toEqual([]);
+  expect(a.posted.filter((m) => m.type !== 'ACCEPTED')).toEqual([]);
 });
 
 it.each(['displaced', 'passive attach'])('ignores CANCEL from a %s non-owner', async (kind) => {
@@ -504,4 +505,44 @@ it('sends the panel prompt where the server reads it', async () => {
   expect(requests.find((r) => r.url.endsWith('/conversations/c9'))?.body).toEqual({
     config: { chat: { system_prompt: 'Be brief' } },
   });
+});
+
+it('says when the server has the question, and uses up the selection it carried', async () => {
+  const fromPanel = hook();
+  const posted: Record<string, unknown>[] = [];
+  const set = jest.spyOn(area, 'set');
+  area.get = async () => ({ lastSelection: 'eat fish' });
+  try {
+    onConnect.listeners[0]({
+      name: 'gptme-stream',
+      onDisconnect: hook(),
+      onMessage: fromPanel,
+      postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+    });
+    fromPanel.listeners[0]({
+      type: 'SEND_AND_STEP',
+      convId: 'c1',
+      content: 'q',
+      selection: 'eat fish',
+    });
+    await tick();
+    // Before the stream connects: the panel may be closed by then.
+    expect(posted.map((m) => m.type)).toEqual(['ACCEPTED']);
+    expect(set).toHaveBeenCalledWith({ lastSelection: '' });
+
+    // A selection made since stays.
+    set.mockClear();
+    area.get = async () => ({ lastSelection: 'newer' });
+    fromPanel.listeners[0]({
+      type: 'SEND_AND_STEP',
+      convId: 'c2',
+      content: 'q',
+      selection: 'eat fish',
+    });
+    await tick();
+    expect(set).not.toHaveBeenCalledWith({ lastSelection: '' });
+  } finally {
+    area.get = async () => ({});
+    set.mockRestore();
+  }
 });
