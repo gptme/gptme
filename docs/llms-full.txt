@@ -14435,8 +14435,8 @@ Plugins can be configured at two levels:
    Up to gptme 0.39, ``enabled = []`` meant all plugins, and gptme wrote
    ``paths = []`` and ``enabled = []`` into new ``config.toml`` files
    (``gptme-agent create`` did the same in ``gptme.toml``). If a config has those
-   lines, remove ``enabled`` to keep loading all plugins.
-   gptme logs a warning while both lines are present.
+   lines, remove ``enabled`` to keep loading all plugins. While both lines are
+   present, gptme names the plugins it doesn't load at startup.
 
 Project-level plugin paths are relative to the workspace root.
 
@@ -22843,7 +22843,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 366,586 source lines · 553,708 test lines · generated 2026-12-24T02:26:16+00:00
+Profile: **monorepo** · 366,692 source lines · 553,898 test lines · generated 2026-12-24T02:36:21+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22896,7 +22896,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 136,305 | 11,724 | 8% | 2026-12-23 |
+| Core | 136,411 | 11,724 | 8% | 2026-12-23 |
 | Tools | 66,361 | 0 | 0% | 2026-12-23 |
 | Web UI | 63,508 | 68,445 | 52% | 2026-12-23 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
@@ -22907,7 +22907,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 725 | 0 | 0% | 2026-12-23 |
 | .github | 88 | 0 | 0% | 2026-12-23 |
-| Tests | 0 | 472,766 | 100% | 2026-12-23 |
+| Tests | 0 | 472,956 | 100% | 2026-12-23 |
 
 # Trend (weekly git samples)
 
@@ -22920,7 +22920,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | ae8ddb81d2 | 366,586 | 553,708 | `gptme/server/api_v2.py` (6,455) |
+| 2026-W52 | 73d4367a6f | 366,692 | 553,898 | `gptme/server/api_v2.py` (6,455) |
 
 
    :parser: myst_parser.parsers.docutils_

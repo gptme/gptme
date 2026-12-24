@@ -716,8 +716,8 @@ plugins can load them even if your user config has <code class="docutils literal
 <p>Up to gptme 0.39, <code class="docutils literal notranslate"><span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">[]</span></code> meant all plugins, and gptme wrote
 <code class="docutils literal notranslate"><span class="pre">paths</span> <span class="pre">=</span> <span class="pre">[]</span></code> and <code class="docutils literal notranslate"><span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">[]</span></code> into new <code class="docutils literal notranslate"><span class="pre">config.toml</span></code> files
 (<code class="docutils literal notranslate"><span class="pre">gptme-agent</span> <span class="pre">create</span></code> did the same in <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code>). If a config has those
-lines, remove <code class="docutils literal notranslate"><span class="pre">enabled</span></code> to keep loading all plugins.
-gptme logs a warning while both lines are present.</p>
+lines, remove <code class="docutils literal notranslate"><span class="pre">enabled</span></code> to keep loading all plugins. While both lines are
+present, gptme names the plugins it doesn’t load at startup.</p>
 </div>
 <p>Project-level plugin paths are relative to the workspace root.</p>
 <p>Plugin-owned config lives under <code class="docutils literal notranslate"><span class="pre">[plugin.&lt;name&gt;]</span></code>. For example:</p>
