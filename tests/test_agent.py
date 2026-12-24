@@ -344,6 +344,31 @@ class TestSystemdManager:
         assert [path.read_text() for path in paths] == before
         assert "disable" not in [call.args[0] for call in systemctl.call_args_list]
 
+    @pytest.mark.parametrize("state", ["disabled", "enabled"])
+    def test_failed_reinstall_keeps_a_paused_agent_paused(
+        self, manager, tmp_path, state
+    ):
+        """If start fails after enable, a paused agent must not come back by itself."""
+        with patch.object(
+            manager, "_run_systemctl", return_value=MagicMock(returncode=0)
+        ):
+            assert manager.install("test", tmp_path, schedule="*:00/30")
+
+        calls = []
+
+        def mock_systemctl(*args):
+            calls.append(args[0])
+            return MagicMock(
+                returncode=1 if args[0] == "start" else 0,
+                stdout=f"{state}\n" if args[0] == "is-enabled" else "",
+                stderr="",
+            )
+
+        with patch.object(manager, "_run_systemctl", side_effect=mock_systemctl):
+            assert not manager.install("test", tmp_path, schedule="*:00")
+
+        assert ("disable" in calls) == (state == "disabled")
+
     def test_start_enables_and_starts_timer(self, manager):
         """Test that start both enables and starts the timer."""
         calls = []

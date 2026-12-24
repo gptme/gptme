@@ -167,6 +167,11 @@ WantedBy=default.target
             path: path.read_text() if path.exists() else None
             for path in (service_path, timer_path)
         }
+        # Only a clear answer counts: if systemd can't say, leave the timer alone.
+        timer = f"gptme-agent-{name}.timer"
+        was_disabled = previous[timer_path] is None or (
+            self._run_systemctl("is-enabled", timer).stdout.strip() == "disabled"
+        )
 
         # Write service file
         service_path.write_text(service_content)
@@ -205,14 +210,16 @@ WantedBy=timers.target
                     " ".join(command),
                     (result.stderr or "").strip() or f"exit code {result.returncode}",
                 )
-                self._undo_install(name, previous)
+                self._undo_install(name, previous, was_disabled)
                 return False
 
         return True
 
-    def _undo_install(self, name: str, previous: dict[Path, str | None]) -> None:
-        """Put the unit files back, so a failed install isn't listed as an agent."""
-        if previous[self._timer_path(name)] is None:
+    def _undo_install(
+        self, name: str, previous: dict[Path, str | None], was_disabled: bool
+    ) -> None:
+        """Put back the unit files, and a new or paused agent's disabled timer."""
+        if was_disabled:
             self._run_systemctl("disable", f"gptme-agent-{name}.timer")
         for path, content in previous.items():
             if content is None:
