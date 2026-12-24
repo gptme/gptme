@@ -3432,6 +3432,25 @@ def test_shell_exit_keeps_cause_when_restart_fails():
 
 
 @pytest.mark.timeout(30)
+def test_exit_without_a_replacement_shell_is_a_failed_call():
+    """A last-command ``exit`` returns 0, but leaves no shell for the next call."""
+    from unittest.mock import patch
+
+    from gptme.tools.shell import execute_shell_impl, get_shell, set_shell
+
+    shell = get_shell()
+    try:
+        with patch.object(
+            shell, "_start_replacement", side_effect=FileNotFoundError("no bash")
+        ):
+            (msg,) = list(execute_shell_impl("echo before; exit", Path.cwd()))
+        assert msg.metadata == {"tool_status": "failed"}, msg.content
+    finally:
+        set_shell(None)  # type: ignore[arg-type]
+        shell.close()
+
+
+@pytest.mark.timeout(30)
 def test_split_commands_keep_output_when_restart_after_exit_0_fails():
     """``exit`` returns 0, but no further command can run without a shell."""
     from unittest.mock import patch

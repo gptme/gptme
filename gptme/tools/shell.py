@@ -3902,6 +3902,8 @@ def execute_shell_impl(
         or returncode is None
         or returncode < 0
         or (isinstance(restart_notice, str) and bool(restart_notice))
+        # No replacement shell: the next call cannot run.
+        or getattr(shell, "_restart_failed", False) is True
     )
     yield Message(
         "system",
