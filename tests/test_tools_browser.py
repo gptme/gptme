@@ -208,6 +208,17 @@ def test_perplexity_unclosed_fence_in_a_quote_ends_with_the_quote(monkeypatch):
     )
 
 
+def test_perplexity_fence_text_after_backticks_is_not_a_close(monkeypatch):
+    """``` followed by text inside a block is code, not its closing fence."""
+    content = "```\ncode\n``` not a close\nAfter[1]\n```\nEnd.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
 def test_perplexity_deleting_code_does_not_join_a_marker(monkeypatch):
     """``[`x`2]`` is not the citation ``[2]`` once the span is removed."""
     result = _perplexity_answer(

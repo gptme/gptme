@@ -55,11 +55,13 @@ def _sources(data: dict[str, Any]) -> list[tuple[str, str]]:
 _LIST = r"(?:(?:[-*+]|\d+[.)])[ \t]+)?"
 _QUOTE = r"[ \t]*>[ \t>]*"
 _LINE_START = rf"^[ \t>]*{_LIST}"
+# A closing fence is followed by nothing but whitespace.
+_CLOSE = r"[ \t]*$"
 _CODE = re.compile(
     rf"^{_QUOTE}{_LIST}(```|~~~)[^\n]*"
-    rf"(?:\n(?!{_QUOTE}{_LIST}\1)[ \t]*>[^\n]*)*"
-    rf"(?:\n{_QUOTE}{_LIST}\1[^\n]*)?"
-    rf"|^[ \t]*{_LIST}(```|~~~)(?s:.*?)(?:{_LINE_START}\2|\Z)"
+    rf"(?:\n(?!{_QUOTE}{_LIST}\1{_CLOSE})[ \t]*>[^\n]*)*"
+    rf"(?:\n{_QUOTE}{_LIST}\1[ \t]*)?"
+    rf"|^[ \t]*{_LIST}(```|~~~)(?s:.*?)(?:{_LINE_START}\2{_CLOSE}|\Z)"
     r"|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\3(?!`)",
     re.MULTILINE,
 )
