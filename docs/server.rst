@@ -211,7 +211,7 @@ setup needs it.
 
 Key ``.env`` settings:
 
-- ``OPENAI_API_KEY`` / ``ANTHROPIC_API_KEY`` / ``OPENROUTER_API_KEY`` / ``REQUESTY_API_KEY`` — at least one is required. For another provider, add its key under ``environment:`` in ``docker-compose.yml``; a key that is only in ``.env`` does not reach the container.
+- ``OPENAI_API_KEY`` / ``ANTHROPIC_API_KEY`` / ``OPENROUTER_API_KEY`` / ``REQUESTY_API_KEY`` — at least one is required. For another provider, add its key under ``environment:`` in an override file (see below); a key that is only in ``.env`` does not reach the container.
 - ``MODEL`` — default model, for example ``openrouter/anthropic/claude-sonnet-5.5``.
 - ``GPTME_SERVER_TOKEN`` — auth token. The server enables auth by default when bound to ``0.0.0.0`` (as in the container), so set this and configure the web UI with the same value. If left blank, a token is auto-generated at startup — find it with ``docker compose logs``.
 - ``CORS_ORIGIN`` — only needed for a separately hosted web UI; uncomment the Compose ``command`` and set this to that UI's origin.
@@ -220,13 +220,19 @@ Key ``.env`` settings:
 Config, credentials and conversations (with their default workspaces) are in the
 two named volumes and survive an update. Anything else the agent writes in the
 container, such as a repository cloned to ``~/projects``, is gone when the
-container is recreated. Mount a directory for work you want to keep. It must be
-writable by uid 1000:
+container is recreated. To keep it, create a directory that uid 1000 can write to
+(``mkdir projects``) and mount it. Compose reads your own additions from
+``docker-compose.override.yml``, so ``docker-compose.yml`` stays unchanged for
+updates:
 
 .. code-block:: yaml
 
-   volumes:
-     - ./projects:/home/gptme/projects
+   services:
+     gptme-server:
+       environment:
+         GEMINI_API_KEY: ${GEMINI_API_KEY}   # a provider not listed above
+       volumes:
+         - ./projects:/home/gptme/projects
 
 To update, pull and rebuild:
 
