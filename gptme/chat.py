@@ -7,7 +7,7 @@ from collections.abc import Callable, Generator, Iterable
 from contextlib import ExitStack
 from contextvars import ContextVar
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 from .codeblock import find_unterminated_heredocs
 from .commands import execute_cmd
@@ -55,7 +55,7 @@ from .tools import (
 )
 from .tools._url_safety import set_session_allow_hosts
 from .tools.base import unanswered_call_ids
-from .tools.complete import SessionCompleteException
+from .tools.complete import SessionCompleteException, answered_empty_reply_nudge
 from .util import console, path_with_tilde
 from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
 from .util.content import is_message_command
@@ -93,43 +93,40 @@ _idle_autowake_blocked: ContextVar[bool] = ContextVar(
 _headless_run: ContextVar[bool] = ContextVar("headless_run", default=False)
 
 
-def _empty_reply_ends_turn(
+def _empty_reply_action(
     messages: list[Message], output_schema: type | None = None
-) -> bool:
-    """Whether an empty reply right now is the model ending a headless run.
+) -> Literal["end", "nudge"] | None:
+    """How a headless run answers an empty reply now; None replays the request.
 
-    Without the `complete` tool, a headless run ends on any reply without tool
-    calls. Some models (gpt-6.1-sol) answer "nothing left to do" after their
-    last tool result with an empty message instead of text. Replaying that
-    request returns the same empty answer until the recovery budget is spent
-    and the run fails. With `complete` loaded, an empty reply stays an error:
-    the auto-reply nudge would otherwise read it as a finished turn (#4222).
-    A structured-output request (`output_schema`) also stays an error: an empty
-    reply cannot satisfy it, and ending the run would hand the caller silent
-    success with no schema-conforming answer.
+    Replaying an empty answer to a tool result repeats it until the run fails
+    (#7024). Without `complete` the run ends; with it the model is nudged once
+    (no empty assistant turn, #4222), then it ends. `output_schema` can't be met.
     """
-    if not _headless_run.get() or has_tool("complete") or output_schema is not None:
-        return False
+    if not _headless_run.get() or output_schema is not None:
+        return None
+    if answered_empty_reply_nudge(messages):
+        return "end"
     if not messages or messages[-1].role != "system":
-        return False
+        return None
     # Only this turn's tool results count: a newer user prompt (even one
     # followed by a STEP_PRE notice) is owed a real answer.
     saw_tool_step = False
     for msg in reversed(messages):
         if msg.role == "user":
-            # A compaction checkpoint request whose replies so far were all
-            # tool steps still owes its written checkpoint: ending here would
-            # skip applying it and resuming the interrupted task.
-            return saw_tool_step and "compaction_checkpoint_view" not in (
-                msg.metadata or {}
-            )
+            # A compaction checkpoint request still owes its written checkpoint
+            # (and the resume of the interrupted task) after only tool steps.
+            if "compaction_checkpoint_view" in (msg.metadata or {}):
+                saw_tool_step = False
+            break
         if msg.role == "assistant":
             if not any(True for _ in ToolUse.iter_from_content(msg.content)):
                 # The last reply has no tool call (nothing ran since), or an
                 # earlier tool-free reply already answered the last prompt.
-                return saw_tool_step
+                break
             saw_tool_step = True
-    return saw_tool_step
+    if saw_tool_step:
+        return "nudge" if has_tool("complete") else "end"
+    return None
 
 
 class IdleNotificationWake:
@@ -1103,7 +1100,7 @@ def _process_message_conversation(
         if command_consumed:
             break
 
-        # step() ended the turn on an empty reply (see _empty_reply_ends_turn):
+        # step() ended the turn on an empty reply (see _empty_reply_action):
         # the last assistant message still holds the previous tool call, so
         # the runnable check below would otherwise generate again.
         if any(
@@ -1823,12 +1820,13 @@ def step(
         # generate response — `reply()` tags only the provider call, after
         # GENERATION_PRE hooks, so tool/hook failures still propagate.
         from .llm.recovery import empty_reply_ends_turn
+        from .tools.complete import empty_reply_nudge
 
-        empty_ends_turn = _empty_reply_ends_turn(log.messages, output_schema)
+        empty_action = _empty_reply_action(log.messages, output_schema)
         try:
             with (
                 terminal_state_title("🤔 generating"),
-                empty_reply_ends_turn(empty_ends_turn),
+                empty_reply_ends_turn(empty_action is not None),
             ):
                 msg_response = _reply_with_overflow_recovery(
                     log=log,
@@ -1846,11 +1844,13 @@ def step(
         except EmptyStreamError as exc:
             # Only a normal finish is the model ending its turn; a malformed or
             # cut-off response stays a provider error.
-            if not (empty_ends_turn and exc.normal_finish):
+            if not (empty_action and exc.normal_finish):
                 raise
-            logger.warning(
-                "Model ended the run with an empty reply after a tool result"
-            )
+            if empty_action == "nudge":
+                logger.warning("Empty reply after a tool result: nudging once")
+                yield empty_reply_nudge()
+                return
+            logger.warning("Model ended the run with an empty reply")
             # End the turn through the normal loop (background jobs still get
             # their wait) and leave a hidden stop marker so a resume returns to
             # the prompt instead of regenerating. No empty assistant message.

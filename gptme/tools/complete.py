@@ -80,6 +80,35 @@ def _nudge_metadata() -> MessageMetadata:
     return {"harness_nudge": True}
 
 
+# Sent once when a headless run with `complete` gets an empty reply after a
+# tool result. Replaying that request returns the same empty answer until the
+# recovery budget fails the run (gptme/gptme#7024). Starting with the auto-reply
+# marker makes it count toward the two-nudge exit below.
+_EMPTY_REPLY_NUDGE = (
+    f"<system>{_AUTO_REPLY_MARKER} in last message: it was empty. Continue with "
+    "a tool call, or use the `complete` tool if you are done.</system>"
+)
+
+
+def empty_reply_nudge() -> "Message":
+    """The harness nudge that answers an empty reply after a tool result."""
+    return Message("user", _EMPTY_REPLY_NUDGE, quiet=False, metadata=_nudge_metadata())
+
+
+def answered_empty_reply_nudge(messages: "list[Message]") -> bool:
+    """Whether the last prompt is :func:`empty_reply_nudge` (notices aside).
+
+    A STEP_PRE system notice can follow the nudge, so it is not always last.
+    """
+    last = next((m for m in reversed(messages) if m.role != "system"), None)
+    return (
+        last is not None
+        and last.role == "user"
+        and last.content == _EMPTY_REPLY_NUDGE
+        and (last.metadata or {}).get("harness_nudge") is True
+    )
+
+
 _DEFAULT_BLOCK_BUDGET = 3
 
 

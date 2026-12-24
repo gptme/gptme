@@ -1,4 +1,6 @@
-"""An empty reply after the last tool result ends a headless run without `complete`.
+"""An empty reply after the last tool result ends a headless run.
+
+Without `complete` the run ends at once; with it the model is nudged once first.
 
 gpt-6.1-sol answers "nothing left to do" with an empty message. Without the
 `complete` tool, replaying that request repeated the empty answer up to the
@@ -169,14 +171,67 @@ def test_structured_output_request_keeps_replaying(offline):
     assert len(calls) > 1
 
 
-def test_complete_tool_loaded_keeps_replaying(offline):
+def test_complete_tool_loaded_nudges_once_instead_of_replaying(offline):
+    """`gptme -n` always loads `complete`: the empty reply used to be replayed
+    until the recovery budget failed the run (gptme/gptme#7024)."""
+    from gptme.tools.complete import _is_auto_reply_message, _is_harness_user_message
+
     chat, calls = offline
     init_tools(allowlist=["shell", "complete"])
 
+    msgs = _run_step(chat, AFTER_TOOL, headless=True)
+
+    assert len(calls) == 1
+    # A harness nudge, not an empty assistant turn (#4222); it counts toward
+    # the auto-reply hook's two-nudge exit.
+    assert [m.role for m in msgs] == ["user"]
+    assert _is_harness_user_message(msgs[0]) and _is_auto_reply_message(msgs[0])
+    assert "empty" in msgs[0].content
+
+
+@pytest.mark.parametrize(
+    "notice", [[], [Message("system", "workspace agent notice")]], ids=["", "notice"]
+)
+def test_empty_answer_to_the_nudge_ends_the_run(offline, notice):
+    from gptme.tools.complete import empty_reply_nudge
+
+    chat, calls = offline
+    init_tools(allowlist=["shell", "complete"])
+    messages = AFTER_TOOL + [empty_reply_nudge()] + notice
+
+    msgs = _run_step(chat, messages, headless=True)
+
+    assert len(calls) == 1
+    assert [m.metadata for m in msgs] == [{"session_stop_outcome": "completed"}]
+
+
+def test_user_text_matching_the_nudge_is_not_the_nudge(offline):
+    """Only the harness-tagged nudge counts; a user can type the same text."""
+    from gptme.tools.complete import empty_reply_nudge
+
+    chat, calls = offline
+    init_tools(allowlist=["shell", "complete"])
+    typed = Message("user", empty_reply_nudge().content)
+
     with pytest.raises(EmptyStreamError):
-        _run_step(chat, AFTER_TOOL, headless=True)
+        _run_step(chat, AFTER_TOOL + [typed], headless=True)
 
     assert len(calls) > 1
+
+
+def test_complete_tool_loaded_nudges_again_after_a_new_tool_step(offline):
+    """The model answered the nudge with a tool call; its next empty reply is a
+    fresh one after a tool result, not silence after the nudge."""
+    from gptme.tools.complete import empty_reply_nudge
+
+    chat, calls = offline
+    init_tools(allowlist=["shell", "complete"])
+    messages = AFTER_TOOL + [empty_reply_nudge()] + AFTER_TOOL[1:]
+
+    msgs = _run_step(chat, messages, headless=True)
+
+    assert len(calls) == 1
+    assert [m.content for m in msgs] == [empty_reply_nudge().content]
 
 
 def test_interactive_keeps_replaying(offline):
