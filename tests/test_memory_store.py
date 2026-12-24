@@ -1659,9 +1659,9 @@ class TestCli:
         # Match by body
         r = runner.invoke(util_main, ["memory", "search", "smoke tests"])
         assert r.exit_code == 0 and "deploy-rule" in r.output
-        # No match returns empty output, exit 0
+        # No match: empty stdout (the note is on stderr), exit 0
         r = runner.invoke(util_main, ["memory", "search", "xyzzy-notfound"])
-        assert r.exit_code == 0 and r.output.strip() == ""
+        assert r.exit_code == 0 and r.stdout == ""
 
     def test_search_json_flag(self, env):
         runner = CliRunner()

@@ -118,9 +118,14 @@ def memory_list(
         click.echo(json.dumps([e.to_dict() for e in entries], indent=2, default=str))
     else:
         for e in entries:
+            note = "" if e.is_living else f" ({e.status})"
+            if e.superseded_by:
+                note = f" (superseded by {_clean(e.superseded_by)})"
             click.echo(
-                f"{_clean(e.type):10s} {_clean(e.name)}  — {_clean(e.description)}"
+                f"{_clean(e.type):10s} {_clean(e.name)}{note}  — {_clean(e.description)}"
             )
+        if not entries:
+            click.echo("No memories found.", err=True)
     if store.errors:
         click.echo(
             f"({len(store.errors)} file(s) skipped: not memory entries)", err=True
@@ -170,6 +175,8 @@ def memory_search(pattern: str, type_: str | None, scope: str | None, as_json: b
             click.echo(
                 f"{_clean(e.type):10s} {_clean(e.name)}  — {_clean(e.description)}"
             )
+        if not matched:
+            click.echo("No matching memories.", err=True)
     if store.errors:
         click.echo(
             f"({len(store.errors)} file(s) skipped: not memory entries)", err=True
@@ -609,7 +616,14 @@ def memory_recall(
     # never crowd unseen ones out of the -k cap.
     pool = max(limit, len(store.entries(status="living"))) if dedup else limit
     try:
-        result = recall(store, prompt_text, limit=pool, backend=backend)
+        # A typed QUERY is a question; --prompt is every prompt of a session.
+        result = recall(
+            store,
+            prompt_text,
+            limit=pool,
+            backend=backend,
+            single_term=query is not None,
+        )
     except (RecallBackendUnavailable, ValueError) as e:
         raise click.ClickException(str(e)) from e
     if dedup and session_key:
@@ -636,6 +650,8 @@ def memory_recall(
         return
     if rendered:
         click.echo(rendered)
+    elif query is not None:
+        click.echo("No matching memories.", err=True)
 
 
 @memory.command("supersede")

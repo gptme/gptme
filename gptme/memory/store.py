@@ -18,7 +18,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 from .policy import POLICY_FILENAME, IndexPolicy
-from .roots import MemoryRoot, default_write_root, resolve_roots
+from .roots import (
+    MemoryLookupError,
+    MemoryRoot,
+    default_write_root,
+    resolve_roots,
+)
 from .schema import (
     TYPE_ORDER,
     MemoryEntry,
@@ -373,7 +378,9 @@ class MemoryStore:
             if r.scope == scope:
                 return r
         available = ", ".join(r.scope for r in self.roots) or "none"
-        raise KeyError(f"no memory root for scope {scope!r} (available: {available})")
+        raise MemoryLookupError(
+            f"no memory root for scope {scope!r} (available: {available})"
+        )
 
     def _entries_from_roots(
         self, roots: Iterable[MemoryRoot], *, deduplicate: bool = True
@@ -465,6 +472,10 @@ class MemoryStore:
         """
         requested_name = name.strip()
         slug = slugify(name)
+        if not any(c.isalnum() for c in name):
+            raise ValueError(
+                f"memory name {name!r} has no letters or digits; choose another name"
+            )
         if slug.upper().startswith("MEMORY"):
             raise ValueError(
                 f"memory name {name!r} is reserved for memory indexes; "
@@ -542,17 +553,21 @@ class MemoryStore:
             old = self.get(old_name, scope=root.scope)
             new = self.get(new_name, scope=root.scope)
             if old is None:
-                raise KeyError(f"no memory entry named {old_name!r} in {root.scope}")
+                raise MemoryLookupError(
+                    f"no memory entry named {old_name!r} in {root.scope}"
+                )
             if new is None:
-                raise KeyError(f"no memory entry named {new_name!r} in {root.scope}")
+                raise MemoryLookupError(
+                    f"no memory entry named {new_name!r} in {root.scope}"
+                )
             # Reject cross-root supersession: both entries must live in the locked root.
             assert old.path is not None and new.path is not None
             if old.path.parent != root.path:
-                raise KeyError(
+                raise MemoryLookupError(
                     f"entry {old_name!r} lives in {old.path.parent}, not the locked root {root.path}"
                 )
             if new.path.parent != root.path:
-                raise KeyError(
+                raise MemoryLookupError(
                     f"entry {new_name!r} lives in {new.path.parent}, not the locked root {root.path}"
                 )
             if old.path == new.path:

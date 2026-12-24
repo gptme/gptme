@@ -1,0 +1,125 @@
+"""What a new user of ``gptme-util memory`` tries first, on a plain install."""
+
+import importlib
+import json
+
+import pytest
+from click.testing import CliRunner
+
+from gptme.cli.util import main as util_main
+from gptme.memory import MemoryRoot, MemoryStore, RecallBackendUnavailable, recall
+from gptme.memory.match import memory_lessons
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch) -> MemoryStore:
+    """An empty store, with gptme-rag missing as after ``pipx install gptme``."""
+
+    def unavailable(*_args, **_kwargs):
+        raise RecallBackendUnavailable("gptme-rag unavailable")
+
+    monkeypatch.setattr(
+        importlib.import_module("gptme.memory.recall"), "_recall_tfidf", unavailable
+    )
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
+    return MemoryStore([MemoryRoot("explicit", tmp_path)])
+
+
+def run(*args: str, **kwargs):
+    return CliRunner().invoke(util_main, ["memory", *args], **kwargs)
+
+
+@pytest.mark.parametrize(
+    "query", ["answers", "answer", "how long should an answer be", "ANSWERS?"]
+)
+def test_recall_finds_an_entry_by_one_word(store, query):
+    store.save("prefer-short-answers", "User prefers short, direct answers.")
+    result = run("recall", query)
+    assert result.exit_code == 0
+    assert "User prefers short, direct answers." in result.output
+
+
+@pytest.mark.parametrize(
+    ("description", "query"),
+    [
+        ("Lönen kommer den 25:e", "lönen"),
+        ("Отвечай на русском языке", "на каком языке"),
+        ("短く答える", "短く答える"),
+    ],
+)
+def test_recall_reads_every_script(store, description, query):
+    store.save("note", description)
+    hits = json.loads(run("recall", query, "--format", "json").output)["hits"]
+    assert [hit["description"] for hit in hits] == [description]
+
+
+def test_one_shared_word_only_counts_when_nothing_better_matches(store):
+    store.save("deploy", "Deploy the website with make release")
+    store.save("website", "The website has a dark theme")
+    names = [
+        hit.entry.name
+        for hit in recall(store, "deploy the website", single_term=True).hits
+    ]
+    assert names == ["deploy"]
+
+
+def test_prompt_hook_still_wants_two_words(store):
+    """A hook runs on every prompt, so one common word must not inject a memory."""
+    store.save("prefer-short-answers", "User prefers short, direct answers.")
+    payload = json.dumps(
+        {"hook_event_name": "UserPromptSubmit", "prompt": "check my answers"}
+    )
+    result = run("recall", "--prompt", "-", "--format", "hook-json", input=payload)
+    output = json.loads(result.output)["hookSpecificOutput"]
+    assert output["additionalContext"] == ""
+
+
+def test_the_model_sees_description_and_body(store):
+    """The rule is often the description, and the body only adds a detail."""
+    store.save(
+        "release-rule",
+        "Verify releases before declaring done",
+        "Open the download page first.",
+        keywords=["stable release"],
+    )
+    for text in (
+        run("recall", "verify releases").output,
+        run("match", "cut the stable release").output,
+        memory_lessons(store)[0].body,
+    ):
+        assert "Verify releases before declaring done" in text
+        assert "Open the download page first." in text
+
+
+def test_description_repeated_in_the_body_is_shown_once(store):
+    rule = "Stage explicit paths."
+    store.save("staging", rule, f"{rule} Never use git add -A.", keywords=["git add"])
+    assert run("recall", "stage explicit paths").output.count(rule) == 1
+    assert run("match", "git add .").output.count(rule) == 1
+
+
+def test_no_result_is_said_on_stderr(store):
+    assert "No memories" in run("list").stderr
+    store.save("note", "something")
+    for command in ("recall", "search"):
+        result = run(command, "unrelated")
+        assert result.exit_code == 0
+        assert result.stdout == ""
+        assert "No matching memories" in result.stderr
+
+
+def test_list_marks_superseded_entries(store):
+    store.save("old", "Short answers")
+    store.save("new", "Long answers")
+    assert run("supersede", "old", "new").exit_code == 0
+    lines = run("list").stdout.splitlines()
+    assert [line for line in lines if "superseded by new" in line] == [
+        "general    old (superseded by new)  — Short answers"
+    ]
+
+
+def test_errors_are_plain_sentences(store):
+    store.save("old", "Short answers")
+    assert "Error: no memory entry named 'new'" in run("supersede", "old", "new").output
+    result = run("save", "x", "y", "--scope", "project", input="")
+    assert "Error: no memory root for scope 'project'" in result.output
