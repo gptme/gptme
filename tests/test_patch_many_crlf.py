@@ -198,3 +198,13 @@ def test_a_crlf_filename_survives_confirmation_parsing(patch_text):
 
     assert parsed[0][0].name == "first\r\nsecond.txt"
     assert parsed[0][1] == PATCH
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_text_between_and_after_blocks_is_ignored(newline):
+    block = f"{ORIGINAL}old{DIVIDER}new{UPDATED}"
+    content = f"{block}\nnow the second file:\n{block}\ndone".replace("\n", newline)
+
+    patches = _parse_patches_from_content(content, [Path("a"), Path("b")])
+
+    assert [patch for _, patch in patches] == [block, block]

@@ -108,6 +108,13 @@ def _split_simple_patch_blocks(content: str) -> list[str]:
         if pos >= length:
             break
         opener = _SIMPLE_OPENER_RE.match(content, pos)
+        if opener is None and blocks:
+            # Like Patch._from_codeblock, ignore text after a closed hunk
+            # (a model's note between or after blocks).
+            opener = _SIMPLE_OPENER_RE.search(content, pos)
+            if opener is None:
+                break
+            pos = opener.start()
         if opener is None:
             blocks.append(content[pos:])
             break
