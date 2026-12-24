@@ -121,7 +121,8 @@ export function highlightCode(
       }
     }
 
-    // Auto-detect language for shorter code blocks if requested
+    // Auto-detect language for shorter code blocks if requested. This includes
+    // fences naming a grammar we don't ship: a guess beats no colour there.
     if (autoDetect && code.length < maxDetectionLength) {
       const result = hljs.highlightAuto(code, AUTO_DETECT_LANGUAGES);
       return { code: result.value, language: result.language };

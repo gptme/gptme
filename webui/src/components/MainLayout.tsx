@@ -709,7 +709,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // Render main content based on current section
   const renderMainContent = () => {
     const content = renderMainContentInner();
-    return <LazyPane resetKey={location.pathname}>{content}</LazyPane>;
+    return <LazyPane resetKey={location.pathname + location.search}>{content}</LazyPane>;
   };
 
   const renderMainContentInner = () => {
@@ -928,7 +928,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                       {() => {
                         const conversation = conversation$.get();
                         return conversation ? (
-                          <LazyPane>
+                          <LazyPane resetKey={`${conversation.id}:step`}>
                             <RightSidebarContent
                               conversationId={conversation.id}
                               serverId={serverParam || conversation.serverId}
@@ -969,7 +969,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                         const conversation = conversation$.get();
 
                         return activeTab && conversation ? (
-                          <LazyPane>
+                          <LazyPane resetKey={`${conversation.id}:${activeTab}`}>
                             <RightSidebarContent
                               conversationId={conversation.id}
                               serverId={serverParam || conversation.serverId}
@@ -1116,7 +1116,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                     onCollapse={() => rightSidebarVisible$.set(false)}
                     onExpand={() => rightSidebarVisible$.set(true)}
                   >
-                    <LazyPane>
+                    <LazyPane resetKey={`${conversation.id}:${activeTab}`}>
                       <RightSidebarContent
                         conversationId={conversation.id}
                         serverId={serverParam || conversation.serverId}

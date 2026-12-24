@@ -166,9 +166,14 @@ jest.mock('@/components/WelcomeView', () => ({
 const mockExternalDetails: Record<string, unknown> = {};
 const mockExternalDetailRequests: (string | null | undefined)[] = [];
 let mockExternalDetailError: Error | null = null;
+let mockExternalViewFails = false;
+let mockSettingsPanelFails = false;
 jest.mock('@/components/ExternalSessionDetail', () => ({
   ...jest.requireActual('@/components/ExternalSessionDetail'),
-  ExternalSessionDetail: () => null,
+  ExternalSessionDetail: () => {
+    if (mockExternalViewFails) throw new Error('bad transcript');
+    return <div data-testid="external-transcript" />;
+  },
   useExternalSessionDetail: (sessionId: string | null | undefined) => {
     mockExternalDetailRequests.push(sessionId);
     return {
@@ -198,11 +203,14 @@ jest.mock('../ConversationSettings', () => ({
   }: {
     conversationId: string;
     serverId?: string;
-  }) => (
-    <div data-testid="settings-panel">
-      {conversationId}:{serverId ?? 'primary'}
-    </div>
-  ),
+  }) => {
+    if (mockSettingsPanelFails) throw new Error('bad settings');
+    return (
+      <div data-testid="settings-panel">
+        {conversationId}:{serverId ?? 'primary'}
+      </div>
+    );
+  },
 }));
 
 const SERVER_ID = 'server-1';
@@ -221,6 +229,7 @@ function Location() {
       <button onClick={() => navigate('/external-sessions')}>External</button>
       <button onClick={() => navigate(returnPath)}>Chat</button>
       <button onClick={() => navigate('/agents')}>Agents</button>
+      <button onClick={() => navigate('/chat?external=ext-2')}>Other transcript</button>
     </>
   );
 }
@@ -316,6 +325,35 @@ describe('MainLayout right sidebar owner threading', () => {
     await waitFor(() => expect(screen.queryByText('Failed to load page')).not.toBeInTheDocument());
     error.mockRestore();
   });
+
+  it('recovers a failed view when only the query string changes', async () => {
+    mockExternalViewFails = true;
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    renderLayout('/chat?external=ext-1', '');
+    expect(await screen.findByText('Something went wrong')).toBeVisible();
+
+    mockExternalViewFails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Other transcript' }));
+    expect(await screen.findByTestId('external-transcript')).toBeVisible();
+    expect(screen.queryByText('Something went wrong')).not.toBeInTheDocument();
+    error.mockRestore();
+  });
+
+  it('recovers a failed right-sidebar panel when the tab changes', async () => {
+    mockSettingsPanelFails = true;
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    renderLayout('/chat/conv-1');
+    // The first lazy load of the panel can take several seconds on a busy machine.
+    expect(
+      await screen.findByText('Something went wrong', undefined, { timeout: 15000 })
+    ).toBeVisible();
+
+    mockSettingsPanelFails = false;
+    act(() => rightSidebarActiveTab$.set('step'));
+    act(() => rightSidebarActiveTab$.set('settings'));
+    expect(await screen.findByTestId('settings-panel')).toBeVisible();
+    error.mockRestore();
+  }, 20000);
 
   it('keeps the task draft after the creation dialog is closed', async () => {
     renderLayout('/tasks', '');
