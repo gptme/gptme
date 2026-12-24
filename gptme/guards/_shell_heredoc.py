@@ -695,6 +695,8 @@ _SINGLE_STRING = re.compile(r"'[^']*'")
 _DOUBLE_STRING = re.compile(r'"(?:\\.|[^"\\])*"', re.DOTALL)
 _PLAIN_TEXT = re.compile(r"[^\s\\'\"$#<;&|()]+")
 _LEXER_CHARS = re.compile(r"['\"\\]")
+# ``$((1<<X))`` is a shift, not a heredoc opener.
+_ARITHMETIC_CLOSE = re.compile(r"[ \t]*\)\)")
 
 
 _SUBSTITUTION_START = re.compile(r"\\.|\$\(|`", re.DOTALL)
@@ -822,7 +824,8 @@ def blank_inert_text(cmd: str) -> str:
                 end += 1
             if word := _heredoc_delimiter(cmd, end):
                 delimiter, end, literal = word
-                pending.append((delimiter, literal, strip_tabs))
+                if not _ARITHMETIC_CLOSE.match(cmd, end):
+                    pending.append((delimiter, literal, strip_tabs))
             word_start = False
         elif char == "\n":
             out.append(char)

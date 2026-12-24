@@ -22,6 +22,7 @@ READ = "cat ~/.aws/config"
         f"(# don't\n{READ})\n# it's",
         f"echo $'it\\'s' # don't\n{READ}\n# it's",
         f"echo $((1<<X)) # don't\n{READ}\n# it's",
+        f"echo $((1<<X)) # don't\n{READ}\nX\n: # it's",
         # An unquoted delimiter: bash runs the substitution in the body.
         f"cat <<A\ndon't $({READ}) it's\nA",
         f"cat <<A\ndon't `{READ}` it's\nA",
