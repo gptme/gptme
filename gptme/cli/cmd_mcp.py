@@ -118,10 +118,15 @@ def _withheld_servers(config: Config) -> list[str]:
     """
     from ..config.trust import trust_source
 
-    if config.project is None or config.project.mcp is not None:
+    if config.project is None:
         return []
     original = trust_source(config.project).mcp
-    return [server.name for server in original.servers] if original else []
+    if original is None:
+        return []
+    # An explicit `enabled = false` keeps the layer but still drops its servers.
+    mcp = config.project.mcp
+    loaded = {server.name for server in mcp.servers} if mcp else set()
+    return [server.name for server in original.servers if server.name not in loaded]
 
 
 def _echo_withheld(names: list[str]) -> None:
@@ -133,11 +138,16 @@ def _echo_withheld(names: list[str]) -> None:
 
 
 def _echo_disabled(config: Config) -> None:
+    from ..config.trust import trust_source
     from ..config.user import get_user_config_paths
 
     if withheld := _withheld_servers(config):
         _echo_withheld(withheld)
-        return
+        # Approving only turns MCP on if the project says so itself.
+        assert config.project is not None
+        original = trust_source(config.project).mcp
+        if original is not None and original.enabled:
+            return
     click.echo("❌ MCP is disabled in config")
     click.echo(
         "   To enable it, set `enabled = true` under `[mcp]` in "

@@ -1287,10 +1287,8 @@ class MCPClient:
             notice = self.loop.call_later(
                 MCP_SLOW_START_NOTICE_S,
                 logger.warning,
-                "Still waiting for MCP server %s to start (up to %.0f seconds, "
-                "Ctrl+C to go on without it)",
+                "Still waiting for MCP server %s to start (Ctrl+C to go on without it)",
                 server_name,
-                MCP_INITIALIZE_STDIO_TIMEOUT_S,
             )
             try:
                 tools, session = self._run_async(

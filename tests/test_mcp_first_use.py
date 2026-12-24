@@ -11,6 +11,7 @@ from gptme.cli.util import main as util_main
 from gptme.config import Config, MCPConfig, MCPServerConfig, UserConfig, trust
 from gptme.mcp import client as mcp_client
 from gptme.mcp.client import MCPClient
+from gptme.mcp.imports import IMPORT_ENV_VAR
 
 GREETING_SERVER = """
 print("Starting my server v1 ...", flush=True)
@@ -67,22 +68,24 @@ def test_greeting_on_stdout_is_one_warning(caplog):
     assert "Still waiting" not in caplog.text
 
 
+@pytest.mark.parametrize("project_enabled", [False, True])
 @pytest.mark.parametrize("globally_enabled", [False, True])
 @pytest.mark.parametrize(
     ("command", "exit_code"), [("list", 0), ("test", 1), ("info", 0)]
 )
 def test_unapproved_project_server_is_not_called_missing(
-    tmp_path, monkeypatch, globally_enabled, command, exit_code
+    tmp_path, monkeypatch, project_enabled, globally_enabled, command, exit_code
 ):
     monkeypatch.setattr(trust, "_launcher_trusts_all", False)
     monkeypatch.setattr(trust, "_trust_db_path", lambda: tmp_path / "trust.toml")
-    monkeypatch.setattr("gptme.cli.cmd_mcp.get_imported_servers", lambda config: [])
+    # Keep this machine's Claude, Codex and Cursor servers out of the result.
+    monkeypatch.setenv(IMPORT_ENV_VAR, "0")
     monkeypatch.setattr(
         "gptme.config.core.load_user_config",
         lambda: UserConfig(mcp=MCPConfig(enabled=globally_enabled)),
     )
     (tmp_path / "gptme.toml").write_text(
-        "[mcp]\nenabled = true\n"
+        f"[mcp]\nenabled = {str(project_enabled).lower()}\n"
         '[[mcp.servers]]\nname = "notes"\ncommand = "must-not-run"\n'
     )
     monkeypatch.chdir(tmp_path)
@@ -93,5 +96,8 @@ def test_unapproved_project_server_is_not_called_missing(
     assert result.exit_code == exit_code
     assert "not approved yet: notes" in result.output
     assert "start `gptme` in this directory" in result.output
-    for wrong in ("MCP is disabled", "No MCP servers", "not found", "registries"):
+    for wrong in ("No MCP servers", "not found", "registries"):
         assert wrong not in result.output
+    # Approval alone would leave MCP off, so `list` and `test` say that as well.
+    if command != "info":
+        assert ("MCP is disabled" in result.output) == (not project_enabled)
