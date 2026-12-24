@@ -1075,7 +1075,10 @@ class SessionManager:
         first, *rest = queued
         # Put the rest back at the head, not the tail: a producer may have
         # queued a newer completion since the take. They must be back before
-        # the wake so the dispatched step can drain them.
+        # the wake so the dispatched step can drain them. Writing the deque
+        # directly is deliberate: ``take_queued_completions`` already rebuilds
+        # ``.queue`` under this mutex, nothing uses ``task_done``/``join``, and
+        # ``_completion_queue`` is unbounded, so ``put``'s accounting is moot.
         if rest:
             with _completion_queue.mutex:
                 _completion_queue.queue.extendleft(
