@@ -1460,7 +1460,12 @@ def test_print_msg_survives_closed_stdout(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.mark.parametrize(
-    ("errors", "expected"), [("strict", b"\\u2705"), ("replace", b"?")]
+    ("errors", "expected"),
+    [
+        ("strict", b"\\u2705"),
+        ("surrogateescape", b"\\u2705"),  # the default on Windows
+        ("replace", b"?"),
+    ],
 )
 def test_init_logging_lets_stdout_escape_unencodable_characters(
     monkeypatch: pytest.MonkeyPatch, errors: str, expected: bytes

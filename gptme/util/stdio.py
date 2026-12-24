@@ -16,7 +16,12 @@ def allow_unencodable_stdout() -> None:
     stderr; do the same on stdout. An explicit error handler, for example
     ``PYTHONIOENCODING=cp1252:replace``, is kept.
     """
-    if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.errors == "strict":
+    # Python's defaults: "surrogateescape" on Windows and in the C locale,
+    # otherwise "strict". Both raise on an emoji in cp1252.
+    if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.errors in (
+        "strict",
+        "surrogateescape",
+    ):
         sys.stdout.reconfigure(errors="backslashreplace")
 
 
