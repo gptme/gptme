@@ -1,5 +1,7 @@
 """One failed OpenRouter model listing must not be repeated for every lookup."""
 
+import json
+
 import pytest
 import requests
 
@@ -76,6 +78,27 @@ def test_repeated_failure_keeps_its_http_status(network) -> None:
     assert network.calls == 1
     # Raising writes to the exception, so threads must not share one.
     assert len({id(error) for error in errors}) == 3
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"id": "a/bad", "pricing": None},
+        {"id": "a/bad", "pricing": {"prompt": None}},
+        {"id": "a/bad", "pricing": {"prompt": "free"}},
+        {"id": "a/bad", "architecture": None},
+        None,
+    ],
+)
+def test_one_unreadable_entry_does_not_hide_the_others(network, bad) -> None:
+    good = {"pricing": {"prompt": "0.000001"}, "context_length": None}
+    network.down = False
+    network.body = json.dumps(
+        {"data": [{"id": "a/first", **good}, bad, {"id": "a/last", **good}]}
+    ).encode()
+    models = _list()
+    assert [m.model for m in models] == ["a/first", "a/last"]
+    assert [m.context for m in models] == [128_000, 128_000]
 
 
 def test_retried_after_a_while(network, monkeypatch: pytest.MonkeyPatch) -> None:
