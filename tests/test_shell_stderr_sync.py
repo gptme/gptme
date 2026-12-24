@@ -199,3 +199,66 @@ def test_foreground_command_skips_the_timed_drain(monkeypatch: pytest.MonkeyPatc
         assert timeouts.count(0.1) == 0
     finally:
         shell.close()
+
+
+def test_marker_stays_out_of_a_persistent_stderr_filter(tmp_path: Path):
+    """After `exec 2> >(filter)`, fd 2 is a pipe but not gptme's: no marker into it."""
+    log = tmp_path / "filtered.log"
+    shell = ShellSession()
+    try:
+        shell.run(f"exec 3>&2 2> >(cat >{log})", output=False)
+        assert shell.run("echo ok; echo e >&2", output=False) == (0, "ok", "")
+        shell.run("exec 2>&3 3>&-", output=False)
+        assert shell.run("echo e2 >&2", output=False) == (0, "", "e2")
+    finally:
+        shell.close()
+    assert "StderrEnd" not in log.read_text(encoding="utf-8")
+    assert "END_OF_STDERR" not in log.read_text(encoding="utf-8")
+
+
+def test_split_stderr_marker_keeps_bytes_after_the_marker():
+    marker = "StderrEnd:END_OF_STDERR_7\n"
+    assert _split_stderr_marker("a\n" + marker + "late\n", marker) == (
+        "a\nlate\n",
+        "",
+        True,
+    )
+
+
+def test_user_printf_function_does_not_break_completion():
+    shell = ShellSession()
+    try:
+        shell.run("printf() { echo hijack >&2; }", output=False)
+        assert shell.run("echo ok; echo e >&2", output=False) == (0, "ok", "e")
+    finally:
+        shell.close()
+
+
+def test_background_job_started_by_an_earlier_function_still_captured():
+    """`$!` changes even when the `&` is not in this command's text."""
+    shell = ShellSession()
+    try:
+        shell.run("serve() { (sleep 0.05; echo late-error >&2) & }", output=False)
+        _rc, _out, err = shell.run("serve", output=False)
+        assert err == "late-error"
+    finally:
+        shell.close()
+
+
+@pytest.mark.parametrize(
+    ("command", "lone"),
+    [
+        ("server &", True),
+        ("(server &)", True),
+        ("bash -c 'server &'", True),
+        ("a && b", False),
+        ("cmd 2>&1", False),
+        ("cmd &>log", False),
+        ("cmd |& cat", False),
+        ("cmd <&3", False),
+    ],
+)
+def test_lone_ampersand_detection(command: str, lone: bool):
+    from gptme.tools.shell import _LONE_AMPERSAND_RE
+
+    assert bool(_LONE_AMPERSAND_RE.search(command)) is lone

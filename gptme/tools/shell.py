@@ -188,6 +188,9 @@ if TYPE_CHECKING:
     from ..logmanager import LogManager
 
 _is_windows = os.name == "nt"
+_is_linux = sys.platform.startswith("linux")
+# `&` that backgrounds a job, not `&&`, `2>&1`, `&>file` or `|&`.
+_LONE_AMPERSAND_RE = re.compile(r"(?<![&|<>])&(?![&>])")
 
 
 def _restart_on_timeout(command: str) -> bool:
@@ -533,8 +536,8 @@ def _split_stderr_marker(text: str, marker: str) -> tuple[str, str, bool]:
     """Split a decoded stderr chunk on the per-command sync marker.
 
     Returns ``(emitted, pending, matched)``:
-    - If ``marker`` appears in ``text``, returns everything before it with
-      ``pending=""`` and ``matched=True``.
+    - If ``marker`` appears in ``text``, returns ``text`` without the marker,
+      with ``pending=""`` and ``matched=True``.
     - Otherwise, if a non-empty suffix of ``text`` is a prefix of ``marker``
       (split across ``os.read`` chunk boundaries), holds that suffix in
       ``pending`` and returns the prefix in ``emitted`` with ``matched=False``.
@@ -542,7 +545,8 @@ def _split_stderr_marker(text: str, marker: str) -> tuple[str, str, bool]:
     """
     pos = text.find(marker)
     if pos != -1:
-        return text[:pos], "", True
+        # Bytes after the marker in the same read are still the command's stderr.
+        return text[:pos] + text[pos + len(marker) :], "", True
     max_k = min(len(text), len(marker) - 1)
     if max_k > 0:
         first_char = marker[0]
@@ -1405,11 +1409,16 @@ class ShellSession:
         start_marker_pattern = f"{self.start_marker}_{cmd_id}"
         delimiter_pattern = f"{self.delimiter}_{cmd_id}"
         # `cmd 2> >(filter >&2)` writes stderr after `cmd` returns, and bash does
-        # not say so (it forks the filter from the child). Keep the timed drain.
-        # The Windows reader joins its threads, so a marker would gain nothing.
+        # not say so (it forks the filter from the child). A job backgrounded in
+        # a subshell or `bash -c` doesn't change `$!`. Keep the timed drain for
+        # both. The marker check needs /proc (Linux); the Windows reader joins
+        # its threads, so a marker would gain nothing there.
         stderr_marker = (
             f"StderrEnd:END_OF_STDERR_{cmd_id}\n"
-            if not _is_windows and ">(" not in command
+            if _is_linux
+            and not _is_windows
+            and ">(" not in command
+            and not _LONE_AMPERSAND_RE.search(command)
             else None
         )
 
@@ -1436,15 +1445,18 @@ class ShellSession:
         # Emit a marker on stderr right before the stdout delimiter. Pipes are
         # FIFO, so the reader knows all foreground stderr has arrived and skips
         # the 200ms timed drain. No marker, hence the timed drain, when fd 2 is
-        # no longer its own pipe (`exec 2>file`, `exec 2>&1`), or when the command
-        # started a background job (`$!` changed): a server that fails at startup
-        # prints its error just after the command returns.
+        # no longer gptme's stderr pipe (`exec 2>file`, `exec 2>&1`, an earlier
+        # `exec 2> >(filter)`), or when the command started a background job
+        # (`$!` changed): a server that fails at startup prints its error just
+        # after the command returns. Both ends of a pipe share one inode, so
+        # `-ef` against our read end matches only our own pipe.
         stderr_sync = ""
         if stderr_marker:
+            own_stderr = f"/proc/{os.getpid()}/fd/{self.stderr_fd}"
             full_command += "__gptme_bg=${!-}\n"
             stderr_sync = (
-                'if builtin test "$__gptme_bg" = "${!-}" && builtin test -p /dev/fd/2 '
-                "&& builtin test ! /dev/fd/2 -ef /dev/fd/1; then builtin printf "
+                'if builtin test "$__gptme_bg" = "${!-}" '
+                f"&& builtin test /dev/fd/2 -ef {own_stderr}; then builtin printf "
                 # Split the marker so a `set -x` trace of this line can't match it.
                 f"'StderrEnd:%s\\n' END_OF_STDERR_{cmd_id} >&2 || true; fi; "
             )
@@ -1457,7 +1469,7 @@ class ShellSession:
             "__gptme_pwd=$(pwd -P | od -An -v -tx1 | "
             "tr -d ' \n'); __gptme_pwd=${__gptme_pwd%0a}; "
             f"{stderr_sync}"
-            "printf "
+            "builtin printf "
             f'"ReturnCode:%s PWDHEX:%s {delimiter_pattern}\\n" '
             '"$__gptme_rc" "$__gptme_pwd"\n'
         )
