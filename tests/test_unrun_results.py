@@ -96,6 +96,14 @@ def test_unbacked_test_claim_is_corrected(history):
         ("All 3 tests pass.", [ran("pytest -q", "3 passed")]),
         ("All tests pass now.", [ran("pytest", code=1), ran("pytest", "3 passed")]),
         ("All tests pass.", [ran("./check.sh", "Ran 4 tests\n\nOK")]),
+        ("All tests pass.", [ran("./check.sh", "All 9 assertions passed.")]),
+        (
+            "All tests pass.",
+            [
+                Message("assistant", "```shell\ncd w && python test_a.py\n```"),
+                ran("cd w && python te... (1 line)"),
+            ],
+        ),
         ("Run it until all tests pass.", []),
         ("I have not run anything, so I can't say the tests pass.", []),
         ("Do all tests pass?", []),
@@ -217,3 +225,15 @@ def test_chat_loop_takes_one_correction_step(monkeypatch, tmp_path, finish):
     assert [m.content for m in manager.log if m.role == "assistant"][-1].startswith(
         "I did not"
     )
+
+
+def test_native_call_text_and_checkpoints_are_not_answers():
+    set_tool_format("tool")
+    call = '@save(call_1): {"path": "a.md", "content": "All tests pass."}'
+    assert correction_after_step(chat(call)) is None
+    set_tool_format("markdown")
+    messages = chat("835 tests pass.")
+    messages[1] = Message(
+        "user", "Write a checkpoint.", metadata={"compaction_checkpoint_view": ""}
+    )
+    assert correction_after_step(messages) is None

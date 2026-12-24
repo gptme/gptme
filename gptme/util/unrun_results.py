@@ -132,14 +132,21 @@ _TESTS_FAILED = re.compile(
     r"|\bNO TESTS RAN\b|^Process interrupted|^Command (?:timed out|exceeded)",
     re.MULTILINE,
 )
-_TEST_OUTPUT = re.compile(r"\b\d+ passed\b|\bRan \d+ tests?\b|test result: ok")
+# Loose on purpose: anything that looks like a test report counts as a run.
+_TEST_OUTPUT = re.compile(r"\b(?:passed|PASSED)\b|\bRan \d+ tests?\b|test result: ok")
 
 
 def _prose(content: str) -> str:
-    """The reply without reasoning and code blocks."""
+    """The reply without reasoning, tool calls and code blocks."""
     from ..context.compress import remove_reasoning
+    from ..tools.base import find_json_end, toolcall_re
 
     text = remove_reasoning(content, drop_unclosed=True)
+    # Native calls carry file contents as JSON, which is not the answer.
+    while match := toolcall_re.search(text):
+        end = find_json_end(text, match.start(3))
+        text = text[: match.start()] + (text[end:] if end is not None else "")
+    text = re.sub(r"(?s)<(tool-use|function_calls)>.*?(</\1>|\Z)", "", text)
     lines = text.split("\n")
     states = _line_fence_states(text)
     return "\n".join(
@@ -162,7 +169,7 @@ def _claims(pattern: re.Pattern[str], text: str) -> list[re.Match[str]]:
 def _ran_command(result: str) -> str | None:
     """The command of a shell result message, else None."""
     match = re.match(
-        r"(?:Ran (?:allowlisted )?command|Command): ?(?:`(.*)`|\n(`{3,})bash\n(.*?)\n\2)",
+        r"(?:Ran (?:allowlisted )?command|Command): ?(?:`([^\n]*)`|\n(`{3,})bash\n(.*?)\n\2)",
         result,
         re.DOTALL,
     )
@@ -171,15 +178,34 @@ def _ran_command(result: str) -> str | None:
     return match.group(1) or match.group(3)
 
 
-def _test_claim_problem(results: list[Message]) -> str | None:
+def _called_command(history: list[Message], result: Message) -> str:
+    """The code of the calls in the reply that ``result`` answers."""
+    from ..tools.base import ToolUse
+
+    at = next(i for i, m in enumerate(history) if m is result)
+    for msg in reversed(history[:at]):
+        if msg.role == "assistant":
+            return "\n".join(
+                str(c.content or "") + str((c.kwargs or {}).get("command", ""))
+                for c in ToolUse.iter_from_content(msg.content)
+            )
+    return ""
+
+
+def _test_claim_problem(history: list[Message]) -> str | None:
     """Why "the tests pass" is not backed by the tool results, or None."""
-    for msg in reversed(results):
+    for msg in reversed(history):
+        if msg.role != "system" or msg.pinned:
+            continue
         command = _ran_command(msg.content)
         if command is None:
             # Some other tool that reports a test run counts as evidence.
             if _TEST_OUTPUT.search(msg.content):
                 return None
             continue
+        # A long command is shortened in the result: read the call instead.
+        if re.search(r"\(\d+ lines?\)$", command):
+            command = _called_command(history, msg) or command
         if not (_TEST_COMMAND.search(command) or _TEST_OUTPUT.search(msg.content)):
             continue
         failed = _TESTS_FAILED.search(msg.content) or (msg.metadata or {}).get(
@@ -290,6 +316,9 @@ def correction_after_step(
 
     if "claim" in sent or get_config().get_env_bool("GPTME_CHECK_CLAIMS") is False:
         return None
+    # A compaction checkpoint repeats earlier results; it answers nobody.
+    if "compaction_checkpoint_view" in (messages[turn_at].metadata or {}):
+        return None
     calls = list(ToolUse.iter_from_content(reply.content))
     # Claims are judged on the final answer, not beside calls still to run.
     if any(c.tool != "complete" for c in calls if c.is_runnable or c.call_id):
@@ -304,7 +333,7 @@ def correction_after_step(
     )
     history = messages[first_user:reply_at]
     results = [m for m in history if m.role == "system" and not m.pinned]
-    if _claims(_TESTS_PASS, answer) and (problem := _test_claim_problem(results)):
+    if _claims(_TESTS_PASS, answer) and (problem := _test_claim_problem(history)):
         return _correction("claim", problem)
 
     paths = [m.group("path") for m in _claims(_FILE_WRITTEN, answer)]
