@@ -619,6 +619,25 @@ def test_message_conversion_tool_response_with_image():
         image_path.unlink(missing_ok=True)
 
 
+def test_message_conversion_tool_response_names_a_file_that_cannot_be_shown(tmp_path):
+    """A vision model must also learn that a picture did not arrive."""
+    init_tools(allowlist=["save"])
+    scan = tmp_path / "scan.tiff"
+    scan.write_bytes(b"II*\x00")
+    call = '@ipython(call1): {"code": "view_image(\'scan.tiff\')"}'
+    messages = [
+        Message(role="user", content="Can you view this image?"),
+        Message(role="assistant", content=call),
+        Message("system", "Viewing image", call_id="call1", files=[scan]),
+    ]
+    tool_save = get_tool("save")
+    assert tool_save
+    model = get_model("openai/gpt-4o")
+    messages_dicts, _ = _prepare_messages_for_api(messages, model.full, [tool_save])
+    assert messages_dicts[-1]["role"] == "user"
+    assert f"doesn't support viewing file: {scan}" in str(messages_dicts[-1]["content"])
+
+
 def test_message_conversion_tool_response_with_image_no_vision():
     """Tool responses with images on non-vision models should not generate follow-up messages."""
     import tempfile

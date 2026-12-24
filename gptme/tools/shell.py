@@ -280,14 +280,25 @@ shell_programs_str = "\n".join(
 )
 is_macos = sys.platform == "darwin"
 
+# Without this, cheap models look for pip in many small steps, leave a venv
+# among the user's files, or write a broken .xlsx by hand.
+_python_package_hint = (
+    "\n"
+    if os.name == "nt"
+    else """
+Python package missing for a one-off task (xlsx, pdf)?
+`python3 -m venv ~/.cache/gptme/venv && ~/.cache/gptme/venv/bin/pip install NAME`
+
+"""
+)
+
 
 instructions = f"""
 Stateful Bash: foreground `cd`, exports and variables persist.
 Inspect files/git; run tests/commands. Prefer repo evidence.
 Available programs:
 {shell_programs_str}
-
-Use `background: true` for long work: a separate shell inherits
+{_python_package_hint}Use `background: true` for long work: a separate shell inherits
 Python parent's cwd and environment, not foreground exports/variables.
 Do not rely on prior foreground `cd` for a separate background shell:
 each job must `cd` to an absolute path with `&&`, set variables and verify

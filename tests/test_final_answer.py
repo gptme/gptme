@@ -79,6 +79,8 @@ def test_answer_after_the_pushback_ends_the_run(run):
         [*WORKED, ("assistant", f"You have to pay 1540.37.\n\n{COMPLETE}"), END[1]],
         # The answer first, then a bare call.
         [*WORKED, ("assistant", "You have to pay 1540.37."), *END],
+        # The answer is a code block, which is no tool call.
+        [*WORKED, ("assistant", f"```text\n1540.37\n```\n{COMPLETE}"), END[1]],
         # Nothing was done, so there is nothing to report.
         END,
         [*WORKED, ("assistant", '@complete(call_2): {"result": "1540.37"}'), END[1]],
@@ -116,3 +118,15 @@ def test_an_earlier_request_does_not_use_up_the_pushback(run):
     manager, _ = run([ASK, *WORKED, *END])
     _, ended = run([("user", "And next month?"), *WORKED, *END], manager)
     assert not ended
+
+
+def test_markdown_tool_calls_are_not_an_answer(run):
+    from gptme.tools.base import set_tool_format
+
+    set_tool_format("markdown")
+    work = [("assistant", "```shell\necho 1540.37\n```"), WORKED[1]]
+    end = [("assistant", "```complete\n```"), END[1]]
+    manager, ended = run([ASK, *work, *end])
+    assert not ended
+    _, ended = run([("assistant", "1540.37\n\n```complete\n```"), END[1]], manager)
+    assert ended

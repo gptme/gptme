@@ -22,16 +22,23 @@ _INSTRUCTION = (
 
 
 def _prose(content: str) -> str:
-    """The text of a reply without reasoning, tool calls and code blocks."""
+    """The text of a reply without reasoning and tool calls.
+
+    A code block that is no tool call stays: a table or a command can be the answer.
+    """
     from ..context.compress import remove_reasoning
-    from ..tools.base import find_json_end, toolcall_re
+    from ..tools.base import ToolUse, find_json_end, toolcall_re
+
+    def drop_call(match: re.Match[str]) -> str:
+        block = match.group(0)
+        return "" if any(ToolUse.iter_from_content(block)) else block
 
     text = remove_reasoning(content, drop_unclosed=True)
     while match := toolcall_re.search(text):
         end = find_json_end(text, match.start(3))
         text = text[: match.start()] + (text[end:] if end is not None else "")
     text = re.sub(r"(?s)<(tool-use|function_calls)>.*?(</\1>|\Z)", "", text)
-    text = re.sub(r"(?ms)^ {0,3}(`{3,}).*?(^ {0,3}\1`*\s*$|\Z)", "", text)
+    text = re.sub(r"(?ms)^ {0,3}(`{3,}).*?(^ {0,3}\1`*\s*$|\Z)", drop_call, text)
     return text.strip()
 
 

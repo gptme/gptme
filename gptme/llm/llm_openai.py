@@ -3241,16 +3241,21 @@ def _process_msgs(
                         expand_user=False,
                         check_vision_support=lambda: model.supports_vision,
                     )
-                    if result is not None:
-                        data, media_type = result
+                    if result is None:
                         followup_content.append(
                             {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:{media_type};base64,{data}"
-                                },
+                                "type": "text",
+                                "text": f"[WARNING: Model doesn't support viewing file: {f}]",
                             }
                         )
+                        continue
+                    data, media_type = result
+                    followup_content.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{media_type};base64,{data}"},
+                        }
+                    )
 
                 if followup_content:
                     yield {"role": "user", "content": followup_content}
