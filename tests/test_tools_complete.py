@@ -1229,6 +1229,8 @@ class TestCompleteHookVerification:
     def test_timeout_on_windows_kills_process_tree(self, monkeypatch, tmp_path):
         """On Windows a timed-out verifier kills the full process tree via taskkill."""
         monkeypatch.setenv("GPTME_VERIFY_COMPLETION_TIMEOUT", "1")
+        # A bare ``taskkill`` would be resolved from the cwd (the user's repo).
+        monkeypatch.setenv("SystemRoot", r"C:\Windows")
 
         mock_proc = MagicMock()
         mock_proc.pid = 42
@@ -1253,7 +1255,9 @@ class TestCompleteHookVerification:
             _run_verify_cmd("sleep 99", tmp_path)
 
         assert len(taskkill_calls) == 1, "taskkill must be called exactly once"
-        assert taskkill_calls[0][:4] == ["taskkill", "/F", "/T", "/PID"]
+        exe = taskkill_calls[0][0].replace("\\", "/")
+        assert exe == "C:/Windows/System32/taskkill.exe"
+        assert taskkill_calls[0][1:4] == ["/F", "/T", "/PID"]
         assert taskkill_calls[0][4] == str(mock_proc.pid)
 
     def test_timeout_windows_proc_wait_bounded_when_taskkill_fails(

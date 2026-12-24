@@ -598,6 +598,42 @@ def test_list_timeout_stops_interpreter_before_child_cleanup(
     events.restart.assert_called_once()
 
 
+def test_list_timeout_keeps_output_when_replacement_cannot_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replacement shell that fails to start must not discard the output."""
+    shell = ShellSession.__new__(ShellSession)
+    shell._lifecycle_lock = threading.RLock()
+    shell._closed = False
+    shell._starting = False
+    shell._prior_jobs = {}
+    shell.process = Mock(pid=100)
+    monkeypatch.setattr(shell_module.os, "kill", Mock())
+    monkeypatch.setattr(shell_module, "_kill_descendants", Mock())
+    monkeypatch.setattr(shell, "_retire_process", Mock())
+    monkeypatch.setattr(
+        shell, "_start_replacement", Mock(side_effect=FileNotFoundError("no bash"))
+    )
+    monkeypatch.setattr(shell_module.time, "time", lambda: 10.0)
+    rc, stdout, stderr = shell._read_output_unix(
+        "sleep 30; touch marker",
+        False,
+        ["partial"],
+        ["err"],
+        None,
+        True,
+        "START_1",
+        "END_1",
+        8.0,
+        1.0,
+    )
+    assert (rc, stdout) == (-124, "partial")
+    assert stderr.startswith("err")
+    assert "A fresh shell could not be started: no bash" in stderr
+    # No replacement started, so do not claim that Bash restarted.
+    assert shell.consume_restart_notice() is None
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize(
     "command",

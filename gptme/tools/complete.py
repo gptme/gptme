@@ -33,6 +33,7 @@ from ..util.completion_verification import (
     unsnapshotted_sources_match,
     uses_approved_snapshot,
 )
+from ..util.win_pipe import taskkill_path
 from ._stuck_detect import (  # noqa: F401  (re-exported for import compatibility)
     STUCK_MARKER,
     _classify_stuck_reason,
@@ -390,7 +391,7 @@ def _run_verify_cmd(
                 # plain proc.terminate() only kills the immediate shell.
                 with contextlib.suppress(OSError, FileNotFoundError):
                     subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        [taskkill_path(), "/F", "/T", "/PID", str(proc.pid)],
                         capture_output=True,
                         check=False,
                     )
