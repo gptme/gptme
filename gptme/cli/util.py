@@ -48,6 +48,7 @@ import click
 
 from ..util.git_cmd import GIT_CMD
 from ..util.stdio import allow_unencodable_stdout
+from ..util.terminal import set_env_hint
 
 if TYPE_CHECKING:
     from click.shell_completion import CompletionItem
@@ -2133,7 +2134,7 @@ def models_test(model_name: str | None, as_json: bool):
             else:
                 click.echo(f"❌ {result['error']}")
                 click.echo()
-                click.echo(f"Set it with: export {env_var}=your-api-key")
+                click.echo(f"Set it with: {set_env_hint(env_var, 'your-api-key')}")
                 click.echo("Or add to ~/.config/gptme/config.toml under [env]")
             sys.exit(1)
         result["api_key_env"] = env_var

@@ -34,6 +34,7 @@ from .tools import ToolFormat, init_tools, set_tool_format
 from .util import console
 from .util.env_file import load_user_dotenv
 from .util.stdio import allow_unencodable_stdout
+from .util.terminal import set_env_hint
 
 logger = logging.getLogger(__name__)
 _init_done = False
@@ -217,9 +218,9 @@ def init_model(
             "  gptme-auth openai-subscription    # ChatGPT Plus/Pro\n"
             "  gptme-auth grok-subscription      # SuperGrok (reuses grok CLI login)\n\n"
             "Or set an API key:\n"
-            "  export ANTHROPIC_API_KEY='sk-ant-...'\n"
-            "  export OPENAI_API_KEY='sk-...'\n"
-            "  export OPENROUTER_API_KEY='sk-or-...'\n\n"
+            f"  {set_env_hint('ANTHROPIC_API_KEY', 'sk-ant-...')}\n"
+            f"  {set_env_hint('OPENAI_API_KEY', 'sk-...')}\n"
+            f"  {set_env_hint('OPENROUTER_API_KEY', 'sk-or-...')}\n\n"
             "Or run interactively: gptme\n"
             "Or run the setup wizard: gptme-onboard\n\n"
             "Full guide: https://gptme.org/docs/getting-started.html"
