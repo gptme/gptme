@@ -1084,6 +1084,57 @@ def _command_words(node: Node, src: bytes) -> list[str]:
 _SUBSTITUTION_NODE_TYPES = frozenset({"command_substitution", "process_substitution"})
 
 
+def _error_substitution_body(span: str) -> str | None:
+    """Script inside one ``$(...)`` or backtick span, or ``None``.
+
+    ``$((`` is arithmetic, not a command substitution.
+    """
+    n = len(span)
+    if n < 2:
+        return None
+    if span[0] == "`":
+        end = _skip_quoted(span, 0)
+        if end < 2 or end > n or span[end - 1] != "`":
+            return None
+        body = span[1 : end - 1]
+    elif span.startswith("$(") and not span.startswith("$(("):
+        end = _skip_quoted(span, 0)
+        if end < 3 or end > n or span[end - 1] != ")":
+            return None
+        body = span[2 : end - 1]
+    else:
+        return None
+    return body or None
+
+
+def _error_substitution_bodies(text: str) -> list[str]:
+    """``$(...)`` / backtick bodies in an ERROR node's text.
+
+    tree-sitter-bash recovers a brace command word as the first word of a
+    substitution as ERROR. The node may be the substitution (``$({kill,2})``)
+    or a larger recovered span (``echo $($({kill,2}))`` at deep nesting).
+    Each body is strictly shorter than ``text``.
+    """
+    bodies: list[str] = []
+    i, n, word_start = 0, len(text), 0
+    while i < n:
+        if i == word_start and text[i] == "#":
+            j = text.find("\n", i)
+            i = word_start = n if j < 0 else j
+            continue
+        j = _skip_quoted(text, i)
+        if j != i:
+            body = _error_substitution_body(text[i:j])
+            if body is not None and len(body) < len(text):
+                bodies.append(body)
+            i = j
+            continue
+        if text[i] in _BRACE_BREAK:
+            word_start = i + 1
+        i += 1
+    return bodies
+
+
 def _find_self_kill_in(
     cmd: str, protected: _Protected, depth: int = 0, skip_substitutions: bool = False
 ) -> str | None:
@@ -1110,6 +1161,17 @@ def _find_self_kill_in(
             # keeps heredoc bodies, comments and `$(...)` bodies out of the
             # quote scan: each command inside a substitution is visited below.
             text = (node.text or b"").decode(errors="surrogateescape")
+            if node.type == "ERROR":
+                # Re-check ``$(...)`` / backtick bodies as their own script.
+                # Strict shrink so a malformed node cannot recurse on the same
+                # text. Brace ``depth`` is unchanged: this is not an expansion
+                # level, and consuming it would miss `{kill,2}` after a deep
+                # nest of `$()`.
+                for body in _error_substitution_bodies(text):
+                    if len(body) < len(cmd) and (
+                        found := _find_self_kill_in(body, protected, depth)
+                    ):
+                        return found
             if depth < _BRACE_DEPTH_MAX and "{" in text:
                 expanded = _expand_braces(text, protected)
                 if expanded != text and (
