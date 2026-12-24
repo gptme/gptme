@@ -698,6 +698,18 @@ export function ApiProvider({
       return;
     if (!needsTauriServerUrlSync && !tauriServerStatus?.auth_token) return;
 
+    if (needsTauriServerUrlSync) {
+      // Another saved entry may already have the sidecar's URL. `updateServer`
+      // rejects duplicate URLs, so switch to that entry instead of moving this one.
+      const sameUrl = registry.servers.find(
+        (s) => s.id !== activeServer.id && s.baseUrl.replace(/\/+$/, '') === tauriServerBaseUrl
+      );
+      if (sameUrl) {
+        setActiveServer(sameUrl.id);
+        return;
+      }
+    }
+
     const updates: Partial<ServerConfig> = {};
     if (needsTauriServerUrlSync) {
       updates.baseUrl = tauriServerBaseUrl;
@@ -720,6 +732,7 @@ export function ApiProvider({
     activeServer,
     connectionConfig.baseUrl,
     needsTauriServerUrlSync,
+    registry.servers,
     tauriServerBaseUrl,
     tauriServerStatus,
     tauriServerStatus?.auth_token,

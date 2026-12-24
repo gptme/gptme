@@ -3,7 +3,9 @@ use std::collections::VecDeque;
 #[cfg(desktop)]
 use std::net::TcpListener;
 #[cfg(desktop)]
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::AtomicBool;
+// Not desktop-only: `server_port()` is compiled for mobile too.
+use std::sync::atomic::{AtomicU16, Ordering};
 #[cfg(desktop)]
 use std::sync::{Arc, Mutex};
 
@@ -230,11 +232,10 @@ async fn is_server_responsive(port: u16) -> bool {
 #[cfg(desktop)]
 #[derive(Debug, PartialEq, Eq)]
 enum ServerProbe {
-    /// No TCP connection / no parseable HTTP response — not a usable server
-    /// (nothing there, or a non-responsive foreign process).
+    /// Nothing there, or not a gptme-server the app can use (no parseable HTTP
+    /// response, an error status, or some other program's web server).
     Unreachable,
-    /// Responded in a way the app can use (2xx, or any non-auth status such as
-    /// 404 from a healthy but differently-routed server).
+    /// A gptme-server that accepts requests without a token.
     Usable,
     /// Responded but rejected the request as unauthenticated (401/403). The app
     /// has no token for it, so silently reusing it would 401 every API call.
@@ -246,8 +247,12 @@ enum ServerProbe {
 /// a recognizable HTTP status line.
 #[cfg(desktop)]
 fn parse_http_status(bytes: &[u8]) -> Option<u16> {
-    let head = std::str::from_utf8(bytes).ok()?;
-    let line = head.lines().next()?;
+    // Only the status line has to be text; the body may be anything.
+    let end = bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(bytes.len());
+    let line = std::str::from_utf8(&bytes[..end]).ok()?;
     let mut parts = line.split_whitespace();
     let version = parts.next()?;
     if !version.starts_with("HTTP/") {
@@ -263,37 +268,49 @@ fn parse_http_status(bytes: &[u8]) -> Option<u16> {
 /// finding F2). Uses a minimal raw HTTP/1.1 request over the existing tokio
 /// `TcpStream` so we don't pull in a full HTTP client dependency. `/api/v2/models`
 /// is auth-gated, so it cleanly separates 2xx (usable) from 401/403 (auth-gated).
+/// Another program can answer 2xx there too (a single-page app serves any path),
+/// so a 2xx only counts when `/api/v2` also names itself as the gptme API.
 #[cfg(desktop)]
 async fn probe_server(port: u16) -> ServerProbe {
+    match http_get_local(port, "/api/v2/models").await {
+        Some((401 | 403, _)) => ServerProbe::AuthRequired,
+        Some((200..=299, _)) => match http_get_local(port, "/api/v2").await {
+            Some((200..=299, body)) if body.contains(GPTME_API_MARKER) => ServerProbe::Usable,
+            _ => ServerProbe::Unreachable,
+        },
+        // Any other status, connect/read failure, non-HTTP response or timeout:
+        // treat as not-reusable so we never silently adopt a port held by
+        // something that isn't a working gptme-server.
+        _ => ServerProbe::Unreachable,
+    }
+}
+
+/// The `message` field of gptme-server's `/api/v2` root.
+#[cfg(desktop)]
+const GPTME_API_MARKER: &str = "gptme v2 API";
+
+/// `GET path` from a loopback server, returning the status and the response
+/// (headers and body, capped at 16 KiB).
+#[cfg(desktop)]
+async fn http_get_local(port: u16, path: &str) -> Option<(u16, String)> {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use tokio::time::timeout;
 
-    let addr = format!("127.0.0.1:{}", port);
-    let probe = async {
-        let mut stream = TcpStream::connect(&addr).await.ok()?;
-        let request = format!(
-            "GET /api/v2/models HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-            port
-        );
+    let mut response = Vec::new();
+    let request = async {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
         stream.write_all(request.as_bytes()).await.ok()?;
-        let mut buf = [0u8; 256];
-        let n = stream.read(&mut buf).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        parse_http_status(&buf[..n])
+        stream.take(16 * 1024).read_to_end(&mut response).await.ok()
     };
-
-    match timeout(Duration::from_millis(750), probe).await {
-        Ok(Some(401)) | Ok(Some(403)) => ServerProbe::AuthRequired,
-        Ok(Some(_)) => ServerProbe::Usable,
-        // Connect/read failed, response wasn't HTTP, or the probe timed out:
-        // treat as not-reusable so we never silently adopt a port held by
-        // something that isn't a working gptme-server.
-        Ok(None) | Err(_) => ServerProbe::Unreachable,
-    }
+    // A server that ignores `Connection: close` runs into the timeout; what it
+    // sent until then is still in `response`.
+    let _ = timeout(Duration::from_millis(750), request).await;
+    let status = parse_http_status(&response)?;
+    Some((status, String::from_utf8_lossy(&response).into_owned()))
 }
 
 #[cfg(desktop)]
@@ -1517,11 +1534,46 @@ mod tests {
         port
     }
 
+    /// Like `spawn_canned_http_server`, but answers every connection.
+    #[cfg(desktop)]
+    async fn spawn_repeating_http_server(response: &'static str) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        port
+    }
+
     #[tokio::test]
     #[cfg(desktop)]
-    async fn test_probe_server_usable_on_2xx() {
-        let port = spawn_canned_http_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+    async fn test_probe_server_usable_on_gptme_server() {
+        let port = spawn_repeating_http_server(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"message\":\"gptme v2 API\"}",
+        )
+        .await;
         assert_eq!(probe_server(port).await, ServerProbe::Usable);
+    }
+
+    #[tokio::test]
+    #[cfg(desktop)]
+    async fn test_probe_server_rejects_other_web_servers() {
+        // `python3 -m http.server` answers 404; a single-page app answers 200
+        // for any path.
+        for response in [
+            "HTTP/1.0 404 File not found\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<!doctype html>",
+        ] {
+            let port = spawn_repeating_http_server(response).await;
+            assert_eq!(probe_server(port).await, ServerProbe::Unreachable);
+            assert_ne!(resolve_server_port(port, false).await, port);
+        }
     }
 
     #[tokio::test]

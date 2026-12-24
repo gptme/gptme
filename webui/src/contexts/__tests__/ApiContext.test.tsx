@@ -341,6 +341,47 @@ describe('ApiProvider mobile auto-connect', () => {
     });
   });
 
+  it('switches to the saved entry that already has the sidecar URL', async () => {
+    // Moving this entry there would make `updateServer` throw on the duplicate.
+    const { serverRegistry$ } = jest.requireMock('@/stores/servers') as {
+      serverRegistry$: { set: (value: unknown) => void };
+    };
+    const entry = { authToken: null, useAuthToken: false, createdAt: 0, lastUsedAt: 0 };
+    serverRegistry$.set({
+      activeServerId: 'server-1',
+      connectedServerIds: [],
+      servers: [
+        {
+          ...entry,
+          id: 'server-1',
+          name: 'Local',
+          baseUrl: 'http://127.0.0.1:5703',
+          sidecarManaged: true,
+        },
+        { ...entry, id: 'server-2', name: 'Mine', baseUrl: 'http://127.0.0.1:5700' },
+      ],
+    });
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: true,
+      serverStatus: {
+        running: true,
+        port: 5700,
+        port_available: false,
+        manages_local_server: true,
+        existing_server_detected: false,
+        auth_token: 'sidecar-token',
+      },
+    });
+
+    renderProvider();
+
+    await waitFor(() => {
+      expect(mockSetActiveServer).toHaveBeenCalledWith('server-2');
+    });
+    expect(mockUpdateServer).not.toHaveBeenCalledWith('server-1', expect.anything());
+  });
+
   it('leaves a loopback server alone that the app did not point at its sidecar', async () => {
     setActiveServerBaseUrl('http://127.0.0.1:5703');
     mockUseTauriServerStatus.mockReturnValue({
