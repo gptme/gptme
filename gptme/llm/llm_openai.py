@@ -350,7 +350,9 @@ def _record_usage(
             return bare
         return None
 
-    counts = _extract_usage_token_counts(usage)
+    counts = _extract_usage_token_counts(
+        usage, hides_reasoning=model.startswith("gemini/")
+    )
     input_tokens = counts.input_tokens
     output_tokens = counts.output_tokens
     cache_read_tokens = counts.cache_read_tokens

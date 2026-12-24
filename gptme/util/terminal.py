@@ -5,7 +5,7 @@ import os
 import re
 import sys
 from contextlib import contextmanager
-from typing import Any
+from typing import IO, Any
 
 # Platform-specific imports for stdin flushing
 try:
@@ -155,3 +155,43 @@ def title_sequence(title: str) -> str:
     """
     safe = "".join(c for c in title if c.isprintable())
     return f"\033]0;{safe}\007"
+
+
+# Whether the last write of a streamed reply left a line unfinished on stdout.
+_reply_line_unfinished = False
+
+
+def reply_wrote(text: str) -> None:
+    """Note reply text that was just written to stdout."""
+    global _reply_line_unfinished
+    if text:
+        _reply_line_unfinished = not text.endswith("\n")
+
+
+def reply_line_done() -> None:
+    """Note that the cursor is back at the start of a line."""
+    global _reply_line_unfinished
+    _reply_line_unfinished = False
+
+
+def end_reply_line(log_file: IO[str]) -> None:
+    """End an unfinished reply line before a log record is written to ``log_file``.
+
+    Does nothing when the log goes elsewhere (``2>log``, another terminal): the
+    reply on stdout must not gain a line break that the model did not send.
+    """
+    if _reply_line_unfinished and _same_output(sys.stdout, log_file):
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        reply_line_done()
+
+
+def _same_output(a: IO[str], b: IO[str]) -> bool:
+    if a is b:
+        return True
+    try:
+        if os.name == "nt" and a.isatty() and b.isatty():
+            return True  # one console per process, and its handles don't compare
+        return os.path.sameopenfile(a.fileno(), b.fileno())
+    except (OSError, ValueError, AttributeError):
+        return False
