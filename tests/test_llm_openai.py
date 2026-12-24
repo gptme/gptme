@@ -1865,7 +1865,9 @@ class TestOpenAIRetryLogic:
             _handle_openai_transient_error(
                 error, attempt=0, max_retries=3, base_delay=0.1
             )
-        mock_wait.assert_called_once_with(12, None)
+        from gptme.llm.recovery import generation_gate_aborted
+
+        mock_wait.assert_called_once_with(12, None, generation_gate_aborted)
 
     @pytest.mark.slow
     def test_handle_openai_transient_error_server_error(self):

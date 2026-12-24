@@ -756,7 +756,11 @@ def _handle_anthropic_transient_error(
     )
     if status_code in [200, "200"]:
         logger.warning(f"Status code was strangely 200. Error details: {e}")
-    if backoff_wait(delay, generation):
+    # Imported here: recovery imports the adapters' shared helpers.
+    from .recovery import generation_gate_aborted, notify_retry
+
+    notify_retry(attempt + 1, max_retries, e, delay)
+    if backoff_wait(delay, generation, generation_gate_aborted):
         logger.warning("Retry backoff aborted, re-raising original error")
         raise e
 

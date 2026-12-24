@@ -1,6 +1,6 @@
 import { batch, mergeIntoObservable, observable } from '@legendapp/state';
 import type { ChatConfig, ConversationResponse } from '@/types/api';
-import type { Message, StreamingMessage, ToolUse } from '@/types/conversation';
+import type { GenerationRetry, Message, StreamingMessage, ToolUse } from '@/types/conversation';
 import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversations';
 
 export interface PendingTool {
@@ -65,6 +65,8 @@ export interface ConversationState {
   serverId?: string;
   // Whether this conversation is currently generating
   isGenerating: boolean;
+  /** Set while the server waits to repeat a failed model request. */
+  generationRetry?: GenerationRetry | null;
   // Accepted steering messages still waiting for the next tool boundary
   pendingSteers?: string[];
   // Whether this conversation has an active event stream
@@ -201,6 +203,10 @@ export function updateConversation(id: string, update: Partial<ConversationState
       hasMoreBefore: false,
       isWindowHydrated: false,
     });
+  }
+  // A retry notice belongs to one running generation; a start or an end drops it.
+  if ('isGenerating' in update) {
+    update = { ...update, generationRetry: null };
   }
   if ('isGenerating' in update || 'pendingTool' in update || 'executingTool' in update) {
     update = {
@@ -339,6 +345,13 @@ export function removePendingSteer(id: string, content: string) {
   const index = pending?.findIndex((item) => item.trim() === content.trim()) ?? -1;
   if (conv && pending && index >= 0) {
     conv.pendingSteers.set(pending.filter((_, i) => i !== index));
+  }
+}
+
+export function setGenerationRetry(id: string, generationRetry: GenerationRetry | null) {
+  // Called for every streamed token, so write only when there is something to change.
+  if (generationRetry || conversations$.get(id)?.generationRetry?.peek()) {
+    updateConversation(id, { generationRetry });
   }
 }
 

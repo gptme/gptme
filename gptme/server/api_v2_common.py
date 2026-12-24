@@ -512,6 +512,7 @@ class BaseEvent(TypedDict):
         "message_added",
         "generation_started",
         "generation_progress",
+        "generation_retry",
         "generation_complete",
         "step_complete",
         "tool_pending",
@@ -568,6 +569,18 @@ class GenerationProgressEvent(BaseEvent):
     """Sent for each token during generation."""
 
     token: str
+
+
+class GenerationRetryEvent(BaseEvent):
+    """Sent when a model request failed and will be attempted again.
+
+    Any text streamed by the failed attempt is discarded.
+    """
+
+    attempt: int
+    max_attempts: int
+    delay: float
+    reason: str
 
 
 class GenerationCompleteEvent(BaseEvent):
@@ -693,6 +706,7 @@ EventType = (
     | MessageAddedEvent
     | GenerationStartedEvent
     | GenerationProgressEvent
+    | GenerationRetryEvent
     | GenerationCompleteEvent
     | StepCompleteEvent
     | WatchEvent

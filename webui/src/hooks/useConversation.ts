@@ -43,6 +43,7 @@ import {
   setTemperature,
   setTopP,
   prependLogPage,
+  setGenerationRetry,
 } from '@/stores/conversations';
 import { playChime } from '@/utils/audio';
 import { speakText } from '@/utils/tts';
@@ -55,16 +56,12 @@ import {
   getClientGeneration,
   sameLogMessage,
 } from '@/utils/api';
-import { toastStepStartError } from '@/utils/stepErrorHandling';
+import { STEP_409_BACKOFF_MS, toastStepStartError } from '@/utils/stepErrorHandling';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
 import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
 
 const MAX_CONNECTED_CONVERSATIONS = 3;
-
-// Delays between step() retries when the server still holds the generating
-// reservation (409) after the message is persisted.
-const STEP_409_BACKOFF_MS = [250, 500, 1000, 2000];
 
 export function useConversation(conversationId: string, serverId?: string) {
   const { getClient, isConnected$ } = useApi();
@@ -495,7 +492,9 @@ export function useConversation(conversationId: string, serverId?: string) {
                 streamingTimestamp = lastMessage$.timestamp.get();
               }
             },
+            onGenerationRetry: (info) => setGenerationRetry(conversationId, info),
             onToken: (token) => {
+              setGenerationRetry(conversationId, null);
               const lastMessage$ = streamingMessage();
               if (lastMessage$?.role?.get() === 'assistant') {
                 lastMessage$.content.set((prev) => prev + token);

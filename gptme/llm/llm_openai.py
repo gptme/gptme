@@ -1241,7 +1241,11 @@ def _handle_openai_transient_error(
         f"OpenAI API transient error (status {status_code}), "
         f"retrying in {delay}s (attempt {attempt + 1}/{max_retries})"
     )
-    if backoff_wait(delay, generation):
+    # Imported here: recovery imports the adapters' shared helpers.
+    from .recovery import generation_gate_aborted, notify_retry
+
+    notify_retry(attempt + 1, max_retries, e, delay)
+    if backoff_wait(delay, generation, generation_gate_aborted):
         logger.warning("Retry backoff aborted, re-raising original error")
         raise e
 

@@ -19,7 +19,7 @@ import type {
   VoiceSessionTicket,
   VoiceStatus,
 } from '@/types/api';
-import type { ConversationSummary, Message, ToolUse } from '@/types/conversation';
+import type { ConversationSummary, GenerationRetry, Message, ToolUse } from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
@@ -1433,6 +1433,7 @@ export class ApiClient {
     callbacks: {
       onMessageStart: () => void;
       onToken: (token: string) => void;
+      onGenerationRetry?: (retry: GenerationRetry) => void;
       onMessageComplete: (message: Message) => void;
       onMessageAdded: (message: Message) => void;
       onToolPending: (toolId: string, tooluse: ToolUse, auto_confirm: boolean) => void;
@@ -1699,6 +1700,15 @@ export class ApiClient {
           case 'generation_progress':
             //console.log(`[ApiClient] Generation progress:`, data.token);
             callbacks.onToken(data.token);
+            break;
+
+          case 'generation_retry':
+            callbacks.onGenerationRetry?.({
+              attempt: data.attempt,
+              maxAttempts: data.max_attempts,
+              delay: data.delay,
+              reason: data.reason,
+            });
             break;
 
           case 'generation_complete':
