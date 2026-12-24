@@ -254,15 +254,20 @@ def _manager_workspace(manager: LogManager) -> Path | None:
         return None
 
 
-def _is_valid_path_string(value: object) -> bool:
-    """True for a non-empty ``str`` that can be used as a filesystem path."""
-    if not isinstance(value, str) or not value:
+def _is_text(value: object) -> bool:
+    """True for a ``str`` that can be encoded (no lone surrogates)."""
+    if not isinstance(value, str):
         return False
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
         return False
-    return "\x00" not in value
+    return True
+
+
+def _is_valid_path_string(value: object) -> bool:
+    """True for a non-empty ``str`` that can be used as a filesystem path."""
+    return bool(value) and _is_text(value) and "\x00" not in str(value)
 
 
 # Valid artifact kinds, derived from the ArtifactKind literal so a tool-supplied
@@ -270,7 +275,7 @@ def _is_valid_path_string(value: object) -> bool:
 _ARTIFACT_KINDS: frozenset[str] = frozenset(get_args(ArtifactKind))
 
 # Source types a descriptor may declare.
-_SOURCE_TYPES = frozenset({"attachment", "workspace", "external", "inline"})
+_SOURCE_TYPES = ("attachment", "workspace", "external", "inline")
 
 
 def _artifact_from_descriptor(
@@ -291,6 +296,7 @@ def _artifact_from_descriptor(
         return None
 
     source_type = desc.get("source_type")
+    # A tuple lookup compares by equality, so a list or dict value cannot raise.
     if source_type not in _SOURCE_TYPES:
         return None
 
@@ -299,20 +305,10 @@ def _artifact_from_descriptor(
     # Malformed field types must not break the whole list (see docstring).
     if path is not None and not _is_valid_path_string(path):
         return None
-    if url is not None and not isinstance(url, str):
-        return None
-    title_raw = desc.get("title")
-    if title_raw is not None and not isinstance(title_raw, str):
-        return None
-    mime_raw = desc.get("mime_type")
-    if mime_raw is not None and not isinstance(mime_raw, str):
-        return None
-    kind_raw_in = desc.get("kind")
-    if kind_raw_in is not None and not isinstance(kind_raw_in, str):
-        return None
-    tool_raw = desc.get("tool")
-    if tool_raw is not None and not isinstance(tool_raw, str):
-        return None
+    for field in ("url", "title", "mime_type", "kind", "tool"):
+        value = desc.get(field)
+        if value is not None and not _is_text(value):
+            return None
 
     # Stable id key per source type. Attachment/workspace ids hash the path so a
     # tool-declared attachment dedups against the attachment-scan artifact.
@@ -333,7 +329,11 @@ def _artifact_from_descriptor(
     ref_name = path or url or title
     mime_type = desc.get("mime_type")
     if mime_type is None:
-        mime_type, _ = mimetypes.guess_type(ref_name)
+        try:
+            mime_type, _ = mimetypes.guess_type(ref_name)
+        except ValueError:
+            # guess_type parses its argument as a URL: "//[" is an invalid one.
+            mime_type = None
 
     kind_raw = desc.get("kind")
     if kind_raw in _ARTIFACT_KINDS:

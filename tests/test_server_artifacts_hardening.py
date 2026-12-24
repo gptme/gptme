@@ -345,6 +345,10 @@ class TestMalformedDescriptors:
             {"source_type": "attachment", "path": "a.txt", "mime_type": 5},
             {"source_type": "attachment", "path": "a.txt", "title": {"a": 1}},
             {"source_type": "attachment", "path": "a.txt", "tool": ["x"]},
+            {"source_type": ["inline"]},
+            {"source_type": {"a": 1}},
+            {"source_type": "external", "url": "\ud800"},
+            {"source_type": "inline", "title": "\ud800"},
         ],
     )
     def test_malformed_descriptor_skipped_good_one_kept(self, tmp_path, bad):
@@ -354,6 +358,18 @@ class TestMalformedDescriptors:
             metadata={"artifacts": [bad, {"source_type": "inline", "title": "good"}]},
         )
         assert _titles(derive_artifacts(_manager(tmp_path, [msg]))) == ["good"]
+
+    @pytest.mark.parametrize(
+        "desc",
+        [
+            {"source_type": "external", "url": "http://["},
+            {"source_type": "inline", "title": "//[TODO] notes"},
+        ],
+    )
+    def test_url_like_text_that_cannot_be_parsed_is_kept(self, tmp_path, desc):
+        arts = derive_artifacts(_manager(tmp_path, [_desc(**desc)]))
+        assert len(arts) == 1
+        assert arts[0].mime_type is None
 
 
 class TestArtifactRoutesHardening:
@@ -380,12 +396,16 @@ class TestArtifactRoutesHardening:
         name = f"test-artifacts-ldloop-{uuid4().hex[:8]}"
         (logs / name).symlink_to(logs / f"{name}-b")
         (logs / f"{name}-b").symlink_to(logs / name)
-        for url in (
-            f"/api/v2/conversations/{name}/artifacts",
-            f"/api/v2/conversations/{name}/artifacts/art_deadbeef0000",
-        ):
-            resp = client.get(url)
-            assert resp.status_code == 404, resp.get_json()
+        try:
+            for url in (
+                f"/api/v2/conversations/{name}/artifacts",
+                f"/api/v2/conversations/{name}/artifacts/art_deadbeef0000",
+            ):
+                resp = client.get(url)
+                assert resp.status_code == 404, resp.get_json()
+        finally:
+            (logs / name).unlink()
+            (logs / f"{name}-b").unlink()
 
     def test_malformed_descriptor_route_returns_200(self, client: FlaskClient):
         name, logdir = _conv_dir()
