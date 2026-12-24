@@ -3759,9 +3759,12 @@ def execute_shell_impl(
         if compact_detail_lines:
             terminal_parts.extend(compact_detail_lines)
         # Only long output is saved, and the terminal may have shown just part of it.
-        if capture is not None and capture._spool_from_reader and capture.log_path:
+        if capture is not None and capture._spool_from_reader:
             label = "Partial output" if capture._capture_partial else "Full output"
-            terminal_parts.append(f"{label}: `{capture.log_path}`")
+            if stdout and capture.log_path:
+                terminal_parts.append(f"{label}: `{capture.log_path}`")
+            if stderr and capture.stderr_log_path:
+                terminal_parts.append(f"{label} (stderr): `{capture.stderr_log_path}`")
     if workspace_hint_content:
         terminal_parts.append(workspace_hint_content.strip())
 

@@ -10,7 +10,6 @@ from gptme.tools.shell import ShellSession, execute_shell_impl
 from gptme.tools.shell_echo import (
     MAX_ECHO_CHARS,
     MAX_ECHO_LINE_CHARS,
-    TAIL_CHARS,
     TerminalEcho,
 )
 
@@ -62,7 +61,7 @@ def test_one_very_long_line_is_cut(monkeypatch: pytest.MonkeyPatch) -> None:
     echo = TerminalEcho()
     echo.write("x" * 5_000_000 + "\n", tty)
     echo.finish()
-    assert len(tty.getvalue()) < MAX_ECHO_LINE_CHARS + TAIL_CHARS + 300
+    assert len(tty.getvalue()) < MAX_ECHO_LINE_CHARS + 100
 
 
 def test_output_continues_after_a_long_line(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,6 +74,44 @@ def test_output_continues_after_a_long_line(monkeypatch: pytest.MonkeyPatch) -> 
     assert shown.count("x") == MAX_ECHO_LINE_CHARS
     assert shown.count("rest of this long line not shown") == 1
     assert shown.endswith("\ndone\n")
+
+
+def test_a_huge_line_does_not_hide_the_lines_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tty = _tty(monkeypatch)
+    echo = TerminalEcho()
+    text = "x" * 1_000_000 + "\n" + "".join(f"line {i}\n" for i in range(50))
+    for i in range(0, len(text), 65536):
+        echo.write(text[i : i + 65536], tty)
+    echo.finish()
+    shown = tty.getvalue()
+    assert all(f"line {i}\n" in shown for i in range(50))
+    assert "[gptme]" not in shown
+
+
+def test_each_stream_has_its_own_lines_and_notices() -> None:
+    out, err, piped = Tty(), Tty(), io.StringIO()
+    echo = TerminalEcho()
+    echo.write("x" * 20_000, out)
+    echo.write("error\n", err)
+    assert err.getvalue() == "error\n"
+
+    echo = TerminalEcho()
+    echo.write("result\n", piped)
+    echo.write("warning\n" * 100_000, err)
+    echo.finish()
+    assert piped.getvalue() == "result\n"
+    assert err.getvalue().count("[gptme]") == 2
+
+
+def test_the_summary_names_the_saved_stderr(tmp_path: Path) -> None:
+    messages = list(execute_shell_impl("seq 1 20000 >&2", tmp_path))
+    summary = messages[0].terminal_display_content
+    assert isinstance(summary, str)
+    assert "Full output:" not in summary  # nothing was written to stdout
+    saved = re.search(r"Full output \(stderr\): `(.+)`", summary)
+    assert saved and Path(saved[1]).read_text().split()[-1] == "20000"
 
 
 def test_redirected_output_is_copied_whole(monkeypatch: pytest.MonkeyPatch) -> None:

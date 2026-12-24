@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from typing import IO
 
 # About 2500 full lines: more than a long build or test run prints, less than
@@ -16,17 +15,18 @@ TAIL_LINES = 10
 class TerminalEcho:
     """Echo one command's output, and stop early when it is very long.
 
-    After ``MAX_ECHO_CHARS`` only the end is kept, and ``finish()`` prints it.
-    The rest of a line past ``MAX_ECHO_LINE_CHARS`` is left out. Only a terminal
-    is limited; output redirected to a file or a pipe is copied whole.
+    The rest of a line past ``MAX_ECHO_LINE_CHARS`` is left out. After
+    ``MAX_ECHO_CHARS`` only the end is kept, and ``finish()`` prints it. Only a
+    terminal is limited; output redirected to a file or a pipe is copied whole.
     """
 
     def __init__(self) -> None:
         self._total = 0
         self._shown = 0
-        self._line = 0  # length so far of the line being echoed
-        self._stopped = False
-        self._tails: dict[str, str] = {}
+        self._line: dict[IO[str], int] = {}  # length so far of the unfinished line
+        self._mid_line = False  # whether the last text printed lacks a newline
+        self._stopped_on: IO[str] | None = None
+        self._tails: dict[IO[str], str] = {}
 
     def write(self, text: str, stream: IO[str]) -> None:
         if not text:
@@ -35,42 +35,40 @@ class TerminalEcho:
             print(text, end="", file=stream)
             return
         self._total += len(text)
-        if self._stopped:
-            self._keep_tail(text, stream)
-            return
-        head, rest = text, ""
-        room = MAX_ECHO_CHARS - self._shown
-        if len(text) > room:
+        if self._stopped_on is None:
+            text = self._clip_lines(text, stream)
+            room = MAX_ECHO_CHARS - self._shown
+            if len(text) <= room:
+                self._shown += len(text)
+                self._print(text, stream)
+                return
             # Stop at a line end if there is one.
             cut = text.rfind("\n", 0, room) + 1 or room
-            head, rest = text[:cut], text[cut:]
-        self._shown += len(head)
-        head = self._clip_lines(head)
-        if head:
-            print(head, end="", file=stream)
-        if rest:
-            self._stopped = True
+            self._print(text[:cut], stream)
+            text = text[cut:]
+            self._stopped_on = stream
             self._notice("Long output: the rest is not shown here, only its end")
-            self._keep_tail(rest, stream)
+        tail = (self._tails.get(stream, "") + text)[-TAIL_CHARS:]
+        self._tails[stream] = "".join(tail.splitlines(keepends=True)[-TAIL_LINES:])
 
     def finish(self) -> None:
         """Print the end of an output that was cut, and its full size."""
-        if not self._stopped:
+        if self._stopped_on is None:
             return
-        for name, tail in self._tails.items():
-            print(tail, end="", file=sys.stderr if name == "stderr" else sys.stdout)
-        self._line = 0 if "".join(self._tails.values()).endswith("\n") else 1
+        for stream, tail in self._tails.items():
+            self._print(tail, stream)
         self._notice(f"End of long output ({self._total / 1e6:.1f} MB in total)")
-        self._stopped = False
+        self._stopped_on = None
         self._tails = {}
 
-    def _clip_lines(self, text: str) -> str:
+    def _clip_lines(self, text: str, stream: IO[str]) -> str:
+        line = self._line.get(stream, 0)
         out: list[str] = []
         for piece in text.splitlines(keepends=True):
-            before = self._line
-            self._line += len(piece)
+            before = line
+            line += len(piece)
             ended = piece.endswith(("\n", "\r"))
-            if self._line <= MAX_ECHO_LINE_CHARS:
+            if line <= MAX_ECHO_LINE_CHARS:
                 out.append(piece)
             else:
                 if before <= MAX_ECHO_LINE_CHARS:
@@ -79,16 +77,17 @@ class TerminalEcho:
                 if ended:
                     out.append(piece[-1])
             if ended:
-                self._line = 0
+                line = 0
+        self._line[stream] = line
         return "".join(out)
 
-    def _keep_tail(self, text: str, stream: IO[str]) -> None:
-        name = "stderr" if stream is sys.stderr else "stdout"
-        tail = (self._tails.get(name, "") + text[-TAIL_CHARS:])[-TAIL_CHARS:]
-        self._tails[name] = "".join(tail.splitlines(keepends=True)[-TAIL_LINES:])
+    def _print(self, text: str, stream: IO[str]) -> None:
+        if text:
+            print(text, end="", file=stream)
+            self._mid_line = not text.endswith("\n")
 
     def _notice(self, text: str) -> None:
         # Reset colors: the cut may have dropped the sequence that ends them.
-        start = "\n" if self._line else ""
-        print(f"\033[0m{start}[gptme] {text}", file=sys.stdout, flush=True)
-        self._line = 0
+        start = "\n" if self._mid_line else ""
+        print(f"\033[0m{start}[gptme] {text}", file=self._stopped_on, flush=True)
+        self._mid_line = False
