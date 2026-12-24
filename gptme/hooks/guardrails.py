@@ -757,7 +757,7 @@ def _python_shell_call_texts(
         )
         if executable is not None:
             texts += [
-                _program_text(call, executable, *spec)
+                text
                 for spec in sorted(
                     {
                         _PYTHON_SHELL_CALLS[q]
@@ -765,15 +765,18 @@ def _python_shell_call_texts(
                         if q in _PYTHON_EXECUTABLE_RUNNERS
                     }
                 )
+                for text in _program_text(call, executable, *spec)
             ]
     texts += [_call_text_for_spec(call, *spec) for spec in specs]
     # ``os.execv(path, argv)``: the OS runs ``path``; ``argv[0]`` is only a
     # display name. Read the call with ``path`` as the command as well.
-    texts += [_exec_path_text(call, *spec) for spec in specs if spec[0] > 0]
+    texts += [
+        text for spec in specs if spec[0] > 0 for text in _exec_path_text(call, *spec)
+    ]
     return [t for t in texts if t]
 
 
-def _exec_path_text(call: ast.Call, start: int, variadic: bool) -> str | None:
+def _exec_path_text(call: ast.Call, start: int, variadic: bool) -> list[str]:
     """The literal command of an ``exec``/``spawn``-style call read as
     ``path argv[1:]``, where ``path`` is the argument before the argv at ``start``."""
     args = _positional_args(call)
@@ -784,28 +787,31 @@ def _exec_path_text(call: ast.Call, start: int, variadic: bool) -> str | None:
     path = next((k.value for k in call.keywords if k.arg in ("file", "path")), None)
     if path is None:
         if any(isinstance(a, ast.Starred) for a in args[:start]):
-            return None  # the position is unknown; the argv reading already covers it
+            return []  # the position is unknown; the argv reading already covers it
         if len(args) < start:
-            return None
+            return []
         path = args[start - 1]
     return _program_text(call, path, start, variadic)
 
 
 def _program_text(
     call: ast.Call, program: ast.expr, start: int, variadic: bool
-) -> str | None:
+) -> list[str]:
     """``program argv[1:]``, with the argv starting at positional ``start`` or
-    given by keyword, when ``program`` is a literal."""
+    given by keyword, when ``program`` is a literal. A ``*a`` in the argv[0]
+    slot may be empty, so ``program`` alone is a reading too."""
     text = _literal_command(program)
     if text is None:
-        return None
+        return []
     args = _positional_args(call)
     shifted = any(isinstance(a, ast.Starred) for a in args[:start])
     if shifted and variadic:
-        return text  # the argv position is unknown
+        return [text]  # the argv position is unknown
     rest: list[ast.expr] = []
+    unknown_head = False
     if variadic:
         rest = args[start + 1 :]
+        unknown_head = len(args) > start and isinstance(args[start], ast.Starred)
     else:
         # after ``*a`` only a keyword argv is known: had ``*a`` supplied it too,
         # the call would raise
@@ -820,12 +826,11 @@ def _program_text(
                 None,
             )
         if isinstance(argv, (ast.List, ast.Tuple)):
-            if argv.elts and isinstance(argv.elts[0], ast.Starred):
-                # ``[*a, "PATH"]``: an empty ``a`` makes "PATH" the display name
-                return text
+            unknown_head = bool(argv.elts) and isinstance(argv.elts[0], ast.Starred)
             rest = list(argv.elts[1:])
     parts = [text, *(t for t in (_literal_command(a) for a in rest) if t)]
-    return " ".join(parts)
+    # ``[*a, "PATH"]``: an empty ``a`` makes "PATH" the display name
+    return [" ".join(parts), text] if unknown_head else [" ".join(parts)]
 
 
 def _call_text_for_spec(call: ast.Call, start: int, variadic: bool) -> str | None:

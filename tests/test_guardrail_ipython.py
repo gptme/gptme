@@ -210,6 +210,9 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         'import importlib; importlib.import_module(".subprocess", package="asyncio").create_subprocess_shell("printenv")',
         # an empty ``a`` makes "PATH" the display name: bare printenv runs
         'a = []; import subprocess; subprocess.run([*a, "PATH"], executable="/usr/bin/printenv")',
+        'a = []; import asyncio; asyncio.create_subprocess_exec(*a, "PATH", executable="/usr/bin/printenv")',
+        'a = []; import os; os.execl("/usr/bin/printenv", *a, "PATH")',
+        'import subprocess; subprocess.run([*["ls"], "-c", "printenv"], executable="/bin/sh")',
     ],
 )
 def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -> None:
