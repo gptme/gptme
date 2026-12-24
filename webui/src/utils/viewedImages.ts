@@ -40,9 +40,19 @@ export function viewedImageFile({ path, hash }: ViewedImage): string {
   return `files/${hash}${suffix}`;
 }
 
-/** Whether the image is a file the user uploaded, which the server keeps in `attachments/`. */
-export function isUpload({ source }: ViewedImage): boolean {
-  return /[\\/]attachments[\\/][^\\/]+$/.test(source);
+/**
+ * Whether the image is one of the files the user attached. When the start of the
+ * conversation isn't loaded, those are not all known, so anything in an
+ * `attachments/` directory (where the server keeps uploads) counts as one.
+ */
+export function isUpload(
+  { source }: ViewedImage,
+  attached: Iterable<string>,
+  earlierUnloaded: boolean
+): boolean {
+  const viewed = source.replace(/\\/g, '/');
+  if (earlierUnloaded && /\/attachments\/[^/]+$/.test(viewed)) return true;
+  return [...attached].some((file) => viewed === file || viewed.endsWith(`/${file}`));
 }
 
 const THINKING = /<(think|thinking)>[\s\S]*?(<\/\1>|$)/gi;

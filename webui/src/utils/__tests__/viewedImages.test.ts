@@ -105,6 +105,19 @@ describe('images a reply is about', () => {
     expect(roles.get(3)).toMatchObject({ viewed: [{ source: '/ws/chart.png' }] });
   });
 
+  it('include an output saved in a directory called attachments', () => {
+    const roles = buildStepRoles(
+      [
+        { role: 'user', content: 'chart it' },
+        { role: 'assistant', content: "```ipython\nview_image('attachments/chart.png')\n```" },
+        view('Viewing image at `/ws/attachments/chart.png`', ['chart.png']),
+        { role: 'assistant', content: 'chart.png is ready' },
+      ],
+      () => false
+    );
+    expect(roles.get(3)).toMatchObject({ viewed: [{ source: '/ws/attachments/chart.png' }] });
+  });
+
   it('leave out an upload from before the loaded messages', () => {
     const roles = buildStepRoles(
       [

@@ -152,7 +152,6 @@ export function buildStepRoles(
   const roles = new Map<number, StepRole>();
 
   // Files the user attached so far: showing those back is no result.
-  // `isUpload` covers uploads from before the loaded part of the conversation.
   const attached = new Set<string>();
 
   // Walk through messages finding user-to-user spans
@@ -291,7 +290,9 @@ export function buildStepRoles(
         const results = stepIndices
           .filter((idx) => idx < responseIdx)
           .flatMap((idx) => viewedImages(messages[idx]))
-          .filter((image) => !attached.has(image.path) && !isUpload(image));
+          .filter(
+            (image) => !attached.has(image.path) && !isUpload(image, attached, logOffset > 0)
+          );
         roles.set(logOffset + responseIdx, {
           type: 'response',
           ...(results.length > 0 ? { viewed: results } : {}),
