@@ -43,7 +43,9 @@ from ..util.output_storage import (
 from ..util.win_pipe import (
     kill_process_tree,
     pipe_bytes_available,
+    process_tree_kwargs,
     set_nonblocking,
+    track_process_tree,
 )
 from ..util.workspace import get_workspace_cwd
 
@@ -2002,7 +2004,9 @@ def start_background_job(
     # Start process with separate stdout/stderr pipes
     popen_kwargs: dict = {}
     shell_cmd: list[str] = [bash_cmd(), "-c", command]
-    if not _is_windows:
+    if _is_windows:  # pragma: no cover - Windows only
+        popen_kwargs.update(process_tree_kwargs())
+    else:
         popen_kwargs["start_new_session"] = True
         if memory_limit is not None:
             shell_cmd = apply_memory_limit(shell_cmd, memory_limit)
@@ -2023,6 +2027,8 @@ def start_background_job(
         env=env,
         **popen_kwargs,
     )
+    if _is_windows:  # pragma: no cover - Windows only
+        track_process_tree(process)
     # A subprocess subagent's parent records the group so it can force the
     # whole job down if the child CLI ignores SIGTERM. Imported lazily to
     # avoid a circular import (shell imports this module at load time).

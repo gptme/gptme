@@ -103,7 +103,9 @@ from ..util.tokens import get_tokenizer, len_tokens
 from ..util.win_pipe import (
     kill_process_tree,
     pipe_bytes_available,
+    process_tree_kwargs,
     set_nonblocking,
+    track_process_tree,
 )
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
@@ -725,7 +727,7 @@ class ShellSession:
         # Choose shell and process group settings based on platform
         if _is_windows:  # pragma: no cover - Windows only
             shell_cmd = [bash_cmd()]  # Git Bash or MSYS2, not the WSL launcher
-            popen_kwargs: dict = {}  # No start_new_session on Windows
+            popen_kwargs: dict = process_tree_kwargs()  # No start_new_session
         else:
             shell_cmd = ["bash"]
             popen_kwargs = {
@@ -754,6 +756,8 @@ class ShellSession:
                 env=sandbox_env,  # None → inherit; dict → sanitized env
                 **popen_kwargs,
             )
+            if _is_windows:  # pragma: no cover - Windows only
+                track_process_tree(self.process)
             self._draining_pipes = False
         _record_shell_pgid(self.process.pid)
         # The running command shares the shell's process group. On low memory

@@ -165,6 +165,52 @@ def test_windows_killing_a_background_job_stops_the_whole_command(
     assert not (tmp_path / "after").exists()
 
 
+def _windows_process_is_running(pid: str) -> bool:
+    listed = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return f'"{pid}"' in listed
+
+
+# Git Bash's own programs lose their parent PID, so taskkill /T misses them.
+_SLEEP_AND_PRINT_PID = "sleep 60 & sleep 1; cat /proc/$!/winpid"
+
+
+@windows_only
+def test_windows_closing_the_shell_stops_git_bash_programs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    shell = ShellSession()
+    try:
+        _, out, _ = shell.run(_SLEEP_AND_PRINT_PID, output=False)
+        pid = out.strip()
+        assert _windows_process_is_running(pid), out
+    finally:
+        shell.close()
+    time.sleep(0.5)
+    assert not _windows_process_is_running(pid)
+
+
+@windows_only
+def test_windows_killing_a_background_job_stops_git_bash_programs(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    job = start_background_job(f"{_SLEEP_AND_PRINT_PID} > pid; wait")
+    deadline = time.monotonic() + 15
+    pid = ""
+    while not pid and time.monotonic() < deadline:
+        time.sleep(0.2)
+        if (tmp_path / "pid").exists():
+            pid = (tmp_path / "pid").read_text().strip()
+    assert _windows_process_is_running(pid)
+    job.kill()
+    time.sleep(0.5)
+    assert not _windows_process_is_running(pid)
+
+
 def test_kill_process_tree_runs_the_system_taskkill_not_one_from_the_cwd(
     monkeypatch,
 ):

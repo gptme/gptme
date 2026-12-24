@@ -11,6 +11,11 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import weakref
+
+_CREATE_SUSPENDED = 0x4
+# Job object handle per process, so kill_process_tree can find the whole tree.
+_jobs: weakref.WeakKeyDictionary[subprocess.Popen, int] = weakref.WeakKeyDictionary()
 
 
 def set_nonblocking(fd: int) -> bool:
@@ -68,6 +73,66 @@ def _taskkill_path() -> str:
     return r"C:\Windows\System32\taskkill.exe"
 
 
+def process_tree_kwargs() -> dict[str, int]:
+    """``Popen`` arguments for a process passed to ``track_process_tree`` next."""
+    if sys.platform != "win32":
+        return {}
+    return {"creationflags": _CREATE_SUSPENDED}  # pragma: no cover - Windows only
+
+
+def track_process_tree(process: subprocess.Popen) -> None:
+    """Let ``kill_process_tree`` reach everything ``process`` will start.
+
+    ``taskkill /T`` follows parent PIDs, but Git Bash starts its own programs
+    (``sleep``, ``make``) through a process that exits at once, so their parent is
+    gone. A job object holds every descendant. The process starts suspended, to
+    join the job before it can start a child, and is resumed here.
+    """
+    if sys.platform == "win32":  # pragma: no cover - Windows only
+        _track_windows_process_tree(process)
+
+
+def _track_windows_process_tree(
+    process: subprocess.Popen,
+) -> None:  # pragma: no cover - Windows only
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    resume = ctypes.WinDLL("ntdll").NtResumeProcess
+    resume.argtypes = [wintypes.HANDLE]
+    resume.restype = ctypes.c_long
+
+    handle = int(process._handle)  # type: ignore[attr-defined, unused-ignore]
+    if job := kernel32.CreateJobObjectW(None, None):
+        if kernel32.AssignProcessToJobObject(job, handle):
+            _jobs[process] = job
+            # Closing the handle does not end the processes in the job.
+            weakref.finalize(process, kernel32.CloseHandle, job)
+        else:  # kill_process_tree falls back to taskkill
+            kernel32.CloseHandle(job)
+    if resume(handle) < 0:
+        process.kill()
+        raise OSError("could not resume the new process")
+
+
+def _terminate_job(job: int) -> None:  # pragma: no cover - Windows only
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    terminate = ctypes.WinDLL("kernel32").TerminateJobObject
+    terminate.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    terminate(job, 1)
+
+
 def kill_process_tree(process: subprocess.Popen) -> None:
     """Kill a Windows process and everything it started.
 
@@ -76,6 +141,13 @@ def kill_process_tree(process: subprocess.Popen) -> None:
     """
     if process.poll() is not None:
         return
+    if job := _jobs.get(process):
+        _terminate_job(job)
+        try:
+            process.wait(timeout=2)
+            return
+        except subprocess.TimeoutExpired:
+            pass
     try:
         subprocess.run(
             [_taskkill_path(), "/F", "/T", "/PID", str(process.pid)],
