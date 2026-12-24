@@ -2415,6 +2415,11 @@ def subagent_continue(
 
                     assert sa.acp_session_id is not None
                     result = asyncio.run(_run_acp_turn(sa, workspace, message))
+                    if result.status == "failure" and result.duration_s is None:
+                        result = replace(
+                            result,
+                            duration_s=max(0.0, time.time() - continuation_started_at),
+                        )
                 else:
                     raise ValueError(
                         f"Unsupported subagent execution mode: {sa.execution_mode!r}"
@@ -2435,9 +2440,10 @@ def subagent_continue(
                     with _subagent_results_lock:
                         result = _subagent_results.get(
                             agent_id,
-                            ReturnType(
+                            ended_now(
                                 "failure",
                                 "Subprocess continuation exited without a result.",
+                                continuation_started_at,
                             ),
                         )
 
