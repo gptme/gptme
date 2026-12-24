@@ -709,7 +709,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // Render main content based on current section
   const renderMainContent = () => {
     const content = renderMainContentInner();
-    return <LazyPane>{content}</LazyPane>;
+    return <LazyPane resetKey={location.pathname}>{content}</LazyPane>;
   };
 
   const renderMainContentInner = () => {

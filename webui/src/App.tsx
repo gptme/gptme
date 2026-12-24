@@ -9,7 +9,7 @@ import { VoiceCallProvider } from './contexts/VoiceCallContext';
 import { EmbeddedContextProvider } from './contexts/EmbeddedContext';
 import { SettingsProvider } from './contexts/SettingsContext';
 import { lazy, Suspense, type FC } from 'react';
-import { ErrorBoundary } from './components/ErrorBoundary';
+import { ErrorBoundary, LazyPane } from './components/ErrorBoundary';
 import { appRoutes } from './appRoutes';
 import { ChatNavigationProvider } from './contexts/ChatNavigationContext';
 import Index from './pages/Index';
@@ -113,16 +113,20 @@ const App: FC = () => {
                           </Routes>
                         </Suspense>
                       </ErrorBoundary>
-                      {/* A failed overlay chunk must not blank the app. The fragment is
-                          deliberate: ErrorBoundary ignores a `null` fallback. */}
-                      <ErrorBoundary fallback={<></>}>
-                        <Suspense fallback={null}>
-                          <SetupWizard />
-                          <ActiveVoiceCallBar />
-                          <CommandPalette />
-                          <ShortcutsDialog />
-                        </Suspense>
-                      </ErrorBoundary>
+                      {/* One boundary each, so a failed overlay takes only itself down. The
+                          fragment is deliberate: a `null` fallback is ignored. */}
+                      <LazyPane fallback={<></>}>
+                        <SetupWizard />
+                      </LazyPane>
+                      <LazyPane fallback={<></>}>
+                        <ActiveVoiceCallBar />
+                      </LazyPane>
+                      <LazyPane fallback={<></>}>
+                        <CommandPalette />
+                      </LazyPane>
+                      <LazyPane fallback={<></>}>
+                        <ShortcutsDialog />
+                      </LazyPane>
                       <Toaster />
                       <Sonner />
                     </ChatNavigationProvider>

@@ -3,6 +3,8 @@ import { Component, Suspense, type ErrorInfo, type ReactNode } from 'react';
 interface Props {
   children: ReactNode;
   fallback?: ReactNode;
+  /** A caught error is cleared when this changes, e.g. on navigation. */
+  resetKey?: string;
 }
 
 interface State {
@@ -61,6 +63,12 @@ export class ErrorBoundary extends Component<Props, State> {
     return { hasError: true, error };
   }
 
+  componentDidUpdate(prevProps: Props) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, error: null });
+    }
+  }
+
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('ErrorBoundary caught:', error, info.componentStack);
     // Preserve the exception across Reload page; console logs alone disappear.
@@ -98,9 +106,9 @@ export class ErrorBoundary extends Component<Props, State> {
  * Wrap a lazy-loaded pane, so a chunk that fails to load takes down that pane
  * and not the whole page. Pass `<></>` as fallback to show nothing instead.
  */
-export function LazyPane({ children, fallback }: Props) {
+export function LazyPane({ children, fallback, resetKey }: Props) {
   return (
-    <ErrorBoundary fallback={fallback}>
+    <ErrorBoundary fallback={fallback} resetKey={resetKey}>
       <Suspense fallback={null}>{children}</Suspense>
     </ErrorBoundary>
   );

@@ -220,6 +220,7 @@ function Location() {
       </output>
       <button onClick={() => navigate('/external-sessions')}>External</button>
       <button onClick={() => navigate(returnPath)}>Chat</button>
+      <button onClick={() => navigate('/agents')}>Agents</button>
     </>
   );
 }
@@ -309,8 +310,11 @@ describe('MainLayout right sidebar owner threading', () => {
     // The sidebar outside the pane survives.
     expect(screen.getAllByRole('button', { name: 'New task' })[0]).toBeInTheDocument();
 
-    error.mockRestore();
+    // Navigating away clears the error without a reload.
     mockTasksOverviewFails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
+    await waitFor(() => expect(screen.queryByText('Failed to load page')).not.toBeInTheDocument());
+    error.mockRestore();
   });
 
   it('keeps the task draft after the creation dialog is closed', async () => {

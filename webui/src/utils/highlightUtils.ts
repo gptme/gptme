@@ -119,10 +119,6 @@ export function highlightCode(
       if (hljs.getLanguage(language)) {
         return { code: hljs.highlight(code, { language }).value, language };
       }
-
-      // A named language we don't ship stays uncoloured: auto-detection over the
-      // registered subset would colour it as some other language.
-      return { code: escapeHtml(code), language };
     }
 
     // Auto-detect language for shorter code blocks if requested
