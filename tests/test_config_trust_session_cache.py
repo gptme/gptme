@@ -388,3 +388,247 @@ def test_unsaved_approval_is_still_cached_for_the_session(
 
     assert trust_mod.check_project_trust(project, ws, interactive=True) is True
     assert trust_mod.check_project_trust(project, ws, interactive=False) is True
+
+
+def _refuse_approval_saves(monkeypatch: pytest.MonkeyPatch):
+    """Make ``_save_db`` behave like a refused rename with no lock held.
+
+    ``_publish`` then drops approvals but still writes denials in place.
+    """
+    real_save = trust_mod._save_db
+
+    def save(db, *, records_denial: bool = False) -> bool:
+        return real_save(db, records_denial=True) if records_denial else False
+
+    monkeypatch.setattr(trust_mod, "_save_db", save)
+    return real_save
+
+
+def test_unsaved_approval_survives_own_later_denial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An approval that could not be saved holds after this process saves a denial.
+
+    At startup the project config is approved but the db refuses the write.
+    Declining the pre-commit hooks next writes a denial in place, which changes
+    the db fingerprint. The project approval must not be dropped with the
+    other cached approvals, or [env]/MCP/RAG are withheld mid-session.
+    """
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo s"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo s", env={"K": "v"})
+    trust_mod._trust_db_path().parent.mkdir(parents=True, exist_ok=True)
+    trust_mod._trust_db_path().write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    _refuse_approval_saves(monkeypatch)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is True
+    assert not trust_mod.is_trusted(trust_mod.compute_project_hash(project), ws)
+
+    # The user declines something else; the denial is written in place.
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: False)
+    assert (
+        trust_mod.check_project_shell_trust("echo other", [], ws, interactive=True)
+        is False
+    )
+    assert trust_mod._is_denied(trust_mod.compute_shell_hash("echo other", []), ws)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is True
+    assert trust_mod.is_project_trusted(project, ws) is True
+
+
+def test_unsaved_approval_survives_unrelated_external_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Another process writing an unrelated entry does not drop an unsaved approval."""
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo x"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo x", env={"K": "v"})
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    real_save = _refuse_approval_saves(monkeypatch)
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is True
+
+    other = _write_project(tmp_path, "other", 'context_cmd = "echo o"\n')
+    db = trust_mod._load_db()
+    db.setdefault("workspaces", {})[trust_mod._workspace_key(other)] = {
+        "abc": {"approved": True, "at": "2026-12-23T00:00:00+00:00"}
+    }
+    real_save(db)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is True
+
+
+def test_unsaved_approval_yields_to_external_denial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An explicit denial of the same config written by another process wins."""
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo y"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo y", env={"K": "v"})
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    real_save = _refuse_approval_saves(monkeypatch)
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is True
+
+    db = trust_mod._load_db()
+    db.setdefault("workspaces", {})[trust_mod._workspace_key(ws)] = {
+        trust_mod.compute_project_hash(project): {
+            "approved": False,
+            "at": "2026-12-23T00:00:00+00:00",
+        }
+    }
+    real_save(db)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+    assert trust_mod.is_project_trusted(project, ws) is False
+
+
+def test_unsaved_approval_rejects_denial_written_while_answering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A denial written between the question and the record is not a baseline.
+
+    The baseline is the db state when the user was asked. A denial another
+    process writes while they answer is newer than the approval, so it must
+    revoke it instead of being recorded as pre-existing.
+    """
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo q"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo q", env={"K": "v"})
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    real_save = _refuse_approval_saves(monkeypatch)
+
+    def prompt_then_concurrent_denial(*args, **kwargs):
+        # Another gptme session denies the same config while the user answers.
+        _store_denial(project, ws, "2026-12-24T00:00:00+00:00", real_save)
+        return True
+
+    monkeypatch.setattr(trust_mod, "_prompt_user", prompt_then_concurrent_denial)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is False
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+    assert trust_mod.is_project_trusted(project, ws) is False
+
+
+def test_unsaved_approval_rejects_denial_written_after_the_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A denial landing between the record and the cache write is not masked.
+
+    ``_record`` reads the prior denial under the write lock, so a denial another
+    process writes after the user answers has a different stamp. Recording it
+    as the old baseline would keep the approval for the rest of the process.
+    """
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo c"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo c", env={"K": "v"})
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    real_save = _refuse_approval_saves(monkeypatch)
+    real_record = trust_mod._record
+
+    def record_then_concurrent_denial(*args, **kwargs):
+        result = real_record(*args, **kwargs)
+        # Another gptme session denies the same config before we cache the yes.
+        _store_denial(project, ws, "2026-12-24T00:00:00+00:00", real_save)
+        return result
+
+    monkeypatch.setattr(trust_mod, "_record", record_then_concurrent_denial)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is False
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+    assert trust_mod.is_project_trusted(project, ws) is False
+
+
+def _store_denial(project: ProjectConfig, ws: Path, at: str, save) -> None:
+    db = trust_mod._load_db()
+    db.setdefault("workspaces", {})[trust_mod._workspace_key(ws)] = {
+        trust_mod.compute_project_hash(project): {"approved": False, "at": at}
+    }
+    save(db, records_denial=True)
+
+
+def test_unsaved_approval_outranks_older_stored_denial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An earlier session's denial of this config is not a revocation of a new yes.
+
+    The approval could not be saved, so the old denial is still in the db. A
+    later in-place denial of something else changes the fingerprint; the sync
+    must tell the stale denial from a new one rather than drop the approval.
+    """
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo z"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo z", env={"K": "v"})
+    real_save = trust_mod._save_db
+    _store_denial(project, ws, "2026-12-01T00:00:00+00:00", real_save)
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    _refuse_approval_saves(monkeypatch)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is True
+
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: False)
+    assert (
+        trust_mod.check_project_shell_trust("echo other", [], ws, interactive=True)
+        is False
+    )
+
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is True
+    assert trust_mod.is_project_trusted(project, ws) is True
+
+
+def test_unsaved_approval_yields_to_newer_denial_over_older_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A denial written after the approval still revokes it, stale one or not."""
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo w"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo w", env={"K": "v"})
+    real_save = trust_mod._save_db
+    _store_denial(project, ws, "2026-12-01T00:00:00+00:00", real_save)
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    _refuse_approval_saves(monkeypatch)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is True
+
+    _store_denial(project, ws, "2026-12-23T23:00:00+00:00", real_save)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+    assert trust_mod.is_project_trusted(project, ws) is False
+
+
+@pytest.mark.parametrize("wipe", ["delete", "truncate"])
+def test_unsaved_approval_yields_to_a_wiped_trust_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wipe: str
+):
+    """Deleting or truncating project-trust.toml revokes an unsaved approval too.
+
+    Same reset a user does for saved approvals (see
+    ``test_external_db_delete_revokes_project_and_shell_trust``). The approval
+    is not in the db, so only the wipe itself can revoke it.
+    """
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo w"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo w", env={"K": "v"})
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    real_save = _refuse_approval_saves(monkeypatch)
+    # A db that already holds another workspace's entry, as on a real machine.
+    other = _write_project(tmp_path, "other", 'context_cmd = "echo o"\n')
+    db = trust_mod._load_db()
+    db.setdefault("workspaces", {})[trust_mod._workspace_key(other)] = {
+        "abc": {"approved": True, "at": "2026-12-23T00:00:00+00:00"}
+    }
+    real_save(db)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is True
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is True
+
+    if wipe == "delete":
+        trust_mod._trust_db_path().unlink()
+    else:
+        trust_mod._trust_db_path().write_text("", encoding="utf-8")
+
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+    assert trust_mod.is_project_trusted(project, ws) is False
