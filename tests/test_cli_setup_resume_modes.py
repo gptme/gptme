@@ -313,7 +313,7 @@ def test_noninteractive_preset_resume_keeps_boundary_without_complete(tmp_path):
 def test_resume_on_unreadable_config_names_the_file(tmp_path):
     """`gptme --resume` on a config.toml that is not valid TOML must name the
     file. Resume saves a dataclasses.replace() copy of the chat config, so the
-    load failure has to survive that copy (SuperuserLabs/bob-orbit#231)."""
+    load failure has to survive that copy."""
     ws = tmp_path / "ws"
     ws.mkdir()
     logdir = tmp_path / "logs" / "conv"
