@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from ..config import ChatConfig
     from ..logmanager import LogManager
     from .acp_session_runtime import AcpSessionRuntime
+    from .streamed_reply import StreamedReply
 
 logger = logging.getLogger(__name__)
 
@@ -204,6 +205,9 @@ class ConversationSession(BaseSession):
     # or peer wake from restarting the conversation (#5617).
     shell_wake_stopped: bool = False
     last_error: str | None = None
+    # Text of the running generation, for a stop to save. Swap it under
+    # step_lock; only the worker that set it adds chunks.
+    streamed_reply: "StreamedReply | None" = field(default=None, repr=False)
     events: list[EventType] = field(default_factory=list)
     _events_offset: int = 0  # number of events trimmed from front of list
     pending_tools: dict[str, ToolExecution] = field(default_factory=dict)

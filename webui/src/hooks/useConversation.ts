@@ -58,6 +58,7 @@ import {
 import { toastStepStartError } from '@/utils/stepErrorHandling';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
+import { markLastReplyInterrupted } from '@/lib/interruptedReply';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 
 const MAX_CONNECTED_CONVERSATIONS = 3;
@@ -793,7 +794,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               const toolName = executingTool.tooluse.tool;
               setToolComplete(conversationId, toolName, durationMs, success);
             },
-            onInterrupted: () => {
+            onInterrupted: (message) => {
               stopUnsettledRef.current = false;
               conversation$?.disconnectedGenerationPrompt.set(undefined);
               conversation$?.generationRevision.set((value) => (value ?? 0) + 1);
@@ -807,14 +808,12 @@ export function useConversation(conversationId: string, serverId?: string) {
               messageJustCompleted.current = false;
 
               showMainForLiveEvent(conversationId);
-              // Mark the last message as interrupted
-              const messages$ = conversation$?.data.log;
-              const lastMessage$ = messages$?.[messages$.length - 1];
-              if (lastMessage$?.role.get() === 'assistant') {
-                const content = lastMessage$.content.get();
-                if (!content.toLowerCase().includes('[interrupted]')) {
-                  lastMessage$.content.set(content + ' [INTERRUPTED]');
-                }
+              if (message) {
+                // The saved copy has no unfinished tool call, and the identity a reload uses.
+                const reply$ = streamingMessage({ allowComplete: true });
+                reply$?.set({ ...message, isComplete: true } as StreamingMessage);
+              } else {
+                markLastReplyInterrupted(conversation$?.data.log);
               }
             },
             onError: (error) => {

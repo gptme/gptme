@@ -1573,6 +1573,7 @@ class GptmeAgent:
             # Import chat step and lifecycle-hook helpers
             from ..chat import step as chat_step
             from ..hooks.registry import HookType, trigger_hook
+            from ..llm.partial_reply import partial_reply
             from ..llm.recovery import generation_gate, recovery_disabled
             from ..message import Message as _RuntimeMessage
 
@@ -1644,6 +1645,7 @@ class GptmeAgent:
                     # Abort the generation stream: session/cancel arrived.
                     raise _TurnCancelled
                 batch_buffer.append(token)
+                streamed.append(token)
                 now = time.monotonic()
                 # last_flush[0] is intentionally not updated on failure, so the
                 # time-based trigger stays open after a failed flush.
@@ -1670,6 +1672,8 @@ class GptmeAgent:
             step_tool_calls: dict[int, str] = {}
             # Messages yielded so far by the current step.
             step_msgs: list[Message] = []
+            # Tokens of the reply being generated, until step() yields it.
+            streamed: list[str] = []
             turn = _AcpTurn(
                 agent=self,
                 session_id=session_id,
@@ -1810,7 +1814,14 @@ class GptmeAgent:
                         return _run_steps(response_msgs, step_log, max_steps)
                 except _TurnCancelled:
                     # Keep every yielded message, including results of tools
-                    # that completed before a later tool boundary cancelled.
+                    # that completed before a later tool boundary cancelled, and
+                    # the text of a cut-off reply that the client received.
+                    # The buffer may still hold an earlier reply's unsent tokens,
+                    # ahead of this one's: then none of this reply was sent.
+                    sent = max(0, len(streamed) - len(batch_buffer))
+                    shown = "".join(streamed[:sent])
+                    if partial_msg := partial_reply(shown, "markdown"):
+                        response_msgs.append(partial_msg)
                     logger.info("ACP prompt turn cancelled: session=%s", session_id)
                     return response_msgs, "cancelled"
 
@@ -1847,6 +1858,7 @@ class GptmeAgent:
                         generation_gate(turn.raise_if_cancelled),
                     ):
                         step_msgs.clear()
+                        streamed.clear()
                         for step_msg in chat_step(
                             log=step_log,
                             stream=True,
@@ -1859,6 +1871,8 @@ class GptmeAgent:
                             logdir=log.logdir,
                             max_tokens=prompt_max_tokens,
                         ):
+                            if step_msg.role == "assistant":
+                                streamed.clear()
                             step_msgs.append(step_msg)
                             response_msgs.append(step_msg)
                             turn.completed = list(response_msgs)

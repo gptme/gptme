@@ -1440,7 +1440,7 @@ export class ApiClient {
       onToolOutput?: (toolId: string, output: string) => void;
       onToolComplete?: (toolId: string, durationMs: number, success: boolean) => void;
       onElicitPending?: (elicitation: PendingElicitation) => void;
-      onInterrupted: () => void;
+      onInterrupted: (message?: Message) => void;
       onError: (error: string) => void;
       onConfigChanged?: (config: ChatConfig, changedFields: string[]) => void;
       onConnected?: () => void;
@@ -1822,7 +1822,7 @@ export class ApiClient {
             break;
 
           case 'interrupted':
-            callbacks.onInterrupted();
+            callbacks.onInterrupted(data.message);
             break;
 
           case 'config_changed':
