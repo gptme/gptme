@@ -659,6 +659,24 @@ describe('ApiProvider mobile auto-connect', () => {
     expect(mockCheckConnection).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['a 403', { reason: 'http_error', status: 403, message: 'HTTP 403' }, 1],
+    ['a non-gptme reply', { reason: 'parse_error', message: 'Not JSON' }, 1],
+    ['a 401', { reason: 'http_error', status: 401, message: 'HTTP 401' }, 0], // token prompt
+  ] as const)('on page load %s stops the retries', async (_, failure, toasts) => {
+    setActiveServerBaseUrl('https://bob.example.com');
+    mockCheckConnection.mockImplementation(async () => {
+      lastConnectionResult$.set({ ok: false, url: 'https://bob.example.com', ...failure });
+      return false;
+    });
+
+    renderProvider();
+
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(mockCheckConnection).toHaveBeenCalledTimes(1);
+    expect(mockToastError).toHaveBeenCalledTimes(toasts);
+  });
+
   it('CORS stop toast names the tried URL and the browser origin', async () => {
     setActiveServerBaseUrl('https://bob.example.com');
 
@@ -1142,12 +1160,17 @@ describe('ApiProvider mobile auto-connect', () => {
 
 describe('ApiProvider auth code exchange', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
+    resetAutoConnectStateForTests();
     isConnected$.set(false);
     lastConnectionResult$.set(null);
     setActiveServerBaseUrl('http://127.0.0.1:5700');
     mockGetPrimaryClient.mockReturnValue(mockClient);
     mockGetClientForServer.mockReturnValue(mockClient);
+    mockGetClientForServerConfig.mockReturnValue(mockClient);
+    mockSetConnected.mockImplementation((connected: boolean) => {
+      isConnected$.set(connected);
+    });
     mockGetActiveServer.mockReturnValue(null);
     mockUseTauriServerStatus.mockReturnValue({
       isLoading: false,
@@ -1205,6 +1228,88 @@ describe('ApiProvider auth code exchange', () => {
       expect(mockSetConnected).toHaveBeenCalledWith(true);
     });
     window.history.replaceState(null, '', '/');
+  });
+
+  function renderWithAuthCode() {
+    window.history.replaceState(null, '', '/#code=test-code');
+    mockProcessConnectionFromHash.mockImplementation(async () => {
+      window.history.replaceState(null, '', '/');
+      return {
+        baseUrl: 'https://instance.example.com',
+        authToken: 'user-token',
+        useAuthToken: true,
+      };
+    });
+    return renderProvider();
+  }
+
+  function failWith(failure: Partial<ConnectionProbeResult>) {
+    return async () => {
+      lastConnectionResult$.set({
+        ok: false,
+        url: 'https://instance.example.com/api/v2/conversations?limit=1',
+        ...failure,
+      } as ConnectionProbeResult);
+      return false;
+    };
+  }
+
+  it('keeps retrying when the first probes after the exchange time out', async () => {
+    // A cloud instance that just woke. The probes are: auto-connect on mount,
+    // connect(), the handover, and then the scheduled retry that succeeds.
+    const timedOut = failWith({ reason: 'timeout', message: 'Request timed out after 3s' });
+    mockCheckConnection
+      .mockImplementationOnce(timedOut)
+      .mockImplementationOnce(timedOut)
+      .mockImplementationOnce(timedOut)
+      .mockResolvedValue(true);
+
+    renderWithAuthCode();
+
+    await waitFor(() => expect(mockSetConnected).toHaveBeenCalledWith(true), { timeout: 5000 });
+    expect(mockCheckConnection).toHaveBeenCalledTimes(4);
+    // connect() itself probed, with the exchanged token
+    expect(mockGetClientForServerConfig).toHaveBeenCalledWith(
+      'server-1',
+      expect.objectContaining({ authToken: 'user-token' })
+    );
+    expect(mockToastError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['403', { reason: 'http_error', status: 403, message: 'HTTP 403' }, '403 Forbidden'],
+    ['a non-gptme server', { reason: 'parse_error', message: 'Not JSON' }, 'really a gptme server'],
+  ] as const)(
+    'reports %s after the exchange at once, without retrying',
+    async (_, failure, text) => {
+      mockCheckConnection.mockImplementation(failWith(failure));
+
+      renderWithAuthCode();
+
+      await waitFor(() => expect(mockToastError).toHaveBeenCalled());
+      const probes = mockCheckConnection.mock.calls.length;
+      // Past the would-be first retry (INITIAL_RETRY_DELAY = 1000ms)
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      expect(mockCheckConnection).toHaveBeenCalledTimes(probes);
+      expect(mockToastError).toHaveBeenCalledTimes(1);
+      expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining(text));
+    }
+  );
+
+  it('stops retrying and says why when the instance wakes up and answers 403', async () => {
+    const timedOut = failWith({ reason: 'timeout', message: 'Request timed out after 3s' });
+    mockCheckConnection
+      .mockImplementationOnce(timedOut)
+      .mockImplementationOnce(timedOut)
+      .mockImplementation(failWith({ reason: 'http_error', status: 403, message: 'HTTP 403' }));
+
+    renderWithAuthCode();
+
+    await waitFor(() => expect(mockToastError).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(mockCheckConnection).toHaveBeenCalledTimes(3);
+    expect(mockToastError).toHaveBeenCalledTimes(1);
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('403 Forbidden'));
   });
 });
 

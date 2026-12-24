@@ -1,4 +1,4 @@
-import type { IApiClient } from '@/utils/api';
+import type { ConnectionProbeResult, IApiClient } from '@/utils/api';
 import {
   getConnectionConfigFromSources,
   processConnectionFromHash,
@@ -149,6 +149,25 @@ export function shouldSkipHostedLoopbackAutoConnect(
   }
 }
 
+/** The server answered (or the browser refused), so the same probe fails again. */
+const isPermanentFailure = (probe: ConnectionProbeResult | null): boolean =>
+  !!probe &&
+  !probe.ok &&
+  (probe.reason === 'cors' ||
+    probe.reason === 'parse_error' ||
+    probe.status === 401 ||
+    probe.status === 403);
+
+const probeFailureMessage = (probe: ConnectionProbeResult | null): string => {
+  const message = 'Could not connect to gptme instance.';
+  if (!probe || probe.ok) return message;
+  if (probe.reason === 'http_error' && probe.status === 403) {
+    return `${message} Tried ${probe.url}. Server returned 403 Forbidden — check auth token / permissions.`;
+  }
+  const hint = probe.reason === 'parse_error' ? ' — is this URL really a gptme server?' : '';
+  return `${message} Tried ${probe.url}. ${probe.message}${hint}`;
+};
+
 const stopAutoConnect = () => {
   // Invalidate any in-flight probe: if it resolves later it must not set state
   // or clear a retry timer that a newer attempt scheduled.
@@ -221,7 +240,7 @@ export function ApiProvider({
     async (
       config?: Partial<ConnectionConfig>,
       serverId?: string,
-      options?: { suppressErrorToast?: boolean }
+      options?: { suppressErrorToast?: boolean; onTransientFailure?: () => void }
     ) => {
       stopAutoConnect();
 
@@ -364,7 +383,9 @@ export function ApiProvider({
             errorMessage += ' Error: ' + error.message;
           }
         }
-        if (!options?.suppressErrorToast) {
+        if (options?.onTransientFailure && !isPermanentFailure(probe)) {
+          options.onTransientFailure();
+        } else if (!options?.suppressErrorToast) {
           toast.error(errorMessage);
         }
         throw error;
@@ -498,19 +519,7 @@ export function ApiProvider({
       // scheduled retries silent, and report before classifying permanent errors
       // so every manual failure produces exactly one toast.
       if (probe.isManualRetry) {
-        let message = 'Could not connect to gptme instance.';
-        if (lastResult && !lastResult.ok) {
-          message += ` Tried ${lastResult.url}.`;
-          if (lastResult.reason === 'http_error' && lastResult.status === 403) {
-            message += ' Server returned 403 Forbidden — check auth token / permissions.';
-          } else {
-            message += ` ${lastResult.message}`;
-            if (lastResult.reason === 'parse_error') {
-              message += ' — is this URL really a gptme server?';
-            }
-          }
-        }
-        toast.error(message);
+        toast.error(probeFailureMessage(lastResult));
       }
       if (lastResult && !lastResult.ok && lastResult.reason === 'cors') {
         console.log('[ApiContext] CORS/PNA failure — stopping auto-connect (use manual reconnect)');
@@ -529,14 +538,19 @@ export function ApiProvider({
         return;
       }
       // A 401 means the server is up and asking for a token. Retrying the same
-      // unauthenticated probe will never recover; the user has to paste it.
-      if (lastResult && !lastResult.ok && lastResult.status === 401) {
-        console.log('[ApiContext] 401 — stopping auto-connect (token required)');
+      // unauthenticated probe will never recover; the user has to paste it. A 403
+      // or a reply that isn't from gptme won't recover by itself either.
+      if (lastResult && !lastResult.ok && isPermanentFailure(lastResult)) {
+        console.log('[ApiContext] Permanent failure — stopping auto-connect:', lastResult.message);
         stopAutoConnect();
-        if (!isInitialAttempt && !probe.isManualRetry) {
+        // The page asks for the token after a 401 on load; anything else needs a word.
+        const promptsForToken = isInitialAttempt && lastResult.status === 401;
+        if (!promptsForToken && !probe.isManualRetry) {
           toast.error(
-            lastResult.message ||
-              'Server is running but requires a bearer token. Paste it in settings.'
+            lastResult.status === 401
+              ? lastResult.message ||
+                  'Server is running but requires a bearer token. Paste it in settings.'
+              : probeFailureMessage(lastResult)
           );
         }
         return;
@@ -609,17 +623,9 @@ export function ApiProvider({
       console.log('[ApiContext] Auth code detected, starting exchange...');
       setIsExchangingAuthCode(true);
 
+      let config: ConnectionConfig;
       try {
-        const config = await processConnectionFromHash(currentHash);
-        console.log('[ApiContext] Auth code exchange successful, connecting');
-        // The exchange is the only step the UI must block on: once the token is
-        // registered, the chat shell can render while the connection probe runs
-        // in the background (isConnecting$/isConnected$ drive the indicators).
-        // Keeping the bootstrap gate up through connect() holds a blank
-        // "signing in" screen for the full probe round-trips — or many seconds
-        // against a waking instance.
-        setIsExchangingAuthCode(false);
-        await connect(config);
+        config = await processConnectionFromHash(currentHash);
       } catch (error) {
         console.error('[ApiContext] Auth code exchange failed:', error);
         const message =
@@ -627,8 +633,26 @@ export function ApiProvider({
             ? error.message
             : 'Failed to authenticate. The link may have expired.';
         toast.error(message);
+        return;
       } finally {
+        // The exchange is the only step the UI must block on: once the token is
+        // registered, the chat shell can render while the connection probe runs
+        // in the background (isConnecting$/isConnected$ drive the indicators).
+        // Keeping the bootstrap gate up through connect() holds a blank
+        // "signing in" screen for the full probe round-trips — or many seconds
+        // against a waking instance.
         setIsExchangingAuthCode(false);
+      }
+
+      console.log('[ApiContext] Auth code exchange successful, connecting');
+      try {
+        // A cloud instance that just woke can take longer than the probe timeout,
+        // and connect() cancelled the auto-connect loop, so nothing would retry.
+        await connect(config, undefined, {
+          onTransientFailure: () => void restartAutoConnect(),
+        });
+      } catch {
+        // connect() has reported it, or the loop above is retrying.
       }
     };
 
