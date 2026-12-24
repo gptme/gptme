@@ -648,18 +648,26 @@ def _model_override_blocking_repair() -> str | None:
 
 
 def _gh_has_login(gh_path: str) -> bool:
-    """Whether gh has a stored login or token. Local only, no network call."""
-    try:
-        result = subprocess.run(
-            [gh_path, "auth", "token"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return True  # can't tell; don't report a missing login
-    return result.returncode == 0
+    """Whether gh has a stored login or token. Local only, no network call.
+
+    ``gh auth token`` only exists since gh 2.17 and asks for github.com, so a
+    nonzero exit is checked again with ``gh auth status`` (an older gh, or a
+    login for a GitHub Enterprise host only).
+    """
+    for args in (["auth", "token"], ["auth", "status"]):
+        try:
+            result = subprocess.run(
+                [gh_path, *args],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return True  # can't tell; don't report a missing login
+        if result.returncode == 0:
+            return True
+    return False
 
 
 def _check_tools(verbose: bool = False) -> list[CheckResult]:

@@ -349,6 +349,10 @@ def test_tool_allowlist_setting_relative_and_invalid_values(client, monkeypatch)
         for setting, expected in [
             ("+read", defaults | {"read"}),
             ("-shell", defaults - {"shell"}),
+            (
+                "-shell,-save",
+                defaults - {"shell", "save"},
+            ),  # every entry carries the "-"
             ("+read,-shell", defaults),  # invalid: falls back like the CLI
             ("read-only,shell", defaults),
             ("+read-only", defaults),
