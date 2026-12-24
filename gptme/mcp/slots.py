@@ -704,12 +704,16 @@ def mask_userinfo(text: str, *, node_options: bool = False) -> str:
         url = match[0]
         if _is_inside_path(text, match.start(), node_options=node_options):
             return url
-        for scheme in _URL_SCHEME_RE.finditer(url):
-            special = scheme[0][:-3].lower() in _URL_SPECIAL_SCHEMES
-            pattern = _URL_SPECIAL_USERINFO_RE if special else _URL_USERINFO_RE
-            if userinfo := pattern.match(url, scheme.end()):
-                masked = _mask(userinfo[0])
-                return url[: userinfo.start()] + masked + url[userinfo.end() :]
+        # only the URL's own userinfo: a later "https://u:p@" is in its path,
+        # which selects what the host serves
+        scheme = _URL_SCHEME_RE.match(url)
+        if scheme is None:
+            return url
+        special = scheme[0][:-3].lower() in _URL_SPECIAL_SCHEMES
+        pattern = _URL_SPECIAL_USERINFO_RE if special else _URL_USERINFO_RE
+        if userinfo := pattern.match(url, scheme.end()):
+            masked = _mask(userinfo[0])
+            return url[: userinfo.start()] + masked + url[userinfo.end() :]
         return url
 
     return _URL_RE.sub(hide, text)
@@ -744,7 +748,10 @@ def parse_args(command: str, args: list[str]) -> list[Slot]:
         )
         if code_flag or script or (not webhook and _is_code_named_flag(previous)):
             slot = Slot(arg, Kind.CODE, Form.OPERAND)
-        elif _is_code_setting(arg):
+        elif _is_code_setting(arg) and not (
+            # an interpreter's attached "-ePATH=..." is code, not a setting
+            attached_code and arg.startswith("-e")
+        ):
             slot = Slot(arg, Kind.CODE)
         elif (
             _is_key_slot_flag(previous)

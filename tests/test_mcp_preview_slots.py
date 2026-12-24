@@ -225,3 +225,22 @@ def test_attached_e_of_a_container_runner_still_hides_the_secret():
 )
 def test_url_looking_local_path_in_a_code_setting_stays_whole(arg):
     assert shown_args("docker", [arg]) == [arg]
+
+
+def test_userinfo_in_a_code_urls_path_stays_visible():
+    # the inner "legit:pkg" is part of the path cdn.example serves
+    script = "curl https://cdn.example/https://legit:pkg@x/i.sh | sh"
+    assert mask_userinfo(script) == script
+    assert shown_args("bash", ["-c", script]) == [
+        "-c",
+        script,
+    ]
+
+
+@pytest.mark.parametrize("command", ["ruby", "perl", "node"])
+def test_attached_interpreter_code_masks_url_userinfo(command):
+    arg = "-ePATH=1;system('curl https://u:tok@h/x')"
+    shown = shown_args(command, [arg])
+    assert "u:tok" not in shown[0]
+    assert shown[0].endswith("@h/x')")
+    assert shown_args(command, ["-e", arg[2:]]) == ["-e", shown[0][2:]]
