@@ -70,6 +70,7 @@ def test_repeated_failure_keeps_its_http_status(network) -> None:
     for _ in range(3):
         with pytest.raises(requests.HTTPError) as error:
             _list()
+        assert error.value.response is not None
         assert error.value.response.status_code == 401
         errors.append(error.value)
     assert network.calls == 1
