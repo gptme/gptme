@@ -4247,7 +4247,15 @@ def _shorten_stdout(
     tokens: list[int] = []
     # Resolved lazily on first use, reused by tokenizer + savings-recording paths.
     model_name: str | None = None
-    if pre_tokens is not None and post_tokens is not None:
+    # Every UTF-8 codepoint encodes to at most 4 bytes (and each BPE token is
+    # at least 1 byte), so len(stdout) * 4 <= budget guarantees no token
+    # truncation without invoking tiktoken.
+    skip_token_check = (
+        pre_tokens is not None
+        and post_tokens is not None
+        and len(stdout) * 4 <= pre_tokens + post_tokens
+    )
+    if pre_tokens is not None and post_tokens is not None and not skip_token_check:
         from ..llm.models import get_default_model  # fmt: skip
 
         model = get_default_model()
@@ -4346,7 +4354,7 @@ def _shorten_stdout(
 
     # check that if pre_tokens is set, so is post_tokens, and vice versa
     assert (pre_tokens is None) == (post_tokens is None)
-    if pre_tokens is not None and post_tokens is not None:
+    if pre_tokens is not None and post_tokens is not None and not skip_token_check:
         if not will_truncate_by_tokens and tokenizer is None:
             # tokenizer may still be unavailable (char-based estimate used above);
             # try once more for a precise check before deciding not to truncate.
@@ -4387,7 +4395,9 @@ def _shorten_stdout(
         record_context_savings(
             logdir=logdir,
             source="shell",
-            original_tokens=len_tokens(stdout, model_name),
+            original_tokens=(
+                len(tokens) if tokenizer is not None else len_tokens(stdout, model_name)
+            ),
             kept_tokens=len_tokens(result, model_name),
             command_info=cmd,
             saved_path=saved_path,

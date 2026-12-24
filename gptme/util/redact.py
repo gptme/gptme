@@ -566,6 +566,44 @@ def _redact_live_literals(
     return "".join(parts), True
 
 
+# Fast C-level substring pre-scans for redact_secret_values_from_output:
+# every line-leading assignment, mid-line secret pair/header, vendor literal,
+# JWT, or URL userinfo password contains at least one of these fixed tokens.
+# Using str.__contains__ (C memchr/two-way search) avoids a 25-branch
+# case-insensitive regex scanning every character of multi-MiB logs.
+_OUTPUT_NAME_STEMS = ("key", "token", "secret", "passw", "credential")
+_OUTPUT_LITERAL_TOKENS = (
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "sk-",
+    "xox",
+    "AKIA",
+    "ASIA",
+    "glpat-",
+    "AIza",
+    "ya29.",
+    "npm_",
+    "dckr_pat_",
+    "k_live_",
+    "k_test_",
+    "pplx-",
+    "eyJ",
+    "://",
+)
+
+
+def _has_output_redact_candidate(text: str) -> bool:
+    """Return True if *text* might contain any redactable secret or URL password."""
+    if any(token in text for token in _OUTPUT_LITERAL_TOKENS):
+        return True
+    lower = text.lower()
+    return any(stem in lower for stem in _OUTPUT_NAME_STEMS)
+
+
 def redact_secret_values_from_output(
     content: str, *, live_literals: list[str] | None = None
 ) -> tuple[str, int]:
@@ -593,9 +631,16 @@ def redact_secret_values_from_output(
     # pass runs at all; most outputs contain no live value.
     if not any(literal in content for literal in literals):
         literals = []
+    # Fast path: if no live literal and no candidate secret/URL token appears
+    # anywhere in the output, nothing can match.
+    if not literals and not _has_output_redact_candidate(content):
+        return content, 0
     redacted = 0
     out: list[str] = []
     for line in content.splitlines(keepends=True):
+        if not literals and not _has_output_redact_candidate(line):
+            out.append(line)
+            continue
         body = line.rstrip("\r\n")
         ending = line[len(body) :]
         match = _ENV_ASSIGN_RE.search(body) or _COLON_ASSIGN_RE.search(body)
