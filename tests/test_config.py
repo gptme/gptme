@@ -4842,3 +4842,19 @@ def test_malformed_mcp_flag_helper_still_disables_a_null_flag(tmp_path, caplog):
         _disable_malformed_mcp_flags(mcp, tmp_path / "config.toml")
     assert mcp == {"enabled": False, "auto_start": False}
     assert "must be true or false" in caplog.text
+
+
+def test_rejected_mcp_override_still_disables_the_server(tmp_path: Path) -> None:
+    """A wrong-typed field must not undo ``enabled = false`` beside it."""
+    main = tmp_path / "config.toml"
+    main.write_text(
+        '[mcp]\nenabled = true\n\n[[mcp.servers]]\nname = "a"\ncommand = "true"\n'
+    )
+    main.with_name("config.local.toml").write_text(
+        '[[mcp.servers]]\nname = "a"\nenabled = false\nargs = 1\n'
+    )
+
+    (server,) = load_user_config(str(main)).mcp.servers
+
+    assert server.enabled is False
+    assert server.args == []
