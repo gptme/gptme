@@ -1008,6 +1008,19 @@ class TestScoutHardening:
         f.write_bytes(b"a" * 50 + b"\x00" + b"b" * (CONTENT_SIZE_WARN_THRESHOLD * 2))
         assert _safe_read(f.resolve(), tmp_path) is None
 
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    def test_safe_read_rejects_bad_byte_inside_normalized_window(self, tmp_path):
+        """CRLF folding shrinks the text, so the window check must run after it.
+
+        Regression for #6918 (greptile P2): 40k CRLF pairs decode to 120k
+        characters (>= threshold) but normalize to 80k, so the invalid byte
+        lands inside the first CONTENT_SIZE_WARN_THRESHOLD characters that
+        would be returned and the file must be rejected, not silently cut.
+        """
+        f = tmp_path / "crlf.txt"
+        f.write_bytes(b"a\r\n" * 40_000 + b"\xff")
+        assert _safe_read(f.resolve(), tmp_path) is None
+
     def test_get_workspace_files_skips_symlinked_parent_dir(self, tmp_path):
         """A tracked path whose parent dir became a link to an ignored dir is not discovered."""
         subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)

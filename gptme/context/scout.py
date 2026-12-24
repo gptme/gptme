@@ -390,17 +390,23 @@ def _safe_read(
             fd = -1
             raw = fh.read(max_bytes)
         decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
+        bad_byte = False
         try:
             text = decoder.decode(raw, final=len(raw) < max_bytes)
         except UnicodeDecodeError as e:
+            bad_byte = True
+            text = raw[: e.start].decode("utf-8")
+        # Match the previous text-mode read: universal newlines. Normalize
+        # before the window check and the truncation, because CRLF/CR folding
+        # shrinks the text: checking the pre-normalization length would accept
+        # a bad byte that lands inside the normalized window we return, and the
+        # file would be silently truncated at the corruption point.
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if bad_byte and len(text) < CONTENT_SIZE_WARN_THRESHOLD:
             # Only the returned window decides rejection: keep the valid
             # prefix and reject only if the bad byte falls inside it.
-            text = raw[: e.start].decode("utf-8")
-            if len(text) < CONTENT_SIZE_WARN_THRESHOLD:
-                logger.debug("context-scout: skipping non-UTF-8 file: %s", path)
-                return None
-        # Match the previous text-mode read: universal newlines.
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
+            logger.debug("context-scout: skipping non-UTF-8 file: %s", path)
+            return None
         text = text[:CONTENT_SIZE_WARN_THRESHOLD]
         if "\x00" in text:
             logger.debug("context-scout: skipping binary file (NUL bytes): %s", path)
