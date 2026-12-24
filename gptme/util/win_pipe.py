@@ -61,7 +61,7 @@ def _peek_windows_pipe(fd: int) -> int | None:  # pragma: no cover - Windows onl
     return int(available.value) if ok else None
 
 
-def _taskkill_path() -> str:
+def taskkill_path() -> str:
     """Return the system ``taskkill.exe``, never one found through the cwd.
 
     Windows resolves a bare ``taskkill`` from the current directory first, and
@@ -150,7 +150,7 @@ def kill_process_tree(process: subprocess.Popen) -> None:
             pass
     try:
         subprocess.run(
-            [_taskkill_path(), "/F", "/T", "/PID", str(process.pid)],
+            [taskkill_path(), "/F", "/T", "/PID", str(process.pid)],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,

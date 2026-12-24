@@ -75,7 +75,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
@@ -1986,8 +1986,16 @@ class ShellSession:
             trim_blank_lines("".join(stderr)),
         )
 
-    def _abort_timed_out_list(self, protected: dict[int, int | None] | None) -> None:
-        """Discard pending Bash control flow, keeping earlier jobs alive."""
+    def _abort_timed_out_list(
+        self,
+        protected: dict[int, int | None] | None,
+        stderr: list[str] | None = None,
+    ) -> None:
+        """Discard pending Bash control flow, keeping earlier jobs alive.
+
+        If the replacement shell cannot start and ``stderr`` is given, that is
+        noted there so the timed-out command's output is still returned.
+        """
         with self._lifecycle_lock:
             if self._closed:
                 return
@@ -2009,7 +2017,10 @@ class ShellSession:
             # Reap and record the old group before SESSION_END can see the
             # dead leader. Setup commands must still run outside this lock.
             self._retire_process(preserve_jobs=True)
-        self._start_replacement()
+        if stderr is None:
+            self._start_replacement()  # no output to keep: let failures raise
+        elif not self._try_restart(self._start_replacement, stderr):
+            return
         if self._closed:
             return
         self._queue_restart_notice(
@@ -2056,7 +2067,7 @@ class ShellSession:
                             # Stop Bash *before* terminating the child it is
                             # waiting on. Otherwise the next statement can run
                             # while descendant cleanup is still in progress.
-                            self._abort_timed_out_list(protected_pids)
+                            self._abort_timed_out_list(protected_pids, stderr)
                             return (
                                 -124,
                                 trim_blank_lines("".join(stdout)),
@@ -2185,7 +2196,13 @@ class ShellSession:
                                     trim_blank_lines("".join(stderr)),
                                 )
                             restored = self._has_state_snapshot()
-                            self.restart()
+                            if not self._try_restart(self.restart, stderr):
+                                # Keep the output the command already produced.
+                                return (
+                                    -1,
+                                    trim_blank_lines("".join(stdout)),
+                                    trim_blank_lines("".join(stderr)),
+                                )
                             if restored:
                                 note = (
                                     "cwd and exported variables were restored "
@@ -2434,10 +2451,16 @@ class ShellSession:
     ) -> bool:
         """Restart the shell. If that fails, note it in ``stderr``, so the output
         and exit code of the command that already ran are still returned."""
+        return self._try_restart(
+            lambda: self._restart_after_death(status, when), stderr
+        )
+
+    def _try_restart(self, restart: Callable[[], None], stderr: list[str]) -> bool:
+        """Run ``restart``; on failure note it in ``stderr`` and return False."""
         try:
-            self._restart_after_death(status, when)
+            restart()
         except (OSError, RuntimeError) as e:
-            if self._starting:
+            if getattr(self, "_starting", False):
                 raise  # this shell never started: there is no command to keep
             stderr.append(f"\n[gptme] A fresh shell could not be started: {e}\n")
             return False
@@ -2522,11 +2545,25 @@ class ShellSession:
                 and drain_budget > 0
                 and time.monotonic() < drain_deadline
             ):
-                drain_rlist = _wait_readable([drain_fd], 0.1)
-                if not drain_rlist:
+                if _is_windows:
+                    # No select.poll on Windows, and pipes may still be
+                    # blocking (Python < 3.12): read only a pipe that has
+                    # bytes ready or is closed (None, so the read sees EOF).
+                    ready = pipe_bytes_available(drain_fd) != 0
+                    if not ready:
+                        time.sleep(0.1)
+                else:
+                    ready = bool(_wait_readable([drain_fd], 0.1))
+                if not ready:
                     drain_empty_count += 1
                     continue
-                drain_raw = os.read(drain_fd, min(2**16, drain_budget))
+                try:
+                    drain_raw = os.read(drain_fd, min(2**16, drain_budget))
+                except BlockingIOError:
+                    drain_empty_count += 1
+                    continue
+                except OSError:
+                    break  # broken pipe: nothing more to drain from it
                 if not drain_raw:
                     drain_empty_count += 1
                     continue

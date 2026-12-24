@@ -407,7 +407,9 @@ def test_windows_timeout_cleanup_failure_is_not_silenced(
     assert "Error executing hook" in caplog.text
 
 
-def test_windows_timeout_kills_and_drains_process(tmp_path, caplog):
+def test_windows_timeout_kills_and_drains_process(tmp_path, caplog, monkeypatch):
+    # A bare ``taskkill`` would be resolved from the cwd (the user's repo) first.
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
     register_script_hooks(
         [ScriptHookConfig(event="session.end", command="sleep forever")],
         tmp_path,
@@ -433,8 +435,11 @@ def test_windows_timeout_kills_and_drains_process(tmp_path, caplog):
     kwargs = popen.call_args.kwargs
     assert kwargs["start_new_session"] is False
     assert kwargs["creationflags"] == 0x00000200
+    run.assert_called_once()
+    argv = run.call_args.args[0]
+    assert argv[0].replace("\\", "/") == "C:/Windows/System32/taskkill.exe"
     run.assert_called_once_with(
-        ["taskkill", "/F", "/T", "/PID", "202"],
+        [argv[0], "/F", "/T", "/PID", "202"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
