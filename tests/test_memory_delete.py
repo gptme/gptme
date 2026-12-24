@@ -75,6 +75,12 @@ def test_delete_refuses_a_name_in_two_roots(roots):
     result = run("delete", "note", "--yes")
     assert result.exit_code == 1
     assert all(str(p) in result.output and p.exists() for p in paths)
+    # Both roots have the scope "explicit", so it does not tell them apart.
+    assert run("delete", "note", "--scope", "explicit", "--yes").exit_code == 1
+    assert all(p.exists() for p in paths)
+    # The path from the error does.
+    assert run("delete", str(paths[1]), "--yes").exit_code == 0
+    assert [p.exists() for p in paths] == [True, False]
 
 
 def test_delete_refuses_a_name_in_two_files_of_one_root(roots):

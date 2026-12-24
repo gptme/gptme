@@ -612,24 +612,26 @@ class MemoryStore:
 
         Unlike :meth:`get`, a name that only shares its slug with an entry does
         not match ("C# tips" is not "C++ tips"), and a name that several files
-        use is refused: ``scope`` or the file name tells them apart.
+        use is refused. The path of the file always works as ``name``.
         """
+        if scope is not None:
+            self.root(scope)  # an unknown scope is an error, not "not found"
         wanted = name.strip()
         found: list[MemoryEntry] = []
-        for root in self.roots if scope is None else [self.root(scope)]:
-            for e in self._entries_from_roots([root], deduplicate=False):
-                source = str(e.metadata.get("source_name") or "")
-                if (
-                    wanted == e.name
-                    or (e.path is not None and wanted == e.path.stem)
-                    or (wanted and wanted.casefold() == source.casefold())
-                ):
-                    found.append(e)
+        roots = [r for r in self.roots if scope in (None, r.scope)]
+        for e in self._entries_from_roots(roots, deduplicate=False):
+            source = str(e.metadata.get("source_name") or "")
+            if (
+                wanted == e.name
+                or (e.path is not None and wanted in (e.path.stem, str(e.path)))
+                or (wanted and wanted.casefold() == source.casefold())
+            ):
+                found.append(e)
         if len(found) > 1:
             where = ", ".join(f"{e.path} ({e.scope})" for e in found)
             raise ValueError(
-                f"{name!r} names {len(found)} memories, choose one by scope or "
-                f"file name: {where}"
+                f"{name!r} names {len(found)} memories, "
+                f"pass the path of one instead: {where}"
             )
         if not found:
             similar = self.get(name, scope=scope)
