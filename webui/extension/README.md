@@ -40,6 +40,8 @@ token at each start; set the variable to keep one token.
   characters) go with your next question, once. Without the button, nothing but
   selected text leaves the page.
 - A tool call waits for your **Run** or **Skip**.
+- Answers are formatted as in the web UI. An image from another site loads only when you
+  click it.
 - Closing the panel doesn't stop an answer. Open it again to see the rest.
 
 Neither works on the browser's own pages, in the Chrome Web Store and in PDFs, because

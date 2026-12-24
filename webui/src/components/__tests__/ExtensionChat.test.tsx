@@ -250,7 +250,7 @@ it('holds the composer if the worker dies while a reply is streaming', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
 
   await worker({ type: 'TOKEN', token: 'Hel' });
-  await worker({ type: 'TOKEN', token: 'lo' });
+  await worker({ type: 'TOKEN', token: 'lo there' });
   expect(screen.getByText(/Hello/)).toBeInTheDocument();
   expect(screen.getByRole('textbox')).toBeDisabled();
 
@@ -263,7 +263,7 @@ it('holds the composer if the worker dies while a reply is streaming', async () 
   expect(screen.getByRole('textbox')).toBeDisabled();
 
   await worker({ type: 'SNAPSHOT', pendingTools: [], generating: false });
-  expect(screen.getByText('Hello')).toBeInTheDocument();
+  expect(screen.getByText('Hello there')).toBeInTheDocument();
   expect(screen.getByRole('textbox')).toBeEnabled();
 });
 
@@ -388,7 +388,7 @@ it('does not let a slow log reload overwrite a stream that resumed', async () =>
 
   // The server picks up again before the saved log arrives.
   await worker({ type: 'GENERATING' });
-  await worker({ type: 'TOKEN', token: 'More' });
+  await worker({ type: 'TOKEN', token: 'More text' });
   await act(async () =>
     releaseLog({ ok: true, conversation: { id: 'c', log: [{ role: 'user', content: 'old log' }] } })
   );
@@ -1124,5 +1124,57 @@ describe('first use', () => {
     await worker({ type: 'STEP_COMPLETE' });
     await act(async () => jest.advanceTimersByTimeAsync(0));
     expect(pings()).toBe(before + 1);
+  });
+});
+
+describe('Markdown', () => {
+  const reply = async (content: string) => {
+    await worker({ type: 'REPLY', content });
+    await worker({ type: 'STEP_COMPLETE' });
+  };
+  beforeEach(async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('**mine** stays as typed');
+  });
+
+  it('renders an answer while it streams and when it is done', async () => {
+    expect(screen.getByText('**mine** stays as typed')).toBeInTheDocument();
+    await worker({ type: 'TOKEN', token: 'It is **bo' });
+    await worker({ type: 'TOKEN', token: 'ld** and more' });
+    expect(screen.getByText('bold').tagName).toBe('STRONG');
+
+    const content =
+      'It is **bold**\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```python\nx = 1\ny = 2\nz = 3\n```\n';
+    await reply(content);
+    expect(screen.getByText('bold').tagName).toBe('STRONG');
+    expect(screen.getByRole('table')).toHaveTextContent('1');
+    expect(document.querySelector('pre code')).toHaveTextContent('x = 1 y = 2 z = 3');
+    expect(document.body).not.toHaveTextContent('```');
+  });
+
+  it('starts over when a nested fence rewrites the opening line', async () => {
+    await worker({ type: 'TOKEN', token: '```markdown\nbefore\n' });
+    await worker({ type: 'TOKEN', token: '```python\nx = 1\n```\nafter\n' });
+    await worker({ type: 'TOKEN', token: '```\nthe end of it' });
+    expect(document.querySelectorAll('pre')).toHaveLength(1);
+    expect(document.querySelector('pre')).toHaveTextContent('before ```python x = 1 ``` after');
+  });
+
+  it('shows HTML as code, without the live preview of the web UI', async () => {
+    const html = '<script>alert(1)</script>\n<b>x</b>\n<i>y</i>';
+    await reply('```html\n' + html + '\n```\n');
+    expect(document.querySelector('pre code')).toHaveTextContent('<b>x</b>');
+    expect(document.querySelector('iframe, script, pre b')).toBeNull();
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+  });
+
+  it('loads no remote image and runs no script from an answer', async () => {
+    await reply(
+      '![x](https://evil.example/?d=1) [go](javascript:alert(1)) <img src=x onerror=alert(1)>'
+    );
+    expect(document.querySelector('img')).toBeNull();
+    expect(screen.getByRole('button', { name: /remote image from evil/ })).toBeInTheDocument();
+    expect(screen.getByText('go')).not.toHaveAttribute('href');
   });
 });
