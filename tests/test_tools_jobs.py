@@ -1086,3 +1086,27 @@ def test_ps_ppid_reads_the_parent_from_ps():
         pytest.skip("ps here does not support `-o ppid= -p PID`")
     assert _ps_ppid(os.getpid()) == os.getppid()
     assert _ps_ppid(2**22 + 12345) is None  # no such process
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        # An expansion holding whitespace between literal runs makes two words.
+        ('X=; Y=" "; ${X}env${Y}kill 2', True),
+        ("${X}env${Y}kill 2", True),
+        ("${X}env${Y}echo 2", False),
+        ("echo ${X}env${Y}kill 2", False),
+        # An empty expansion in an option word decides whether it takes a value.
+        ("sudo -u$X root kill 2", True),
+        ("env -u$X FOO kill 2", True),
+        ("timeout -s$X KILL 5 kill 2", True),
+        ("sudo -u$X root echo kill 2", False),
+        ("sudo -u$X root kill 3", False),
+        ("sudo -uroot kill 2", True),
+    ],
+)
+def test_expansions_in_command_words_and_wrapper_options(script, refused):
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        assert (find_self_kill(script) is not None) is refused

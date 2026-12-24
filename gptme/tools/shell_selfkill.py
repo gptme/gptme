@@ -382,6 +382,10 @@ class _Word(str):
     # True when the word holds an expansion (`$X`, `$(...)`): bash may split it
     # into no word, an option, or several words at run time.
     unresolved: bool = False
+    # The literal runs between unquoted expansions, when there are two or more:
+    # an expansion holding whitespace between them (`${X}env${Y}kill` with
+    # `Y=' '`) makes them consecutive words.
+    pieces: tuple[str, ...] = ()
 
 
 def _spellings(word: str) -> tuple[str, ...]:
@@ -689,13 +693,13 @@ def _peel_wrappers(
             done.setdefault((tuple(current), parsers), seen)
             continue
         for wrapper in names:
-            rest, options = _skip_wrapper_options(wrapper, current[1:])
-            nxt = [*seen, (current[0], wrapper, options)]
-            key = (tuple(rest), _wrapper_parsers(nxt), 0)
-            if key in seen_states:
-                continue
-            seen_states.add(key)
-            pending.append((rest, nxt))
+            for rest, options in _skip_wrapper_options(wrapper, current[1:]):
+                nxt = [*seen, (current[0], wrapper, options)]
+                key = (tuple(rest), _wrapper_parsers(nxt), 0)
+                if key in seen_states:
+                    continue
+                seen_states.add(key)
+                pending.append((rest, nxt))
     return [(list(rem), seen) for (rem, _), seen in done.items()]
 
 
@@ -719,39 +723,63 @@ def _wrapper_parsers(
 
 def _skip_wrapper_options(
     wrapper: str, words: list[str]
-) -> tuple[list[str], list[str]]:
-    """``words`` after ``wrapper``'s options, and the options it consumed."""
+) -> list[tuple[list[str], list[str]]]:
+    """Each reading of ``words`` after ``wrapper``'s options, as ``(rest, the
+    options it consumed)``.
+
+    An option word with an expansion in it has two readings when the expansion
+    decides whether the option takes the next word: ``sudo -u$X root kill 2``
+    with ``X`` empty is ``sudo -u root kill 2``, and ``root`` is the value.
+    """
     valued = _WRAPPERS[wrapper]
-    options: list[str] = []
-    while words and (words[0].startswith("-") or "=" in words[0]):
-        option = words[0]
-        options.append(option)
-        takes_value = _takes_next_word(option, valued)
-        words = words[1:]
-        if wrapper == "env":
-            is_split, attached = _env_split_string(option)
-            if is_split:
-                if attached is None and words:
-                    attached, words = words[0], words[1:]
-                # The value is a command line: it replaces the option, and
-                # its words come before whatever followed.
-                # Only the words that hold an expansion are unresolved: in
-                # `env -S 'kill --signal 1 ${PID}'` the literal `--signal`
-                # and `1` stay literal. An outer expansion (`env -S "$X"`)
-                # keeps its source text, so `$` and backticks mark it too.
-                outer = _is_unresolved(attached or "") or _is_unresolved(option)
-                words = [
-                    _unresolved_word(w)
-                    if "${" in w or (outer and ("$" in w or "`" in w))
-                    else w
-                    for w in _split_words(attached or "")
-                ] + words
-                continue
-        if takes_value and words:
+    finished: dict[tuple[str, ...], tuple[list[str], list[str]]] = {}
+    pending: list[tuple[list[str], list[str]]] = [(words, [])]
+    seen: set[tuple[tuple[str, ...], int]] = set()
+    while pending:
+        words, options = pending.pop()
+        while words and (words[0].startswith("-") or "=" in words[0]):
+            option = words[0]
+            options = [*options, option]
+            takes_value = _takes_next_word(option, valued)
             words = words[1:]
-    if wrapper in _WRAPPER_POSITIONAL and words:
-        words = words[1:]
-    return words, options
+            if _is_unresolved(option):
+                # The attached spelling (`-u$X`) and the spelling with every
+                # expansion empty (`-u`) can disagree about the value.
+                readings = {
+                    _takes_next_word(spelling, valued)
+                    for spelling in _spellings(option)
+                    if spelling.startswith("-")
+                }
+                if len(readings) > 1 and words:
+                    state = (tuple(words[1:]), len(options))
+                    if state not in seen:
+                        seen.add(state)
+                        pending.append((words[1:], options))
+            if wrapper == "env":
+                is_split, attached = _env_split_string(option)
+                if is_split:
+                    if attached is None and words:
+                        attached, words = words[0], words[1:]
+                    # The value is a command line: it replaces the option, and
+                    # its words come before whatever followed.
+                    # Only the words that hold an expansion are unresolved: in
+                    # `env -S 'kill --signal 1 ${PID}'` the literal `--signal`
+                    # and `1` stay literal. An outer expansion (`env -S "$X"`)
+                    # keeps its source text, so `$` and backticks mark it too.
+                    outer = _is_unresolved(attached or "") or _is_unresolved(option)
+                    words = [
+                        _unresolved_word(w)
+                        if "${" in w or (outer and ("$" in w or "`" in w))
+                        else w
+                        for w in _split_words(attached or "")
+                    ] + words
+                    continue
+            if takes_value and words:
+                words = words[1:]
+        if wrapper in _WRAPPER_POSITIONAL and words:
+            words = words[1:]
+        finished.setdefault(tuple(words), (words, options))
+    return list(finished.values())
 
 
 def _unresolved_word(word: str) -> _Word:
@@ -915,6 +943,10 @@ def _decode_word(node: Node) -> str:
                 *([] if quoted_hole and not joined else [joined]),
                 *(piece for piece in text.split(_HOLE) if piece),
             )
+            if not quoted_hole:
+                pieces = tuple(piece for piece in text.split(_HOLE) if piece)
+                if len(pieces) > 1:
+                    word.pieces = pieces
         return word
     try:
         parts = _shlex_literal(node, None)
@@ -1219,7 +1251,16 @@ def _find_self_kill_in(
                     return found
         if node.type == "command":
             words = _command_words(node, src)
-            for stripped, wrappers in _peel_wrappers(words):
+            readings = [words]
+            if any(getattr(w, "pieces", ()) for w in words):
+                # Whitespace in an expansion between two literal runs makes
+                # them consecutive words (`${X}env${Y}kill 2`): also read it so.
+                readings.append(
+                    [p for w in words for p in (getattr(w, "pieces", ()) or (w,))]
+                )
+            for stripped, wrappers in (
+                reading for words in readings for reading in _peel_wrappers(words)
+            ):
                 if not stripped or not any(
                     _is_kill_word(w) for w in _spellings(stripped[0])
                 ):
