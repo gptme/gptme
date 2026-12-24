@@ -1,7 +1,7 @@
 import type { Message } from '@/types/conversation';
 import { followingToolCallIds, nativeToolCalls } from './nativeToolCalls';
 import { isKnownTool, parseToolCalls, getToolSummary } from './toolCallParser';
-import { viewedImages, type ViewedImage } from './viewedImages';
+import { isUpload, viewedImages, type ViewedImage } from './viewedImages';
 
 /** Detail about a single tool call within a step group */
 export interface ToolStepDetail {
@@ -152,6 +152,7 @@ export function buildStepRoles(
   const roles = new Map<number, StepRole>();
 
   // Names of the files the user attached so far: showing those back is no result.
+  // `isUpload` covers uploads from before the loaded part of the conversation.
   const attached = new Set<string>();
 
   // Walk through messages finding user-to-user spans
@@ -290,7 +291,7 @@ export function buildStepRoles(
         const results = stepIndices
           .filter((idx) => idx < responseIdx)
           .flatMap((idx) => viewedImages(messages[idx]))
-          .filter((image) => !attached.has(image.name));
+          .filter((image) => !attached.has(image.name) && !isUpload(image));
         roles.set(logOffset + responseIdx, {
           type: 'response',
           ...(results.length > 0 ? { viewed: results } : {}),

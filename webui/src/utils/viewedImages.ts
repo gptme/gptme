@@ -6,7 +6,9 @@ export interface ViewedImage {
   path: string;
   /** Content hash of the attached bytes, when the log recorded one. */
   hash?: string;
-  /** Basename of the image the agent asked to view. */
+  /** The image the agent asked to view; `path` may be a converted temporary copy. */
+  source: string;
+  /** Basename of `source`. */
   name: string;
 }
 
@@ -17,10 +19,15 @@ const VIEW_RESULT =
 
 export function viewedImages(message: Message): ViewedImage[] {
   if (message.role !== 'system' || !message.files?.length) return [];
-  const source = VIEW_RESULT.exec(message.content)?.[1];
+  const source = VIEW_RESULT.exec(message.content)?.[1].trim();
   if (!source) return [];
-  const name = source.trim().split(/[\\/]/).pop() || source;
-  return message.files.map((path) => ({ path, hash: message.file_hashes?.[path], name }));
+  const name = source.split(/[\\/]/).pop() || source;
+  return message.files.map((path) => ({
+    path,
+    hash: message.file_hashes?.[path],
+    source,
+    name,
+  }));
 }
 
 /**
@@ -31,6 +38,11 @@ export function viewedImageFile({ path, hash }: ViewedImage): string {
   if (!hash) return path;
   const suffix = /\.[^./\\]+$/.exec(path)?.[0] ?? '';
   return `files/${hash}${suffix}`;
+}
+
+/** Whether the image is a file the user uploaded, which the server keeps in `attachments/`. */
+export function isUpload({ source }: ViewedImage): boolean {
+  return /[\\/]attachments[\\/][^\\/]+$/.test(source);
 }
 
 const THINKING = /<(think|thinking)>[\s\S]*?(<\/\1>|$)/gi;
@@ -54,6 +66,6 @@ function namesFile(text: string, name: string): boolean {
  */
 export function imagesNamedInReply(viewed: ViewedImage[], reply: string): ViewedImage[] {
   const text = reply.replace(THINKING, '');
-  const latest = new Map(viewed.map((image) => [image.name, image]));
+  const latest = new Map(viewed.map((image) => [image.source, image]));
   return [...latest.values()].filter((image) => namesFile(text, image.name));
 }

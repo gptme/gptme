@@ -8,7 +8,7 @@ let authHeader: string | null = null;
 const getClient = jest.fn(() => ({ baseUrl: 'http://owner:5700/', authHeader }));
 jest.mock('@/contexts/ApiContext', () => ({ useApi: () => ({ getClient }) }));
 
-const images = [{ path: 'shot.png', hash: 'abc', name: 'shot.png' }];
+const images = [{ path: 'shot.png', hash: 'abc', source: '/ws/shot.png', name: 'shot.png' }];
 
 describe('ViewedImageThumbnails', () => {
   it('loads the hashed snapshot from the owning server', () => {
@@ -28,7 +28,10 @@ describe('ViewedImageThumbnails', () => {
 
   it('does not claim an unhashed file is what the agent saw', () => {
     render(
-      <ViewedImageThumbnails images={[{ path: 'shot.png', name: 'shot.png' }]} conversationId="c" />
+      <ViewedImageThumbnails
+        images={[{ path: 'shot.png', source: '/ws/shot.png', name: 'shot.png' }]}
+        conversationId="c"
+      />
     );
     fireEvent.click(screen.getByRole('button', { name: 'View shot.png at full size' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('may differ');

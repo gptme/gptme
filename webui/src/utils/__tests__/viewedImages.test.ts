@@ -17,7 +17,7 @@ describe('viewedImages', () => {
     'Viewing scaled and compressed image (10x10) from /ws/out/shot.png\nImage size: 9x9',
   ])('recognises the view_image result %s', (content) => {
     expect(viewedImages(view(content))).toEqual([
-      { path: 'shot.png', hash: 'abc123', name: 'shot.png' },
+      { path: 'shot.png', hash: 'abc123', source: '/ws/out/shot.png', name: 'shot.png' },
     ]);
   });
 
@@ -28,8 +28,10 @@ describe('viewedImages', () => {
   });
 
   it('loads the snapshot of the viewed bytes, falling back to the path', () => {
-    expect(viewedImageFile({ path: 'a/b.PNG', hash: 'f00', name: 'b.PNG' })).toBe('files/f00.PNG');
-    expect(viewedImageFile({ path: 'a/b.png', name: 'b.png' })).toBe('a/b.png');
+    expect(
+      viewedImageFile({ path: 'a/b.PNG', hash: 'f00', source: '/a/b.PNG', name: 'b.PNG' })
+    ).toBe('files/f00.PNG');
+    expect(viewedImageFile({ path: 'a/b.png', source: '/a/b.png', name: 'b.png' })).toBe('a/b.png');
   });
 
   it('is collected onto the collapsed step group', () => {
@@ -47,7 +49,7 @@ describe('viewedImages', () => {
 });
 
 describe('images a reply is about', () => {
-  const chart = { path: 'chart.png', hash: 'new', name: 'chart.png' };
+  const chart = { path: 'chart.png', hash: 'new', source: '/ws/chart.png', name: 'chart.png' };
 
   it.each([
     'Done. `chart.png` is in the workspace.',
@@ -70,6 +72,29 @@ describe('images a reply is about', () => {
     expect(imagesNamedInReply([{ ...chart, hash: 'old' }, chart], 'chart.png')).toEqual([chart]);
   });
 
+  it('shows two files that share a name', () => {
+    const before = { ...chart, path: 'before/chart.png', source: '/ws/before/chart.png' };
+    const after = { ...chart, path: 'after/chart.png', source: '/ws/after/chart.png' };
+    expect(imagesNamedInReply([before, after], 'before/chart.png is now after/chart.png')).toEqual([
+      before,
+      after,
+    ]);
+  });
+
+  it('leave out an upload from before the loaded messages', () => {
+    const roles = buildStepRoles(
+      [
+        { role: 'user', content: 'what was on that photo?' },
+        { role: 'assistant', content: "```ipython\nview_image('photo.bmp')\n```" },
+        view('Viewing normalized image (9x9) from `/logs/c/attachments/photo.bmp`', ['/tmp/x.png']),
+        { role: 'assistant', content: 'photo.bmp shows a cat' },
+      ],
+      () => false,
+      40
+    );
+    expect(roles.get(43)).toEqual({ type: 'response' });
+  });
+
   it('are handed to the response, without the ones the user attached', () => {
     const messages: Message[] = [
       { role: 'user', content: 'restyle this', files: ['attachments/old.png'] },
@@ -84,7 +109,7 @@ describe('images a reply is about', () => {
     const roles = buildStepRoles(messages, () => false);
     expect(roles.get(5)).toEqual({
       type: 'response',
-      viewed: [{ path: 'new.png', hash: 'abc123', name: 'new.png' }],
+      viewed: [{ path: 'new.png', hash: 'abc123', source: '/ws/new.png', name: 'new.png' }],
     });
     expect(roles.get(7)).toBeUndefined();
   });
