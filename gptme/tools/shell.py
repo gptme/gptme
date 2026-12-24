@@ -151,6 +151,7 @@ from .shell_background import (
 from .shell_background import (
     start_background_job as start_background_job,
 )
+from .shell_echo import TerminalEcho
 from .shell_memory import Target as MemoryTarget
 from .shell_memory import kill_group
 from .shell_memory import watch as watch_memory
@@ -651,6 +652,7 @@ class ShellSession:
         self._lifecycle_lock = threading.RLock()
         self._active_output = None
         self._capture_segments = None
+        self._terminal_echo = TerminalEcho()
         self._foreground_capture: BackgroundJob | None = None
         self._capture_chars = 0
         self._output_lock = threading.Lock()
@@ -846,7 +848,7 @@ class ShellSession:
                 ):
                     self._foreground_capture = None  # do not retry every chunk
         if output:
-            print(text, end="", file=stream)
+            self._terminal_echo.write(text, stream)
 
     def consume_restart_notice(self) -> str | None:
         """Return (and clear) the pending note about a shell restart, if any."""
@@ -905,6 +907,7 @@ class ShellSession:
         self._capture_segments = []
         self._foreground_capture = capture
         self._capture_chars = 0
+        self._terminal_echo = TerminalEcho()
         result: tuple[int | None, str, str] | None = None
         error_text: str | None = None
         try:
@@ -940,6 +943,7 @@ class ShellSession:
                             notify=False,
                         )
             self._capture_segments = None
+            self._terminal_echo.finish()
 
     def _command_parent_pid(self) -> int:
         """Pid of the Bash that parents commands; differs from Popen under a sandbox."""
@@ -1146,11 +1150,11 @@ class ShellSession:
                 if tag == "out":
                     stdout_chunks.append(text)
                     if output:
-                        print(text, end="", file=sys.stdout)
+                        self._terminal_echo.write(text, sys.stdout)
                 else:
                     stderr_chunks.append(text)
                     if output:
-                        print(text, end="", file=sys.stderr)
+                        self._terminal_echo.write(text, sys.stderr)
 
             def consume(item: tuple[str, bytes] | None) -> None:
                 nonlocal sentinels
@@ -3642,10 +3646,12 @@ def execute_shell_impl(
             if error:
                 raise error[0]
             returncode, stdout, stderr = result["value"]
+            echo = TerminalEcho()
             if stdout:
-                print(stdout, file=sys.stdout)
+                echo.write(stdout + "\n", sys.stdout)
             if stderr:
-                print(stderr, file=sys.stderr)
+                echo.write(stderr + "\n", sys.stderr)
+            echo.finish()
     else:
         try:
             returncode, stdout, stderr = shell.run(
@@ -3764,6 +3770,14 @@ def execute_shell_impl(
         ]
         if compact_detail_lines:
             terminal_parts.extend(compact_detail_lines)
+        # Only long output is saved, and the terminal may have shown just part of it.
+        if capture is not None and capture._spool_from_reader:
+            whole = capture._capture_finished.is_set() and not capture._capture_partial
+            label = "Full output" if whole else "Partial output"
+            if stdout and capture.log_path:
+                terminal_parts.append(f"{label}: `{capture.log_path}`")
+            if stderr and capture.stderr_log_path:
+                terminal_parts.append(f"{label} (stderr): `{capture.stderr_log_path}`")
     if workspace_hint_content:
         terminal_parts.append(workspace_hint_content.strip())
 
