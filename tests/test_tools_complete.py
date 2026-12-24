@@ -1975,11 +1975,13 @@ class TestClassifyStuckReason:
         [
             "E       AssertionError: assert 1 == 2",
             "FAILED tests/test_x.py::test_a - assert 1 == 2\n1 failed in 0.10s",
+            'Exception in thread "main" java.lang.IllegalStateException: boom',
+            "Caused by: java.io.IOException: disk full",
         ],
     )
-    def test_tool_error_pytest_failure(self, output):
-        """A pytest failure has no traceback header, but is still an error."""
-        msgs = [_assistant("```shell\npytest\n```"), _system(output)]
+    def test_tool_error_with_a_prefix(self, output):
+        """pytest and Java put text before the exception name."""
+        msgs = [_assistant("```shell\nrun\n```"), _system(output)]
         cls, _ = _classify_stuck_reason(msgs)
         assert cls == "tool-error"
 
