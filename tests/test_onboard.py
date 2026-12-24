@@ -353,3 +353,48 @@ class TestSelectProvider:
         assert result == "openai"
         out = capsys.readouterr().out
         assert "recommended:" in out
+
+
+class TestServersWithoutKey:
+    """A local server and [[providers]] entries are ready by their address."""
+
+    @pytest.fixture
+    def config(self, monkeypatch, tmp_path):
+        from gptme.config import Config
+        from gptme.config.models import ProviderConfig, UserConfig
+
+        for name in ("OPENAI_BASE_URL", "OPENAI_API_BASE", "MY_KEY"):
+            monkeypatch.delenv(name, raising=False)
+        config = Config(
+            user=UserConfig(
+                env={"OPENAI_BASE_URL": "http://127.0.0.1:11434/v1"},
+                providers=[
+                    ProviderConfig(
+                        name="vllm",
+                        base_url="http://127.0.0.1:8000/v1",
+                        default_model="my-model",
+                    ),
+                    ProviderConfig(
+                        name="nokey",
+                        base_url="http://127.0.0.1:8001/v1",
+                        api_key_env="MY_KEY",
+                    ),
+                ],
+            )
+        )
+        monkeypatch.setattr("gptme.config.get_config", lambda: config)
+        monkeypatch.setattr("gptme.cli.onboard.get_config", lambda: config)
+        monkeypatch.setattr("gptme.llm.list_available_providers", lambda *_: [])
+        return config
+
+    def test_detected(self, config):
+        providers = _detect_providers()
+        assert providers["local"][0]
+        assert providers["vllm"][0]
+        assert "nokey" not in providers
+
+    def test_accepted_with_its_default_model(self, config):
+        assert _test_provider("vllm")[0]
+        assert _test_provider("local")[0]
+        assert not _test_provider("nokey")[0]
+        assert _get_default_model("vllm") == "vllm/my-model"
