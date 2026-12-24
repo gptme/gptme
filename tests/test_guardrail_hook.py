@@ -622,6 +622,25 @@ class TestPreExecutionSeam:
         )
         assert result is not None and result.action == ConfirmAction.SKIP
 
+    @pytest.mark.parametrize("batch", [False, True])
+    def test_read_dot_slash_tilde_denied_in_shadow_mode(
+        self, tmp_path, monkeypatch, batch
+    ):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        (tmp_path / ".netrc").write_text("unique-synthetic-value\n")
+        use = (
+            ToolUse("read", [], "notes.txt\n  ./~/.netrc\n")
+            if batch
+            else ToolUse("read", ["./~/.netrc"], None)
+        )
+        self._register_guardrails(monkeypatch, "shadow")
+        try:
+            contents = "\n".join(m.content for m in use.execute())
+        finally:
+            self._unregister_guardrails()
+        assert "unique-synthetic-value" not in contents
+        assert "Secret path access blocked" in contents
+
     def test_read_secret_path_allowed_when_off(self, tmp_path, monkeypatch):
         """``GPTME_GUARDRAILS=off`` stays the explicit opt-out."""
         from gptme.hooks.guardrails import guardrail_hook
@@ -966,6 +985,18 @@ class TestFileToolSecretPaths:
         out = self._execute(monkeypatch, ToolUse("save", [str(target)], "Host *\n"))
         assert "Secret path access blocked" in out
         assert not target.exists()
+
+    @pytest.mark.parametrize("path", ["./~/.netrc", ".//~/.netrc", "././~/.netrc"])
+    @pytest.mark.parametrize("tool", ["read", "save", "append", "patch"])
+    def test_dot_slash_tilde_reaches_home(self, tmp_path, monkeypatch, tool, path):
+        """``Path`` drops the ``./``, so these tools then expand ``~`` to home."""
+        from gptme.hooks.guardrails import guardrail_hook
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        content = None if tool == "read" else "new\n"
+        assert guardrail_hook(ToolUse(tool, [path], content)) is not None
+        assert guardrail_hook(ToolUse(tool, None, content, {"path": path})) is not None
 
     def test_read_through_symlink_denied(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path))

@@ -182,7 +182,8 @@ def _read_secret_path_reason(
     for path_arg in path_candidates:
         # read expands ~, not shell variables or substitutions. Check its
         # literal spelling too: work$/../.ssh/config still reaches ~/.ssh.
-        literal = os.path.expanduser(path_arg)
+        # Path() first, as read does: it turns ./~/x into ~/x.
+        literal = os.path.expanduser(Path(path_arg))
         base: Path | None = None
         try:
             read_root, _ = _configured_read_root()
@@ -277,7 +278,8 @@ def _file_tool_secret_path_reason(tool_use: "ToolUse") -> str | None:
     from ..util.workspace import current_workspace
 
     for path_arg in _file_tool_paths(tool_use):
-        literal = os.path.expanduser(path_arg)
+        # Path() first, as these tools do: it turns ./~/x into ~/x.
+        literal = os.path.expanduser(Path(path_arg))
         base: Path | None = None
         try:
             base = current_workspace()
