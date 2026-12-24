@@ -12,6 +12,7 @@ Plus a control verifying [env] overrides are already scoped per Config.
 
 from __future__ import annotations
 
+import contextvars
 import os
 import threading
 from types import SimpleNamespace
@@ -55,7 +56,9 @@ from gptme.tools.mcp_adapter import (
     _project_mcp_servers,
     close_mcp_clients,
     create_mcp_tools,
+    get_mcp_elicitation_status,
     list_mcp_resources,
+    list_mcp_roots,
     load_mcp_server,
 )
 
@@ -514,6 +517,61 @@ def test_session_lookup_does_not_return_a_client_published_during_the_owner_chec
         for publisher in publishers:
             publisher.join(timeout=5)
     assert registry["shared"] is client_b
+
+
+def test_session_lookup_keeps_the_owner_check_when_unload_races_it(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Unload must not erase the owner between a lookup's fetch and its check.
+
+    A client with no recorded owner is visible to everyone, so ws_b would get
+    ws_a's client.
+    """
+    from gptme.tools import _mcp_project_scope as scope
+    from gptme.tools import mcp_adapter
+
+    client_a = MagicMock()
+    _dynamic_servers["shared"] = client_a
+    _project_mcp_servers["shared"] = isolated_env / "ws_a"
+    visible = scope.project_server_visible
+    unloaders: list[threading.Thread] = []
+
+    def unload_then_check(server_name: str, *, dynamic: bool) -> bool:
+        unloader = threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(mcp_adapter._unload_mcp_server, server_name),
+        )
+        unloaders.append(unloader)
+        unloader.start()
+        unloader.join(timeout=0.5)  # blocks on the lock when detach takes it
+        return visible(server_name, dynamic=dynamic)
+
+    monkeypatch.setattr(scope, "project_server_visible", unload_then_check)
+    monkeypatch.setattr(
+        scope, "_is_project_mcp_server_authorized", lambda *a, **kw: False
+    )
+    try:
+        assert _get_mcp_client("shared", session=True) is None
+    finally:
+        for unloader in unloaders:
+            unloader.join(timeout=5)
+    assert "shared" not in _dynamic_servers
+
+
+def test_all_server_listings_use_the_client_the_lookup_authorized(isolated_env: Path):
+    """A name in both registries: the listing must read the authorized client."""
+    configured, loaded = MagicMock(), MagicMock()
+    configured.has_elicitation_callback.return_value = True
+    loaded.has_elicitation_callback.return_value = False
+    configured.get_roots.return_value = [MagicMock(uri="file:///configured")]
+    loaded.get_roots.return_value = [MagicMock(uri="file:///loaded")]
+    _mcp_clients["shared"] = configured
+    _dynamic_servers["shared"] = loaded
+
+    assert "Enabled" in get_mcp_elicitation_status()
+    roots = list_mcp_roots()
+    assert "file:///configured" in roots
+    assert "file:///loaded" not in roots
 
 
 def test_load_mcp_server_publishes_client_and_owner_together(

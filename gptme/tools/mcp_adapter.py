@@ -1401,8 +1401,10 @@ def _detach_mcp_server(name: str) -> MCPClient | None:
 
     # Detach before closing: transport shutdown can block, and must not hold
     # the process-wide registry lock or prevent another server's unload.
-    client = registry.pop(name)
-    _project_mcp_servers.pop(name, None)
+    # A lookup must not see the client without its owner: unowned is visible to all.
+    with publish_lock:
+        client = registry.pop(name)
+        _project_mcp_servers.pop(name, None)
 
     # Remove this server's ToolSpecs from the available-tools cache
     from gptme.tools import remove_from_tools_cache  # lazy import avoids circular
@@ -1722,9 +1724,9 @@ def list_mcp_roots(server_name: str | None = None) -> str:
         return "\n".join(output)
     # List roots for all loaded servers
     all_clients = {
-        n: c
-        for n, c in {**_mcp_clients, **_dynamic_servers}.items()
-        if _get_mcp_client(n, session=True)
+        n: client
+        for n in {**_mcp_clients, **_dynamic_servers}
+        if (client := _get_mcp_client(n, session=True))
     }
     if not all_clients:
         return "No MCP servers loaded."
@@ -1979,9 +1981,9 @@ def get_mcp_elicitation_status(server_name: str | None = None) -> str:
         return f"Elicitation for '{server_name}': {status}"
     # Show status for this workspace's loaded servers
     all_clients = {
-        n: c
-        for n, c in {**_mcp_clients, **_dynamic_servers}.items()
-        if _get_mcp_client(n, session=True)
+        n: client
+        for n in {**_mcp_clients, **_dynamic_servers}
+        if (client := _get_mcp_client(n, session=True))
     }
     if not all_clients:
         return "No MCP servers loaded."
