@@ -98,6 +98,9 @@ _health_monitor_atexit_registered = False
 _health_monitor_lock = threading.Lock()
 
 # How often the health monitor runs (seconds)
+# A saved reply older than this was run by a process that has since ended.
+_PROCESS_STARTED = datetime.now(timezone.utc)
+
 _HEALTH_CHECK_INTERVAL = 30
 # Max idle time before a session is cleaned up (minutes)
 _SESSION_MAX_AGE_MINUTES = 60
@@ -738,6 +741,25 @@ def _close_revoked_reply(
         )
 
 
+def _interrupted_text(reply: Message) -> str:
+    """Say what is known about a call that no live state can answer.
+
+    A reply older than this process was run by one that is gone. Without that
+    fact the model tends to blame the user, or to run the call again. Why the
+    call was left unanswered is not recorded, so claim no more than that.
+    """
+    # astimezone() reads a naive timestamp as local time.
+    if reply.timestamp.astimezone() >= _PROCESS_STARTED:
+        return "Tool call interrupted before it returned a result."
+    return (
+        "Tool call interrupted before it returned a result: the process that "
+        "made it has ended (for example, the gptme server restarted), so the "
+        "outcome is unknown. It may have partly run; check its effects before "
+        "running it again. Background jobs started by that process are no "
+        "longer tracked and may or may not still be running."
+    )
+
+
 def _settle_native_replies(
     messages: list[Message], interrupted: dict[tuple[datetime, str], Message]
 ) -> list[Message]:
@@ -785,11 +807,7 @@ def _settle_native_replies(
             settled += [m for m in results[i] if m.call_id == call_id] or [
                 interrupted.setdefault(
                     (reply.timestamp, call_id),
-                    Message(
-                        "system",
-                        "Tool call interrupted before it returned a result.",
-                        call_id=call_id,
-                    ),
+                    Message("system", _interrupted_text(reply), call_id=call_id),
                 )
             ]
     # Message equality compares only role/content, not identity.
