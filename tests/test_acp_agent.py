@@ -26,7 +26,7 @@ from gptme.acp.types import (
     ToolCallStatus,
     ToolKind,
 )
-from gptme.constants import INTERRUPT_CONTENT
+from gptme.constants import INTERRUPT_CONTENT, INTERRUPTED_SUFFIX
 from gptme.hooks.confirm import ConfirmAction
 from gptme.hooks.types import TurnBlockedData
 from gptme.llm.models import ModelMeta
@@ -1967,11 +1967,62 @@ class TestPromptCancel:
         assert steps == steps_at_return
         assert agent._conn.session_update.call_count == updates_at_return
         assert "s1" not in agent._active_turns
-        # Completed steps are persisted; the interrupted one is dropped.
+        # Completed steps are persisted, and the text of the interrupted one.
         persisted = [call.args[0].content for call in log.append.call_args_list]
         assert persisted[0] == "loop"
         assert persisted[-1] == INTERRUPT_CONTENT
-        assert len(persisted[:-1]) % 2 == 1
+        messages = persisted[1:-1]
+        if len(messages) % 2:
+            partial = messages.pop()
+            assert partial.startswith("streamed text")
+            assert partial.endswith(INTERRUPTED_SUFFIX)
+        assert messages == ["```shell\necho X\n```", "X"] * (len(messages) // 2)
+
+    @pytest.mark.parametrize(
+        ("tokens", "saved"),
+        [
+            (["Once upon\n", "a time\n"], ["Once upon\na time" + INTERRUPTED_SUFFIX]),
+            (["Look:\n", "```shell\n", "rm -rf x\n"], ["Look:" + INTERRUPTED_SUFFIX]),
+            ([], []),
+        ],
+    )
+    def test_cancel_keeps_text_the_client_received(self, monkeypatch, tokens, saved):
+        """A cancelled reply keeps its text, without a call that never ran."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+
+        import importlib
+
+        from gptme.message import Message
+        from gptme.tools import init_tools
+
+        init_tools(allowlist=["shell"])
+        agent, log = _make_prompt_agent()
+        streaming, release = threading.Event(), threading.Event()
+
+        def fake_step(log, on_token=None, **kwargs):
+            for token in tokens:
+                time.sleep(0.11)  # past the flush interval: sent at once
+                on_token(token)
+            streaming.set()
+            assert release.wait(5.0)
+            on_token("too late\n")
+            yield Message("assistant", "never")
+
+        monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
+
+        async def scenario():
+            task = asyncio.create_task(
+                agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1")
+            )
+            await _wait_until(streaming.is_set, task)
+            await agent.cancel(session_id="s1")
+            release.set()
+            return await asyncio.wait_for(task, timeout=3.0)
+
+        assert _run(scenario()).stop_reason == "cancelled"
+        persisted = [call.args[0].content for call in log.append.call_args_list]
+        assert persisted == ["go", *saved, INTERRUPT_CONTENT]
 
     def test_cancel_answers_promptly_while_worker_is_blocked(self, monkeypatch):
         """A worker stuck in a tool must not hold session/prompt open."""
