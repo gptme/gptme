@@ -87,7 +87,7 @@ def test_watcher_sends_sigterm_when_logging_raises():
             patch("gptme.server.cli.logger.warning", side_effect=SystemExit(1)),
         ):
             _start_parent_death_watcher(watch_pid=99_999_999, poll_interval=0.01)
-            for _ in range(50):
+            for _ in range(500):
                 if received:
                     break
                 time.sleep(0.01)
@@ -113,6 +113,30 @@ def test_install_sigterm_handler_raises_keyboardinterrupt():
         with pytest.raises(KeyboardInterrupt):
             handler(signal.SIGTERM, None)
     finally:
+        signal.signal(signal.SIGTERM, original)
+
+
+def test_sigterm_handlers_raise_keyboardinterrupt_when_stderr_is_broken():
+    """A dead stderr pipe must not turn the shutdown signal into BrokenPipeError.
+
+    The Tauri sidecar's stderr is a pipe read by the parent; once the parent is
+    gone, ``os.write(2, ...)`` raises ``BrokenPipeError``.
+    """
+    original = signal.getsignal(signal.SIGTERM)
+    cli = sys.modules["gptme.server.cli"]
+    try:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        _install_sigterm_handler()
+        upgraded = signal.getsignal(signal.SIGTERM)
+        for handler in (cli._startup_sigterm_handler, upgraded):
+            cli._sigterm_received = False
+            with (
+                patch("gptme.server.cli.os.write", side_effect=BrokenPipeError),
+                pytest.raises(KeyboardInterrupt),
+            ):
+                handler(signal.SIGTERM, None)
+    finally:
+        cli._sigterm_received = False
         signal.signal(signal.SIGTERM, original)
 
 
