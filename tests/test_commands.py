@@ -31,6 +31,7 @@ from gptme.commands.base import (
     register_command,
     unregister_command,
 )
+from gptme.logmanager import Log
 from gptme.message import Message
 
 
@@ -1097,3 +1098,29 @@ def test_command_listing_tolerates_concurrent_registration(monkeypatch):
         get_user_commands()
     finally:
         _command_registry.pop(key, None)
+
+
+@pytest.mark.parametrize(
+    ("editor", "reason"),
+    [
+        ("nosuch-editor", "Can't open the editor"),
+        ("false", "Editor exited with non-zero exit code: 1"),
+    ],
+)
+def test_edit_command_survives_failing_editor(
+    editor: str,
+    reason: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """/edit reports an editor that is missing or fails, and changes nothing."""
+    monkeypatch.setenv("EDITOR", editor)
+    manager = MagicMock()
+    manager.log = Log([Message("user", "hello")])
+
+    list(handle_cmd("/edit", manager))
+
+    out = capsys.readouterr().out
+    assert reason in out
+    assert "Edit discarded; conversation unchanged." in out
+    manager.edit.assert_not_called()
