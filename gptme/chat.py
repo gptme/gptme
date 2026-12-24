@@ -694,7 +694,9 @@ def _run_chat_loop_inner(
                         parked_waiting = False
                     elif user_input is None:
                         # Either user wants to exit OR we should generate response directly
-                        if not consume_queue or _should_prompt_for_input(manager.log):
+                        if not consume_queue or _should_prompt_for_input(
+                            manager.log, manager
+                        ):
                             # User wants to exit
                             break
                         # Don't prompt for input, generate response directly (crash recovery, etc.)
@@ -1377,13 +1379,11 @@ def _transparent_system_notice(msg: Message) -> bool:
     )
 
 
-def _should_prompt_for_input(log: Log) -> bool:
-    """
-    Determine if we should ask for user input or generate response directly.
-
-    Returns True if we should prompt for input, False if we should generate response.
-    This preserves the original logic for handling edge cases like crash recovery.
-    """
+def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> bool:
+    """Whether to ask the user for input (True) or generate a response (False)."""
+    # Answering right after /undo would bring back what the user took back
+    if manager is not None and log.messages == manager.undone_to:
+        return True
     # Context-only hook messages carry data for the provider, not turn intent.
     # Remove them from all control-marker and crash-recovery decisions.
     log = Log([m for m in log if not (m.metadata or {}).get("context_only")])
@@ -1621,7 +1621,7 @@ def _get_user_input(
     """Get user input, returning None if user wants to exit."""
     clear_interruptible()  # Don't interrupt during user input
 
-    if not force_prompt and not _should_prompt_for_input(log):
+    if not force_prompt and not _should_prompt_for_input(log, manager):
         # Last message was from user (crash recovery, edited log): let it reply
         return None
     # print diff between now and last user message timestamp

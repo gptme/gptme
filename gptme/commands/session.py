@@ -219,6 +219,8 @@ def cmd_undo(ctx: CommandContext) -> None:
     arg = ctx.args[0] if ctx.args else ""
     n = int(arg) if arg.isascii() and arg.isdecimal() else 1
     ctx.manager.undo(n)
+    # The chat loop waits for the user instead of answering what is last now.
+    ctx.manager.undone_to = ctx.manager.log.messages
 
 
 @command("clear", aliases=["cls"])

@@ -1549,6 +1549,8 @@ class LogManager:
     _lock_fd: FileIO | None = None
     _windows_lock_key: Path | None = None
     _tmpdir: TemporaryDirectory | None = None  # Store to prevent premature GC
+    # What the last /undo left; until the log differs, the next message is the user's
+    undone_to: list[Message] | None = None
 
     @classmethod
     def get_current_log(cls) -> "LogManager | None":
