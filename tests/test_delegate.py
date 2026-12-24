@@ -23,13 +23,12 @@ _REAL_PROJECT_MAX_CONCURRENT = d._project_max_concurrent
 def _clean_env(monkeypatch):
     """Start every test with the delegation env vars unset, and restore after.
 
-    ``apply_delegate`` writes ``os.environ`` directly. Recording each key through
-    ``monkeypatch`` (set, then delete) makes monkeypatch's own teardown restore
-    the original state, in order with any ``setenv`` the test itself does. A
-    hand-rolled restore here would run before that teardown and be undone by it.
+    The CLI drops an invalid ``GPTME_DELEGATE`` from ``os.environ`` directly.
+    Setting, then deleting, each key makes monkeypatch restore the original.
     """
     # Keep the developer's own `[subagent] max_concurrent` out of every test.
     monkeypatch.setattr(d, "_project_max_concurrent", lambda: None)
+    monkeypatch.setattr(d, "_cli_cap", None)
     for k in _ENV_KEYS:
         monkeypatch.setenv(k, "")
         monkeypatch.delenv(k)
@@ -57,21 +56,21 @@ def test_available_memory(tmp_path: Path):
     assert d.available_memory(tmp_path / "missing") is None
 
 
-def test_apply_sets_delegate_env_only(monkeypatch):
-    """``apply_delegate`` must not write the concurrency env var.
+def test_apply_leaves_the_environment_alone(monkeypatch):
+    """The flag is for this run: commands the agent runs must not inherit it.
 
-    It runs during click parsing, before the target workspace's project config
-    is loaded, so writing ``GPTME_SUBAGENT_MAX_CONCURRENT`` would let the flag
-    override a pinned ``[subagent] max_concurrent``.
+    Nor may it write ``GPTME_SUBAGENT_MAX_CONCURRENT``, which would override a
+    pinned ``[subagent] max_concurrent``.
     """
     assert d.apply_delegate(4, available=64 * GIB) == 4
     assert d.configured_delegate() == 4
-    assert d.os.environ[d.DELEGATE_ENV] == "4"
+    assert d.DELEGATE_ENV not in os.environ
     assert d.MAX_CONCURRENT_ENV not in os.environ
 
     monkeypatch.setenv(d.MAX_CONCURRENT_ENV, "1")
     assert d.apply_delegate(3, available=3 * GIB) == 1
-    assert d.os.environ[d.DELEGATE_ENV] == "1"
+    assert d.configured_delegate() == 1
+    assert d.DELEGATE_ENV not in os.environ
     assert d.os.environ[d.MAX_CONCURRENT_ENV] == "1"
 
 
@@ -111,7 +110,7 @@ def test_cli_option(monkeypatch, args, expected):
     @click.argument("prompts", nargs=-1)
     @delegate_option
     def cmd(prompts):
-        click.echo(d.os.environ.get(d.DELEGATE_ENV, "unset"))
+        click.echo(d.configured_delegate() or "unset")
 
     result = CliRunner().invoke(cmd, args)
     assert result.exit_code == 0, result.output
@@ -288,13 +287,6 @@ def test_delegate_loads_the_subagent_tool(monkeypatch, spec, expected):
     """`subagent` is disabled_by_default; --delegate alone must not be a no-op."""
     monkeypatch.setenv(d.DELEGATE_ENV, "3")
     assert d.delegate_tool_allowlist(spec) == expected
-
-
-def test_ambient_tool_allowlist_is_not_widened(monkeypatch):
-    """TOOL_ALLOWLIST=shell,read must not become the default set + subagent."""
-    monkeypatch.setenv(d.DELEGATE_ENV, "3")
-    monkeypatch.setenv("TOOL_ALLOWLIST", "shell,read")
-    assert d.delegate_tool_allowlist(None) is None
 
 
 def test_tool_allowlist_untouched_without_delegation_or_in_subagent(monkeypatch):

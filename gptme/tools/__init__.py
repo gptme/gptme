@@ -625,13 +625,7 @@ def init_tools(
                 allowlist = config.chat.tools
 
         allowlist = expand_tool_allowlist_presets(allowlist)
-        from ..util.delegate import is_delegation_default_allowlist  # fmt: skip
-
-        # Plain --delegate's defaults-plus-subagent list chooses what loads but
-        # restricts nothing, so it is not an operator boundary for subagents.
-        set_session_allowlist(
-            None if is_delegation_default_allowlist(allowlist) else allowlist
-        )
+        set_session_allowlist(allowlist)
         if read_only:
             _read_only_session_var.set(True)
 
@@ -687,6 +681,13 @@ def init_tools(
                         extra, include_mcp=include_mcp, warn_skipped_mcp=False
                     )
                 )
+        if allowlist is None and config.chat is not None and config.chat.delegate:
+            # Added to the defaults, not listed: an allowlist would restrict.
+            selected_tools.extend(
+                get_toolchain(
+                    ["subagent"], include_mcp=include_mcp, warn_skipped_mcp=False
+                )
+            )
         if default_completion:
             # The lookup above already reported skipped MCP tools. Repeating the
             # warning for this internal `complete` probe would claim the operator

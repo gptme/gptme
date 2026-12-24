@@ -1568,6 +1568,7 @@ def main(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
+    dopt.warn_if_unsteered(tools, log_file if is_existing_conversation else None)
     if is_existing_conversation and name != "random" and not resume:
         warn_named_resume(logdir, config.chat.workspace, prompt_given=bool(prompt_msgs))
 

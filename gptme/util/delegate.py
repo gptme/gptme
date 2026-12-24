@@ -36,6 +36,16 @@ MAX_DELEGATE = 16
 # context, tools and shell). Conservative on purpose.
 MEMORY_PER_AGENT = 2 * 1024**3
 
+# Effective cap from the CLI. Held here rather than in ``os.environ``, which every
+# command the agent runs inherits, including unrelated nested ``gptme`` runs.
+_cli_cap: int | None = None
+
+
+def set_delegate(n: int | None) -> None:
+    """Set (or with None, clear) the cap chosen on the command line."""
+    global _cli_cap
+    _cli_cap = n
+
 
 def parse_delegate(value: str) -> int:
     """Parse the concurrency cap. Raises ValueError unless 1..MAX_DELEGATE."""
@@ -67,7 +77,9 @@ def clamp_to_memory(n: int, available: int | None) -> int:
 
 
 def configured_delegate() -> int | None:
-    """The delegation cap from ``GPTME_DELEGATE``, or None when unset/invalid."""
+    """The cap from the CLI, else ``GPTME_DELEGATE``; None when unset/invalid."""
+    if _cli_cap is not None:
+        return _cli_cap
     raw = os.environ.get(DELEGATE_ENV)
     if not raw or not raw.strip():
         return None
@@ -100,13 +112,9 @@ def _project_max_concurrent() -> int | None:
 def apply_delegate(n: int, available: int | None = None) -> int:
     """Enable delegation for this process; return the effective cap.
 
-    Only ``GPTME_DELEGATE`` is written. The concurrency limiter reads it as a
-    lower-priority fallback after an explicit ``GPTME_SUBAGENT_MAX_CONCURRENT``
-    and ``[subagent] max_concurrent`` in project config, so a project that
-    pinned its own limit is never overridden by the CLI flag. Writing
-    ``GPTME_SUBAGENT_MAX_CONCURRENT`` here would be wrong: this runs during
-    click parsing, before the target workspace's config is loaded, so the
-    pinned value is not visible yet and the environment write would win.
+    The concurrency limiter ranks it below ``GPTME_SUBAGENT_MAX_CONCURRENT`` and
+    bounds it by the project's ``max_concurrent``, whose config is not loaded
+    yet when click parses the flag.
     """
     effective = clamp_to_memory(
         n, available if available is not None else available_memory()
@@ -116,7 +124,7 @@ def apply_delegate(n: int, available: int | None = None) -> int:
             f"--delegate {n}: lowered to {effective} to fit available memory "
             f"(~{MEMORY_PER_AGENT // 1024**3} GiB per subagent)"
         )
-    os.environ[DELEGATE_ENV] = str(effective)
+    set_delegate(effective)
     return effective
 
 
@@ -257,72 +265,44 @@ def strip_delegation_messages(msgs: list) -> list:
     return out
 
 
+def delegation_active() -> bool:
+    """True when delegation is configured and this is not itself a subagent."""
+    return configured_delegate() is not None and not _in_subagent()
+
+
 def delegate_tool_allowlist(spec: str | None) -> str | None:
-    """Make sure ``--delegate`` has the ``subagent`` tool, which is off by default.
+    """Add ``subagent`` (off by default) to a ``-t +tool`` addition.
 
-    ``spec`` is the parsed ``--tools`` string (see ``parse_tool_specs``). Without
-    this, ``gptme --delegate`` would silently add no section and no tool.
-
-    Only a ``+tool`` addition is extended here. An exact list, ``none`` or an
-    exclusion list is the user's own restriction (``-t read-only`` must stay
-    read-only), so it is kept as given and delegation stays off with a warning.
-    With no ``-t`` the spec stays None: the default set gains ``subagent`` in
-    ``setup_config_from_cli`` only when no ``TOOL_ALLOWLIST`` or saved
-    conversation tools apply.
+    ``spec`` is the parsed ``--tools`` string (see ``parse_tool_specs``). An exact
+    list, ``none`` or an exclusion list is the user's own restriction and is kept.
+    With no ``-t``, ``setup_config_from_cli`` decides, since ``TOOL_ALLOWLIST`` or
+    a resumed conversation may restrict the tools.
     """
-    if configured_delegate() is None or _in_subagent():
+    if spec is None or not spec.startswith("+") or not delegation_active():
         return spec
-    if spec is None:
-        # No `-t`: the tools come from TOOL_ALLOWLIST, a resumed conversation's
-        # saved tools, or the default set. Only the last case may gain the
-        # subagent tool, and only ``setup_config_from_cli`` can tell it apart
-        # (see ``default_tools_with_subagent``). Forcing "+subagent" here would
-        # override a saved or ambient restriction on resume.
-        return None
-    if spec.startswith("+"):
-        if "subagent" in {t.removeprefix("+") for t in spec.split(",")}:
-            return spec
-        return f"{spec},subagent"
-    if "subagent" in spec.split(","):
+    if "subagent" in {t.removeprefix("+") for t in spec.split(",")}:
         return spec
-    logger.warning(
-        f"{DELEGATE_ENV} is set but your tool restriction leaves out the subagent "
-        "tool; delegation is off. Add `-t +subagent`."
-    )
-    return spec
+    return f"{spec},subagent"
 
 
-def default_tools_with_subagent() -> list[str] | None:
-    """The default toolset plus ``subagent``, when delegation is on; else None.
+def warn_if_unsteered(tools: list, resumed_log: Path | None) -> None:
+    """Warn when delegation was asked for but the model will not be steered.
 
-    ``setup_config_from_cli`` uses this only when nothing else chose the tools
-    (no ``-t``, no ``TOOL_ALLOWLIST``, no resumed conversation), so delegation
-    never replaces a restriction the user or a saved conversation set.
+    ``resumed_log`` is the log of an existing conversation, which keeps its saved
+    prompt: it has the section only if it was started with delegation.
     """
-    if configured_delegate() is None or _in_subagent():
-        return None
-    from ..tools import get_toolchain
-
-    tools = [tool.name for tool in get_toolchain(None)]
-    if "subagent" not in tools:
-        tools.append("subagent")
-    return tools
-
-
-def is_delegation_default_allowlist(allowlist: list[str] | None) -> bool:
-    """True when ``allowlist`` is exactly the default toolset plus ``subagent``.
-
-    That is the allowlist plain ``--delegate`` installs. It restricts nothing
-    the user did not already have, so the ACP guard (which refuses to run next
-    to an operator restriction it cannot enforce) must not treat it as one.
-    An explicit list the user chose is not matched unless it is the same set.
-    """
-    if allowlist is None:
-        return False
-    expected = default_tools_with_subagent()
-    # Non-interactive runs append ``complete`` and interactive ones add the
-    # implicit ``watch`` to whatever list was chosen.
-    implicit = {"complete", "watch"}
-    return (
-        expected is not None and set(allowlist) - implicit == set(expected) - implicit
-    )
+    if not delegation_active():
+        return
+    if "subagent" not in {t.name for t in tools}:
+        logger.warning(
+            "Delegation is off: your tool restriction (--tools, TOOL_ALLOWLIST or "
+            "the resumed conversation's tools) leaves out the subagent tool."
+        )
+    elif resumed_log and f"{DELEGATION_HEADER}\\n\\nDelegation is on" not in (
+        resumed_log.read_text(encoding="utf-8", errors="replace")
+    ):
+        logger.warning(
+            "--delegate does not add its instructions to an existing conversation; "
+            "only the subagent tool and concurrency cap apply. Start a new "
+            "conversation to have the model steered to delegate."
+        )

@@ -208,6 +208,9 @@ class ChatConfig:
     # True only when the CLI added watch as an interactive default. Saved lists
     # without this provenance are explicit; never infer intent from their shape.
     implicit_watch: bool = False
+    # --delegate added the subagent tool to the default toolset. Kept apart from
+    # ``tools``, where any list is a restriction the user chose.
+    delegate: bool = False
     tool_format: "ToolFormat | None" = None
     stream: bool = True
     interactive: bool = True
@@ -403,10 +406,9 @@ class ChatConfig:
             chat_data["context_budget"] = parse_context_budget(
                 context_budget, "chat.context_budget"
             )
-        if "implicit_watch" in chat_data and not isinstance(
-            chat_data["implicit_watch"], bool
-        ):
-            raise ValueError("chat.implicit_watch must be a boolean")
+        for flag in ("implicit_watch", "delegate"):
+            if flag in chat_data and not isinstance(chat_data[flag], bool):
+                raise ValueError(f"chat.{flag} must be a boolean")
         watch_autowake_val = chat_data.get("watch_autowake")
         if watch_autowake_val is not None and not isinstance(watch_autowake_val, bool):
             raise ValueError(

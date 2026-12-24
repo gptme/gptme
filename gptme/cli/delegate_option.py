@@ -13,6 +13,8 @@ from ..util.delegate import (
     apply_delegate,
     delegate_tool_allowlist,
     parse_delegate,
+    set_delegate,
+    warn_if_unsteered,
 )
 
 logger = logging.getLogger(__name__)
@@ -21,6 +23,7 @@ __all__ = [
     "delegate_option",
     "delegate_tool_allowlist",
     "normalize_delegate_args",
+    "warn_if_unsteered",
 ]
 
 
@@ -83,6 +86,7 @@ def normalize_delegate_args(
 
 def _apply(ctx: click.Context, param: click.Parameter, value: str | None):
     if value is None:
+        set_delegate(None)
         return None
     try:
         n = parse_delegate(value)
@@ -95,6 +99,7 @@ def _apply(ctx: click.Context, param: click.Parameter, value: str | None):
         ):
             logger.warning(f"Ignoring invalid {DELEGATE_ENV}={value!r}: {e}")
             os.environ.pop(DELEGATE_ENV, None)
+            set_delegate(None)
             return None
         raise click.BadParameter(str(e)) from e
     return apply_delegate(n)

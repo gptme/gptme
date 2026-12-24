@@ -5,10 +5,13 @@ is whatever ``delegate_tool_allowlist`` returns for an unset ``-t``.
 """
 
 import os
+import subprocess
+import sys
 
 import pytest
 
 from gptme.config import setup_config_from_cli
+from gptme.tools import clear_tools, init_tools
 from gptme.util import delegate as d
 
 
@@ -34,6 +37,7 @@ def isolate(tmp_path_factory, monkeypatch):
         ):
             monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(d, "_project_max_concurrent", lambda: None)
+    clear_tools()
     import gptme.config as config_module
     import gptme.config.user as user_module
     from gptme.config.core import _config_var
@@ -46,6 +50,7 @@ def isolate(tmp_path_factory, monkeypatch):
     try:
         yield
     finally:
+        clear_tools()
         _config_var.reset(token)
         os.chdir(cwd)
 
@@ -79,12 +84,63 @@ def test_resume_keeps_saved_restriction_under_ambient_gptme_delegate(
 
 
 def test_new_conversation_gets_default_tools_plus_subagent(tmp_path, monkeypatch):
-    ws = tmp_path / "ws"
-    ws.mkdir()
     monkeypatch.setenv(d.DELEGATE_ENV, "3")
+    cfg = _setup(tmp_path, tmp_path / "logs" / "fresh", None)
 
-    cfg = _setup(ws, tmp_path / "logs" / "fresh", None)
+    assert cfg.chat is not None and cfg.chat.tools is None
+    assert {"subagent", "shell"} <= {t.name for t in init_tools(cfg.chat.tools)}
 
-    assert cfg.chat is not None and cfg.chat.tools is not None
-    assert "subagent" in cfg.chat.tools
-    assert "shell" in cfg.chat.tools  # the default set is kept
+
+def test_resume_without_the_flag_keeps_subagent_unrestricted(tmp_path, monkeypatch):
+    """The saved prompt still says to delegate, so the tool stays (#6442)."""
+    logdir = tmp_path / "logs" / "conv"
+    monkeypatch.setenv(d.DELEGATE_ENV, "3")
+    _setup(tmp_path, logdir, None)
+    monkeypatch.delenv(d.DELEGATE_ENV)
+    clear_tools()
+
+    resumed = _setup(tmp_path, logdir, None)
+
+    assert resumed.chat is not None and resumed.chat.tools is None
+    assert "subagent" in {t.name for t in init_tools(resumed.chat.tools)}
+
+
+def _run_cli(*args, **env):
+    """Run the real CLI offline; return its output with line wraps undone."""
+    out = subprocess.run(
+        [sys.executable, "-m", "gptme", "-n", "-m", "mock/echo", *args],
+        env={**os.environ, **env},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=60,
+        check=True,
+    ).stdout
+    return " ".join(out.split())
+
+
+def test_cli_says_when_delegate_does_not_steer(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    no_steering = "--delegate does not add its"
+
+    _run_cli("--name", "plain", "hello")
+    assert no_steering in _run_cli("--name", "plain", "--delegate", "again")
+
+    # Started with delegation: the saved prompt has the instructions.
+    out = _run_cli("--name", "steered", "--delegate", "hello")
+    assert no_steering not in out
+    assert "Delegation is off" not in out
+    assert no_steering not in _run_cli("--name", "steered", "--delegate", "again")
+
+
+def test_cli_says_when_tool_allowlist_turns_delegation_off(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    out = _run_cli("--delegate", "hi", TOOL_ALLOWLIST="shell")
+    assert "Delegation is off" in out
+
+
+def test_cli_flag_does_not_reach_nested_commands(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    out = _run_cli("--delegate", "/shell echo cap=${GPTME_DELEGATE:-unset}")
+    assert "cap=unset" in out

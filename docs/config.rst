@@ -507,8 +507,10 @@ This file currently supports a few options:
   max_concurrent)`` when ``max_concurrent`` is set here, and an explicit
   ``GPTME_SUBAGENT_MAX_CONCURRENT`` still wins over both. The section is part of
   the startup prompt, so it applies to the conversation it was started in;
-  resuming keeps that conversation's saved prompt. Subagents do not get the
-  section, so delegation does not recurse.
+  resuming keeps that conversation's saved prompt, and passing ``--delegate``
+  then warns that only the tool and limit apply. Subagents do not get the
+  section, so delegation does not recurse. The flag applies to that run only; an
+  exported ``GPTME_DELEGATE`` also reaches ``gptme`` commands the agent runs.
 
   ``drain_timeout`` (seconds, default ``0``) sets how long a non-interactive run
   waits for subagents it spawned that are still running when its prompt queue is

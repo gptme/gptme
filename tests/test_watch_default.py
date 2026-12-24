@@ -219,10 +219,8 @@ def test_plain_delegate_keeps_interactive_defaults(tmp_path, monkeypatch, intera
     config = _setup(tmp_path, None, interactive)
 
     assert config.chat
-    tools = config.chat.tools or []
-    assert "subagent" in tools
-    assert ("watch" in tools) is interactive
-    assert config.chat.implicit_watch is interactive
+    assert config.chat.tools is None  # the defaults, not a restriction
 
     loaded = [t.name for t in init_tools(config.chat.tools, interactive=interactive)]
+    assert "subagent" in loaded
     assert ("watch" in loaded) is interactive

@@ -1,15 +1,23 @@
 """Plain ``--delegate`` must not turn on the ACP allowlist guard.
 
-The guard refuses ``use_acp=True`` next to an operator tool restriction. The
-allowlist ``--delegate`` installs is the default toolset plus ``subagent``, which
-restricts nothing the user did not have, so ACP workers must keep working.
+The guard refuses ``use_acp=True`` next to an operator tool restriction. Plain
+``--delegate`` adds ``subagent`` to the defaults and restricts nothing, while a
+list the user chose is a restriction even when it names exactly those tools.
 """
 
 import importlib
 
 import pytest
 
-from gptme.tools import set_session_allowlist
+from gptme.config import setup_config_from_cli
+from gptme.tools import (
+    clear_tools,
+    get_session_allowlist,
+    get_toolchain,
+    has_tool,
+    init_tools,
+    set_session_allowlist,
+)
 from gptme.tools.subagent import subagent
 from gptme.tools.subagent.api import _subagents, _subagents_lock
 from gptme.util import delegate as d
@@ -21,11 +29,13 @@ subagent_execution = importlib.import_module("gptme.tools.subagent.execution")
 def _env(monkeypatch):
     monkeypatch.delenv(d.DELEGATE_ENV, raising=False)
     monkeypatch.delenv("GPTME_SUBAGENT_AGENT_ID", raising=False)
+    monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
     monkeypatch.setattr(d, "_project_max_concurrent", lambda: None)
+    clear_tools()
     with _subagents_lock:
         _subagents.clear()
     yield
-    set_session_allowlist(None)
+    clear_tools()
     with _subagents_lock:
         _subagents.clear()
 
@@ -57,20 +67,27 @@ def _stub_acp(monkeypatch, tmp_path):
     monkeypatch.setattr(acp_client, "GptmeAcpClient", Client)
 
 
-def _install_delegate_allowlist(monkeypatch) -> list[str]:
-    """The allowlist `main` ends up with for plain ``--delegate`` (no ``-t``)."""
+def _start(monkeypatch, tmp_path, tools=None, interactive=True):
+    """Set up tools as ``main`` does for ``gptme --delegate [-t tools]``."""
     monkeypatch.setenv(d.DELEGATE_ENV, "3")
-    assert d.delegate_tool_allowlist(None) is None  # nothing chose the tools
-    tools = d.default_tools_with_subagent()
-    assert tools is not None and "subagent" in tools
-    set_session_allowlist(tools)
-    return tools
+    config = setup_config_from_cli(
+        workspace=tmp_path,
+        logdir=tmp_path / "conv",
+        model="openai/gpt-4o",
+        tool_allowlist=d.delegate_tool_allowlist(tools),
+        interactive=interactive,
+    )
+    assert config.chat
+    init_tools(config.chat.tools)
+    assert has_tool("subagent")
 
 
-def test_acp_worker_starts_under_plain_delegate(monkeypatch, tmp_path):
+@pytest.mark.parametrize("interactive", [True, False])
+def test_acp_worker_starts_under_plain_delegate(monkeypatch, tmp_path, interactive):
+    _start(monkeypatch, tmp_path, interactive=interactive)
+    assert get_session_allowlist() is None
     _stub_acp(monkeypatch, tmp_path)
-    _install_delegate_allowlist(monkeypatch)
-    subagent("acp-delegate", "task", use_acp=True)  # raised ValueError before the fix
+    subagent("acp-delegate", "task", use_acp=True)
     with _subagents_lock:
         sa = next(s for s in _subagents if s.agent_id == "acp-delegate")
     assert sa.thread is not None
@@ -86,49 +103,12 @@ def test_acp_still_refused_under_a_real_restriction(monkeypatch, tmp_path):
         subagent("acp-restricted", "task", use_acp=True)
 
 
-def test_default_allowlist_matcher(monkeypatch):
-    assert not d.is_delegation_default_allowlist(None)
-    assert not d.is_delegation_default_allowlist(["shell"])
-    assert d.default_tools_with_subagent() is None  # delegation off
-    tools = _install_delegate_allowlist(monkeypatch)
-    assert d.is_delegation_default_allowlist(tools)
-    assert not d.is_delegation_default_allowlist(["shell", "subagent"])
-    monkeypatch.delenv(d.DELEGATE_ENV)
-    assert not d.is_delegation_default_allowlist(tools)
-
-
-def test_acp_worker_starts_under_plain_delegate_non_interactive(monkeypatch, tmp_path):
-    """A non-interactive run appends ``complete`` to the delegate allowlist."""
-    _stub_acp(monkeypatch, tmp_path)
-    tools = _install_delegate_allowlist(monkeypatch)
-    set_session_allowlist([*tools, "complete"])
-    subagent("acp-delegate-ni", "task", use_acp=True)
-    with _subagents_lock:
-        sa = next(s for s in _subagents if s.agent_id == "acp-delegate-ni")
-    assert sa.thread is not None
-    sa.thread.join(timeout=2)
-    assert not sa.thread.is_alive()
-
-
-def test_delegate_allowlist_is_not_a_subagent_boundary(monkeypatch):
-    """Profile subagents keep off-by-default tools under plain ``--delegate``.
-
-    The session allowlist is the operator boundary subagents are intersected
-    with; defaults-plus-subagent must not narrow a ``computer-use`` child.
-    """
-    from gptme.tools import clear_tools, get_session_allowlist, has_tool, init_tools
-
-    monkeypatch.setenv(d.DELEGATE_ENV, "2")
-    allowlist = d.default_tools_with_subagent()
-    assert allowlist is not None
-    clear_tools()
-    try:
-        init_tools(allowlist)
-        assert has_tool("subagent")
-        assert get_session_allowlist() is None
-        # A list the user chose stays the boundary.
-        clear_tools()
-        init_tools(["read", "subagent"])
-        assert get_session_allowlist() == ["read", "subagent"]
-    finally:
-        clear_tools()
+def test_chosen_list_equal_to_the_defaults_stays_a_restriction(monkeypatch, tmp_path):
+    """Listing the defaults plus ``subagent`` by hand must still bind children."""
+    chosen = [*(t.name for t in get_toolchain(None)), "subagent"]
+    _start(monkeypatch, tmp_path, ",".join(chosen))
+    assert get_session_allowlist() == chosen
+    granted = subagent_execution._capture_subprocess_tools(
+        "computer-use", get_session_allowlist()
+    )
+    assert "computer" not in granted.split(",")

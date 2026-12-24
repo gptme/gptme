@@ -296,6 +296,7 @@ def setup_config_from_cli(
     implicit_watch = (
         existing_chat_config.implicit_watch if existing_chat_config else False
     )
+    delegate = False
     if allowlist_spec is not None:
         implicit_watch = False
         # Check for additive syntax (starts with '+')
@@ -374,18 +375,12 @@ def setup_config_from_cli(
         # the saved config object.
         resolved_tool_allowlist = list(saved_tools)
     else:
-        # Nothing chose the tools: delegation (if on) adds the subagent tool,
-        # which is off by default, to the default set.
-        from ..util.delegate import default_tools_with_subagent
+        # Nothing chose the tools, so delegation may add the subagent tool.
+        from ..util.delegate import delegation_active
 
-        resolved_tool_allowlist = default_tools_with_subagent()
-        if resolved_tool_allowlist is not None and interactive:
-            # The explicit list replaces ``None``, which is what lets
-            # ``init_tools`` add the interactive defaults. Add them here, as
-            # the ``+tool`` branch does, so delegation never drops ``watch``.
-            extra = interactive_default_tools(resolved_tool_allowlist)
-            implicit_watch = "watch" in extra
-            resolved_tool_allowlist += extra
+        delegate = delegation_active() or bool(
+            existing_chat_config and existing_chat_config.delegate
+        )
 
     # A preset is "selected" if the allowlist is a literal preset name.
     # Preset names are now persisted verbatim (not expanded) so that resumed
@@ -492,6 +487,7 @@ def setup_config_from_cli(
     if config.chat.tools is None or tool_allowlist is not None:
         config.chat.tools = _normalize_tool_allowlist(resolved_tool_allowlist)
     config.chat.implicit_watch = implicit_watch
+    config.chat.delegate = delegate
 
     if tool_format is None and ("chat", "tool_format") in config.chat._preserved:
         # The saved format is unknown to this version. The resolved runtime
