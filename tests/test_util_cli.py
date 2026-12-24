@@ -902,6 +902,33 @@ def test_tools_commands_survive_a_broken_plugin(monkeypatch: pytest.MonkeyPatch)
         assert "plugin startup exploded" in result.stderr
 
 
+def test_tools_json_ignores_log_handlers_bound_to_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """A plugin warning logged to the real stdout must not precede the JSON."""
+    import logging
+    import sys
+
+    log = logging.getLogger("gptme.plugins")
+    monkeypatch.setattr("gptme.init._init_plugins", lambda: log.warning("blocked"))
+    handler = logging.StreamHandler(sys.stdout)
+    log.addHandler(handler)
+    try:
+        for args in (["list", "--json"], ["info", "shell", "--json"]):
+            main(["tools", *args], standalone_mode=False)
+            json.loads(capsys.readouterr().out)
+    finally:
+        log.removeHandler(handler)
+
+
+def test_tools_call_loads_plugins(monkeypatch: pytest.MonkeyPatch):
+    """``tools call`` reaches the plugin tools that ``tools list`` shows."""
+    calls: list[str] = []
+    monkeypatch.setattr("gptme.init._init_plugins", lambda: calls.append("plugins"))
+    CliRunner().invoke(main, ["tools", "call", "subagent", "nosuchfn"])
+    assert calls == ["plugins"]
+
+
 def test_tools_info_json_invalid_tool_stays_machine_readable():
     """tools info --json should return a JSON error payload for missing tools."""
     import json
@@ -946,6 +973,7 @@ def test_missing_tool_suggestions_exclude_unavailable(
     monkeypatch.setattr("gptme.tools.get_available_tools", lambda **kw: discovered)
     monkeypatch.setattr("gptme.tools.get_tool", lambda name: None)
     monkeypatch.setattr("gptme.tools.init_tools", lambda: None)
+    monkeypatch.setattr("gptme.init._init_plugins", lambda: None)
 
     result = CliRunner().invoke(main, args)
 
