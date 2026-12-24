@@ -317,6 +317,17 @@ def test_commands_say_why_a_server_did_not_start(
 
 
 @pytest.mark.timeout(60)
+def test_no_log_is_named_when_it_could_not_be_written(
+    crashing_server: Config, state_dir: Path
+) -> None:
+    state_dir.parent.mkdir(parents=True, exist_ok=True)
+    state_dir.write_text("a file where the directory should be")
+    result = CliRunner().invoke(cmd_mcp.mcp, ["test", "crash"])
+    assert "AttributeError: no attribute list_resources" in result.output
+    assert "Full log" not in result.output
+
+
+@pytest.mark.timeout(60)
 def test_startup_names_the_command_instead_of_a_traceback(
     crashing_server: Config, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -333,11 +344,12 @@ def test_startup_keeps_the_traceback_where_the_command_cannot_help(
 ) -> None:
     """`mcp test` does not know a server that a protocol host supplied."""
     servers = crashing_server.mcp.servers
-    with caplog.at_level(logging.INFO, logger="gptme"):
+    with caplog.at_level(logging.DEBUG, logger="gptme.tools.mcp_adapter"):
         assert create_mcp_tools(crashing_server, servers=servers, clients={}) == []
-    (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    # the only record with a traceback, also when debug messages are shown
+    (record,) = [r for r in caplog.records if r.exc_info]
+    assert record.levelno == logging.ERROR
     assert "gptme-util mcp test" not in record.getMessage()
-    assert record.exc_info
 
 
 @pytest.mark.timeout(60)

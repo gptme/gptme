@@ -579,6 +579,7 @@ class _StdioServerErrlog:
         self.path = get_stdio_server_errlog_path(server_name)
         self._tail = b""
         self._tail_cut = False
+        self.logged = False  # whether any of the server's output is in the log
         self._warned = False
         self._last_open_attempt = 0.0
         read_fd, write_fd = os.pipe()
@@ -694,6 +695,7 @@ class _StdioServerErrlog:
                             continue
                     out.write(chunk)
                     out.flush()
+                    self.logged = True
                     if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
                         self._close_log(out)
                         out = self._open()
@@ -772,6 +774,8 @@ class MCPClient:
         # What a stdio server printed before connect() failed. Written by the
         # server: for the person at the terminal, not for the model.
         self.failed_server_output = ""
+        # The log that has this output, or None if it could not be written.
+        self.failed_server_log: Path | None = None
 
     def _cancel_operation(self) -> None:
         """Cancel the active request without interrupting transport teardown."""
@@ -1197,6 +1201,7 @@ class MCPClient:
         """Connect to an MCP server by name"""
         self._server_name = server_name
         self.failed_server_output = ""
+        self.failed_server_log = None
         if not self.config.mcp.enabled:
             raise RuntimeError(
                 "MCP is not enabled in config (set `enabled = true` under `[mcp]`)"
@@ -1283,6 +1288,7 @@ class MCPClient:
                 errlog.close_writer()
                 errlog.wait()
                 self.failed_server_output = errlog.tail()
+                self.failed_server_log = errlog.path if errlog.logged else None
                 logger.info(f"{server_name}: server stderr is in {errlog.path}")
                 raise
             # The server holds its own copy of the writer now; once it exits,

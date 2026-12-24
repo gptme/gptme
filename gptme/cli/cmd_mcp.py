@@ -380,7 +380,6 @@ def _echo_connection_failed(
     error; the reason is in its own output.
     """
     from ..config.trust import sanitize_for_prompt
-    from ..mcp.client import get_stdio_server_errlog_path
     from ..mcp.description_lint import visible
 
     reason = scrub_error(error, server_name) or type(error).__name__
@@ -394,8 +393,8 @@ def _echo_connection_failed(
     click.echo("   The server's last output:")
     for line in lines[-_SERVER_OUTPUT_LINES:]:
         click.echo(f"     {visible(sanitize_for_prompt(line))}")
-    log = path_with_tilde(get_stdio_server_errlog_path(server_name))
-    click.echo(f"   Full log: {log}")
+    if client is not None and client.failed_server_log is not None:
+        click.echo(f"   Full log: {path_with_tilde(client.failed_server_log)}")
 
 
 def _echo_description_lint(tools) -> None:

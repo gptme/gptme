@@ -585,10 +585,11 @@ def create_mcp_tools(
                 else "",
                 exc_info=not in_config_files and not _needs_scrub(server_config.name),
             )
-            logger.debug(
-                "MCP connection failure",
-                exc_info=not _needs_scrub(server_config.name),
-            )
+            if in_config_files:  # otherwise the error above has the traceback
+                logger.debug(
+                    "MCP connection failure",
+                    exc_info=not _needs_scrub(server_config.name),
+                )
 
     return tool_specs
 
