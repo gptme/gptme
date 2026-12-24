@@ -4,6 +4,7 @@ Common types and utilities for the gptme server API.
 
 import logging
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, TypedDict
 
@@ -11,6 +12,7 @@ import flask
 from typing_extensions import NotRequired
 from werkzeug.datastructures import FileStorage
 
+from .. import dirs
 from ..config import (
     ChatConfig,
     Config,
@@ -167,6 +169,50 @@ def _validate_conversation_id(
         if "too long" in error:
             return flask.jsonify({"error": "conversation_id too long"}), 400
         return flask.jsonify({"error": "Invalid conversation_id"}), 400
+    return None
+
+
+def _conversation_exists(conversation_id: str) -> bool:
+    """Check whether a conversation's main transcript exists on disk."""
+    return (dirs.get_logs_dir() / conversation_id / "conversation.jsonl").is_file()
+
+
+def _latest_user_timestamp(conversation_id: str) -> str | None:
+    """Return the ISO timestamp of the latest valid user message, or None.
+
+    Scans ``conversation.jsonl`` backwards from the tail so SSE connects do not
+    parse the entire transcript and all branches just to extract one timestamp.
+    Falls back to ``LogManager.load`` only when an active compacted view marker
+    is present.
+    """
+    logdir = dirs.get_logs_dir() / conversation_id
+    if (logdir / "views" / ".current").is_file():
+        from ..logmanager import LogManager
+
+        manager = LogManager.load(conversation_id, lock=False)
+        latest_user = next(
+            (msg for msg in reversed(manager.log.messages) if msg.role == "user"),
+            None,
+        )
+        return latest_user.timestamp.isoformat() if latest_user else None
+
+    from ..logmanager.conversations import _read_tail_lines
+    from ..logmanager.manager import _parse_jsonl_message
+
+    logfile = logdir / "conversation.jsonl"
+    with open(logfile, "rb") as f:
+        info = os.fstat(f.fileno())
+        if info.st_size == 0:
+            return None
+        file_mtime = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc)
+        for raw_line in _read_tail_lines(f, info.st_size):
+            # Fast byte pre-filter before UTF-8 decode and JSON parsing.
+            if b'"user"' not in raw_line and b"\\u" not in raw_line:
+                continue
+            line = raw_line.decode("utf-8", errors="replace")
+            msg = _parse_jsonl_message(line, logfile, file_mtime)
+            if msg is not None and msg.role == "user":
+                return msg.timestamp.isoformat()
     return None
 
 
