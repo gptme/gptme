@@ -97,6 +97,25 @@ it('holds the turn for a tool decision, then streams the follow-up', async () =>
   expect(screen.queryByText(/SSE connection lost/)).not.toBeInTheDocument();
 });
 
+it('shows what the server says about the call before it can be approved', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'load it' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await worker({
+    type: 'TOOL_PENDING',
+    tool: {
+      toolId: 't1',
+      title: 'mcp',
+      body: 'load files',
+      header: "Load MCP server 'files'?\nCommand: npx files-server",
+    },
+  });
+  const card = screen.getByRole('group', { name: 'Approve mcp' });
+  expect(card).toHaveTextContent('Command: npx files-server');
+  expect(card).toHaveTextContent('load files');
+});
+
 it('asks again about a call left waiting when the panel reopens', async () => {
   Object.assign(chrome.runtime, {
     sendMessage: async (msg: Record<string, unknown>) => {

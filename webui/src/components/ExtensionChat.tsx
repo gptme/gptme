@@ -1158,6 +1158,7 @@ export default function ExtensionChat() {
             className="space-y-2 rounded-lg border border-border p-2 text-sm"
           >
             <p className="break-all font-medium">Run {tool.title}?</p>
+            {tool.header && <p className="whitespace-pre-wrap break-words">{tool.header}</p>}
             {tool.body && (
               <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">
                 {tool.body}
