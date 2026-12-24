@@ -1562,14 +1562,17 @@ _QUOTED_TEXT = re.compile(
 # Constructs inside which quote pairing restarts, so `_QUOTED_TEXT` cannot be trusted.
 _NESTED_QUOTE_SCOPE = re.compile(r"\$[({]|`")
 _QUOTED_MULTI_WORD = re.compile(r"\$@|\$\{(?:!|[^}]*@)")
+# A backslash-newline that no earlier backslash has escaped.
+_LINE_CONTINUATION = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
 
 
 def _may_split(node: "Node") -> bool:
     """True when bash can turn this one source word into several argv words."""
     # Bash drops a backslash-newline before parsing, so `$\<newline>(` opens a
     # substitution. Inside single quotes it is literal; removing it there only
-    # sends more words to the broad check.
-    text = (node.text or b"").decode().replace("\\\n", "")
+    # sends more words to the broad check. An even run of backslashes is escaped
+    # pairs, so the newline after it is not a continuation (`$'a\\<newline>'$@`).
+    text = _LINE_CONTINUATION.sub(r"\1", (node.text or b"").decode())
     # Keep double-quoted text, where `"$@"` still expands; `'$@'` is a literal.
     # The regex cannot see quotes nested in a substitution (`"$(printf "'")"$@"'"`
     # reads as a single-quoted `$@` but bash leaves it unquoted), so a word with

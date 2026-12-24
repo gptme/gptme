@@ -60,6 +60,21 @@ def test_may_split_keeps_dollar_at_beside_nested_quotes(word: str) -> None:
     assert _may_split(SimpleNamespace(text=word.encode()))  # type: ignore[arg-type]
 
 
+# An escaped backslash before a newline is not a line continuation: bash keeps
+# both inside the ANSI-C quotes, then expands the unquoted `$@`.
+ESCAPED_BACKSLASH_NEWLINE_WORDS = [
+    "$'a\\\\\n'$@'x'",
+    "$'a\\\\\\\\\n'$@'x'",
+    # An odd run still ends in a continuation, so the `$@` after it is unquoted.
+    "$'a\\\\\\\n'$@'x'",
+]
+
+
+@pytest.mark.parametrize("word", ESCAPED_BACKSLASH_NEWLINE_WORDS)
+def test_may_split_keeps_dollar_at_after_escaped_backslash_newline(word: str) -> None:
+    assert _may_split(SimpleNamespace(text=word.encode()))  # type: ignore[arg-type]
+
+
 def test_may_split_still_reads_single_quoted_dollar_at_as_literal() -> None:
     assert not _may_split(SimpleNamespace(text=b"'$@'"))  # type: ignore[arg-type]
 
