@@ -357,7 +357,8 @@ Machine-readable output
 
 Pair ``--non-interactive`` with ``--output-format json`` when stdout needs to
 be consumed by another program. In JSON mode, gptme emits one JSON object per
-line on stdout (JSONL):
+line on stdout (JSONL). Everything else, such as the live output of a command,
+goes to stderr:
 
 .. code-block:: bash
 

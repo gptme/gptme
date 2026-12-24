@@ -27,6 +27,7 @@ from .codeblock import Codeblock
 from .constants import role_color
 from .util import console
 from .util.rich_text import rich_to_str
+from .util.stdio import json_stdout
 from .util.tokens import len_tokens
 from .util.uri import URI, FilePath, parse_file_reference
 
@@ -1155,6 +1156,7 @@ def print_msg(
 
     # JSON output mode: emit line-delimited dicts to stdout
     if is_output_json():
+        out = json_stdout()
         shown = 0
         for m in msgs:
             if m.hide and not show_hidden:
@@ -1180,8 +1182,8 @@ def print_msg(
                 if isinstance(usage, dict):
                     meta_dict["usage"] = dict(usage)
                 event["metadata"] = meta_dict
-            sys.stdout.write(json.dumps(event, default=str) + "\n")
-        sys.stdout.flush()
+            out.write(json.dumps(event, default=str) + "\n")
+        out.flush()
         return shown
 
     msgstrs = format_msgs(msgs, highlight=highlight, oneline=oneline, echo_limits=True)

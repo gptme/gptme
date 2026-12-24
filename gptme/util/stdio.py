@@ -6,7 +6,16 @@ import codecs
 import io
 import os
 import sys
-from typing import IO
+from contextlib import contextmanager
+from typing import IO, TYPE_CHECKING, TextIO
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+# The real stdout while ``reserve_json_stdout()`` is in effect.
+_json_stdout: TextIO | None = None
+# Its fd, if ``reserve_json_stdout()`` redirected fd 1 (not for an embedded stdout).
+_real_stdout_fd: int | None = None
 
 
 def allow_unencodable_stdout() -> None:
@@ -50,3 +59,75 @@ def capture_stdio_transport() -> tuple[IO[bytes], IO[bytes]]:
     real_stdout = os.fdopen(real_stdout_fd, "wb", buffering=0)
 
     return real_stdin, real_stdout
+
+
+def json_stdout() -> TextIO:
+    """Return the stream for JSONL events: the reserved stdout, else ``sys.stdout``."""
+    return _json_stdout or sys.stdout
+
+
+@contextmanager
+def reserve_json_stdout(until_exit: bool = True) -> Iterator[None]:
+    """Keep stdout for JSONL events; everything else printed goes to stderr.
+
+    Tools echo their output live, and child processes inherit fd 1, so the
+    redirect happens on the fd, not at each ``print()``. With ``until_exit`` it
+    lasts until the process ends, because exit handlers and background threads
+    can still print; an embedder, which goes on after the call, passes False to
+    get fd 1 back. An embedded stdout (``CliRunner``, pytest) has no fd 1 of its
+    own: there only ``sys.stdout`` is swapped, and put back on exit.
+    """
+    global _json_stdout, _real_stdout_fd
+    if _json_stdout is not None:
+        yield
+        return
+
+    stdout = sys.stdout
+    try:
+        owns_fd = stdout.fileno() == 1
+    except (AttributeError, OSError, ValueError):
+        owns_fd = False
+
+    if owns_fd:
+        stdout.flush()
+        _real_stdout_fd = os.dup(1)
+        _json_stdout = open(
+            _real_stdout_fd,
+            "w",
+            encoding=stdout.encoding,
+            errors=stdout.errors,
+            closefd=False,
+        )
+        os.dup2(2, 1)
+        line_buffering = getattr(stdout, "line_buffering", False)
+        if isinstance(stdout, io.TextIOWrapper):
+            stdout.reconfigure(line_buffering=True)  # keep order with stderr
+        if until_exit:
+            yield
+            return
+        try:
+            yield
+        finally:
+            stdout.flush()  # still to stderr
+            _json_stdout.close()  # flushes, but leaves the fd open
+            os.dup2(_real_stdout_fd, 1)
+            os.close(_real_stdout_fd)
+            _json_stdout = _real_stdout_fd = None
+            if isinstance(stdout, io.TextIOWrapper):
+                stdout.reconfigure(line_buffering=line_buffering)
+        return
+
+    _json_stdout, sys.stdout = stdout, sys.stderr
+    try:
+        yield
+    finally:
+        _json_stdout, sys.stdout = None, stdout
+
+
+def release_json_stdout() -> None:
+    """Point fd 1 back at the real stdout, for a process that replaces this one."""
+    if _json_stdout is None or _real_stdout_fd is None:
+        return
+    sys.stdout.flush()
+    _json_stdout.flush()
+    os.dup2(_real_stdout_fd, 1)
