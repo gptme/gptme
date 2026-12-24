@@ -126,6 +126,7 @@ describe('useConversation', () => {
     reconcileLateUploadOrder: jest.fn().mockResolvedValue(undefined),
     resyncLogAfterReconnect: jest.fn().mockResolvedValue(undefined),
     getChatConfig,
+    retryConversationCreation: jest.fn(() => false),
     waitForConversationCreation: jest.fn().mockResolvedValue(undefined),
   });
 

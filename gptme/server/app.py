@@ -3,6 +3,7 @@ Flask application factory for gptme server.
 """
 
 import atexit
+import errno
 import logging
 import os
 from importlib import resources
@@ -13,6 +14,7 @@ from flask_compress import Compress
 from flask_cors import CORS
 
 from ..config.trust import disable_prompts
+from ..dirs import get_logs_dir
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +44,20 @@ MULTIPART_ENDPOINTS = frozenset(
         "workspace_api.upload_files",
     }
 )
+
+_DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
+
+
+def _storage_error_message(e: OSError) -> str | None:
+    """What a user can do about a failed write, or None for any other error."""
+    path = e.filename or get_logs_dir(create=False)
+    if e.errno in _DISK_FULL:
+        return f"The disk is full. Free some space for {path} and try again."
+    if e.errno == errno.EROFS:
+        return f"Cannot write to {path}: the disk is read-only."
+    if e.errno in (errno.EACCES, errno.EPERM) and e.filename:
+        return f"No permission to access {path}."
+    return None
 
 
 def max_json_request_bytes() -> int:
@@ -433,6 +449,18 @@ def create_app(
         return flask.Response(
             response=flask.json.dumps({"error": e.description}),
             status=e.code,
+            content_type="application/json",
+        )
+
+    @app.errorhandler(OSError)
+    def handle_storage_error(e: OSError) -> flask.Response:
+        reason = _storage_error_message(e)
+        if reason is None:
+            raise e  # logged and answered as a plain 500
+        logger.error("%s %s: %s", flask.request.method, flask.request.path, e)
+        return flask.Response(
+            response=flask.json.dumps({"error": reason}),
+            status=507 if e.errno in _DISK_FULL else 500,
             content_type="application/json",
         )
 

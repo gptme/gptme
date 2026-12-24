@@ -1756,7 +1756,13 @@ class LogManager:
             atexit.register(self._release_lock)
             if reused:
                 return
-        except (BlockingIOError, OSError, PermissionError):
+        except (BlockingIOError, OSError, PermissionError) as e:
+            if e.errno in (errno.ENOSPC, errno.EDQUOT):
+                # We hold the lock but can't write our PID: the disk is full,
+                # and no other instance is involved.
+                self._lock_fd.close()
+                self._lock_fd = None
+                raise
             # Lock is held - check if it's us or another process
             lock_pid = self._read_lock_pid()
 

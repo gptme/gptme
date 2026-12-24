@@ -1676,8 +1676,8 @@ export function useConversation(conversationId: string, serverId?: string) {
 
   const retryMessage = async (failedMessage: Message) => {
     if (!conversation$) return;
-    const retry = failedMessage._retry;
-    if (!retry || retry.persistence === 'unknown') {
+    if (api.retryConversationCreation(conversationId, failedMessage)) return retryLoad();
+    if (!['saved', 'rejected'].includes(failedMessage._retry?.persistence ?? '')) {
       toast({
         variant: 'destructive',
         title: 'Message save unconfirmed',
