@@ -420,13 +420,16 @@ def _build_tool_specs_for_server(
             for param in parameters
             if param.required
         }
-        example_str = json.dumps(example, indent=2)
 
         name = f"{server_config.name}.{mcp_tool.name}"
 
-        def make_examples(tool_name: str, example_content: str) -> Callable[[str], str]:
+        def make_examples(
+            tool_name: str, arguments: dict[str, str]
+        ) -> Callable[[str], str]:
+            # kwargs too: from content alone, the "tool" format would show the
+            # whole JSON object as the value of the first parameter.
             return lambda tool_format: ToolUse(
-                tool_name, [], example_content
+                tool_name, [], json.dumps(arguments, indent=2), kwargs=arguments
             ).to_output(cast(ToolFormat, tool_format))
 
         hints = annotation_hints(mcp_tool.annotations)
@@ -443,7 +446,7 @@ def _build_tool_specs_for_server(
                     clients=client_registry,
                 ),
                 available=True,
-                examples=make_examples(name, example_str),
+                examples=make_examples(name, example),
                 block_types=[name],
                 is_mcp=True,
                 hints=hints,
