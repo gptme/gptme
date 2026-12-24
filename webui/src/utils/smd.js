@@ -271,8 +271,10 @@ export function parser_end(p) {
   if (p.pending.length > 0) {
     parser_write(p, '\n');
   }
+  // Still waiting for a URL: a second newline ends it.
+  if (p.pending.startsWith('](')) parser_write(p, '\n');
   for (let i = 1; i <= p.len; i += 1) {
-    if (underscore_literal(p.tokens[i])) {
+    if (opening_literal(p.tokens[i])) {
       end_tokens_to_len(p, i - 1);
       break;
     }
@@ -349,6 +351,11 @@ function underscore_literal(token) {
   return token === ITALIC_UND ? '_' : token === STRONG_UND ? '__' : '';
 }
 
+/** @param {number} token The opener of a token that is plain text until it closes, or ''. */
+function opening_literal(token) {
+  return token === LINK ? '[' : token === IMAGE ? '![' : underscore_literal(token);
+}
+
 /**
  * End tokens until the parser has the given length. Only block boundaries and
  * the end of input come through here (closers call end_token), so underscore
@@ -358,7 +365,7 @@ function underscore_literal(token) {
  * @returns {void  } */
 function end_tokens_to_len(p, len) {
   while (p.len > len) {
-    const literal = underscore_literal(p.tokens[p.len]);
+    const literal = opening_literal(p.tokens[p.len]);
     if (literal && p.renderer.unwrap_token) {
       p.len -= 1;
       p.token = /** @type {Token} */ (p.tokens[p.len]);
@@ -513,8 +520,11 @@ export function parser_write(p, chunk) {
     }
     p.previous_char = last_char;
 
-    // Emphasis cannot cross the end of a table cell or of link text.
-    if ((p.pending === '|' || p.pending === ']') && underscore_literal(p.token)) {
+    // Emphasis, link text and alt text cannot cross a table cell or enclosing link text.
+    if (
+      ((p.pending === '|' || p.pending === ']') && underscore_literal(p.token)) ||
+      (p.pending === '|' && (p.token === LINK || p.token === IMAGE))
+    ) {
       const container = idx_of_token(p, p.pending === '|' ? TABLE_CELL : LINK, 1);
       if (container !== -1) {
         add_text(p);
@@ -1226,7 +1236,8 @@ export function parser_write(p, chunk) {
             p.pending = pending_with_char;
             p.url = '';
           } else {
-            end_token(p);
+            end_tokens_to_len(p, p.len - 1);
+            p.text = ']';
             p.pending = char;
           }
           continue;
@@ -1236,9 +1247,17 @@ export function parser_write(p, chunk) {
 				[Link](url)
 				          ^
 				*/
-          if (')' === char) {
+          // A URL may start on the next line, but it never spans lines after that.
+          if ('\n' === char && (p.url.trim() || p.url.includes('\n'))) {
+            const url = p.url.trimEnd();
+            p.url = '';
+            end_tokens_to_len(p, p.len - 1);
+            p.text = '](' + url;
+            p.pending = url ? char : '\n';
+            if (!url) parser_write(p, char); // a blank line: both newlines count
+          } else if (')' === char) {
             const type = p.token === LINK ? HREF : SRC;
-            p.renderer.set_attr(p.renderer.data, type, p.url);
+            p.renderer.set_attr(p.renderer.data, type, p.url.trim());
             p.url = '';
             end_token(p);
             consume(p, char);
@@ -1410,7 +1429,7 @@ export function parser_write(p, chunk) {
             p.pending = char;
             continue;
           } else {
-            p.text = pending_with_char.slice(-2);
+            p.text += pending_with_char.slice(-2);
             p.pending = '';
           }
           continue;
@@ -1432,7 +1451,7 @@ export function parser_write(p, chunk) {
         continue;
       /* Newline */
       case '\n':
-        if (p.token === IMAGE || p.token === EQUATION_BLOCK || p.token === EQUATION_INLINE) break;
+        if (p.token === EQUATION_BLOCK || p.token === EQUATION_INLINE) break;
 
         add_text(p);
         p.token = LINE_BREAK;
