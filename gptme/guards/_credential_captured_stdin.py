@@ -356,14 +356,23 @@ def _group_commands(
         # A nested compound that keeps the inherited stdin hands it on:
         # `{ while :; do bash; done 2>&1; } <<EOF`.
         # One that replaces it (`< /dev/null`) is checked as its own statement.
+        # Either way its redirect operands expand under the outer feed:
+        # `{ { :; } > "$(bash)"; } <<EOF` runs the heredoc.
         if body is not None and (
             body.type in _GROUPS or body.type in _COMPOUND_COMMANDS
         ):
-            return (
+            operands = [
+                c
+                for redirect in node.named_children
+                if redirect.type.endswith("_redirect")
+                for c in _substitution_commands(redirect, seen)
+            ]
+            members = (
                 _group_commands(body, seen)
                 if consumes_inherited_stdin(node)
                 else [node]
             )
+            return [*members, *operands]
         call = body if body is not None and body.type == "command" else None
         return [
             node,
@@ -418,10 +427,15 @@ def _function_body_commands(
     A function defined outside the checked text cannot be resolved; a plain
     command name falls through to the caller's shell-name check.
     """
-    name_node = call.child_by_field_name("name")
-    if name_node is None:
+    from ._credential_output import _unwrap
+    from ._credential_words import _split_words
+
+    # Resolve the name as bash does: `$'f'`, `"f"` and `time f` all call `f`.
+    words = _split_words(call, decode_ansi_c=True)
+    unwrapped = _unwrap(words) if words else []
+    if not unwrapped:
         return []
-    name = re.sub(rb"""["'\\]""", b"", name_node.text or b"")
+    name = unwrapped[0].encode()
     root = call
     while root.parent is not None:
         root = root.parent
@@ -455,6 +469,13 @@ def _command_redirects(node: "Node") -> list["Node"]:
                 *[c for c in inner.named_children if c.type.endswith("_redirect")],
             ]
     return redirects
+
+
+def _last_of(node: "Node") -> "Node":
+    """The last command of a list or pipeline: the one a trailing redirect binds."""
+    while node.type in {"pipeline", "list"} and node.named_children:
+        node = node.named_children[-1]
+    return node
 
 
 def _span(node: "Node") -> tuple[int, int, str]:
@@ -549,10 +570,15 @@ def compound_consumer_reason(
     if body_words is None:
         # Fail closed: a body that will not split cannot be told from a shell.
         body_words = ["bash"]
+    # Words after the statement's redirect (`f <<EOF -c true`) are arguments
+    # of the statement's own command, never of a group member or of a
+    # command in a called function's body.
+    top = statement.child_by_field_name("body")
+    own_command = top is not None and _span(body) == _span(_last_of(top))
     raw_words = [
         *body_words,
         *_hoisted_words(_command_redirects(body)),
-        *_hoisted_words(outer_redirects),
+        *(_hoisted_words(outer_redirects) if own_command else []),
     ]
     words = _unwrap(raw_words)
     reads_outer = consumes_outer_stdin(statement, body, outer_redirects)
