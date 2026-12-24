@@ -636,9 +636,15 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
         tags = user_meta.tags
         pinned_order = user_meta.pinned_order
 
-    agent_project_config = (
-        get_project_config(agent_path, quiet=True) if agent_path else None
-    )
+    try:
+        agent_project_config = (
+            get_project_config(agent_path, quiet=True) if agent_path else None
+        )
+    except ValueError as e:
+        # Same as above: a rejected agent gptme.toml only costs its own row's
+        # agent name and avatar.
+        logger.warning(f"Ignoring agent config for {conv_id}: {e}")
+        agent_project_config = None
     agent_name = (
         agent_project_config.agent.name
         if agent_project_config and agent_project_config.agent

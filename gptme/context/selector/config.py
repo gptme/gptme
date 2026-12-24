@@ -78,7 +78,12 @@ class ContextSelectorConfig:
     @classmethod
     def from_dict(cls, config_dict: dict[str, Any]) -> "ContextSelectorConfig":
         """Create config from dictionary (typically from gptme.toml)."""
-        for key in ("enabled", "lesson_use_yaml_metadata"):
+        flags = ("enabled", "lesson_use_yaml_metadata")
+        # None (JSON null from the API) means omitted: use the default.
+        config_dict = {
+            k: v for k, v in config_dict.items() if k not in flags or v is not None
+        }
+        for key in flags:
             if key in config_dict and not isinstance(config_dict[key], bool):
                 raise ValueError(
                     f"context.selector.{key} must be true or false, "

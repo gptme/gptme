@@ -20,6 +20,8 @@ import pytest
 
 from gptme.config.project import _get_project_config_cached, get_project_config
 from gptme.config.user import InvalidConfigError, load_user_config
+from gptme.context.config import ContextConfig
+from gptme.logmanager import list_conversations
 
 
 def _load_trusted_project(workspace: Path):
@@ -195,3 +197,32 @@ def test_user_context_from_dict_error_names_the_layer_with_the_bad_value(
     message = str(exc_info.value)
     assert str(cfg) in message
     assert str(local) not in message
+
+
+def test_context_null_flags_from_the_api_mean_omitted():
+    defaults = ContextConfig.from_dict({})
+    assert ContextConfig.from_dict({"enabled": None, "selector": None}) == defaults
+    flags = {"enabled": None, "lesson_use_yaml_metadata": None}
+    assert ContextConfig.from_dict({"selector": flags}) == defaults
+
+
+def test_rejected_agent_config_does_not_hide_other_conversations(
+    tmp_path: Path, monkeypatch, caplog
+):
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    (agent / "gptme.toml").write_text('[context]\nenabled = "true"\n')
+    for name, config in (
+        ("good", "[chat]\n"),
+        ("bad", f"[chat]\nagent = {str(agent)!r}\n"),
+    ):
+        (logs / name).mkdir(parents=True)
+        (logs / name / "conversation.jsonl").write_text(
+            '{"role": "user", "content": "hi", "timestamp": "2026-01-01T00:00:00"}\n'
+        )
+        (logs / name / "config.toml").write_text(config)
+
+    assert {c.id for c in list_conversations(10)} == {"good", "bad"}
+    assert "Ignoring agent config for bad" in caplog.text

@@ -97,14 +97,19 @@ class ContextConfig:
                 }
             })
         """
-        enabled = config_dict.get("enabled", False)
+        # None (JSON null from the API) means omitted, as for other config keys.
+        enabled = config_dict.get("enabled")
+        if enabled is None:
+            enabled = False
         if not isinstance(enabled, bool):
             raise ValueError(
                 f"context.enabled must be true or false, got {type(enabled).__name__}"
             )
 
         # Extract selector config if present
-        selector_dict = config_dict.get("selector", {})
+        selector_dict = config_dict.get("selector")
+        if selector_dict is None:
+            selector_dict = {}
         if not isinstance(selector_dict, dict):
             raise ValueError(
                 f"context.selector must be a table, got {type(selector_dict).__name__}"
