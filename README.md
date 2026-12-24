@@ -356,7 +356,6 @@ gptme service init --name Ada --model anthropic/claude-haiku-4-5 --work-dir ~/ad
 # Install and start on a daily timer
 systemctl --user daemon-reload
 systemctl --user enable --now Ada.timer
-loginctl enable-linger   # on a server: keep the timer running when you log out
 
 # Update the schedule (--force overwrites all generated files, including gptme.toml and startup script)
 gptme service init --name Ada --work-dir ~/ada --timer-schedule hourly --force
