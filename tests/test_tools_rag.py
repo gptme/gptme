@@ -838,7 +838,11 @@ def test_indexing_may_take_longer_than_a_search():
         assert run.call_args.kwargs["timeout"] >= 30 * 60 > search_timeout
 
 
-def test_search_without_an_index_says_so():
+@pytest.mark.parametrize(
+    ("project", "advice"),
+    [(None, "gptme-util context index"), ("notes", "rag_index(PATH, project=")],
+)
+def test_search_without_an_index_says_so(project, advice):
     """No Python traceback from the gptme-rag command."""
     from gptme.tools.rag import rag_search
 
@@ -853,8 +857,8 @@ def test_search_without_an_index_says_so():
         patch("gptme.tools.rag.subprocess.run", side_effect=error),
         pytest.raises(RuntimeError) as exc,
     ):
-        rag_search("boiler")
-    assert "gptme-util context index" in str(exc.value)
+        rag_search("boiler", project=project)
+    assert advice in str(exc.value)
     assert "Traceback" not in str(exc.value)
 
 

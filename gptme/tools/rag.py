@@ -213,9 +213,13 @@ def _run_rag_cmd(cmd: list[str]) -> subprocess.CompletedProcess:
         raise RuntimeError(f"gptme-rag command timed out after {timeout}s") from e
     except subprocess.CalledProcessError as e:
         if re.search(r"Collection \[[^\]]*\] does not exist", e.stderr or ""):
-            raise RuntimeError(
-                "nothing is indexed yet: run `gptme-util context index PATH` first"
-            ) from e
+            # A project has its own index, which the command line can't fill.
+            fix = (
+                "call `rag_index(PATH, project=...)` with the same project"
+                if "--persist-dir" in cmd
+                else "run `gptme-util context index PATH`"
+            )
+            raise RuntimeError(f"nothing is indexed yet: {fix} first") from e
         logger.error(f"gptme-rag command failed: {e.stderr}")
         raise RuntimeError(f"gptme-rag command failed: {e.stderr}") from e
     finally:

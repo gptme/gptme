@@ -432,6 +432,19 @@ def test_execute_todo_markdown_block_without_subcommand_writes():
     assert result == ["Added todo 1: write report\nAdded todo 2: open PR"]
 
 
+@pytest.mark.parametrize(
+    ("body", "restored"),
+    [('add "write report"\nadd "open PR"', ["write report", "open PR"]), ("read", [])],
+)
+def test_replay_matches_a_markdown_block_without_subcommand(body, restored):
+    """Resuming a conversation restores what the bare ```todo block did."""
+    from gptme.message import Message
+
+    call = Message("assistant", f"```todo\n{body}\n```")
+    list(replay_todos([Message("user", "hi"), call]))
+    assert [todo["text"] for todo in _get_todos().values()] == restored
+
+
 def test_execute_todo_positional_args_still_work():
     """Markdown-style calls set args positionally and keep working."""
     result = _execute(code='add "Legacy call"', args=["write"])
