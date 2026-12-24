@@ -46,9 +46,14 @@ def _sources(data: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
-# Fenced blocks (to their close, or the end of an unclosed one) and inline code
-# spans: indexing such as ``xs[3]`` there is not a citation marker.
-_CODE = re.compile(r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`", re.DOTALL)
+# Fenced blocks (opened at the start of a line, closed at one or by the end of
+# the answer) and inline code spans (a backtick run closed by one of the same
+# length): indexing such as ``xs[3]`` there is not a citation marker. A triple
+# backtick mentioned mid-sentence opens nothing.
+_CODE = re.compile(
+    r"^ {0,3}(```|~~~)(?s:.*?)(?:^ {0,3}\1|\Z)|(`+)(?!`)[^\n]*?(?<!`)\2(?!`)",
+    re.MULTILINE,
+)
 
 
 def _with_sources(content: str, sources: list[tuple[str, str]]) -> str:

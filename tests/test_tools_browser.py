@@ -149,6 +149,19 @@ def test_perplexity_ignores_indexing_inside_code(monkeypatch):
     )
 
 
+def test_perplexity_prose_mention_of_a_fence_hides_no_citation(monkeypatch):
+    """A mid-sentence triple backtick opens no code block."""
+    content = "Open a block with ``` and a language.[1] Then render it.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=[f"https://{c}.example" for c in "abc"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
 def test_perplexity_code_index_alone_falls_back_to_all_sources(monkeypatch):
     result = _perplexity_answer(
         monkeypatch,
