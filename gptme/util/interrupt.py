@@ -5,6 +5,8 @@ Sets up a KeyboardInterrupt handler to handle Ctrl-C during the chat loop.
 import os
 import threading
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import SupportsIndex
 
@@ -55,6 +57,17 @@ def set_interruptible():
 def clear_interruptible():
     """Clear the interruptible flag for the current context/session."""
     _interruptible_var.set(False)
+
+
+@contextmanager
+def interruptible() -> Generator[None, None, None]:
+    """Let Ctrl-C raise KeyboardInterrupt in this block, then restore the flag."""
+    before = _interruptible_var.get()
+    _interruptible_var.set(True)
+    try:
+        yield
+    finally:
+        _interruptible_var.set(before)
 
 
 # --- Interrupting a tool on another thread -----------------------------------

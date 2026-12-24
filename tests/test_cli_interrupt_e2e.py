@@ -231,6 +231,23 @@ def test_ctrl_c_while_tool_runs_interrupts_tool(spawn_cli, tmp_path):
     _assert_back_at_prompt_then_exit(child)
 
 
+def test_ctrl_c_stops_a_command_the_user_typed(spawn_cli, tmp_path):
+    """Case 2b: Ctrl-C stops `/shell ...` too, and the next command runs."""
+    child = spawn_cli(["unused"], "--no-confirm", prompt="")
+    _submit(
+        child,
+        f"/shell touch {STARTED_FILE} && sleep {TOOL_SLEEP} && touch {FINISHED_FILE}",
+    )
+    _wait_for_tool_start(tmp_path / "workspace")
+    _ctrl_c(child)
+    child.expect("Command interrupted", timeout=INTERRUPT_TIMEOUT)
+    child.expect_exact("\x1b[?2004h")  # reading input again
+    child.send("/shell printf 'NEXT_%s\\n' RAN\r")
+    child.expect("NEXT_RAN", timeout=INTERRUPT_TIMEOUT)
+    _assert_tool_was_stopped(tmp_path / "workspace")
+    _assert_back_at_prompt_then_exit(child)
+
+
 def test_ctrl_c_at_tool_confirmation_does_not_hang(spawn_cli, tmp_path):
     """Case 3a: Ctrl-C at the confirmation prompt declines instead of hanging."""
     # `touch` is not auto-allowlisted, so the CLI must ask before running it.
