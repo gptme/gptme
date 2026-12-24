@@ -23,6 +23,22 @@ from gptme.server.cli import (
 )
 
 
+def test_pid_alive_follows_a_process_from_start_to_exit():
+    child = subprocess.Popen(
+        [sys.executable, "-c", "input()"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert _pid_alive(child.pid)
+        # The check must not disturb the process (Windows: signal 0 is Ctrl+C).
+        assert child.poll() is None
+    finally:
+        child.communicate(b"\n", timeout=30)
+    assert not _pid_alive(child.pid)
+
+
 def test_pid_alive_for_self():
     assert _pid_alive(os.getpid())
 
@@ -93,6 +109,33 @@ def test_watcher_sends_sigterm_when_logging_raises():
                     break
                 time.sleep(0.01)
         assert received == [signal.SIGTERM]
+    finally:
+        signal.signal(signal.SIGTERM, original)
+
+
+def test_watcher_raises_sigterm_without_os_kill_on_windows():
+    """On Windows ``os.kill(pid, SIGTERM)`` is TerminateProcess, which skips the
+    SIGTERM handler and the server's ``finally:`` cleanup (token file removal,
+    telemetry flush), so the watcher must raise the signal in-process."""
+    received: list[int] = []
+    original = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, lambda signum, _frame: received.append(signum))
+    try:
+        with (
+            patch("gptme.server.cli._pid_alive", return_value=False),
+            patch("gptme.server.cli.sys.platform", "win32"),
+            patch(
+                "gptme.server.cli.os.kill",
+                side_effect=AssertionError("os.kill would TerminateProcess"),
+            ) as kill,
+        ):
+            _start_parent_death_watcher(watch_pid=99_999_999, poll_interval=0.01)
+            for _ in range(50):
+                if received:
+                    break
+                time.sleep(0.01)
+        assert received == [signal.SIGTERM]
+        kill.assert_not_called()
     finally:
         signal.signal(signal.SIGTERM, original)
 
