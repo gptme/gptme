@@ -911,9 +911,14 @@ def _decode_word(node: Node) -> str:
             # of it: `"$X" kill 2` runs the empty command name, it does not
             # drop to `kill 2`.
             joined = text.replace(_HOLE, "")
-            word.alternatives = (
-                *([] if quoted_hole and not joined else [joined]),
-                *(piece for piece in text.split(_HOLE) if piece),
+            # `1$X` is `1` both ways: repeats would count toward the word cap.
+            word.alternatives = tuple(
+                dict.fromkeys(
+                    [
+                        *([] if quoted_hole and not joined else [joined]),
+                        *(piece for piece in text.split(_HOLE) if piece),
+                    ]
+                )
             )
         return word
     try:
@@ -993,7 +998,7 @@ def _brace_sequence(body: str, protected: _Protected) -> list[str] | None:
             width = 0
             if any(re.fullmatch(r"[-+]?0\d+", e) for e in (m[1], m[2])):
                 width = max(len(m[1]), len(m[2]))
-            if len(vals) > _BRACE_SEQ_MAX:
+            if vals[_BRACE_SEQ_MAX:]:  # `len()` raises past `sys.maxsize`
                 # Only which PIDs appear matters, not how many others do. A value
                 # can be a middle piece of one (`kill {1..300}2` hits 42 via 4).
                 # `0` stays too: a literal suffix makes it a leading-zero PID
@@ -1012,8 +1017,10 @@ def _brace_sequence(body: str, protected: _Protected) -> list[str] | None:
         if m := re.fullmatch(r"([^\\\d])\.\.([^\\\d])(?:\.\.([-+]?\d+))?", body):
             lo, hi, step = ord(m[1]), ord(m[2]), abs(int(m[3] or 1)) or 1
             chars = range(lo, hi + 1, step) if lo <= hi else range(lo, hi - 1, -step)
-            return [chr(c) for c in chars[:_BRACE_SEQ_MAX]]
-    except (ValueError, OverflowError):  # past Python's int or range limits
+            if len(chars) > _BRACE_SEQ_MAX:  # cutting it could drop a `k`
+                raise _BraceOverflow
+            return [chr(c) for c in chars]
+    except ValueError:  # past Python's int-string limit
         return None
     return None
 
@@ -1154,6 +1161,41 @@ def _expand_braces(cmd: str, protected: _Protected) -> str:
     return "".join(out)
 
 
+# What can stand for a letter that is not in the source: a character sequence
+# or a glob character (one letter each; `*` and `$'..'` for any number).
+_LETTER_SOURCE_RE = re.compile(r"\{[^\\\d]\.\.[^\\\d]|[?\[]")
+
+
+def _may_spell_kill(cmd: str) -> bool:
+    """Whether brace expansion could make a `kill` out of some word of ``cmd``.
+
+    Expansion keeps characters in source order, so a word that spells `kill`
+    has k, i, l, l in that order, each one literal or from a letter source.
+    May say yes for a word that cannot (`mkdir-all`); never no for one that can.
+    """
+
+    def word_may(word: str) -> bool:
+        if "*" in word or "$'" in word:
+            return True
+        # NUL marks a letter source. The source text stays: the braces may be
+        # quoted, and then their letters are literal.
+        marked = _LETTER_SOURCE_RE.sub(lambda m: "\0" + m[0], word)
+        return re.search("[k\0].*?[i\0].*?[l\0].*?[l\0]", marked, re.DOTALL) is not None
+
+    i, word_start = 0, 0
+    while i < len(cmd):
+        j = _skip_quoted(cmd, i)
+        if j != i:
+            i = j
+            continue
+        if cmd[i] in _BRACE_BREAK:
+            if word_may(cmd[word_start:i]):
+                return True
+            word_start = i + 1
+        i += 1
+    return word_may(cmd[word_start:])
+
+
 # Word nodes separated only by backslash-newlines are one word in bash.
 _CONTINUATION_RE = re.compile(rb"(?:\\\n)+")
 
@@ -1210,7 +1252,13 @@ def _find_self_kill_in(
             # quote scan: each command inside a substitution is visited below.
             text = (node.text or b"").decode(errors="surrogateescape")
             if depth < _BRACE_DEPTH_MAX and "{" in text:
-                expanded = _expand_braces(text, protected)
+                try:
+                    expanded = _expand_braces(text, protected)
+                except _BraceOverflow:
+                    # `touch f{1..100}{1..100}` is no kill whatever it expands to.
+                    if _may_spell_kill(text):
+                        raise
+                    expanded = text
                 if expanded != text and (
                     found := _find_self_kill_in(
                         expanded, protected, depth + 1, node.type == "command"

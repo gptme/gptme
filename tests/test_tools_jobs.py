@@ -748,12 +748,20 @@ def test_brace_sequence_words_match_bash(protected, script, refused):
 @pytest.mark.parametrize(
     "script",
     [
-        "echo " + "{a,b}" * 13,
-        "echo " + "{,x}" * 30,  # 2**30 words, repeats kept
-        "echo {a..z}{a..z}{a..z}",
         "{kill,2}" + "{a,b}" * 13,
+        "kill " + "{1,2}" * 13,
+        "k{i,}ll " + "{,2}" * 30,  # 2**30 words, repeats kept
+        "k'i'\"l\"\\l " + "{1,2}" * 13,
+        "{a..z}{a..z}{a..z}{a..z} 2",
+        "$'\\x6b'ill " + "{1,2}" * 13,
+        "/bin/k?l[l] " + "{1,2}" * 13,
+        "/bin/* " + "{1,2}" * 13,
+        "FOO=" + "{a,b}" * 13 + " kill 2",
+        "k$(echo {a,b})ill " + "{1,2}" * 13,
         # Each word is small, but together they re-parse as ~10 MB.
-        "echo " + " ".join(["{a,b}" * 12] * 200),
+        "kill " + " ".join(["{1,2}" * 12] * 200),
+        # Too long a character sequence to list: cutting it would drop the `k`.
+        "{\u0400..a}ill 2",
     ],
 )
 def test_brace_word_too_large_to_check_is_refused(script):
@@ -762,6 +770,49 @@ def test_brace_word_too_large_to_check_is_refused(script):
 
     with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
         assert "too many to check" in (find_self_kill(script) or "")
+
+
+@pytest.mark.parametrize(
+    "bulk",
+    [
+        "touch f{1..100}{1..100}",
+        "echo {a..z}{a..z}{a..z}",
+        "mkdir -p data/{2000..2100}/{01..12}/{01..31}",
+        "echo " + "{a,b}" * 13,
+        "echo " + "{,x}" * 30,
+        "echo " + " ".join(["{a,b}" * 12] * 200),
+        "echo {a..\u0400}",
+    ],
+)
+def test_bulk_braces_that_cannot_spell_kill_run(bulk):
+    """gptme/gptme#6930: too large to list, but no word of it can be `kill`."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert find_self_kill(bulk) is None
+        # The rest of the script is still checked.
+        assert "would signal" in (find_self_kill(f"{bulk}; kill 2") or "")
+        assert find_self_kill(f"{bulk} $(kill 2)") is not None
+
+
+def test_numeric_sequence_past_maxsize_keeps_protected_pids():
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    big = 5 * 10**18  # `{-big..big}` has more than sys.maxsize values
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        assert find_self_kill(f"kill {{-{big}..{big}}}") is not None
+        assert find_self_kill(f"echo {{-{big}..{big}}}") is None
+
+
+def test_repeated_spellings_do_not_count_toward_the_word_cap():
+    from gptme.tools.shell import _parse_bash
+    from gptme.tools.shell_selfkill import _decode_word, _join_words, _spellings
+
+    word = _parse_bash(b"echo 1$X").children[0].named_children[1]
+    assert _spellings(_decode_word(word)) == ("1$X", "1")
+    # Two spellings each, so four joined; counting `1` twice made it nine.
+    with patch("gptme.tools.shell_selfkill._BRACE_WORD_MAX", 4):
+        assert _spellings(_join_words(_decode_word(word), _decode_word(word)))
 
 
 def test_nested_substitutions_with_braces_are_parsed_once_per_level():
