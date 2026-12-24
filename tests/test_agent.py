@@ -327,7 +327,7 @@ class TestSystemdManager:
         assert len(env) == 2
         [assignment] = shlex.split(env[0].partition("=")[2])
         dirs = assignment.removeprefix("PATH=").replace("%%", "%").split(":")
-        assert dirs[:2] == [str(local_bin), str(odd)]
+        assert dirs[:2] == [str(odd), str(local_bin)]  # the shell's order
         assert "/usr/bin" in dirs
         assert "%%" in env[0]
         # systemd uses the last assignment, so the caller's PATH wins

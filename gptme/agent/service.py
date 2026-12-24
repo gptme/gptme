@@ -113,15 +113,14 @@ def service_path(*system_dirs: str) -> str:
     launchd and a server's systemd user manager start agents without the user's
     shell setup, so ~/.local/bin, where uv and pipx put gptme, is not on their PATH.
     """
-    gptme = shutil.which("gptme")
+    on_path = shutil.which("gptme")
     own_bin = Path(sys.executable).parent
     dirs = [
-        *([str(Path(gptme).parent)] if gptme else []),
         *os.environ.get("PATH", "").split(os.pathsep),
         *system_dirs,
         # Run by its full path, before the install directory is on PATH. Last, so
         # the Python in there doesn't replace the system's.
-        *([str(own_bin)] if not gptme and (own_bin / "gptme").exists() else []),
+        *([str(own_bin)] if not on_path and (own_bin / "gptme").exists() else []),
     ]
     return ":".join(dict.fromkeys(d for d in dirs if os.path.isabs(d)))
 
