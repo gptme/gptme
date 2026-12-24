@@ -1452,6 +1452,14 @@ def _dir_to_listing(
     return md_codeblock(prompt, listing)
 
 
+def _looks_like_url(word: str) -> bool:
+    try:
+        p = urllib.parse.urlparse(word)
+    except ValueError:
+        return False
+    return bool(p.scheme and p.netloc)
+
+
 def _resource_to_codeblock(
     prompt: str, confirmed_urls: list[str] | None = None, *, literal_path: bool = False
 ) -> str | None:
@@ -1489,7 +1497,11 @@ def _resource_to_codeblock(
         # some prompts are too long to be a path, so we can't read them;
         # for multi-word prose, fall through to scan individual words.
         if oserr.errno == errno.ENAMETOOLONG:
-            if literal_path or len(prompt.split()) == 1:
+            if literal_path:
+                return None
+            # A single overlong token can only be a URL (e.g. a signed link
+            # whose query exceeds NAME_MAX); anything else cannot be a path.
+            if len(prompt.split()) == 1 and not _looks_like_url(prompt):
                 return None
         else:
             raise

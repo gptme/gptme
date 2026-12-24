@@ -283,6 +283,40 @@ class TestResourceToCodeblockLongProse:
         assert result is not None
         assert "remote body" in result
 
+    def test_bare_overlong_url_is_still_tried_as_url(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        # Same emulation as above, but the prompt is the URL alone (one token).
+        url = "https://bucket.s3.amazonaws.com/obj?X-Amz-Signature=" + "a" * 300
+        real_exists = Path.exists
+
+        def exists_or_enametoolong(self: Path) -> bool:
+            if len(self.name.encode()) > 255:
+                raise OSError(errno.ENAMETOOLONG, "File name too long", str(self))
+            return real_exists(self)
+
+        monkeypatch.setattr(Path, "exists", exists_or_enametoolong)
+        monkeypatch.setattr(
+            "gptme.util.context.has_tool", lambda name: name == "browser"
+        )
+        monkeypatch.setattr("gptme.tools.browser.read_url", lambda _url: "remote body")
+        result = _resource_to_codeblock(url, confirmed_urls=[url], literal_path=False)
+        assert result is not None
+        assert "remote body" in result
+
+    def test_bare_overlong_non_url_token_is_not_a_resource(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        real_exists = Path.exists
+
+        def exists_or_enametoolong(self: Path) -> bool:
+            if len(self.name.encode()) > 255:
+                raise OSError(errno.ENAMETOOLONG, "File name too long", str(self))
+            return real_exists(self)
+
+        monkeypatch.setattr(Path, "exists", exists_or_enametoolong)
+        assert _resource_to_codeblock("a" * 300, confirmed_urls=[]) is None
+
 
 class TestIncludePathsLongToken:
     """The production path (_include_paths) must reach the per-word scan."""
