@@ -172,6 +172,15 @@ def test_project_config_only_overrides_gptme_fresh_when_set(
     assert use_fresh_context() is expected
 
 
+@pytest.mark.parametrize("value", ["false", 0])
+def test_project_context_enabled_must_be_a_boolean(value):
+    """A quoted "false" must not switch fresh mode on."""
+    from gptme.config import ProjectConfig
+
+    with pytest.raises(ValueError, match="context.enabled must be true or false"):
+        ProjectConfig.from_dict({"context": {"enabled": value}})
+
+
 def test_use_checks_explicit(monkeypatch, tmp_path):
     """Test use_checks with explicit environment variable settings."""
     from gptme.tools.precommit import use_checks
