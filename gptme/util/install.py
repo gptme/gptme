@@ -16,31 +16,19 @@ def detect_install_environment() -> str:
     """
     Detect how gptme is installed.
 
+    pipx and uv each leave a file in the environments they make. Variables such as
+    PIPX_HOME or a "uv" in the path only say that the tool is used on this computer.
+
     Returns:
-        Environment type: 'pipx', 'uvx', 'venv', or 'system'
+        Environment type: 'pipx', 'uvx' (also for `uv tool install`), 'venv', or 'system'
     """
-    # Check for pipx
-    if os.environ.get("PIPX_HOME") or "pipx/venvs" in sys.prefix:
+    prefix = Path(sys.prefix)
+    if (prefix / "pipx_metadata.json").exists():
         return "pipx"
-
-    # Check for uvx (comprehensive cross-platform detection to avoid false positives)
-    if (
-        "/.uv/" in sys.prefix
-        or "\\.uv\\" in sys.prefix
-        or "/uv/" in sys.prefix
-        or "\\uv\\" in sys.prefix
-        or sys.prefix.endswith("/.uv")
-        or sys.prefix.endswith("\\.uv")
-        or sys.prefix.endswith("/uv")
-        or sys.prefix.endswith("\\uv")
-        or os.environ.get("UV_HOME")
-    ):
+    if (prefix / "uv-receipt.toml").exists() or _runs_from_uv_cache():
         return "uvx"
-
-    # Check for virtualenv
     if sys.prefix != sys.base_prefix:
         return "venv"
-
     return "system"
 
 

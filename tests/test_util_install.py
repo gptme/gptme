@@ -3,7 +3,6 @@
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -16,94 +15,29 @@ from gptme.util.install import (
 )
 
 
-class TestDetectInstallEnvironment:
-    """Tests for detect_install_environment()."""
+@pytest.mark.parametrize(
+    ("marker", "environment"),
+    [("pipx_metadata.json", "pipx"), ("uv-receipt.toml", "uvx"), (None, "venv")],
+)
+def test_environment_is_told_by_what_the_installer_left(
+    monkeypatch, tmp_path, marker, environment
+):
+    """Wherever the tools keep their environments, and whatever is exported."""
+    monkeypatch.setenv("PIPX_HOME", "/home/me/pipx")
+    monkeypatch.setenv("UV_HOME", "/home/me/uv")
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+    if marker:
+        (tmp_path / marker).touch()
+    assert detect_install_environment() == environment
 
-    def test_pipx_via_env_var(self, monkeypatch):
-        """PIPX_HOME env var indicates pipx installation."""
-        monkeypatch.setenv("PIPX_HOME", "/home/user/.local/pipx")
-        monkeypatch.delenv("UV_HOME", raising=False)
-        assert detect_install_environment() == "pipx"
 
-    def test_pipx_via_prefix(self, monkeypatch):
-        """sys.prefix containing 'pipx/venvs' indicates pipx installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        with (
-            patch.object(sys, "prefix", "/home/user/.local/pipx/venvs/gptme"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "pipx"
-
-    def test_uvx_via_env_var(self, monkeypatch):
-        """UV_HOME env var indicates uvx installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.setenv("UV_HOME", "/home/user/.uv")
-        with (
-            patch.object(sys, "prefix", "/home/user/other"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "uvx"
-
-    def test_uvx_via_prefix_dotslash(self, monkeypatch):
-        """sys.prefix containing '/.uv/' indicates uvx installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        with (
-            patch.object(sys, "prefix", "/home/user/.uv/python/cpython-3.12/lib"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "uvx"
-
-    def test_uvx_via_prefix_slash_uv(self, monkeypatch):
-        """sys.prefix containing '/uv/' indicates uvx installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        with (
-            patch.object(sys, "prefix", "/home/user/.local/uv/envs/gptme"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "uvx"
-
-    def test_venv_via_prefix(self, monkeypatch):
-        """Different sys.prefix vs base_prefix indicates venv installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        with (
-            patch.object(sys, "prefix", "/home/user/myproject/.venv"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "venv"
-
-    def test_system_when_prefix_equals_base_prefix(self, monkeypatch):
-        """Same sys.prefix and base_prefix indicates system installation."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        with (
-            patch.object(sys, "prefix", "/usr"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            assert detect_install_environment() == "system"
-
-    def test_pipx_takes_precedence_over_uv(self, monkeypatch):
-        """PIPX_HOME takes precedence when both are set."""
-        monkeypatch.setenv("PIPX_HOME", "/home/user/.local/pipx")
-        monkeypatch.setenv("UV_HOME", "/home/user/.uv")
-        assert detect_install_environment() == "pipx"
-
-    def test_return_type_is_string(self, monkeypatch):
-        """Return value is always a string."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        result = detect_install_environment()
-        assert isinstance(result, str)
-
-    def test_return_value_in_valid_set(self, monkeypatch):
-        """Return value is always one of the known environment types."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
-        result = detect_install_environment()
-        assert result in {"pipx", "uvx", "venv", "system"}
+def test_a_python_from_uv_is_not_an_installed_tool(monkeypatch, tmp_path):
+    """`uv python install` keeps Pythons under .../uv/python; gptme can be in one."""
+    prefix = str(tmp_path / "uv" / "python" / "cpython-3.12")
+    monkeypatch.setattr(sys, "prefix", prefix)
+    monkeypatch.setattr(sys, "base_prefix", prefix)
+    assert detect_install_environment() == "system"
 
 
 @pytest.fixture
@@ -111,12 +45,12 @@ def installed_with(monkeypatch, tmp_path):
     """Pretend that gptme was installed with pipx, uv, pip in a venv, or pip."""
 
     def _installed_with(method: str, extras: str = "") -> None:
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.delenv("UV_HOME", raising=False)
         prefix = tmp_path / {"pipx": "pipx/venvs/gptme", "uv": "uv/tools/gptme"}.get(
             method, "somewhere"
         )
         prefix.mkdir(parents=True)
+        if method == "pipx":
+            (prefix / "pipx_metadata.json").touch()
         if method == "uv":
             requirement = f'{{ name = "gptme", extras = [{extras}] }}'
             (prefix / "uv-receipt.toml").write_text(
@@ -222,11 +156,10 @@ def test_uv_hint_survives_the_shell(installed_with):
     ]
 
 
-@pytest.mark.parametrize("receipt", [None, "not toml", "[tool]\n", "tool = 1\n"])
+@pytest.mark.parametrize("receipt", ["not toml", "[tool]\n", "tool = 1\n"])
 def test_unreadable_uv_receipt_is_no_obstacle(installed_with, receipt):
     installed_with("uv")
-    path = Path(sys.prefix) / "uv-receipt.toml"
-    path.unlink() if receipt is None else path.write_text(receipt)
+    (Path(sys.prefix) / "uv-receipt.toml").write_text(receipt)
     assert get_extras_install_command("server") == 'uv tool install "gptme[server]"'
 
 
@@ -276,7 +209,6 @@ def test_upgrade_with_uv_gets_past_a_pinned_version(installed_with, specifier, c
 
 def test_commands_when_run_with_uvx(monkeypatch):
     """uvx runs from uv's cache: there is no installed tool to upgrade or add to."""
-    monkeypatch.delenv("PIPX_HOME", raising=False)
     monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
     monkeypatch.setattr("gptme.info.get_complete_extras", list)
     assert get_upgrade_command() == "uvx gptme@latest"
@@ -291,7 +223,6 @@ def test_commands_when_run_with_uvx(monkeypatch):
 
 def test_uvx_commands_keep_the_extras_in_use(monkeypatch):
     """`uvx --from` starts from nothing: an extra that isn't named is gone."""
-    monkeypatch.delenv("PIPX_HOME", raising=False)
     monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
     monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["server", "tui"])
     assert (
