@@ -41,6 +41,8 @@ The git rules catch accidental commands in their usual spellings. They are not a
 sandbox: git run through ``bash -c``, ``eval``, a variable command name
 (``$g reset``) or ``$'...'`` quoting is not recognised. A path held in a
 variable (``git checkout -- "$f"``) is treated as one path, not the whole tree.
+Each command is judged alone: an ``export GIT_DIR=...`` left in a persistent
+shell by an earlier call is not seen.
 
 Inside gptme
 ------------

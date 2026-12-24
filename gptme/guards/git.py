@@ -62,7 +62,7 @@ _KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{"}
 _QUOTING = str.maketrans("", "", "'\"\\")
 
 _REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE")
-_REPO_ENV_RE = re.compile(r"GIT_(?:DIR|WORK_TREE)")
+_REPO_ENV_RE = re.compile(r"GIT_(?:DIR|WORK_TREE|COMMON_DIR)")
 # Builtins that change which variables a later git command sees.
 _DECLARATIONS = {"export", "unset", "declare", "typeset", "readonly", "local"}
 
@@ -104,8 +104,11 @@ def shares_stash_stack(cwd: Path) -> bool:
             # metadata dir (``.../.git/worktrees/name``): stash lives in the
             # common dir, same as every other worktree.
             return True
-        if dot_git.is_file():  # a linked worktree
-            return "/worktrees/" in dot_git.read_text(errors="replace")
+        if dot_git.is_file():  # a linked worktree, or a separate git dir
+            pointer = dot_git.read_text(errors="replace")
+            if "/worktrees/" in pointer:
+                return True
+            dot_git = dot_git.parent / pointer.removeprefix("gitdir:").strip()
         linked = dot_git / "worktrees"
         return linked.is_dir() and any(linked.iterdir())
     except OSError:
@@ -524,7 +527,8 @@ def _autostash_flag(longs: list[str]) -> bool | None:
     """Last-option-wins state of ``--autostash`` / ``--no-autostash``."""
     state: bool | None = None
     for flag in longs:
-        if flag == "--autostash":
+        # `--autost` is the shortest prefix that `--autosquash` doesn't share.
+        if flag.startswith("--autost") and "--autostash".startswith(flag):
             state = True
         elif flag == "--no-autostash":
             state = False
@@ -589,6 +593,9 @@ _ARITY: dict[str, tuple[str, tuple[str, ...], str]] = {
     "checkout": ("bB", ("--orphan", "--conflict", "--pathspec-from-file"), ""),
     "restore": ("s", ("--source", "--pathspec-from-file"), ""),
     "reset": ("", ("--pathspec-from-file",), ""),
+    "merge": ("mFsX", ("--message", "--file", "--strategy", "--strategy-option"), "S"),
+    "pull": ("sX", ("--strategy", "--strategy-option"), "S"),
+    "rebase": ("sXxC", ("--onto", "--strategy", "--strategy-option", "--exec"), "S"),
 }
 
 
@@ -699,7 +706,7 @@ def _classify(
             return _BROAD_STAGING_COMMIT, False
         return None, False
     if sub in ("pull", "rebase", "merge"):
-        longs, _p, _s = _split_args(args)
+        longs, _p, _s = _split_args(args, *_ARITY[sub])
         cli_autostash = _autostash_flag(longs)
         if cli_autostash is True or (
             cli_autostash is None
@@ -904,6 +911,9 @@ def detect(
             k in _REPO_ENV and _unresolvable(v) for k, v in prefix_env.items()
         ):
             unverifiable = True
+        # GIT_COMMON_DIR moves the shared refs; it is not followed.
+        if "GIT_COMMON_DIR" in prefix_env or "GIT_COMMON_DIR" in (env or {}):
+            unverifiable = True
         if argv:
             unverifiable = unverifiable or _changes_repo_env(argv)
             allexport = allexport or _sets_allexport(argv)
@@ -964,7 +974,7 @@ def detect(
                 if (
                     rule is None
                     and sub in ("pull", "rebase", "merge")
-                    and _autostash_flag(_split_args(args)[0]) is not False
+                    and _autostash_flag(_split_args(args, *_ARITY[sub])[0]) is not False
                     and not _autostash_overridden_off(sub, args, configs)
                 ):
                     # Config autostash produces no `_classify` rule. Fail closed

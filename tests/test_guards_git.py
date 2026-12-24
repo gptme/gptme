@@ -1314,3 +1314,51 @@ def test_unknown_dir_from_an_unmarked_repo_with_worktrees(command: str) -> None:
     assert detect(command, OTHER, worktrees=True) is None
     assert detect('cd "$WT" && git stash', OTHER, worktrees=True)
     assert detect(command, SHARED)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git rebase --autostas origin/master",
+        "git pull --autost",
+        "GIT_COMMON_DIR=/repo/shared/.git git stash clear",
+        "export GIT_COMMON_DIR=/repo/shared/.git; git stash clear",
+    ],
+)
+def test_abbreviated_autostash_and_common_dir_are_guarded(command: str) -> None:
+    assert detect(command, SHARED, worktrees=True)
+
+
+@pytest.mark.parametrize("sub", ["merge -m --no-autostash", "rebase -x --no-autostash"])
+def test_an_option_value_is_not_an_autostash_opt_out(sub: str) -> None:
+    found = git.detect(
+        f"git {sub} feature",
+        SHARED,
+        shared_checkout=lambda p: True,
+        stash_stack_shared=lambda p: False,
+        autostash=lambda p, subcommand: True,
+    )
+    assert found is not None
+
+
+def test_separate_git_dir_with_linked_worktrees_shares_the_stash(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    main = tmp_path / "main"
+    meta = tmp_path / "meta"
+    _git("init", "-q", f"--separate-git-dir={meta}", str(main), cwd=tmp_path)
+    assert guard.shares_stash_stack(main) is False
+    _git(
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "user.name=t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+        cwd=main,
+    )
+    _git("worktree", "add", "-q", str(tmp_path / "linked"), cwd=main)
+    assert guard.shares_stash_stack(main) is True
