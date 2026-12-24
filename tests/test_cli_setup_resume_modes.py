@@ -326,3 +326,23 @@ def test_full_disk_on_start_is_one_line_naming_the_file(tmp_path, monkeypatch):
     assert f"No space left on device: can't save {logdir / 'config.toml'}" in (
         error.value.message
     )
+
+
+def test_full_disk_creating_the_conversation_is_one_line(tmp_path, monkeypatch):
+    """A new conversation's mkdir needs space too, before anything is saved."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    logdir = tmp_path / "logs" / "conv"
+    real_mkdir = Path.mkdir
+
+    def mkdir(self, *args, **kwargs):
+        if self == logdir:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+
+    with pytest.raises(click.ClickException) as error:
+        setup_config_from_cli(workspace=ws, logdir=logdir)
+
+    assert f"No space left on device: can't create {logdir}" in error.value.message

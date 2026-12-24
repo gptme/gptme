@@ -417,6 +417,12 @@ def examples(tool_format):
 """.strip()
 
 
+_NO_BASH_MESSAGE = (
+    "The shell tool needs bash, which is not on PATH. "
+    "Install it (on Alpine: apk add bash)."
+)
+
+
 def _get_memory_limit() -> int | None:
     """Read the opt-in shell memory ceiling in bytes, or None if unset.
 
@@ -445,6 +451,11 @@ def _get_memory_limit() -> int | None:
         return None
     try:
         verify_memory_limit(limit)
+    except FileNotFoundError as e:
+        # The probe runs bash before the shell starts, so say it here too.
+        if e.filename != "bash":
+            raise
+        raise RuntimeError(_NO_BASH_MESSAGE) from e
     except ValueError as exc:
         # Treat an unenforceable limit as unset rather than crashing the shell.
         # A misconfigured ceiling (e.g. 4G on a system with a 2G hard ulimit)
@@ -736,12 +747,11 @@ class ShellSession:
                     **popen_kwargs,
                 )
             except FileNotFoundError as e:
-                if shutil.which("bash") is not None:
+                # Popen also raises this for a deleted cwd or a missing
+                # sandbox wrapper; only a missing bash gets the bash hint.
+                if e.filename != "bash" or shutil.which("bash") is not None:
                     raise
-                raise RuntimeError(
-                    "The shell tool needs bash, which is not on PATH. "
-                    "Install it (on Alpine: apk add bash)."
-                ) from e
+                raise RuntimeError(_NO_BASH_MESSAGE) from e
             self._draining_pipes = False
         _record_shell_pgid(self.process.pid)
         # The running command shares the shell's process group. On low memory

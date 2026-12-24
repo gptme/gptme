@@ -3391,3 +3391,26 @@ def test_shell_without_bash_says_it_needs_bash(tmp_path, monkeypatch):
 
     with pytest.raises(RuntimeError, match="needs bash, which is not on PATH"):
         ShellSession()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="PATH lookup differs on Windows")
+def test_shell_without_bash_and_a_memory_limit_says_it_needs_bash(
+    tmp_path, monkeypatch
+):
+    """The memory-limit probe runs bash before the shell does."""
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_LIMIT", "512M")
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    with pytest.raises(RuntimeError, match="needs bash, which is not on PATH"):
+        ShellSession()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="PATH lookup differs on Windows")
+def test_deleted_workspace_without_bash_is_not_blamed_on_bash(tmp_path, monkeypatch):
+    """Popen names the cwd when that is what is missing; keep that error."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    with pytest.raises(FileNotFoundError) as error:
+        ShellSession(cwd=str(tmp_path / "deleted"))
+
+    assert error.value.filename != "bash"
