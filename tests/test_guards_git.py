@@ -1247,10 +1247,6 @@ def _repo(path: Path, *, commit: bool = True) -> Path:
     return path
 
 
-def _git(*args: str, cwd: Path) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
-
-
 BROAD = [
     "git add -A",
     "git add -u",
