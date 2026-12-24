@@ -117,14 +117,34 @@ def _replacement_prompt(
 def cmd_model(ctx: CommandContext) -> "Generator[Message, None, None]":
     """Show or switch the current model."""
     from ..config import ChatConfig  # fmt: skip
+    from ..llm import get_provider_from_model, init_llm  # fmt: skip
     from ..llm.models import (  # fmt: skip
         get_default_model,
+        get_model,
         set_default_model,
     )
     from ..tools.base import get_tool_format, set_tool_format  # fmt: skip
 
     if ctx.args:
         new_model = ctx.args[0]
+        # Start the provider before anything is switched or saved. Otherwise a
+        # typo or a missing key ends the session at the next message, and the
+        # saved model keeps the conversation from being resumed. Providers
+        # (plugins too) raise whatever they like here.
+        try:
+            provider = get_provider_from_model(get_model(new_model).full)
+            init_llm(provider)
+            if provider == "openai-subscription":
+                # Its init succeeds without a login
+                from ..llm.llm_openai_subscription import get_auth  # fmt: skip
+
+                get_auth()
+        except Exception as e:
+            reason = e.args[0] if isinstance(e, KeyError) and e.args else e
+            print(f"Can't switch to {new_model}: {reason}")
+            if current := get_default_model():
+                print(f"Still using {current.full}. Use /models to list models.")
+            return
         current_tool_format = get_tool_format()
         set_default_model(new_model)
         model_meta = get_default_model()

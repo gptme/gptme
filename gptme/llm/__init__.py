@@ -365,7 +365,12 @@ _LLM_CHUNK_HOOK_EMITTED_ATTR = "_gptme_generation_chunk_hook_emitted"
 
 
 _CONTEXT_LENGTH_ERROR_CODES = frozenset(
-    {"context_length_exceeded", "context_window_exceeded", "request_too_large"}
+    {
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "request_too_large",
+        "exceed_context_size_error",  # llama.cpp
+    }
 )
 _CONTEXT_LENGTH_ERROR_PHRASES = (
     "maximum context length",
@@ -374,6 +379,19 @@ _CONTEXT_LENGTH_ERROR_PHRASES = (
     "prompt is too long for the model",
     "input is too long for the model",
     "too many input tokens",
+    "exceeds the available context size",  # llama.cpp
+    "greater than the context length",  # LM Studio
+    "exceeded max context length",  # Ollama
+    "longer than the maximum model length",  # vLLM
+    "longer than the model's context length",  # Together AI
+    "exceeds the context window",  # OpenAI
+    "exceeds the maximum number of tokens allowed",  # Gemini
+    "maximum prompt length is",  # xAI
+    "reduce the length of the messages",  # Groq
+    "input is too long for requested model",  # Amazon Bedrock
+    "exceeded model token limit",  # Kimi
+    "context window exceeds limit",  # MiniMax
+    "prompt exceeds max length",  # Z.ai
 )
 # Anthropic's overflow message: "prompt is too long: 208310 tokens > 200000 maximum".
 # Matched on the token counts so "prompt is too long: maximum field length ..."

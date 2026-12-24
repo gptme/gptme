@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from gptme.config import ChatConfig
 from gptme.logmanager import LogManager
 from gptme.message import Message
-from gptme.server import auth as auth_module
+from gptme.server import auth as server_auth
 from gptme.server.api_v2 import v2_api
 from gptme.server.session_models import SessionManager, _config_toml_stat
 from gptme.server.session_step import _run_peer_wake_check
@@ -51,9 +51,9 @@ def env_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     logs_dir.mkdir()
     monkeypatch.setenv("GPTME_LOGS_HOME", str(logs_dir))
     monkeypatch.setenv("GPTME_SERVER_TOKEN", "test-token")
-    # get_server_token() caches; an earlier test on this worker may have fixed a
-    # random token, which would 401 every request below.
-    monkeypatch.setattr(auth_module, "_server_token", None)
+    # get_server_token() caches the first token it sees in a module global, so
+    # an earlier test on the same worker would otherwise decide the token here.
+    monkeypatch.setattr(server_auth, "_server_token", None)
     while not _subagent_completion_queue.empty():
         _subagent_completion_queue.get_nowait()
     while not _shell_completion_queue.empty():
@@ -510,6 +510,44 @@ def test_retry_failed_subagent_wake_preserves_fifo(env_logs: Path) -> None:
         )
         SessionManager.retry_deferred_watch_wakes(cid)
         assert _drain_subagent_ids(logdir.resolve()) == ["sub-A", "sub-B"]
+    finally:
+        SessionManager.remove_session(sess.id)
+
+
+@pytest.mark.parametrize(
+    ("accepted", "expected"),
+    [(False, ["sub-A", "sub-B", "sub-C"]), (True, ["sub-B", "sub-C"])],
+)
+def test_retry_keeps_fifo_when_a_completion_arrives_mid_retry(
+    env_logs: Path, accepted: bool, expected: list[str]
+) -> None:
+    """A producer queuing between the take and the requeue must not jump ahead."""
+    cid = "retry-producer-race-fifo"
+    logdir = _create_conv(env_logs, cid, '[chat]\nmodel = "openai/gpt-4o"\n')
+    sess = SessionManager.create_session(cid)
+
+    def put(agent_id: str) -> None:
+        _subagent_completion_queue.put(
+            (logdir.resolve(), agent_id, "success", agent_id, "main")
+        )
+
+    def take_then_produce(*args: Any, **kwargs: Any) -> list:
+        taken = take_queued_completions(*args, **kwargs)
+        put("sub-C")
+        return taken
+
+    try:
+        put("sub-A")
+        put("sub-B")
+        with (
+            patch(
+                "gptme.tools.subagent.hooks.take_queued_completions",
+                side_effect=take_then_produce,
+            ),
+            patch.object(SessionManager, "request_watch_wake", return_value=accepted),
+        ):
+            SessionManager.retry_deferred_watch_wakes(cid)
+        assert _drain_subagent_ids(logdir.resolve()) == expected
     finally:
         SessionManager.remove_session(sess.id)
 
