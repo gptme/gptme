@@ -1547,7 +1547,7 @@ def _dispatch_transport(
         if IS_MACOS:
             tree = _macos_accessibility_tree()
         else:
-            display = os.getenv("DISPLAY", ":1")
+            display = os.getenv("DISPLAY") or ":1"
             tree = _linux_accessibility_tree(display)
         print(tree)
         return None
@@ -1567,7 +1567,7 @@ def _dispatch_transport(
                 role_name.strip(), element_name.strip()
             )
         else:
-            display = os.getenv("DISPLAY", ":1")
+            display = os.getenv("DISPLAY") or ":1"
             x, y = _linux_click_accessible_element(
                 role_name.strip(), element_name.strip(), display
             )
@@ -1606,7 +1606,7 @@ def computer(
     if transport:
         return _dispatch_transport(transport, action, text, coordinate)
 
-    display = os.getenv("DISPLAY", ":1")
+    display = os.getenv("DISPLAY") or ":1"
     # Default API space resolution
     # Get actual display resolution and calculate aspect ratio
     display_width, display_height = _get_display_resolution()
@@ -2535,7 +2535,7 @@ def start_recording(
         output_path = current_workspace() / Path(output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    disp: str = display if display is not None else os.environ.get("DISPLAY", ":1")
+    disp: str = display or os.environ.get("DISPLAY") or ":1"
     width, height = _get_display_resolution(disp)
     cmd = _ffmpeg_record_cmd(output_path, fps, None, disp, width, height)
 

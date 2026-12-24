@@ -101,7 +101,8 @@ def screenshot(path: Path | str | None = None) -> Path:
     """
     Take a screenshot and save it to a file.
 
-    Leave the path out unless you need a certain name in the output directory.
+    Leave the path out unless you need a certain name. A relative path is a file
+    in the output directory.
     """
 
     if path is None:
@@ -114,7 +115,8 @@ def screenshot(path: Path | str | None = None) -> Path:
         path = path.resolve()
     else:
         # Validate user-provided path stays within OUTPUT_DIR
-        path = _validate_screenshot_path(Path(path))
+        # (a plain name, or a relative path, is a file in it)
+        path = _validate_screenshot_path(OUTPUT_DIR / path)
         # Ensure parent directory exists within OUTPUT_DIR
         path.parent.mkdir(parents=True, exist_ok=True)
 

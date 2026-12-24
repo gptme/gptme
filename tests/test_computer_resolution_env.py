@@ -149,3 +149,20 @@ def test_get_display_resolution_parse_error_has_no_display_hint():
     ):
         _get_display_resolution(":1")
     assert "xvfb-run" not in str(exc.value)
+
+
+@pytest.mark.parametrize(("display", "used"), [("", ":1"), (":7", ":7")])
+@mock.patch("gptme.tools.computer.IS_MACOS", False)
+def test_xdotool_uses_the_same_display_as_xrandr(display, used):
+    """An empty $DISPLAY counts as unset for both."""
+    with (
+        mock.patch.dict(
+            "os.environ",
+            {"DISPLAY": display, "GPTME_COMPUTER_CONFIRM_SENSITIVE": "0"},
+        ),
+        mock.patch("gptme.tools.computer.get_transport", return_value=None),
+        mock.patch("gptme.tools.computer._get_display_resolution", return_value=(8, 8)),
+        mock.patch("gptme.tools.computer._run_xdotool", return_value="") as xdotool,
+    ):
+        computer("key", text="Return")
+    assert used in (*xdotool.call_args.args, *xdotool.call_args.kwargs.values())

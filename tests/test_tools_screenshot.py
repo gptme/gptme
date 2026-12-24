@@ -51,7 +51,18 @@ class TestValidateScreenshotPath:
                 with pytest.raises(ValueError, match="Leave the path out"):
                     screenshot(path)
 
-    @pytest.mark.parametrize(("display", "used"), [(None, ":1"), (":7", ":7")])
+    def test_a_plain_name_is_a_file_in_the_output_directory(
+        self, tmp_path: Path, monkeypatch
+    ):
+        monkeypatch.setattr("gptme.tools.screenshot.OUTPUT_DIR", tmp_path / "out")
+        with patch("gptme.tools.screenshot.IS_MACOS", True), patch("subprocess.run"):
+            assert screenshot("a.png") == (tmp_path / "out/a.png").resolve()
+            with pytest.raises(ValueError, match="must be within"):
+                screenshot("../a.png")
+
+    @pytest.mark.parametrize(
+        ("display", "used"), [(None, ":1"), ("", ":1"), (":7", ":7")]
+    )
     def test_capture_uses_the_default_display(
         self, tmp_path: Path, monkeypatch, display, used
     ):
