@@ -390,11 +390,17 @@ def _approve_workspace_config(workspace: Path) -> None:
     except Exception as e:
         click.echo(f"⚠️  Could not read gptme.toml: {e}")
         return
-    if project is None or is_project_trusted(trust_source(project), workspace):
+    if project is None:
+        return
+    source = trust_source(project)
+    # Scheduled runs don't inherit this shell's GPTME_TRUST_PROJECT_SHELL.
+    if is_project_trusted(source, workspace, stored_only=True):
         return
     click.echo()
-    if _stdin_is_tty() and check_project_trust(project, workspace, interactive=True):
-        return
+    if _stdin_is_tty():
+        check_project_trust(project, workspace, interactive=True)
+        if is_project_trusted(source, workspace, stored_only=True):
+            return
     click.echo("⚠️  gptme.toml is not approved yet: scheduled runs will skip its")
     click.echo("   context_cmd, MCP servers, plugins and env. Run `gptme` in the")
     click.echo("   workspace once and approve it before `gptme-agent install`.")

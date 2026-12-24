@@ -530,7 +530,7 @@ def check_config_approval(workspace: Path, report: DoctorReport) -> None:
         return
     if project is None:
         return
-    if is_project_trusted(trust_source(project), workspace):
+    if is_project_trusted(trust_source(project), workspace, stored_only=True):
         report.passed("Config approval", "gptme.toml approved for unattended runs")
     else:
         report.warn(

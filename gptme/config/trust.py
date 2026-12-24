@@ -938,11 +938,19 @@ def approve_project_config(
     return approved
 
 
-def is_project_trusted(project: ProjectConfig, workspace: Path | None) -> bool:
-    """Non-prompting form of :func:`check_project_trust`."""
+def is_project_trusted(
+    project: ProjectConfig, workspace: Path | None, *, stored_only: bool = False
+) -> bool:
+    """Non-prompting form of :func:`check_project_trust`.
+
+    ``stored_only`` ignores this process's launcher override and session
+    decisions, to tell what another process (a scheduled run) will see.
+    """
     content = project_trust_content(project)
     if not _needs_trust(content):
         return True
+    if stored_only:
+        return is_trusted(_hash_content(content), workspace)
     return _is_approved(_hash_content(content), workspace)
 
 

@@ -80,3 +80,14 @@ def test_interactive_create_asks_once(
     assert asked == [ws.resolve()]
     assert "not approved yet" not in result.output
     assert _status(ws) == "pass"
+
+
+def test_shell_override_does_not_count_as_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service unit doesn't inherit GPTME_TRUST_PROJECT_SHELL."""
+    monkeypatch.setattr("gptme.config.trust._launcher_trusts_all", True)
+    assert _status(_workspace(tmp_path / "old")) == "warn"
+    ws = tmp_path / "agent"
+    result = CliRunner().invoke(main, ["create", str(ws), "--no-template"])
+    assert "gptme.toml is not approved yet" in result.output, result.output
