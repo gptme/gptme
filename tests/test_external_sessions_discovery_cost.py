@@ -14,6 +14,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+# Skip if flask not installed (server extras required), as tests/test_external_sessions.py does
+pytest.importorskip(
+    "flask", reason="flask not installed, install server extras (-E server)"
+)
+
 from gptme.server.external_sessions import (
     CLIExternalSessionProvider,
     ExternalSessionProvider,
