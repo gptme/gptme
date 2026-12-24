@@ -72,6 +72,7 @@ jobs:
               --ignore PYSEC-2026-4404 \
               --ignore PYSEC-2026-4405 \
               --ignore PYSEC-2026-4406 \
+              --ignore GHSA-rr9w-vmjp-9cg9 \
               > /tmp/audit_tmp.sarif || audit_exit=$?
           # Accepted ignores (no fix available):
           #   CVE-2025-69872 — diskcache pickle deserialization advisory (PYSEC-2026-2447);
@@ -81,6 +82,10 @@ jobs:
           #   is reachable only through the optional dspy/eval/all extras (dspy), never the
           #   core/server graph. The gate was red for 7 days, which hid any NEW advisory.
           #   Remove these four ignores when orjson ships a release above 3.13.0.
+          #   GHSA-rr9w-vmjp-9cg9 — pillow 13.0.0 ImageMath integer division/modulo crash
+          #   (accepted 2026-12-23). Every release up to 13.0.0 is affected and none is fixed.
+          #   Nothing in gptme or its locked dependencies imports PIL.ImageMath.
+          #   Remove when pillow ships a release above 13.0.0.
           # NOT ignored (flask/setuptools advisories currently inactive in dep tree):
           #   PYSEC-2026-2151, PYSEC-2026-3447 — unconditionally ignoring them
           #   would mask real advisories if these packages re-enter the dep tree.

@@ -31,10 +31,28 @@ def _wait_until_dead(pid: int, timeout: float = 5.0) -> bool:
                 with open(f"/proc/{pid}/stat") as stat:
                     if stat.read().rsplit(")", 1)[1].split()[0] == "Z":
                         return True
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
+                # Reaped between open() and read(): ESRCH, not ENOENT.
                 return True
         time.sleep(0.05)
     return False
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux zombie process state")
+def test_wait_until_dead_treats_esrch_from_stat_read_as_dead(monkeypatch):
+    """kill(pid, 0) succeeds, then the process is reaped before stat is read."""
+    import builtins
+
+    real_open = builtins.open
+    pid = os.getpid()
+
+    def fake_open(file, *args, **kwargs):
+        if file == f"/proc/{pid}/stat":
+            raise ProcessLookupError(3, "No such process")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    assert _wait_until_dead(pid, timeout=1.0) is True
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux zombie process state")

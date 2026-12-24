@@ -316,6 +316,23 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
     return session
 
 
+def _refuse_unrunnable_config(task_id: str) -> None:
+    """Refuse a resume whose saved config step() would refuse.
+
+    Checked before the message is appended and the failure sentinel cleared,
+    so the refusal leaves no unanswered turn behind and a retry after the
+    config is repaired does not send the message twice.
+    """
+    chat_config = ChatConfig.load_or_create(get_logs_dir() / task_id)
+    if chat_config._degraded is True or chat_config._logdir is None:
+        raise A2AError(
+            JSONRPC_INTERNAL_ERROR,
+            "Chat config is degraded or unreadable; repair config.toml before continuing",
+            reason="CONFIG_INVALID",
+            metadata={"taskId": task_id},
+        )
+
+
 def _append_task_message(task_id: str, user_text: str) -> ConversationSession:
     # Serialize with the server's step writers: a step holds a transcript
     # snapshot across generation, so this append and its write must not
@@ -836,6 +853,8 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
                 # boundary, or starts a new step for it when the turn ends.
                 _clear_failure_sentinel(task_id)
                 return {"task": _task_from_conversation(task_id)}
+            if resume:
+                _refuse_unrunnable_config(task_id)
             session = (
                 _append_task_message(task_id, user_text)
                 if resume

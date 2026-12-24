@@ -1161,7 +1161,7 @@ def test_run_evals_top_level_timeout_cancels_pending_futures(tmp_path):
             return self._result
 
     class FakeExecutor:
-        def __init__(self, max_workers):
+        def __init__(self, max_workers, **kwargs):
             self.max_workers = max_workers
             self.futures: list[FakeFuture] = []
 
@@ -1273,7 +1273,7 @@ def test_run_evals_drain_timeout_keeps_future_that_finishes(tmp_path):
             return self._result
 
     class FakeExecutor:
-        def __init__(self, max_workers):
+        def __init__(self, max_workers, **kwargs):
             self.max_workers = max_workers
             self.futures: list[FakeFuture] = []
 

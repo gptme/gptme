@@ -31,6 +31,26 @@ export function isLocalUrl(url: string): boolean {
   return getTargetAddressSpace(url) !== null;
 }
 
+const acceptedAddressSpaces = new Map<string, boolean>();
+
+// Browsers ignore RequestInit fields they don't know, but throw on enum values
+// they don't know. Safari 26.2 has the field without 'loopback', so tagging a
+// request there fails it before it is sent (https://webkit.org/b/304164).
+function acceptsAddressSpace(targetAddressSpace: string): boolean {
+  if (typeof Request === 'undefined') return true;
+  let accepted = acceptedAddressSpaces.get(targetAddressSpace);
+  if (accepted === undefined) {
+    try {
+      new Request('http://localhost/', { targetAddressSpace } as RequestInit);
+      accepted = true;
+    } catch {
+      accepted = false;
+    }
+    acceptedAddressSpaces.set(targetAddressSpace, accepted);
+  }
+  return accepted;
+}
+
 /**
  * Chrome 142+ Local Network Access (LNA) blocks requests from a public origin
  * (e.g. https://chat.gptme.org) to a loopback/local address *before* CORS is
@@ -44,6 +64,6 @@ export function isLocalUrl(url: string): boolean {
  */
 export function withLocalAddressSpace(url: string, init: RequestInit = {}): RequestInit {
   const targetAddressSpace = getTargetAddressSpace(url);
-  if (!targetAddressSpace) return init;
+  if (!targetAddressSpace || !acceptsAddressSpace(targetAddressSpace)) return init;
   return { ...init, targetAddressSpace } as RequestInit;
 }

@@ -1,6 +1,7 @@
 """Unit tests for context-scout pre-pass module."""
 
 import os
+import signal
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -18,7 +19,9 @@ from gptme.context.scout import (
     _build_file_tree,
     _get_messages_from_manager,
     _make_turn_pre_hook,
+    _open_under_workspace,
     _safe_read,
+    _select_advertised_path,
     _wrap_file_payload,
     register,
     scout_files,
@@ -861,3 +864,262 @@ def test_register_reads_scout_model_from_config(
     if expected:
         resolved = project_scout if project_scout is not None else user_scout
         make_hook.assert_called_once_with(resolved, tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Hardening: symlinked/relative workspaces, symlink loops, FIFOs, binaries,
+# empty advertised sets, and real-git symlink smuggling
+# ---------------------------------------------------------------------------
+
+
+class TestScoutHardening:
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    def test_build_file_tree_and_hook_with_symlinked_workspace(self, tmp_path):
+        """Symlinked workspace (e.g. macOS /tmp -> /private/tmp) must not crash."""
+        real_ws = tmp_path / "real_ws"
+        real_ws.mkdir()
+        (real_ws / "app.py").write_text("print('hello')\n")
+        link_ws = tmp_path / "link_ws"
+        link_ws.symlink_to(real_ws)
+
+        tree = _build_file_tree(link_ws)
+        assert tree == "app.py"
+
+        hook = _make_turn_pre_hook("cheap-model", link_ws)
+        long_msg = "please inspect the main application entry point and explain it " * 2
+        with patch("gptme.llm.reply") as mock_reply:
+            mock_reply.return_value = MagicMock(content="app.py")
+            result = list(hook(manager=[Message("user", long_msg)]))
+        assert len(result) == 1
+        assert "print('hello')" in result[0].content
+
+    def test_build_file_tree_with_relative_workspace(self, tmp_path, monkeypatch):
+        """Relative workspace paths (e.g. Path('ws')) must not raise ValueError."""
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "main.py").write_text("x = 1\n")
+        monkeypatch.chdir(tmp_path)
+
+        tree = _build_file_tree(Path("ws"))
+        assert tree == "main.py"
+
+    def test_build_file_tree_symlink_loop_workspace_returns_empty(self, tmp_path):
+        """A workspace path that is itself a symlink loop degrades cleanly."""
+        loop_ws = tmp_path / "loop_ws"
+        loop_ws.symlink_to(loop_ws)
+
+        assert _build_file_tree(loop_ws) == ""
+
+    def test_select_advertised_path_symlink_loop_returns_none(self, tmp_path):
+        """Symlink-loop candidate from scout LLM must not raise RuntimeError on Python <3.13."""
+        (tmp_path / "app.py").write_text("pass\n")
+        (tmp_path / "loop").symlink_to("loop")
+        advertised = _advertised_resolved(tmp_path, "app.py")
+
+        assert _select_advertised_path("loop/foo.py", tmp_path, advertised) is None
+
+    def test_advertised_resolved_skips_symlink_loop(self, tmp_path):
+        """Symlink loop entry in file_tree is skipped without aborting other files."""
+        (tmp_path / "app.py").write_text("pass\n")
+        (tmp_path / "loop").symlink_to("loop")
+
+        advertised = _advertised_resolved(tmp_path, "loop/foo.py\napp.py")
+        assert list(advertised) == ["app.py"]
+
+    def test_open_under_workspace_symlink_loop_returns_none(self, tmp_path):
+        """_open_under_workspace handles symlink loops without RuntimeError."""
+        (tmp_path / "loop").symlink_to("loop")
+
+        fd = _open_under_workspace(tmp_path, tmp_path.resolve() / "loop" / "foo.py")
+        if fd is not None:
+            os.close(fd)
+        assert fd is None
+
+    @pytest.mark.skipif(
+        not hasattr(os, "mkfifo") or not hasattr(signal, "SIGALRM"),
+        reason="POSIX mkfifo and SIGALRM required",
+    )
+    def test_safe_read_rejects_fifo_without_blocking(self, tmp_path):
+        """Opening a FIFO must not hang waiting for a writer before fstat rejects it."""
+        fifo = tmp_path / "pipe.txt"
+        os.mkfifo(fifo)
+
+        class _HangError(BaseException):
+            pass
+
+        def _alarm(_signum, _frame):
+            raise _HangError("_safe_read blocked on FIFO open()")
+
+        old_handler = signal.signal(signal.SIGALRM, _alarm)
+        signal.alarm(2)
+        try:
+            assert _safe_read(fifo.resolve(), tmp_path) is None
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old_handler)
+
+    @pytest.mark.skipif(
+        not hasattr(os, "mkfifo") or not hasattr(signal, "SIGALRM"),
+        reason="POSIX mkfifo and SIGALRM required",
+    )
+    def test_safe_read_rejects_intermediate_fifo_without_blocking(self, tmp_path):
+        """A FIFO in a parent component must fail fast, not hang the openat walk."""
+        os.mkfifo(tmp_path / "pipe")
+
+        class _HangError(BaseException):
+            pass
+
+        def _alarm(_signum, _frame):
+            raise _HangError("_safe_read blocked on intermediate FIFO open()")
+
+        old_handler = signal.signal(signal.SIGALRM, _alarm)
+        signal.alarm(2)
+        try:
+            assert _safe_read(tmp_path / "pipe" / "foo.py", tmp_path) is None
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old_handler)
+
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    def test_safe_read_rejects_binary_nul_file(self, tmp_path):
+        """Binary files containing NUL bytes (e.g. PNG) are skipped, not injected."""
+        png = tmp_path / "logo.png"
+        # Valid UTF-8 apart from the NULs, so only the NUL check can reject it.
+        png.write_bytes(b"PNG header\x00\x00\x00IHDR\x00\x00\x00\x01")
+        assert _safe_read(png.resolve(), tmp_path) is None
+
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    def test_safe_read_rejects_invalid_utf8_file(self, tmp_path):
+        """Non-UTF-8 binary blobs without NUL bytes are skipped cleanly."""
+        blob = tmp_path / "data.bin"
+        blob.write_bytes(bytes(range(128, 256)) * 4)
+        assert _safe_read(blob.resolve(), tmp_path) is None
+
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    def test_safe_read_truncates_large_multibyte_utf8_cleanly(self, tmp_path):
+        """A multi-byte char split at the byte cap truncates without UnicodeDecodeError."""
+        big_utf8 = tmp_path / "cjk.txt"
+        # 3-byte characters; 4*threshold bytes is not a multiple of 3, so the
+        # read cap lands mid-codepoint and the non-final decoder path runs.
+        assert (CONTENT_SIZE_WARN_THRESHOLD * 4) % 3 != 0
+        big_utf8.write_text("日" * (CONTENT_SIZE_WARN_THRESHOLD * 2), encoding="utf-8")
+        assert big_utf8.stat().st_size > CONTENT_SIZE_WARN_THRESHOLD * 4
+        content = _safe_read(big_utf8.resolve(), tmp_path)
+        assert content == "日" * CONTENT_SIZE_WARN_THRESHOLD
+
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    @pytest.mark.parametrize("bad", [b"\x00", b"\xe9"])
+    def test_safe_read_ignores_bad_bytes_beyond_returned_window(self, tmp_path, bad):
+        """A NUL or non-UTF-8 byte past the truncation point must not drop the file."""
+        big = tmp_path / "log.txt"
+        big.write_bytes(b"a" * (CONTENT_SIZE_WARN_THRESHOLD * 2) + bad + b"b" * 100)
+        assert _safe_read(big.resolve(), tmp_path) == "a" * CONTENT_SIZE_WARN_THRESHOLD
+
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    def test_safe_read_normalizes_newlines(self, tmp_path):
+        """CRLF and bare CR read as LF, as the previous text-mode read did."""
+        f = tmp_path / "win.txt"
+        f.write_bytes(b"a\r\nb\rc\n")
+        assert _safe_read(f.resolve(), tmp_path) == "a\nb\nc\n"
+
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    def test_safe_read_rejects_bad_byte_inside_returned_window(self, tmp_path):
+        f = tmp_path / "log.txt"
+        f.write_bytes(b"a" * 50 + b"\xe9" + b"b" * (CONTENT_SIZE_WARN_THRESHOLD * 2))
+        assert _safe_read(f.resolve(), tmp_path) is None
+        f.write_bytes(b"a" * 50 + b"\x00" + b"b" * (CONTENT_SIZE_WARN_THRESHOLD * 2))
+        assert _safe_read(f.resolve(), tmp_path) is None
+
+    @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
+    def test_safe_read_rejects_bad_byte_inside_normalized_window(self, tmp_path):
+        """CRLF folding shrinks the text, so the window check must run after it.
+
+        Regression for #6918 (greptile P2): 40k CRLF pairs decode to 120k
+        characters (>= threshold) but normalize to 80k, so the invalid byte
+        lands inside the first CONTENT_SIZE_WARN_THRESHOLD characters that
+        would be returned and the file must be rejected, not silently cut.
+        """
+        f = tmp_path / "crlf.txt"
+        f.write_bytes(b"a\r\n" * 40_000 + b"\xff")
+        assert _safe_read(f.resolve(), tmp_path) is None
+
+        # Boundary: a bad byte exactly at normalized index threshold is outside
+        # the returned window, so the valid prefix is kept (not rejected).
+        f.write_bytes(b"a\r\n" * 50_000 + b"\xff")
+        assert _safe_read(f.resolve(), tmp_path) == "a\n" * 50_000
+
+    def test_get_workspace_files_skips_symlinked_parent_dir(self, tmp_path):
+        """A tracked path whose parent dir became a link to an ignored dir is not discovered."""
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        (tmp_path / ".gitignore").write_text("private/\n")
+        (tmp_path / "private").mkdir()
+        (tmp_path / "private" / "config.py").write_text("SECRET = 1\n")
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "config.py").write_text("ok = 1\n")
+        (tmp_path / "ok.py").write_text("pass\n")
+        subprocess.run(
+            ["git", "add", ".gitignore", "sub/config.py", "ok.py"],
+            cwd=tmp_path,
+            check=True,
+        )
+        # Replace the tracked directory with a link to the ignored one.
+        (tmp_path / "sub" / "config.py").unlink()
+        (tmp_path / "sub").rmdir()
+        (tmp_path / "sub").symlink_to("private")
+
+        from gptme.context.selector.file_selector import get_workspace_files
+
+        found = get_workspace_files(tmp_path)
+        root = tmp_path.resolve()
+        assert root / "ok.py" in found
+        assert not any("private" in f.parts or "sub" in f.parts for f in found)
+        tree = _build_file_tree(tmp_path).splitlines()
+        assert "ok.py" in tree
+        assert not any(line.startswith(("private/", "sub/")) for line in tree)
+
+    def test_scout_files_skips_llm_when_all_advertised_filtered(self, tmp_path):
+        """If every file in file_tree is filtered out, skip the paid scout LLM call."""
+        secret = tmp_path / ".env"
+        secret.write_text("SECRET=1\n")
+        link = tmp_path / "config.json"
+        link.symlink_to(secret)
+        with (
+            patch(
+                "gptme.context.selector.file_selector.get_workspace_files",
+                return_value=[link],
+            ),
+            patch("gptme.llm.reply") as mock_reply,
+        ):
+            result = scout_files(
+                "inspect the configuration and settings in this workspace",
+                tmp_path,
+                "cheap-model",
+            )
+        assert result == []
+        mock_reply.assert_not_called()
+
+    def test_real_git_repo_tracked_symlink_to_gitignored_env_not_leaked(self, tmp_path):
+        """In a real git repo, a tracked symlink to a gitignored .env must not advertise .env."""
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        (tmp_path / ".gitignore").write_text(".env\n")
+        (tmp_path / ".env").write_text("SECRET=do-not-leak\n")
+        (tmp_path / "tracked.py").write_text("pass\n")
+        (tmp_path / "config.json").symlink_to(".env")
+        subprocess.run(
+            ["git", "add", ".gitignore", "tracked.py", "config.json"],
+            cwd=tmp_path,
+            check=True,
+        )
+
+        tree = _build_file_tree(tmp_path)
+        assert ".env" not in tree.splitlines()
+        assert "tracked.py" in tree.splitlines()
+
+        with patch("gptme.llm.reply") as mock_reply:
+            mock_reply.return_value = MagicMock(content=".env\nconfig.json\ntracked.py")
+            selected = scout_files(
+                "inspect the configuration and credentials in this workspace",
+                tmp_path,
+                "cheap-model",
+            )
+        assert _paths(selected) == [(tmp_path / "tracked.py").resolve()]

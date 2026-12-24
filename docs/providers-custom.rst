@@ -21,9 +21,17 @@ Ollama's OpenAI-compatible API.
 
     # Install Ollama (https://ollama.com/download)
     ollama pull llama3.2:3b
-    ollama serve
+    OLLAMA_CONTEXT_LENGTH=32768 ollama serve
 
     OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.2:3b
+
+.. important::
+
+   Without ``OLLAMA_CONTEXT_LENGTH``, Ollama gives a model a window of 4,096 tokens on
+   machines with less than 24 GB of VRAM. gptme's instructions and tools take about
+   11,000. Ollama cuts off what doesn't fit, from the start and without an error. If it
+   already runs as an app or a service, set the window
+   `there <https://docs.ollama.com/context-length>`_; ``ollama ps`` shows the one in use.
 
 **Persistent config** (``~/.config/gptme/config.toml``):
 
@@ -62,7 +70,12 @@ Then: ``gptme 'hello' -m ollama/llama3.2:3b``
 +---------------------------+----------------------------------+------------------------------------------+
 | Unknown model X (warning) | Model not in gptme's known list  | Harmless; the model still works          |
 +---------------------------+----------------------------------+------------------------------------------+
-| Tool use fails or loops   | Model too small for tool format  | Use 7B+ (e.g. ``llama3.1:8b``, Mistral)  |
+| Answers miss the question | Ollama's default window is too   | ``OLLAMA_CONTEXT_LENGTH=32768 ollama     |
+| ("read only 2,050 of      | small and cut off gptme's        | serve``, or the setting in the app       |
+| about 11,000 tokens")     | instructions                     |                                          |
++---------------------------+----------------------------------+------------------------------------------+
+| Tool use fails or loops   | Window too small (see above), or | Use 7B+ (e.g. ``llama3.1:8b``, Mistral)  |
+|                           | model too small for tool format  |                                          |
 +---------------------------+----------------------------------+------------------------------------------+
 
 .. note::

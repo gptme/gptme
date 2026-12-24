@@ -25,7 +25,7 @@ def test_run_evals_inside_log_forwarding_keeps_manager_alive(tmp_path):
     from gptme.eval.main import _forward_worker_logs
 
     class InlineExecutor:
-        def __init__(self, max_workers):
+        def __init__(self, max_workers, **kwargs):
             pass
 
         def __enter__(self):
