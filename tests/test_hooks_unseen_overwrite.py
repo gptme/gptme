@@ -43,6 +43,9 @@ def test_first_save_is_refused_and_the_second_goes_through(existing):
         Message("user", "rewrite test_pages.py"),
         Message("system", "Ran command: `ls`\npages.py\ntest_pages.py\n"),
         Message("system", "Saved to ./test_pages.py"),
+        Message("system", "Ran command: `cat test_pages.py`\n```\nimport x\n```"),
+        Message("system", "Ran command: `cd . && sed -n '1,9p' ./test_pages.py | nl`"),
+        Message("system", "Ran command:\n```bash\nls docs\nhead test_pages.py\n```\nx"),
         Message("user", "rewrite this", files=[Path("tests/test_pages.py")]),
     ],
 )
@@ -61,6 +64,8 @@ def test_the_models_own_words_are_not_a_mention(existing):
     [
         "Ran command: `git add pages.py test_pages.py`\nNo output",
         "Ran allowlisted command: `ls test_pages.py.bak`",
+        "Ran command: `cat pages.py > tmp/test_pages.py`\nNo output",
+        "Ran command:\n```bash\ncat <<'E' > tmp/test_pages.py\nhi\nE\n```\nNo output",
         "Ran command:\n```bash\nmkdir tmp\necho hi > tmp/test_pages.py\n```\nNo output",
     ],
 )

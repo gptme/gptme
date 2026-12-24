@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 _COMMAND_ECHO = re.compile(
     r"\ARan (?:allowlisted )?command:(?: `[^\n]*`|\n(`{3,})[^\n]*\n.*?\n\1)", re.DOTALL
 )
+# The part of a command that prints a file: its output seldom repeats the name.
+_READ_COMMAND = re.compile(
+    r"(?<![\w./-])(?:cat|head|tail|nl|less|more|bat|sed|grep|rg)[ \t][^|;&<>\n]*"
+)
 
 
 def register() -> None:
@@ -49,8 +53,12 @@ def _mentions(messages: "list[Message]", name: str) -> bool:
     path parsing that, when wrong, would refuse a deliberate overwrite forever.
     """
     pattern = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)")
+
+    def reads(echo: re.Match[str]) -> str:
+        return "\n".join(_READ_COMMAND.findall(echo[0]))
+
     return any(
-        pattern.search(_COMMAND_ECHO.sub("", msg.content))
+        pattern.search(_COMMAND_ECHO.sub(reads, msg.content))
         or any(PurePath(str(f)).name == name for f in msg.files)
         for msg in messages
     )
