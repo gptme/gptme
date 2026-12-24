@@ -331,7 +331,10 @@ def _read_pasted_callback(
             return
         if not line or (stop is not None and stop.is_set()):
             continue
-        params = parse_qs(urlparse(line).query)
+        try:
+            params = parse_qs(urlparse(line).query)
+        except ValueError:  # e.g. an unmatched "[" in the host
+            params = {}
         if params.get("state", [None])[0] != expected_state:
             print(
                 "   ✗ That URL does not belong to this login attempt (state mismatch). "
