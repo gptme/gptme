@@ -1277,6 +1277,22 @@ describe('ApiProvider auth code exchange', () => {
       expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining(text));
     }
   );
+
+  it('stops retrying and says why when the instance wakes up and answers 403', async () => {
+    const timedOut = failWith({ reason: 'timeout', message: 'Request timed out after 3s' });
+    mockCheckConnection
+      .mockImplementationOnce(timedOut)
+      .mockImplementationOnce(timedOut)
+      .mockImplementation(failWith({ reason: 'http_error', status: 403, message: 'HTTP 403' }));
+
+    renderWithAuthCode();
+
+    await waitFor(() => expect(mockToastError).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(mockCheckConnection).toHaveBeenCalledTimes(3);
+    expect(mockToastError).toHaveBeenCalledTimes(1);
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('403 Forbidden'));
+  });
 });
 
 describe('shouldSkipHostedLoopbackAutoConnect', () => {

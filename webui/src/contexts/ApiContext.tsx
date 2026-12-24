@@ -158,6 +158,16 @@ const isPermanentFailure = (probe: ConnectionProbeResult | null): boolean =>
     probe.status === 401 ||
     probe.status === 403);
 
+const probeFailureMessage = (probe: ConnectionProbeResult | null): string => {
+  const message = 'Could not connect to gptme instance.';
+  if (!probe || probe.ok) return message;
+  if (probe.reason === 'http_error' && probe.status === 403) {
+    return `${message} Tried ${probe.url}. Server returned 403 Forbidden — check auth token / permissions.`;
+  }
+  const hint = probe.reason === 'parse_error' ? ' — is this URL really a gptme server?' : '';
+  return `${message} Tried ${probe.url}. ${probe.message}${hint}`;
+};
+
 const stopAutoConnect = () => {
   // Invalidate any in-flight probe: if it resolves later it must not set state
   // or clear a retry timer that a newer attempt scheduled.
@@ -509,19 +519,7 @@ export function ApiProvider({
       // scheduled retries silent, and report before classifying permanent errors
       // so every manual failure produces exactly one toast.
       if (probe.isManualRetry) {
-        let message = 'Could not connect to gptme instance.';
-        if (lastResult && !lastResult.ok) {
-          message += ` Tried ${lastResult.url}.`;
-          if (lastResult.reason === 'http_error' && lastResult.status === 403) {
-            message += ' Server returned 403 Forbidden — check auth token / permissions.';
-          } else {
-            message += ` ${lastResult.message}`;
-            if (lastResult.reason === 'parse_error') {
-              message += ' — is this URL really a gptme server?';
-            }
-          }
-        }
-        toast.error(message);
+        toast.error(probeFailureMessage(lastResult));
       }
       if (lastResult && !lastResult.ok && lastResult.reason === 'cors') {
         console.log('[ApiContext] CORS/PNA failure — stopping auto-connect (use manual reconnect)');
@@ -540,14 +538,17 @@ export function ApiProvider({
         return;
       }
       // A 401 means the server is up and asking for a token. Retrying the same
-      // unauthenticated probe will never recover; the user has to paste it.
-      if (lastResult && !lastResult.ok && lastResult.status === 401) {
-        console.log('[ApiContext] 401 — stopping auto-connect (token required)');
+      // unauthenticated probe will never recover; the user has to paste it. A 403
+      // or a reply that isn't from gptme won't recover by itself either.
+      if (lastResult && !lastResult.ok && isPermanentFailure(lastResult)) {
+        console.log('[ApiContext] Permanent failure — stopping auto-connect:', lastResult.message);
         stopAutoConnect();
         if (!isInitialAttempt && !probe.isManualRetry) {
           toast.error(
-            lastResult.message ||
-              'Server is running but requires a bearer token. Paste it in settings.'
+            lastResult.status === 401
+              ? lastResult.message ||
+                  'Server is running but requires a bearer token. Paste it in settings.'
+              : probeFailureMessage(lastResult)
           );
         }
         return;
