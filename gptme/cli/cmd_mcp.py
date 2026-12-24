@@ -1,5 +1,6 @@
 """CLI commands for MCP (Model Context Protocol) server management."""
 
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -915,9 +916,11 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
     project config are only read; no MCP server is started.
 
     This covers the files under ROOTS only, not backups, synced copies or other
-    machines: revoke any credential that was exposed. Stop gptme and pause
-    directory sync first; a file edited during the run is skipped, and an older
-    synced copy can bring removed secrets back.
+    machines: revoke any credential that was exposed. Only env and header values
+    with secret-looking names are recognised, not credentials in args, a URL or
+    a conversation's own [env] table. Stop gptme and pause directory sync first;
+    a file edited during the run is skipped, and an older synced copy can bring
+    removed secrets back.
     """
     from ..config.project import get_project_config
     from ..mcp.snapshot_cleanup import (
@@ -931,6 +934,7 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         PLANNED,
         SKIPPED,
         UNVERIFIED,
+        FileReport,
         apply_file,
         find_conversation_configs,
         plan_file,
@@ -947,7 +951,7 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         return project.mcp if project else None
 
     labels = {
-        "remove": "remove row (repeats the global server)",
+        "remove": "remove row (same server as in your config)",
         "strip": "drop secret keys",
         "kept-no-global": "kept: no current global server of this name",
         "kept-destination-changed": "kept: global server differs (changed since?)",
@@ -964,15 +968,23 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
     }
     kept_rows = 0
     kept_files = 0
-    for path in find_conversation_configs(roots):
+    configs, linked = find_conversation_configs(roots)
+    if not configs and not linked:
+        click.echo("No conversations found directly under the given directories.")
+    reason = "the directory is a symlink; name it directly to clean it"
+    skipped = [FileReport(path, SKIPPED, reason=reason) for path in linked]
+
+    def check(path: Path) -> FileReport:
         report = plan_file(path, user_mcp, load_project_mcp)
-        if apply:
-            report = apply_file(report)
+        return apply_file(report) if apply else report
+
+    # Lazy, so each file is reported as soon as it is handled.
+    for report in itertools.chain(skipped, map(check, configs)):
         totals[report.status] = totals.get(report.status, 0) + 1
         if report.status == CLEAN:
             continue
         suffix = f": {report.reason}" if report.reason else ""
-        click.echo(f"{path_with_tilde(path)} [{report.status}]{suffix}")
+        click.echo(f"{path_with_tilde(report.path)} [{report.status}]{suffix}")
         file_kept_rows = 0
         for finding in report.findings:
             if finding.action in (KEPT_NO_GLOBAL, KEPT_DESTINATION_CHANGED):
@@ -989,7 +1001,7 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         f"{kept_files} file(s), "
         f"{totals[CHANGED]} changed during run, {totals[FAILED]} failed, "
         f"{totals[UNVERIFIED]} unverified, {totals[SKIPPED]} skipped, "
-        f"{totals[CLEAN]} without secrets."
+        f"{totals[CLEAN]} with no recognised secret env/header keys."
     )
     if not apply and totals[PLANNED]:
         click.echo("Dry run. Re-run with --apply to write these changes.")

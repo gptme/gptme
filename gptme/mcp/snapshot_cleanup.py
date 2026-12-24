@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 import tomlkit
 
+from ..config.chat import chat_config_lock
 from ..config.models import (
     MCPConfig,
     MCPServerConfig,
@@ -42,7 +43,11 @@ from ..config.models import (
     mcp_servers_by_name,
     strip_inherited_mcp_secrets_dict,
 )
-from ..config.user import _group_grants_more_than_other
+from ..config.user import (
+    _group_grants_more_than_other,
+    get_user_config_paths,
+    get_user_config_runtime_path,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -97,8 +102,13 @@ class FileReport:
     _new_text: str = ""
 
 
-def find_conversation_configs(roots: Iterable[Path]) -> list[Path]:
+def find_conversation_configs(
+    roots: Iterable[Path],
+) -> tuple[list[Path], list[Path]]:
     """``config.toml`` files of conversations under each root.
+
+    Returns ``(configs, linked)``. ``linked`` are the symlinked child
+    directories that were not followed, so the caller can name them.
 
     A root is either a conversation directory (holds ``config.toml``) or a
     directory of them. Nothing is searched deeper than one level. Symlinked
@@ -107,6 +117,7 @@ def find_conversation_configs(roots: Iterable[Path]) -> list[Path]:
     names is resolved as given (it may itself be a link).
     """
     found: list[Path] = []
+    linked: list[Path] = []
     seen: set[Path] = set()
 
     def add(candidate: Path) -> None:
@@ -125,17 +136,37 @@ def find_conversation_configs(roots: Iterable[Path]) -> list[Path]:
             # `is_dir()` follows links, so a child that is a symlink to another
             # directory would let a regular config.toml there pass the
             # file-only symlink check and be rewritten outside the root.
-            children = sorted(
-                p for p in root.iterdir() if p.is_dir() and not p.is_symlink()
-            )
+            children = sorted(p for p in root.iterdir() if p.is_dir())
         except OSError as error:
             logger.warning("Cannot list %s: %s", root, error)
             continue
         for child in children:
+            if child.is_symlink():
+                linked.append(child)
+                continue
             candidate = child / "config.toml"
-            if candidate.is_symlink() or candidate.is_file():
+            try:
+                present = candidate.is_symlink() or candidate.is_file()
+            except OSError:
+                present = True  # unreadable directory: plan_file reports it
+            if present:
                 add(candidate)
-    return found
+    return found, linked
+
+
+def _is_user_config(path: Path) -> bool:
+    """Whether ``path`` is a file of the live user config, also through a link.
+
+    Every global server matches itself, so cleaning that file would delete the
+    servers and the only copy of their credentials.
+    """
+    for own in (*get_user_config_paths(), get_user_config_runtime_path()):
+        try:
+            if path.samefile(own):
+                return True
+        except OSError:
+            continue  # that layer does not exist
+    return False
 
 
 def _project_workspace(
@@ -208,6 +239,9 @@ def _edit_document(doc: tomlkit.TOMLDocument, plan: list[tuple[int, str, list[st
             del row[field_name][key]
     if not len(servers):
         del mcp["servers"]
+        if not mcp:
+            # Without an explicit [mcp] header the empty table would vanish.
+            doc["mcp"] = tomlkit.table()
 
 
 def plan_file(
@@ -220,9 +254,13 @@ def plan_file(
     ``project_loader(workspace) -> MCPConfig | None`` supplies the project MCP
     layer and may raise ``OSError``/``ValueError``.
     """
-    if path.is_symlink():
-        return FileReport(path, SKIPPED, reason="config.toml is a symlink")
     try:
+        if path.is_symlink():
+            return FileReport(path, SKIPPED, reason="config.toml is a symlink")
+        if _is_user_config(path):
+            return FileReport(
+                path, UNVERIFIED, reason="this is your user config, not a conversation"
+            )
         original = path.read_bytes()
         has_bom = original.startswith(_BOM_BYTES)
         text = original[len(_BOM_BYTES) :] if has_bom else original
@@ -238,7 +276,11 @@ def plan_file(
     if not isinstance(mcp_dict, dict) or not mcp_dict_has_secret_values(mcp_dict):
         return FileReport(path, CLEAN)
 
-    workspace, reason = _project_workspace(raw, path.parent)
+    try:
+        workspace, reason = _project_workspace(raw, path.parent)
+    except (OSError, RuntimeError, ValueError) as error:
+        # An unknown ``~user``, a symlink loop or a NUL byte.
+        workspace, reason = None, f"bad chat.workspace: {type(error).__name__}"
     if reason:
         # Without the project layer we cannot tell which rows are inherited
         # copies, so this file is unchecked rather than clean.
@@ -247,7 +289,7 @@ def plan_file(
     if workspace is not None:
         try:
             project_mcp = project_loader(workspace)
-        except (OSError, ValueError) as error:
+        except (OSError, RuntimeError, ValueError) as error:
             return FileReport(
                 path,
                 UNVERIFIED,
@@ -303,46 +345,53 @@ def apply_file(report: FileReport) -> FileReport:
     """Write a planned change if the file is byte-identical to what was planned."""
     if report.status != PLANNED or not any(f.writes for f in report.findings):
         return report
-    path = report.path
     try:
-        if path.is_symlink() or path.read_bytes() != report._original:
-            report.status = CHANGED
-            report.reason = "file changed since it was read; not written"
-            return report
-        destination_stat = path.stat()
-        fd, tmp_name = tempfile.mkstemp(
-            dir=path.parent, prefix=".config.toml.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-                handle.write(report._new_text)
-                handle.flush()
-                mode = destination_stat.st_mode & 0o7777
-                # A replacement gets the directory/process group, not the
-                # destination's. Restore the group before granting group access,
-                # or a retained 0640 mode could expose secrets to another group.
-                # Only when the group has access 'other' lacks; the move is
-                # pointless (and may fail) otherwise.
-                if (
-                    _group_grants_more_than_other(mode)
-                    and hasattr(os, "fchown")
-                    and os.fstat(handle.fileno()).st_gid != destination_stat.st_gid
-                ):
-                    os.fchown(handle.fileno(), -1, destination_stat.st_gid)
-                os.fsync(handle.fileno())
-            os.chmod(tmp_name, mode)
-            # Narrow the race again right before the swap.
-            if path.read_bytes() != report._original:
-                report.status = CHANGED
-                report.reason = "file changed since it was read; not written"
-                return report
-            os.replace(tmp_name, path)
-        finally:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
+        # The lock the server and auto-naming hold while they rewrite this file.
+        with chat_config_lock(report.path.parent):
+            return _replace_file(report)
     except OSError as error:
         report.status = FAILED
         report.reason = f"write failed: {type(error).__name__}"
         return report
+
+
+def _replace_file(report: FileReport) -> FileReport:
+    """Compare-and-replace; the caller holds the lock and handles ``OSError``."""
+    path = report.path
+    if path.is_symlink() or path.read_bytes() != report._original:
+        report.status = CHANGED
+        report.reason = "file changed since it was read; not written"
+        return report
+    destination_stat = path.stat()
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent, prefix=".config.toml.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(report._new_text)
+            handle.flush()
+            mode = destination_stat.st_mode & 0o7777
+            # A replacement gets the directory/process group, not the
+            # destination's. Restore the group before granting group access,
+            # or a retained 0640 mode could expose secrets to another group.
+            # Only when the group has access 'other' lacks; the move is
+            # pointless (and may fail) otherwise.
+            if (
+                _group_grants_more_than_other(mode)
+                and hasattr(os, "fchown")
+                and os.fstat(handle.fileno()).st_gid != destination_stat.st_gid
+            ):
+                os.fchown(handle.fileno(), -1, destination_stat.st_gid)
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, mode)
+        # Narrow the race again right before the swap.
+        if path.read_bytes() != report._original:
+            report.status = CHANGED
+            report.reason = "file changed since it was read; not written"
+            return report
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
     report.status = APPLIED
     return report

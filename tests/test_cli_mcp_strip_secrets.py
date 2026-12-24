@@ -264,6 +264,8 @@ def test_symlinked_child_directory_is_not_followed(tmp_path, user_config):
     assert result.exit_code == 0, result.output
     assert target.read_text() == INHERITED
     assert str(outside) not in result.output
+    assert f"{logs / 'link'} [skipped]" in result.output
+    assert "1 skipped" in result.output
 
 
 def test_preview_does_not_strip_unknown_user_keys(
@@ -516,3 +518,115 @@ def test_unloadable_project_config_is_unverified_and_exits_nonzero(
     assert "unverified" in result.output
     assert "could not load project config" in result.output
     assert SECRET in path.read_text()
+
+
+@pytest.mark.parametrize("through_link", [False, True])
+def test_live_user_config_is_refused(tmp_path, user_config, through_link):
+    """Every global server matches itself: cleaning the user config would delete
+    the servers and the only copy of their credentials."""
+    root = user_config.parent
+    if through_link:  # dotfiles: ~/.config/gptme/config.toml links to the root
+        root = tmp_path / "dotfiles"
+        root.mkdir()
+        user_config.rename(root / "config.toml")
+        user_config.symlink_to(root / "config.toml")
+
+    result = _run("--apply", str(root))
+
+    assert result.exit_code == 1, result.output
+    assert "this is your user config" in result.output
+    assert user_config.read_text() == USER_CONFIG
+
+
+@pytest.mark.parametrize("workspace", ["~nosuchuser-gptme/x", "/a\\u0000b", "LOOP"])
+def test_bad_workspace_does_not_stop_the_run(tmp_path, user_config, workspace):
+    if workspace == "LOOP":
+        loop = tmp_path / "loop"
+        loop.symlink_to(loop)
+        workspace = str(loop)
+    logs = tmp_path / "logs"
+    model = 'model = "openai/gpt-4o"\n'
+    bad = _conv(
+        logs, "a", INHERITED.replace(model, f'{model}workspace = "{workspace}"\n')
+    )
+    before = bad.read_text()
+    good = _conv(logs, "b", INHERITED)
+
+    result = _run("--apply", str(logs))
+
+    assert SECRET not in good.read_text()
+    assert "1 written" in result.output
+    if bad.read_text() == before:  # Python >= 3.13 resolves a symlink loop
+        assert result.exit_code == 1
+        assert "1 unverified" in result.output
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores modes"
+)
+def test_unreadable_conversation_directory_does_not_stop_the_run(tmp_path, user_config):
+    logs = tmp_path / "logs"
+    locked = _conv(logs, "a", INHERITED).parent
+    good = _conv(logs, "b", INHERITED)
+    locked.chmod(0)
+    try:
+        result = _run("--apply", str(logs))
+    finally:
+        locked.chmod(0o700)
+
+    assert result.exit_code == 1, result.output
+    assert "1 written" in result.output
+    assert "1 unverified" in result.output
+    assert SECRET not in good.read_text()
+
+
+def test_layout_without_mcp_header_is_cleaned(tmp_path, user_config):
+    path = _conv(
+        tmp_path / "logs", "a", INHERITED.replace("[mcp]\nenabled = true\n", "")
+    )
+
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 0, result.output
+    assert SECRET not in path.read_text()
+
+
+def test_credentials_it_does_not_recognise_are_not_called_clean(tmp_path, user_config):
+    _conv(
+        tmp_path / "logs",
+        "a",
+        f'[mcp]\n[[mcp.servers]]\nname = "x"\ncommand = "x"\nargs = ["{SECRET}"]\n',
+    )
+    result = _run(str(tmp_path / "logs"))
+    assert "1 with no recognised secret env/header keys" in result.output
+    assert "without secrets" not in result.output
+
+
+def test_apply_waits_for_the_conversation_config_lock(
+    tmp_path, user_config, monkeypatch
+):
+    from contextlib import contextmanager
+
+    path = _conv(tmp_path / "logs", "a", INHERITED)
+    edited = INHERITED.replace("# my comment", "# edited by the lock holder")
+
+    @contextmanager
+    def lock(logdir):
+        assert logdir == path.parent
+        path.write_text(edited)  # what the previous holder wrote
+        yield
+
+    monkeypatch.setattr("gptme.mcp.snapshot_cleanup.chat_config_lock", lock)
+    result = _run("--apply", str(tmp_path / "logs"))
+
+    assert result.exit_code == 1, result.output
+    assert "1 changed during run" in result.output
+    assert path.read_text() == edited
+
+
+def test_no_conversations_is_said(tmp_path, user_config):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    result = _run(str(empty))
+    assert result.exit_code == 0, result.output
+    assert "No conversations found" in result.output
