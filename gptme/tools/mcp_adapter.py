@@ -29,8 +29,8 @@ from ..util.ask_execute import execute_with_confirmation
 from ._mcp_project_scope import (
     _project_mcp_servers,
     live_client_reusable,
-    project_server_visible,
     publish_client,
+    publish_lock,
     record_project_mcp_server,
     registry_client,
 )
@@ -172,19 +172,17 @@ def _get_mcp_client(server_name: str, *, session: bool = False) -> MCPClient | N
     config (for example after trust revocation or from another workspace).
     """
     if session:
-        if server_name in _mcp_clients:
-            if not project_server_visible(server_name, dynamic=False):
-                return None
-            return _mcp_clients[server_name]
         from ..mcp.imports import load_workspace  # lazy: gptme.mcp imports the SDK
 
-        if load_workspace.refuse(server_name):
-            return None
-        if server_name in _dynamic_servers:
-            if not project_server_visible(server_name, dynamic=True):
-                return None
-            return _dynamic_servers[server_name]
-        return None
+        # One lock around choosing the registry, the owner check and the lookup:
+        # another workspace may publish the same name in between.
+        with publish_lock:
+            clients = _mcp_clients
+            if server_name not in clients:
+                if load_workspace.refuse(server_name):
+                    return None
+                clients = _dynamic_servers
+            return registry_client(clients, server_name, _mcp_clients, _dynamic_servers)
     return _mcp_clients.get(server_name) or _dynamic_servers.get(server_name)
 
 
@@ -1232,11 +1230,11 @@ def load_mcp_server(
         # Publish the client, then register the specs everywhere tools are
         # discovered: the available-tools cache (prompt/listing) and the
         # context-local loaded set (get_tools()/get_tool() selection+execution).
-        load_workspace.record(name)
-        _dynamic_servers[name] = client
-        record_project_mcp_server(
-            config, name, layer, imported.project_dir if imported is not None else None
-        )
+        project_dir = imported.project_dir if imported is not None else None
+        with publish_lock:
+            load_workspace.record(name)
+            _dynamic_servers[name] = client
+            record_project_mcp_server(config, name, layer, project_dir)
         if from_import:
             # Only after a successful connect: a failed load rolls the entry
             # back, and the name must not stay marked for a later definition.

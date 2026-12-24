@@ -64,12 +64,14 @@ def prepare_execution_environment(
 
     set_config(config)
 
-    # Reset context-local tool state before re-initializing so reused threads
-    # cannot serve stale plugin or MCP tools after trust revocation or a
-    # workspace switch.
+    # Reset context-local tools and hooks before re-initializing so reused
+    # threads cannot serve stale plugin or MCP tools, or run a stale plugin's
+    # hooks, after trust revocation or a workspace switch.
+    from .hooks.registry import HookRegistry, set_registry
     from .tools import clear_tools
 
     clear_tools()
+    set_registry(HookRegistry())
 
     # Initialize tools and hooks
     initialized_tools = init_tools(tools)
