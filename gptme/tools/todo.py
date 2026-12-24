@@ -574,6 +574,13 @@ def execute_todo(
             args = [subcommand]
             code = body
 
+    if not args and code and code.strip():
+        # A markdown block without a subcommand (```todo) whose body holds
+        # write operations: treat it as `todo write`, as for structured calls.
+        first_word = code.strip().split(maxsplit=1)[0].lower()
+        if first_word in _WRITE_OPS:
+            args = ["write"]
+
     if not args:
         # Default to read if no subcommand
         yield Message("system", _todoread())

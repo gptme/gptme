@@ -426,6 +426,12 @@ def test_execute_todo_command_kwarg_write_operation_without_subcommand():
     assert result == ["Added todo 1: Bare operation"]
 
 
+def test_execute_todo_markdown_block_without_subcommand_writes():
+    """A ```todo block holding write operations adds them instead of reading."""
+    result = _execute(code='add "write report"\nadd "open PR"', args=[])
+    assert result == ["Added todo 1: write report\nAdded todo 2: open PR"]
+
+
 def test_execute_todo_positional_args_still_work():
     """Markdown-style calls set args positionally and keep working."""
     result = _execute(code='add "Legacy call"', args=["write"])
