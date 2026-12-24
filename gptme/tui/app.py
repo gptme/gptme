@@ -95,6 +95,7 @@ from ..lessons.skill_events import (
     skill_invocation_owner,
 )
 from ..llm.models import ModelMeta, get_default_model
+from ..llm.partial_reply import save_partial_reply
 from ..llm.recovery import (
     RetryNotice,
     describe_connection_failure,
@@ -5216,6 +5217,7 @@ class GptmeApp(App):
                 self.call_from_thread(self._begin_stream)
                 interrupted = False
                 interrupt_recorded = False
+                interrupt: KeyboardInterrupt | None = None
                 declined = False
                 response: Message | None = None
                 # Ctrl+C raises KeyboardInterrupt into this thread while in
@@ -5260,8 +5262,9 @@ class GptmeApp(App):
                             self.call_from_thread(self._on_step_message, msg)
                             if msg.role == "assistant":
                                 pending_reply = None
-                except KeyboardInterrupt:
+                except KeyboardInterrupt as error:
                     interrupted = True
+                    interrupt = error
                 finally:
                     self._leave_step()
                     # tools (e.g. ipython) may have reset the tty out of raw mode
@@ -5280,6 +5283,8 @@ class GptmeApp(App):
                         self.call_from_thread(self._on_step_message, pending_reply)
                         pending_reply = None
                     first_repair = len(manager.log)
+                    if interrupt is not None:
+                        save_partial_reply(manager, interrupt)
                     if not _close_interrupted_tool_calls(manager, quiet=True):
                         manager.append(Message("system", INTERRUPT_CONTENT))
                     for msg in manager.log.messages[first_repair:]:

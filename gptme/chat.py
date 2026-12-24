@@ -20,9 +20,7 @@ from .constants import (
     MAX_PROMPT_QUEUE_SIZE,
     MAX_STEPS_STOP_PREFIX,
 )
-from .constants import (
-    prompt_user as prompt_user_styled,
-)
+from .constants import prompt_user as prompt_user_styled
 from .hooks import HookType, StopPropagation, trigger_hook
 from .init import init
 from .llm import (
@@ -31,6 +29,7 @@ from .llm import (
     reply,
 )
 from .llm.models import get_default_model, get_model
+from .llm.partial_reply import save_partial_reply
 from .logmanager import Log, LogManager, prepare_messages
 from .message import (
     Message,
@@ -1078,9 +1077,10 @@ def _process_message_conversation(
             # failed run instead of the intended budget stop.
             _finish_stopped_turn(manager, exc)
             raise
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as interrupt:
             if not is_output_json() and not is_output_quiet():
                 console.log("Interrupted during response generation.")
+            save_partial_reply(manager, interrupt)
             if not _close_interrupted_tool_calls(manager):
                 manager.append(Message("system", INTERRUPT_CONTENT))
             interrupted = True

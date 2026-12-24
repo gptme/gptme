@@ -99,6 +99,7 @@ from .session_step import (  # noqa: F401
     start_tool_execution,
     stop_session_health_monitor,
 )
+from .streamed_reply import interrupted_event
 
 logger = logging.getLogger(__name__)
 
@@ -1979,13 +1980,12 @@ def api_conversation_interrupt(conversation_id: str):
             interrupted = True
 
         if not interrupted:
-            # Idempotent: if nothing is generating, treat as already interrupted
             return flask.jsonify(
                 {"status": "ok", "message": "Already interrupted or not generating"}
             )
 
         # Publish and preserve before a replacement step can load its snapshot.
-        SessionManager.add_event(conversation_id, {"type": "interrupted"})
+        SessionManager.add_event(conversation_id, interrupted_event(conversation_id))
         # Undelivered steering messages stay in the history, unanswered.
         if "main" not in session._failed_cleanup_branches:
             try:

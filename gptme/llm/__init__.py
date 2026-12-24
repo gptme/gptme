@@ -1255,12 +1255,18 @@ def _reply_stream(
             bool(output) and (display_enabled or emit_active),
         )
         raise
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as interrupt:
+        from .partial_reply import attach_partial_reply, partial_reply
         from .recovery import recovery_active
 
-        # Shared replay is atomic: cancellation never commits a partial Message.
+        # Shared replay is atomic: cancellation never returns a partial Message.
+        # The interrupt carries it instead, for the owner of the log to save.
         # Preserve legacy interruption behavior for direct stream callers.
         if recovery_active():
+            attach_partial_reply(
+                interrupt,
+                partial_reply(output, get_tool_format(), stream.metadata),
+            )
             raise
         # Flush any chars buffered since the last chunk boundary so the terminal
         # shows everything received before the interrupt.
