@@ -325,6 +325,16 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     return `${count}:${offset}:${revision}`;
   });
 
+  // Index of the last reply that names its model. Only this value (not the log)
+  // is read by the header, so streamed tokens don't re-render it.
+  const lastModelIndex$ = useObservable(() => {
+    const log = conversation$?.data.log.get() ?? [];
+    for (let i = log.length - 1; i >= 0; i--) {
+      if (log[i].role === 'assistant' && log[i].metadata?.model) return i;
+    }
+    return -1;
+  });
+
   // Recompute step roles when the message structure or visibility settings change.
   // Subscribes to logStructureKey$ (not the full log) so it does NOT re-run on
   // every streaming token — only when message count, logOffset, or settings change.
@@ -1340,19 +1350,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       >
         <Memo>
           {() => {
-            const log = conversation$.data.log.get();
-            let activeModel: string | undefined;
-            let activeResolvedModel: string | undefined;
-            if (log) {
-              for (let i = log.length - 1; i >= 0; i--) {
-                const msg = log[i];
-                if (msg.role === 'assistant' && msg.metadata?.model) {
-                  activeModel = msg.metadata.model;
-                  activeResolvedModel = msg.metadata.resolved_model;
-                  break;
-                }
-              }
-            }
+            const index = lastModelIndex$.get();
+            const metadata = index >= 0 ? conversation$.data.log[index].metadata.get() : undefined;
+            const activeModel = metadata?.model;
+            const activeResolvedModel = metadata?.resolved_model;
             return (
               <OpenConversationPathButton
                 logdir={conversation$.data.logdir.get()}
