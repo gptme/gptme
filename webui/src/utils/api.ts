@@ -2119,7 +2119,9 @@ export class ApiClient {
     options?: { detached?: boolean; signal?: AbortSignal }
   ): Promise<ConversationResponse> {
     if (!this.isConnected) {
-      throw new ApiClientError('Not connected to API');
+      throw new ApiClientError(
+        `Not connected to ${this.baseUrl}. Check that the server runs at this address.`
+      );
     }
     try {
       let url = `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`;
