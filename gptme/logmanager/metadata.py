@@ -8,6 +8,7 @@ runs, and changing them must not touch the chat config.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import uuid
@@ -62,17 +63,34 @@ def _coerce(data: dict[str, Any]) -> ConversationMetadata:
     return meta
 
 
-def _load_document(path: Path) -> tomlkit.TOMLDocument:
-    """Load the sidecar for editing.
+def _load_document(path: Path) -> tuple[tomlkit.TOMLDocument, int | None]:
+    """Load the sidecar for editing, with its permission bits.
 
-    A missing sidecar yields an empty document; any other read/parse failure
-    propagates so an edit cannot overwrite data it could not read.
+    A missing sidecar yields an empty document and ``None``; any other read/parse
+    failure propagates so an edit cannot overwrite data it could not read.
+
+    Only a regular file is read. A FIFO would block every conversation listing,
+    and an edit through a symlink would copy the target's other keys in here.
     """
     try:
-        # utf-8-sig: a sidecar saved by a Windows editor starts with a BOM.
-        return tomlkit.parse(path.read_text(encoding="utf-8-sig"))
+        # Checked before the open too: Windows has no O_NOFOLLOW.
+        _require_regular(os.lstat(path).st_mode, path)
+        fd = os.open(
+            path,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+        )
     except FileNotFoundError:
-        return tomlkit.document()
+        return tomlkit.document(), None
+    # utf-8-sig: a sidecar saved by a Windows editor starts with a BOM.
+    with open(fd, encoding="utf-8-sig") as f:
+        mode = os.fstat(fd).st_mode
+        _require_regular(mode, path)
+        return tomlkit.parse(f.read()), stat.S_IMODE(mode)
+
+
+def _require_regular(mode: int, path: Path) -> None:
+    if not stat.S_ISREG(mode):
+        raise OSError(errno.EINVAL, "Metadata sidecar is not a regular file", str(path))
 
 
 def read_metadata(logdir: Path, *, strict: bool = False) -> ConversationMetadata:
@@ -83,7 +101,7 @@ def read_metadata(logdir: Path, *, strict: bool = False) -> ConversationMetadata
     """
     path = logdir / METADATA_FILENAME
     try:
-        return _coerce(_load_document(path).unwrap())
+        return _coerce(_load_document(path)[0].unwrap())
     except METADATA_READ_ERRORS:
         if strict:
             raise
@@ -131,14 +149,6 @@ def validate_metadata_patch(patch: dict[str, Any]) -> str | None:
     return None
 
 
-def _existing_mode(path: Path) -> int | None:
-    """The sidecar's current permission bits, or None if it does not exist."""
-    try:
-        return stat.S_IMODE(path.stat().st_mode)
-    except FileNotFoundError:
-        return None
-
-
 def update_metadata(logdir: Path, patch: dict[str, Any]) -> ConversationMetadata:
     """Apply a validated partial update and write the sidecar atomically.
 
@@ -151,7 +161,7 @@ def update_metadata(logdir: Path, patch: dict[str, Any]) -> ConversationMetadata
         raise ValueError(error)
     path = logdir / METADATA_FILENAME
     try:
-        doc = _load_document(path)
+        doc, mode = _load_document(path)
     except METADATA_READ_ERRORS as exc:
         raise MetadataUnreadableError(str(exc)) from exc
     for key, value in patch.items():
@@ -159,8 +169,6 @@ def update_metadata(logdir: Path, patch: dict[str, Any]) -> ConversationMetadata
             doc.pop(key, None)
         else:
             doc[key] = value
-
-    mode = _existing_mode(path)
     # Stage with O_CREAT and 0o666 so the process umask decides a new file's
     # mode, the same policy as config.toml and conversation.jsonl. mkstemp
     # would force 0o600 and leave the sidecar unreadable to group, sync or

@@ -1,6 +1,7 @@
 """Conversation metadata sidecar and config-PATCH model validation (gptme/gptme#5187)."""
 
 import errno
+import os
 from uuid import uuid4
 
 import pytest
@@ -51,6 +52,7 @@ class TestMetadata:
     ):
         from pathlib import Path
 
+        from gptme.logmanager import metadata
         from gptme.logmanager.metadata import (
             MetadataUnreadableError,
             read_metadata,
@@ -60,14 +62,14 @@ class TestMetadata:
         sidecar = tmp_path / "metadata.toml"
         contents = b'description = "keep me"\ntags = ["work"]\n'
         sidecar.write_bytes(contents)
-        real_read = Path.read_text
+        real_open = metadata.os.open
 
         def unreadable(path, *args, **kwargs):
-            if path == sidecar:
+            if Path(path) == sidecar:
                 raise PermissionError("temporarily unreadable metadata")
-            return real_read(path, *args, **kwargs)
+            return real_open(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_text", unreadable)
+        monkeypatch.setattr(metadata.os, "open", unreadable)
         assert read_metadata(tmp_path).tags == []
         with pytest.raises(MetadataUnreadableError) as error:
             update_metadata(tmp_path, {"starred": True})
@@ -161,20 +163,21 @@ class TestMetadata:
         from pathlib import Path
 
         from gptme.dirs import get_logs_dir
+        from gptme.logmanager import metadata
         from gptme.logmanager.metadata import METADATA_FILENAME
 
         cid = _create_conv(client)
         sidecar = get_logs_dir() / cid / METADATA_FILENAME
         original = b'description = "keep me"\n'
         sidecar.write_bytes(original)
-        real_read = Path.read_text
+        real_open = metadata.os.open
 
         def unreadable(path, *args, **kwargs):
-            if path == sidecar:
+            if Path(path) == sidecar:
                 raise PermissionError("metadata read denied")
-            return real_read(path, *args, **kwargs)
+            return real_open(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_text", unreadable)
+        monkeypatch.setattr(metadata.os, "open", unreadable)
         resp = client.patch(
             f"/api/v2/conversations/{cid}/metadata", json={"starred": True}
         )
@@ -776,3 +779,68 @@ class TestConfigPatchModelValidation:
 
         monkeypatch.setattr(ChatConfig, "from_logdir", staticmethod(boom))
         assert api_v2._saved_model_and_effort(cid) == (None, None, None)
+
+
+class TestSidecarMustBeRegularFile:
+    @pytest.mark.timeout(10)
+    @pytest.mark.parametrize("kind", ["fifo", "symlink", "broken-symlink", "directory"])
+    def test_other_file_types_are_neither_read_nor_replaced(
+        self, tmp_path, kind, request
+    ):
+        from gptme.logmanager.metadata import (
+            MetadataUnreadableError,
+            read_metadata,
+            update_metadata,
+        )
+
+        conv = tmp_path / "conv"
+        conv.mkdir()
+        sidecar = conv / "metadata.toml"
+        outside = tmp_path / "outside.toml"
+        if kind == "fifo":
+            if not hasattr(os, "mkfifo"):
+                pytest.skip("no mkfifo")
+            os.mkfifo(sidecar)
+        elif kind == "directory":
+            sidecar.mkdir()
+        else:
+            request.getfixturevalue("requires_symlinks")
+            if kind == "symlink":
+                outside.write_text('starred = true\napi_key = "example"\n')
+            sidecar.symlink_to(outside)
+        before = os.lstat(sidecar)
+
+        assert read_metadata(conv).starred is False
+        with pytest.raises(OSError, match="not a regular file"):
+            read_metadata(conv, strict=True)
+        with pytest.raises(MetadataUnreadableError, match="not a regular file"):
+            update_metadata(conv, {"pinned_order": 1})
+        after = os.lstat(sidecar)
+        assert (after.st_ino, after.st_mode) == (before.st_ino, before.st_mode)
+        assert [f.name for f in conv.iterdir()] == ["metadata.toml"]
+
+    def test_patch_through_a_symlink_is_refused(
+        self, client: FlaskClient, tmp_path, requires_symlinks
+    ):
+        from gptme.dirs import get_logs_dir
+
+        outside = tmp_path / "outside.toml"
+        outside.write_text('starred = true\napi_key = "example"\n')
+        cid = _create_conv(client)
+        sidecar = get_logs_dir() / cid / "metadata.toml"
+        sidecar.symlink_to(outside)
+        url = f"/api/v2/conversations/{cid}/metadata"
+
+        assert client.get(url).get_json()["starred"] is False
+        assert client.patch(url, json={"pinned_order": 1}).status_code == 409
+        assert sidecar.is_symlink()
+
+    def test_symlinked_conversation_directory_still_works(
+        self, tmp_path, requires_symlinks
+    ):
+        from gptme.logmanager.metadata import read_metadata, update_metadata
+
+        (tmp_path / "real").mkdir()
+        (tmp_path / "link").symlink_to(tmp_path / "real")
+        update_metadata(tmp_path / "link", {"starred": True})
+        assert read_metadata(tmp_path / "real", strict=True).starred is True
