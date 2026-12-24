@@ -407,8 +407,9 @@ _TRANSPORT_MODULE_ROOTS = frozenset({"httpx", "httpx2", "h11"})
 
 
 def is_deterministic_request_error(error: BaseException) -> bool:
-    """True if *error* or a cause is a malformed-URL/header failure (bad scheme,
-    bad base URL, API key containing a newline) that every retry would repeat."""
+    """True if *error* or a cause is a failure that every retry would repeat: a
+    malformed URL or header (bad scheme, bad base URL, API key containing a
+    newline), a certificate that does not verify, or a proxy that wants a login."""
     seen: set[int] = set()
     err: BaseException | None = error
     while err is not None and id(err) not in seen:
@@ -417,6 +418,12 @@ def is_deterministic_request_error(error: BaseException) -> bool:
             if (cls.__module__ or "").split(".", 1)[0] not in _TRANSPORT_MODULE_ROOTS:
                 continue
             if cls.__name__ in _DETERMINISTIC_REQUEST_ERRORS:
+                return True
+            if cls.__name__ == "ConnectError" and "CERTIFICATE_VERIFY_FAILED" in str(
+                err
+            ):
+                return True
+            if cls.__name__ == "ProxyError" and str(err).startswith("407"):
                 return True
             if cls.__name__ == "LocalProtocolError" and any(
                 hint in str(err).lower() for hint in _DETERMINISTIC_LOCAL_PROTOCOL_HINTS
@@ -446,6 +453,27 @@ def _environment_proxy(scheme: str, host: str) -> str | None:
         return None
 
 
+def _connection_hint(reason: str, host: str, proxy: str | None) -> str:
+    """What to do next about a failed connection, if the reason tells."""
+    if reason.startswith("407"):
+        return (
+            "The proxy wants a login: put it in the proxy URL, "
+            "as in http://user:password@host:port"
+        )
+    if "CERTIFICATE_VERIFY_FAILED" in reason:
+        if "not yet valid" in reason or "has expired" in reason:
+            return "Check that this computer's date and time are right"
+        if "self-signed" in reason or "local issuer" in reason:
+            return (
+                "If you trust this server or your network inspects HTTPS, "
+                "point SSL_CERT_FILE at its CA certificate"
+            )
+        return ""
+    if not proxy and host in ("localhost", "127.0.0.1", "::1"):
+        return "Is the local server running?"
+    return ""
+
+
 def describe_connection_failure(error: BaseException) -> str | None:
     """Say which server could not be reached and why, or None for other errors.
 
@@ -461,7 +489,7 @@ def describe_connection_failure(error: BaseException) -> str | None:
     while err is not None and id(err) not in seen:
         seen.add(id(err))
         if any(
-            c.__name__ == "ConnectError"
+            c.__name__ in ("ConnectError", "ProxyError")
             and (c.__module__ or "").split(".", 1)[0] in _TRANSPORT_MODULE_ROOTS
             for c in type(err).__mro__
         ):
@@ -480,8 +508,8 @@ def describe_connection_failure(error: BaseException) -> str | None:
         text += f" through the proxy {proxy}"
     if reason:
         text += f" ({reason})"
-    if not proxy and host in ("localhost", "127.0.0.1", "::1"):
-        text += ". Is the local server running?"
+    if hint := _connection_hint(reason, host, proxy):
+        text += f". {hint}"
     return text
 
 

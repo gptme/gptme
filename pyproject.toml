@@ -46,6 +46,7 @@ dependencies = [
     "anthropic>=1.8,<=1.13.0",  # Newer native tracing duplicates instrumentor spans.
     "httpx>=0.28.1,<1",  # LLM recovery and stream errors import httpx directly.
     "httpx2>=2.0.0,<3",  # Anthropic transport exceptions are imported directly.
+    "socksio>=1.0,<2",  # lets the SDK clients use a socks5:// ALL_PROXY
 
     # tools
     "ipython>=8.39.0,<10",
