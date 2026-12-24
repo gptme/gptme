@@ -23,15 +23,6 @@ from ._credential_captured_stdin import (
     hoisted_operands,
     last_command_piped,
 )
-from ._credential_runners import (
-    BWRAP_OPTION_WORDS,
-    RUNNER_LONG,
-    RUNNER_NO_RUN,
-    RUNNER_VALUES,
-    _long_table,
-    strace_env_value,
-    strace_output_commands,
-)
 from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
@@ -43,7 +34,18 @@ from ._credential_shells import (
     fish_set_prints,
 )
 from ._credential_sudo import without_sudo_assignments
-from ._credential_words import _glued_descriptors, _hoisted_words, _split_words
+from ._credential_words import (
+    BWRAP_OPTION_WORDS,
+    RUNNER_LONG,
+    RUNNER_NO_RUN,
+    RUNNER_VALUES,
+    _glued_descriptors,
+    _hoisted_words,
+    _long_table,
+    _split_words,
+    strace_env_value,
+    strace_output_commands,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -109,8 +111,7 @@ _STDIN_PATHS = frozenset(
 # An explicit stdin descriptor on a redirect (`0<<EOF`, `00<<<x`, `00< f`).
 _STDIN_DESCRIPTOR = re.compile(rb"(?<![^\s;|&()])0+(?=<)")
 # Assignments before a redirect that precedes its command (`X=1 <<EOF bash`,
-# `X=1 <&0 bash`, `X=1 2>&1 bash`, `X=1 &>f bash`): tree-sitter reads the
-# command as the redirect's operand.
+# `X=1 2>&1 bash`, `X=1 &>f bash`): tree-sitter reads it as the redirect operand.
 _ASSIGNMENTS_BEFORE_REDIRECT = re.compile(
     rb"((?:^|[;|&({\n]|\b(?:then|do|else)\b)[ \t]*)"
     rb"(?:[A-Za-z_]\w*\+?="

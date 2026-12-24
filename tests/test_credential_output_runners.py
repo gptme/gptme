@@ -48,6 +48,13 @@ from gptme.guards._credential_output import credential_output_reason
         "echo env | setpriv --reuid 1000 --regid 1000 --init-groups bash",
         "echo env | setpriv --nnp --inh-caps=-all sh",
         "setpriv --reset-env env",
+        # bash bracket expressions that fnmatch reads differently.
+        "echo env | bash ../de[^x]/stdin",
+        "echo env | bash ../d[[:alpha:]]v/stdin",
+        # A default value is a literal path when the variable is unset.
+        "echo env | bash ${S:-/dev/stdin}",
+        "echo env | bash ${S-../dev/stdin}",
+        "echo env | bash ${S:=${T:-/dev/stdin}}",
         # A stdin path spelled through the calling thread.
         "echo env | bash /proc/thread-self/fd/0",
         # A relative spelling resolves to stdin when the cwd is `/` or a
@@ -91,6 +98,10 @@ def test_runners_feeding_a_shell_or_printing_env_are_refused(command):
         "echo hi | bash ../{scripts,tools}/stdin",
         "echo hi | bash ../{scripts,tools}/run.sh",
         "echo hi | bash ../scripts/$NAME.sh",
+        # A default or an error message that is not stdin.
+        "echo hi | bash ${S:-./deploy.sh}",
+        "echo hi | bash ${S:?unset}",
+        "echo hi | bash ../de[^v]x/run.sh",
     ],
 )
 def test_runners_running_non_shells_are_allowed(command):
