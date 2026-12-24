@@ -6,6 +6,7 @@ import random
 import subprocess
 import sys
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 import pytest
@@ -108,6 +109,9 @@ def test_fitting_log_does_not_load_tokenizer(tmp_path):
     assert r.returncode == 0, r.stderr
 
 
+_ROLES: tuple[Literal["user", "assistant"], ...] = ("user", "assistant")
+
+
 def test_limit_log_counts_tokens_linearly():
     """Once the UTF-8 byte bound is crossed, limit_log must count tokens in O(N),
     not recount the growing tail list on every message (which was O(N^2))."""
@@ -121,7 +125,7 @@ def test_limit_log_counts_tokens_linearly():
     # (~190 KB) while still fitting comfortably within the token limit.
     log = [Message("system", "System instructions. " * 200, pinned=True)]
     for i in range(200):
-        role = "user" if i % 2 == 0 else "assistant"
+        role = _ROLES[i % 2]
         log.append(Message(role, f"Message {i}: " + ("word " * 300)))
 
     # Load the tokenizer first: its arrival triggers one recount.
@@ -163,7 +167,7 @@ def test_limit_log_incremental_matches_recounting_boundary():
         Message("user", "Pinned task " * 15, pinned=True),
     ]
     for i in range(60):
-        role = rng.choice(["user", "assistant"])
+        role = rng.choice(_ROLES)
         text = "".join(
             rng.choice(rng.choice(_ALPHABETS)) for _ in range(rng.randint(20, 200))
         )
@@ -211,7 +215,7 @@ def test_limit_log_recounts_when_tokenizer_arrives_midway(failed_loads):
     model = dataclasses.replace(get_model("openai/gpt-4"), context=20_000)
     log = [Message("system", "System prompt")]
     for i in range(80):
-        role = "user" if i % 2 == 0 else "assistant"
+        role = _ROLES[i % 2]
         log.append(Message(role, f"{i} " + "日本語のテキスト" * 60))
 
     real_get_tokenizer = tokens_mod.get_tokenizer
