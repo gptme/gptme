@@ -754,10 +754,11 @@ def _skip_wrapper_options(
     return words, options
 
 
-# An expansion that can be empty, in the source text of an `env -S` word.
+# An expansion that can be empty and holds no other braces or parentheses, in the
+# source text of an `env -S` word. Replacing until none is left handles nesting.
 # `$12` is `$1` and a literal 2.
 _ENV_SPLIT_EXPANSION = re.compile(
-    r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$(?:[A-Za-z_]\w*|[0-9!@*])"
+    r"\$\{[^{}]*\}|\$\([^()]*\)|`[^`]*`|\$(?:[A-Za-z_]\w*|[0-9!@*])"
 )
 
 
@@ -769,7 +770,10 @@ def _unresolved_word(word: str) -> _Word:
     """
     marked = _Word(word)
     marked.unresolved = True
-    pieces = _ENV_SPLIT_EXPANSION.split(word)
+    count = 1
+    while count:
+        word, count = _ENV_SPLIT_EXPANSION.subn("\0", word)
+    pieces = word.split("\0")
     if len(pieces) > 1:
         marked.alternatives = tuple(
             dict.fromkeys(["".join(pieces), *(piece for piece in pieces if piece)])

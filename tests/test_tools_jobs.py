@@ -229,6 +229,8 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         'env -S "kill -9 2$X"',
         'env -S "kill -9 2$(true)"',
         'env -S "kill -9 2$!"',
+        'env -S "kill -9 ${X:-${Y}}2"',
+        'env -S "kill -9 2$(true$(true))"',
         'env -S "kill -9 2$@"',
         'env -S "kill -9 $12"',  # $1 and a literal 2
         "env -S 'kill${X} 2'",
@@ -582,6 +584,7 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "env -S 'kill -9 3${X}'",
         'env -S "kill -9 $PID"',
         'env -S "kill -9 $!"',
+        'env -S "kill -9 ${X:-${Y}}3"',
         'env -S "kill -9 $1"',
         "env -S 'echo kill 2${X}'",
         "env -S 'FOO=kill 2' true",
