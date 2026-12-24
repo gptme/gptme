@@ -76,8 +76,8 @@ from .session_models import (
     SessionManager,
     ToolExecution,
     ToolStatus,
+    run_stoppable,
 )
-from .tool_interrupt import run_stoppable
 
 if TYPE_CHECKING:
     from ..lessons.skill_events import SkillPhase

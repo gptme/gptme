@@ -14,8 +14,8 @@ pytest.importorskip(
 from flask.testing import FlaskClient
 
 from gptme.message import Message
-from gptme.server import tool_interrupt
-from gptme.server.tool_interrupt import ToolStopped, run_stoppable, stop_running_tools
+from gptme.server import session_models
+from gptme.server.session_models import ToolStopped, run_stoppable, stop_running_tools
 
 
 def _wait_for(condition, timeout: float = 15) -> bool:
@@ -79,7 +79,7 @@ def test_interrupt_stops_running_tool(client: FlaskClient, tmp_path: Path, tool:
     assert not session.generating
     log = client.get(url).get_json()["log"]
     assert "PARTIAL" in log[-1]["content"], "partial output was lost"
-    assert not tool_interrupt._running
+    assert not session_models._running_tools
 
 
 def _run_in_thread(messages, conversation_id="conv", stopped=frozenset()):
@@ -107,7 +107,7 @@ def test_stop_only_reaches_its_own_conversation():
 
     stopped, stopped_result = _run_in_thread(messages(), "a")
     other, other_result = _run_in_thread(messages(), "b")
-    assert _wait_for(lambda: len(tool_interrupt._running) == 2)
+    assert _wait_for(lambda: len(session_models._running_tools) == 2)
     time.sleep(0.1)
     stop_running_tools("a")
     stopped.join(5)
@@ -133,7 +133,7 @@ def test_tool_stopped_before_it_starts_does_not_run():
     thread.join(5)
     assert isinstance(result[0], ToolStopped)
     assert not ran
-    assert not tool_interrupt._running
+    assert not session_models._running_tools
 
 
 def test_stop_marks_tools_that_have_not_registered_yet(client: FlaskClient):
@@ -163,4 +163,4 @@ def test_stop_racing_with_completion_never_escapes():
         thread.join(5)
         assert not thread.is_alive()
         assert isinstance(result[0], ToolStopped | tuple), result
-    assert not tool_interrupt._running
+    assert not session_models._running_tools

@@ -80,6 +80,7 @@ from .session_models import (
     SessionManager,
     ToolExecution,
     ToolStatus,
+    stop_running_tools,
 )
 from .session_step import (  # noqa: F401
     _append_and_notify,
@@ -99,7 +100,6 @@ from .session_step import (  # noqa: F401
     start_tool_execution,
     stop_session_health_monitor,
 )
-from .tool_interrupt import stop_running_tools
 
 logger = logging.getLogger(__name__)
 
