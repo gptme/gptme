@@ -251,17 +251,19 @@ def _tools_unset(tools: list[str] | None) -> bool:
 
 
 def _configured_default_tools() -> list[str] | None:
-    """The ``TOOL_ALLOWLIST`` setting as a tool list, or None when it is unset.
+    """The operator's ``TOOL_ALLOWLIST`` as a tool list, or None when it is unset.
 
     Takes the same syntax as the CLI (``a,b``, ``+a``, ``-a``, ``none``). Unlike
     the server's ``--tools`` this is only a default: a client may still pick any
-    tool. Tool files are left out, since the setting can come from a project's
-    config and a new conversation must not load code from there.
+    tool. Read from the environment and the user config, not from a project's:
+    request threads are reused, so the current config can hold another
+    conversation's project, and an entry may name a tool file to load.
     """
     from ..config.cli_setup import parse_tool_specs
     from ..tools import get_toolchain
 
-    value = get_config().get_env("TOOL_ALLOWLIST")
+    config = Config(user=load_user_config(), project=None)
+    value = config.get_env("TOOL_ALLOWLIST")
     if not value:
         return None
     if not value.strip(", "):
@@ -271,12 +273,14 @@ def _configured_default_tools() -> list[str] | None:
         if spec is None:
             return None
         names = [t for t in spec.lstrip("+-").split(",") if t]
-        names = [t for t in names if not _is_tool_file_entry(t)]
         if spec.startswith(("+", "-")):
-            defaults = [t.name for t in get_toolchain(None, strict=False)]
+            defaults = [
+                t.name for t in get_toolchain(None, strict=False) if not t.is_mcp
+            ]
             if spec.startswith("-"):
-                return [t for t in defaults if t not in names]
-            return list(dict.fromkeys([*defaults, *names]))
+                names = [t for t in defaults if t not in names]
+            else:
+                names = list(dict.fromkeys([*defaults, *names]))
         get_toolchain(names, strict=False)  # rejects a preset mixed with tools
         return names
     except ValueError as e:
@@ -293,8 +297,7 @@ def _default_conversation_tools() -> list[str]:
     Honors the server's ``--tools`` selection, else the ``TOOL_ALLOWLIST``
     setting, including MCP tools named individually (not through
     presets/globs/hints); without either, every available non-MCP tool.
-    File-path entries from ``--tools`` are kept verbatim (get_toolchain()
-    skips them).
+    File-path entries are kept verbatim (get_toolchain() skips them).
     """
     from ..tools import get_toolchain
 

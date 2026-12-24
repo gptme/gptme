@@ -193,7 +193,8 @@ Pass a comma-separated list of tool names to ``--tools`` (CLI) or set the
     gptme --tools read-only "summarise this repo"
 
 In ``gptme-server``, ``TOOL_ALLOWLIST`` sets the tools a new conversation starts
-with, and a client can still pick others. ``gptme-server --tools`` is a limit: no
+with (from the environment or your user config, not a project's), and a client can
+still pick others. ``gptme-server --tools`` is a limit: no
 conversation can go beyond it.
 
 Glob patterns (``*``, ``?``, ``[...]``) are also supported, matched against tool
