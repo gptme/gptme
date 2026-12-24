@@ -1566,6 +1566,8 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
         and autowake
         and _idle_autowake_enabled()
         and not _idle_autowake_blocked.get()
+        # After /undo the notice is shown, but the next message is the user's
+        and turn_messages(manager.log) != manager.undone_to
     )
 
 
