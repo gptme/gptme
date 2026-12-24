@@ -1884,6 +1884,53 @@ describe('SetupWizard', () => {
     expect(restarted).toBe(true);
   });
 
+  it('does not claim a restart when the running server was not started by the app', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: false },
+    }));
+    mockInvokeTauri.mockImplementation(async (command: string) => {
+      if (command === 'stop_server') throw new Error('No server process running');
+    });
+    await reachProviderStep();
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/quit gptme, start it again/i);
+    expect(screen.queryByText(/restarted the server/i)).not.toBeInTheDocument();
+  });
+
+  it('blocks saving a key while the provider check restarts the server', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: false },
+    }));
+    let finishStop = () => {};
+    mockInvokeTauri.mockImplementation((command: string) =>
+      command === 'stop_server'
+        ? new Promise<void>((resolve) => (finishStop = resolve))
+        : Promise.resolve()
+    );
+    await reachProviderStep();
+    fireEvent.change(screen.getByLabelText(/^api key$/i), { target: { value: 'sk-test' } });
+    const save = screen.getByRole('button', { name: /save and restart server/i });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('stop_server'));
+    expect(save).toBeDisabled();
+    await act(async () => finishStop());
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(save).toBeEnabled();
+  });
+
   it('surfaces API key save errors without advancing', async () => {
     mockIsTauriEnvironment.mockReturnValue(true);
     mockUseTauriServerStatus.mockReturnValue({

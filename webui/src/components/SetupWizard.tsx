@@ -213,6 +213,8 @@ export function SetupWizard() {
   const [subscriptionProvider, setSubscriptionProvider] =
     useState<SubscriptionProvider>('openai-subscription');
   const [subscriptionConnecting, setSubscriptionConnecting] = useState(false);
+  // Each of these talks to the server or restarts it, so only one runs at a time.
+  const providerBusy = apiKeySaving || providerChecking || subscriptionConnecting;
   const [subscriptionTaskId, setSubscriptionTaskId] = useState<string | null>(null);
   const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
   const [subscriptionOauthUrl, setSubscriptionOauthUrl] = useState<string | null>(null);
@@ -445,6 +447,7 @@ export function SetupWizard() {
     setConnectError(null);
     setCloudLoginStarted(false);
     setApiKeyError(null);
+    setProviderCheckError(null);
     lastAutoAdvanceBaseUrlRef.current = null;
     setStep(externalStep);
     setIsOpen(true);
@@ -586,14 +589,19 @@ export function SetupWizard() {
     }
   };
 
-  const restartServer = async () => {
+  // Returns false when the app had no server of its own to stop: start_server
+  // may then have reused one that was already running, with its old config.
+  const restartServer = async (): Promise<boolean> => {
+    let stopped = true;
     try {
       await invokeTauri('stop_server');
     } catch {
       // No running server is fine; start_server will still launch one.
+      stopped = false;
     }
     await startServerWithRetry();
     lastAutoAdvanceBaseUrlRef.current = null;
+    return stopped;
   };
 
   // Save the user's API key through the server surface, then use the Tauri
@@ -645,17 +653,20 @@ export function SetupWizard() {
       }
       // The server reads its config when it starts, so an edited file only
       // counts after a restart.
+      let restarted = false;
       if (canManageApiKeyInApp) {
-        await restartServer();
+        restarted = await restartServer();
         const configured = await waitForRestartedServer(
           'The server did not come back in time. Try again in a few seconds.'
         );
         if (configured) return;
       }
       setProviderCheckError(
-        canManageApiKeyInApp
+        restarted
           ? 'Restarted the server, but it still finds no provider. Check your gptme config file.'
-          : 'The server still finds no provider. If you changed its config, restart it and try again.'
+          : canManageApiKeyInApp
+            ? 'The server still finds no provider. If you changed its config, quit gptme, start it again and try once more.'
+            : 'The server still finds no provider. If you changed its config, restart it and try again.'
       );
     } catch (err) {
       setProviderCheckError(
@@ -1323,7 +1334,7 @@ export function SetupWizard() {
                         value={apiKey}
                         onChange={(e) => setApiKey(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !apiKeySaving && apiKey.trim().length > 0) {
+                          if (e.key === 'Enter' && !providerBusy && apiKey.trim().length > 0) {
                             e.preventDefault();
                             void handleSaveApiKey();
                           }
@@ -1344,7 +1355,7 @@ export function SetupWizard() {
                     )}
                     <Button
                       onClick={() => void handleSaveApiKey()}
-                      disabled={apiKeySaving || apiKey.trim().length === 0}
+                      disabled={providerBusy || apiKey.trim().length === 0}
                     >
                       {apiKeySaving ? 'Saving…' : 'Save and restart server'}
                     </Button>
@@ -1406,7 +1417,7 @@ export function SetupWizard() {
                       onChange={(e) =>
                         setSubscriptionProvider(e.target.value as SubscriptionProvider)
                       }
-                      disabled={subscriptionConnecting}
+                      disabled={providerBusy}
                     >
                       {SUBSCRIPTION_PROVIDER_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -1448,7 +1459,7 @@ export function SetupWizard() {
                   )}
                   <Button
                     onClick={() => void handleSubscriptionConnect()}
-                    disabled={subscriptionConnecting}
+                    disabled={providerBusy}
                     className="gap-2"
                     data-testid="setup-wizard-subscription-connect"
                   >
@@ -1482,7 +1493,7 @@ export function SetupWizard() {
               <Button
                 variant="outline"
                 onClick={() => void handleManualProviderCheck()}
-                disabled={providerChecking || apiKeySaving}
+                disabled={providerBusy}
               >
                 {providerChecking ? 'Checking…' : 'I configured a provider'}
               </Button>

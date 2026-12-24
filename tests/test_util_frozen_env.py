@@ -70,9 +70,8 @@ def test_similar_directory_and_other_values_stay():
 def test_only_frozen_builds_are_touched(monkeypatch, frozen):
     monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.setattr("sys.frozen", frozen, raising=False)
-    monkeypatch.setenv("APPDIR", APPDIR)
-    monkeypatch.setenv("PYTHONHOME_TEST", f"{APPDIR}/usr/")
+    # A copy, so that the real environment of the test run stays as it is.
+    env = {"APPDIR": APPDIR, "PYTHONHOME": f"{APPDIR}/usr/"}
+    monkeypatch.setattr("os.environ", env)
     restore_user_env_if_frozen()
-    import os
-
-    assert ("PYTHONHOME_TEST" in os.environ) is not frozen
+    assert ("PYTHONHOME" in env) is not frozen
