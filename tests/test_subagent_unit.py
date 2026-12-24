@@ -1844,6 +1844,15 @@ class TestSubagentCancel:
 
         monkeypatch.setattr(subagent_execution, "_create_subagent_thread", boom)
 
+        attempts: list = []
+        real_set = subagent_execution.set_subagent_result_if_absent
+
+        def spy(agent_id, result, *, attempt=None):
+            attempts.append(attempt)
+            return real_set(agent_id, result, attempt=attempt)
+
+        monkeypatch.setattr(subagent_execution, "set_subagent_result_if_absent", spy)
+
         subagent(
             "planner-boom",
             "context",
@@ -1864,6 +1873,8 @@ class TestSubagentCancel:
         assert cached.result == "boom"
         assert cached.duration_s is not None
         assert 0 <= cached.duration_s < 60
+        # Saved on this run, so a second holder of the same ID keeps its own.
+        assert attempts == [sa]
 
     def test_cancelled_queued_planner_thread_does_not_launch_after_slot_frees(
         self, monkeypatch, tmp_path

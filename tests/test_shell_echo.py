@@ -53,7 +53,7 @@ def test_long_output_stops_at_a_line_end_and_shows_its_end(
     assert MAX_ECHO_CHARS - 20 < len(head) <= MAX_ECHO_CHARS
     assert "line 99990\n" in end and "line 99999\n" in end
     assert "line 99989\n" not in end
-    assert f"({len(text) / 1e6:.1f} MB in total)" in end
+    assert f"({len(text):,} characters in total)" in end
     assert shown.count("[gptme]") == 2
 
 

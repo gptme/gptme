@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import IO
 
@@ -11,6 +12,9 @@ MAX_ECHO_CHARS = 200_000
 MAX_ECHO_LINE_CHARS = 10_000
 TAIL_CHARS = 2_000
 TAIL_LINES = 10
+# A line with its ending. Matched one at a time: splitting the whole text first
+# would cost many times its size for an output of millions of lines.
+_LINE = re.compile(r"[^\r\n]*(?:\r\n|[\r\n])|[^\r\n]+")
 
 
 @dataclass
@@ -46,7 +50,8 @@ class TerminalEcho:
         if state.tail is None:
             fits: list[str] = []
             pos = 0
-            for piece in text.splitlines(keepends=True):
+            for match in _LINE.finditer(text):
+                piece = match.group()
                 shown = self._clip(piece, state)
                 if state.shown + len(shown) > MAX_ECHO_CHARS:
                     break
@@ -56,7 +61,7 @@ class TerminalEcho:
             self._print("".join(fits), stream)
             if pos == len(text):
                 return
-            text = text[pos:]
+            text = text[max(pos, len(text) - TAIL_CHARS) :]
             state.tail = ""
             self._notice(
                 "Long output: the rest is not shown here, only its end", stream
@@ -69,8 +74,9 @@ class TerminalEcho:
         for stream, state in self._streams.items():
             if state.tail is not None:
                 self._print(state.tail, stream)
-                size = f"{state.total / 1e6:.1f} MB"
-                self._notice(f"End of long output ({size} in total)", stream)
+                self._notice(
+                    f"End of long output ({state.total:,} characters in total)", stream
+                )
         self._streams = {}
 
     def _clip(self, piece: str, state: _Stream) -> str:

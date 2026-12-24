@@ -2312,6 +2312,9 @@ def _run_planner(
                 parent_logdir=parent_logdir,
                 parent_branch=parent_branch,
             )
+            # The registered run, filled in before the thread starts: a failure
+            # must be saved on this run, not on another one holding the same ID.
+            own_run: list[Subagent] = []
 
             def run_executor(
                 executor_agent_id=executor_id,
@@ -2321,6 +2324,7 @@ def _run_planner(
                 subtask_profile=resolved_profile,
                 cleanup_subagent=cleanup_sa,
                 subtask_context_window=executor_context_window,
+                own_run=own_run,
             ):
                 # Bind retry generation at thread birth so test-teardown
                 # interrupts abort backoffs even post-teardown (see retry_abort).
@@ -2360,6 +2364,7 @@ def _run_planner(
                     if set_subagent_result_if_absent(
                         executor_agent_id,
                         ended_now("failure", str(e), cleanup_subagent.started_at),
+                        attempt=own_run[0],
                     ):
                         notify_completion(
                             executor_agent_id,
@@ -2402,6 +2407,7 @@ def _run_planner(
             )
             # Register subagent BEFORE starting thread to avoid race condition
             # (matches pattern in api.py — thread closure may look up _subagents)
+            own_run.append(sa)
             with _subagents_lock:
                 _subagents.append(sa)
             persist_subagent_meta(sa)
