@@ -524,19 +524,28 @@ Content.
     assert "my-skill" in result.output
 
 
-@pytest.mark.parametrize("in_user_dir", [False, True])
-def test_skills_init_next_steps(tmp_path, monkeypatch, in_user_dir):
-    """The printed commands run as copied, and none installs a skill onto itself."""
-    from gptme.lessons import installer
-
-    user_dir = tmp_path / "user skills"
-    monkeypatch.setattr(installer, "get_skills_dir", lambda: user_dir)
-    target = (user_dir if in_user_dir else tmp_path / "my work") / "demo"
+@pytest.mark.parametrize(
+    ("directory", "found"),
+    [
+        (".config/gptme/skills", True),
+        (".claude/skills", True),
+        (".agents/skills", True),
+        ("my work", False),
+    ],
+)
+def test_skills_init_next_steps(tmp_path, monkeypatch, directory, found):
+    """The printed commands run as copied, and none copies a skill gptme finds."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / directory / "demo"
 
     result = CliRunner().invoke(main, ["skills", "init", str(target)])
 
     assert result.exit_code == 0, result.output
-    if in_user_dir:
+    if found:
         assert "gptme-util skills list" in result.output
         assert "skills install" not in result.output
     else:

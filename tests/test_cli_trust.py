@@ -93,6 +93,15 @@ def test_revoke_names_a_parent_that_is_still_approved(project):
     assert "still approved" not in _run("revoke", str(project)).output
 
 
+def test_revoke_below_an_approved_directory_names_it(project):
+    sub = project / "sub"
+    assert trust._record("sha256:x", approved=True, workspace=project)
+    result = _run("revoke", str(sub))
+    assert result.exit_code == 1
+    assert "Nothing is approved" in result.output
+    assert f"{project} is still approved" in result.output
+
+
 def test_prompt_names_the_directory_to_revoke(
     tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
 ):

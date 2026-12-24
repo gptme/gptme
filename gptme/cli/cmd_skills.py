@@ -370,7 +370,8 @@ def skills_init(path: str, name: str | None, description: str, author: str, tags
     Example:
       gptme-util skills init ./my-skill --name my-skill -d "Does cool things"
     """
-    from ..lessons.installer import get_skills_dir, init_skill
+    from ..lessons.index import LessonIndex
+    from ..lessons.installer import init_skill
 
     target = Path(path).resolve()
     success, message = init_skill(
@@ -388,10 +389,9 @@ def skills_init(path: str, name: str | None, description: str, author: str, tags
         click.echo(f"    1. Edit {target}/SKILL.md with your instructions")
         click.echo(f"    2. Add supporting scripts/files to {target}/")
         click.echo(f"    3. Validate: gptme-util skills validate {arg}")
-        if target.is_relative_to(get_skills_dir().resolve()):
-            click.echo(
-                "    4. In your user skills directory, check: gptme-util skills list"
-            )
+        # Installing a skill gptme finds already would only make a second copy.
+        if any(target.is_relative_to(d.resolve()) for d in LessonIndex._default_dirs()):
+            click.echo("    4. Check that gptme finds it: gptme-util skills list")
         else:
             click.echo(
                 f"    4. Use it in every project: gptme-util skills install {arg}"
