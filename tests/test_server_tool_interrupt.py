@@ -28,11 +28,26 @@ def _wait_for(condition, timeout: float = 15) -> bool:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX shell commands")
-@pytest.mark.parametrize("tool", ["shell", "ipython"])
-def test_interrupt_stops_running_tool(client: FlaskClient, tmp_path: Path, tool: str):
+@pytest.mark.parametrize(
+    ("tool", "backend"),
+    [("shell", None), ("ipython", "inprocess"), ("ipython", "kernel")],
+)
+def test_interrupt_stops_running_tool(
+    client: FlaskClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    backend: str | None,
+):
     from gptme.server.session_models import SessionManager
     from gptme.tools import init_tools
+    from gptme.tools import python as python_tool
 
+    if backend == "kernel":
+        pytest.importorskip("jupyter_client")
+        pytest.importorskip("ipykernel")
+    if backend:
+        monkeypatch.setattr(python_tool, "_IPYTHON_BACKEND", backend)
     init_tools(["shell", "ipython"])  # both: loaded tools outlive this test
     started, finished = tmp_path / "started", tmp_path / "finished"
     code = {
@@ -45,7 +60,7 @@ def test_interrupt_stops_running_tool(client: FlaskClient, tmp_path: Path, tool:
             f"pathlib.Path({str(finished)!r}).touch()"
         ),
     }[tool]
-    name = f"test-stop-{tool}-{time.time_ns()}"
+    name = f"test-stop-{tool}-{backend}-{time.time_ns()}"
     url = f"/api/v2/conversations/{name}"
     response = client.put(
         url,

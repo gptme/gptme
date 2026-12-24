@@ -1920,8 +1920,7 @@ def api_conversation_interrupt(conversation_id: str):
                 )
                 if active:
                     interrupted = True
-                    # Mark session as not generating and clear pending tools.
-                    # Also keep a stopped tool from starting a continuation step.
+                    # Clear pending tools; no stopped tool may start a continuation.
                     sess.generating = False
                     sess.generating_since = None
                     sess.interrupted = True
