@@ -63,32 +63,28 @@ def _fetches(command: str) -> bool:
     return any(map(_is_source, simple_commands(tokenize(command) or [])))
 
 
-def _starts_with_fetch(word: str) -> bool:
-    """True if *word* starts with a substitution that prints a download."""
-    word = word.lstrip(" \t\n\"'")
-    if not word.startswith(("$(", "`")):
-        return False
-    end = _substitution_end(word, 0)
-    if end is None:
-        return False
-    return _fetches(word[1 if word[0] == "`" else 2 : end - 1])
-
-
 def _is_fetched_program(program: str) -> bool:
-    """True if a command of the shell text *program* is the output of a fetch.
+    """True if the shell text *program* holds a substitution that fetches.
 
-    Only a command's leading word names what to run: ``echo $(curl …)`` prints
-    the download. Every command position counts, not only the first, so
-    ``true; $(curl …)`` and ``set -e && $(curl …)`` are caught too.
+    The position does not matter. In double quotes the outer shell expands the
+    substitution before ``bash -c`` or ``eval`` parses the program, so the
+    download becomes program text wherever it sits: ``bash -c ": $(curl …)"``
+    and ``eval "echo $(curl …)"`` run a downloaded line as surely as
+    ``bash -c "$(curl …)"``. Quotes are already gone here, so the single-quoted
+    form, where the inner shell would only print it, asks too.
     """
-    tokens = tokenize(program)
-    if tokens is None:
-        return _starts_with_fetch(program)
-    return any(
-        _starts_with_fetch(args[0])
-        for argv in simple_commands(tokens)
-        if (args := strip_wrappers(argv))
-    )
+    i = 0
+    while i < len(program):
+        if program[i] == "`" or program.startswith("$(", i):
+            end = _substitution_end(program, i)
+            if end is None:
+                return False
+            if _fetches(program[i + (1 if program[i] == "`" else 2) : end - 1]):
+                return True
+            i = end
+        else:
+            i += 1
+    return False
 
 
 def _python_runs_fetched_code(program: str) -> bool:
@@ -160,7 +156,8 @@ def _runs_fetched_code(argv: Sequence[str]) -> bool:
         operand, inline = _shell_operand(args[1:])
         return inline and operand is not None and _is_fetched_program(operand)
     if _PYTHON.fullmatch(name):
-        return _python_runs_fetched_code(_python_inline_program(args[1:]))
+        program = _python_inline_program(args[1:])
+        return _python_runs_fetched_code(program) or _is_fetched_program(program)
     return False
 
 
