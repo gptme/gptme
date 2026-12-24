@@ -56,6 +56,18 @@ def _peek_windows_pipe(fd: int) -> int | None:  # pragma: no cover - Windows onl
     return int(available.value) if ok else None
 
 
+def _taskkill_path() -> str:
+    """Return the system ``taskkill.exe``, never one found through the cwd.
+
+    Windows resolves a bare ``taskkill`` from the current directory first, and
+    gptme changes the working directory into the user's repository.
+    """
+    system_root = os.environ.get("SystemRoot") or os.environ.get("windir")
+    if system_root:
+        return os.path.join(system_root, "System32", "taskkill.exe")
+    return r"C:\Windows\System32\taskkill.exe"
+
+
 def kill_process_tree(process: subprocess.Popen) -> None:
     """Kill a Windows process and everything it started.
 
@@ -66,7 +78,7 @@ def kill_process_tree(process: subprocess.Popen) -> None:
         return
     try:
         subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+            [_taskkill_path(), "/F", "/T", "/PID", str(process.pid)],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,

@@ -163,3 +163,24 @@ def test_windows_killing_a_background_job_stops_the_whole_command(
     job.kill()
     time.sleep(4)
     assert not (tmp_path / "after").exists()
+
+
+def test_kill_process_tree_runs_the_system_taskkill_not_one_from_the_cwd(
+    monkeypatch,
+):
+    """A bare ``taskkill`` is resolved from the cwd, which is the user's repo."""
+    from gptme.util import win_pipe
+
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    seen: list[list[str]] = []
+    monkeypatch.setattr(
+        win_pipe.subprocess, "run", lambda cmd, **kw: seen.append(cmd) or Mock()
+    )
+    process = Mock(pid=1234)
+    process.poll.return_value = None
+    win_pipe.kill_process_tree(process)
+
+    assert len(seen) == 1
+    exe = seen[0][0].replace("\\", "/")
+    assert exe == "C:/Windows/System32/taskkill.exe"
+    assert seen[0][1:] == ["/F", "/T", "/PID", "1234"]
