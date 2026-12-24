@@ -32,7 +32,7 @@ from gptme.commands.base import (
     register_command,
     unregister_command,
 )
-from gptme.logmanager import Log
+from gptme.logmanager import Log, LogManager
 from gptme.message import Message
 
 
@@ -555,6 +555,20 @@ class TestExecuteCmd:
             execute_cmd(msg, mock_manager)
         assert execute_cmd(msg, mock_manager, from_user=True, report_errors=True)
         assert "/testfail failed: no network" in capsys.readouterr().out
+
+    def test_failed_command_line_is_not_sent_to_the_model(
+        self, clean_registry, tmp_path, capsys
+    ):
+        @command("testfail", auto_undo=False)
+        def cmd_fail(ctx: CommandContext) -> None:
+            raise RuntimeError
+
+        msg = Message("user", "/testfail")
+        manager = LogManager([Message("user", "hello")], logdir=tmp_path, lock=False)
+        manager.append(msg)
+        assert execute_cmd(msg, manager, report_errors=True)
+        assert [m.content for m in manager.log] == ["hello"]
+        assert "/testfail failed: (RuntimeError)" in capsys.readouterr().out
 
     def test_rename_keeps_every_word(self, mock_manager):
         with patch("gptme.commands.session._rename") as rename:

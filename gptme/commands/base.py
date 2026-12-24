@@ -246,7 +246,13 @@ def execute_cmd(
             if not report_errors or isinstance(e, EOFError | SessionCompleteException):
                 raise
             logger.debug("Command failed", exc_info=True)
-            print(f"❌ {msg.content.split()[0]} failed: {e or type(e).__name__}")
+            reason = str(e).strip() or f"({type(e).__name__})"
+            print(f"❌ {msg.content.split()[0]} failed: {reason}")
+            # A command that failed before removing its own line would otherwise
+            # be answered by the model as if it were a prompt.
+            last = log.log[-1] if len(log.log) else None
+            if last and last.role == "user" and last.content == msg.content:
+                log.undo(1, quiet=True)
         return True
     return False
 

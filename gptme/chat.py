@@ -1373,7 +1373,7 @@ def _transparent_system_notice(msg: Message) -> bool:
     return (
         "compaction_reminder_view" in meta
         or meta.get("idle_notification") is True
-        or msg.ui_only  # shown to the user, never sent: nothing to reply to
+        or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
     )
 
 

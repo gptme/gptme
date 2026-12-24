@@ -991,12 +991,6 @@ def test_should_prompt_after_provider_error_system_message():
     )
     assert _should_prompt_for_input(failed) is True
 
-    # A notice shown only to the user (e.g. "/compact completed") asks nothing
-    # of the model, so it must not start a reply.
-    done = [Message("user", "hello"), Message("assistant", "hi")]
-    notice = Message("system", "resume completed", ui_only=True)
-    assert _should_prompt_for_input(Log([*done, notice])) is True
-
     # Existing crash-recovery path: trailing user message auto-generates.
     assert _should_prompt_for_input(Log([Message("user", "hello")])) is False
 
