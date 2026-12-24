@@ -332,6 +332,10 @@ class MessageMetadata(TypedDict, total=False):
     max_steps_stop: bool
     # Complete hook accepted a stop after verification (not the tool ack).
     session_stop_outcome: str
+    # Hidden marker: a headless turn ended on an empty reply after a tool
+    # result (chat.step). With `complete` loaded, auto_reply_hook reads it as a
+    # reply without a tool call.
+    empty_reply: bool
     # Provider cut the response off (Responses `response.incomplete`, Chat
     # Completions `length`/`content_filter`):
     # an empty reply then is a cut-off, not the model ending its turn.
