@@ -10,6 +10,9 @@ on:
       - '.github/actions/setup-tauri-apt/**'
   pull_request:
     branches: [ master ]
+    # ready_for_review is not in the default pull_request types; it starts the
+    # jobs that drafts skip.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'tauri/**'
       - 'webui/**'
@@ -152,7 +155,7 @@ jobs:
   test:
     name: Test (unit + IPC)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tauri == 'true') }}
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tauri == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -207,7 +210,7 @@ jobs:
     timeout-minutes: 25
     needs: [lint, test]
     # lint/test are skipped on web-UI-only PRs; E2E must still run there.
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.test.result != 'failure' }}
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && needs.lint.result != 'failure' && needs.test.result != 'failure')
     env:
       TAURI_DRIVER_VERSION: 2.0.6
 
@@ -311,7 +314,7 @@ jobs:
   build:
     name: Build (${{ matrix.platform }})
     needs: [changes, validate-macos-recovery]
-    if: ${{ !cancelled() && needs.changes.result != 'failure' && (!inputs.macos_only || needs.validate-macos-recovery.result == 'success') }}
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && needs.changes.result != 'failure' && (!inputs.macos_only || needs.validate-macos-recovery.result == 'success'))
     strategy:
       fail-fast: false
       matrix:
