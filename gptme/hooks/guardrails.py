@@ -1336,7 +1336,9 @@ def _helper_call_secret_path_reason(tool_use: "ToolUse") -> str | None:
     code = (tool_use.content or "").strip()
     if _single_registered_function_owner(code) != tool_use.tool:
         return None
-    if code.split("(", 1)[0].strip() in _QUERY_HELPERS:
+    # The owner check guarantees one call to a plain name with literal arguments.
+    call = ast.parse(code).body[0].value  # type: ignore[attr-defined]
+    if call.func.id in _QUERY_HELPERS:
         return None
     return _ipython_secret_path_reason(code)
 

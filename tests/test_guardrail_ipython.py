@@ -359,6 +359,8 @@ def test_ipython_literal_naming_a_symlink_to_a_secret_is_blocked(
         ('view_image("plot.png")', False),
         # a search query names a topic, not a file
         ('rag_search("credentials")', False),
+        ('# find mentions\nrag_search("credentials")', False),
+        ('(rag_search)("credentials")', False),
     ],
 )
 def test_ipython_single_helper_call_gets_the_ipython_rule(
@@ -368,6 +370,16 @@ def test_ipython_single_helper_call_gets_the_ipython_rule(
     owners = {"view_image": "vision", "rag_search": "rag"}
     for name, owner in owners.items():
         monkeypatch.setitem(python_tool.registered_function_tools, name, owner)
-    owner = owners[code.split("(")[0]]
+    owner = next(owner for name, owner in owners.items() if name in code)
     result = guardrail_hook(ToolUse(owner, [], code), workspace=tmp_path)
     assert (result is not None) is blocked
+
+
+def test_query_helper_with_a_nested_call_is_not_a_lone_helper_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The query exemption cannot hide a read: such a cell is confirmed as ``ipython``."""
+    monkeypatch.setitem(python_tool.registered_function_tools, "rag_search", "rag")
+    code = 'rag_search(open("/home/u/.ssh/id_rsa").read())'
+    assert python_tool._single_registered_function_owner(code) is None
+    assert guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path) is not None
