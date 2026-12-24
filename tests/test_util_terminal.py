@@ -279,6 +279,7 @@ def test_collapse_progress_keeps_a_message_between_repaints():
     [
         "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n",  # CRLF file
         "one\rtwo\rthree\rfour\rfive\rsix\rseven\n",  # CR-only file
+        "x,y\r" + "".join(f"{i},{i * 2}\r" for i in range(50)),  # its number rows
         "Rebasing (1/2)\rRebasing (2/2)\rdone\n",  # a few repaints
         "",
     ],
@@ -287,3 +288,17 @@ def test_collapse_progress_leaves_other_carriage_returns(text):
     from gptme.util.terminal import collapse_progress
 
     assert collapse_progress(text) == text
+
+
+def test_collapse_progress_reads_the_curl_meter():
+    from gptme.util.terminal import collapse_progress
+
+    frames = "".join(
+        f"\r {i} 1666k   {i}  {i * 16}k    0     0  40953      0  "
+        f"0:00:41  0:00:{i:02} {'--:--:--' if i < 2 else ' 0:00:33'} 40955"
+        for i in range(20)
+    )
+    out = collapse_progress(f"  % Total    % Received{frames}\n")
+    assert out.startswith("  % Total    % Received\r")
+    assert out.count("1666k") == 1
+    assert "0:00:19" in out

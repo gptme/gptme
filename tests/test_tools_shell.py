@@ -3114,7 +3114,7 @@ def test_progress_bar_reaches_the_model_as_one_line(tmp_path, frames):
         "import sys\n"
         "sys.stderr.write('loading data\\n')\n"
         f"for i in range({frames} + 1):\n"
-        f"    sys.stderr.write(f'\\r{{i:5}}/{frames} [{{\"#\" * 20}}] 512.3it/s')\n"
+        f"    sys.stderr.write(f'\\r100% {{i:5}}/{frames} [{{\"#\" * 20}}] 512.3it/s')\n"
     )
     (msg,) = execute_shell_impl(f"python3 {script}", tmp_path)
     assert f"{frames}/{frames} [" in msg.content

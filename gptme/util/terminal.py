@@ -50,6 +50,10 @@ def strip_csi_sequences(text: str) -> str:
 
 # Fewer repaints than this are left alone.
 _PROGRESS_MIN_FRAMES = 5
+# What a repaint shows and a data row rarely does: a percentage, or two of curl's
+# time columns (`0:00:41  0:00:08`, `--:--:--` while unknown).
+_CURL_TIME = r"[\d-]+:[\d-]{2}:[\d-]{2}"
+_PROGRESS_MARK = re.compile(rf"\d ?%|{_CURL_TIME} +{_CURL_TIME}")
 
 
 def collapse_progress(text: str) -> str:
@@ -57,7 +61,8 @@ def collapse_progress(text: str) -> str:
 
     A terminal shows only that one, but captured output holds all of them: a
     minute of `tqdm` is thousands. Frames are only dropped in a run that has the
-    same letters throughout, so a message printed between two repaints stays.
+    same letters throughout, so a message printed between two repaints stays, and
+    only if they show progress, so the rows of a file with bare ``\\r`` stay too.
     """
     if text.count("\r") < _PROGRESS_MIN_FRAMES:
         return text
@@ -72,7 +77,9 @@ def collapse_progress(text: str) -> str:
             frames, key=lambda f: "".join(filter(str.isalpha, f))
         ):
             run = list(group)
-            if len(run) >= _PROGRESS_MIN_FRAMES:
+            if len(run) >= _PROGRESS_MIN_FRAMES and all(
+                map(_PROGRESS_MARK.search, run)
+            ):
                 run = [f"[{len(run) - 1} progress updates omitted] {run[-1].strip()}"]
             kept.extend(run)
         lines[i] = "\r".join(kept) + end
