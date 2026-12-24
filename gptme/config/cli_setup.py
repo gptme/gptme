@@ -4,11 +4,15 @@ Handles initialization of configuration from CLI arguments,
 resolving precedence between CLI args, saved configs, env vars, and defaults.
 """
 
+import errno
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
+
+import click
 
 from ..context.config import parse_context_budget
 from ..tools import get_available_tools, get_toolchain, interactive_default_tools
@@ -182,6 +186,19 @@ def parse_tool_specs(specs: Iterable[str]) -> str | None:
         return "-" + ",".join(excluded_tools) if excluded_tools else None
 
     return ",".join(tools_list) if tools_list else None
+
+
+@contextmanager
+def _full_disk_is_one_line(failed: str) -> Iterator[None]:
+    """Turn ENOSPC into one line naming what could not be written."""
+    try:
+        yield
+    except OSError as e:
+        if e.errno != errno.ENOSPC:
+            raise
+        raise click.ClickException(
+            f"No space left on device: {failed}. Free some disk space and try again."
+        ) from e
 
 
 def setup_config_from_cli(
@@ -442,7 +459,8 @@ def setup_config_from_cli(
     )
 
     # Create or load chat config with CLI overrides
-    logdir.mkdir(parents=True, exist_ok=True)
+    with _full_disk_is_one_line(f"can't create {logdir}"):
+        logdir.mkdir(parents=True, exist_ok=True)
     config.chat = ChatConfig.load_or_create(
         logdir=logdir,
         cli_config=ChatConfig(
@@ -504,7 +522,8 @@ def setup_config_from_cli(
             interactive=saved_run_modes[1],
             no_confirm=saved_run_modes[2],
         )
-    persist_chat.save()
+    with _full_disk_is_one_line(f"can't save {logdir / 'config.toml'}"):
+        persist_chat.save()
     # save() retires preservation for concrete replacements. Resume writes a
     # run-mode copy, so carry that successful-write metadata back to the live
     # object as well (otherwise clearing an explicit format keeps the old one).

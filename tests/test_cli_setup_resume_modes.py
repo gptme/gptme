@@ -7,9 +7,11 @@
   'complete' to a throwaway list, so the run had no way to finish.
 """
 
+import errno
 import os
 from pathlib import Path
 
+import click
 import pytest
 
 from gptme.config import ChatConfig, setup_config_from_cli
@@ -321,3 +323,42 @@ def test_resume_on_unreadable_config_names_the_file(tmp_path):
     with pytest.raises(ValueError, match=r"could not read .*config\.toml"):
         setup_config_from_cli(workspace=ws, logdir=logdir, interactive=True)
     assert (logdir / "config.toml").read_bytes() == broken
+
+
+def test_full_disk_on_start_is_one_line_naming_the_file(tmp_path, monkeypatch):
+    """A full disk ended startup in a traceback that named no path."""
+
+    def disk_full(self):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(ChatConfig, "save", disk_full)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    logdir = tmp_path / "logs" / "conv"
+
+    with pytest.raises(click.ClickException) as error:
+        setup_config_from_cli(workspace=ws, logdir=logdir)
+
+    assert f"No space left on device: can't save {logdir / 'config.toml'}" in (
+        error.value.message
+    )
+
+
+def test_full_disk_creating_the_conversation_is_one_line(tmp_path, monkeypatch):
+    """A new conversation's mkdir needs space too, before anything is saved."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    logdir = tmp_path / "logs" / "conv"
+    real_mkdir = Path.mkdir
+
+    def mkdir(self, *args, **kwargs):
+        if self == logdir:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+
+    with pytest.raises(click.ClickException) as error:
+        setup_config_from_cli(workspace=ws, logdir=logdir)
+
+    assert f"No space left on device: can't create {logdir}" in error.value.message
