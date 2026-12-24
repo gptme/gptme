@@ -1337,36 +1337,16 @@ def _parse_mcp_request(body: dict, current: MCPConfig) -> MCPConfig:
     on_disk = {srv.name: srv for srv in current.servers}
     seen: set[str] = set()
     for srv in mcp.servers:
-        if not isinstance(srv.name, str) or not srv.name.strip():
+        # MCPServerConfig has already checked each field's type.
+        if not srv.name.strip():
             raise ValueError("every MCP server needs a non-empty name")
         if srv.name in seen:
             raise ValueError(f"duplicate MCP server name: {srv.name}")
         seen.add(srv.name)
-        if not isinstance(srv.enabled, bool):
-            raise ValueError(f"{srv.name}: enabled must be a boolean")
-        if not isinstance(srv.command, str) or not isinstance(srv.url, str):
-            raise ValueError(f"{srv.name}: command and url must be strings")
-        for field_name in ("oauth_client_id", "oauth_client_secret_env"):
-            if not isinstance(getattr(srv, field_name), str):
-                raise ValueError(f"{srv.name}: {field_name} must be a string")
-        if not isinstance(srv.oauth_redirect_port, int) or isinstance(
-            srv.oauth_redirect_port, bool
-        ):
-            raise ValueError(f"{srv.name}: oauth_redirect_port must be an integer")
         if not srv.command and not srv.url:
             raise ValueError(f"{srv.name}: set either command or url")
-        if not isinstance(srv.args, list) or not all(
-            isinstance(a, str) for a in srv.args
-        ):
-            raise ValueError(f"{srv.name}: args must be a list of strings")
         for field_name in ("env", "headers"):
             values = getattr(srv, field_name)
-            if not isinstance(values, dict) or not all(
-                isinstance(k, str) and isinstance(v, str) for k, v in values.items()
-            ):
-                raise ValueError(
-                    f"{srv.name}: {field_name} must map strings to strings"
-                )
             original = getattr(on_disk.get(srv.name), field_name, {})
             for key, value in values.items():
                 if value != _REDACT_SENTINEL:
