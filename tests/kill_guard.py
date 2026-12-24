@@ -41,6 +41,8 @@ def _start_ticks(pid: int) -> int | None:
 
 _run_started = _start_ticks(os.getpid())
 # Without procfs (macOS): the PIDs and process groups there were at the start.
+# If the numbers wrap around during the run, a new process can get an old one's PID
+# and is spared too: a leaked process then, never a kill of somebody else's.
 _pids_before: set[int] = set()
 _groups_before: set[int] = set()
 

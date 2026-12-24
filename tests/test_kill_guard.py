@@ -68,6 +68,7 @@ def test_older_process_and_its_group_are_refused(older_process, sent):
     assert sent == []
 
 
+@pytest.mark.parametrize("older_process", ["procfs"], indirect=True)
 def test_patched_file_reads_dont_switch_the_guard_off(
     older_process, sent, monkeypatch: pytest.MonkeyPatch
 ):
@@ -76,7 +77,6 @@ def test_patched_file_reads_dont_switch_the_guard_off(
 
     monkeypatch.setattr(Path, "read_text", missing)
     monkeypatch.setattr("builtins.open", missing)
-    monkeypatch.setattr(os, "listdir", missing)
     with pytest.raises(ProcessLookupError):
         os.kill(older_process.pid, signal.SIGKILL)
     assert sent == []
@@ -103,6 +103,8 @@ def test_older_group_without_its_leader_is_refused(monkeypatch, sent):
         ticks = kill_guard._start_ticks(member)
         assert ticks is not None
         monkeypatch.setattr(kill_guard, "_run_started", ticks + 1)
+        # A test that patches os.listdir doesn't hide the members from the guard.
+        monkeypatch.setattr(os, "listdir", lambda *_: [])
         with pytest.raises(ProcessLookupError):
             os.killpg(leader.pid, signal.SIGKILL)
         assert len(sent) == 1
