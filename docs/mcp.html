@@ -11,10 +11,10 @@
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://gptme.org/docs/mcp.html" />
 <meta property="og:site_name" content="gptme" />
-<meta property="og:description" content="gptme works as both an MCP client(consuming external MCP servers) and an MCP server(exposing gptme tools to Claude Desktop, Cursor, and other MCP clients). Configuration: You can configure MCP in y..." />
+<meta property="og:description" content="gptme works as both an MCP client(consuming external MCP servers) and an MCP server(exposing gptme tools to Claude Desktop, Cursor, and other MCP clients). Your first server: This connects gptme to..." />
 <meta property="og:image" content="https://gptme.org/media/logo.png" />
 <meta property="og:image:alt" content="gptme logo" />
-<meta name="description" content="gptme works as both an MCP client(consuming external MCP servers) and an MCP server(exposing gptme tools to Claude Desktop, Cursor, and other MCP clients). Configuration: You can configure MCP in y..." />
+<meta name="description" content="gptme works as both an MCP client(consuming external MCP servers) and an MCP server(exposing gptme tools to Claude Desktop, Cursor, and other MCP clients). Your first server: This connects gptme to..." />
 
     <title>MCP &#8212; gptme</title>
 
@@ -618,6 +618,15 @@
             </div>
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#your-first-server">Your first server</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#from-the-web-ui-or-the-server-api">From the web UI or the server API</a></li>
+</ul>
+</li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#checking-servers">Checking servers</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration">Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#servers-from-other-mcp-clients">Servers from other MCP clients</a></li>
 </ul>
@@ -639,12 +648,10 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#pinning-and-updating-servers">Pinning and updating servers</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a><ul class="nav section-nav flex-column">
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#from-the-web-ui-or-the-server-api">From the web UI or the server API</a></li>
-</ul>
-</li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#checking-servers">Checking servers</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#what-confirmations-mask">What confirmations mask</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#arguments">Arguments</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#environment-values">Environment values</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#private-keys-and-connection-strings">Private keys and connection strings</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme-as-an-mcp-server">gptme as an MCP Server</a></li>
@@ -662,6 +669,111 @@
   <section id="mcp">
 <span id="id1"></span><h1>MCP<a class="headerlink" href="#mcp" title="Link to this heading">#</a></h1>
 <p>gptme works as both an MCP <strong>client</strong> (consuming external MCP servers) and an MCP <strong>server</strong> (exposing gptme tools to Claude Desktop, Cursor, and other MCP clients).</p>
+<section id="your-first-server">
+<h2>Your first server<a class="headerlink" href="#your-first-server" title="Link to this heading">#</a></h2>
+<p>This connects gptme to <a class="reference external" href="https://deepwiki.com/">DeepWiki</a>, a free service that
+answers questions about public GitHub repositories. It needs no account and
+installs nothing. Run this in a terminal and answer <code class="docutils literal notranslate"><span class="pre">y</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme-util<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>--from-url<span class="w"> </span>https://mcp.deepwiki.com/mcp
+</pre></div>
+</div>
+<p>It worked when you see this:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>✅ Added 'deepwiki' to ~/.config/gptme/config.toml
+✅ Enabled MCP
+🔌 Testing deepwiki...
+✅ Connected successfully!
+📋 Available tools (3):
+</pre></div>
+</div>
+<p>(gptme 0.40.0 may add “Task was destroyed but it is pending!” at the end. That is
+harmless.)</p>
+<p>Then ask something that needs it:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>gptme<span class="w"> </span><span class="s2">"Use deepwiki: how does gptme/gptme decide which tools to load?"</span>
+</pre></div>
+</div>
+<p>gptme shows the question it wants to send and waits for you: press Enter to allow
+it. Every new conversation can use the server from now on. DeepWiki is run by
+another company and receives those questions, so keep private things out of them.</p>
+<p>To take it out again, run <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">remove</span> <span class="pre">deepwiki</span></code>. For more servers, see
+<a class="reference internal" href="#adding-and-removing-servers">Adding and removing servers</a>. If you already use some in Claude Code, Codex,
+Cursor or Claude Desktop, see <a class="reference internal" href="#servers-from-other-mcp-clients">Servers from other MCP clients</a>.</p>
+</section>
+<section id="managing-mcp-servers">
+<h2>Managing MCP Servers<a class="headerlink" href="#managing-mcp-servers" title="Link to this heading">#</a></h2>
+<section id="adding-and-removing-servers">
+<h3>Adding and removing servers<a class="headerlink" href="#adding-and-removing-servers" title="Link to this heading">#</a></h3>
+<p>You do not need to edit TOML to connect a server:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># By exact registry ID (find one with `gptme-util mcp search &lt;query&gt;`)</span>
+gptme-util<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>com.microsoft/microsoft-learn-mcp
+
+<span class="c1"># Any HTTP server; `--header NAME` asks for the value without echoing it</span>
+gptme-util<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>--from-url<span class="w"> </span>https://example.com/mcp<span class="w"> </span>--header<span class="w"> </span>Authorization
+
+<span class="c1"># Remove it again, along with its stored secrets</span>
+gptme-util<span class="w"> </span>mcp<span class="w"> </span>remove<span class="w"> </span>microsoft-learn-mcp
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">add</span></code> asks “Add and start &lt;command or URL&gt;?” before changing anything.
+Registry packages use only <code class="docutils literal notranslate"><span class="pre">npx</span></code> (npm) or <code class="docutils literal notranslate"><span class="pre">uvx</span></code> (PyPI), pinned to the
+package version declared by the registry; entries without an exact package
+version or with another runtime must be configured by hand.</p>
+<p>It then writes the server to your user <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>, enables MCP if needed,
+and tests the connection. If user <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>, <code class="docutils literal notranslate"><span class="pre">config.local.toml</span></code>, or
+operator <code class="docutils literal notranslate"><span class="pre">config.runtime.toml</span></code> defaults explicitly disable MCP, it asks
+separately before enabling it globally, including trusted project servers in
+other workspaces. Declining that prompt preserves the global disable and saves
+the new server without starting it, even if the current project enables MCP.
+The local name is derived from the ID or URL; pass <code class="docutils literal notranslate"><span class="pre">--name</span></code> to choose one.</p>
+<p>Some servers need an API key or token, and <code class="docutils literal notranslate"><span class="pre">add</span></code> asks for it. You get it from
+whoever runs the server, usually in the account settings on their website.
+Values you are asked for, and <code class="docutils literal notranslate"><span class="pre">--header</span></code> values, are stored in
+<code class="docutils literal notranslate"><span class="pre">~/.config/gptme/credentials.toml</span></code>, not in <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>. They are only sent
+to the server definition they were entered for: if you change its URL, command
+or non-secret settings, remove and add it again. A server of the same name in a
+project’s <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code> does not receive them.</p>
+<p>Some registry entries need command arguments, or put a secret in the URL.
+<code class="docutils literal notranslate"><span class="pre">add</span></code> refuses those and you configure them by hand.</p>
+<section id="from-the-web-ui-or-the-server-api">
+<h4>From the web UI or the server API<a class="headerlink" href="#from-the-web-ui-or-the-server-api" title="Link to this heading">#</a></h4>
+<p>The web UI’s server settings (<strong>Global MCP settings</strong>) has an <strong>Add a server</strong>
+form for the same flow: enter a registry ID or a URL, review the command or URL
+it shows, fill in the values it asks for, then <strong>Add and test</strong>. Typed values
+go to the server’s <code class="docutils literal notranslate"><span class="pre">credentials.toml</span></code> as above. Removing a server in the
+editor and saving also deletes its stored values and OAuth token.</p>
+<p>Other clients can use the API behind it:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/v2/user/config/mcp/servers</span></code> with <code class="docutils literal notranslate"><span class="pre">registry_id</span></code> or <code class="docutils literal notranslate"><span class="pre">url</span></code>
+(plus optional <code class="docutils literal notranslate"><span class="pre">headers</span></code>, <code class="docutils literal notranslate"><span class="pre">name</span></code>). Without <code class="docutils literal notranslate"><span class="pre">confirm:</span> <span class="pre">true</span></code> nothing is
+written: the response shows the command or URL and lists <code class="docutils literal notranslate"><span class="pre">inputs</span></code>. Send the
+answers as <code class="docutils literal notranslate"><span class="pre">values</span></code> (keyed by each input’s <code class="docutils literal notranslate"><span class="pre">key</span></code>) with <code class="docutils literal notranslate"><span class="pre">confirm:</span> <span class="pre">true</span></code>
+and the preview’s <code class="docutils literal notranslate"><span class="pre">preview_id</span></code> to add the server. Confirmation returns
+HTTP 409 with a new preview if the plan changed (including URL variables);
+review that preview and confirm again with its ID. If MCP was disabled on purpose, it is only enabled with
+<code class="docutils literal notranslate"><span class="pre">enable:</span> <span class="pre">true</span></code> (the preview reports <code class="docutils literal notranslate"><span class="pre">enable_needs_confirmation</span></code>).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/v2/user/config/mcp/servers/&lt;name&gt;/test</span></code> connects and lists the
+server’s tools. It uses only the user config, never a project’s servers.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">DELETE</span> <span class="pre">/api/v2/user/config/mcp/servers/&lt;name&gt;</span></code> is <code class="docutils literal notranslate"><span class="pre">mcp</span> <span class="pre">remove</span></code>.</p></li>
+</ul>
+</section>
+</section>
+<section id="checking-servers">
+<h3>Checking servers<a class="headerlink" href="#checking-servers" title="Link to this heading">#</a></h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># List all configured MCP servers and check their health</span>
+gptme-util<span class="w"> </span>mcp<span class="w"> </span>list
+
+<span class="c1"># JSON listing of configured and imported servers (no connection tests)</span>
+gptme-util<span class="w"> </span>mcp<span class="w"> </span>list<span class="w"> </span>--json
+
+<span class="c1"># Test connection to a specific server</span>
+gptme-util<span class="w"> </span>mcp<span class="w"> </span><span class="nb">test</span><span class="w"> </span>server-name
+
+<span class="c1"># Show detailed information about a server</span>
+gptme-util<span class="w"> </span>mcp<span class="w"> </span>info<span class="w"> </span>server-name
+</pre></div>
+</div>
+<p>These commands help you verify that your MCP servers are properly configured and accessible.</p>
+</section>
+</section>
 <section id="configuration">
 <h2>Configuration<a class="headerlink" href="#configuration" title="Link to this heading">#</a></h2>
 <p>You can configure MCP in your <a class="reference internal" href="config.html#global-config"><span class="std std-ref">Global config</span></a> (<code class="docutils literal notranslate"><span class="pre">~/.config/gptme/config.toml</span></code>) file:</p>
@@ -722,8 +834,8 @@ supplying no input skips the connection; <code class="docutils literal notransla
 so approve only project servers you trust.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span></code> confirmation also shows which layer defines the server and the
 command (or URL) it would start, with the load’s overrides applied. Command
-arguments and environment values are masked by the same rules as for imported
-servers below; a configured URL keeps its path, with userinfo and query/fragment
+arguments and environment values are masked by the rules in
+<a class="reference internal" href="#what-confirmations-mask">What confirmations mask</a>; a configured URL keeps its path, with userinfo and query/fragment
 values masked. A server that an earlier load added or changed with an override is
 labelled as such, not as coming from a config file. If the definition or the
 load’s override changes between that confirmation and the load, the load is
@@ -763,88 +875,9 @@ it with <code class="docutils literal notranslate"><span class="pre">gptme-util<
 file the server came from and the expanded command and arguments (or the URL’s
 origin). The preview is for the person approving the load, so values substituted
 from the environment are shown: any argument may be what an interpreter or
-package runner is asked to run. In the arguments it masks only credentials: the
-value of a credential flag, the value in a whole argument such as
-<code class="docutils literal notranslate"><span class="pre">API_KEY=...</span></code> or <code class="docutils literal notranslate"><span class="pre">Authorization:</span> <span class="pre">...</span></code>, the password fields of a connection
-string (see below), and URL userinfo and credential-named query parameters.
-Without a space after the colon, a <code class="docutils literal notranslate"><span class="pre">name:value</span></code> argument is
-masked only if the last word of the name is such a word or <code class="docutils literal notranslate"><span class="pre">auth</span></code>, so the tag
-of an image like <code class="docutils literal notranslate"><span class="pre">vault-token-mcp:2.1.0</span></code> stays visible. A credential flag has a word such as <code class="docutils literal notranslate"><span class="pre">token</span></code>, <code class="docutils literal notranslate"><span class="pre">key</span></code>,
-<code class="docutils literal notranslate"><span class="pre">secret</span></code>, <code class="docutils literal notranslate"><span class="pre">password</span></code>, <code class="docutils literal notranslate"><span class="pre">cookie</span></code> or <code class="docutils literal notranslate"><span class="pre">authorization</span></code> in its name, or ends
-in <code class="docutils literal notranslate"><span class="pre">auth</span></code> (<code class="docutils literal notranslate"><span class="pre">--github-token</span> <span class="pre">x</span></code>, <code class="docutils literal notranslate"><span class="pre">--openai-api-key=x</span></code>, <code class="docutils literal notranslate"><span class="pre">--basic-auth</span> <span class="pre">x</span></code>).
-It also does not end in a word such as <code class="docutils literal notranslate"><span class="pre">file</span></code>, <code class="docutils literal notranslate"><span class="pre">path</span></code>, <code class="docutils literal notranslate"><span class="pre">command</span></code>,
-<code class="docutils literal notranslate"><span class="pre">script</span></code>, <code class="docutils literal notranslate"><span class="pre">process</span></code>, <code class="docutils literal notranslate"><span class="pre">stdin</span></code> or <code class="docutils literal notranslate"><span class="pre">id</span></code>, and does not start with <code class="docutils literal notranslate"><span class="pre">no</span></code>,
-<code class="docutils literal notranslate"><span class="pre">skip</span></code>, <code class="docutils literal notranslate"><span class="pre">disable</span></code>, <code class="docutils literal notranslate"><span class="pre">require</span></code>, <code class="docutils literal notranslate"><span class="pre">use</span></code>, <code class="docutils literal notranslate"><span class="pre">enable</span></code>, <code class="docutils literal notranslate"><span class="pre">without</span></code>,
-<code class="docutils literal notranslate"><span class="pre">allow</span></code>, <code class="docutils literal notranslate"><span class="pre">with</span></code> or <code class="docutils literal notranslate"><span class="pre">ask</span></code>. <code class="docutils literal notranslate"><span class="pre">auth</span></code> anywhere else does not count
-(<code class="docutils literal notranslate"><span class="pre">--auth-hook</span></code> is shown). Words are matched whole, so fused names count only
-if gptme lists them (<code class="docutils literal notranslate"><span class="pre">--apitoken</span></code>, <code class="docutils literal notranslate"><span class="pre">--secretkey</span></code>, <code class="docutils literal notranslate"><span class="pre">--dbpassword</span></code>).
-Nothing else inside a longer argument is masked, and neither is the command
-itself, the operand of a code flag such as <code class="docutils literal notranslate"><span class="pre">-c</span></code> or <code class="docutils literal notranslate"><span class="pre">-e</span></code>, or a value that
-starts with <code class="docutils literal notranslate"><span class="pre">-</span></code> or contains whitespace (other than after <code class="docutils literal notranslate"><span class="pre">Bearer</span></code>,
-<code class="docutils literal notranslate"><span class="pre">Basic</span></code> or <code class="docutils literal notranslate"><span class="pre">Token</span></code>), a backtick or one of <code class="docutils literal notranslate"><span class="pre">(</span> <span class="pre">)</span> <span class="pre">;</span> <span class="pre">{</span> <span class="pre">}</span> <span class="pre">|</span> <span class="pre">&amp;</span> <span class="pre">$</span> <span class="pre">&lt;</span> <span class="pre">&gt;</span></code>. A
-<code class="docutils literal notranslate"><span class="pre">-D</span></code> system property is masked only in its <code class="docutils literal notranslate"><span class="pre">-Dname=value</span></code> form. A
-<code class="docutils literal notranslate"><span class="pre">NAME=value</span></code> argument is masked if any word of the name is a credential word
-or <code class="docutils literal notranslate"><span class="pre">auth</span></code> (<code class="docutils literal notranslate"><span class="pre">AUTH_HEADER=...</span></code>), unless the last word says the value is
-something else (<code class="docutils literal notranslate"><span class="pre">TOKEN_COMMAND</span></code>; not <code class="docutils literal notranslate"><span class="pre">url</span></code>, <code class="docutils literal notranslate"><span class="pre">uri</span></code> or <code class="docutils literal notranslate"><span class="pre">header</span></code>). An
-upper-case name whose last word ends in <code class="docutils literal notranslate"><span class="pre">PASSWORD</span></code>, <code class="docutils literal notranslate"><span class="pre">PASSWD</span></code>, <code class="docutils literal notranslate"><span class="pre">TOKEN</span></code> or
-<code class="docutils literal notranslate"><span class="pre">SECRET</span></code> also counts (<code class="docutils literal notranslate"><span class="pre">PGPASSWORD=...</span></code>), as do a few short ones such as
-<code class="docutils literal notranslate"><span class="pre">DBPASS</span></code>. A private key is masked only as the value of such a flag or name: on
-its own, or under any other name, it is shown, since a key block has room for
-text that is not part of the key. The preview can therefore show a secret rather than hide code. Environment settings
-that make a process load or execute code, such as <code class="docutils literal notranslate"><span class="pre">NODE_OPTIONS</span></code>,
-<code class="docutils literal notranslate"><span class="pre">JAVA_TOOL_OPTIONS</span></code>, <code class="docutils literal notranslate"><span class="pre">PYTHONPATH</span></code>, <code class="docutils literal notranslate"><span class="pre">BASH_ENV</span></code>, <code class="docutils literal notranslate"><span class="pre">LD_*</span></code>, <code class="docutils literal notranslate"><span class="pre">DYLD_*</span></code> and
-askpass programs, are never masked, including any credentials inside them,
-whether they are set in <code class="docutils literal notranslate"><span class="pre">env</span></code> or as a <code class="docutils literal notranslate"><span class="pre">NAME=value</span></code> argument. Package sources
-(<code class="docutils literal notranslate"><span class="pre">NPM_CONFIG_REGISTRY</span></code>, <code class="docutils literal notranslate"><span class="pre">UV_INDEX</span></code>, <code class="docutils literal notranslate"><span class="pre">UV_DEFAULT_INDEX</span></code>, <code class="docutils literal notranslate"><span class="pre">UV_INDEX_URL</span></code>,
-<code class="docutils literal notranslate"><span class="pre">UV_EXTRA_INDEX_URL</span></code>, <code class="docutils literal notranslate"><span class="pre">UV_FIND_LINKS</span></code>, <code class="docutils literal notranslate"><span class="pre">PIP_INDEX_URL</span></code>,
-<code class="docutils literal notranslate"><span class="pre">PIP_EXTRA_INDEX_URL</span></code>, <code class="docutils literal notranslate"><span class="pre">PIP_FIND_LINKS</span></code>, <code class="docutils literal notranslate"><span class="pre">BUN_CONFIG_REGISTRY</span></code>,
-<code class="docutils literal notranslate"><span class="pre">YARN_NPM_REGISTRY_SERVER</span></code>) are shown
-with only URL userinfo and credential-named query parameters masked. Other
-<code class="docutils literal notranslate"><span class="pre">env</span></code> values are hidden unless they may be code by the same rule as above,
-they are the workspace path or a path below it (then shown even under
-credential-like names) or the load overrides <code class="docutils literal notranslate"><span class="pre">env</span></code>. A credential-like name
-whose last word says the value is something else, as for flags
-(<code class="docutils literal notranslate"><span class="pre">TOKEN_COMMAND</span></code>, <code class="docutils literal notranslate"><span class="pre">KEY_FILE</span></code>, <code class="docutils literal notranslate"><span class="pre">API_KEY_HELPER</span></code>), is shown too, except when
-that word is <code class="docutils literal notranslate"><span class="pre">url</span></code>, <code class="docutils literal notranslate"><span class="pre">uri</span></code> or <code class="docutils literal notranslate"><span class="pre">header</span></code>, whose value can be the secret
-itself.</p>
-<p>Two secret shapes are recognised before these <code class="docutils literal notranslate"><span class="pre">env</span></code> rules, but never in a
-code-loading or package-source key:</p>
-<ul class="simple">
-<li><p><strong>Private keys.</strong> Under a credential-like name, a value that consists only of
-well-formed PEM blocks (the <code class="docutils literal notranslate"><span class="pre">-----BEGIN</span></code> line, optional <code class="docutils literal notranslate"><span class="pre">Proc-Type</span></code> and
-<code class="docutils literal notranslate"><span class="pre">DEK-Info</span></code> lines, base64 lines and the matching <code class="docutils literal notranslate"><span class="pre">-----END</span></code> line; newlines
-may be written as a literal <code class="docutils literal notranslate"><span class="pre">\n</span></code>) is hidden. If the last word says the value
-is something else (<code class="docutils literal notranslate"><span class="pre">KEY_FILE</span></code>, <code class="docutils literal notranslate"><span class="pre">GOOGLE_APPLICATION_CREDENTIALS</span></code>), it is
-hidden only if it parses as a private key, and it is always shown if that word
-says the value is run (<code class="docutils literal notranslate"><span class="pre">TOKEN_COMMAND</span></code>, <code class="docutils literal notranslate"><span class="pre">AUTH_HOOK</span></code>, <code class="docutils literal notranslate"><span class="pre">AUTH_PLUGIN</span></code>).</p></li>
-<li><p><strong>Connection strings.</strong> The value of a <code class="docutils literal notranslate"><span class="pre">password</span></code>, <code class="docutils literal notranslate"><span class="pre">sslpassword</span></code>, <code class="docutils literal notranslate"><span class="pre">pwd</span></code>,
-<code class="docutils literal notranslate"><span class="pre">accountkey</span></code>, <code class="docutils literal notranslate"><span class="pre">sharedaccesskey</span></code>, <code class="docutils literal notranslate"><span class="pre">secret</span></code> or <code class="docutils literal notranslate"><span class="pre">token</span></code> field is masked,
-under a credential-like name or a key with a word such as <code class="docutils literal notranslate"><span class="pre">DSN</span></code>,
-<code class="docutils literal notranslate"><span class="pre">CONNECTION</span></code> or <code class="docutils literal notranslate"><span class="pre">DB</span></code>, unless the last word says the value is something
-else. The whole value has to be <code class="docutils literal notranslate"><span class="pre">name=value</span></code> fields, separated either by
-<code class="docutils literal notranslate"><span class="pre">;</span></code> (<code class="docutils literal notranslate"><span class="pre">Server=db;Password=...</span></code>) or by spaces (<code class="docutils literal notranslate"><span class="pre">host=db</span> <span class="pre">password=...</span></code>),
-with no newline, backtick or one of <code class="docutils literal notranslate"><span class="pre">|</span> <span class="pre">&amp;</span> <span class="pre">$</span> <span class="pre">(</span> <span class="pre">)</span> <span class="pre">&lt;</span> <span class="pre">&gt;</span></code>. A quoted or braced
-password is shown if it may be code: if it holds a character other than
-letters, digits and <code class="docutils literal notranslate"><span class="pre">.</span> <span class="pre">_</span> <span class="pre">-</span> <span class="pre">+</span> <span class="pre">/</span> <span class="pre">=</span> <span class="pre">&#64;</span> <span class="pre">:</span> <span class="pre">!</span> <span class="pre">%</span> <span class="pre">^</span> <span class="pre">*</span> <span class="pre">~</span> <span class="pre">#</span> <span class="pre">,</span> <span class="pre">?</span> <span class="pre">[</span> <span class="pre">]</span></code> (spaces are allowed
-inside quotes, <code class="docutils literal notranslate"><span class="pre">,</span></code> is not allowed inside braces). A single word is also
-shown if it starts with <code class="docutils literal notranslate"><span class="pre">-</span></code> or looks like a path a shell would run: it
-starts with <code class="docutils literal notranslate"><span class="pre">./</span></code>, <code class="docutils literal notranslate"><span class="pre">/</span></code> or <code class="docutils literal notranslate"><span class="pre">~/</span></code> (<code class="docutils literal notranslate"><span class="pre">password=&quot;./run.sh&quot;</span></code>), except an
-absolute value holding <code class="docutils literal notranslate"><span class="pre">+</span></code> or <code class="docutils literal notranslate"><span class="pre">=</span></code>, which is taken as base64.
-<code class="docutils literal notranslate"><span class="pre">password=&quot;abc/def&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">password=&quot;secret.txt&quot;</span></code> are masked. A quoted
-value with several words is shown if any word starts with <code class="docutils literal notranslate"><span class="pre">-</span></code>, contains a
-<code class="docutils literal notranslate"><span class="pre">/</span></code> or ends in a short file extension (<code class="docutils literal notranslate"><span class="pre">password=&quot;sh</span> <span class="pre">evil.sh&quot;</span></code>); other
-passphrases are masked (<code class="docutils literal notranslate"><span class="pre">password=&quot;sek</span> <span class="pre">rit&quot;</span></code>). With <code class="docutils literal notranslate"><span class="pre">;</span></code>, an unquoted
-password is masked whatever characters it holds (<code class="docutils literal notranslate"><span class="pre">Password=p#ss,word</span></code>) and
-shown if it contains whitespace. Quotes in any other field leave the whole
-string visible, password included, if they hold anything outside that set
-(<code class="docutils literal notranslate"><span class="pre">Server=&quot;it's&quot;;Password=...</span></code>); <code class="docutils literal notranslate"><span class="pre">Server=&quot;my</span> <span class="pre">db&quot;;Password=...</span></code> is masked.</p></li>
-</ul>
-<p>An argument that is a connection string as a whole is masked too, whatever its
-name, unless the name says the value is run or it is the operand of a code flag.
-<code class="docutils literal notranslate"><span class="pre">password=x</span> <span class="pre">./run.sh</span></code> is not a connection string: it may be a command line, so
-all of it is shown.</p>
-<p>Generated Claude plugin paths stay readable before the directories
-exist.
+package runner is asked to run. Credentials in arguments and other environment
+values are masked by the rules in <a class="reference internal" href="#what-confirmations-mask">What confirmations mask</a>.</p>
+<p>Generated Claude plugin paths stay readable before the directories exist.
 <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">list</span> <span class="pre">--json</span></code> is
 the machine-readable form: names, types and sources only, no commands, env,
 headers or URLs, and it does not connect. A server defined in gptme’s own config
@@ -1017,7 +1050,9 @@ omission notice and file path are added on top of it.</p>
 <section id="mcp-server-examples">
 <h2>MCP Server Examples<a class="headerlink" href="#mcp-server-examples" title="Link to this heading">#</a></h2>
 <p>The package examples below use <code class="docutils literal notranslate"><span class="pre">&lt;version&gt;</span></code> as a placeholder, not a recommended
-release. Replace it with an exact version you have reviewed before running them;
+release. Replace it with an exact version you have reviewed before running them.
+For an <code class="docutils literal notranslate"><span class="pre">npx</span></code> package, <code class="docutils literal notranslate"><span class="pre">npm</span> <span class="pre">view</span> <span class="pre">&lt;package&gt;</span> <span class="pre">versions</span></code> lists the published ones; for a
+<code class="docutils literal notranslate"><span class="pre">uvx</span></code> package, look them up on <a class="reference external" href="https://pypi.org/">PyPI</a>;
 see <a class="reference internal" href="#pinning-and-updating-servers">Pinning and updating servers</a> for the limits of this protection.</p>
 <section id="sqlite-server">
 <h3>SQLite Server<a class="headerlink" href="#sqlite-server" title="Link to this heading">#</a></h3>
@@ -1183,78 +1218,105 @@ reproducibility. The diagnostic never starts a server and changes no MCP
 approval policy. Server output is still untrusted input; see <a class="reference internal" href="security.html"><span class="doc">Security</span></a>.</p>
 </section>
 </section>
-<section id="managing-mcp-servers">
-<h2>Managing MCP Servers<a class="headerlink" href="#managing-mcp-servers" title="Link to this heading">#</a></h2>
-<section id="adding-and-removing-servers">
-<h3>Adding and removing servers<a class="headerlink" href="#adding-and-removing-servers" title="Link to this heading">#</a></h3>
-<p>You do not need to edit TOML to connect a server:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># By exact registry ID (find one with `gptme-util mcp search &lt;query&gt;`)</span>
-gptme-util<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>dev.served/sqlite
-
-<span class="c1"># Any HTTP server; `--header NAME` asks for the value without echoing it</span>
-gptme-util<span class="w"> </span>mcp<span class="w"> </span>add<span class="w"> </span>--from-url<span class="w"> </span>https://example.com/mcp<span class="w"> </span>--header<span class="w"> </span>Authorization
-
-<span class="c1"># Remove it again, along with its stored secrets</span>
-gptme-util<span class="w"> </span>mcp<span class="w"> </span>remove<span class="w"> </span>sqlite
-</pre></div>
-</div>
-<p><code class="docutils literal notranslate"><span class="pre">add</span></code> asks “Add and start &lt;command or URL&gt;?” before changing anything.
-Registry packages use only <code class="docutils literal notranslate"><span class="pre">npx</span></code> (npm) or <code class="docutils literal notranslate"><span class="pre">uvx</span></code> (PyPI), pinned to the
-package version declared by the registry; entries without an exact package
-version or with another runtime must be configured by hand.</p>
-<p>It then writes the server to your user <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>, enables MCP if needed,
-and tests the connection. If user <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>, <code class="docutils literal notranslate"><span class="pre">config.local.toml</span></code>, or
-operator <code class="docutils literal notranslate"><span class="pre">config.runtime.toml</span></code> defaults explicitly disable MCP, it asks
-separately before enabling it globally, including trusted project servers in
-other workspaces. Declining that prompt preserves the global disable and saves
-the new server without starting it, even if the current project enables MCP.
-The local name is derived from the ID or URL; pass <code class="docutils literal notranslate"><span class="pre">--name</span></code> to choose one.</p>
-<p>Values you are asked for, and <code class="docutils literal notranslate"><span class="pre">--header</span></code> values, are stored in
-<code class="docutils literal notranslate"><span class="pre">~/.config/gptme/credentials.toml</span></code>, not in <code class="docutils literal notranslate"><span class="pre">config.toml</span></code>. They are only sent
-to the server definition they were entered for: if you change its URL, command
-or non-secret settings, remove and add it again. A server of the same name in a
-project’s <code class="docutils literal notranslate"><span class="pre">gptme.toml</span></code> does not receive them.</p>
-<p>Some registry entries need command arguments, or put a secret in the URL.
-<code class="docutils literal notranslate"><span class="pre">add</span></code> refuses those and you configure them by hand.</p>
-<section id="from-the-web-ui-or-the-server-api">
-<h4>From the web UI or the server API<a class="headerlink" href="#from-the-web-ui-or-the-server-api" title="Link to this heading">#</a></h4>
-<p>The web UI’s server settings (<strong>Global MCP settings</strong>) has an <strong>Add a server</strong>
-form for the same flow: enter a registry ID or a URL, review the command or URL
-it shows, fill in the values it asks for, then <strong>Add and test</strong>. Typed values
-go to the server’s <code class="docutils literal notranslate"><span class="pre">credentials.toml</span></code> as above. Removing a server in the
-editor and saving also deletes its stored values and OAuth token.</p>
-<p>Other clients can use the API behind it:</p>
+<section id="what-confirmations-mask">
+<h2>What confirmations mask<a class="headerlink" href="#what-confirmations-mask" title="Link to this heading">#</a></h2>
+<p>This is the reference for which arguments and environment values the <code class="docutils literal notranslate"><span class="pre">/mcp</span> <span class="pre">load</span></code>
+confirmation hides. As a rule, a value that could be code about to run is shown, even
+if it may also be a secret. <code class="docutils literal notranslate"><span class="pre">gptme-util</span> <span class="pre">mcp</span> <span class="pre">list</span></code>, <code class="docutils literal notranslate"><span class="pre">test</span></code> and <code class="docutils literal notranslate"><span class="pre">info</span></code> do not follow
+these rules: they show the arguments of a configured server as they are.</p>
+<section id="arguments">
+<h3>Arguments<a class="headerlink" href="#arguments" title="Link to this heading">#</a></h3>
+<p>In the arguments it masks only credentials: the
+value of a credential flag, the value in a whole argument such as
+<code class="docutils literal notranslate"><span class="pre">API_KEY=...</span></code> or <code class="docutils literal notranslate"><span class="pre">Authorization:</span> <span class="pre">...</span></code>, the password fields of a connection
+string (see below), and URL userinfo and credential-named query parameters.</p>
+<p>Without a space after the colon, a <code class="docutils literal notranslate"><span class="pre">name:value</span></code> argument is
+masked only if the last word of the name is such a word or <code class="docutils literal notranslate"><span class="pre">auth</span></code>, so the tag
+of an image like <code class="docutils literal notranslate"><span class="pre">vault-token-mcp:2.1.0</span></code> stays visible.</p>
+<p>A credential flag has a word such as <code class="docutils literal notranslate"><span class="pre">token</span></code>, <code class="docutils literal notranslate"><span class="pre">key</span></code>,
+<code class="docutils literal notranslate"><span class="pre">secret</span></code>, <code class="docutils literal notranslate"><span class="pre">password</span></code>, <code class="docutils literal notranslate"><span class="pre">cookie</span></code> or <code class="docutils literal notranslate"><span class="pre">authorization</span></code> in its name, or ends
+in <code class="docutils literal notranslate"><span class="pre">auth</span></code> (<code class="docutils literal notranslate"><span class="pre">--github-token</span> <span class="pre">x</span></code>, <code class="docutils literal notranslate"><span class="pre">--openai-api-key=x</span></code>, <code class="docutils literal notranslate"><span class="pre">--basic-auth</span> <span class="pre">x</span></code>).
+It also does not end in a word such as <code class="docutils literal notranslate"><span class="pre">file</span></code>, <code class="docutils literal notranslate"><span class="pre">path</span></code>, <code class="docutils literal notranslate"><span class="pre">command</span></code>,
+<code class="docutils literal notranslate"><span class="pre">script</span></code>, <code class="docutils literal notranslate"><span class="pre">process</span></code>, <code class="docutils literal notranslate"><span class="pre">stdin</span></code> or <code class="docutils literal notranslate"><span class="pre">id</span></code>, and does not start with <code class="docutils literal notranslate"><span class="pre">no</span></code>,
+<code class="docutils literal notranslate"><span class="pre">skip</span></code>, <code class="docutils literal notranslate"><span class="pre">disable</span></code>, <code class="docutils literal notranslate"><span class="pre">require</span></code>, <code class="docutils literal notranslate"><span class="pre">use</span></code>, <code class="docutils literal notranslate"><span class="pre">enable</span></code>, <code class="docutils literal notranslate"><span class="pre">without</span></code>,
+<code class="docutils literal notranslate"><span class="pre">allow</span></code>, <code class="docutils literal notranslate"><span class="pre">with</span></code> or <code class="docutils literal notranslate"><span class="pre">ask</span></code>. <code class="docutils literal notranslate"><span class="pre">auth</span></code> anywhere else does not count
+(<code class="docutils literal notranslate"><span class="pre">--auth-hook</span></code> is shown). Words are matched whole, so fused names count only
+if gptme lists them (<code class="docutils literal notranslate"><span class="pre">--apitoken</span></code>, <code class="docutils literal notranslate"><span class="pre">--secretkey</span></code>, <code class="docutils literal notranslate"><span class="pre">--dbpassword</span></code>).</p>
+<p>Nothing else inside a longer argument is masked, and neither is the command
+itself, the operand of a code flag such as <code class="docutils literal notranslate"><span class="pre">-c</span></code> or <code class="docutils literal notranslate"><span class="pre">-e</span></code>, or a value that
+starts with <code class="docutils literal notranslate"><span class="pre">-</span></code> or contains whitespace (other than after <code class="docutils literal notranslate"><span class="pre">Bearer</span></code>,
+<code class="docutils literal notranslate"><span class="pre">Basic</span></code> or <code class="docutils literal notranslate"><span class="pre">Token</span></code>), a backtick or one of <code class="docutils literal notranslate"><span class="pre">(</span> <span class="pre">)</span> <span class="pre">;</span> <span class="pre">{</span> <span class="pre">}</span> <span class="pre">|</span> <span class="pre">&amp;</span> <span class="pre">$</span> <span class="pre">&lt;</span> <span class="pre">&gt;</span></code>. A
+<code class="docutils literal notranslate"><span class="pre">-D</span></code> system property is masked only in its <code class="docutils literal notranslate"><span class="pre">-Dname=value</span></code> form. A
+<code class="docutils literal notranslate"><span class="pre">NAME=value</span></code> argument is masked if any word of the name is a credential word
+or <code class="docutils literal notranslate"><span class="pre">auth</span></code> (<code class="docutils literal notranslate"><span class="pre">AUTH_HEADER=...</span></code>), unless the last word says the value is
+something else (<code class="docutils literal notranslate"><span class="pre">TOKEN_COMMAND</span></code>; not <code class="docutils literal notranslate"><span class="pre">url</span></code>, <code class="docutils literal notranslate"><span class="pre">uri</span></code> or <code class="docutils literal notranslate"><span class="pre">header</span></code>). An
+upper-case name whose last word ends in <code class="docutils literal notranslate"><span class="pre">PASSWORD</span></code>, <code class="docutils literal notranslate"><span class="pre">PASSWD</span></code>, <code class="docutils literal notranslate"><span class="pre">TOKEN</span></code> or
+<code class="docutils literal notranslate"><span class="pre">SECRET</span></code> also counts (<code class="docutils literal notranslate"><span class="pre">PGPASSWORD=...</span></code>), as do a few short ones such as
+<code class="docutils literal notranslate"><span class="pre">DBPASS</span></code>.</p>
+<p>A private key is masked only as the value of such a flag or name: on
+its own, or under any other name, it is shown, since a key block has room for
+text that is not part of the key. The preview can therefore show a secret rather than hide code.</p>
+</section>
+<section id="environment-values">
+<h3>Environment values<a class="headerlink" href="#environment-values" title="Link to this heading">#</a></h3>
+<p>Environment settings
+that make a process load or execute code, such as <code class="docutils literal notranslate"><span class="pre">NODE_OPTIONS</span></code>,
+<code class="docutils literal notranslate"><span class="pre">JAVA_TOOL_OPTIONS</span></code>, <code class="docutils literal notranslate"><span class="pre">PYTHONPATH</span></code>, <code class="docutils literal notranslate"><span class="pre">BASH_ENV</span></code>, <code class="docutils literal notranslate"><span class="pre">LD_*</span></code>, <code class="docutils literal notranslate"><span class="pre">DYLD_*</span></code> and
+askpass programs, are never masked, including any credentials inside them,
+whether they are set in <code class="docutils literal notranslate"><span class="pre">env</span></code> or as a <code class="docutils literal notranslate"><span class="pre">NAME=value</span></code> argument.</p>
+<p>Package sources
+(<code class="docutils literal notranslate"><span class="pre">NPM_CONFIG_REGISTRY</span></code>, <code class="docutils literal notranslate"><span class="pre">UV_INDEX</span></code>, <code class="docutils literal notranslate"><span class="pre">UV_DEFAULT_INDEX</span></code>, <code class="docutils literal notranslate"><span class="pre">UV_INDEX_URL</span></code>,
+<code class="docutils literal notranslate"><span class="pre">UV_EXTRA_INDEX_URL</span></code>, <code class="docutils literal notranslate"><span class="pre">UV_FIND_LINKS</span></code>, <code class="docutils literal notranslate"><span class="pre">PIP_INDEX_URL</span></code>,
+<code class="docutils literal notranslate"><span class="pre">PIP_EXTRA_INDEX_URL</span></code>, <code class="docutils literal notranslate"><span class="pre">PIP_FIND_LINKS</span></code>, <code class="docutils literal notranslate"><span class="pre">BUN_CONFIG_REGISTRY</span></code>,
+<code class="docutils literal notranslate"><span class="pre">YARN_NPM_REGISTRY_SERVER</span></code>) are shown
+with only URL userinfo and credential-named query parameters masked.</p>
+<p>Other
+<code class="docutils literal notranslate"><span class="pre">env</span></code> values are hidden unless they may be code by the same rule as above,
+they are the workspace path or a path below it (then shown even under
+credential-like names) or the load overrides <code class="docutils literal notranslate"><span class="pre">env</span></code>. A credential-like name
+whose last word says the value is something else, as for flags
+(<code class="docutils literal notranslate"><span class="pre">TOKEN_COMMAND</span></code>, <code class="docutils literal notranslate"><span class="pre">KEY_FILE</span></code>, <code class="docutils literal notranslate"><span class="pre">API_KEY_HELPER</span></code>), is shown too, except when
+that word is <code class="docutils literal notranslate"><span class="pre">url</span></code>, <code class="docutils literal notranslate"><span class="pre">uri</span></code> or <code class="docutils literal notranslate"><span class="pre">header</span></code>, whose value can be the secret
+itself.</p>
+</section>
+<section id="private-keys-and-connection-strings">
+<h3>Private keys and connection strings<a class="headerlink" href="#private-keys-and-connection-strings" title="Link to this heading">#</a></h3>
+<p>Two secret shapes are recognised before these <code class="docutils literal notranslate"><span class="pre">env</span></code> rules, but never in a
+code-loading or package-source key:</p>
 <ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/v2/user/config/mcp/servers</span></code> with <code class="docutils literal notranslate"><span class="pre">registry_id</span></code> or <code class="docutils literal notranslate"><span class="pre">url</span></code>
-(plus optional <code class="docutils literal notranslate"><span class="pre">headers</span></code>, <code class="docutils literal notranslate"><span class="pre">name</span></code>). Without <code class="docutils literal notranslate"><span class="pre">confirm:</span> <span class="pre">true</span></code> nothing is
-written: the response shows the command or URL and lists <code class="docutils literal notranslate"><span class="pre">inputs</span></code>. Send the
-answers as <code class="docutils literal notranslate"><span class="pre">values</span></code> (keyed by each input’s <code class="docutils literal notranslate"><span class="pre">key</span></code>) with <code class="docutils literal notranslate"><span class="pre">confirm:</span> <span class="pre">true</span></code>
-and the preview’s <code class="docutils literal notranslate"><span class="pre">preview_id</span></code> to add the server. Confirmation returns
-HTTP 409 with a new preview if the plan changed (including URL variables);
-review that preview and confirm again with its ID. If MCP was disabled on purpose, it is only enabled with
-<code class="docutils literal notranslate"><span class="pre">enable:</span> <span class="pre">true</span></code> (the preview reports <code class="docutils literal notranslate"><span class="pre">enable_needs_confirmation</span></code>).</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/v2/user/config/mcp/servers/&lt;name&gt;/test</span></code> connects and lists the
-server’s tools. It uses only the user config, never a project’s servers.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">DELETE</span> <span class="pre">/api/v2/user/config/mcp/servers/&lt;name&gt;</span></code> is <code class="docutils literal notranslate"><span class="pre">mcp</span> <span class="pre">remove</span></code>.</p></li>
+<li><p><strong>Private keys.</strong> Under a credential-like name, a value that consists only of
+well-formed PEM blocks (the <code class="docutils literal notranslate"><span class="pre">-----BEGIN</span></code> line, optional <code class="docutils literal notranslate"><span class="pre">Proc-Type</span></code> and
+<code class="docutils literal notranslate"><span class="pre">DEK-Info</span></code> lines, base64 lines and the matching <code class="docutils literal notranslate"><span class="pre">-----END</span></code> line; newlines
+may be written as a literal <code class="docutils literal notranslate"><span class="pre">\n</span></code>) is hidden. If the last word says the value
+is something else (<code class="docutils literal notranslate"><span class="pre">KEY_FILE</span></code>, <code class="docutils literal notranslate"><span class="pre">GOOGLE_APPLICATION_CREDENTIALS</span></code>), it is
+hidden only if it parses as a private key, and it is always shown if that word
+says the value is run (<code class="docutils literal notranslate"><span class="pre">TOKEN_COMMAND</span></code>, <code class="docutils literal notranslate"><span class="pre">AUTH_HOOK</span></code>, <code class="docutils literal notranslate"><span class="pre">AUTH_PLUGIN</span></code>).</p></li>
+<li><p><strong>Connection strings.</strong> The value of a <code class="docutils literal notranslate"><span class="pre">password</span></code>, <code class="docutils literal notranslate"><span class="pre">sslpassword</span></code>, <code class="docutils literal notranslate"><span class="pre">pwd</span></code>,
+<code class="docutils literal notranslate"><span class="pre">accountkey</span></code>, <code class="docutils literal notranslate"><span class="pre">sharedaccesskey</span></code>, <code class="docutils literal notranslate"><span class="pre">secret</span></code> or <code class="docutils literal notranslate"><span class="pre">token</span></code> field is masked,
+under a credential-like name or a key with a word such as <code class="docutils literal notranslate"><span class="pre">DSN</span></code>,
+<code class="docutils literal notranslate"><span class="pre">CONNECTION</span></code> or <code class="docutils literal notranslate"><span class="pre">DB</span></code>, unless the last word says the value is something
+else. The whole value has to be <code class="docutils literal notranslate"><span class="pre">name=value</span></code> fields, separated either by
+<code class="docutils literal notranslate"><span class="pre">;</span></code> (<code class="docutils literal notranslate"><span class="pre">Server=db;Password=...</span></code>) or by spaces (<code class="docutils literal notranslate"><span class="pre">host=db</span> <span class="pre">password=...</span></code>),
+with no newline, backtick or one of <code class="docutils literal notranslate"><span class="pre">|</span> <span class="pre">&amp;</span> <span class="pre">$</span> <span class="pre">(</span> <span class="pre">)</span> <span class="pre">&lt;</span> <span class="pre">&gt;</span></code>. A quoted or braced
+password is shown if it may be code: if it holds a character other than
+letters, digits and <code class="docutils literal notranslate"><span class="pre">.</span> <span class="pre">_</span> <span class="pre">-</span> <span class="pre">+</span> <span class="pre">/</span> <span class="pre">=</span> <span class="pre">&#64;</span> <span class="pre">:</span> <span class="pre">!</span> <span class="pre">%</span> <span class="pre">^</span> <span class="pre">*</span> <span class="pre">~</span> <span class="pre">#</span> <span class="pre">,</span> <span class="pre">?</span> <span class="pre">[</span> <span class="pre">]</span></code> (spaces are allowed
+inside quotes, <code class="docutils literal notranslate"><span class="pre">,</span></code> is not allowed inside braces). A single word is also
+shown if it starts with <code class="docutils literal notranslate"><span class="pre">-</span></code> or looks like a path a shell would run: it
+starts with <code class="docutils literal notranslate"><span class="pre">./</span></code>, <code class="docutils literal notranslate"><span class="pre">/</span></code> or <code class="docutils literal notranslate"><span class="pre">~/</span></code> (<code class="docutils literal notranslate"><span class="pre">password=&quot;./run.sh&quot;</span></code>), except an
+absolute value holding <code class="docutils literal notranslate"><span class="pre">+</span></code> or <code class="docutils literal notranslate"><span class="pre">=</span></code>, which is taken as base64.
+<code class="docutils literal notranslate"><span class="pre">password=&quot;abc/def&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">password=&quot;secret.txt&quot;</span></code> are masked. A quoted
+value with several words is shown if any word starts with <code class="docutils literal notranslate"><span class="pre">-</span></code>, contains a
+<code class="docutils literal notranslate"><span class="pre">/</span></code> or ends in a short file extension (<code class="docutils literal notranslate"><span class="pre">password=&quot;sh</span> <span class="pre">evil.sh&quot;</span></code>); other
+passphrases are masked (<code class="docutils literal notranslate"><span class="pre">password=&quot;sek</span> <span class="pre">rit&quot;</span></code>). With <code class="docutils literal notranslate"><span class="pre">;</span></code>, an unquoted
+password is masked whatever characters it holds (<code class="docutils literal notranslate"><span class="pre">Password=p#ss,word</span></code>) and
+shown if it contains whitespace. Quotes in any other field leave the whole
+string visible, password included, if they hold anything outside that set
+(<code class="docutils literal notranslate"><span class="pre">Server=&quot;it's&quot;;Password=...</span></code>); <code class="docutils literal notranslate"><span class="pre">Server=&quot;my</span> <span class="pre">db&quot;;Password=...</span></code> is masked.</p></li>
 </ul>
-</section>
-</section>
-<section id="checking-servers">
-<h3>Checking servers<a class="headerlink" href="#checking-servers" title="Link to this heading">#</a></h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># List all configured MCP servers and check their health</span>
-gptme-util<span class="w"> </span>mcp<span class="w"> </span>list
-
-<span class="c1"># JSON listing of configured and imported servers (no connection tests)</span>
-gptme-util<span class="w"> </span>mcp<span class="w"> </span>list<span class="w"> </span>--json
-
-<span class="c1"># Test connection to a specific server</span>
-gptme-util<span class="w"> </span>mcp<span class="w"> </span><span class="nb">test</span><span class="w"> </span>server-name
-
-<span class="c1"># Show detailed information about a server</span>
-gptme-util<span class="w"> </span>mcp<span class="w"> </span>info<span class="w"> </span>server-name
-</pre></div>
-</div>
-<p>These commands help you verify that your MCP servers are properly configured and accessible.</p>
+<p>An argument that is a connection string as a whole is masked too, whatever its
+name, unless the name says the value is run or it is the operand of a code flag.
+<code class="docutils literal notranslate"><span class="pre">password=x</span> <span class="pre">./run.sh</span></code> is not a connection string: it may be a command line, so
+all of it is shown.</p>
 </section>
 </section>
 <section id="gptme-as-an-mcp-server">
@@ -1377,6 +1439,15 @@ across multiple tool calls.</p>
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#your-first-server">Your first server</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#from-the-web-ui-or-the-server-api">From the web UI or the server API</a></li>
+</ul>
+</li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#checking-servers">Checking servers</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#configuration">Configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#servers-from-other-mcp-clients">Servers from other MCP clients</a></li>
 </ul>
@@ -1398,12 +1469,10 @@ across multiple tool calls.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#pinning-and-updating-servers">Pinning and updating servers</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#managing-mcp-servers">Managing MCP Servers</a><ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#adding-and-removing-servers">Adding and removing servers</a><ul class="nav section-nav flex-column">
-<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#from-the-web-ui-or-the-server-api">From the web UI or the server API</a></li>
-</ul>
-</li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#checking-servers">Checking servers</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#what-confirmations-mask">What confirmations mask</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#arguments">Arguments</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#environment-values">Environment values</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#private-keys-and-connection-strings">Private keys and connection strings</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gptme-as-an-mcp-server">gptme as an MCP Server</a></li>
