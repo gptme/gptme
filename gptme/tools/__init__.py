@@ -621,9 +621,10 @@ def init_tools(
     falls back to the chat config, which is persisted and may describe the run
     that created the conversation rather than the one resuming it.
 
-    ``saved_tools`` is the list the conversation already had on disk, by default
-    that of the current chat config. Its entries that cannot run on this machine
-    are skipped with a warning instead of raising.
+    ``saved_tools`` is the list a conversation already had on disk. Its entries
+    that cannot run on this machine are skipped with a warning instead of
+    raising. By default it applies only when the list being loaded is the
+    current chat config's own, so any other explicit list stays strict.
     """
     from ..config import get_config  # fmt: skip
 
@@ -638,19 +639,26 @@ def init_tools(
             elif config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
 
-        if saved_tools is None and config.chat is not None:
+        if (
+            saved_tools is None
+            and config.chat is not None
+            and allowlist == config.chat.tools
+        ):
             saved_tools = config.chat._saved_tools
+
+        allowlist = expand_tool_allowlist_presets(allowlist)
+        # The permission boundary keeps skipped names: a tool that becomes
+        # available during the conversation may still be enabled.
+        set_session_allowlist(allowlist)
+        if read_only:
+            _read_only_session_var.set(True)
+
         if allowlist and saved_tools:
             unavailable = unavailable_tools(saved_tools, include_mcp=include_mcp)
             for name in allowlist:
                 if name in unavailable:
                     logger.warning("%s Skipping.", unavailable[name])
             allowlist = [name for name in allowlist if name not in unavailable]
-
-        allowlist = expand_tool_allowlist_presets(allowlist)
-        set_session_allowlist(allowlist)
-        if read_only:
-            _read_only_session_var.set(True)
 
         # Partition allowlist into file paths and tool names
         file_paths: list[str] = []

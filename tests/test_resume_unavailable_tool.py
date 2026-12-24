@@ -11,9 +11,9 @@ from unittest.mock import patch
 
 import pytest
 
-from gptme.config import ChatConfig
+from gptme.config import ChatConfig, setup_config_from_cli
 from gptme.executor import prepare_execution_environment
-from gptme.tools import ToolSpec, clear_tools, init_tools
+from gptme.tools import ToolSpec, clear_tools, get_session_allowlist, init_tools
 
 WORKS = ToolSpec(name="works", desc="works")
 OFFLINE = ToolSpec(name="offline", desc="offline", available=False)
@@ -58,6 +58,37 @@ def test_unsaved_unavailable_tool_still_errors(tmp_path):
         prepare_execution_environment(
             workspace=tmp_path, tools=chat_config.tools, chat_config=chat_config
         )
+
+
+def test_another_list_stays_strict(tmp_path):
+    """Sharing a name with the saved list does not make a request lenient."""
+    chat_config = _saved_conversation(tmp_path)
+
+    with pytest.raises(ValueError, match="'offline' is unavailable"):
+        prepare_execution_environment(
+            workspace=tmp_path, tools=["offline"], chat_config=chat_config
+        )
+
+
+def test_typed_tools_on_resume_still_errors(tmp_path):
+    _saved_conversation(tmp_path)
+
+    with pytest.raises(ValueError, match="'offline' is unavailable"):
+        setup_config_from_cli(
+            workspace=tmp_path,
+            logdir=tmp_path / "conversation",
+            tool_allowlist="works,offline",
+        )
+
+
+def test_skipped_tool_stays_permitted(tmp_path):
+    chat_config = _saved_conversation(tmp_path)
+
+    prepare_execution_environment(
+        workspace=tmp_path, tools=chat_config.tools, chat_config=chat_config
+    )
+
+    assert get_session_allowlist() == ["works", "offline"]
 
 
 def test_explicit_saved_tools_cover_a_resent_list():
