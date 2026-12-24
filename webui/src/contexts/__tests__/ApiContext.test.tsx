@@ -659,6 +659,24 @@ describe('ApiProvider mobile auto-connect', () => {
     expect(mockCheckConnection).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['a 403', { reason: 'http_error', status: 403, message: 'HTTP 403' }, 1],
+    ['a non-gptme reply', { reason: 'parse_error', message: 'Not JSON' }, 1],
+    ['a 401', { reason: 'http_error', status: 401, message: 'HTTP 401' }, 0], // token prompt
+  ] as const)('on page load %s stops the retries', async (_, failure, toasts) => {
+    setActiveServerBaseUrl('https://bob.example.com');
+    mockCheckConnection.mockImplementation(async () => {
+      lastConnectionResult$.set({ ok: false, url: 'https://bob.example.com', ...failure });
+      return false;
+    });
+
+    renderProvider();
+
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(mockCheckConnection).toHaveBeenCalledTimes(1);
+    expect(mockToastError).toHaveBeenCalledTimes(toasts);
+  });
+
   it('CORS stop toast names the tried URL and the browser origin', async () => {
     setActiveServerBaseUrl('https://bob.example.com');
 

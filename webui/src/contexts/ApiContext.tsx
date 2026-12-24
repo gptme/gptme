@@ -543,7 +543,9 @@ export function ApiProvider({
       if (lastResult && !lastResult.ok && isPermanentFailure(lastResult)) {
         console.log('[ApiContext] Permanent failure — stopping auto-connect:', lastResult.message);
         stopAutoConnect();
-        if (!isInitialAttempt && !probe.isManualRetry) {
+        // The page asks for the token after a 401 on load; anything else needs a word.
+        const promptsForToken = isInitialAttempt && lastResult.status === 401;
+        if (!promptsForToken && !probe.isManualRetry) {
           toast.error(
             lastResult.status === 401
               ? lastResult.message ||
