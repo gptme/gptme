@@ -189,10 +189,10 @@ describe('ApiClient API compatibility', () => {
     expect(client.compatibilityWarning$.get()).toBeNull();
   });
 
-  it('does not report connected when /api/v2 is open but conversations return 401', async () => {
+  it('does not report connected when /api/v2 is open but protected routes return 401', async () => {
     global.fetch = jest.fn().mockImplementation(async (input: RequestInfo) => {
       const url = String(input);
-      if (url.includes('/api/v2/conversations')) {
+      if (url.endsWith('/api/v2/user')) {
         return {
           ok: false,
           status: 401,

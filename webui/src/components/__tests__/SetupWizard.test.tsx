@@ -320,7 +320,7 @@ describe('SetupWizard', () => {
       ok: false,
       status: 401,
       reason: 'http_error',
-      url: `${window.location.origin}/api/v2/conversations?limit=1`,
+      url: `${window.location.origin}/api/v2/user`,
     });
     mockConnect.mockImplementationOnce(async () => {
       lastConnectionResult$.set({

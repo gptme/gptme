@@ -611,7 +611,7 @@ describe('ApiProvider mobile auto-connect', () => {
     mockCheckConnection.mockImplementation(async () => {
       lastConnectionResult$.set({
         ok: false,
-        url: 'http://127.0.0.1:5799/api/v2/conversations?limit=1',
+        url: 'http://127.0.0.1:5799/api/v2/user',
         reason: 'http_error',
         status: 401,
         message:
@@ -665,7 +665,7 @@ describe('ApiProvider mobile auto-connect', () => {
     mockCheckConnection.mockImplementation(async () => {
       lastConnectionResult$.set({
         ok: false,
-        url: 'https://bob.example.com/api/v2/conversations?limit=1',
+        url: 'https://bob.example.com/api/v2/user',
         reason: 'cors',
         message: 'CORS/PNA error',
       });
@@ -678,7 +678,7 @@ describe('ApiProvider mobile auto-connect', () => {
       expect(mockToastError).toHaveBeenCalledTimes(1);
     });
     const toastText = String(mockToastError.mock.calls[0][0]);
-    expect(toastText).toContain('https://bob.example.com/api/v2/conversations?limit=1');
+    expect(toastText).toContain('https://bob.example.com/api/v2/user');
     expect(toastText).toContain(window.location.origin);
   });
 
@@ -1032,7 +1032,7 @@ describe('ApiProvider mobile auto-connect', () => {
     mockCheckConnection.mockImplementation(async () => {
       lastConnectionResult$.set({
         ok: false,
-        url: 'https://bob.example.com/api/v2/conversations?limit=1',
+        url: 'https://bob.example.com/api/v2/user',
         reason: 'network',
         message: 'Could not reach server',
       });
@@ -1054,7 +1054,7 @@ describe('ApiProvider mobile auto-connect', () => {
     mockCheckConnection.mockImplementation(async () => {
       lastConnectionResult$.set({
         ok: false,
-        url: 'https://bob.example.com/api/v2/conversations?limit=1',
+        url: 'https://bob.example.com/api/v2/user',
         ...failure,
       });
       return false;
@@ -1065,7 +1065,7 @@ describe('ApiProvider mobile auto-connect', () => {
     expect(mockCheckConnection).toHaveBeenCalledTimes(2);
     expect(mockToastError).toHaveBeenCalledTimes(1);
     expect(mockToastError).toHaveBeenCalledWith(
-      expect.stringContaining('https://bob.example.com/api/v2/conversations?limit=1')
+      expect.stringContaining('https://bob.example.com/api/v2/user')
     );
     expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining(failure.message));
     if (failure.reason === 'http_error' && failure.status === 403) {
