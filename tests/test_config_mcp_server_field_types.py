@@ -130,11 +130,14 @@ def test_conversation_config_rejects_null_server_field(client, method: str):
 
 
 def test_masked_secret_is_kept_next_to_a_typed_env_value(client):
-    """The saved ``"true"`` must still match the ``true`` the client sends back."""
+    """Saved strings must still match the typed values the client sends back.
+
+    ``TOKEN_TTL`` looks like a secret, so it is compared on a separate path.
+    """
     url = "/api/v2/conversations/test-mcp-typed-env"
 
     def body(key: str) -> dict:
-        env = {"DEBUG": True, "API_KEY": key}
+        env = {"DEBUG": True, "TOKEN_TTL": 3600, "API_KEY": key}
         server = {"name": "srv", "command": "srv-mcp", "env": env}
         return {"mcp": {"enabled": False, "servers": [server]}}
 
@@ -145,4 +148,8 @@ def test_masked_secret_is_kept_next_to_a_typed_env_value(client):
     assert response.status_code == 200, response.get_json()
     config = ChatConfig.from_logdir(get_logs_dir() / "test-mcp-typed-env")
     assert config.mcp is not None
-    assert config.mcp.servers[0].env == {"DEBUG": "true", "API_KEY": "real"}
+    assert config.mcp.servers[0].env == {
+        "DEBUG": "true",
+        "TOKEN_TTL": "3600",
+        "API_KEY": "real",
+    }

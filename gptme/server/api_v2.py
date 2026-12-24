@@ -71,6 +71,7 @@ from ..config.chat import chat_config_lock
 from ..config.models import (
     MCPConfig,
     MCPServerConfig,
+    _stringify_env,
     is_mcp_secret_key,
     mcp_server_destination,
     mcp_servers_by_name,
@@ -1164,9 +1165,6 @@ def _mcp_server_signature(server: dict | object) -> tuple:
                     str(key),
                     _REDACT_SENTINEL
                     if _MCP_SECRET_KEY_RE.search(str(key))
-                    # A saved server holds `true` as "true" (_stringify_env).
-                    else str(value).lower()
-                    if isinstance(value, bool)
                     else str(value),
                 )
                 for key, value in values.items()
@@ -1271,6 +1269,15 @@ def _restore_conversation_mcp_secrets(
     if not isinstance(mcp, dict) or not isinstance(mcp.get("servers"), list):
         return
     body_servers = [srv for srv in mcp["servers"] if isinstance(srv, dict)]
+    # Saved servers hold every value as a string, so `true` or `3600` in the body
+    # must become one too before comparing. MCPServerConfig rejects the rest.
+    for srv in body_servers:
+        for field_name in ("env", "headers"):
+            values = srv.get(field_name)
+            if isinstance(values, dict):
+                for key, value in values.items():
+                    if isinstance(value, (bool, int, float)):
+                        values.update(_stringify_env({key: value}))
     # Snapshot before restoring, so already-restored rows still count as masked.
     masked_ids = {id(srv) for srv in body_servers if _has_redacted_mcp_secret(srv)}
     body_name_counts: dict[str, int] = {}
