@@ -1749,6 +1749,8 @@ class GptmeAgent:
                 reported = self._tool_calls.get(session_id, {})
                 for index, tool_call_id in step_tool_calls.items():
                     stored = reported.get(tool_call_id)
+                    # The call's update carries these: not again as chat text.
+                    delivered_as_content.update(id(m) for m in outputs.get(index, []))
                     # Gone means a terminal update was already delivered; a
                     # stored FAILED awaits the end-of-turn retry. Either way it
                     # was settled already, e.g. by a permission denial.
@@ -1775,7 +1777,6 @@ class GptmeAgent:
                             content or None,
                         )
                     )
-                    delivered_as_content.update(id(m) for m in outputs.get(index, []))
                 step_tool_calls.clear()
                 turn.calls.clear()
 

@@ -206,3 +206,33 @@ def test_new_session_in_a_missing_folder(agent, tmp_path):
     missing = Path(tmp_path) / "gone"
     with pytest.raises(RequestError, match="does not exist"):
         asyncio.run(agent.new_session(cwd=str(missing), mcp_servers=[]))
+
+
+def test_refused_tool_is_reported_once(agent, tmp_path, monkeypatch):
+    """The refusal belongs to the tool call, not also below the reply."""
+    from types import SimpleNamespace
+
+    from gptme.tools import init_tools
+
+    agent._tools = init_tools(["shell"])
+    replies = ["```shell\necho no > made.txt\n```", "understood"]
+    chat_module = importlib.import_module("gptme.chat")
+    from gptme.tools import execute_msg
+
+    def step(log, on_token=None, on_tool_execution=None, **kwargs):
+        reply = Message("assistant", replies.pop(0))
+        yield reply
+        yield from execute_msg(reply, on_tool_execution=on_tool_execution)
+
+    monkeypatch.setattr(chat_module, "step", step)
+    agent._conn.request_permission = AsyncMock(
+        return_value=SimpleNamespace(outcome=SimpleNamespace(outcome="cancelled"))
+    )
+
+    async def scenario():
+        sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+        return await _prompt(agent, sid, "go")
+
+    asyncio.run(scenario())
+    assert not (tmp_path / "made.txt").exists()
+    assert "Permission denied" not in _sent(agent)
