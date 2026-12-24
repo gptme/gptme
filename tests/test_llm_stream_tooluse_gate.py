@@ -41,6 +41,7 @@ def test_gate_skips_ordinary_lines_and_keeps_fence_and_blank_lines():
     assert _may_complete_tooluse(F + "save a\nx\r" + F + "\n", "\n")
     assert _may_complete_tooluse(F + "save a\nx\r" + F + "\n\n", "\n")
     assert _may_complete_tooluse(F + "save a\nx\n" + F + "\rhello\n", "\n")
+    assert _may_complete_tooluse(F + "save a\nx\n" + F + "\n\rhello\n", "\n")
     assert not _may_complete_tooluse(F + "save a\r\nx\r\n", "\n")
     assert _may_complete_tooluse("x", "x")  # non-newline chars are never gated here
 
