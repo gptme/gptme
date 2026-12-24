@@ -485,6 +485,53 @@ def describe_connection_failure(error: BaseException) -> str | None:
     return text
 
 
+def _reason_in_body(body: object) -> str | None:
+    """The provider's sentence in an error body, whatever shape it comes in.
+
+    OpenAI's ``{"message": ...}``, a list of those (Gemini), a plain string
+    (LM Studio), ``{"detail": ...}`` (FastAPI). HTML pages are no reason.
+    """
+    if isinstance(body, str):
+        text = " ".join(body.split())
+        if not text or text.startswith("<"):
+            return None
+        return text if len(text) <= 400 else text[:399] + "…"
+    if isinstance(body, dict):
+        values = [body.get(key) for key in ("message", "error", "detail", "msg")]
+    elif isinstance(body, list):
+        values = body
+    else:
+        return None
+    return next(
+        (reason for value in values if (reason := _reason_in_body(value))), None
+    )
+
+
+def restore_provider_reason(error: BaseException) -> None:
+    """Put the provider's reason back into an error that says only its status.
+
+    openai 3 builds the text from ``error.message`` alone, so every other body
+    shape leaves a bare "Error code: 400" for the user.
+    """
+    status = getattr(error, "status_code", None)
+    if status is None or str(error) != f"Error code: {status}":
+        return
+    if reason := _reason_in_body(getattr(error, "body", None)):
+        text = f"{error} - {reason}"
+        error.args = (text, *error.args[1:])
+        if hasattr(error, "message"):
+            error.message = text
+
+
+def describe_failed_attempt(error: BaseException) -> str | None:
+    """Why the provider could not be reached or refused, or None if unknown."""
+    if reason := describe_connection_failure(error):
+        return reason
+    status = getattr(error, "status_code", None)
+    reason = _reason_in_body(getattr(error, "body", None))
+    return f"Error code: {status} - {reason}" if status and reason else None
+
+
 def is_transient_provider_error(error: BaseException) -> bool:
     """Allowlist actual tagged transport/status failures, not arbitrary SDK errors."""
     if not getattr(error, "_gptme_from_llm_reply", False):
@@ -640,7 +687,7 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     delay,
                     bool(getattr(error, "_gptme_llm_reply_output_emitted", False)),
                 )
-                reason = describe_connection_failure(error)
+                reason = describe_failed_attempt(error)
                 logger.warning(
                     "Discarding %sLLM attempt %d/%d after %s; retrying in %.1fs%s",
                     "partial " if notice.partial_output else "failed ",

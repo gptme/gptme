@@ -98,6 +98,7 @@ from ..llm.models import ModelMeta, get_default_model
 from ..llm.recovery import (
     RetryNotice,
     describe_connection_failure,
+    describe_failed_attempt,
     recovery_notifications,
 )
 from ..logmanager import LogManager
@@ -5375,7 +5376,7 @@ class GptmeApp(App):
             if self.inline and notice.partial_output
             else ""
         )
-        reason = describe_connection_failure(notice.error)
+        reason = describe_failed_attempt(notice.error)
         self._show_info(
             f"{detail}Retrying after failed attempt "
             f"{notice.attempt}/{notice.max_attempts} "
