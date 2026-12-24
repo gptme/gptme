@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import traceback
 from datetime import datetime, timezone
 from difflib import get_close_matches
 from itertools import islice
@@ -23,8 +22,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import click
 from click.core import ParameterSource
-
-import gptme
 
 from ..constants import MULTIPROMPT_SEPARATOR
 from ..dirs import get_logs_dir
@@ -37,6 +34,7 @@ from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
     _classify_fatal_error,
     _format_fatal_error,
+    _log_fatal_error,
     _write_terminal_error_to_log,
 )
 from .fatal_error import (
@@ -1747,28 +1745,7 @@ def main(
         # That row would make it appear resumable on the next attempt.
         raise click.ClickException(str(e)) from e
     except (RuntimeError, Exception) as e:
-        logger.error("Fatal error occurred")
-        if verbose:
-            logger.exception(e)
-        else:
-            logger.error(_format_fatal_error(e))
-            # Print last call site in gptme code for context
-            tb = traceback.extract_tb(sys.exc_info()[2])
-
-            # Get actual gptme package directory
-
-            gptme_dir = Path(gptme.__file__).parent.resolve()
-
-            # Filter for frames actually in gptme source code
-            gptme_frames = [
-                frame for frame in tb if Path(frame.filename).is_relative_to(gptme_dir)
-            ]
-
-            if gptme_frames:
-                last_frame = gptme_frames[-1]
-                logger.error(
-                    f"  at {last_frame.filename}:{last_frame.lineno} in {last_frame.name}"
-                )
+        _log_fatal_error(e, verbose=verbose)
         lock_error = _is_conversation_lock_error(e)
         if not config.chat.interactive:
             error_class, exit_code = _classify_fatal_error(e)

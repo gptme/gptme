@@ -175,6 +175,10 @@ def _init_plugins():
         )
 
 
+class NoProviderError(ValueError):
+    """No model was requested and no provider is set up to pick one from."""
+
+
 def init_model(
     model: str | None = None,
     interactive: bool = False,
@@ -199,7 +203,8 @@ def init_model(
     if not model:  # pragma: no cover
         # auto-detect depending on if OPENAI_API_KEY or ANTHROPIC_API_KEY is set
         model = guess_provider_from_config()
-        if not model and not is_output_json():
+        # Non-interactive runs raise NoProviderError below, which says more.
+        if not model and interactive and not is_output_json():
             console.print(
                 "[yellow]No provider configured, no provider available.[/yellow]"
             )
@@ -210,7 +215,7 @@ def init_model(
 
     # fail with actionable guidance
     if not model:
-        raise ValueError(
+        raise NoProviderError(
             "No provider configured, couldn't auto-detect model.\n\n"
             "Sign in with a subscription you already pay for:\n"
             "  gptme-auth openai-subscription    # ChatGPT Plus/Pro\n"

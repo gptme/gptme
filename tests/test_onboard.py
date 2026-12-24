@@ -247,6 +247,14 @@ class TestShowProviderStatus:
         assert "openai-subscription" in out
         assert "Configured" in out
 
+    def test_hides_the_offline_mock_provider(self, capsys):
+        """`mock` needs no setup, so "Not configured" would mislead."""
+        _show_provider_status({})
+
+        out = capsys.readouterr().out
+        assert "anthropic" in out
+        assert "mock" not in out
+
 
 class TestGetDefaultModel:
     """Test _get_default_model returns a valid full model string."""

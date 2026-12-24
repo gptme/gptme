@@ -272,6 +272,8 @@ def _check_api_keys(verbose: bool = False) -> list[CheckResult]:
     }
 
     for provider in PROVIDERS:
+        if provider == "mock":
+            continue  # offline, there is nothing to configure
         # Handle OAuth-based providers separately
         if provider in OAUTH_PROVIDERS:
             if provider in available_provider_map:
