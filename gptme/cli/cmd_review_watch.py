@@ -34,6 +34,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import click
 
@@ -46,7 +47,28 @@ from ..util.review import (
     ReviewStatus,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Collection
+
 logger = logging.getLogger(__name__)
+
+# Polling mode retries failed GitHub fetches (PR state or either comment
+# endpoint) with exponential backoff, then gives up so a persistent failure
+# (revoked token, deleted repo, sustained outage) stops visibly instead of
+# polling forever without processing comments.
+MAX_CONSECUTIVE_FETCH_FAILURES = 5
+MAX_FETCH_RETRY_DELAY_S = 600
+
+
+def _fetch_retry_delay(poll_interval: int, consecutive_failures: int) -> int:
+    """Seconds to wait after the *consecutive_failures*-th failed fetch in a row.
+
+    Doubles from *poll_interval* and is capped at ``MAX_FETCH_RETRY_DELAY_S``,
+    but never drops below *poll_interval* (a user polling slower than the cap
+    keeps their own interval).
+    """
+    delay = poll_interval * 2 ** (consecutive_failures - 1)
+    return min(delay, max(poll_interval, MAX_FETCH_RETRY_DELAY_S))
 
 
 # ---------------------------------------------------------------------------
@@ -95,8 +117,13 @@ def get_new_review_comments(
     repo: str,
     pr_num: int,
     since: str,
-) -> list[dict]:
+) -> list[dict] | None:
     """Fetch inline PR review comments posted after *since* (ISO 8601 timestamp).
+
+    Returns ``None`` when the fetch fails, which is distinct from an empty
+    list (a successful fetch with no matching comments). Callers must not
+    advance their ``since`` cursor on ``None``: doing so would permanently
+    skip comments that were never fetched.
 
     Uses ``--paginate --slurp`` so all pages are merged into a single JSON
     array by ``gh api``.  Without ``--slurp``, each page is written as a
@@ -114,7 +141,7 @@ def get_new_review_comments(
         timeout=60,
     )
     if not isinstance(data, list):
-        return []
+        return None
     # --slurp wraps each page array as an element of an outer array when
     # multiple pages exist, e.g. [[page1_items…], [page2_items…]].
     # Flatten one level so callers always receive a flat list of comment dicts.
@@ -128,8 +155,13 @@ def get_new_issue_comments(
     repo: str,
     pr_num: int,
     since: str,
-) -> list[dict]:
+) -> list[dict] | None:
     """Fetch PR conversation comments (issue-style) posted after *since*.
+
+    Returns ``None`` when the fetch fails, which is distinct from an empty
+    list (a successful fetch with no matching comments). Callers must not
+    advance their ``since`` cursor on ``None``: doing so would permanently
+    skip comments that were never fetched.
 
     Uses ``--paginate --slurp`` so all pages are merged into a single JSON
     array by ``gh api``.  Without ``--slurp``, each page is written as a
@@ -147,7 +179,7 @@ def get_new_issue_comments(
         timeout=60,
     )
     if not isinstance(data, list):
-        return []
+        return None
     # --slurp wraps each page array as an element of an outer array when
     # multiple pages exist.  Flatten one level so callers always receive a
     # flat list of comment dicts.
@@ -156,9 +188,68 @@ def get_new_issue_comments(
     return data
 
 
+# Review states whose summary body is feedback to act on. APPROVED bodies are
+# usually sign-off notes, PENDING reviews are unsubmitted drafts, and DISMISSED
+# reviews were withdrawn.
+_FEEDBACK_REVIEW_STATES = frozenset({"CHANGES_REQUESTED", "COMMENTED"})
+
+
+def get_new_reviews(
+    owner: str,
+    repo: str,
+    pr_num: int,
+    since: str,
+    seen_ids: Collection[int] = (),
+) -> list[dict] | None:
+    """Fetch submitted PR reviews that carry a summary body.
+
+    A review is returned when it was submitted at or after *since*, or when its
+    id is in *seen_ids* (reviews a fix session already handled).
+
+    A review's summary text appears on neither the inline-comment nor the
+    conversation-comment endpoint, so a "Request changes" review with only a
+    summary would otherwise never start a fix session.
+
+    The reviews endpoint has no ``since`` parameter, so the filter runs here
+    on ``submitted_at``. Editing a review's body does not change ``submitted_at``,
+    so a cursor-only filter would drop an edited summary once the cursor moved
+    past it; *seen_ids* keeps handled reviews eligible so the caller can compare
+    bodies. Returns ``None`` on fetch failure, like the comment fetchers, so
+    callers do not advance the cursor past reviews never read.
+    """
+    data = _gh_json(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            "--slurp",
+            f"/repos/{owner}/{repo}/pulls/{pr_num}/reviews?per_page=100",
+        ],
+        timeout=60,
+    )
+    if not isinstance(data, list):
+        return None
+    if data and isinstance(data[0], list):
+        data = [item for page in data for item in page]
+    return [
+        r
+        for r in data
+        if isinstance(r, dict)
+        and r.get("state") in _FEEDBACK_REVIEW_STATES
+        and (r.get("body") or "").strip()
+        and ((r.get("submitted_at") or "") >= since or r.get("id") in seen_ids)
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Session spawning
 # ---------------------------------------------------------------------------
+
+
+def _quote_block(body: str) -> str:
+    """Prefix every line of ``body`` with ``> `` so the whole text sits inside the
+    prompt's trust boundary (only ``>``-prefixed text is an instruction)."""
+    return "\n".join(f"> {ln}" for ln in body.splitlines()) or "> "
 
 
 def _build_review_prompt(
@@ -169,6 +260,7 @@ def _build_review_prompt(
     pr_branch: str,
     inline_comments: list[dict],
     conversation_comments: list[dict],
+    reviews: list[dict] | None = None,
 ) -> str:
     """Construct the prompt passed to the continuation gptme session.
 
@@ -201,26 +293,37 @@ def _build_review_prompt(
         "",
     ]
 
+    if reviews:
+        lines.append("## Review summaries")
+        lines.append("")
+        for r in reviews:
+            user = (r.get("user") or {}).get("login") or "reviewer"
+            state = r.get("state", "")
+            body = r.get("body", "").strip()
+            lines.append(f"**{user}** ({state}):")
+            lines.append(_quote_block(body))
+            lines.append("")
+
     if inline_comments:
         lines.append("## Inline code review comments")
         lines.append("")
         for c in inline_comments:
             path = c.get("path", "")
             line = c.get("original_line") or c.get("line") or "?"
-            user = c.get("user", {}).get("login", "reviewer")
+            user = (c.get("user") or {}).get("login") or "reviewer"
             body = c.get("body", "").strip()
             lines.append(f"**{user}** on `{path}` line {line}:")
-            lines.append(f"> {body}")
+            lines.append(_quote_block(body))
             lines.append("")
 
     if conversation_comments:
         lines.append("## Conversation comments")
         lines.append("")
         for c in conversation_comments:
-            user = c.get("user", {}).get("login", "reviewer")
+            user = (c.get("user") or {}).get("login") or "reviewer"
             body = c.get("body", "").strip()
             lines.append(f"**{user}:**")
-            lines.append(f"> {body}")
+            lines.append(_quote_block(body))
             lines.append("")
 
     lines.append("After committing and pushing the fixes, report what you changed.")
@@ -355,7 +458,7 @@ def _verify_comment_reviewer(
         )
         return False, ""
 
-    actual_login = data.get("user", {}).get("login", "")
+    actual_login = (data.get("user") or {}).get("login") or ""
     if actual_login.casefold() != expected_reviewer.casefold():
         logger.warning(
             "GitHub comment %d reviewer mismatch: artifact claims '%s', "
@@ -942,15 +1045,22 @@ def review_watch(
     # handled (same id, new updated_at) is picked up again instead of being
     # silently discarded forever.
     processed: dict[int, str] = {}
+    # Reviews live in a separate ID space and carry no ``updated_at``; key
+    # them by id -> body so an edited summary is picked up again.
+    processed_reviews: dict[int, str] = {}
+    consecutive_fetch_failures = 0
 
     while True:
+        fetch_failed = False
         # --- Check PR state ---
         state_data = get_pr_state(owner, repo_name, pr_number)
         if state_data is None:
-            click.echo(
-                f"  ⚠️  Could not fetch PR state (will retry in {poll_interval}s)",
-                err=True,
-            )
+            fetch_failed = True
+            click.echo("  ⚠️  Could not fetch PR state", err=True)
+            if once:
+                raise click.ClickException(
+                    "Could not fetch PR state; no comments were processed."
+                )
         else:
             pr_state = state_data.get("state", "")
             review_decision = state_data.get("reviewDecision", "") or ""
@@ -973,6 +1083,41 @@ def review_watch(
             # --- Fetch new comments ---
             inline = get_new_review_comments(owner, repo_name, pr_number, since_ts)
             conversation = get_new_issue_comments(owner, repo_name, pr_number, since_ts)
+            reviews = get_new_reviews(
+                owner, repo_name, pr_number, since_ts, processed_reviews.keys()
+            )
+
+            # A failed fetch returns None, which is distinct from a successful
+            # fetch with no comments ([]). Processing only the endpoint that
+            # succeeded would let the fix session run on a partial set and then
+            # advance the cursor past comments we never fetched, permanently
+            # dropping them. Skip the iteration (leaving the cursor untouched)
+            # so both fetches are retried on the next poll.
+            if inline is None or conversation is None or reviews is None:
+                failed_sources = [
+                    label
+                    for label, data in (
+                        ("inline review", inline),
+                        ("conversation", conversation),
+                        ("review summary", reviews),
+                    )
+                    if data is None
+                ]
+                failed_desc = " and ".join(failed_sources)
+                fetch_failed = True
+                click.echo(
+                    f"  ⚠️  Could not fetch {failed_desc} comment(s) — "
+                    "not advancing cursor",
+                    err=True,
+                )
+                if once:
+                    raise click.ClickException(
+                        f"Could not fetch {failed_desc} comment(s); "
+                        "no comments were processed."
+                    )
+                inline = []
+                conversation = []
+                reviews = []
 
             # Only process comments from trusted repository collaborators.
             # This prevents prompt injection: untrusted users who can comment on
@@ -982,6 +1127,7 @@ def review_watch(
             # The trust gate is implemented in gptme.util.gh.is_trusted_reviewer.
             inline = [c for c in inline if is_trusted_reviewer(c)]
             conversation = [c for c in conversation if is_trusted_reviewer(c)]
+            reviews = [r for r in reviews if is_trusted_reviewer(r)]
 
             # Drop comments already handled in a prior iteration *and
             # unchanged since*. Needed because the cursor is advanced with a
@@ -999,8 +1145,14 @@ def review_watch(
 
             inline = [c for c in inline if not _is_unchanged(c)]
             conversation = [c for c in conversation if not _is_unchanged(c)]
+            reviews = [
+                r
+                for r in reviews
+                if r.get("id") not in processed_reviews
+                or processed_reviews[r["id"]] != r.get("body", "")
+            ]
 
-            new_count = len(inline) + len(conversation)
+            new_count = len(inline) + len(conversation) + len(reviews)
             click.echo(
                 f"  [{since_ts}] {new_count} new comment(s) — "
                 f"decision: {review_decision or 'none'}",
@@ -1022,6 +1174,7 @@ def review_watch(
                     pr_branch=pr_branch,
                     inline_comments=inline,
                     conversation_comments=conversation,
+                    reviews=reviews,
                 )
 
                 # Snapshot the time BEFORE spawning so comments that arrive
@@ -1056,6 +1209,10 @@ def review_watch(
                         cid = c.get("id")
                         if cid is not None:
                             processed[cid] = c.get("updated_at", "")
+                    for r in reviews:
+                        rid = r.get("id")
+                        if rid is not None:
+                            processed_reviews[rid] = r.get("body", "")
                     # Back the cursor off by one second so a comment created
                     # in the same wall-clock second as session_start_ts (the
                     # GitHub `since` filter has second granularity and treats
@@ -1083,5 +1240,23 @@ def review_watch(
         if once:
             break
 
-        click.echo(f"  ⏳  Sleeping {poll_interval}s …", err=True)
-        time.sleep(poll_interval)
+        if fetch_failed:
+            consecutive_fetch_failures += 1
+            if consecutive_fetch_failures >= MAX_CONSECUTIVE_FETCH_FAILURES:
+                raise click.ClickException(
+                    f"Giving up after {consecutive_fetch_failures} consecutive "
+                    "failed GitHub fetches; the comment cursor was not advanced "
+                    "and no partial comment set was processed. Check `gh auth "
+                    "status` and the PR, then re-run review-watch."
+                )
+            delay = _fetch_retry_delay(poll_interval, consecutive_fetch_failures)
+            click.echo(
+                f"  ⏳  Retrying in {delay}s (failed fetch "
+                f"{consecutive_fetch_failures}/{MAX_CONSECUTIVE_FETCH_FAILURES}) …",
+                err=True,
+            )
+        else:
+            consecutive_fetch_failures = 0
+            delay = poll_interval
+            click.echo(f"  ⏳  Sleeping {delay}s …", err=True)
+        time.sleep(delay)

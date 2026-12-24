@@ -11,8 +11,10 @@ from gptme.tools.python import (
     _detect_venv,
     _get_venv_site_packages,
     _make_plot_artifacts,
+    _new_ipython,
     _setup_venv_paths,
     _snapshot_images,
+    close_conversation_ipython,
     execute_python,
 )
 
@@ -202,6 +204,40 @@ def test_setup_venv_paths_adds_to_sys_path(tmp_path):
         sys.path[:] = original_path
 
 
+def test_new_ipython_keeps_gptme_deps_ahead_of_virtual_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An active VIRTUAL_ENV must not shadow gptme's own packages (#6702).
+
+    IPython's ``init_virtualenv`` inserts ``$VIRTUAL_ENV`` site-packages at
+    ``sys.path[0]`` when the running interpreter is outside that venv, so a
+    project venv with an older dependency of the same Python version won.
+    """
+    from importlib.machinery import PathFinder
+
+    own = PathFinder.find_spec("packaging")
+    assert own is not None
+    ver = f"python{sys.version_info[0]}.{sys.version_info[1]}"
+    sp = tmp_path / "lib" / ver / "site-packages"
+    sp.mkdir(parents=True)
+    (sp / "packaging.py").write_text('__version__ = "0.1"')
+    (sp / "project_only.py").touch()
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    shell = None
+    try:
+        shell = _new_ipython()
+
+        selected = PathFinder.find_spec("packaging")
+        assert selected is not None and selected.origin == own.origin
+        assert PathFinder.find_spec("project_only") is not None
+    finally:
+        # A built shell registers an atexit callback and history writer, which
+        # would otherwise keep it alive past the test (Greptile P2).
+        close_conversation_ipython(shell)
+
+
 def test_setup_venv_paths_skips_own_venv():
     """Should not add gptme's own venv to sys.path."""
     original_path = sys.path.copy()
@@ -242,8 +278,8 @@ def test_make_plot_artifacts_new_file(tmp_path):
     """A file present in *after* but not *before* produces a descriptor."""
     path = tmp_path / "plot.png"
     path.write_bytes(b"")
-    before: dict[Path, float] = {}
-    after = {path: path.stat().st_mtime}
+    before: dict[Path, tuple[int, int]] = {}
+    after = {path: (path.stat().st_mtime_ns, path.stat().st_size)}
     artifacts = _make_plot_artifacts(before, after)
     assert len(artifacts) == 1
     assert artifacts[0]["kind"] == "image"
@@ -253,21 +289,21 @@ def test_make_plot_artifacts_new_file(tmp_path):
 
 
 def test_make_plot_artifacts_modified_file(tmp_path):
-    """A file whose mtime changed produces a descriptor."""
+    """A file whose signature changed produces a descriptor."""
     path = tmp_path / "plot.png"
     path.write_bytes(b"v1")
-    before = {path: 1000.0}
-    after = {path: 2000.0}
+    before = {path: (1000, 2)}
+    after = {path: (2000, 2)}
     artifacts = _make_plot_artifacts(before, after)
     assert len(artifacts) == 1
 
 
 def test_make_plot_artifacts_unchanged_file(tmp_path):
-    """A file with the same mtime in before and after → no descriptor."""
+    """A file with the same signature in before and after → no descriptor."""
     path = tmp_path / "old.png"
     path.write_bytes(b"")
-    mtime = path.stat().st_mtime
-    snap = {path: mtime}
+    st = path.stat()
+    snap = {path: (st.st_mtime_ns, st.st_size)}
     assert _make_plot_artifacts(snap, snap) == []
 
 
@@ -281,12 +317,13 @@ def test_make_plot_artifacts_mime_types(tmp_path):
         "e.gif": "image/gif",
         "f.pdf": "application/pdf",
     }
-    before: dict[Path, float] = {}
-    after: dict[Path, float] = {}
+    before: dict[Path, tuple[int, int]] = {}
+    after: dict[Path, tuple[int, int]] = {}
     for name in cases:
         p = tmp_path / name
         p.write_bytes(b"")
-        after[p] = p.stat().st_mtime
+        st = p.stat()
+        after[p] = (st.st_mtime_ns, st.st_size)
     artifacts = _make_plot_artifacts(before, after)
     by_path = {Path(a["path"]).name: a["mime_type"] for a in artifacts}
     for name, expected_mime in cases.items():
@@ -1227,3 +1264,18 @@ def test_teeio_spill_line_limit_at_eof(monkeypatch, tmp_path, length):
         assert "overlong line omitted" not in saved
     else:
         assert saved.endswith("[... overlong line omitted before redaction ...]\n")
+
+
+def test_snapshot_images_sees_same_tick_overwrite(tmp_path):
+    """An overwrite that keeps st_mtime_ns (coarse-mtime FS) must still register."""
+    import os
+
+    path = tmp_path / "plot.png"
+    path.write_bytes(b"v1")
+    ts = 1_800_000_000_000_000_000
+    os.utime(path, ns=(ts, ts))
+    before = _snapshot_images(tmp_path)
+    path.write_bytes(b"version-two")  # different size, identical timestamp
+    os.utime(path, ns=(ts, ts))
+    artifacts = _make_plot_artifacts(before, _snapshot_images(tmp_path))
+    assert [a["path"] for a in artifacts] == [str(path)]

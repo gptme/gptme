@@ -243,7 +243,7 @@ class TestDocsLessonsAutoInclude:
 
         This is needed because:
         - GPTME_LESSONS_AUTO_INCLUDE should be True to test auto-inclusion
-        - GPTME_LESSONS_USE_HYBRID should be False to avoid ACE/embedding dependencies
+        - GPTME_LESSONS_USE_HYBRID should be False to avoid loading an embedding model
         """
 
         def get_env_bool_side_effect(key, default=False):

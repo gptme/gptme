@@ -13,6 +13,7 @@ import pytest
 
 from gptme.message import Message, MessageMetadata
 from gptme.prompt_queue import (
+    PromptQueueError,
     drain_prompt_queue,
     drain_steer_prompts,
     get_prompt_queue_path,
@@ -214,3 +215,70 @@ def test_requeue_failure_preserves_existing_queue(
     assert [message.content for message in drain_prompt_queue(tmp_path)] == [
         "already durable"
     ]
+
+
+def test_prompt_queue_tolerates_invalid_utf8(tmp_path):
+    from gptme.prompt_queue import drain_prompt_queue, queue_prompt
+
+    good = json.dumps({"role": "user", "content": "q", "branch": "main"}).encode()
+    (tmp_path / "prompt-queue.jsonl").write_bytes(b"\xff\xfe\n" + good + b"\n")
+    msgs = drain_prompt_queue(tmp_path)  # was UnicodeDecodeError
+    assert [m.content for m in msgs] == ["q"]
+    # the undecodable line is kept byte-for-byte, not dropped or rewritten
+    assert (tmp_path / "prompt-queue.jsonl").read_bytes() == b"\xff\xfe\n"
+    queue_prompt(tmp_path, "later")  # append path also works
+
+
+def test_prompt_queue_deeply_nested_line_is_skipped(tmp_path):
+    from gptme.prompt_queue import drain_prompt_queue
+
+    (tmp_path / "prompt-queue.jsonl").write_text("[" * 100000 + "\n")
+    assert drain_prompt_queue(tmp_path) == []  # was RecursionError
+
+
+def test_prompt_queue_keeps_json_line_with_raw_invalid_bytes(tmp_path):
+    from gptme.prompt_queue import drain_prompt_queue
+
+    raw = b'{"role": "user", "content": "a\xffb", "branch": "main"}\n'
+    (tmp_path / "prompt-queue.jsonl").write_bytes(raw)
+    # Draining it would hand lone surrogates to the conversation and the model.
+    assert drain_prompt_queue(tmp_path) == []
+    assert (tmp_path / "prompt-queue.jsonl").read_bytes() == raw
+
+
+def test_prompt_queue_keeps_json_line_with_escaped_lone_surrogate(tmp_path):
+    from gptme.prompt_queue import drain_prompt_queue
+
+    # Pure ASCII, but json.loads yields a lone U+DCFF.
+    raw = b'{"role": "user", "content": "a\\udcffb", "branch": "main"}\n'
+    (tmp_path / "prompt-queue.jsonl").write_bytes(raw)
+    assert drain_prompt_queue(tmp_path) == []
+    assert (tmp_path / "prompt-queue.jsonl").read_bytes() == raw
+
+
+@pytest.mark.parametrize("steer", [False, True])
+@pytest.mark.parametrize("writer", ["queue", "requeue"])
+def test_queue_rejects_surrogates_before_persisting(tmp_path, steer, writer):
+    queue_prompt(tmp_path, "already durable")
+    original = get_prompt_queue_path(tmp_path).read_bytes()
+    content = b"filename-\xff".decode("utf-8", errors="surrogateescape")
+    with pytest.raises(PromptQueueError):
+        if writer == "queue":
+            queue_prompt(tmp_path, content, steer=steer)
+        else:
+            requeue_prompts(
+                tmp_path, [Message("user", content, metadata={"steer": steer})]
+            )
+    assert get_prompt_queue_path(tmp_path).read_bytes() == original
+    assert [m.content for m in drain_prompt_queue(tmp_path)] == ["already durable"]
+
+
+def test_requeue_prompts_parks_encodable_siblings_of_a_rejected_record(tmp_path):
+    """A drained [ok, surrogate, ok] batch must not lose its valid prompts."""
+    bad = b"filename-\xff".decode("utf-8", errors="surrogateescape")
+    with pytest.raises(PromptQueueError, match="2 parked"):
+        requeue_prompts(
+            tmp_path,
+            [Message("user", "ok-1"), Message("user", bad), Message("user", "ok-2")],
+        )
+    assert [m.content for m in drain_prompt_queue(tmp_path)] == ["ok-1", "ok-2"]

@@ -31,12 +31,10 @@ from gptme.config import (
     ProjectConfig,
     get_project_config,
 )
-from gptme.prompts import get_prompt
 
 from ..config.trust import trust_source
+from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
-from ..logmanager import LogManager
-from ..tools import get_toolchain
 from ..util.git_cmd import GIT_CMD
 
 logger = logging.getLogger(__name__)
@@ -354,8 +352,12 @@ def write_agent_config(
     if not final_config.agent or not final_config.agent.name:
         final_config.agent = AgentConfig(name=agent_name)
 
+    # The existing config was read through _read_config_text, which may have
+    # guessed a legacy codec; keep the original bytes before rewriting as UTF-8.
+    _back_up_before_reencoding(config_path)
+
     # Write using tomlkit for proper formatting
-    with open(config_path, "w") as f:
+    with open(config_path, "w", encoding="utf-8") as f:
         f.write(tomlkit.dumps(final_config.to_dict()))
 
     return config_path
@@ -440,6 +442,12 @@ def init_conversation(
     # Override model if specified
     if model:
         chat_config.model = model
+
+    # Deferred: gptme.prompts -> gptme.llm -> httpx/openai and gptme.tools cost
+    # ~100 ms, and `gptme-agent --help/status` never reach this function.
+    from ..logmanager import LogManager
+    from ..prompts import get_prompt
+    from ..tools import get_toolchain
 
     # Get system prompt with proper tools and context
     msgs = get_prompt(
@@ -591,14 +599,16 @@ def _merge_project_config(
         # template's [prompt] section, comments, and unset defaults survive.
         # Round-tripping through ProjectConfig.to_dict() flattens [prompt] into
         # the legacy top-level form and freezes every default into the file.
-        doc = tomlkit.parse(config_path.read_text())
+        doc = tomlkit.parse(_read_config_text(config_path))
         agent = doc.get("agent")
         if agent is None:
             agent = tomlkit.table()
             doc["agent"] = agent
         if not agent.get("name"):
             agent["name"] = agent_name
-            config_path.write_text(tomlkit.dumps(doc))
+            # _read_config_text may have guessed a legacy codec for these bytes.
+            _back_up_before_reencoding(config_path)
+            config_path.write_text(tomlkit.dumps(doc), encoding="utf-8")
         return
 
     existing_config = _config_for_rewrite(path)
@@ -619,8 +629,12 @@ def _merge_project_config(
     if not final_config.agent or not final_config.agent.name:
         final_config.agent = AgentConfig(name=agent_name)
 
+    # _config_for_rewrite reads through _read_config_text, which may have guessed
+    # a legacy codec; keep the original bytes before rewriting as UTF-8.
+    _back_up_before_reencoding(path / "gptme.toml")
+
     # Write the config
-    with open(path / "gptme.toml", "w") as f:
+    with open(path / "gptme.toml", "w", encoding="utf-8") as f:
         f.write(tomlkit.dumps(final_config.to_dict()))
 
 

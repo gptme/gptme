@@ -8,31 +8,58 @@ import os
 import re
 import shutil
 import sys
+import textwrap
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import click
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-# Optional Playwright import — present only when the browser extra is installed.
-# Defined at module level so tests can patch `gptme.cli.cmd_computer.sync_playwright`.
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:  # pragma: no cover
-    sync_playwright = cast(Any, None)
-
-from ..codeblock import Codeblock
 from ..dirs import get_logs_dir
-from ..logmanager import _gen_read_jsonl
-from ..tools._computer_gate import (
-    ACTION_RISK_READ,
-    ACTION_RISK_SENSITIVE,
-    ACTION_RISK_WRITE,
-    action_risk_level,
+from ..util.install import (
+    get_browser_install_command,
+    get_browser_setup_commands,
 )
-from ..tools.base import ToolUse
+
+if TYPE_CHECKING:
+    from ..message import Message
+    from ..tools._computer_gate import (
+        ACTION_RISK_READ,
+        ACTION_RISK_SENSITIVE,
+        ACTION_RISK_WRITE,
+        action_risk_level,
+    )
+
+
+def _load_sync_playwright() -> Any:
+    """Return playwright's sync_playwright, or None when the browser extra is absent.
+
+    Imported on demand: playwright costs ~60 ms and only the browser demo needs it.
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:  # pragma: no cover
+        return None
+    return sync_playwright
+
+
+def _get_sync_playwright() -> Any:
+    # A module-level `sync_playwright` (set by tests via patch) wins over the
+    # on-demand import; None means playwright is absent.
+    if "sync_playwright" in globals():
+        return globals()["sync_playwright"]
+    return _load_sync_playwright()
+
+
+def _gen_read_jsonl(path: Path) -> Iterator[Message]:
+    # Wrapper, not a direct import: keeps the name patchable while deferring the
+    # logmanager package until a command reads a log.
+    from ..logmanager import _gen_read_jsonl as _read
+
+    return _read(path)
+
 
 # Patterns that indicate text/key content (redact for privacy)
 _SENSITIVE_ACTIONS = frozenset({"type", "key"})
@@ -45,6 +72,28 @@ __all__ = [
     "ACTION_RISK_SENSITIVE",
     "action_risk_level",
 ]
+
+_GATE_EXPORTS = frozenset(__all__)
+
+
+def __getattr__(name: str) -> Any:
+    # Re-exported lazily: gptme.tools._computer_gate lives in the gptme.tools
+    # package, whose __init__ is too heavy for `gptme-util computer --help`.
+    if name == "sync_playwright":  # backward compatible module attribute
+        return _load_sync_playwright()
+    if name in _GATE_EXPORTS:
+        from ..tools import _computer_gate
+
+        return getattr(_computer_gate, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _risk_level(action: Any) -> str:
+    # Honor patches of the public re-export without loading tools during help.
+    classifier = globals().get("action_risk_level")
+    if classifier is None:
+        classifier = __getattr__("action_risk_level")
+    return classifier(action)
 
 
 # Audited calls and their positional parameter names (signature order), so that
@@ -142,7 +191,7 @@ def _call_record(fn: str, args: dict[str, Any], ts: str | None) -> dict | None:
         record["action"] = action
         if fn == "act_and_observe":
             record["source"] = "act_and_observe"
-        record["risk_level"] = action_risk_level(action)
+        record["risk_level"] = _risk_level(action)
         coordinate = args.get("coordinate")
         if (
             isinstance(coordinate, (_ast.Tuple, _ast.List))
@@ -164,7 +213,7 @@ def _call_record(fn: str, args: dict[str, Any], ts: str | None) -> dict | None:
         record.update(action=fn, source="computer")
     else:
         record.update(action=fn, source="browser")
-    record["risk_level"] = action_risk_level(fn)
+    record["risk_level"] = _risk_level(fn)
     # Typed/filled values are never logged raw, only their length.
     if fn in ("fill_native", "fill_element"):
         value = _str_const(args.get("text" if fn == "fill_native" else "value"))
@@ -217,6 +266,9 @@ def _saved_ipython_code(content: str) -> Iterator[str]:
     Markdown blocks, XML ``<ipython>`` calls and native ``@ipython: {...}``
     calls are all parsed without the loaded-tool registry.
     """
+    from ..codeblock import Codeblock
+    from ..tools.base import ToolUse
+
     for block in Codeblock.iter_from_markdown(content):
         if block.lang.split(" ")[0] in _IPYTHON_BLOCK_LANGS and block.content:
             yield block.content
@@ -1460,14 +1512,15 @@ def doctor_cmd(display: str | None):
             else "Playwright chromium not installed (browser tool disabled)",
             ok=True,
             warn=not ok_chromium,
-            hint="python -m playwright install chromium  (optional — needed for browser tool)",
+            hint=f"{get_browser_install_command('chromium')}  (optional — needed for browser tool)",
         )
     except ImportError:
         _check(
             "playwright not installed (browser tool disabled)",
             ok=True,
             warn=True,
-            hint="pip install playwright  &&  python -m playwright install chromium  (optional — needed for browser tool)",
+            hint="Optional, needed for the browser tool:\n"
+            + textwrap.indent(get_browser_setup_commands("chromium"), " " * 7),
         )
     click.echo()
 
@@ -1598,7 +1651,7 @@ def _demo_tweet_url() -> str:
     help=(
         "Which issue #216 milestone to demonstrate: "
         "'tweet' (fill+submit form), "
-        "'factorio' (gather ore → craft iron plate), "
+        "'factorio' (gather ore -> craft iron plate), "
         "'doom' (keyboard-driven game loop). "
         "Defaults to 'tweet'. Mutually exclusive with --all."
     ),
@@ -1634,7 +1687,7 @@ def demo_cmd(text: str, milestone: str | None, run_all: bool, as_json: bool):
     "Can it play Doom?" milestone): sends an arrow-key sequence and the Space bar
     to defeat an enemy in a 1-D shooter fixture, then reads the success marker.
 
-    Use ``--all`` to run tweet → factorio → doom in sequence and report a combined
+    Use ``--all`` to run tweet -> factorio -> doom in sequence and report a combined
     pass/fail.  Exit code is 0 only when all milestones pass.
 
     If any demo passes, the corresponding browser-automation pipeline is working
@@ -1670,13 +1723,12 @@ def demo_cmd(text: str, milestone: str | None, run_all: bool, as_json: bool):
     if milestone is None:
         milestone = "tweet"
 
-    # sync_playwright is imported at module level; None when playwright is absent.
+    # None when playwright is absent.
+    sync_playwright = _get_sync_playwright()
     if sync_playwright is None:
         msg = (
             "playwright is not installed — browser demo unavailable.\n"
-            "Install it with:\n"
-            "  pip install playwright\n"
-            "  python -m playwright install chromium"
+            "Install it with:\n" + get_browser_setup_commands("chromium")
         )
         if as_json:
             click.echo(
@@ -1790,6 +1842,7 @@ def _run_milestone_demo(
             "steps": steps,
         }
 
+    sync_playwright = _get_sync_playwright()
     assert sync_playwright is not None
 
     with sync_playwright() as pw:

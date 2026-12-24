@@ -47,7 +47,12 @@ def discover_provider_plugins() -> tuple[ProviderPlugin, ...]:
     if _initialized:
         return tuple(p.provider for p in get_all_plugins() if p.provider is not None)
 
-    # Fallback: registry not yet initialized, scan entry points directly
+    # Fallback: registry not yet initialized, scan entry points directly.
+    # The scan imports every provider package, so honour the off switch first.
+    from ..config import get_config
+
+    if get_config().plugins_disabled():
+        return ()
     return _discover_provider_plugins_raw()
 
 

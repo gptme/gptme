@@ -536,6 +536,7 @@ def _anthropic_response(model: Any):
     from anthropic.types import TextBlock
 
     ns = SimpleNamespace(
+        stop_reason="end_turn",
         content=[TextBlock(type="text", text="ok")],
         usage=SimpleNamespace(
             input_tokens=10,

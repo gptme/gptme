@@ -457,7 +457,34 @@ test.describe('Tool Confirmation Flow (InlineToolConfirmation)', () => {
   });
 });
 
-test('native shell preview preserves heredocs, wraps long lines, and exposes raw arguments', async ({
+test('native save path exposes invisible Unicode characters in the confirmation card', async ({
+  page,
+}) => {
+  // Synthetic tool_pending payload; no file is written and Execute is never clicked.
+  const path = `/tmp/${'long-directory/'.repeat(8)}notes\u{e0068}\ufe0f\u180e\ufff9\n\u202e.txt`;
+  const escaped = `/tmp/${'long-directory/'.repeat(8)}notes\\u{e0068}\\u{fe0f}\\u{180e}\\u{fff9}\\n\\u{202e}.txt`;
+  await setupMocks(page, CONV_ID, {
+    tool: 'save',
+    args: null,
+    content: 'Synthetic preview only; no file will be written.',
+    kwargs: { path, content: 'Synthetic preview only; no file will be written.' },
+  });
+  await page.goto(`/chat/${CONV_ID}`);
+  await expect(page.getByRole('heading', { name: /Run save/ })).toBeVisible({
+    timeout: TOOL_CONFIRM_TIMEOUT,
+  });
+  const argumentsPreview = page
+    .getByText('Arguments:', { exact: true })
+    .locator('..')
+    .locator('pre');
+  await expect(argumentsPreview).toHaveText(escaped);
+  await expect(argumentsPreview).toHaveCSS('white-space', 'pre-wrap');
+  if (process.env.TOOL_PATH_SCREENSHOT) {
+    await page.screenshot({ path: process.env.TOOL_PATH_SCREENSHOT, fullPage: true });
+  }
+});
+
+test('native shell preview preserves heredocs, wraps long lines, and omits redundant raw arguments', async ({
   page,
 }) => {
   const command = "cat <<'EOF'\n" + 'long single line; '.repeat(60) + '\nEOF\nprintf done';
@@ -482,8 +509,8 @@ test('native shell preview preserves heredocs, wraps long lines, and exposes raw
   await expect(preview.locator('pre').first()).toHaveCSS('white-space', 'pre');
   await preview.getByRole('checkbox', { name: 'Wrap lines' }).check();
   await expect(preview.locator('pre').first()).toHaveCSS('white-space', 'pre-wrap');
-  await preview.getByRole('button', { name: 'Raw arguments', exact: true }).click();
-  await expect(preview.locator('[data-raw-arguments] pre')).toBeVisible();
+  // command and background are both shown, so Raw arguments would repeat them (#6582).
+  await expect(preview.getByRole('button', { name: 'Raw arguments', exact: true })).toHaveCount(0);
   let approvals = 0;
   await page.route(`**/api/v2/conversations/${CONV_ID}/tool/confirm`, (route) => {
     approvals += 1;
@@ -588,7 +615,6 @@ for (const theme of ['light', 'dark']) {
       }
       for (const preview of await previews.all()) {
         await preview.hover();
-        await preview.getByRole('button', { name: 'Raw arguments', exact: true }).click();
         await expect(preview.locator('code .hljs-string').first()).toBeVisible();
         const samples = await preview.locator('code, code span').evaluateAll((nodes) => {
           const luminance = (color: string) => {

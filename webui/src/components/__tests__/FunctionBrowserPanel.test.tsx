@@ -1,5 +1,6 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { FunctionBrowserPanel } from '../FunctionBrowserPanel';
+import { PanelActiveContext } from '@/contexts/PanelActiveContext';
 import { useToolsApi } from '@/utils/toolsApi';
 import { serverRegistry$ } from '@/stores/servers';
 import type { ConversationToolsResponse, Tool } from '@/types/tool';
@@ -339,4 +340,48 @@ it('bounds polling to one in-flight request instead of continually aborting slow
   expect(signal.aborted).toBe(false);
   unmount();
   expect(signal.aborted).toBe(true);
+});
+
+it('does not refetch on window focus or online while the panel is hidden, and reloads on return', async () => {
+  const view = (active: boolean) => (
+    <PanelActiveContext.Provider value={active}>
+      <FunctionBrowserPanel conversationId="conv-1" />
+    </PanelActiveContext.Provider>
+  );
+  const { rerender } = render(view(true));
+  await act(async () => {});
+  expect(mockFetch).toHaveBeenCalledTimes(1);
+
+  rerender(view(false));
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('online'));
+  });
+  expect(mockFetch).toHaveBeenCalledTimes(1);
+
+  rerender(view(true));
+  await act(async () => {});
+  expect(mockFetch).toHaveBeenCalledTimes(2);
+});
+
+it('does not abort a slow in-flight request when the panel is reactivated', async () => {
+  const slow = deferred<Response>();
+  mockFetch.mockReset();
+  mockFetch.mockReturnValueOnce(slow.promise);
+  const view = (active: boolean) => (
+    <PanelActiveContext.Provider value={active}>
+      <FunctionBrowserPanel conversationId="conv-1" />
+    </PanelActiveContext.Provider>
+  );
+  const { rerender } = render(view(true));
+  await act(async () => {});
+  expect(mockFetch).toHaveBeenCalledTimes(1);
+
+  rerender(view(false));
+  rerender(view(true));
+  await act(async () => {});
+  expect(mockFetch).toHaveBeenCalledTimes(1);
+  expect((mockFetch.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(false);
+
+  await act(async () => slow.resolve(response(snapshot())));
 });

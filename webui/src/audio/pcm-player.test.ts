@@ -136,6 +136,19 @@ describe('PCMPlayer', () => {
     expect(third.startTime).toBeCloseTo(1.01, 5);
   });
 
+  it('schedules an 8 kHz cue between speech chunks without changing the speech rate', () => {
+    const player = new PCMPlayer(24000);
+
+    player.feed(new ArrayBuffer(2400 * 2));
+    player.feed(new ArrayBuffer(1600 * 2), 8000);
+    player.feed(new ArrayBuffer(2400 * 2));
+
+    const { buffers, sources } = contexts[0];
+    expect(buffers.map((b) => b.sampleRate)).toEqual([24000, 8000, 24000]);
+    expect(sources[1].startTime).toBeCloseTo(1.11, 5);
+    expect(sources[2].startTime).toBeCloseTo(1.31, 5);
+  });
+
   it('onended splices the source out so reset does not stop it again', () => {
     const player = new PCMPlayer(24000);
 

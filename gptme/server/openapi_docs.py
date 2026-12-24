@@ -454,6 +454,14 @@ class UserSettingsResponse(BaseModel):
             "(`env`, `config.local.toml`, `config.toml`, or `oauth`)."
         ),
     )
+    llm_proxy_configured: bool = Field(
+        False,
+        description=(
+            "True when model calls go through a hosted LLM proxy "
+            "(`LLM_PROXY_URL` and `LLM_PROXY_API_KEY` set), as on managed "
+            "gptme.ai instances. Provider API keys are then platform-managed."
+        ),
+    )
     default_model: str | None = Field(
         None,
         description="Fully qualified default model from config, or null if unset",
@@ -846,6 +854,13 @@ class ConversationConfigResponse(BaseModel):
     """A conversation's stored chat config (``[chat]``, ``[env]``, ``[mcp]``)."""
 
     chat: ChatConfig = Field(..., description="Chat settings")
+    degraded: bool = Field(
+        False,
+        description="Recovered defaults are read-only until config.toml is repaired",
+    )
+    degraded_reason: str | None = Field(
+        None, description="Recovery instructions for degraded config"
+    )
     env: dict[str, str] | None = Field(None, description="Environment overrides")
     mcp: dict[str, Any] | None = Field(None, description="MCP server configuration")
     inherited_mcp: dict[str, Any] | None = Field(
@@ -853,6 +868,12 @@ class ConversationConfigResponse(BaseModel):
         description=(
             "Read-only user/project MCP state (switches and server names), set "
             "when the conversation has no `mcp` of its own"
+        ),
+    )
+    workspace_path: str = Field(
+        ...,
+        description=(
+            "Read-only absolute workspace path (`chat.workspace` may start with `~`)"
         ),
     )
 

@@ -4,6 +4,7 @@ import os
 import shutil
 import struct
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 from platformdirs import user_config_dir, user_data_dir, user_state_dir
@@ -11,6 +12,7 @@ from platformdirs import user_config_dir, user_data_dir, user_state_dir
 from .util.git_cmd import GIT_CMD
 
 logger = logging.getLogger(__name__)
+_warned_claude_config_dirs: set[str] = set()
 
 
 def _get_env_path(var: str) -> str | None:
@@ -27,6 +29,57 @@ def _get_env_path(var: str) -> str | None:
     """
     stripped = os.environ.get(var, "").strip()
     return stripped or None
+
+
+def resolve_claude_config_dir(raw: str | None) -> Path | None:
+    """Validate a ``CLAUDE_CONFIG_DIR`` value: the expanded absolute path, or ``None``.
+
+    Padding is stripped and ``~`` expanded. An empty or whitespace-only value is
+    simply unset. A non-empty value that is unresolvable or relative is rejected
+    with a warning: a relative root would resolve against the launch directory
+    and scatter memory under whichever cwd gptme happened to start in. Every
+    reader of the variable goes through here so they agree on the root.
+    """
+    value = (raw or "").strip()
+    if not value:
+        return None
+    try:
+        path = Path(value).expanduser()
+    except RuntimeError:  # ``~user`` that does not exist
+        path = None
+    if path is not None and path.is_absolute():
+        return path
+    if value not in _warned_claude_config_dirs:
+        _warned_claude_config_dirs.add(value)
+        logger.warning(
+            "Ignoring CLAUDE_CONFIG_DIR=%r: it must be an absolute path (``~`` is "
+            "expanded). Claude Code memory and MCP import are disabled until it is "
+            "fixed or unset",
+            value,
+        )
+    return None
+
+
+def claude_config_dir_rejected(raw: str | None) -> bool:
+    """True when ``raw`` is a non-empty ``CLAUDE_CONFIG_DIR`` that was rejected.
+
+    The user pointed away from the default profile, so readers must not fall
+    back to ``~/.claude`` / ``~/.claude.json``: they disable the Claude Code
+    memory scope and the Claude Code import source instead.
+    """
+    return bool((raw or "").strip()) and resolve_claude_config_dir(raw) is None
+
+
+def _claude_config_dir() -> Path:
+    """Resolve Claude Code's config root: ``CLAUDE_CONFIG_DIR`` or ``~/.claude``.
+
+    A rejected non-empty value (see :func:`claude_config_dir_rejected`) still
+    yields ``~/.claude`` here; callers that must not read that profile check the
+    sentinel first.
+    """
+    return resolve_claude_config_dir(os.environ.get("CLAUDE_CONFIG_DIR")) or (
+        Path.home() / ".claude"
+    )
 
 
 def get_config_dir() -> Path:
@@ -347,7 +400,7 @@ def _cc_auto_memory_directory(config_dir: Path) -> Path | None:
     return None
 
 
-def get_cc_memory_dir(workspace: Path) -> Path:
+def get_cc_memory_dir(workspace: Path, *, env: Mapping[str, str] | None = None) -> Path:
     """Get the Claude Code memory directory for a given workspace.
 
     Claude Code stores per-project memories at:
@@ -371,6 +424,7 @@ def get_cc_memory_dir(workspace: Path) -> Path:
 
     Args:
         workspace: Absolute path to the workspace root
+        env: Environment containing CLAUDE_CONFIG_DIR; defaults to os.environ.
 
     Returns:
         Path to the CC memory directory (may not exist)
@@ -383,11 +437,9 @@ def get_cc_memory_dir(workspace: Path) -> Path:
         The collision risk is inherited from CC's design and cannot be resolved
         without diverging from CC's path formula.
     """
-    config_override = os.environ.get("CLAUDE_CONFIG_DIR")
-    config_dir = (
-        Path(config_override).expanduser()
-        if config_override
-        else Path.home() / ".claude"
+    env = os.environ if env is None else env
+    config_dir = resolve_claude_config_dir(env.get("CLAUDE_CONFIG_DIR")) or (
+        Path.home() / ".claude"
     )
     resolved = workspace.resolve()
     encoded = resolved
@@ -420,18 +472,30 @@ def _migrate_readline_history():
     """Migrate readline history from config dir to data dir."""
     old_path = get_config_dir() / "history"
     new_path = get_data_dir() / "history"
-    if old_path.exists() and not new_path.exists():
-        try:
-            logger.info(f"Migrating readline history: {old_path} -> {new_path}")
-            shutil.move(str(old_path), str(new_path))
-        except OSError as e:
-            logger.warning(f"Failed to migrate readline history: {e}")
+    try:
+        if not (old_path.exists() and not new_path.exists()):
+            return
+        logger.info(f"Migrating readline history: {old_path} -> {new_path}")
+        shutil.move(str(old_path), str(new_path))
+    except OSError as e:
+        logger.warning(f"Failed to migrate readline history: {e}")
 
 
 def _init_paths():
-    # create all paths
-    for path in [get_config_dir(), get_data_dir(), get_logs_dir()]:
-        path.mkdir(parents=True, exist_ok=True)
+    # Best effort: this runs at import time, so a read-only HOME (container with
+    # a read-only rootfs, locked-down CI) or an XDG_* variable pointing at a file
+    # must not make every command, even --version/--help, die with a traceback.
+    # Commands that really need a directory report the failure where they use it,
+    # and gptme-doctor reports it as a check result.
+    for getter in (get_config_dir, get_data_dir):
+        try:
+            getter().mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            logger.debug(f"Could not create {getter.__name__}(): {e}")
+    try:
+        get_logs_dir(create=False).mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        logger.debug(f"Could not create logs dir: {e}")
 
     _migrate_readline_history()
 

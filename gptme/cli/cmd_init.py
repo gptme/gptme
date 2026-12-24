@@ -414,13 +414,57 @@ typecheck:
     return target
 
 
+def _is_junction_stat(st: os.stat_result) -> bool:
+    return getattr(st, "st_reparse_tag", 0) == getattr(
+        stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003
+    )
+
+
+def _preflight_template_tree(src: Path, dst: Path) -> None:
+    """Raise the copy's predictable refusals before anything is replaced.
+
+    Walks the template with the same rules as :func:`_copy_template_entries`:
+    a junction at a destination path, or an existing directory where the
+    template has a file, is refused. Without this, an earlier entry could be
+    replaced before a later one is refused, leaving a half-applied template.
+    """
+    for entry in sorted(src.iterdir(), key=lambda p: p.name):
+        if entry.name == ".git":
+            continue
+        out = dst / entry.name
+        try:
+            out_stat = out.lstat()
+        except FileNotFoundError:
+            continue  # Nothing there yet, so nothing below can conflict.
+        if _is_junction_stat(out_stat):
+            raise click.ClickException(
+                f"Refusing to write through junction directory: {out}"
+            )
+        if entry.is_dir() and not entry.is_symlink():
+            if stat.S_ISDIR(out_stat.st_mode):
+                _preflight_template_tree(entry, out)
+            # A file or symlink in the way is swapped out whole; no conflict.
+        elif stat.S_ISDIR(out_stat.st_mode):
+            raise click.ClickException(
+                f"Refusing to replace existing directory with template file: {out}"
+            )
+
+
 def _copy_template_tree(src: Path, dst: Path) -> None:
     """Copy a cloned template into ``dst``, skipping ``.git``.
 
     Existing destination files are replaced rather than written through,
     so a symlink in the target is never followed. Junctions and replacing
-    existing directories with non-directory template entries are rejected.
+    existing directories with non-directory template entries are rejected,
+    and those refusals happen before any destination file is replaced.
     """
+    _create_directory(dst, target=dst.parent)
+    _preflight_template_tree(src, dst)
+    _copy_template_entries(src, dst)
+
+
+def _copy_template_entries(src: Path, dst: Path) -> None:
+    """Recursive worker for :func:`_copy_template_tree` (no preflight)."""
     _create_directory(dst, target=dst.parent)
     # A hard kill between moving an original aside and swapping in the new
     # subtree leaves the original only in a hidden copy folder. Point at it
@@ -440,15 +484,13 @@ def _copy_template_tree(src: Path, dst: Path) -> None:
             out_stat = out.lstat()
         except FileNotFoundError:
             out_stat = None
-        if out_stat is not None and getattr(out_stat, "st_reparse_tag", 0) == getattr(
-            stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003
-        ):
+        if out_stat is not None and _is_junction_stat(out_stat):
             raise click.ClickException(
                 f"Refusing to write through junction directory: {out}"
             )
         if entry.is_dir() and not entry.is_symlink():
             if out_stat is None or stat.S_ISDIR(out_stat.st_mode):
-                _copy_template_tree(entry, out)
+                _copy_template_entries(entry, out)
                 continue
             # A file or symlink is in the way. Build the subtree beside it and
             # only then swap it in, so a failed copy leaves the original file.
@@ -457,7 +499,7 @@ def _copy_template_tree(src: Path, dst: Path) -> None:
             installed = False
             try:
                 built = tmp_dir / "new"
-                _copy_template_tree(entry, built)
+                _copy_template_entries(entry, built)
                 os.replace(out, aside)
                 try:
                     os.replace(built, out)

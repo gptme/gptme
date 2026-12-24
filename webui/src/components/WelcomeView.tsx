@@ -30,6 +30,7 @@ import { isTauriEnvironment, invokeTauri } from '@/utils/tauri';
 import { formatUnknownError } from '@/utils/errors';
 import { useTauriServerStatus } from '@/hooks/useTauriServerStatus';
 import { conversationsQueryKey } from '@/hooks/useConversationsInfiniteQuery';
+import { generateConversationId } from '@/utils/conversationId';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { navigateTo } from '@/utils/navigation';
 import { composerDraftKey } from '@/utils/composerDraft';
@@ -206,7 +207,7 @@ export const WelcomeView = () => {
   // conversation with the composer's settings and open it. The call itself
   // lives in VoiceCallProvider, so it survives this navigation.
   const handleStartVoice = async (options: ChatOptions): Promise<string> => {
-    const conversationId = `chat-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    const conversationId = generateConversationId();
     await api.createConversation(conversationId, [], {
       chat: {
         model: options.model,

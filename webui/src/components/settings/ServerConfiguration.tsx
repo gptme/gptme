@@ -548,6 +548,10 @@ export const ServerConfiguration: FC = () => {
                 <Label htmlFor="edit-server-auth-token">User Token</Label>
                 <Input
                   id="edit-server-auth-token"
+                  type="password"
+                  // "off" is ignored on password fields; "new-password" stops the
+                  // browser autofilling a saved login password into the token.
+                  autoComplete="new-password"
                   value={formState.authToken}
                   onChange={(e) => setFormState((prev) => ({ ...prev, authToken: e.target.value }))}
                   placeholder="Your authentication token"

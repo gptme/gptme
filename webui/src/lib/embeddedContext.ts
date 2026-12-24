@@ -1,33 +1,35 @@
 import { z } from 'zod';
 
+const hrefSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (val) => {
+      // Allow relative paths (safe by definition)
+      if (
+        val.startsWith('/') ||
+        val.startsWith('./') ||
+        val.startsWith('../') ||
+        val.startsWith('#')
+      ) {
+        return true;
+      }
+      // For absolute URLs only allow http/https — blocks javascript: and other unsafe protocols
+      try {
+        const url = new URL(val);
+        return url.protocol === 'https:' || url.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    },
+    { message: 'href must use http/https protocol or be a relative path' }
+  );
+
 const embeddedLinkMenuItemSchema = z.object({
   kind: z.literal('link'),
   id: z.string().min(1),
   label: z.string().min(1),
-  href: z
-    .string()
-    .min(1)
-    .refine(
-      (val) => {
-        // Allow relative paths (safe by definition)
-        if (
-          val.startsWith('/') ||
-          val.startsWith('./') ||
-          val.startsWith('../') ||
-          val.startsWith('#')
-        ) {
-          return true;
-        }
-        // For absolute URLs only allow http/https — blocks javascript: and other unsafe protocols
-        try {
-          const url = new URL(val);
-          return url.protocol === 'https:' || url.protocol === 'http:';
-        } catch {
-          return false;
-        }
-      },
-      { message: 'href must use http/https protocol or be a relative path' }
-    ),
+  href: hrefSchema,
   section: z.string().min(1).optional(),
 });
 
@@ -45,10 +47,20 @@ export const embeddedMenuItemSchema = z.discriminatedUnion('kind', [
   embeddedActionMenuItemSchema,
 ]);
 
+// Who the host says is signed in. A bad field is dropped, never the menu items.
+const embeddedAccountSchema = z.object({
+  name: z.string().trim().min(1),
+  avatarUrl: hrefSchema.optional().catch(undefined),
+  /** Short text about real usage, e.g. remaining credits. Never a made-up quota. */
+  usageLabel: z.string().trim().min(1).max(40).optional().catch(undefined),
+  href: hrefSchema.optional().catch(undefined),
+});
+
 const embeddedContextMessageSchema = z.object({
   type: z.literal('gptme-host:embedded-context'),
   payload: z.object({
     menuItems: z.array(embeddedMenuItemSchema),
+    account: embeddedAccountSchema.optional().catch(undefined),
   }),
 });
 
@@ -71,6 +83,7 @@ export interface SeedPrompt {
 }
 
 export type EmbeddedMenuItem = z.infer<typeof embeddedMenuItemSchema>;
+export type EmbeddedAccount = z.infer<typeof embeddedAccountSchema>;
 
 export function getEmbeddedParentOrigin(referrer: string): string | null {
   if (!referrer) {
@@ -87,6 +100,31 @@ export function getEmbeddedParentOrigin(referrer: string): string | null {
 export function parseEmbeddedContextMessage(data: unknown): EmbeddedMenuItem[] | null {
   const parsed = embeddedContextMessageSchema.safeParse(data);
   return parsed.success ? parsed.data.payload.menuItems : null;
+}
+
+/** A host's relative path points at the host, which need not be where this app is served. */
+function resolveAgainstHost(value: string | undefined, hostOrigin: string): string | undefined {
+  // `./x` and `#x` are relative to the host's page, which an origin doesn't tell us.
+  if (value === undefined || !/^(\/|https?:)/i.test(value)) return undefined;
+  try {
+    // An absolute URL needs no base, and a base that doesn't parse (an opaque "null"
+    // origin) would make the URL constructor throw even for it.
+    return (/^https?:/i.test(value) ? new URL(value) : new URL(value, hostOrigin)).href;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The account from an embedded-context message; null when it carries none. */
+export function parseEmbeddedAccount(data: unknown, hostOrigin: string): EmbeddedAccount | null {
+  const parsed = embeddedContextMessageSchema.safeParse(data);
+  const account = parsed.success && parsed.data.payload.account;
+  if (!account) return null;
+  return {
+    ...account,
+    avatarUrl: resolveAgainstHost(account.avatarUrl, hostOrigin),
+    href: resolveAgainstHost(account.href, hostOrigin),
+  };
 }
 
 export function parseSeedPromptMessage(data: unknown): SeedPrompt | null {

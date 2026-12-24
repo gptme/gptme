@@ -293,3 +293,20 @@ def test_workspace_glob_pattern_uses_posix_separators(
 ) -> None:
     """Include globs in gptme.toml use '/'; Windows str(Path) uses '\\'."""
     assert _workspace_glob_pattern(pattern) == expected
+
+
+def test_context_files_reads_legacy_encoded_gptme_toml(tmp_path: Path):
+    """A gptme.toml written in the platform code page must not crash the command.
+
+    The project-config loader accepts such a file through _read_config_text, so
+    the doctor passes; this command read strict utf-8-sig and raised instead.
+    """
+    (tmp_path / "gptme.toml").write_bytes(
+        b'# caf\xe9 settings\nprompt = "x"\nfiles = ["README.md"]\n'
+    )
+    (tmp_path / "README.md").write_text("hello from readme\n")
+    result = CliRunner().invoke(
+        main, ["context", "files", "--config", str(tmp_path / "gptme.toml")]
+    )
+    assert result.exit_code == 0, result.output + result.stderr
+    assert "## FILE: README.md" in result.output

@@ -46,6 +46,7 @@ from .oauth import (
     build_oauth_provider,
     close_oauth_provider,
     has_authorization_header,
+    static_oauth_client,
 )
 
 # Type alias for elicitation callback
@@ -109,11 +110,24 @@ async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
     return result.model_copy(update={"tools": tools, "nextCursor": None})
 
 
+class MCPErrorText(str):
+    """Text of a result the server marked ``isError``, readable as plain ``str``."""
+
+    __slots__ = ()
+
+
 class MCPInterruptedError(Exception):
     """Raised when an MCP operation is interrupted by the user.
 
     This is a regular Exception (not BaseException) so it doesn't trigger
     aggressive cleanup that would terminate the MCP server process.
+    """
+
+
+class MCPNotConnectedError(RuntimeError):
+    """No request was sent: the client has no live session, or is closing.
+
+    Safe to retry against a reconnected client, unlike a failure mid-call.
     """
 
 
@@ -251,6 +265,10 @@ def _is_connection_error(error: Exception) -> bool:
     """Check if error indicates MCP connection failure"""
     if isinstance(error, MCPToolCallError):
         return False
+    # Raised before any request is sent, e.g. while a sibling call is
+    # restarting this server, so reconnecting and retrying is safe.
+    if isinstance(error, MCPNotConnectedError):
+        return True
     # A closed or broken transport stream: str() of these is empty.
     if isinstance(
         error,
@@ -409,6 +427,8 @@ def _describe_oauth_error(error: Exception) -> str:
         return f"MCP OAuth token request failed: {error}"
     if isinstance(error, OAuthFlowError):
         return f"MCP OAuth failed: {error}"
+    if isinstance(error, OSError):
+        return f"MCP OAuth could not use its token file: {error}"
     return str(error)
 
 
@@ -611,6 +631,15 @@ class _StdioServerErrlog:
                 )
             return None
 
+    @staticmethod
+    def _close_log(out: BinaryIO) -> None:
+        # Buffered close can fail while flushing but still close the file.
+        # Reopening and draining the pipe must continue regardless.
+        try:
+            out.close()
+        except OSError:
+            logger.debug("MCP stderr log close failed", exc_info=True)
+
     def _pump(self) -> None:
         out = self._open()
         try:
@@ -641,20 +670,20 @@ class _StdioServerErrlog:
                         continue
                 try:
                     if self._stale(out):
-                        out.close()
+                        self._close_log(out)
                         out = self._open()
                         if out is None:
                             continue
                     out.write(chunk)
                     out.flush()
                     if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
-                        out.close()
+                        self._close_log(out)
                         out = self._open()
                 except OSError:
                     logger.debug("MCP stderr log write failed", exc_info=True)
         finally:
             if out is not None:
-                out.close()
+                self._close_log(out)
             self._reader.close()
 
 
@@ -742,7 +771,7 @@ class MCPClient:
         with self._op_lock:
             if self._closing.is_set() or self.loop.is_closed():
                 coro.close()
-                raise RuntimeError("MCP client is closed")
+                raise MCPNotConnectedError("MCP client is closed")
             self._operation = coro
             try:
                 logger.debug(f"_run_async start - Loop ID: {id(self.loop)}")
@@ -1170,7 +1199,11 @@ class MCPClient:
             auth = None
             if not has_authorization_header(server.headers):
                 try:
-                    handler = build_oauth_provider(server_name, server.url)
+                    handler = build_oauth_provider(
+                        server_name,
+                        server.url,
+                        static_client=static_oauth_client(server),
+                    )
                 except OSError as e:
                     raise RuntimeError(
                         f"{server_name}: cannot start the MCP OAuth flow: {e}"
@@ -1353,7 +1386,7 @@ class MCPClient:
                 should treat this as a transient error and surface it to the user.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
         # A known-dead transport needs replacement, not another request. Let
         # the adapter reconnect even if the uncertain call opened the breaker.
         if self._tool_transport_failed:
@@ -1396,7 +1429,7 @@ class MCPClient:
                 output = str(result)
             # a server-reported failure is an error message like any other
             if result.isError:
-                return scrub_error(output, self._server_name)
+                return MCPErrorText(scrub_error(output, self._server_name))
             return output
 
         # Wrap the synchronous _run_async call with the circuit breaker so that
@@ -1421,7 +1454,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _list_resources():
             session = self.session
@@ -1447,7 +1480,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _read_resource():
             session = self.session
@@ -1474,7 +1507,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _list_templates():
             session = self.session
@@ -1499,7 +1532,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _list_prompts():
             session = self.session
@@ -1528,7 +1561,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _get_prompt():
             session = self.session

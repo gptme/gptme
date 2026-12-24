@@ -4,6 +4,7 @@ Extracted from api_v2_sessions.py to separate data definitions from
 execution logic and Flask route handlers.
 """
 
+import hashlib
 import logging
 import sys
 import threading
@@ -96,9 +97,13 @@ class ToolExecution:
     # start one.
     step_seq: int | None = None
     # Why this tool needs no manual confirmation: "turn" (request flag or
-    # count grant) or "session_policy" (the saved conversation policy, which
-    # an explicit revocation withdraws while the tool has not started).
+    # count grant), "session_policy" (the saved conversation policy, which
+    # an explicit revocation withdraws while the tool has not started) or
+    # "risk_class" (see risk_approval, rechecked before a queued tool runs).
     approval_source: str | None = None
+    # Set with approval_source "risk_class", for clients to show.
+    risk_class: str | None = None
+    approval_reason: str | None = None
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -127,6 +132,8 @@ class ToolExecution:
             "tooluse": tooluse,
             "auto_confirm": self.auto_confirm,
             "approval_source": self.approval_source,
+            "risk_class": self.risk_class,
+            "approval_reason": self.approval_reason,
         }
 
 
@@ -181,6 +188,12 @@ class ConversationSession(BaseSession):
     # user-authorized generation chain is successfully dispatched. Tells tool
     # workers not to continue the agent loop after their current tool completes.
     interrupted: bool = False
+    # Set on every session by a user stop, idle or not, and cleared on every
+    # session when a new turn is reserved (step, rerun, tool confirm, A2A or
+    # watch wake). Unlike ``interrupted``, step start does not reset it, so a
+    # stop on an idle session still blocks a later background-shell completion
+    # or peer wake from restarting the conversation (#5617).
+    shell_wake_stopped: bool = False
     last_error: str | None = None
     events: list[EventType] = field(default_factory=list)
     _events_offset: int = 0  # number of events trimmed from front of list
@@ -392,6 +405,25 @@ class ConversationSession(BaseSession):
             )
 
 
+_ConfigSig = tuple[int, int, int, int, str]
+
+
+def _config_toml_stat(logdir: Path) -> _ConfigSig | None:
+    """Return a change signature for ``logdir/config.toml``, or None.
+
+    Stat fields alone miss an in-place same-size rewrite that lands inside the
+    filesystem's timestamp granularity, so the file's content digest is part of
+    the signature. A conversation config is a few hundred bytes.
+    """
+    path = logdir / "config.toml"
+    try:
+        st = path.stat()
+        digest = hashlib.blake2b(path.read_bytes(), digest_size=8).hexdigest()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, digest)
+
+
 class SessionManager:
     """Manages conversation sessions.
 
@@ -422,11 +454,63 @@ class SessionManager:
     # watch-wake threads can resolve a model without Flask request context
     # or the notifying thread's ContextVar.
     _server_default_model_full: str | None = None
+    # Conversations whose last event wake deferred because config.toml was
+    # degraded/unreadable, mapped to that file's stat signature so the
+    # background monitor retries once config.toml changes on disk.
+    _degraded_event_wake_stats: dict[str, _ConfigSig | None] = {}
+    # Post-repair retry polls spent per conversation. The marker outlives the
+    # first retry for a few polls: the failing caller records it *before* it
+    # queues its event, so a repair landing in that gap would otherwise find
+    # an empty queue and drop the marker the late event needed.
+    _repaired_wake_polls: dict[str, int] = {}
+    _REPAIRED_WAKE_MAX_POLLS = 5
+    # Serializes retry_deferred_watch_wakes per conversation: concurrent
+    # callers (step end, config PATCH, the peer-wake monitor) would otherwise
+    # interleave take/requeue and deliver subagent completions out of order.
+    # Kept for the process lifetime like _conversation_locks: eviction must not
+    # replace a lock a retry still holds, or two retries run side by side.
+    _retry_wake_locks: dict[str, threading.RLock] = {}
 
     @classmethod
     def set_server_default_model(cls, model: str | None) -> None:
         """Record the process-wide server default model for watch-wake."""
         cls._server_default_model_full = model
+
+    @classmethod
+    def release_shell_wake_hold(
+        cls, conversation_id: str
+    ) -> list[tuple["ConversationSession", bool]]:
+        """Clear the idle-stop shell-wake hold on every session (#5617).
+
+        A stop sets the hold conversation-wide and shell wakes are keyed on the
+        job's origin session, so a resume from any tab must release it on all
+        of them. Caller holds ``conversation_lock``. Returns the previous
+        values so a failed dispatch can restore them.
+        """
+        previous = []
+        for sess in cls.get_sessions_for_conversation(conversation_id):
+            previous.append((sess, sess.shell_wake_stopped))
+            sess.shell_wake_stopped = False
+        return previous
+
+    @classmethod
+    def clear_interrupted(
+        cls, conversation_id: str
+    ) -> list[tuple["ConversationSession", bool]]:
+        """Clear the stale interrupt marker on every session (#6179).
+
+        ``/interrupt`` sets ``interrupted`` on the generating session, but a
+        resume from any tab is a conversation-wide decision.  Leaving the
+        sibling marker set makes a later peer wake refuse to dispatch when it
+        happens to pick that session as the most recently active one.  Caller
+        holds ``conversation_lock``.  Returns the previous values so a failed
+        dispatch can restore them.
+        """
+        previous = []
+        for sess in cls.get_sessions_for_conversation(conversation_id):
+            previous.append((sess, sess.interrupted))
+            sess.interrupted = False
+        return previous
 
     @classmethod
     def conversation_lock(cls, conversation_id: str) -> threading.RLock:
@@ -833,11 +917,26 @@ class SessionManager:
                     return False
                 # An explicit stop suppresses shell wakes, without changing
                 # the separate watch and subagent completion policy.
-                if shell_session_id is not None and session.interrupted:
+                if shell_session_id is not None and (
+                    session.interrupted or session.shell_wake_stopped
+                ):
                     return False
-                config = ChatConfig.load_or_create(
-                    get_logs_dir() / conversation_id, ChatConfig()
-                )
+                conv_logdir = get_logs_dir() / conversation_id
+                # Stat before loading: a repair that lands between the two
+                # then differs from the recorded signature and is retried.
+                config_stat = _config_toml_stat(conv_logdir)
+                config = ChatConfig.load_or_create(conv_logdir)
+                # Recovery defaults (degraded or unreadable config.toml) cannot
+                # run a step; defer before draining queued progress or mutating
+                # the log so events deliver once config.toml is repaired.
+                if config._degraded is True or config._logdir is None:
+                    with cls._lock:
+                        cls._degraded_event_wake_stats[conversation_id] = config_stat
+                        cls._repaired_wake_polls.pop(conversation_id, None)
+                    return False
+                with cls._lock:
+                    cls._degraded_event_wake_stats.pop(conversation_id, None)
+                    cls._repaired_wake_polls.pop(conversation_id, None)
                 if config.watch_autowake is False:
                     return False
                 model = _resolve_watch_wake_model(config.model)
@@ -878,7 +977,15 @@ class SessionManager:
                 session.generating = True
                 session.generating_branch = branch
                 session.generating_since = datetime.now(tz=timezone.utc)
-                session.interrupted = False
+                if shell_session_id is None:
+                    cls.clear_interrupted(conversation_id)
+                else:
+                    # Shell wakes are origin-scoped: a sibling's stop still
+                    # suppresses that sibling's own job completions.
+                    session.interrupted = False
+                # A watch wake restarts the conversation, so jobs launched by
+                # the resumed turn must be able to wake it again.
+                cls.release_shell_wake_hold(conversation_id)
         return cls._dispatch_reserved_step(
             conversation_id,
             session,
@@ -892,9 +999,19 @@ class SessionManager:
     @classmethod
     def retry_deferred_watch_wakes(cls, conversation_id: str) -> None:
         """Wake once if a completion or watch event arrived while busy."""
+        with cls._lock:
+            retry_lock = cls._retry_wake_locks.setdefault(
+                conversation_id, threading.RLock()
+            )
+        with retry_lock:
+            cls._retry_deferred_watch_wakes_locked(conversation_id)
+
+    @classmethod
+    def _retry_deferred_watch_wakes_locked(cls, conversation_id: str) -> None:
         from ..dirs import get_logs_dir
         from ..tools.subagent.hooks import (
             _completion_message,
+            _play_completion_cue,
             take_queued_completions,
         )
         from ..tools.subagent.types import _completion_queue
@@ -933,7 +1050,10 @@ class SessionManager:
                 requeue_watch_event(
                     logdir, watch_id, text, branch=branch, status=status
                 )
-        queued = take_queued_completions(logdir)
+        if len(failed_branches) < len(by_branch):
+            return
+        # Only one result can be accepted here. Requeued items stay silent.
+        queued = take_queued_completions(logdir, play_cues=False)
         if not queued:
             # Background shell jobs that finished while busy stay queued for
             # STEP_PRE; retry their idle wake now. Subagent completions keep
@@ -956,13 +1076,63 @@ class SessionManager:
         for agent_id, status, summary, parent_branch in rest:
             _completion_queue.put((logdir, agent_id, status, summary, parent_branch))
         agent_id, status, summary, parent_branch = first
-        delivered = cls.request_watch_wake(
-            conversation_id,
-            _completion_message(agent_id, status, summary),
-            branch=parent_branch,
-        )
-        if not delivered:
-            _completion_queue.put((logdir, agent_id, status, summary, parent_branch))
+        delivered = False
+        try:
+            delivered = cls.request_watch_wake(
+                conversation_id,
+                _completion_message(agent_id, status, summary),
+                branch=parent_branch,
+            )
+        finally:
+            if delivered:
+                _play_completion_cue(status)
+            else:
+                with _completion_queue.mutex:
+                    _completion_queue.queue.appendleft((logdir, *first))
+                    _completion_queue.not_empty.notify()
+
+    @classmethod
+    def retry_repaired_config_wakes(cls) -> None:
+        """Retry deferred event wakes once a degraded config.toml changes on disk."""
+        from ..dirs import get_logs_dir
+
+        with cls._lock:
+            candidates = [
+                (cid, stat)
+                for cid, stat in cls._degraded_event_wake_stats.items()
+                if cid in cls._conversation_sessions
+            ]
+        if not candidates:
+            return
+        logs_dir = get_logs_dir()
+        for conversation_id, prev_stat in candidates:
+            if _config_toml_stat(logs_dir / conversation_id) == prev_stat:
+                continue
+            try:
+                cls.retry_deferred_watch_wakes(conversation_id)
+            except Exception:
+                logger.warning(
+                    "Could not retry deferred wakes after config change for %s",
+                    conversation_id,
+                    exc_info=True,
+                )
+            with cls._lock:
+                # A wake that got past the config check already cleared the
+                # marker. Otherwise keep it for a few more polls, so an event
+                # queued just after this retry (or one whose retry raised) is
+                # still picked up, then drop it.
+                if (
+                    conversation_id not in cls._degraded_event_wake_stats
+                    or cls._degraded_event_wake_stats[conversation_id] != prev_stat
+                ):
+                    cls._repaired_wake_polls.pop(conversation_id, None)
+                    continue
+                polls = cls._repaired_wake_polls.get(conversation_id, 0) + 1
+                if polls >= cls._REPAIRED_WAKE_MAX_POLLS:
+                    cls._degraded_event_wake_stats.pop(conversation_id, None)
+                    cls._repaired_wake_polls.pop(conversation_id, None)
+                else:
+                    cls._repaired_wake_polls[conversation_id] = polls
 
     @classmethod
     def request_peer_wake(cls, conversation_id: str, *, branch: str = "main") -> bool:
@@ -1004,9 +1174,21 @@ class SessionManager:
                 # in-process and deliver the same input again on the next ACP step.
                 # ACP ownership is per conversation: a newer plain observer
                 # (e.g. a web UI tab) does not release it.
-                if session.interrupted or any(item.use_acp for item in sessions):
+                # An idle stop sets only the shell-wake hold, so check it too.
+                # The hold is conversation-wide (release clears every session),
+                # so a tab opened after the stop must not lift it.
+                if (
+                    session.interrupted
+                    or any(item.shell_wake_stopped for item in sessions)
+                    or any(item.use_acp for item in sessions)
+                ):
                     return False
-                config = ChatConfig.load_or_create(logdir, ChatConfig())
+                config = ChatConfig.load_or_create(logdir)
+                # Recovery defaults (degraded or unreadable config.toml) cannot
+                # run a step; defer before draining prompt-queue.jsonl so peer
+                # inputs stay intact until config.toml is repaired.
+                if config._degraded is True or config._logdir is None:
+                    return False
                 # Same autowake policy as watch wake and the TUI: an explicit
                 # opt-out disables automatic peer wakes too.
                 if config.watch_autowake is False:
@@ -1325,6 +1507,8 @@ class SessionManager:
             if conversation_id in cls._active_commands:
                 return
             cls._pending_continuations.pop(conversation_id, None)
+            cls._degraded_event_wake_stats.pop(conversation_id, None)
+            cls._repaired_wake_polls.pop(conversation_id, None)
             from .session_cwd import clear_cwd
 
             clear_cwd(conversation_id)

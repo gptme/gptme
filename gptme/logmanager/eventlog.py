@@ -152,7 +152,8 @@ def sync_events(logdir: Path) -> None:
     with _event_log_lock(logdir):
         path = _event_log_path(logdir)
         if path.exists():
-            with path.open("rb") as file:
+            # Windows requires a writable handle for fsync.
+            with path.open("r+b" if os.name == "nt" else "rb") as file:
                 os.fsync(file.fileno())
 
 

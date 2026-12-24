@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import re
 import shlex
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Sequence
+    from collections.abc import Callable, Collection
 
     from ..config.models import MCPServerConfig
 
@@ -447,6 +448,9 @@ def _reason(command: str, args: Sequence[str], depth: int = 0) -> str | None:
     cmd = re.sub(r"\.(exe|cmd|bat)$", "", base.lower())
     if depth > 3:
         return _WRAPPED
+    if isinstance(args, str) or not isinstance(args, Sequence):
+        # Hand-edited TOML can set args to a scalar/table, not a string array.
+        return _UNSUPPORTED if cmd in _LAUNCHERS else None
     if any(not isinstance(arg, str) for arg in args):
         # Hand-edited TOML can nest lists; never crash the whole MCP category.
         return _UNSUPPORTED if cmd in _LAUNCHERS else None

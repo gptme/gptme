@@ -1,84 +1,15 @@
-"""openai reads ``sys.modules["httpx2"]`` without waiting for an in-flight import.
+"""``settle_httpx2_import`` keeps httpx2 imported before the OpenAI SDK runs.
 
-If another thread is still importing httpx2, the SDK sees a partially
-initialized module and fails with ``has no attribute 'Client'``. gptme settles
-the import before handing control to the SDK.
-
-The scripts below hold the httpx2 import open mid-body with a meta-path hook,
-so the race window is forced rather than left to thread scheduling.
+openai 2.x read ``sys.modules["httpx2"]`` without waiting for an in-flight
+import. openai 3 imports httpx2 at the top of ``openai._httpx2``, so the SDK
+itself now blocks on the import lock and the partial-module read cannot be
+reproduced. The settle call stays as a cheap guard; these tests cover its
+contract and that every entry point calls it first.
 """
 
-import subprocess
 import sys
-from pathlib import Path
 
 import pytest
-
-ROOT = Path(__file__).resolve().parent.parent
-
-HELD_IMPORT = """
-import importlib.util, sys, threading
-import openai._httpx2 as h
-from gptme.llm.llm_openai import settle_httpx2_import
-assert "httpx2" not in sys.modules
-entered, release = threading.Event(), threading.Event()
-
-class HoldHttpx2:
-    def find_spec(self, name, path=None, target=None):
-        if name != "httpx2":
-            return None
-        sys.meta_path.remove(self)
-        spec = importlib.util.find_spec("httpx2")
-        run = spec.loader.exec_module
-        def held(module):
-            entered.set()
-            release.wait()
-            run(module)
-        spec.loader.exec_module = held
-        return spec
-
-sys.meta_path.insert(0, HoldHttpx2())
-importer = threading.Thread(target=lambda: __import__("httpx2"))
-importer.start()
-entered.wait()
-assert "httpx2" in sys.modules  # inserted, body not yet run
-"""
-
-
-def _run(body: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "-c", HELD_IMPORT + body],
-        capture_output=True,
-        text=True,
-        cwd=ROOT,
-        check=False,
-        timeout=60,
-    )
-
-
-def test_unsettled_read_hits_partial_module() -> None:
-    """Control: an SDK read during the held import sees the partial module."""
-    pytest.importorskip("httpx2")
-    proc = _run(
-        "try:\n"
-        "    h.is_httpx2_sync_client(object())\n"
-        "finally:\n"
-        "    release.set()\n"
-        "    importer.join()\n"
-    )
-    assert proc.returncode != 0
-    assert "partially initialized module 'httpx2'" in proc.stderr
-
-
-def test_settled_httpx2_import_is_complete() -> None:
-    pytest.importorskip("httpx2")
-    proc = _run(
-        "threading.Timer(0.2, release.set).start()\n"
-        "settle_httpx2_import()\n"
-        "assert not h.is_httpx2_sync_client(object())\n"
-        "importer.join()\n"
-    )
-    assert proc.returncode == 0, proc.stderr[-800:]
 
 
 @pytest.mark.parametrize("installed", [True, False])

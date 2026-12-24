@@ -51,6 +51,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import requests
 
+from ..credentials import get_credentials_dir
 from ..message import Message, MessageMetadata
 from ..telemetry import record_llm_request
 from ..util.file_write import write_private_text
@@ -63,7 +64,7 @@ from .openai_responses import (
 )
 from .responses_phase import ResponsesPhaseCapture
 from .retry_abort import backoff_wait, current_generation
-from .retry_policy import retry_delay_for_error
+from .retry_policy import is_quota_exhausted, retry_delay_for_error
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +92,7 @@ CODEX_INSTRUCTIONS_MAX_CHARS = 1_048_576
 
 def _get_token_storage_path() -> Path:
     """Get path to store OAuth tokens."""
-    config_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    token_dir = config_dir / "gptme" / "oauth"
+    token_dir = get_credentials_dir() / "oauth"
     token_dir.mkdir(parents=True, exist_ok=True)
     return token_dir / "openai_subscription.json"
 
@@ -218,13 +218,26 @@ class _OAuthCallbackHandler(http.server.BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         params = parse_qs(parsed.query)
 
-        # Validate state parameter to prevent CSRF attacks
+        # Browsers also ask for /favicon.ico and similar; only the callback path counts.
+        if parsed.path != OAUTH_CALLBACK_PATH:
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        # Validate the state parameter (CSRF protection). A mismatch is rejected
+        # but doesn't end the flow: it's usually a tab left over from an earlier
+        # attempt, and the real callback may still arrive.
         received_state = params.get("state", [None])[0]
         if received_state != _OAuthCallbackHandler.expected_state:
-            _OAuthCallbackHandler.error = (
-                "Invalid state parameter (possible CSRF attack)"
+            print(
+                "   Ignored a sign-in callback from a different attempt "
+                "(state mismatch). Use the URL printed most recently.",
+                flush=True,
             )
-            self._send_error_response("Security error: Invalid state parameter")
+            self._send_error_response(
+                "This sign-in link belongs to a different attempt. "
+                "Use the URL printed most recently in your terminal."
+            )
             return
 
         if "code" in params:
@@ -494,6 +507,19 @@ def get_auth(timeout: float | tuple[float, float] = 30) -> SubscriptionAuth:
                 last_refresh_error = e
 
     if last_refresh_error is not None:
+        # A transport error from the OAuth endpoint is transient, like any other
+        # provider connection failure. Re-raise it unchanged so reply() tags it
+        # as a provider error, retries it, and lets an interactive session
+        # continue; wrapping it in a bare ValueError would end the session.
+        # Non-transport failures (invalid refresh token, malformed response)
+        # stay non-retryable below.
+        if isinstance(last_refresh_error, (requests.ConnectionError, requests.Timeout)):
+            last_refresh_error.add_note(
+                "OpenAI subscription token refresh failed. "
+                "If this persists, re-authenticate with: "
+                "gptme auth openai-subscription"
+            )
+            raise last_refresh_error
         raise ValueError(
             f"OpenAI subscription token refresh failed: {last_refresh_error}\n"
             "This may be a temporary issue (network, OAuth server). "
@@ -586,9 +612,15 @@ class SubscriptionStreamIncompleteError(requests.exceptions.ChunkedEncodingError
 
 
 def _is_retryable_status(error: requests.HTTPError) -> bool:
-    """429 and 5xx from the Codex backend are transient; other statuses are not."""
+    """429 and 5xx from the Codex backend are transient; other statuses are not.
+
+    A 429 ``usage_limit_reached`` is the plan cap, which resets in hours, so it
+    is not retried (gptme/gptme#5907).
+    """
     status = getattr(error.response, "status_code", None)
-    return status == 429 or (status is not None and 500 <= status < 600)
+    if status == 429:
+        return not is_quota_exhausted(error)
+    return status is not None and 500 <= status < 600
 
 
 def _parse_sse_response(line: bytes | str) -> dict[str, Any] | None:

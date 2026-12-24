@@ -69,7 +69,8 @@ def _load_document(path: Path) -> tomlkit.TOMLDocument:
     propagates so an edit cannot overwrite data it could not read.
     """
     try:
-        return tomlkit.parse(path.read_text(encoding="utf-8"))
+        # utf-8-sig: a sidecar saved by a Windows editor starts with a BOM.
+        return tomlkit.parse(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return tomlkit.document()
 

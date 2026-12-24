@@ -26,10 +26,11 @@ import {
 } from '@/components/ui/context-menu';
 import { getRelativeTimeString } from '@/utils/time';
 import { computeConversationCost, formatCost, formatTokens } from '@/utils/conversationCost';
+import { displayNameFromId } from '@/utils/conversationId';
 import { demoConversations } from '@/democonversations';
 import type { ConversationSummary } from '@/types/conversation';
 import { type FC, memo } from 'react';
-import { Computed } from '@legendapp/state/react';
+import { Computed, use$ } from '@legendapp/state/react';
 import { type Observable } from '@legendapp/state';
 import { conversations$ } from '@/stores/conversations';
 
@@ -63,7 +64,19 @@ export function storeEntryOwnedByRow(conv: Pick<ConversationSummary, 'id' | 'ser
 
 export function getConversationName(conv: ConversationSummary): string {
   const storeConv = storeEntryOwnedByRow(conv) ? conversations$.get(conv.id)?.peek() : undefined;
-  return storeConv?.data?.name || conv.name || stripDate(conv.id);
+  return storeConv?.data?.name || conv.name || stripDate(displayNameFromId(conv.id));
+}
+
+/** getConversationName that re-renders when the loaded name changes, e.g. when the server names a new chat. */
+export function useConversationName(conv: ConversationSummary | undefined): string | undefined {
+  return use$(() => {
+    if (!conv) return undefined;
+    // getConversationName only peeks, so subscribe to what it reads.
+    const entry = conversations$.get(conv.id);
+    entry?.serverId?.get();
+    entry?.data?.name?.get();
+    return getConversationName(conv);
+  });
 }
 
 export function highlightText(text: string, query: string): React.ReactNode {
@@ -151,7 +164,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
             role="button"
             tabIndex={0}
             aria-pressed={isSelected}
-            className={`group cursor-pointer rounded-lg py-2 pl-2 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${
+            className={`group cursor-pointer rounded-md py-1.5 pl-2 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${
               isSelected ? 'bg-accent' : ''
             }`}
             onClick={() => onSelect(conv.id, conv.serverId)}
@@ -185,7 +198,7 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                 <div className="mb-1 flex items-center gap-2">
                   <div
                     data-testid="conversation-title"
-                    className="font-small min-w-0 flex-1 whitespace-nowrap"
+                    className="min-w-0 flex-1 whitespace-nowrap text-[13px] font-medium leading-snug"
                     style={{
                       maskImage:
                         'linear-gradient(to right, black 0%, black calc(100% - 2rem), transparent 100%)',
@@ -193,7 +206,10 @@ const ConversationItemInner: FC<ConversationItemProps> = ({
                         'linear-gradient(to right, black 0%, black calc(100% - 2rem), transparent 100%)',
                     }}
                   >
-                    {highlightText(convName || conv.name || stripDate(conv.id), normalizedFilter)}
+                    {highlightText(
+                      convName || conv.name || stripDate(displayNameFromId(conv.id)),
+                      normalizedFilter
+                    )}
                   </div>
                   {!demoIds.has(conv.id) && (
                     <button

@@ -124,8 +124,63 @@ def _repaired_providers_text(text: str) -> str | None:
     return candidate
 
 
+def _detect_credentials_problems(config_root: Path | None) -> list[ConfigProblem]:
+    """Report a broken credential store without exposing any of its content."""
+    from ..credentials import STORED_CREDENTIALS_SOURCE, get_credentials_dir
+
+    path = (config_root or get_credentials_dir()) / STORED_CREDENTIALS_SOURCE
+    quoted = shlex.quote(str(path))
+    try:
+        # utf-8-sig: _load_credentials_doc accepts a BOM, so the audit must too.
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeError) as exc:
+        reason = (
+            "is not a regular file"
+            if isinstance(exc, IsADirectoryError)
+            else f"could not be read ({type(exc).__name__})"
+        )
+        return [
+            ConfigProblem(
+                name="credentials-unreadable",
+                path=path,
+                description=f"{path}: stored credentials file {reason}; stored secrets cannot be loaded.",
+                repair_cmd=f"Check permissions, encoding and type of {quoted}",
+            )
+        ]
+    try:
+        data = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, RecursionError):
+        return [
+            ConfigProblem(
+                name="credentials-invalid",
+                path=path,
+                description=f"{path}: invalid TOML; stored secrets cannot be loaded.",
+                repair_cmd=f"Edit {quoted} to fix the TOML syntax (or re-add keys with gptme-auth)",
+            )
+        ]
+    providers = data.get("providers")
+    if providers is not None and (
+        not isinstance(providers, dict)
+        or not all(isinstance(v, str) for v in providers.values())
+    ):
+        return [
+            ConfigProblem(
+                name="credentials-shape",
+                path=path,
+                description=(
+                    f'{path}: [providers] must be a table of provider = "api key" '
+                    "strings; other values are ignored."
+                ),
+                repair_cmd=f"Edit {quoted} so every [providers] entry is a string",
+            )
+        ]
+    return []
+
+
 def detect_config_problems(config_root: Path | None = None) -> list[ConfigProblem]:
-    """Scan user config and cached Device Flow tokens without writing anything.
+    """Scan user config, credentials and cached tokens without writing anything.
 
     With an explicit root, scan all cloud caches in its ``auth/`` directory.
     Otherwise select the current cache or first existing legacy cache, matching
@@ -179,7 +234,8 @@ def detect_config_problems(config_root: Path | None = None) -> list[ConfigProble
     try:
         # Read directly: Path.exists() suppresses permission errors on newer
         # Python versions, making an unreadable config look absent.
-        text = config_path.read_text(encoding="utf-8")
+        # utf-8-sig: the user-config loader (_read_config_text) accepts a BOM.
+        text = config_path.read_text(encoding="utf-8-sig")
         try:
             tomllib.loads(text)
         except tomllib.TOMLDecodeError:
@@ -216,6 +272,8 @@ def detect_config_problems(config_root: Path | None = None) -> list[ConfigProble
                 repair_cmd=f"Check permissions and encoding of {shlex.quote(str(config_path))}",
             )
         )
+
+    problems.extend(_detect_credentials_problems(config_root))
 
     # Cached Device Flow token root must be an object (gptme/gptme#4797).
     for token_path in token_paths:
@@ -255,7 +313,10 @@ def fix_providers_corruption(config_path: Path) -> Path:
     config_path = config_path.resolve(strict=True)
     original_stat = config_path.stat()
     original = config_path.read_bytes()
-    text = original.decode("utf-8")
+    # utf-8-sig: detect_config_problems strips a BOM before recognizing the
+    # corrupt block, so the repair must read the same view. Otherwise a BOM
+    # file is flagged as repairable and the repair can never match it.
+    text = original.decode("utf-8-sig")
     fixed_text = _repaired_providers_text(text)
     if fixed_text is None:
         raise ValueError("no safe providers repair recognized")

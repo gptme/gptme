@@ -284,6 +284,8 @@ def execute_ask_model(
         yield from _text(f"Error: {e}")
         return
 
+    from ..llm.llm_openai import EmptyResponseError
+
     model = _opt(kwargs.get("model"))
     try:
         model_name, answer = _run_with_timeout(
@@ -298,6 +300,13 @@ def execute_ask_model(
             "running; wait for them to finish or use a longer timeout"
         )
         return
+    except EmptyResponseError as e:
+        if e.finish_reason != "length":
+            logger.warning("ask_model failed", exc_info=True)
+            yield from _text(f"Error: {type(e).__name__}: {e}")
+            return
+        answer = ""
+        model_name = model or "the default model"
     except Exception as e:
         logger.warning("ask_model failed", exc_info=True)
         yield from _text(f"Error: {type(e).__name__}: {e}")
@@ -369,7 +378,10 @@ ask_model_tool = ToolSpec(
         Parameter(
             name="max_tokens",
             type="integer",
-            description=f"Cap on generated tokens (default {DEFAULT_MAX_TOKENS}, max {HARD_MAX_TOKENS}).",
+            description=(
+                f"Cap on generated tokens (default {DEFAULT_MAX_TOKENS}, max {HARD_MAX_TOKENS}). "
+                "Reasoning models spend it on thinking too, so keep the default even for short answers."
+            ),
         ),
         Parameter(
             name="timeout",

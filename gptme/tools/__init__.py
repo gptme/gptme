@@ -37,7 +37,7 @@ from .base import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Collection, Generator
     from types import ModuleType
 
     from ..logmanager import Log
@@ -559,6 +559,27 @@ def _init_file_plugin_tools(
             changed = True
 
 
+def interactive_default_tools(
+    toolset: Collection[str], *, include_mcp: bool = True
+) -> list[str]:
+    """Opt-in tools that an interactive session adds to the default ``toolset``.
+
+    ``watch`` needs someone to stay around for its events, which a
+    non-interactive run does not. It runs shell commands, so it only comes
+    along when ``shell`` is in the set. Explicit allowlists never get it.
+    It is skipped when discovery did not find it (e.g. a narrow
+    ``TOOL_MODULES``): nobody asked for it, so that must not fail startup.
+    """
+    if "shell" not in toolset or "watch" in toolset:
+        return []
+    available = get_available_tools(include_mcp=include_mcp)
+    return (
+        ["watch"]
+        if any(t.name == "watch" and t.is_available for t in available)
+        else []
+    )
+
+
 def init_tools(
     allowlist: list[str] | None = None,
     *,
@@ -651,6 +672,15 @@ def init_tools(
             allowlist is None and config.chat is not None and not frontend_interactive
         )
         selected_tools = get_toolchain(name_allowlist, include_mcp=include_mcp)
+        if allowlist is None and config.chat is not None and frontend_interactive:
+            if extra := interactive_default_tools(
+                [t.name for t in selected_tools], include_mcp=include_mcp
+            ):
+                selected_tools.extend(
+                    get_toolchain(
+                        extra, include_mcp=include_mcp, warn_skipped_mcp=False
+                    )
+                )
         if default_completion:
             # The lookup above already reported skipped MCP tools. Repeating the
             # warning for this internal `complete` probe would claim the operator
@@ -734,6 +764,16 @@ def _unavailable_message(tool_name: str, matched_tools: list[ToolSpec]) -> str:
     )
 
 
+class UnknownToolError(ValueError):
+    """A tool allowlist entry names a tool that cannot be provided.
+
+    Covers a name that matches nothing, a discovered-but-unavailable tool, and a
+    companion tool that is missing or not permitted by the allowlist. Subclasses
+    ValueError so existing handlers keep working; CLI entry points catch it to
+    report a one-line error instead of a traceback.
+    """
+
+
 def get_toolchain(
     allowlist: list[str] | None,
     *,
@@ -759,7 +799,7 @@ def get_toolchain(
                 if not include_mcp and is_mcp_allowlist_entry(tool_name):
                     continue  # MCP names are not discoverable when include_mcp=False
                 if strict:
-                    raise ValueError(
+                    raise UnknownToolError(
                         f"Tool '{tool_name}' not found. Available tools: {', '.join(sorted(available_tool_names))}"
                     )
                 logger.warning("Tool '%s' in allowlist not found, skipping", tool_name)
@@ -772,7 +812,7 @@ def get_toolchain(
             if not any(tool.is_available for tool in matched_tools):
                 msg = _unavailable_message(tool_name, matched_tools)
                 if strict:
-                    raise ValueError(msg)
+                    raise UnknownToolError(msg)
                 logger.warning("%s Skipping.", msg)
                 continue
 
@@ -889,13 +929,13 @@ def _add_required_tools(
                     queue.append(dep)
                 continue
             if dep is None or not dep.is_available:
-                raise ValueError(
+                raise UnknownToolError(
                     f"Tool '{tool.name}' requires '{name}', which is not available"
                 )
             if allowlist is not None and not tool_matches_allowlist(
                 dep.name, allowlist, dep.hints
             ):
-                raise ValueError(
+                raise UnknownToolError(
                     f"Tool '{tool.name}' requires '{name}', which is not permitted "
                     "by the tool allowlist"
                 )
@@ -1283,6 +1323,14 @@ def clear_tools():
 def get_tools() -> list[ToolSpec]:
     """Returns all loaded tools"""
     return _get_loaded_tools()
+
+
+def get_native_tools() -> list[ToolSpec]:
+    """Return the loaded tools to offer the provider as native tool calls.
+
+    Order matters: the schema is part of the provider's prompt-cache prefix.
+    """
+    return [t for t in get_tools() if t.is_native]
 
 
 def tools_initialized() -> bool:

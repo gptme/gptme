@@ -539,3 +539,32 @@ def test_skill_invocation_targets_real_named_branch(
         assert messages[0].metadata is not None
         assert messages[0].metadata["branch"] == "experiment"
         assert messages[0].metadata["skill_invocation_id"]
+
+
+def test_lesson_refresh_updates_live_index_and_skill_commands(skills_root: Path):
+    """/lesson refresh reaches auto-include in every context and /skill:<name> (#5996)."""
+    import contextvars
+
+    from gptme.commands.base import _command_registry
+    from gptme.lessons.commands import _lesson_refresh
+    from gptme.tools.lessons import _get_lesson_index, _lesson_index_var
+
+    _write_skill(skills_root, "first-skill", "first", "First body.")
+    _lesson_index_var.set(None)
+    register_skill_commands()
+    assert [s.metadata.name for s in _get_lesson_index().lessons] == ["first-skill"]
+    # A context copied before the refresh (e.g. another server session).
+    other = contextvars.copy_context()
+
+    _write_skill(skills_root, "second-skill", "second", "Second body.")
+    assert "2 lessons" in _lesson_refresh()
+
+    def names() -> set[str]:
+        return {s.metadata.name for s in _get_lesson_index().lessons}
+
+    try:
+        assert names() == {"first-skill", "second-skill"}
+        assert other.run(names) == {"first-skill", "second-skill"}
+        assert "skill:second-skill" in _command_registry
+    finally:
+        _lesson_index_var.set(None)

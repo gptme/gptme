@@ -124,6 +124,7 @@ export interface SessionCatalogResponse {
 }
 
 export interface SessionCatalogQuery {
+  background?: boolean;
   workspace?: string;
   agent?: string;
   harness?: string;
@@ -292,4 +293,6 @@ export interface ChatConfig {
   mcp: McpConfig;
   // Read-only. Set by the server when the conversation has no `mcp` of its own.
   inherited_mcp?: InheritedMcpConfig;
+  // Read-only. Absolute workspace path; `chat.workspace` abbreviates home as `~`.
+  workspace_path?: string;
 }

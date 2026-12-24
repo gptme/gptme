@@ -1852,7 +1852,7 @@ def test_copy_context_unload_does_not_clean_parent_tool_list(
 
 
 def test_bound_mcp_result_passes_short_results_through(monkeypatch):
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     assert _bound_mcp_result("x" * 100, "srv", "tool") == "x" * 100
@@ -1861,7 +1861,7 @@ def test_bound_mcp_result_passes_short_results_through(monkeypatch):
 def test_bound_mcp_result_keeps_head_and_tail_and_saves_full_text(
     monkeypatch, tmp_path
 ):
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     manager = SimpleNamespace(logdir=tmp_path)
@@ -1878,7 +1878,7 @@ def test_bound_mcp_result_keeps_head_and_tail_and_saves_full_text(
 
 
 def test_bound_mcp_result_still_bounds_without_a_conversation_dir(monkeypatch):
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     with patch("gptme.logmanager.LogManager.get_current_log", return_value=None):
@@ -1888,7 +1888,7 @@ def test_bound_mcp_result_still_bounds_without_a_conversation_dir(monkeypatch):
 
 
 def test_bound_mcp_result_invalid_env_falls_back_to_default(monkeypatch):
-    from gptme.tools.mcp_adapter import (
+    from gptme.tools._mcp_results import (
         _DEFAULT_MCP_MAX_OUTPUT_CHARS,
         MCP_MAX_OUTPUT_CHARS_ENV,
         _mcp_max_output_chars,
@@ -1903,7 +1903,7 @@ def test_mcp_execute_bounds_an_oversized_tool_result(
     mock_config, mock_mcp_client, monkeypatch
 ):
     """The dispatch path must bound the result, not just the helper."""
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     mock_mcp_client.call_tool.return_value = "A" + "x" * 5000 + "Z"
@@ -1929,7 +1929,7 @@ def test_mcp_execute_bounds_the_combined_multi_block_result(
     import mcp.types as types
 
     from gptme.mcp.client import MCPClient
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV
 
     async def fake_call_tool(*args, **kwargs):
         return types.CallToolResult(

@@ -7,6 +7,7 @@ preservation, branch scoping, and one real cross-process publication (a
 separate interpreter writes the queue record).
 """
 
+import shutil
 import subprocess
 import sys
 import unittest.mock
@@ -18,8 +19,10 @@ import pytest
 
 pytest.importorskip("flask")
 
+import gptme.server.api_v2_sessions  # noqa: F401  (bind before fixtures patch session_step)
 import gptme.server.session_step as session_step
 from gptme.config import ChatConfig
+from gptme.dirs import get_logs_dir
 from gptme.logmanager import LogManager
 from gptme.message import Message
 from gptme.server.api_v2_common import MessageAddedEvent
@@ -235,6 +238,113 @@ def test_interrupted_session_defers(
         assert session.step_seq == 0
     finally:
         SessionManager.remove_session(session.id)
+
+
+def test_step_resume_clears_stale_sibling_interrupt_for_peer_wake(
+    armed, client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resuming from one tab must clear a sibling's stale interrupt (#6179).
+
+    Tab A is stopped, then the user resumes from tab B (a reload creates a new
+    session).  The peer wake path picks the session with the newest activity,
+    so it can land on stale A; A's interrupt must not refuse the wake once the
+    conversation was resumed.
+    """
+    manager, started = armed
+    cid = "peer-wake-stale-sibling-interrupt"
+    logdir = get_logs_dir() / cid
+    logdir.mkdir(parents=True, exist_ok=True)
+    (logdir / "prompt-queue.jsonl").touch()
+    peer_msg = Message(
+        "user",
+        "hi from peer",
+        metadata={"peer_sender": "other-conv", "peer_message_id": "abc"},
+    )
+    drain = unittest.mock.MagicMock(return_value=[peer_msg])
+    monkeypatch.setattr("gptme.prompt_queue.drain_peer_prompts", drain)
+
+    stopped = SessionManager.create_session(cid)
+    resumed = SessionManager.create_session(cid)
+    # Tab A was generating and the user pressed Stop: both the per-session
+    # interrupt and the conversation-wide shell-wake hold were set.
+    stopped.interrupted = True
+    stopped.shell_wake_stopped = True
+    resumed.shell_wake_stopped = True
+
+    try:
+        with unittest.mock.patch(
+            "gptme.server.api_v2_sessions._start_step_thread"
+        ) as step_start:
+            response = client.post(
+                f"/api/v2/conversations/{cid}/step",
+                json={"session_id": resumed.id, "model": "local/test"},
+            )
+        assert response.status_code == 200
+        step_start.assert_called_once()
+
+        # The turn finishes and the conversation goes idle.  Make the wake
+        # path deterministically pick the former stale sibling.
+        resumed.generating = False
+        resumed.generating_since = None
+        stopped.last_activity = resumed.last_activity + timedelta(seconds=5)
+
+        assert SessionManager.request_peer_wake(cid) is True
+        manager.append.assert_called_once_with(peer_msg)
+        started.assert_called_once()
+        assert stopped.interrupted is False
+    finally:
+        SessionManager.remove_session(stopped.id)
+        SessionManager.remove_session(resumed.id)
+        shutil.rmtree(logdir, ignore_errors=True)
+
+
+def test_watch_wake_clears_stale_sibling_interrupt_for_peer_wake(
+    armed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A watch wake resumes the conversation, so it clears every sibling's interrupt (#6179).
+
+    Tab A is stopped; a watch wake lands on newer tab B and releases the
+    conversation-wide hold.  A later peer wake that picks stale A must not be
+    refused by A's leftover per-session interrupt.
+    """
+    manager, started = armed
+    cid = "peer-wake-watch-stale-sibling-interrupt"
+    logdir = get_logs_dir() / cid
+    logdir.mkdir(parents=True, exist_ok=True)
+    (logdir / "prompt-queue.jsonl").touch()
+    peer_msg = Message(
+        "user",
+        "hi from peer",
+        metadata={"peer_sender": "other-conv", "peer_message_id": "abc"},
+    )
+    monkeypatch.setattr(
+        "gptme.prompt_queue.drain_peer_prompts",
+        unittest.mock.MagicMock(return_value=[peer_msg]),
+    )
+
+    stopped = SessionManager.create_session(cid)
+    newer = SessionManager.create_session(cid)
+    stopped.interrupted = True
+    stopped.shell_wake_stopped = True
+    newer.shell_wake_stopped = True
+    newer.last_activity = stopped.last_activity + timedelta(seconds=5)
+
+    try:
+        assert (
+            SessionManager.request_watch_wake(cid, Message("user", "watch fired"))
+            is True
+        )
+        assert stopped.interrupted is False
+
+        # The watch turn finishes; the peer wake then picks stale A.
+        newer.generating = False
+        newer.generating_since = None
+        stopped.last_activity = newer.last_activity + timedelta(seconds=5)
+        assert SessionManager.request_peer_wake(cid) is True
+    finally:
+        SessionManager.remove_session(stopped.id)
+        SessionManager.remove_session(newer.id)
+        shutil.rmtree(logdir, ignore_errors=True)
 
 
 def test_autowake_opt_out_defers(

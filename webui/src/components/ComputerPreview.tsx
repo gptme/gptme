@@ -1,3 +1,4 @@
+import { usePanelActive } from '@/contexts/PanelActiveContext';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { RefreshCw, Monitor, Wifi, WifiOff, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -117,6 +118,7 @@ function ComputerPreviewPanel({
     status?.system === 'Darwin' && permissions?.screen_recording !== 'not_applicable';
   const screenDenied = permissions?.screen_recording === 'denied';
   // Older macOS servers and failed status reads cannot establish permission.
+  const panelActive = usePanelActive();
   const needsStart = isNativeMac || status === null;
   const awaitingStart = needsStart && !previewRequested;
   const canCapture = status !== undefined && !screenDenied && !awaitingStart;
@@ -190,15 +192,17 @@ function ComputerPreviewPanel({
   );
 
   useEffect(() => {
-    if (!canCapture || showVnc) return;
+    if (!canCapture || showVnc || !panelActive) return;
     const manuallyRefreshed = handledRefresh.current !== screenshotRefresh;
     handledRefresh.current = screenshotRefresh;
     if (!isPolling && !manuallyRefreshed) return;
 
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let firstFetchDone = false;
     const poll = async () => {
       await fetchScreenshot(controller.signal);
+      firstFetchDone = true;
       if (isPolling && !controller.signal.aborted) {
         timer = setTimeout(poll, DEFAULT_POLL_INTERVAL_MS);
       }
@@ -207,8 +211,11 @@ function ComputerPreviewPanel({
     return () => {
       controller.abort();
       clearTimeout(timer);
+      // An aborted manual refresh never cleared `isLoading`; run it again on the next pass
+      // (e.g. when this tab becomes visible again) instead of leaving Refresh disabled.
+      if (manuallyRefreshed && !firstFetchDone) handledRefresh.current = screenshotRefresh - 1;
     };
-  }, [canCapture, showVnc, isPolling, screenshotRefresh, fetchScreenshot]);
+  }, [canCapture, showVnc, panelActive, isPolling, screenshotRefresh, fetchScreenshot]);
 
   useEffect(
     () => () => {

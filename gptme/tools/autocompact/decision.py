@@ -15,7 +15,7 @@ from ...util.context_measurement import (
     measure_provider_overhead,
 )
 from ...util.reduce import message_contains_tool_use
-from .engine import _has_reasoning_block
+from .engine import _has_reasoning_block, _is_tool_output, _previous_visible_message
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +145,7 @@ def estimate_compaction_savings(
         # CRITICAL: Only count if we would actually remove tool results
         if (
             would_remove_tool_results
-            and msg.role == "system"
+            and _is_tool_output(msg, _previous_visible_message(work_log, idx))
             and msg_tokens > max_tool_result_tokens
         ):
             # Tool results get reduced to summary (~200 tokens)

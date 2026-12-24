@@ -30,7 +30,11 @@ import {
   removeMessage,
   replaceLog,
   updateBranches,
+  selectBranch,
   setCurrentBranch,
+  showMainForLiveEvent,
+  showMainForOpenTurn,
+  branchSwitchBlockReason,
   initConversation,
   selectedConversation$,
   updateConversationName,
@@ -52,6 +56,7 @@ import {
   sameLogMessage,
 } from '@/utils/api';
 import { toastStepStartError } from '@/utils/stepErrorHandling';
+import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
 import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
 
@@ -92,6 +97,9 @@ export function useConversation(conversationId: string, serverId?: string) {
   // snapshots in that window can restore canceled approvals.
   const stopUnsettledRef = useRef(false);
   const generationEpochRef = useRef(0);
+  // Stop and replacing actions invalidate queued sends. A plain send advances
+  // only the generation epoch so earlier sends still persist.
+  const actionEpochRef = useRef(0);
   const generationChainRef = useRef<Promise<void> | null>(null);
   // Deferred step: set when post-persistence 409 retries exhaust; fired by onStepComplete.
   const pendingStepRef = useRef<(() => Promise<void>) | null>(null);
@@ -146,6 +154,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       } catch (error) {
         const { title, description } = getApiErrorPresentation(error);
         if (timestamp && (title === 'Payment required' || title === 'Authentication failed')) {
+          showMainForLiveEvent(conversationId);
           const log$ = conversation$?.data.log;
           const index = log$?.peek().findIndex((message) => message.timestamp === timestamp) ?? -1;
           const retry = index >= 0 ? log$?.[index]._retry.peek() : undefined;
@@ -396,6 +405,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         // a user message after the assistant currently receiving tokens.
         let streamingTimestamp: string | undefined;
         const streamingMessage = (options: { allowComplete?: boolean } = {}) => {
+          showMainForLiveEvent(conversationId);
           const messages = conversation$?.data.log.get() ?? [];
           // Only an incomplete row can still be receiving tokens. A row with a
           // matching timestamp that is already complete belongs to a finished
@@ -458,6 +468,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 void api.interruptGeneration(conversationId);
                 return;
               }
+              showMainForLiveEvent(conversationId);
               setGenerating(conversationId, true);
               // The server generates only once a turn's tools are settled.
               setAnnouncedTools(conversationId, []);
@@ -616,6 +627,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               }
             },
             onMessageAdded: (message) => {
+              showMainForLiveEvent(conversationId);
               if (message.role === 'user') {
                 const wasSteered = conversation$?.pendingSteers
                   .peek()
@@ -807,6 +819,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               setExecutingTool(conversationId, null, null);
               messageJustCompleted.current = false;
 
+              showMainForLiveEvent(conversationId);
               // Mark the last message as interrupted
               const messages$ = conversation$?.data.log;
               const lastMessage$ = messages$?.[messages$.length - 1];
@@ -819,6 +832,7 @@ export function useConversation(conversationId: string, serverId?: string) {
             },
             onError: (error) => {
               console.error('[useConversation] Error:', error);
+              showMainForOpenTurn(conversationId);
               setGenerating(conversationId, false);
               setPendingTool(conversationId, null, null);
               setAnnouncedTools(conversationId, []);
@@ -1088,8 +1102,7 @@ export function useConversation(conversationId: string, serverId?: string) {
             },
             onConversationEdited: (data) => {
               updateBranches(conversationId, data.branches);
-              // Reset to main branch (setCurrentBranch also replaces data.log)
-              setCurrentBranch(conversationId, 'main');
+              setCurrentBranch(conversationId, 'main'); // also replaces data.log
             },
           })
           .catch((err) => {
@@ -1136,8 +1149,11 @@ export function useConversation(conversationId: string, serverId?: string) {
   // must still re-interrupt leftover auto-confirm tools before the newer path
   // starts its first API call. The chain serializes those paths so the
   // re-interrupt cannot kill the new generation.
-  const beginGeneration = () => {
+  const beginGeneration = (queuedSend = false) => {
     generationEpochRef.current += 1;
+    if (!queuedSend) {
+      actionEpochRef.current += 1;
+    }
     stopRequestedRef.current = false;
     stopUnsettledRef.current = false;
     return generationEpochRef.current;
@@ -1146,8 +1162,12 @@ export function useConversation(conversationId: string, serverId?: string) {
   const generationIsStale = (epoch: number) =>
     stopRequestedRef.current || generationEpochRef.current !== epoch;
 
-  const runGeneration = async (work: (epoch: number) => Promise<void>) => {
-    const epoch = beginGeneration();
+  const runGeneration = async (
+    work: (epoch: number) => Promise<void>,
+    { queuedSend = false }: { queuedSend?: boolean } = {}
+  ) => {
+    const epoch = beginGeneration(queuedSend);
+    const actionEpoch = actionEpochRef.current;
     const previous = generationChainRef.current;
     let release: () => void = () => {};
     const current = new Promise<void>((resolve) => {
@@ -1161,7 +1181,11 @@ export function useConversation(conversationId: string, serverId?: string) {
       if (previous) {
         await previous.catch(() => undefined);
       }
-      if (generationIsStale(epoch)) return;
+      // Queued sends can persist even if a newer plain send owns the step.
+      const superseded = queuedSend
+        ? stopRequestedRef.current || actionEpochRef.current !== actionEpoch
+        : generationIsStale(epoch);
+      if (superseded) return;
       await work(epoch);
     } finally {
       release();
@@ -1171,12 +1195,15 @@ export function useConversation(conversationId: string, serverId?: string) {
     }
   };
 
+  const runQueuedSend = (work: (epoch: number) => Promise<void>) =>
+    runGeneration(work, { queuedSend: true });
+
   const sendMessage = async ({ message, options }: { message: string; options?: ChatOptions }) => {
     if (!conversation$) {
       throw new Error('Conversation not initialized');
     }
 
-    await runGeneration(async (epoch) => {
+    await runQueuedSend(async (epoch) => {
       // Clear any pending or executing tool when sending a new message
       const pendingTool = conversation$?.pendingTool.get();
       const executingTool = conversation$?.executingTool.get();
@@ -1232,6 +1259,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   ) => {
     const resumingSavedMessage = messageSent;
     const checkRetryTurn = () => {
+      showMainForLiveEvent(conversationId); // validate main's log, not a backup browsed during 409 backoff or a parked step
       // step() always uses current history, not the message selected for Retry.
       // Never truncate newer turns or silently answer them with older settings.
       const log = conversation$?.data.log.get() ?? [];
@@ -1399,8 +1427,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         }
       }
     } catch (error) {
-      // These responses are returned before append. Timeouts, aborts, proxy
-      // errors and 5xx responses are ambiguous and must never blindly repost.
+      // These are returned before append; timeouts, aborts, proxy errors and 5xx are ambiguous: never repost.
       const rejected =
         ApiClientError.isApiError(error) &&
         [400, 401, 403, 404, 409, 413, 422].includes(error.status ?? 0);
@@ -1424,6 +1451,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         fallbackTitle: 'Failed to send',
         fallbackDescription: 'Failed to send message',
       });
+      showMainForLiveEvent(conversationId); // a step that outlived Stop can fail after a backup switch
       setMessageStatus(conversationId, userMessage.timestamp!, 'failed', description);
       toast({
         variant: 'destructive',
@@ -1605,6 +1633,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     // onConnected already consumed needsInitialStep and step() is in flight
     // without a session id yet. The API interrupt is best-effort and no-ops
     // until a session exists.
+    actionEpochRef.current += 1;
     stopRequestedRef.current = true;
     stopUnsettledRef.current = true;
     conversation$?.disconnectedGenerationPrompt.set(undefined);
@@ -1660,9 +1689,10 @@ export function useConversation(conversationId: string, serverId?: string) {
     await runGeneration(async (epoch) => {
       // Reuse the optimistic entry, uploaded paths, and original generation settings.
       // Another Retry may have completed while this one waited on the chain.
+      showMainForLiveEvent(conversationId);
       const current = conversation$?.data.log
         .get()
-        .find((message) => message.timestamp === failedMessage.timestamp);
+        .find((m) => m.timestamp === failedMessage.timestamp);
       if (
         current?._status !== 'failed' ||
         !current._retry ||
@@ -1686,24 +1716,10 @@ export function useConversation(conversationId: string, serverId?: string) {
   // Server mutations use log positions. An unsaved/uncertain local entry can
   // shift every later index, so withhold positional operations until Retry or
   // a history refresh restores a fully persisted log. Never guess an index.
-  const positionalMutationBlocked = () => {
-    const log = conversations$.get(conversationId)?.data.log.get() ?? [];
-    if (
-      !conversations$.get(conversationId)?.historyOrderUncertain.get() &&
-      !log.some(
-        (message) =>
-          message._status === 'pending' ||
-          (message._retry && message._retry.persistence !== 'saved')
-      )
-    ) {
-      return false;
-    }
-    toast({
-      variant: 'destructive',
-      title: 'Message history not synchronized',
-      description: 'Retry the unsaved message or refresh history before editing messages.',
-    });
-    return true;
+  const positionalMutationBlocked = (allowNonMainBranch = false) => {
+    const reason = positionalMutationBlockReason(conversationId, allowNonMainBranch);
+    if (reason) toast({ variant: 'destructive', ...reason });
+    return reason !== null;
   };
 
   const prepareHistoryGeneration = () => {
@@ -1895,7 +1911,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   };
 
   const forkConversation = async (index: number) => {
-    if (positionalMutationBlocked()) return null;
+    if (positionalMutationBlocked(true)) return null;
     try {
       const branch = conversation$?.currentBranch.get() ?? 'main';
       return await api.forkConversation(conversationId, index, branch);
@@ -1908,7 +1924,9 @@ export function useConversation(conversationId: string, serverId?: string) {
   };
 
   const switchBranch = (branchName: string) => {
-    setCurrentBranch(conversationId, branchName);
+    const reason = branchSwitchBlockReason(conversationId, branchName);
+    if (reason) toast({ variant: 'destructive', ...reason });
+    else selectBranch(conversationId, branchName);
   };
 
   // Re-attempt loading the conversation after a load failure. Bumping the nonce

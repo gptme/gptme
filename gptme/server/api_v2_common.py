@@ -9,8 +9,16 @@ from typing import Literal, TypedDict
 
 import flask
 from typing_extensions import NotRequired
+from werkzeug.datastructures import FileStorage
 
-from ..config import ChatConfig, Config, get_project_config, load_user_config
+from ..config import (
+    ChatConfig,
+    Config,
+    get_config,
+    get_project_config,
+    load_user_config,
+    set_config,
+)
 from ..config.models import MCP_SECRET_KEY_RE
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
@@ -77,6 +85,41 @@ def _inherited_mcp(workspace: Path | None) -> dict | None:
     }
 
 
+def _execution_config_error(
+    chat_config: ChatConfig,
+) -> tuple[flask.Response, int] | None:
+    """Recovery defaults may serve metadata, never generation or tool execution."""
+    if chat_config._degraded or chat_config._logdir is None:
+        return flask.jsonify(
+            {
+                "error": "Chat config is degraded or unreadable; repair config.toml before continuing"
+            }
+        ), 400
+    return None
+
+
+def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
+    """Set this request thread's config and initialize its tool registry.
+
+    A saved ``chat.tools`` entry naming an unknown tool is a client config
+    error, reported as a 400 like the message route, not a 500.
+    """
+    from ..tools import init_tools
+
+    config = Config.from_workspace(workspace=chat_config.workspace)
+    config.chat = chat_config
+    set_config(config)
+    try:
+        init_tools(chat_config.tools)
+    except ValueError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        # A saved file-path tool that fails to load (missing file, import
+        # error) is also a client config error; PATCH reports it the same way.
+        return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+    return None
+
+
 def _conversation_config_response(
     chat_config: ChatConfig, conversation_id: str | None = None
 ) -> dict:
@@ -84,8 +127,17 @@ def _conversation_config_response(
 
     Secrets are redacted. A conversation without a stored ``[mcp]`` follows the
     user/project config, so ``inherited_mcp`` reports what that resolves to.
+    ``chat.workspace`` abbreviates the home directory as ``~``, so
+    ``workspace_path`` carries the absolute path.
     """
     config = _redact_conversation_config(chat_config.to_dict())
+    config["workspace_path"] = str(chat_config.workspace)
+    if chat_config._degraded or chat_config._logdir is None:
+        config["degraded"] = True
+        config["degraded_reason"] = (
+            "Saved chat config is read-only; repair config.toml before resuming "
+            "or changing settings"
+        )
     if conversation_id is None and chat_config._logdir is not None:
         conversation_id = Path(chat_config._logdir).name
     if conversation_id is not None and isinstance(config.get("chat"), dict):
@@ -121,6 +173,64 @@ def _validate_conversation_id(
 def _is_tool_file_entry(item: str) -> bool:
     """Mirror init_tools(): allowlist items that are file paths, not tool names."""
     return item.endswith(".py") or "/" in item or "\\" in item
+
+
+def _is_glob(item: str) -> bool:
+    return any(char in item for char in "*?[")
+
+
+def _unknown_tool_error(
+    chat_config: ChatConfig, *, fresh_workspace: bool = False
+) -> tuple[flask.Response, int] | None:
+    """Reject saved tools naming a tool that init_tools() cannot load.
+
+    Checks the names init_tools() would, against the conversation's workspace
+    config (project plugins), without registering tools, so create cannot save
+    a conversation that every later /step and /rerun refuses. File paths are
+    loaded at init time. MCP names (``server.tool``) and globs matching no
+    built-in (``discord*``) need live discovery and are not checked here.
+
+    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
+    project config applies whatever ``chat_config.workspace`` currently points at.
+    """
+    from ..tools import UnknownToolError, get_available_tools, get_toolchain
+    from ..tools._allowlist import (
+        is_hint_pattern,
+        is_tool_file_path,
+        matching_allowlist_tools,
+    )
+
+    candidates = [t for t in chat_config.tools or [] if not is_tool_file_path(t)]
+    if not candidates:
+        return None
+    previous = get_config()
+    config = (
+        Config(user=load_user_config(), project=None)
+        if fresh_workspace
+        else Config.from_workspace(workspace=chat_config.workspace)
+    )
+    config.chat = chat_config
+    set_config(config)
+    try:
+        # Keep globs that match a built-in so dependency checks see the list
+        # init_tools() passes (["hashline_edit", "read*"] must resolve "read");
+        # drop only globs matching no built-in, which may match MCP tools.
+        builtin = get_available_tools(include_mcp=False)
+        names = [
+            t
+            for t in candidates
+            if is_hint_pattern(t)
+            or not _is_glob(t)
+            or matching_allowlist_tools(t, builtin)
+        ]
+        if all(is_hint_pattern(t) for t in names):
+            return None
+        get_toolchain(names, include_mcp=False)
+    except UnknownToolError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    finally:
+        set_config(previous)
+    return None
 
 
 def _server_tool_allowlist() -> list[str] | None:
@@ -252,6 +362,19 @@ def _is_debug_errors_enabled() -> bool:
     return os.environ.get("GPTME_DEBUG_ERRORS", "").lower() in ("1", "true", "yes")
 
 
+def uploaded_file_size(file: FileStorage) -> int:
+    """Size in bytes of an uploaded multipart part, without reading it.
+
+    werkzeug spools parts over 500 kB to a temp file; ``file.read()`` would load
+    the whole part into memory before any size limit could reject it.
+    """
+    stream = file.stream
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    stream.seek(0)
+    return size
+
+
 def server_error(error: Exception) -> tuple[flask.Response, int]:
     """Build a 500 response; callers log the traceback before returning it."""
     message = str(error) if _is_debug_errors_enabled() else "Internal server error"
@@ -287,6 +410,9 @@ class MessageDict(TypedDict):
     content: str
     timestamp: str
     files: NotRequired[list[str] | None]
+    #: Content hash of each file as attached, keyed by its ``files`` entry. The
+    #: bytes are served at ``files/<hash><suffix>`` under the conversation.
+    file_hashes: NotRequired[dict[str, str]]
     hide: NotRequired[bool]
     call_id: NotRequired[str]
     metadata: NotRequired[dict]
@@ -512,6 +638,16 @@ EventType = (
 )
 
 
+def client_file_hashes(
+    file_hashes: dict[str, str], workspace: Path, logdir: Path | None = None
+) -> dict[str, str]:
+    """Re-key persisted (absolute path) attachment hashes like client ``files``."""
+    return {
+        _abs_to_rel_workspace(path, workspace, logdir): digest
+        for path, digest in file_hashes.items()
+    }
+
+
 def msg2dict(msg: Message, workspace: Path, logdir: Path | None = None) -> MessageDict:
     """Convert a Message object to a dictionary."""
     result: MessageDict = {
@@ -523,6 +659,8 @@ def msg2dict(msg: Message, workspace: Path, logdir: Path | None = None) -> Messa
         result["files"] = [
             _abs_to_rel_workspace(f, workspace, logdir) for f in msg.files
         ]
+    if msg.file_hashes:
+        result["file_hashes"] = client_file_hashes(msg.file_hashes, workspace, logdir)
     if msg.hide:
         result["hide"] = True
     if msg.call_id:

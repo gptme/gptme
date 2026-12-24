@@ -3,11 +3,19 @@ name: WebUI
 on:
   push:
     branches: [ master ]
+    # No `paths` on master pushes: release.yml judges only the runs on the release
+    # commit itself, and a path-filtered workflow creates no run at all, so an
+    # earlier commit's failure here would go unseen at a later docs-only HEAD.
   pull_request:
     branches: [ master, 'dev/*' ]
     paths:
       - 'webui/**'
+      - 'media/chime.wav'
+      # The e2e exists to test the server code under review (#2943), so server
+      # PRs run it before merge instead of first on master.
+      - 'gptme/server/**'
       - 'pyproject.toml'
+      - 'uv.lock'
       - 'Makefile'
       - 'scripts/validate_release_package.py'
       - '.github/workflows/webui.yml'
@@ -145,11 +153,9 @@ jobs:
         cache: 'npm'
         cache-dependency-path: webui/package-lock.json
 
-    - name: Set up Python
-      uses: actions/setup-python@v7
+    - uses: astral-sh/setup-uv@v7
       with:
         python-version: '3.11'
-        cache: 'pip'
 
     - name: Install frontend dependencies
       run: npm ci
@@ -163,9 +169,7 @@ jobs:
     # (like the #2943 create breakage) can never be caught pre-merge.
     - name: Install dev gptme (this checkout)
       working-directory: .
-      run: |
-        pip uninstall -y gptme
-        pip install '.[server]'
+      run: uv sync --extra server --no-dev --frozen
 
     - name: Start server (dev)
       env:
@@ -173,17 +177,20 @@ jobs:
         # and exercises the full SSE streaming path without any real LLM call.
         # This lets the generation.spec.ts E2E tests run in CI without secrets.
         MODEL: mock/echo
+        GPTME_LOGS_HOME: ${{ runner.temp }}/gptme-dev-logs
         GPTME_DISABLE_AUTH: "1"
       run: |
-        gptme-server --cors-origin="http://127.0.0.1:5701,http://localhost:5701" &
+        "$GITHUB_WORKSPACE/.venv/bin/gptme-server" --cors-origin="http://127.0.0.1:5701,http://localhost:5701" &
         echo $! > /tmp/gptme-server-dev.pid
-        sleep 3
+        sleep 1
 
     - name: Health-check server (dev)
-      run: curl --retry 2 --retry-delay 5 --retry-connrefused -sSfL http://localhost:5700/api/v2
+      run: curl --retry 15 --retry-delay 1 --retry-connrefused -sSfL http://localhost:5700/api/v2
 
     - name: Run e2e tests (dev)
       id: e2e-dev
+      env:
+        E2E_MOCK_LOGS: ${{ runner.temp }}/gptme-dev-logs
       continue-on-error: true
       run: npm run test:e2e
 
@@ -208,20 +215,27 @@ jobs:
       env:
         EVENT_NAME: ${{ github.event_name }}
         HEAD_SHA: ${{ github.sha }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         REPO: ${{ github.repository }}
       run: |
-        # Always run the PyPI stable pass on webui PRs (which are already
-        # path-filtered to webui/**). On master pushes, diff against the last
-        # successful WebUI push run (not github.event.before) so a burst of
-        # merges collapsed by concurrency never skips an intermediate webui/**
-        # change. Fail open to run=true whenever the baseline SHA is unknown.
-        if [ "$EVENT_NAME" != "push" ]; then
+        # The PyPI stable pass checks this web UI against the latest released
+        # server, so it only has something new to say when webui/ changed. On
+        # PRs, diff against the PR base (server-only PRs also run this workflow,
+        # for the dev pass). On master pushes, diff against the last successful
+        # WebUI push run (not github.event.before) so a burst of merges collapsed
+        # by concurrency never skips an intermediate webui/** change. Other
+        # events always run it. Fail open to run=true whenever the baseline SHA
+        # is unknown.
+        if [ "$EVENT_NAME" = "pull_request" ]; then
+          base_sha=$PR_BASE_SHA
+        elif [ "$EVENT_NAME" = "push" ]; then
+          base_sha=$(gh api "repos/${REPO}/actions/workflows/webui.yml/runs?branch=master&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // ""' 2>/dev/null || true)
+        else
           echo "run=true" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        base_sha=$(gh api "repos/${REPO}/actions/workflows/webui.yml/runs?branch=master&event=push&status=success&per_page=1" \
-          --jq '.workflow_runs[0].head_sha // ""' 2>/dev/null || true)
         if [ -z "$base_sha" ] || ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
           echo "run=true" >> "$GITHUB_OUTPUT"
           exit 0
@@ -247,8 +261,9 @@ jobs:
       timeout-minutes: 5
       working-directory: .
       run: |
-        pip uninstall -y gptme || true
-        pip install 'gptme[server]'
+        rm -rf /tmp/gptme-stable-venv
+        uv venv /tmp/gptme-stable-venv --python 3.11
+        uv pip install --python /tmp/gptme-stable-venv/bin/python 'gptme[server]'
 
     - name: Start server (stable)
       if: steps.install-stable.outcome == 'success'
@@ -265,16 +280,16 @@ jobs:
         # must match that exact origin (localhost != 127.0.0.1 for CORS); with a
         # mismatched origin the webui silently runs offline against demo data
         # and no e2e test exercises the server at all.
-        gptme-server --cors-origin="http://127.0.0.1:5701,http://localhost:5701" &
+        /tmp/gptme-stable-venv/bin/gptme-server --cors-origin="http://127.0.0.1:5701,http://localhost:5701" &
         echo $! > /tmp/gptme-server-stable.pid
-        sleep 3
+        sleep 1
 
     - name: Health-check server (stable)
       id: health-stable
       if: steps.install-stable.outcome == 'success'
       continue-on-error: true
       timeout-minutes: 2
-      run: curl --retry 2 --retry-delay 5 --retry-connrefused -sSfL http://localhost:5700/api/v2
+      run: curl --retry 15 --retry-delay 1 --retry-connrefused -sSfL http://localhost:5700/api/v2
 
     - name: Run e2e tests (stable)
       id: e2e-stable
@@ -285,7 +300,8 @@ jobs:
         # Latest PyPI release still has the workspace-containment create
         # regression (#2943, fixed by #3319). Remove after the next release.
         E2E_SKIP_CREATE_CONVERSATION: '1'
-      run: npm run test:e2e
+      # Run mock-only and explicitly tagged browser-only cases once, on dev.
+      run: npm run test:e2e -- --grep-invert '@dev-only'
 
     - name: Upload stable test results
       if: always() && steps.e2e-stable.outcome != 'skipped'

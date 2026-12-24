@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 import threading
 import urllib.error
@@ -617,6 +618,116 @@ def test_replacing_registration_discards_old_tokens(tmp_path: Path):
     asyncio.run(run())
 
 
+def _fail_next_read(
+    monkeypatch: pytest.MonkeyPatch, path: Path, err: OSError | None = None
+) -> None:
+    """Make the next read of ``path`` raise EIO (or ``err``), as a flaky disk would."""
+    from pathlib import Path as _Path
+
+    real = _Path.read_text
+    failed = False
+
+    def read_text(self, *args, **kwargs):
+        nonlocal failed
+        if self == path and not failed:
+            failed = True
+            raise err or OSError(5, "Input/output error")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Path, "read_text", read_text)
+
+
+def test_read_error_while_saving_registration_keeps_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A transient read error must not look like "no registration" and wipe tokens."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        storage = FileTokenStorage(path)
+        await storage.set_client_info(_client_info())
+        await storage.set_tokens(_token("keep"))
+        _fail_next_read(monkeypatch, path)
+        with pytest.raises(OSError, match="Input/output error"):
+            await storage.set_client_info(_client_info())
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None and stored.access_token == "keep"
+
+    asyncio.run(run())
+
+
+def test_read_error_while_saving_refresh_is_not_silently_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A refresh the provider issued must not vanish behind a read error."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        await FileTokenStorage(path).set_client_info(_client_info())
+        storage = FileTokenStorage(path)
+        await storage.get_client_info()
+        _fail_next_read(monkeypatch, path)
+        # Before the fix this returned silently and left the old token on disk.
+        with pytest.raises(OSError, match="Input/output error"):
+            await storage.set_tokens(_token("refreshed"))
+        await storage.set_tokens(_token("refreshed"))
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None and stored.access_token == "refreshed"
+
+    asyncio.run(run())
+
+
+def test_unreadable_token_file_is_replaced_not_stuck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """EACCES is persistent: tokens we can never read cannot be lost, so repair."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        storage = FileTokenStorage(path)
+        await storage.set_tokens(_token("old"))
+        _fail_next_read(monkeypatch, path, PermissionError(13, "Permission denied"))
+        await storage.set_client_info(_client_info())
+        stored = await FileTokenStorage(path).get_client_info()
+        assert stored is not None
+
+    asyncio.run(run())
+
+
+def test_read_error_on_get_still_means_no_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "t.json"
+    storage = FileTokenStorage(path)
+    asyncio.run(storage.set_tokens(_token()))
+    _fail_next_read(monkeypatch, path)
+    assert asyncio.run(storage.get_tokens()) is None
+
+
+def test_token_file_is_fsynced_before_it_replaces_the_old_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The provider may have spent the old refresh token: flush it to disk first."""
+    import os as _os
+
+    events: list[str] = []
+    real_fsync, real_replace = _os.fsync, _os.replace
+
+    def fsync(fd):
+        events.append("fsync")
+        return real_fsync(fd)
+
+    def replace(src, dst, *args, **kwargs):
+        events.append("replace")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr("gptme.mcp.oauth.os.fsync", fsync)
+    monkeypatch.setattr("gptme.mcp.oauth.os.replace", replace)
+    asyncio.run(FileTokenStorage(tmp_path / "t.json").set_tokens(_token()))
+    assert "replace" in events
+    assert "fsync" in events[: events.index("replace")]
+
+
 @pytest.mark.slow
 def test_token_identity_check_and_write_are_atomic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -632,9 +743,9 @@ def test_token_identity_check_and_write_are_atomic(
     read = old._read
     writer = None
 
-    def read_while_another_process_registers():
+    def read_while_another_process_registers(**kwargs):
         nonlocal writer
-        data = read()
+        data = read(**kwargs)
         if writer is None:
             writer = subprocess.Popen(
                 [
@@ -768,3 +879,408 @@ def test_taken_registered_port_registers_again(
     info = asyncio.run(storage.get_client_info())
     assert info is not None
     assert info.client_id == ("fresh" if can_prompt else "stored")
+
+
+def test_unreadable_file_does_not_drop_a_token_for_a_known_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An unreadable file says nothing about the registration: keep the new token."""
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        await FileTokenStorage(path).set_client_info(_client_info())
+        storage = FileTokenStorage(path)
+        await storage.get_client_info()
+        _fail_next_read(monkeypatch, path, PermissionError(13, "Permission denied"))
+        await storage.set_tokens(_token("rotated"))
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None and stored.access_token == "rotated"
+        # The replaced file keeps the registration, so the token is not orphaned
+        # and a later refresh in the same session still persists.
+        assert await FileTokenStorage(path).get_client_info() is not None
+        await storage.set_tokens(_token("rotated-again"))
+        stored = await FileTokenStorage(path).get_tokens()
+        assert stored is not None and stored.access_token == "rotated-again"
+
+    asyncio.run(run())
+
+
+def test_unreadable_file_recovery_publishes_this_sessions_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Recovery cannot see a newer registration: it publishes a coherent pair."""
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    async def run() -> None:
+        path = tmp_path / "t.json"
+        await FileTokenStorage(path).set_client_info(_client_info())
+        a = FileTokenStorage(path)
+        assert (await a.get_client_info()).client_id == "client-1"  # type: ignore[union-attr]
+        b = FileTokenStorage(path)
+        await b.set_client_info(
+            OAuthClientInformationFull(
+                client_id="client-2",
+                redirect_uris=[AnyUrl("http://127.0.0.1:1234/callback")],
+            )
+        )
+        await b.set_tokens(_token("b-token"))
+
+        _fail_next_read(monkeypatch, path, PermissionError(13, "Permission denied"))
+        await a.set_tokens(_token("a-token"))
+
+        def stored_pair() -> tuple[str | None, str | None]:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data["client_info"]["client_id"], data["tokens"]["access_token"]
+
+        # A's registration and the tokens issued under it, never A's tokens
+        # paired with B's client.
+        assert stored_pair() == ("client-1", "a-token")
+        # B's next refresh is refused as a registration change, so the pair
+        # stays coherent.
+        await b.set_tokens(_token("b-rotated"))
+        assert stored_pair() == ("client-1", "a-token")
+
+    asyncio.run(run())
+
+
+def test_token_save_syncs_directory_after_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A rotated refresh token must survive power loss, not just a crash."""
+    import gptme.mcp.oauth as oauth_mod
+
+    events: list[str] = []
+    real_replace = os.replace
+
+    def replace(src, dst):
+        events.append("replace")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(oauth_mod.os, "replace", replace)
+    monkeypatch.setattr(
+        oauth_mod, "fsync_directory", lambda d: events.append(f"dir:{d}")
+    )
+    asyncio.run(FileTokenStorage(tmp_path / "t.json").set_tokens(_token()))
+    assert events == ["replace", f"dir:{tmp_path}"]
+
+
+def test_storage_oserror_is_recorded_and_names_the_token_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The transport swallows auth-flow errors: an EIO must reach ``last_error``."""
+    import httpx
+
+    from gptme.mcp.client import _describe_oauth_error
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    handler = build_oauth_provider(
+        "demo", URL, config_dir=tmp_path, can_prompt=False, timeout=1
+    )
+    assert handler is not None
+
+    async def failing_flow(self, request):
+        raise OSError(5, "Input/output error reading /x/t.json")
+        yield request  # pragma: no cover - makes this an async generator
+
+    monkeypatch.setattr(
+        "mcp.client.auth.OAuthClientProvider.async_auth_flow", failing_flow
+    )
+
+    async def run() -> None:
+        flow = handler.provider.async_auth_flow(httpx.Request("GET", URL))
+        with pytest.raises(OSError, match="t.json"):
+            await flow.__anext__()
+
+    try:
+        asyncio.run(run())
+    finally:
+        close_oauth_provider(handler)
+    assert isinstance(handler.last_error, OSError)
+    assert "t.json" in _describe_oauth_error(handler.last_error)
+
+
+def _static_server(**kw):
+    from gptme.config import MCPServerConfig
+
+    return MCPServerConfig(name="demo", url=URL, **kw)
+
+
+def test_static_client_is_none_without_client_id():
+    from gptme.mcp.oauth import static_oauth_client
+
+    assert static_oauth_client(_static_server()) is None
+
+
+def test_static_client_requires_a_redirect_port(monkeypatch: pytest.MonkeyPatch):
+    from gptme.mcp.oauth import MCPOAuthError, static_oauth_client
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    with pytest.raises(MCPOAuthError, match="oauth_redirect_port"):
+        static_oauth_client(_static_server(oauth_client_id="abc"))
+
+
+def test_static_client_reads_secret_from_the_named_env(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from gptme.mcp.oauth import MCPOAuthError, static_oauth_client
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    server = _static_server(
+        oauth_client_id="abc",
+        oauth_redirect_port=_free_port(),
+        oauth_client_secret_env="DEMO_SECRET",
+    )
+    from gptme.config.models import MCPConfig, UserConfig
+
+    monkeypatch.setattr(
+        "gptme.config.user.load_user_config",
+        lambda: UserConfig(mcp=MCPConfig(servers=[server])),
+    )
+    monkeypatch.delenv("DEMO_SECRET", raising=False)
+    with pytest.raises(MCPOAuthError, match="DEMO_SECRET"):
+        static_oauth_client(server)
+    monkeypatch.setenv("DEMO_SECRET", "s3cret")
+    client = static_oauth_client(server)
+    assert client is not None
+    assert client.client_secret == "s3cret"
+    assert client.client_info().token_endpoint_auth_method == "client_secret_post"
+
+
+def test_static_client_is_used_instead_of_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from gptme.mcp.oauth import StaticClientTokenStorage, StaticOAuthClient
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    port = _free_port()
+    static = StaticOAuthClient("abc", port, client_secret="s3cret")
+    handler = build_oauth_provider(
+        "demo", URL, config_dir=tmp_path, can_prompt=False, static_client=static
+    )
+    assert handler is not None
+    try:
+        redirect_uris = handler.provider.context.client_metadata.redirect_uris
+        assert redirect_uris is not None
+        assert str(redirect_uris[0]) == f"http://127.0.0.1:{port}/callback"
+        storage = handler.provider.context.storage
+        assert isinstance(storage, StaticClientTokenStorage)
+        info = asyncio.run(storage.get_client_info())
+        assert info is not None
+        assert info.client_id == "abc"
+        assert info.client_secret == "s3cret"
+        # A registration result never replaces the configured client.
+        asyncio.run(storage.set_client_info(_client_info()))
+        info = asyncio.run(storage.get_client_info())
+        assert info is not None
+        assert info.client_id == "abc"
+        # The secret is not written to disk, and tokens for this client persist.
+        assert "s3cret" not in storage.path.read_text()
+        asyncio.run(storage.set_tokens(_token()))
+        assert asyncio.run(storage.get_tokens()) is not None
+    finally:
+        close_oauth_provider(handler)
+
+
+def test_changing_the_static_client_discards_old_tokens(tmp_path: Path):
+    from gptme.mcp.oauth import StaticClientTokenStorage, StaticOAuthClient
+
+    path = tmp_path / "tokens.json"
+    first = StaticClientTokenStorage(path, StaticOAuthClient("abc", 4321))
+    asyncio.run(first.get_client_info())
+    asyncio.run(first.set_tokens(_token()))
+    second = StaticClientTokenStorage(path, StaticOAuthClient("xyz", 4321))
+    # The SDK loads tokens BEFORE loading client info.
+    assert asyncio.run(second.get_tokens()) is None
+    asyncio.run(second.get_client_info())
+    assert asyncio.run(second.get_tokens()) is None
+
+
+def test_static_client_refuses_a_taken_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import socket
+
+    from gptme.mcp.oauth import MCPOAuthError, StaticOAuthClient
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        handler = build_oauth_provider(
+            "demo",
+            URL,
+            config_dir=tmp_path,
+            can_prompt=True,
+            static_client=StaticOAuthClient("abc", port),
+        )
+        assert handler is not None
+        try:
+            redirect = handler.provider.context.redirect_handler
+            assert redirect is not None
+
+            async def authorize() -> None:
+                await redirect("https://example.com")
+
+            with pytest.raises(MCPOAuthError, match="in use"):
+                asyncio.run(authorize())
+            assert isinstance(handler.last_error, OAuthLoginUnavailable)
+        finally:
+            close_oauth_provider(handler)
+
+
+def test_static_client_disabled_ignores_invalid_config(monkeypatch: pytest.MonkeyPatch):
+    from gptme.mcp.oauth import static_oauth_client
+
+    monkeypatch.setenv("GPTME_MCP_OAUTH", "0")
+    assert static_oauth_client(_static_server(oauth_client_id="abc")) is None
+
+
+def test_static_secret_requires_matching_user_config(monkeypatch: pytest.MonkeyPatch):
+    from gptme.config.models import UserConfig
+    from gptme.mcp.oauth import MCPOAuthError, static_oauth_client
+
+    monkeypatch.setattr("gptme.config.user.load_user_config", lambda: UserConfig())
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    monkeypatch.setenv("DEMO_SECRET", "synthetic-secret")
+    server = _static_server(
+        oauth_client_id="abc",
+        oauth_redirect_port=4321,
+        oauth_client_secret_env="DEMO_SECRET",
+    )
+    with pytest.raises(MCPOAuthError, match="user config"):
+        static_oauth_client(server)
+
+
+def test_static_cached_token_works_while_redirect_port_is_busy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import httpx
+
+    from gptme.mcp.oauth import StaticOAuthClient
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    blocker = LoopbackReceiver()
+    port = urlsplit(blocker.redirect_uri).port
+    assert port is not None
+    handler = None
+    try:
+        handler = build_oauth_provider(
+            "demo",
+            URL,
+            config_dir=tmp_path,
+            can_prompt=True,
+            static_client=StaticOAuthClient("abc", port),
+        )
+        assert handler is not None
+        storage = handler.provider.context.storage
+        asyncio.run(storage.get_client_info())
+        asyncio.run(storage.set_tokens(_token("cached")))
+
+        def server(request: httpx.Request) -> httpx.Response:
+            assert request.headers["Authorization"] == "Bearer cached"
+            return httpx.Response(200)
+
+        async def call() -> None:
+            assert handler is not None
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(server),
+                auth=handler.provider,
+            ) as client:
+                assert (await client.get(URL)).status_code == 200
+
+        asyncio.run(call())
+    finally:
+        close_oauth_provider(handler)
+        blocker.close()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"url": "https://other.example/mcp"},
+        {"oauth_client_id": "other-client"},
+        {"oauth_redirect_port": 4322},
+        {"oauth_client_secret_env": "OTHER_SECRET"},
+    ],
+)
+def test_static_secret_rejects_changed_user_definition(
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict,
+):
+    from dataclasses import replace
+
+    from gptme.config.models import MCPConfig, UserConfig
+    from gptme.mcp.oauth import MCPOAuthError, static_oauth_client
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    approved = _static_server(
+        oauth_client_id="abc",
+        oauth_redirect_port=4321,
+        oauth_client_secret_env="DEMO_SECRET",
+    )
+    monkeypatch.setattr(
+        "gptme.config.user.load_user_config",
+        lambda: UserConfig(mcp=MCPConfig(servers=[approved])),
+    )
+    with pytest.raises(MCPOAuthError, match="user config"):
+        static_oauth_client(replace(approved, **change))
+
+
+def test_static_and_dynamic_clients_do_not_share_token_storage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from gptme.mcp.oauth import StaticOAuthClient
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    static = build_oauth_provider(
+        "demo",
+        URL,
+        config_dir=tmp_path,
+        static_client=StaticOAuthClient("abc", _free_port()),
+    )
+    dynamic = build_oauth_provider("demo", URL, config_dir=tmp_path)
+    assert static is not None and dynamic is not None
+    try:
+        asyncio.run(static.provider.context.storage.get_client_info())
+        asyncio.run(static.provider.context.storage.set_tokens(_token()))
+        assert asyncio.run(dynamic.provider.context.storage.get_client_info()) is None
+        assert asyncio.run(dynamic.provider.context.storage.get_tokens()) is None
+    finally:
+        close_oauth_provider(static)
+        close_oauth_provider(dynamic)
+
+
+def test_static_authorization_retries_a_previously_occupied_port(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from gptme.mcp.oauth import StaticOAuthClient
+
+    monkeypatch.delenv("GPTME_MCP_OAUTH", raising=False)
+    monkeypatch.setattr("gptme.mcp.oauth.webbrowser.open", lambda url: True)
+    blocker = LoopbackReceiver()
+    port = urlsplit(blocker.redirect_uri).port
+    assert port is not None
+    handler = build_oauth_provider(
+        "demo",
+        URL,
+        config_dir=tmp_path,
+        can_prompt=True,
+        static_client=StaticOAuthClient("abc", port),
+    )
+    assert handler is not None
+    blocker.close()
+    redirect = handler.provider.context.redirect_handler
+    assert redirect is not None
+
+    async def authorize() -> None:
+        await redirect("https://example.com/authorize")
+
+    try:
+        asyncio.run(authorize())
+        assert handler.receiver.redirect_uri == f"http://127.0.0.1:{port}/callback"
+    finally:
+        close_oauth_provider(handler)

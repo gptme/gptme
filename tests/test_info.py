@@ -19,6 +19,7 @@ from gptme.info import (
     _parse_extras_from_metadata,
     format_version_info,
     get_available_providers,
+    get_complete_extras,
     get_config_info,
     get_default_model,
     get_install_info,
@@ -299,6 +300,14 @@ class TestParseExtrasFromMetadata:
         )
         result = _parse_extras_from_metadata()
         assert result[0].packages == ["playwright"]
+
+    @patch("gptme.info.importlib.metadata.distribution")
+    def test_version_directly_after_the_name(self, mock_dist):
+        """The way hatchling writes it, and so the way gptme is released."""
+        mock_dist.return_value = self._make_mock_dist(
+            extras=["tui"], requires=["textual<9,>=8; extra == 'tui'"]
+        )
+        assert _parse_extras_from_metadata()[0].packages == ["textual"]
 
     @patch("gptme.info.importlib.metadata.distribution")
     def test_no_space_extra_marker(self, mock_dist):
@@ -1231,3 +1240,14 @@ class TestVersionOutputContract:
             assert len(data["version"]) > 0
         finally:
             self._stop(managers)
+
+
+def test_complete_extras_need_every_package():
+    """One package of an extra may be there for another reason."""
+    extras = [
+        ExtraInfo("both", False, "", ["pytest", "click"]),
+        ExtraInfo("half", False, "", ["pytest", "not-a-package"]),
+        ExtraInfo("none", False, "", []),
+    ]
+    with patch("gptme.info._get_extras", return_value=extras):
+        assert get_complete_extras() == ["both"]

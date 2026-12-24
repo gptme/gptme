@@ -268,11 +268,20 @@ describe('tool block side panel opener', () => {
   });
 
   it('stays inline when the message is already inside the panel', () => {
-    const root = document.createElement('div');
-    root.innerHTML =
-      '<details class="tool-block"><summary data-langtag="shell">s</summary><pre><code>x</code></pre></details>';
-    attachToolBlockPanelOpener(root, () => ({ conversationId: 'c1', inlineToolBlocks: true }));
-    expect(click(root.querySelector('summary')!).defaultPrevented).toBe(false);
+    // A valid panel host, so the inline-in-panel flag is the only reason the
+    // click is not routed (the no-host fallback is covered separately above).
+    const makeRoot = (inlineToolBlocks: boolean) => {
+      const root = document.createElement('div');
+      root.setAttribute('data-tool-panel-host', '');
+      root.innerHTML =
+        '<details class="tool-block"><summary data-langtag="shell">s</summary><pre><code>x</code></pre></details>';
+      document.body.appendChild(root);
+      attachToolBlockPanelOpener(root, () => ({ conversationId: 'c1', inlineToolBlocks }));
+      return root;
+    };
+    expect(click(makeRoot(true).querySelector('summary')!).defaultPrevented).toBe(false);
     expect(selectedToolBlock$.get()).toBeNull();
+    // Control: the same fixture without the flag is routed to the panel.
+    expect(click(makeRoot(false).querySelector('summary')!).defaultPrevented).toBe(true);
   });
 });

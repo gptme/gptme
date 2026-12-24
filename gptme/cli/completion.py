@@ -33,7 +33,7 @@ def complete_model(
     providers: dict = {}
     for path in (get_user_config_runtime_path(), *get_user_config_paths()):
         try:
-            data = tomlkit.loads(path.read_text(encoding="utf-8")).unwrap()
+            data = tomlkit.loads(path.read_text(encoding="utf-8-sig")).unwrap()
         except (OSError, UnicodeError, tomlkit.exceptions.TOMLKitError):
             continue
         entries = data.get("providers", [])

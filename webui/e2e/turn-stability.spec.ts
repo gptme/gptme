@@ -27,6 +27,7 @@ import {
 // updates, not a live model. Unlike the static demo/CLS checks, sample every
 // animation frame and retain DOM references across streaming and completion.
 const conversationId = 'introduction';
+const promptText = 'Keep this prompt in place.';
 
 async function nextFrames(page: Page, count = 2) {
   await page.evaluate(async (count) => {
@@ -38,14 +39,18 @@ async function nextFrames(page: Page, count = 2) {
 
 async function openTurn(page: Page, demo = false) {
   await page.goto(demo ? '/?demo=1' : '/');
+  if (page.viewportSize()!.width < 768) {
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+  }
   await page.getByText('Introduction to gptme').click();
   await expect(page.locator('[data-message-index]').first()).toBeVisible();
-  await page.evaluate(async (id) => {
-    const { replaceLog } = await import('/src/stores/conversations.ts');
-    replaceLog(id, [
-      { role: 'user', content: 'Keep this prompt in place.', timestamp: '2026-01-01T00:00:00Z' },
-    ]);
-  }, conversationId);
+  await page.evaluate(
+    async ({ id, promptText }) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog(id, [{ role: 'user', content: promptText, timestamp: '2026-01-01T00:00:00Z' }]);
+    },
+    { id: conversationId, promptText }
+  );
   await expect(page.locator('[data-message-index="0"]')).toContainText('Keep this prompt');
   await nextFrames(page);
 }
@@ -79,6 +84,147 @@ async function streamTokens(page: Page, tokens: string[]) {
     );
     await nextFrames(page);
   }
+}
+
+// Displayable prose only. The source clock starts immediately before the store,
+// independent of frame callbacks. This exercises the real streaming renderer,
+// excluding transport, model latency and Markdown syntax buffering.
+for (const { width, height, fault } of [
+  { width: 1280, height: 800, fault: null },
+  { width: 390, height: 844, fault: null },
+  { width: 390, height: 844, fault: 'buffer everything' },
+  { width: 390, height: 844, fault: 'buffer after mount' },
+] as const) {
+  const name = `stream UX at ${width}px${fault ? ' detects ' + fault : ''}`;
+  test(name, { tag: '@dev-only' }, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height });
+    await page.addInitScript(() => {
+      document.addEventListener('click', () => performance.mark('journey-click'), true);
+    });
+    await openTurn(page, true);
+    // Terminate each word with whitespace so the streaming parser can flush
+    // it without needing the first character of the next word.
+    const words = 'Read this short answer while the rest arrives in small steps.'.split(' ');
+    const prefixes = words.map((_, i) => words.slice(0, i + 1).join(' '));
+    const reply = '[data-message-index="1"]';
+    const prompt = '[data-message-index="0"]';
+    await installFrameOracle(page, {
+      messageSelector: reply,
+      tail: prefixes.at(-1)!,
+      leakMarkers: [],
+      progress: { prefixes, anchorSelector: prompt, anchorText: promptText },
+    });
+    await nextFrames(page);
+    const delays = words.map((_, i) => (i === 0 ? 0 : i === 5 ? 400 : 60));
+    const arrivals = await page.evaluate(
+      async ({ id, prefixes, prompt, fault, delays }) => {
+        const { addMessage, conversations$ } = await import('/src/stores/conversations.ts');
+        const times: number[] = [];
+        for (const [i, prefix] of prefixes.entries()) {
+          // A genuine pause with nothing new to display. Use actual receipt
+          // times below so it never gets charged to the renderer.
+          if (i) await new Promise((resolve) => setTimeout(resolve, delays[i]));
+          times.push(performance.now());
+          if (fault === 'buffer everything' && i === 3) {
+            const anchor = document.querySelector<HTMLElement>(prompt)!;
+            anchor.style.translate = '0 32px';
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => anchor.style.removeProperty('translate'))
+            );
+          }
+          if (fault === 'buffer everything' && i === 6) {
+            // Leave the wrapper and its geometry unchanged.
+            const text = document.querySelector<HTMLElement>(prompt + ' .chat-message')!;
+            text.style.visibility = 'hidden';
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => text.style.removeProperty('visibility'))
+            );
+          }
+          const hold = fault === 'buffer everything' || (fault === 'buffer after mount' && i > 0);
+          if (hold && i < prefixes.length - 1) continue;
+          if (i === 0 || fault === 'buffer everything') {
+            addMessage(id, {
+              role: 'assistant',
+              content: prefix + ' ',
+              timestamp: '2026-01-01T00:00:01Z',
+              isComplete: false,
+            });
+          } else {
+            conversations$.get(id).data.log[1].content.set(prefix + ' ');
+          }
+        }
+        conversations$.get(id).data.log[1].isComplete.set(true);
+        return times;
+      },
+      { id: conversationId, prefixes, prompt, fault, delays }
+    );
+    await nextFrames(page, 5);
+    const { samples, failures } = await stopFrameOracle(page);
+    const clicks = await page.evaluate(() =>
+      performance.getEntriesByName('journey-click').map((e) => e.startTime)
+    );
+    const frames = samples.map((s) => ({ t: s.t, ...s.progress! }));
+    const firstSeen = arrivals.map((_, i) => frames.find((f) => f.visible > i)?.t);
+    const gaps = (times: number[]) => Math.max(0, ...times.slice(1).map((t, i) => t - times[i]));
+    const visible = firstSeen.filter((t): t is number => t !== undefined);
+    const metrics = {
+      width,
+      fault,
+      openConversationClicks: clicks.length,
+      firstWordMs: visible[0] - arrivals[0],
+      maxPendingMs: Math.max(...visible.map((t, i) => t - arrivals[i])),
+      lastWordMs: visible.at(-1)! - arrivals.at(-1)!,
+      maxSourceGapMs: gaps(arrivals),
+      maxVisibleGapMs: gaps([arrivals[0], ...visible]),
+      totalMs: visible.at(-1)! - arrivals[0],
+      maxFrameGapMs: gaps(frames.map((f) => f.t)),
+      updates: new Set(visible).size,
+      // The first word mounts a new row. Require in-place updates to have
+      // reached at least the fifth word before the final chunk can flush it.
+      streamedInPlace: frames.some((f) => f.visible >= 5 && f.t < arrivals.at(-1)!),
+      hiddenPromptFrames: frames.filter((f) => f.anchorTop === null).length,
+      maxJumpPx: Math.max(
+        ...frames
+          .filter((f) => f.anchorTop !== null)
+          .map((f) => Math.abs(f.anchorTop! - frames[0].anchorTop!))
+      ),
+    };
+    process.stdout.write(`Stream UX ${JSON.stringify(metrics)}\n`);
+    await testInfo.attach('stream-ux.json', {
+      body: JSON.stringify(
+        { metrics, clicks, prefixes, delays, arrivals, firstSeen, frames },
+        null,
+        2
+      ),
+      contentType: 'application/json',
+    });
+    await testInfo.attach('completed-reply', {
+      body: await page.screenshot(),
+      contentType: 'image/png',
+    });
+    expect(failures).toEqual([]);
+    expect(frames.filter((f, i) => i && f.visible < frames[i - 1].visible)).toEqual([]);
+    expect(visible).toHaveLength(words.length);
+    expect(frames[0].anchorTop).not.toBeNull();
+    expect(frames.at(-1)?.anchorTop).not.toBeNull();
+    expect(frames.at(-1)?.visible).toBe(words.length);
+    expect(clicks.length).toBeGreaterThan(0);
+    expect(metrics.streamedInPlace).toBe(fault === null);
+    if (fault === 'buffer everything') {
+      expect(metrics.hiddenPromptFrames).toBeGreaterThan(0);
+      expect(metrics.updates).toBe(1);
+      expect(metrics.maxPendingMs).toBeGreaterThanOrEqual(arrivals.at(-1)! - arrivals[0]);
+      expect(metrics.maxJumpPx).toBeGreaterThanOrEqual(31);
+    } else {
+      expect(metrics.hiddenPromptFrames).toBe(0);
+      if (fault === 'buffer after mount') {
+        expect(metrics.updates).toBe(2);
+        expect(visible[0]).toBeLessThan(arrivals.at(-1)!);
+        expect(visible[1]).toBeGreaterThanOrEqual(arrivals.at(-1)!);
+      }
+      expect(metrics.maxJumpPx).toBeLessThanOrEqual(1);
+    }
+  });
 }
 
 test('streamed reply keeps its DOM when the server supplies the final timestamp', async ({
@@ -394,7 +540,10 @@ for (const viewport of [
     const panel = page.getByTestId('step-panel');
     // Desktop: the panel's own X; mobile: the bottom sheet's built-in X (the panel's is hidden).
     const closePanel = async () => {
-      await page.getByRole('button', { name: 'Close' }).and(page.locator(':visible')).click();
+      await page
+        .getByRole('button', { name: 'Close', exact: true })
+        .and(page.locator(':visible'))
+        .click();
       await expect(panel).toBeHidden();
       if (viewport.width < 768) await expect(page.getByRole('dialog')).toBeHidden();
     };
@@ -443,6 +592,8 @@ for (const viewport of [
       await expect(page.getByRole('dialog')).toBeHidden();
       await commandSummary.click();
       await expect(panel).toBeVisible();
+      // The dismissed Workspace tab is still open, but must not cost the bottom sheet.
+      await expect(page.getByTestId('step-bottom-sheet')).toBeVisible();
       // Exercise dismissing a step group as well as a single tool snapshot.
       await page.evaluate(async (id) => {
         const { openStepInPanel } = await import('/src/stores/sidebar.ts');
@@ -453,11 +604,21 @@ for (const viewport of [
     if (viewport.width < 768) {
       expect(
         await page.evaluate(async () => {
-          const { rightSidebarActiveTab$, selectedStep$, selectedToolBlock$ } =
-            await import('/src/stores/sidebar.ts');
-          return [rightSidebarActiveTab$.peek(), selectedStep$.peek(), selectedToolBlock$.peek()];
+          const {
+            rightSidebarActiveTab$,
+            rightSidebarOpenTabs$,
+            selectedStep$,
+            selectedToolBlock$,
+          } = await import('/src/stores/sidebar.ts');
+          return [
+            rightSidebarActiveTab$.peek(),
+            rightSidebarOpenTabs$.peek(),
+            selectedStep$.peek(),
+            selectedToolBlock$.peek(),
+          ];
         })
-      ).toEqual([null, null, null]);
+        // Workspace was opened earlier in this test and stays open; only Step is dismissed.
+      ).toEqual(['workspace', ['workspace'], null, null]);
     }
 
     // Modifier-click keeps the inline toggle (and the bounded pane from #5023).
@@ -525,7 +686,7 @@ test('native shell panel preserves heredocs and clears selection after an edit',
   }, conversationId);
   await expect(panel).toBeHidden();
   await expect(page.locator('.tool-block-selected')).toHaveCount(0);
-  await expect(page.getByTestId('step-panel')).toContainText('Select a step');
+  await expect(page.getByTestId('step-panel')).toContainText('Select a turn');
 });
 
 test('blocks-open preference keeps plain-click inline collapse and reopening', async ({ page }) => {
@@ -554,7 +715,8 @@ test('step panel follows either split pane and preserves the remaining pane on n
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('/?demo=1&stress-test=1');
   await page.getByText('Introduction to gptme').click();
-  await page.getByRole('button', { name: 'Split', exact: true }).click();
+  await page.getByRole('button', { name: /^Conversation actions for / }).click();
+  await page.getByRole('menuitem', { name: 'Open in split view' }).click();
   const left = page.getByTestId('split-pane-left');
   const right = page.getByTestId('split-pane-right');
   // Demo views reload their fixture on mount. Inject only after both loaded.
@@ -573,7 +735,7 @@ test('step panel follows either split pane and preserves the remaining pane on n
   await expect(right.getByText(/Stress message \d+:/).first()).toBeVisible();
   await left.getByRole('button', { name: /2 steps/ }).click();
   const panel = page.getByTestId('step-panel');
-  await expect(panel).toContainText('Step Details (4 messages)');
+  await expect(panel).toContainText('Turn details (5 messages)');
   await expect(panel).toContainText('Let me look around.');
   await expect(left.locator('[data-message-index]')).toHaveCount(2);
 
@@ -589,7 +751,7 @@ test('step panel follows either split pane and preserves the remaining pane on n
     ]);
   });
   await right.getByRole('button', { name: /1 step/ }).click();
-  await expect(panel).toContainText('Step Details (2 messages)');
+  await expect(panel).toContainText('Turn details (3 messages)');
   await expect(panel).toContainText('Second pane command');
   await expect(panel).toContainText('Second pane result');
   await expect(panel).not.toContainText('Let me look around.');
@@ -887,7 +1049,7 @@ test('rendered result preview stays inside a bounded pane', async ({ page }, tes
   const opened = await disclosureStep(page, 'output-open', () =>
     summary.click({ modifiers: ['Shift'] })
   );
-  const previewTab = page.locator('[data-message-index="1"]').getByRole('button', {
+  const previewTab = page.locator('[data-message-index="1"]').getByRole('tab', {
     name: /Preview/,
   });
   const preview = await disclosureStep(page, 'preview', () => previewTab.click());
@@ -1037,6 +1199,11 @@ interface NativeFixture {
   json: string;
   /** Argument marker that only the raw transcript would show. */
   argMarker: string;
+  /**
+   * Text the expanded call shows. Shell previews its command and omits Raw
+   * arguments that would only repeat it, so its JSON key is not shown there.
+   */
+  expandedMarker: string;
 }
 
 const NATIVE_FIXTURES: NativeFixture[] = [
@@ -1047,6 +1214,7 @@ const NATIVE_FIXTURES: NativeFixture[] = [
     // Escaped quotes and backslashes inside JSON strings.
     json: '{"command":"printf \'%s\\\\n\' \\"a \\\\\\"quoted\\\\\\" word\\" && echo done"}',
     argMarker: '{"command"',
+    expandedMarker: 'printf \'%s\\n\' "a \\"quoted\\" word" && echo done',
   },
   {
     name: 'mcp',
@@ -1054,6 +1222,9 @@ const NATIVE_FIXTURES: NativeFixture[] = [
     callId: 'toolu_01HzVq8PkW3mN5bR7tY2cX9dLfJ4gA6s',
     json: '{"query":"release notes","limit":5,"filter":{"tag":"a \\"b\\" c"}}',
     argMarker: '{"query"',
+    // The preview is the pretty-printed arguments JSON, so assert the key and
+    // its value rather than a bare `query` that unrelated text could satisfy.
+    expandedMarker: '"query": "release notes"',
   },
 ];
 
@@ -1300,7 +1471,7 @@ for (const viewport of [
       // Expanding the call reveals the payload without displacing the tail.
       const message = page.locator('[data-message-index="1"]');
       await message.locator('details summary').click({ modifiers: ['Shift'] });
-      await expect(message.locator('details')).toContainText(fixture.argMarker.slice(2, -1));
+      await expect(message.locator('details')).toContainText(fixture.expandedMarker);
       await expect(message).toContainText(NATIVE_TAIL);
       await page.screenshot({ path: testInfo.outputPath(`native-${fixture.name}-expanded.png`) });
     });
@@ -1380,9 +1551,12 @@ test('native tool call inside a grouped step keeps the tail visible when expande
   await markChunk(page, 0, 'group-expanded');
   await nextFrames(page, 6);
   const expanded = await stopFrameOracle(page);
+  await expect(toggle).toBeFocused();
   expect(expanded.samples.length).toBeGreaterThan(3);
   expect(expanded.failures, describeFailures(expanded)).toEqual([]);
-  await toggle.click();
+  await page.keyboard.press('Enter');
+  await expect(message).toHaveCount(0);
+  await expect(toggle).toBeFocused();
   await expect(page.locator('[data-message-index="3"]')).toContainText('up to date');
 });
 

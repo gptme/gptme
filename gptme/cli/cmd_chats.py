@@ -1,25 +1,43 @@
-"""CLI commands for chat/conversation management."""
+"""CLI commands for chat/conversation management.
+
+Heavy imports (LogManager, the tools package) are deferred into the commands that
+need them so that `gptme-util chats --help` stays cheap; see
+tests/test_util_subcommand_help_imports.py.
+"""
+
+from __future__ import annotations
 
 import json
 import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import click
 
 from ..dirs import get_logs_dir
-from ..logmanager import LogManager
-from ..logmanager.conversations import ConversationMeta
-from ..prompt_queue import queue_prompt
-from ..tools import get_tools, init_tools
-from ..tools.chats import (
-    find_empty_conversations,
-    list_chats,
-    search_chats,
-    search_external_chats,
-)
 from ..util.conversation_ids import is_valid_conversation_lookup
+
+if TYPE_CHECKING:
+    from ..logmanager.conversations import ConversationMeta
+    from ..tools.base import ToolSpec
+
+
+# Module-level wrappers (not direct imports) keep these names patchable in tests
+# while deferring the `gptme.tools` package until a command actually runs.
+def get_tools() -> list[ToolSpec]:
+    from ..tools import get_tools as _get_tools
+
+    return _get_tools()
+
+
+def find_empty_conversations(
+    max_messages: int = 1, include_test: bool = False
+) -> list[dict]:
+    from ..tools.chats import find_empty_conversations as _find
+
+    return _find(max_messages=max_messages, include_test=include_test)
 
 
 def _is_valid_id(id: str) -> bool:
@@ -38,6 +56,8 @@ def _is_valid_id(id: str) -> bool:
 def _ensure_tools():
     """Lazily initialize tools only when needed."""
     if not get_tools():
+        from ..tools import init_tools
+
         init_tools()
 
 
@@ -112,6 +132,8 @@ def chats_list(limit: int, summarize: bool, output_json: bool, metadata: bool):
             tool_allowlist=[],
             tool_format="markdown",
         )
+    from ..tools.chats import list_chats
+
     list_chats(max_results=limit, metadata=metadata, include_summary=summarize)
 
 
@@ -206,6 +228,8 @@ def chats_search(
             tool_allowlist=[],
             tool_format="markdown",
         )
+    from ..tools.chats import search_chats, search_external_chats
+
     search_chats(
         query,
         max_results=limit,
@@ -283,7 +307,14 @@ def chats_read(
             args += f" --max-chars {max_chars}"
         return args + (" --system" if system else "")
 
-    if (
+    from ..session_adapters import resolve
+
+    try:
+        external = resolve(id) is not None  # another harness's session
+    except ValueError as exc:
+        click.echo(str(exc))
+        raise SystemExit(1) from exc
+    if not external and (
         not _is_valid_id(id)
         or not (get_logs_dir() / id / "conversation.jsonl").exists()
     ):
@@ -304,6 +335,8 @@ def chats_read(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
+    except TimeoutError as e:  # a hung harness adapter
+        raise click.ClickException(str(e)) from e
 
 
 @chats.command("rename")
@@ -315,6 +348,9 @@ def chats_rename(id: str, name: str):
     Updates the conversation's display name without moving files.
     The conversation ID remains unchanged.
     """
+    from tomlkit.exceptions import TOMLKitError  # fmt: skip
+
+    from ..config.user import InvalidConfigError  # fmt: skip
     from ..logmanager import rename_conversation  # fmt: skip
 
     # Display names are single-line: a newline would break `chats list`
@@ -323,7 +359,22 @@ def chats_rename(id: str, name: str):
     if not name:
         raise click.UsageError("NAME must not be blank.")
 
-    if not _is_valid_id(id) or not rename_conversation(id, name):
+    try:
+        renamed = _is_valid_id(id) and rename_conversation(id, name)
+    except InvalidConfigError as e:
+        # Subclasses TOMLKitError, but may come from another file (the saved
+        # agent's gptme.toml). Its message names the file that failed.
+        raise click.ClickException(
+            f"Cannot rename '{id}': {e}. Repair that file first."
+        ) from e
+    except TOMLKitError as e:
+        # A hand-edited config.toml that is not valid TOML cannot be updated in
+        # place; say so instead of dumping a tomlkit traceback.
+        raise click.ClickException(
+            f"Cannot rename '{id}': its config.toml is not valid TOML ({e}). "
+            "Repair the file first."
+        ) from e
+    if not renamed:
         print(f"Chat '{id}' not found")
         sys.exit(1)
     else:
@@ -359,6 +410,13 @@ def chats_send(
     Use --peer for attributed agent input and idle wake on supported surfaces.
     """
     content = " ".join(message).strip()
+    from ..session_adapters import resolve
+
+    # Another harness's session ("<harness>:<id>") is always a peer send.
+    try:
+        peer = peer or resolve(id) is not None
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     if peer:
         from ..peers import send_peer_message
 
@@ -369,7 +427,7 @@ def chats_send(
             receipt = send_peer_message(
                 id, content, branch=branch, sender_logdir=sender_logdir
             )
-        except (ValueError, FileNotFoundError) as exc:
+        except (ValueError, FileNotFoundError, PermissionError, TimeoutError) as exc:
             raise click.ClickException(str(exc)) from exc
         click.echo(json.dumps(receipt, indent=2))
         return
@@ -380,6 +438,8 @@ def chats_send(
         raise click.ClickException(f"Chat '{id}' not found")
     if not content:
         raise click.UsageError("Queued message must not be empty.")
+    from ..prompt_queue import queue_prompt
+
     queue_prompt(logdir, content, branch=branch)
     click.echo(f"Queued prompt for '{id}'")
 
@@ -390,7 +450,7 @@ def chats_send(
     "-f",
     "--format",
     "fmt",
-    type=click.Choice(["html", "markdown"]),
+    type=click.Choice(["html", "markdown", "jsonl"]),
     default="markdown",
     help="Export format (default: markdown).",
 )
@@ -428,10 +488,11 @@ def chats_export(
     safety_json: bool,
     judge: bool,
 ):
-    """Export a conversation to HTML or markdown.
+    """Export a conversation to HTML, Markdown or JSONL.
 
     Exports the conversation with the given ID to a file.
-    Use --format to choose between HTML and markdown. HTML includes conversation
+    JSONL writes one visible message per line (role, ISO timestamp, content),
+    without attachments or internal metadata. HTML includes conversation
     text and display assets for offline viewing; attachments are not embedded
     and are shown as omitted rather than linked to the original server.
     Active conversations are exported from the persisted messages loaded for
@@ -451,6 +512,8 @@ def chats_export(
 
         gptme-util chats export my-conversation -f html -o chat.html
 
+        gptme-util chats export my-conversation -f jsonl
+
         gptme-util chats export my-conversation --safety-check
 
         gptme-util chats export my-conversation --safety-json
@@ -458,7 +521,11 @@ def chats_export(
         gptme-util chats export my-conversation --judge
     """
     _ensure_tools()
-    from ..util.export import export_chat_to_html, export_chat_to_markdown  # fmt: skip
+    from ..util.export import (
+        export_chat_to_html,
+        export_chat_to_jsonl,
+        export_chat_to_markdown,
+    )
 
     logdir = get_logs_dir() / id
     if not _is_valid_id(id) or not logdir.exists():
@@ -466,6 +533,8 @@ def chats_export(
         raise SystemExit(1)
 
     try:
+        from ..logmanager import LogManager
+
         log = LogManager.load(logdir, lock=False)
     except FileNotFoundError as exc:
         raise click.ClickException(f"Chat '{id}' not found") from exc
@@ -487,10 +556,16 @@ def chats_export(
         if report.flags:
             click.echo(f"⚠  Safety flags: {', '.join(report.flags)}")
 
-    ext = "html" if fmt == "html" else "md"
+    ext = "md" if fmt == "markdown" else fmt
     output_path = Path(output) if output else Path(f"{id}.{ext}")
 
-    if fmt == "html":
+    # The default JSONL filename can coincide with conversation.jsonl.
+    if output_path.exists() and output_path.samefile(log.logfile):
+        raise click.ClickException("Cannot overwrite the source conversation log")
+
+    if fmt == "jsonl":
+        export_chat_to_jsonl(log.log, output_path)
+    elif fmt == "html":
         export_chat_to_html(id, log.log, output_path)
     else:
         export_chat_to_markdown(id, log.log, output_path)
@@ -761,7 +836,7 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
                 raise click.ClickException(
                     f"Cannot fork unreadable source config.toml: {e}"
                 ) from e
-            if source_config._logdir is None:
+            if source_config._logdir is None or source_config._degraded:
                 raise click.ClickException("Cannot fork unreadable source config.toml")
         ChatConfig(
             _logdir=new_logdir,

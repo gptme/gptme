@@ -10,8 +10,8 @@ const mockApi = {
   getSessionCatalog: jest.fn(),
 };
 jest.mock('@/contexts/ApiContext', () => ({ useApi: () => ({ api: mockApi }) }));
-jest.mock('@/components/workspace/MarkdownPreviewTabs', () => ({
-  MarkdownPreviewTabs: ({ content }: { content: string }) => <div>{content}</div>,
+jest.mock('@/components/PreviewTabs', () => ({
+  PreviewTabs: ({ content }: { content: string }) => <div>{content}</div>,
 }));
 
 const task = (store: string, extra = {}) => ({

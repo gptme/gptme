@@ -10,6 +10,8 @@ import {
   useExternalSessionDetail,
 } from '@/components/ExternalSessionDetail';
 import { SplitConversationView } from '@/components/SplitConversationView';
+import { useConversationName } from '@/components/ConversationItem';
+import { ConversationTitleBar } from '@/components/ConversationTitleBar';
 import { TaskDetails } from '@/components/TaskDetails';
 import { GptodoTasksView } from '@/components/GptodoTasksView';
 import { RightSidebar } from '@/components/RightSidebar';
@@ -23,7 +25,6 @@ import { AgentsView } from '@/components/AgentsView';
 import { AgentOverview } from '@/components/AgentOverview';
 import { appRoutes } from '@/appRoutes';
 import { WorkspacesView } from '@/components/WorkspacesView';
-import { useToast } from '@/components/ui/use-toast';
 import {
   APP_TITLE,
   applyWindowTitle,
@@ -31,7 +32,6 @@ import {
   type WindowSessionDescriptor,
 } from '@/utils/title';
 import { useSettings } from '@/contexts/SettingsContext';
-import { toastStepStartError } from '@/utils/stepErrorHandling';
 import { agentRoute, chatRoute } from '@/utils/routes';
 import { useQueryClient } from '@tanstack/react-query';
 import { useConversationsInfiniteQuery } from '@/hooks/useConversationsInfiniteQuery';
@@ -43,7 +43,7 @@ import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversati
 import { shouldShowDemoContent } from '@/utils/connectionConfig';
 import { Link, useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
-import { Loader2, Columns2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ConversationSummary } from '@/types/conversation';
 import type { Task, CreateTaskRequest } from '@/types/task';
@@ -52,11 +52,11 @@ import {
   leftSidebarVisible$,
   rightSidebarVisible$,
   rightSidebarActiveTab$,
-  selectedStep$,
-  selectedToolBlock$,
+  rightSidebarOpenTabs$,
   leftSidebarCollapsed$,
   setLeftPanelRef,
   setRightPanelRef,
+  setRightSidebarSheetOpen,
 } from '@/stores/sidebar';
 import { useTasksQuery, useTaskQuery, useCreateTaskMutation } from '@/stores/tasks';
 import { getPrimaryClient } from '@/stores/serverClients';
@@ -70,7 +70,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const stepParam = searchParams.get('step');
   const serverParam = searchParams.get('server');
   const splitParam = searchParams.get('split');
   const externalParam = searchParams.get('external');
@@ -79,10 +78,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     const ids = splitParam.split(',').filter(Boolean).slice(0, 2);
     return ids.length === 2 ? (ids as [string, string]) : null;
   }, [splitParam]);
-  const { api, isConnected$ } = useApi();
-  const { toast } = useToast();
+  const { api } = useApi();
   const queryClient = useQueryClient();
-  const isConnected = use$(isConnected$);
   const connectionStatus = useConnectionStatus();
   const conversation$ = useObservable<ConversationSummary | undefined>(undefined);
   const selectedTaskId = taskId;
@@ -155,6 +152,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   const leftCollapsed = use$(leftSidebarCollapsed$);
   const rightVisible = use$(rightSidebarVisible$);
   const rightActiveTab = use$(rightSidebarActiveTab$);
+  const rightOpenTabs = use$(rightSidebarOpenTabs$);
   // Reactive read: the chat section is rendered by renderMainContent(), a plain
   // function rather than a <Memo> block, so a bare conversation$.get() there
   // never subscribes.  Without this, a freshly created conversation renders as
@@ -162,38 +160,30 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // practice the next conversation-list refetch, seconds later).
   const currentConversation = use$(conversation$);
 
-  // Handle step parameter for auto-generation
-  useEffect(() => {
-    if (stepParam === 'true' && conversationId && isConnected) {
-      console.log(`[MainLayout] Step parameter detected for ${conversationId}`);
+  // The step bottom sheet is for a workspace showing only Step Details. Choosing it per
+  // active tab would swap sheet trees on every tab switch and unmount the other panels, so
+  // once the open sheet has shown another panel it stays a side sheet. Closing the sheet
+  // unmounts them all, so tabs left over from an earlier opening don't count (gptme#6639).
+  const [sidePanelShown, setSidePanelShown] = useState(false);
+  const stepOnlyWorkspace =
+    rightActiveTab === 'step' &&
+    (!sidePanelShown || rightOpenTabs.every((tabId) => tabId === 'step'));
+  const showingSidePanel =
+    isMobile &&
+    currentSection === 'chat' &&
+    !!currentConversation &&
+    rightVisible &&
+    !!rightActiveTab &&
+    !stepOnlyWorkspace;
+  if (showingSidePanel !== sidePanelShown) setSidePanelShown(showingSidePanel);
 
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const checkAndStart = () => {
-        const conversation = conversations$.get(conversationId);
-        if (conversation?.isConnected.get()) {
-          console.log(
-            `[MainLayout] Conversation ${conversationId} is connected, starting generation`
-          );
-
-          api.step(conversationId).catch((error) => {
-            console.error('[MainLayout] Failed to start generation:', error);
-            toastStepStartError(toast, error);
-          });
-
-          const newSearchParams = new URLSearchParams(searchParams);
-          newSearchParams.delete('step');
-          const queryString = newSearchParams.toString();
-          const url = chatRoute(conversationId, queryString);
-          navigate(url, { replace: true });
-        } else {
-          timer = setTimeout(checkAndStart, 100);
-        }
-      };
-
-      checkAndStart();
-      return () => clearTimeout(timer);
-    }
-  }, [stepParam, conversationId, isConnected, api, navigate, searchParams, toast]);
+  // Dismissing drops the Step tab and may activate a leftover one, which would flip
+  // `stepOnlyWorkspace` on the very render the sheet starts closing and swap the tree mid
+  // exit animation. While closed (closing), keep the variant the open sheet had.
+  const rightSheetOpen = rightVisible && !!rightActiveTab && !!currentConversation;
+  const openStepOnlyRef = useRef(stepOnlyWorkspace);
+  if (rightSheetOpen) openStepOnlyRef.current = stepOnlyWorkspace;
+  const stepBottomSheet = rightSheetOpen ? stepOnlyWorkspace : openStepOnlyRef.current;
 
   // Fetch conversations from primary server
   const { data, isError, error, isLoading, isFetching, fetchNextPage, hasNextPage, refetch } =
@@ -206,8 +196,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // Bare deep links can resolve to a secondary server once its list loads.
   // Wait for the primary list before making a provisional secondary match
   // authoritative, then pin the same owner used by ConversationContent.
-  // Let auto-generation consume step=true first: two replace navigations from
-  // the same render would otherwise restore the already-consumed step flag.
   useEffect(() => {
     if (
       !conversationId ||
@@ -221,7 +209,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
           ))) ||
       currentConversation?.id !== conversationId ||
       !currentConversation.serverId ||
-      stepParam === 'true' ||
       serverParam ||
       externalParam ||
       splitParam
@@ -238,7 +225,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     hasNextPage,
     registry.activeServerId,
     currentConversation,
-    stepParam,
     serverParam,
     externalParam,
     splitParam,
@@ -405,37 +391,78 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     [createTaskMutation, api, navigate]
   );
 
+  // Constructed fallback summaries must keep a stable reference: legend's
+  // conversation$ notifies subscribers on every set, so a fresh object per call
+  // makes the sync effect below re-render forever.
+  const fallbackSummaries = useRef(new Map<string, ConversationSummary>());
+
   const getSelectedConversationSummary = useCallback(
     (selectedConversation: string): ConversationSummary => {
-      const conversation = allConversations.find((conv) => conv.id === selectedConversation);
+      // IDs are only unique per server: when the route names a server, use that
+      // server's copy and never fall back to another server's. While the
+      // selected server's list is still loading, another server's name/starred
+      // would drive the title menu's mutations on the wrong server.
+      const conversation = serverParam
+        ? allConversations.find(
+            (conv) => conv.id === selectedConversation && conv.serverId === serverParam
+          )
+        : allConversations.find((conv) => conv.id === selectedConversation);
       if (conversation) return conversation;
 
       const storeConversation = conversations$.get(selectedConversation)?.get();
-      if (storeConversation?.data) {
-        // Create conversation summary even if no messages yet - let ConversationContent handle loading
-        return {
-          id: selectedConversation,
-          name: storeConversation.data.name || 'New conversation',
-          modified: storeConversation.lastMessage
-            ? new Date(storeConversation.lastMessage.timestamp || Date.now()).getTime()
-            : Date.now(),
-          messages: storeConversation.data.log?.length || 0,
-          workspace: storeConversation.data.workspace || '.',
-          readonly: false,
-        };
-      }
+      // Ownerless store entries belong to the active server, as in the title
+      // bar's rename path. A copy from any other server must still be excluded.
+      const storeOwner = storeConversation?.serverId ?? registry.activeServerId ?? undefined;
+      const storeData =
+        storeConversation?.data && (!serverParam || storeOwner === serverParam)
+          ? storeConversation
+          : undefined;
+      // The id must be part of the key: two empty chats have identical content.
+      const cacheKey = JSON.stringify(
+        storeData
+          ? [
+              'store',
+              selectedConversation,
+              storeOwner,
+              storeData.data.name,
+              storeData.lastMessage?.timestamp,
+              storeData.data.log?.length,
+              storeData.data.workspace,
+            ]
+          : ['loading', selectedConversation, serverParam]
+      );
+      const cached = fallbackSummaries.current.get(cacheKey);
+      if (cached) return cached;
 
-      // Even if not in store yet, create a minimal conversation to trigger ConversationContent loading
-      return {
-        id: selectedConversation,
-        name: 'Loading...',
-        modified: Date.now(),
-        messages: 0,
-        workspace: '.',
-        readonly: false,
-      };
+      // The route names the owner; the summary has no list entry to take it from.
+      const owner = serverParam ?? undefined;
+      const summary: ConversationSummary = storeData
+        ? {
+            // Create conversation summary even if no messages yet - let ConversationContent handle loading
+            id: selectedConversation,
+            serverId: storeOwner,
+            name: storeData.data.name || 'New conversation',
+            modified: storeData.lastMessage
+              ? new Date(storeData.lastMessage.timestamp || Date.now()).getTime()
+              : Date.now(),
+            messages: storeData.data.log?.length || 0,
+            workspace: storeData.data.workspace || '.',
+            readonly: false,
+          }
+        : {
+            // Even if not in store yet, create a minimal conversation to trigger ConversationContent loading
+            id: selectedConversation,
+            serverId: owner,
+            name: 'Loading...',
+            modified: Date.now(),
+            messages: 0,
+            workspace: '.',
+            readonly: false,
+          };
+      fallbackSummaries.current.set(cacheKey, summary);
+      return summary;
     },
-    [allConversations]
+    [allConversations, serverParam, registry.activeServerId]
   );
 
   // Immediately clear conversation state when no conversationId is provided
@@ -496,8 +523,14 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     // A new split always starts attributed to the left pane.
     if (!splitIds) setFocusedSplitPane(0);
   }, [splitIds]);
+  let titleConversation: ConversationSummary | undefined;
+  if (currentSection === 'chat' && !viewedExternalId) {
+    titleConversation = splitIds
+      ? getSelectedConversationSummary(splitIds[focusedSplitPane])
+      : currentConversation;
+  }
+  const titleName = useConversationName(titleConversation);
   const windowTitle = useMemo(() => {
-    let titleConversation: ConversationSummary | undefined;
     // The server whose copy of the conversation is actually rendered: the same
     // choice ConversationContent receives below (split panes ignore the
     // summary owner and load from the URL server or the active server).
@@ -510,13 +543,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
       }
     } else if (currentSection === 'chat') {
       if (splitIds) {
-        titleConversation = getSelectedConversationSummary(splitIds[focusedSplitPane]);
-        titleServerId = titleConversation.serverId
+        titleServerId = titleConversation?.serverId
           ? serverParam || activeServerId || undefined
           : undefined;
       } else {
-        titleConversation = currentConversation;
-        titleServerId = serverParam || currentConversation?.serverId;
+        titleServerId = serverParam || titleConversation?.serverId;
       }
     } else if (currentSection === 'tasks' && selectedTask) {
       fallbackTitle = `Task: ${selectedTask.content.substring(0, 50)}...`;
@@ -526,11 +557,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         harness: 'gptme',
         sessionId: titleConversation.id,
         serverId: titleServerId,
-        title: titleConversation.name,
+        title: titleName,
       };
     } else if (titleConversation) {
       // Demo/loading entries are not server sessions: title only, no marker.
-      fallbackTitle = titleConversation.name;
+      fallbackTitle = titleName;
     }
     return formatWindowTitle(settings.windowTitleMode ?? 'title', session, fallbackTitle);
   }, [
@@ -540,9 +571,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     serverParam,
     activeServerId,
     splitIds,
-    focusedSplitPane,
-    getSelectedConversationSummary,
-    currentConversation,
+    titleConversation,
+    titleName,
     selectedTask,
     settings.windowTitleMode,
   ]);
@@ -713,22 +743,16 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     if (conversation) {
       return (
         <div className="flex h-full flex-col overflow-hidden">
-          <div className="flex flex-shrink-0 items-center justify-end border-b px-2 py-0.5">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => {
-                const params = new URLSearchParams(searchParams);
-                params.set('split', `${conversation.id},${conversation.id}`);
-                navigate(`?${params.toString()}`);
-              }}
-              title="Open in split view"
-            >
-              <Columns2 className="h-3 w-3" />
-              Split
-            </Button>
-          </div>
+          <ConversationTitleBar
+            key={`title-${conversation.id}`}
+            conversation={conversation}
+            serverId={serverParam || conversation.serverId}
+            onOpenInSplitView={() => {
+              const params = new URLSearchParams(searchParams);
+              params.set('split', `${conversation.id},${conversation.id}`);
+              navigate(`?${params.toString()}`);
+            }}
+          />
           <div className="min-h-0 flex-1">
             <ConversationContent
               key={conversation.id}
@@ -843,25 +867,15 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         {/* Right Sidebar - Sheet for mobile. Step/tool-output details open as a bottom
             sheet (keeps the chat visible above it); other panels use the side sheet. */}
         {currentSection === 'chat' && (
-          <Sheet
-            open={rightVisible && !!rightActiveTab && !!currentConversation}
-            onOpenChange={(open) => {
-              rightSidebarVisible$.set(open);
-              if (!open && rightSidebarActiveTab$.peek() === 'step') {
-                selectedStep$.set(null);
-                selectedToolBlock$.set(null);
-                rightSidebarActiveTab$.set(null);
-              }
-            }}
-          >
-            {rightActiveTab === 'step' ? (
+          <Sheet open={rightSheetOpen} onOpenChange={setRightSidebarSheetOpen}>
+            {stepBottomSheet ? (
               <SheetContent
                 side="bottom"
                 // The sheet brings its own close button; hide the panel's to avoid two overlapping X's.
                 className="flex h-[75dvh] max-h-[75dvh] flex-col rounded-t-xl p-0 [&_[data-step-panel-close]]:hidden"
                 data-testid="step-bottom-sheet"
               >
-                <SheetTitle className="sr-only">Step Details</SheetTitle>
+                <SheetTitle className="sr-only">Turn details</SheetTitle>
                 <div className="flex min-h-0 flex-1">
                   <div className="min-w-0 flex-1">
                     <Memo>
@@ -883,7 +897,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                       {() => {
                         const conversation = conversation$.get();
                         return conversation ? (
-                          <RightSidebar conversationId={conversation.id} />
+                          <RightSidebar
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                          />
                         ) : null;
                       }}
                     </Memo>
@@ -891,7 +908,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                 </div>
               </SheetContent>
             ) : (
-              <SheetContent side="right" className="h-full w-full p-0 sm:max-w-md">
+              <SheetContent
+                side="right"
+                // The tab bar closes tabs and the sheet closes the workspace; hide the panel's own X.
+                className="h-full w-full p-0 sm:max-w-md [&_[data-step-panel-close]]:hidden"
+              >
                 <div className="flex h-full">
                   <div className="flex-1">
                     <Memo>
@@ -919,7 +940,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                       {() => {
                         const conversation = conversation$.get();
                         return conversation ? (
-                          <RightSidebar conversationId={conversation.id} />
+                          <RightSidebar
+                            conversationId={conversation.id}
+                            serverId={serverParam || conversation.serverId}
+                          />
                         ) : null;
                       }}
                     </Memo>
@@ -1056,7 +1080,10 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
             const conversation = conversation$.get();
             return currentSection === 'chat' && conversation ? (
               <div className="w-12 flex-shrink-0">
-                <RightSidebar conversationId={conversation.id} />
+                <RightSidebar
+                  conversationId={conversation.id}
+                  serverId={serverParam || conversation.serverId}
+                />
               </div>
             ) : null;
           }}

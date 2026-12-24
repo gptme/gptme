@@ -90,4 +90,69 @@ describe('PromptTextarea', () => {
     fireEvent.change(textarea, { target: { value: 'hello' } });
     expect(onValueChange).toHaveBeenCalledWith('hello', expect.any(Number));
   });
+
+  it('sizes to a value it mounts with, without any input event', () => {
+    // Split view / draft restore mount the composer with a multi-line draft.
+    const spy = jest
+      .spyOn(HTMLTextAreaElement.prototype, 'scrollHeight', 'get')
+      .mockReturnValue(344);
+    try {
+      render(
+        <PromptTextarea
+          value={'line 1\nline 2\nline 3'}
+          onValueChange={jest.fn()}
+          onSubmit={jest.fn()}
+          aria-label="Prompt"
+        />
+      );
+      expect((screen.getByLabelText('Prompt') as HTMLTextAreaElement).style.height).toBe('344px');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('caps the height at 400px and follows a programmatic value change', () => {
+    let height = 120;
+    const spy = jest
+      .spyOn(HTMLTextAreaElement.prototype, 'scrollHeight', 'get')
+      .mockImplementation(() => height);
+    try {
+      const { rerender } = render(
+        <PromptTextarea
+          value="a"
+          onValueChange={jest.fn()}
+          onSubmit={jest.fn()}
+          aria-label="Prompt"
+        />
+      );
+      const el = screen.getByLabelText('Prompt') as HTMLTextAreaElement;
+      expect(el.style.height).toBe('120px');
+      height = 900;
+      rerender(
+        <PromptTextarea
+          value="a\nb"
+          onValueChange={jest.fn()}
+          onSubmit={jest.fn()}
+          aria-label="Prompt"
+        />
+      );
+      expect(el.style.height).toBe('400px');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('still forwards the ref to the textarea', () => {
+    const ref = { current: null as HTMLTextAreaElement | null };
+    render(
+      <PromptTextarea
+        ref={ref}
+        value=""
+        onValueChange={jest.fn()}
+        onSubmit={jest.fn()}
+        aria-label="Prompt"
+      />
+    );
+    expect(ref.current).toBe(screen.getByLabelText('Prompt'));
+  });
 });

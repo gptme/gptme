@@ -3,7 +3,11 @@
 from pathlib import Path
 from typing import Any
 
+from ...util.context import read_text_prefix
 from .base import ContextItem
+
+_PREVIEW_THRESHOLD = 2000
+_PREVIEW_CHARS = 1000
 
 
 class FileItem(ContextItem):
@@ -23,13 +27,13 @@ class FileItem(ContextItem):
     def content(self) -> str:
         """Return file content for LLM evaluation."""
         try:
-            if self.path.exists() and self.path.is_file():
-                # For large files, return excerpt + metadata
-                content = self.path.read_text()
-                if len(content) > 2000:
-                    # Large file: return first 1000 chars + metadata
-                    return f"{content[:1000]}...\n\n[File size: {len(content)} chars]"
-                return content
+            if self.path.is_file():
+                # Read only the preview cap so large files don't load entirely
+                # into memory, while rejecting binary MIME types and NUL bytes.
+                head, size, truncated = read_text_prefix(self.path, _PREVIEW_THRESHOLD)
+                if truncated:
+                    return f"{head[:_PREVIEW_CHARS]}...\n\n[File size: {size} bytes]"
+                return head
         except (OSError, UnicodeDecodeError):
             pass
         return f"<{self.path.suffix} file>"

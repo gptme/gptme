@@ -10,12 +10,14 @@ from gptme.tools import shell as shell_tool
 
 
 @pytest.mark.parametrize(
-    "mode", ["jobs", "empty", "bad-status", "bad-frame", "wait-error"]
+    "mode", ["jobs", "empty", "prior", "bad-status", "bad-frame", "wait-error"]
 )
 def test_worker_cleanup_reports_jobs_and_errors(
     monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     shell = MagicMock()
+    shell._closed = False
+    shell._live_prior_jobs.side_effect = [[321], [321], []] if mode == "prior" else [[]]
     shell.active_output.return_value = ("live", "live-error")
     process = MagicMock()
     job = MagicMock()
@@ -30,7 +32,7 @@ def test_worker_cleanup_reports_jobs_and_errors(
         if "builtin jobs -pr" in command:
             marker = re.search(r"GPTME_JOBS_[0-9a-f]+", command)
             assert marker is not None
-            pids = "" if mode == "empty" else "123 456"
+            pids = "" if mode in {"empty", "prior"} else "123 456"
             frame = f"{marker[0]}:{pids}:{marker[0]}"
             return (
                 1 if mode == "bad-status" else 0,
@@ -65,12 +67,14 @@ def test_worker_cleanup_reports_jobs_and_errors(
     assert "live" in stdout
     assert "diagnostic" in stderr
     process.finish.assert_called_once_with(
-        -1 if mode in {"bad-status", "bad-frame", "wait-error"} else 7
+        -1 if mode in {"prior", "bad-status", "bad-frame", "wait-error"} else 7
     )
     complete.assert_called_once()
     assert job._close_callback is None
     if mode == "wait-error":
         assert "wait failed" in complete.call_args.args[2]
+    elif mode == "prior":
+        assert "status unavailable" in complete.call_args.args[2]
     elif mode.startswith("bad-"):
         assert "enumeration failed" in complete.call_args.args[2]
     else:
@@ -195,6 +199,62 @@ def test_interrupt_fallback_unregisters_closed_worker_shell(
                 list(execute_shell_impl("sleep 30", logdir=None, timeout=60))
             assert shell._closed
             assert shell not in _worker_shells.get(conversation, set())
+
+    try:
+        contextvars.Context().run(run)
+    finally:
+        _worker_shells.pop(conversation, None)
+
+
+def test_interrupt_kills_command_under_inner_bash_not_sandbox_wrapper(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl+C must clean up below the Bash that runs commands, which sits under
+    the Popen pid when a sandbox wrapper (bwrap/firejail) is in use."""
+    import contextvars
+    import threading
+
+    from gptme.hooks import current_conversation_id
+    from gptme.tools.shell import (
+        ShellSession,
+        _worker_shells,
+        execute_shell_impl,
+        get_shell,
+        independent_shell_context,
+    )
+    from gptme.util.workspace import start_workspace_context
+
+    monkeypatch.setenv("GPTME_SANDBOX", "none")
+    monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "5")
+    inner_bash = 424242
+    killed: list[int] = []
+    monkeypatch.setattr(ShellSession, "_command_parent_pid", lambda self: inner_bash)
+    monkeypatch.setattr(shell_tool, "_kill_descendants", lambda pid: killed.append(pid))
+    monkeypatch.setattr(shell_tool, "_terminate_interrupted_shell", lambda s: None)
+    conversation = "worker-shell-interrupt-inner-bash"
+    real_join = threading.Thread.join
+    interrupted = {"done": False}
+
+    def join(self: threading.Thread, timeout: float | None = None) -> None:
+        if threading.current_thread() is threading.main_thread() and timeout:
+            if not interrupted["done"]:
+                interrupted["done"] = True
+                raise KeyboardInterrupt
+            timeout = min(timeout, 0.05)
+        return real_join(self, timeout)
+
+    monkeypatch.setattr(threading.Thread, "join", join)
+
+    def run() -> None:
+        with independent_shell_context():
+            current_conversation_id.set(conversation)
+            start_workspace_context(tmp_path, tmp_path)
+            shell = get_shell()
+            with pytest.raises(KeyboardInterrupt):
+                list(execute_shell_impl("sleep 30", logdir=None, timeout=60))
+            assert killed == [inner_bash]
+            assert shell.process.pid != inner_bash
 
     try:
         contextvars.Context().run(run)

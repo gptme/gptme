@@ -52,6 +52,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..config import Config
+from ..constants import (
+    DEFAULT_SERVICE_URL,
+    LEGACY_SUPABASE_URL,
+    SUPABASE_SERVICE_URLS,
+    SUPABASE_URL,
+    is_supabase_service_url,
+)
+from ..credentials import get_credentials_dir
+from ..util.file_write import fsync_directory
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +82,7 @@ class GptmeAuthError(KeyError):
 # auth.gptme.ai is the Supabase custom domain in front of the managed project
 # (kpkxgnfpyntahyhckhgm.supabase.co). Clients talk to the domain we control so a
 # later move to self-hosted Supabase is a DNS change, not a client release.
-_SUPABASE_URL = "https://auth.gptme.ai"
+_SUPABASE_URL = SUPABASE_URL
 _SUPABASE_FUNCTIONS_V1 = f"{_SUPABASE_URL}/functions/v1"
 
 # Chat completions endpoint — the messages function ignores sub-path, so the
@@ -83,21 +92,20 @@ DEFAULT_BASE_URL = f"{_SUPABASE_FUNCTIONS_V1}/messages"
 # Base for model listing — OpenAI SDK appends /models → /functions/v1/models ✓
 DEFAULT_MODELS_BASE_URL = _SUPABASE_FUNCTIONS_V1
 
-# Service URL used for token storage keying (not for API calls).
-DEFAULT_SERVICE_URL = _SUPABASE_URL
+# DEFAULT_SERVICE_URL (token storage keying, not API calls) lives in ..constants.
 
 # Device auth edge function.
 DEFAULT_DEVICE_AUTH_URL = f"{_SUPABASE_FUNCTIONS_V1}/device-auth"
 
 # Token storage directory
-_TOKEN_DIR = (
-    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "gptme" / "auth"
-)
+# get_credentials_dir() rejects an empty or relative XDG_CONFIG_HOME, which
+# would otherwise put tokens under the current directory.
+_TOKEN_DIR = get_credentials_dir() / "auth"
 
 # Raw Supabase project URL that auth.gptme.ai fronts. Still served by Supabase;
 # tokens created before the custom domain are keyed by it and carry it as base_url.
-_LEGACY_SUPABASE_URL = "https://kpkxgnfpyntahyhckhgm.supabase.co"
-_SUPABASE_SERVICE_URLS = (DEFAULT_SERVICE_URL, _LEGACY_SUPABASE_URL)
+_LEGACY_SUPABASE_URL = LEGACY_SUPABASE_URL
+_SUPABASE_SERVICE_URLS = SUPABASE_SERVICE_URLS
 
 # Legacy service URLs whose token files should be checked as a migration fallback
 # when no token exists at the current DEFAULT_SERVICE_URL path.
@@ -105,18 +113,6 @@ _LEGACY_SERVICE_URLS = [
     _LEGACY_SUPABASE_URL,
     "https://fleet.gptme.ai",
 ]
-
-
-def is_supabase_service_url(url: str) -> bool:
-    """True if ``url`` is (or is under) the managed gptme.ai Supabase service.
-
-    Matches both the custom domain and the raw project URL so tokens and env
-    overrides that still use the old hostname keep the Supabase-specific paths.
-    """
-    stripped = url.rstrip("/")
-    return any(
-        stripped == u or stripped.startswith(u + "/") for u in _SUPABASE_SERVICE_URLS
-    )
 
 
 # Request headers the gptme.ai ``messages`` edge function reads for PostHog AI
@@ -518,7 +514,8 @@ def _save_token(token_data: dict, service_url: str | None = None) -> None:
     """Publish private JSON without truncating a previous usable login on failure.
 
     Refuse destination aliases rather than replacing only one hard-link name or
-    following a symlink. This is not a concurrent-writer or power-loss guarantee.
+    following a symlink. This is not a concurrent-writer guarantee; on POSIX the
+    staged file and then the directory are fsynced for power-loss durability.
     POSIX mode 0600 does not establish native Windows ACL protection.
     """
     content = json.dumps(token_data, indent=2)
@@ -543,6 +540,12 @@ def _save_token(token_data: dict, service_url: str | None = None) -> None:
             raise
         with stream:
             stream.write(content)
+            # Sync before the rename publishes it, and the directory after, so
+            # neither a crash nor power loss leaves a truncated or reverted
+            # token file (gptme/gptme#6084).
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, token_path)
+        fsync_directory(token_path.parent)
     finally:
         temporary.unlink(missing_ok=True)

@@ -10,7 +10,6 @@ from collections.abc import Generator
 from typing import Literal
 
 from ..codeblock import Codeblock
-from ..llm.models import get_default_model, get_model
 from ..message import Message, len_tokens
 from . import console
 
@@ -57,6 +56,8 @@ def reduce_log(
     _truncations: int = 0,
 ) -> Generator[Message, None, None]:
     """Reduces log until it is below `limit` tokens by continually summarizing the longest messages until below the limit."""
+    from ..llm.models import get_default_model, get_model
+
     # get the token limit
     model = get_default_model() or get_model("gpt-4")
     if limit is None:
@@ -103,22 +104,25 @@ def reduce_log(
         yield from log
         return
 
-    i, longest_msg = max(
+    # Try shorter candidates when the longest message cannot be reduced. Keep
+    # reasoning intact, matching compaction's protected inline reasoning tags.
+    for i, candidate in sorted(
         non_pinned,
         key=lambda t: len_tokens(t[1].content, model.model),
-    )
-
-    # attempt to truncate the longest message
-    truncated = truncate_msg(longest_msg)
-
-    # if unchanged after truncate, attempt summarize
-    if truncated:
-        summary_msg = truncated
-        _truncations += 1
-    else:
-        summary_msg = longest_msg
-
-    log = log[:i] + [summary_msg] + log[i + 1 :]
+        reverse=True,
+    ):
+        if candidate.role == "assistant" and any(
+            marker in candidate.content
+            for marker in ("<!-- think-sig:", "<think>", "<thinking>")
+        ):
+            continue
+        truncated = truncate_msg(candidate)
+        if truncated is not None:
+            candidate_log = log[:i] + [truncated] + log[i + 1 :]
+            if len_tokens(candidate_log, model.model) < tokens:
+                log = candidate_log
+                _truncations += 1
+                break
 
     tokens = len_tokens(log, model.model)
     if tokens <= limit:
@@ -370,14 +374,34 @@ def _drop_orphaned_tool_pairs(
     return [m for m in pruned if id(m) in kept_ids]
 
 
+# Tail tokens ``limit_log`` keeps even when pinned messages exceed the input limit.
+_MIN_TAIL_TOKENS = 1000
+
+
+def _utf8_bound(msgs: list[Message]) -> int:
+    """Upper bound on ``len_tokens(msgs)`` that needs no tokenizer.
+
+    ``len_tokens`` counts message content with a tiktoken byte-level BPE
+    encoding (every token covers at least one byte) or, without a tokenizer,
+    approximates ``len(content) // 4``; both are at most the UTF-8 byte length.
+    Strict encoding matches ``len_tokens``, which also raises on lone surrogates.
+    """
+    return sum(len(m.content.encode("utf-8")) for m in msgs)
+
+
 def limit_log(log: list[Message]) -> list[Message]:
     """
     Picks messages until the total number of tokens exceeds limit,
     then removes the last message to get below the limit.
     Will always pick the first few system messages and any pinned messages.
     """
+    from ..llm.models import get_default_model
+    from .context_budget import get_request_input_limit
+
     model = get_default_model()
     assert model, "No model loaded"
+    context = model.context
+    input_limit = get_request_input_limit(model)
 
     # Always pick the first system messages
     initial_system_msgs = []
@@ -408,21 +432,47 @@ def limit_log(log: list[Message]) -> list[Message]:
                         break
     extra_pinned = [m for m in log_tail if id(m) in extra_pinned_ids]
 
-    # Reserve budget for always-included messages.
-    always_tokens = len_tokens(initial_system_msgs + extra_pinned, model.model)
-    tail_budget = max(0, model.context - always_tokens)
+    # Reserve budget for always-included messages and the model's output.
+    def _tail_budget(always_tokens: int) -> int:
+        # When the always-included messages use up the input limit (a large
+        # system prompt on a small window), the tail still gets a small share
+        # so the model sees the latest step. The share is at most the limit's
+        # headroom and at most half of what is left, so output keeps room too.
+        room = max(0, context - always_tokens)
+        return max(input_limit - always_tokens, min(_MIN_TAIL_TOKENS, room // 2))
+
+    # Loading the tokenizer costs ~150 ms, which would otherwise sit on the
+    # critical path of the first request. The byte bound (see _utf8_bound) is
+    # used only to *prove* that a candidate fits; when it cannot, we count
+    # exactly against the exact budget, so the selection is identical to
+    # counting every time.
+    always_msgs = initial_system_msgs + extra_pinned
+    # Lower bound on the tail budget: real always-tokens <= always-bytes.
+    tail_budget_lb = _tail_budget(_utf8_bound(always_msgs))
+    tail_budget: int | None = None
+
+    def _exceeds_tail_budget(candidate: list[Message], candidate_bytes: int) -> bool:
+        nonlocal tail_budget
+        if candidate_bytes <= tail_budget_lb:
+            return False  # tokens <= bytes <= lower bound of the budget
+        if tail_budget is None:
+            always_tokens = len_tokens(always_msgs, model.model)
+            tail_budget = _tail_budget(always_tokens)
+        return len_tokens(candidate, model.model) > tail_budget
 
     # Pick the non-pinned messages in latest-first order within the remaining budget.
-    msgs = []
+    msgs: list[Message] = []
+    msgs_bytes = 0
     for msg in reversed(log_tail):
         if id(msg) in extra_pinned_ids:
             continue  # already included
         msgs.append(msg)
-        if len_tokens(msgs, model.model) > tail_budget:
+        msgs_bytes += _utf8_bound([msg])
+        if _exceeds_tail_budget(msgs, msgs_bytes):
             break
 
     # Remove the message that put us over the limit
-    if len_tokens(msgs, model.model) > tail_budget:
+    if _exceeds_tail_budget(msgs, msgs_bytes):
         # skip the last message
         msgs.pop()
 
@@ -477,6 +527,8 @@ def limit_log(log: list[Message]) -> list[Message]:
             has_user_request = True
             if "compaction_checkpoint_view" in (msg.metadata or {}):
                 continue
+            # The request itself may use the output reserve: a short reply
+            # beats no request at all.
             if len_tokens([*result, msg], model.model) <= model.context:
                 kept_ids = {id(m) for m in result} | {id(msg)}
                 logger.warning(

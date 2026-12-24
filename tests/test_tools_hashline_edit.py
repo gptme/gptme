@@ -878,6 +878,27 @@ class TestExecuteHashlineEdit:
         assert "applied" in msgs[0].lower(), msgs
         assert f.read_text() == "world\n"
 
+    @pytest.mark.parametrize("as_kwarg", [False, True])
+    @pytest.mark.parametrize("trailing_newline", [False, True])
+    def test_last_content_line_keeps_trailing_whitespace(
+        self, tmp_path: Path, as_kwarg: bool, trailing_newline: bool
+    ):
+        """Trailing spaces on the final '+' line must survive the edit."""
+        f = tmp_path / "f.txt"
+        f.write_text("alpha\nbeta\n")
+        tag = store_snapshot(str(f.resolve()), f.read_text())
+        block = f"[{f.resolve()}#{tag}]\nPUT 2.=2:\n+s = '''end   "
+        if trailing_newline:
+            block += "\n"
+        if as_kwarg:
+            msgs = _msgs(
+                execute_hashline_edit(None, None, {"path": str(f), "edit": block})
+            )
+        else:
+            msgs = _msgs(execute_hashline_edit(block, [str(f)], None))
+        assert "applied" in msgs[0].lower(), msgs
+        assert f.read_bytes() == b"alpha\ns = '''end   \n"
+
     def test_insert_into_empty_file(self, tmp_path: Path):
         """PUT <1: should work on an empty file (P2 fix: empty-file insertion)."""
         f = tmp_path / "empty.txt"
@@ -1028,6 +1049,29 @@ class TestReadIntegration:
         )
         assert any("hashline_edit applied" in msg for msg in _msgs(call.execute()))
         assert f.read_bytes() == expected
+
+    @pytest.mark.parametrize(
+        ("content", "edit"),
+        [
+            pytest.param(b"one\ntwo\n", "CUT 1.=2", id="cut-all-trailing-newline"),
+            pytest.param(b"one\ntwo", "CUT 1.=2", id="cut-all-no-trailing-newline"),
+            pytest.param(b"one\r\ntwo\r\n", "CUT 1.=2", id="cut-all-crlf"),
+            pytest.param(b"\n", "CUT 1.=1", id="cut-only-blank-line"),
+            pytest.param(b"one\n", "PUT 1.=1:", id="replace-all-with-empty"),
+        ],
+    )
+    def test_deleting_all_lines_leaves_empty_file(
+        self, tmp_path: Path, content: bytes, edit: str
+    ) -> None:
+        f = tmp_path / "f.txt"
+        f.write_bytes(content)
+        list(execute_read(None, [str(f)], None))
+        tag = get_stored_tag(str(f.resolve()))
+        assert tag is not None
+        block = f"[{f.resolve()}#{tag}]\n{edit}\n"
+        msgs = _msgs(execute_hashline_edit(block, [str(f)], None))
+        assert "applied" in msgs[0].lower()
+        assert f.read_bytes() == b""
 
     def test_second_read_updates_snapshot(self, tmp_path: Path):
         f = tmp_path / "f.txt"

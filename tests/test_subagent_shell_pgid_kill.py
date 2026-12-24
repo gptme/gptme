@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import gptme.tools.shell_process as shell_process
 from gptme.tools.subagent.execution import (
     _kill_recorded_shell_groups,
     _process_start_marker,
@@ -36,10 +37,28 @@ def _alive(pid: int) -> bool:
         return False
     # A zombie still answers kill(pid, 0); treat it as dead when procfs can
     # tell us. Platforms without /proc (macOS) fall back to the signal probe.
-    stat = Path(f"/proc/{pid}/stat")
-    if not stat.exists():
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
         return True
-    return stat.read_text().split()[2] != "Z"
+    except ProcessLookupError:
+        # Reaped between open() and read(): ESRCH, not ENOENT.
+        return False
+    return stat.split()[2] != "Z"
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+def test_alive_treats_esrch_from_stat_read_as_dead(monkeypatch):
+    """kill(pid, 0) succeeds, then the process is reaped before stat is read."""
+    real_read_text = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == Path(f"/proc/{os.getpid()}/stat"):
+            raise ProcessLookupError(3, "No such process")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert _alive(os.getpid()) is False
 
 
 def _wait_dead(pid: int, timeout: float = 5.0) -> bool:
@@ -215,6 +234,7 @@ def test_process_start_marker_falls_back_to_ps(monkeypatch):
     proc = subprocess.Popen(["bash", "-c", "sleep 30"], start_new_session=True)
     try:
         monkeypatch.setattr(execution, "_proc_start_ticks", lambda pid: None)
+        monkeypatch.setattr(shell_process, "_proc_start_ticks", lambda pid: None)
         marker = execution._process_start_marker(proc.pid)
         assert marker is not None
         assert marker == execution._process_start_marker(proc.pid)
@@ -233,6 +253,7 @@ def test_kill_recorded_groups_uses_portable_marker_without_procfs(
     shell = subprocess.Popen(["bash", "-c", "sleep 60"], start_new_session=True)
     try:
         monkeypatch.setattr(execution, "_proc_start_ticks", lambda pid: None)
+        monkeypatch.setattr(shell_process, "_proc_start_ticks", lambda pid: None)
         marker = execution._process_start_marker(shell.pid)
         assert marker is not None
         pgid_file.write_text(f"{shell.pid} {marker}\n")

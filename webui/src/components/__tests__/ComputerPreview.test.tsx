@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { buildVncUrl, ComputerPreview } from '../ComputerPreview';
+import { PanelActiveContext } from '@/contexts/PanelActiveContext';
 
 // Mock useApi so we don't need the full ApiContext tree
 jest.mock('@/contexts/ApiContext', () => ({
@@ -191,6 +192,29 @@ describe('ComputerPreview', () => {
     expect(await screen.findByRole('button', { name: /start live preview/i })).toBeInTheDocument();
     expect(screen.getAllByText('Unknown')).toHaveLength(2);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries an interrupted manual refresh when the hidden tab becomes active again', async () => {
+    mockFetch(200);
+    const view = (active: boolean) => (
+      <PanelActiveContext.Provider value={active}>
+        <ComputerPreview />
+      </PanelActiveContext.Provider>
+    );
+    const { rerender } = render(view(true));
+    await screen.findByRole('img', { name: /desktop screenshot/i });
+    const screenshotCalls = () =>
+      (global.fetch as jest.Mock).mock.calls.filter(([url]) => url.includes('/screenshot')).length;
+
+    fireEvent.click(screen.getByTitle('Pause live view'));
+    const before = screenshotCalls();
+    // The manual refresh starts and is aborted by hiding the tab before it completes.
+    fireEvent.click(screen.getByTitle('Refresh screenshot'));
+    rerender(view(false));
+    rerender(view(true));
+
+    await waitFor(() => expect(screenshotCalls()).toBeGreaterThan(before + 1));
+    await waitFor(() => expect(screen.getByTitle('Refresh screenshot')).toBeEnabled());
   });
 
   it('switches to VNC iframe when VNC button is clicked', async () => {

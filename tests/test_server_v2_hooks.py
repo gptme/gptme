@@ -18,6 +18,25 @@ from flask.testing import FlaskClient  # fmt: skip
 pytestmark = [pytest.mark.timeout(30)]
 
 
+@pytest.fixture(autouse=True)
+def unregister_test_hooks():
+    """Drop the ``test`` hooks that ``HOOK_ALLOWLIST=test`` registers globally.
+
+    ``monkeypatch`` restores the env var, but the hooks stay registered. A later
+    test on the same xdist worker then gets their system messages mid-turn,
+    which broke the TUI turn-grouping tests in ``test_tui_frames.py``
+    (gptme/gptme#6227).
+    """
+    yield
+    for name, hook_type in (
+        ("test_session_start", HookType.SESSION_START),
+        ("test_step_pre", HookType.STEP_PRE),
+        ("test_turn_pre", HookType.TURN_PRE),
+        ("test_turn_post", HookType.TURN_POST),
+    ):
+        unregister_hook(name, hook_type)
+
+
 def create_conversation(client: FlaskClient):
     """Create a V2 conversation with a session."""
     convname = f"test-hooks-{random.randint(0, 1000000)}"

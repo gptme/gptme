@@ -41,6 +41,8 @@ from gptme.tools import clear_tools
 from gptme.tools import shell as shell_module
 from gptme.tools.rag import _has_gptme_rag
 from gptme.tools.subagent import (
+    _completion_queue,
+    _progress_queue,
     _shadowed_subagents,
     _subagent_results,
     _subagent_results_lock,
@@ -326,6 +328,12 @@ def download_model():
 
 
 @pytest.fixture
+def manual_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the server ask about every tool, including read-only ones."""
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
+
+
+@pytest.fixture
 def auth_headers():
     """Provide authentication headers for HTTP requests to test server."""
     return {"Authorization": "Bearer test-token-for-server-thread"}
@@ -348,6 +356,38 @@ def restore_cwd():
     os.chdir(original_cwd)
 
 
+def _is_pytest_log_handler(handler: logging.Handler) -> bool:
+    # pytest attaches and detaches its own capture handlers around each phase.
+    return type(handler).__module__ == "_pytest.logging"
+
+
+@pytest.fixture(autouse=True)
+def restore_root_log_handlers() -> Iterator[None]:
+    """Undo root-logger handler changes a test leaves behind.
+
+    CLI tests that run ``gptme.cli.main`` call ``init_logging``, which installs
+    a Rich handler on the root logger with ``basicConfig(force=True)``. In
+    interactive mode that handler writes to the shared Rich console, which
+    resolves ``sys.stdout`` at emit time. Left installed, it sends every later
+    warning on the same xdist worker to whatever stdout is current, so a
+    later ``CliRunner`` test that asserts clean JSONL stdout fails depending on
+    run order. Restore the non-pytest handlers to the pre-test set and the root
+    level that ``basicConfig(level=...)`` changes; pytest's own capture handlers
+    are managed by pytest and left alone.
+    """
+    root = logging.getLogger()
+    before = [h for h in root.handlers if not _is_pytest_log_handler(h)]
+    level = root.level
+    yield
+    root.setLevel(level)
+    for handler in list(root.handlers):
+        if not _is_pytest_log_handler(handler) and handler not in before:
+            root.removeHandler(handler)
+    for handler in before:
+        if handler not in root.handlers:
+            root.addHandler(handler)
+
+
 @pytest.fixture(autouse=True)
 def clear_session_deadline_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the host's session-deadline configuration out of every test.
@@ -362,6 +402,20 @@ def clear_session_deadline_env(monkeypatch: pytest.MonkeyPatch) -> None:
     from gptme.hooks.time_awareness import DEADLINE_ENV_VARS
 
     for name in DEADLINE_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def clear_lesson_dropout_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the host's randomized lesson-dropout rate out of every test.
+
+    Agent hosts that measure lesson effects export ``LESSON_DROPOUT_EPSILON``
+    (and ``LESSON_DROPOUT_EPSILON_VALIDATED_CORE``). Inherited by the suite,
+    ``auto_include_lessons`` withholds a random share of matched lessons, so
+    tests that count included lessons fail intermittently. Tests that exercise
+    dropout set these variables explicitly with ``monkeypatch.setenv``.
+    """
+    for name in ("LESSON_DROPOUT_EPSILON", "LESSON_DROPOUT_EPSILON_VALIDATED_CORE"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -472,6 +526,8 @@ def reduce_anthropic_retries(monkeypatch):
     """
     # Set environment variable to limit retries during tests
     monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "2")
+    # A limit the developer exported for their own gptme must not decide a test.
+    monkeypatch.delenv("GPTME_LLM_MAX_RETRIES", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -480,6 +536,7 @@ def isolate_user_config(
 ) -> Iterator[Path]:
     """Keep default config reads/writes (including OAuth threads) off real HOME."""
     import gptme.config as config_module
+    import gptme.config.trust as trust_module
     import gptme.config.user as user_module
     from gptme.config.core import _config_var
 
@@ -488,6 +545,10 @@ def isolate_user_config(
     config_file = tmp_path_factory.mktemp("user-config") / "config.toml"
     monkeypatch.setattr(user_module, "config_path", str(config_file))
     monkeypatch.setattr(config_module, "config_path", str(config_file))
+    # The trust db is located separately from config_path, so a recorded decision
+    # would otherwise land in the developer's real ~/.config/gptme.
+    trust_db = config_file.with_name("project-trust.toml")
+    monkeypatch.setattr(trust_module, "_trust_db_path", lambda: trust_db)
     # Config is context-local and can have been loaded during collection or by
     # the preceding test. Do not reuse it after changing the on-disk location.
     token = _config_var.set(None)
@@ -637,7 +698,11 @@ def cleanup_shell_after():
     This is critical for CI where orphaned bash processes can cause
     the test runner to hang during cleanup (Issue #910).
     """
-    from gptme.util.workspace import _sandbox_root
+    from gptme.util.workspace import (
+        _promoted_next_cwd,
+        _promoted_next_state,
+        _sandbox_root,
+    )
 
     sandbox_token = _sandbox_root.set(None)
     yield
@@ -657,6 +722,11 @@ def cleanup_shell_after():
     # synchronously in one thread/context, so a bare `ContextVar.set()` with
     # no matching `.reset()` persists past the test that made it.
     shell_module._workspace_cwd.set(None)
+    # Foreground promotion seeds the next shell's cwd/state here; a leaked
+    # seed makes `get_workspace_cwd()` resolve later tests' relative paths
+    # into the promoting test's tmp_path.
+    _promoted_next_cwd.set(None)
+    _promoted_next_state.set(None)
     _sandbox_root.reset(sandbox_token)
 
 
@@ -784,11 +854,38 @@ def cleanup_subagents_after(isolate_worktree_base):
         # cached result as "already completed" and skip the new launch.
         with _subagent_results_lock:
             _subagent_results.clear()
+        # Drain stale subagent notification queues so leftover completions or
+        # progress events from one test cannot short-circuit background-wait
+        # tests running later on the same xdist worker.
+        for subagent_queue in (_completion_queue, _progress_queue):
+            while True:
+                try:
+                    subagent_queue.get_nowait()
+                except queue.Empty:
+                    break
         # Reset the concurrency semaphore so monitor threads from this test
         # don't starve the next test when running under xdist.  Monitor threads
         # capture the old semaphore object in their closure, so they release the
         # old sem (harmless) while the next test gets a fresh one.
         _reset_slot_sem()
+
+
+@pytest.fixture(autouse=True)
+def cleanup_confirm_hooks():
+    """Clear leaked interactive confirmation hooks before and after each test.
+
+    ``gptme/hooks/tests/test_cli_confirm.py`` lives outside ``tests/`` and
+    registers ``cli_confirm`` on ``HookType.TOOL_CONFIRM``.  When it runs
+    before ``tests/test_guardrail_hook.py`` on the same xdist worker, the
+    leaked interactive hook prompts stdin and fails with ``EOFError``.
+    """
+    from gptme.hooks import HookType, unregister_hook
+
+    for name in ("cli_confirm", "server_confirm"):
+        unregister_hook(name, HookType.TOOL_CONFIRM)
+    yield
+    for name in ("cli_confirm", "server_confirm"):
+        unregister_hook(name, HookType.TOOL_CONFIRM)
 
 
 @pytest.fixture
@@ -824,7 +921,31 @@ def cleanup_logged_warnings():
 
 
 @pytest.fixture(autouse=True)
-def init_(monkeypatch, isolate_user_config):
+def exclude_gh_tool(monkeypatch, clear_tools_before):
+    """Keep the gh tool out of the default test toolchain.
+
+    Autouse init_ loads every available tool before the CLI can pass --tools,
+    and init() ignores a second call, so `--tools` cannot unload a tool loaded
+    there. A requires_api CLI test then starts a live in-process agent; with gh
+    in that toolchain it can talk to GitHub from the pytest worker.
+
+    Mark the spec disabled_by_default instead of trimming the loaded registry:
+    get_toolchain() skips disabled-by-default specs unless they are named in an
+    allowlist, so the exclusion lives in tool discovery, nothing is mutated
+    after init(), no test depends on load order, and an explicit
+    init_tools(["gh"]) still loads gh.
+    """
+    from gptme.tools import gh as gh_tool_module
+
+    # ToolSpec is a frozen dataclass, so swap the module-level spec for a copy
+    # rather than mutating it in place.
+    spec = copy.copy(gh_tool_module.tool)
+    object.__setattr__(spec, "disabled_by_default", True)
+    monkeypatch.setattr(gh_tool_module, "tool", spec)
+
+
+@pytest.fixture(autouse=True)
+def init_(monkeypatch, isolate_user_config, exclude_gh_tool):
     # Pass MODEL from env explicitly to avoid picking up stale config.chat.model
     # values left by server tests. When _init_done is reset per-test, init_model()
     # re-runs and would otherwise read the contaminated config instead of the test

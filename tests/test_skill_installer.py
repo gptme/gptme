@@ -789,3 +789,13 @@ metadata:
 
         parsed = parse_lesson(skill / "SKILL.md")
         assert parsed.metadata.depends == []
+
+
+def test_validate_skill_accepts_utf8_bom(tmp_path: Path):
+    """A BOM before the frontmatter fence is not 'missing frontmatter' (#6004)."""
+    skill_dir = tmp_path / "bom-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_bytes(
+        "\ufeff---\nname: bom-skill\ndescription: A skill saved with a BOM\n---\n\n# Body\n".encode()
+    )
+    assert "SKILL.md has no YAML frontmatter" not in validate_skill(skill_dir)
