@@ -287,15 +287,161 @@ def stdin_consumers(node: "Node") -> list["Node"]:
     """
     while node.type in {"pipeline", "list"} and node.named_children:
         node = node.named_children[-1]
-    if node.type in {"compound_statement", "subshell"}:
-        return [c for child in node.named_children for c in _group_commands(child)]
+    if node.type in _GROUPS or node.type in _COMPOUND_COMMANDS:
+        return _group_commands(node)
+    if node.type == "command":
+        # `f() { bash; }; f <<EOF`: the call hands its redirect to the body.
+        return [node, *_function_body_commands(node, set())]
     return [node]
 
 
-def _group_commands(node: "Node") -> list["Node"]:
-    if node.type in {"pipeline", "list", "compound_statement", "subshell"}:
-        return [c for child in node.named_children for c in _group_commands(child)]
-    return [node]
+# Every statement inside these inherits the redirect on the whole.
+_GROUPS = {"pipeline", "list", "compound_statement", "subshell", "do_group"}
+# Compound commands whose conditions and bodies run under their redirect
+# (gptme/gptme#7045): `if true; then bash; fi <<EOF` runs the heredoc.
+# `until` parses as a while_statement and `select` as a for_statement.
+_COMPOUND_COMMANDS = {
+    "if_statement",
+    "elif_clause",
+    "else_clause",
+    "while_statement",
+    "for_statement",
+    "c_style_for_statement",
+    "case_statement",
+    "case_item",
+    "negated_command",
+}
+# Parts of a compound command that are expanded rather than run: a `for`
+# list, a `case` word or pattern, an arithmetic `for` header. They read the
+# feed only through a command substitution (`for i in $(bash); ...`).
+_EXPANDED_FIELDS = {
+    "for_statement": {"variable", "value"},
+    "case_statement": {"value"},
+    "case_item": {"value"},
+    "c_style_for_statement": {"initializer", "condition", "update"},
+}
+
+
+def _group_commands(
+    node: "Node", seen: set[tuple[int, int, str]] | None = None
+) -> list["Node"]:
+    """Every command a redirect on an enclosing compound feeds, ``node`` down.
+
+    ``seen`` holds the function definitions already expanded, shared across
+    the walk: each body is expanded once, so neither recursion (`f() { f; }`)
+    nor a call chain that doubles at each level can blow up.
+    """
+    if seen is None:
+        seen = set()
+    if node.type in _GROUPS:
+        return [
+            c for child in node.named_children for c in _group_commands(child, seen)
+        ]
+    if node.type in _COMPOUND_COMMANDS:
+        expanded = _EXPANDED_FIELDS.get(node.type, set())
+        members: list[Node] = []
+        for i, child in enumerate(node.children):
+            if not child.is_named:
+                continue
+            if node.field_name_for_child(i) in expanded:
+                members.extend(_substitution_commands(child, seen))
+            else:
+                members.extend(_group_commands(child, seen))
+        return members
+    if node.type == "function_definition":
+        # Defining a function runs nothing; a call resolves the body below.
+        return []
+    if node.type == "redirected_statement":
+        body = node.child_by_field_name("body")
+        # A nested compound that keeps the inherited stdin hands it on:
+        # `{ while :; do bash; done 2>&1; } <<EOF`.
+        # One that replaces it (`< /dev/null`) is checked as its own statement.
+        if body is not None and (
+            body.type in _GROUPS or body.type in _COMPOUND_COMMANDS
+        ):
+            return (
+                _group_commands(body, seen)
+                if consumes_inherited_stdin(node)
+                else [node]
+            )
+        call = body if body is not None and body.type == "command" else None
+        return [
+            node,
+            *(
+                _function_body_commands(call, seen)
+                if call is not None and consumes_inherited_stdin(node)
+                else []
+            ),
+            *_substitution_commands(node, seen),
+        ]
+    if node.type == "command":
+        return [
+            node,
+            *_function_body_commands(node, seen),
+            *_substitution_commands(node, seen),
+        ]
+    return [node, *_substitution_commands(node, seen)]
+
+
+def _substitution_commands(
+    node: "Node", seen: set[tuple[int, int, str]]
+) -> list["Node"]:
+    """Commands in `$(...)` / `<(...)` under ``node``: both inherit its stdin.
+
+    Expansion comes before a simple command's own redirects, so
+    `{ echo $(bash) < /dev/null; } <<EOF` still runs the heredoc.
+    """
+    found: list[Node] = []
+    pending = [node]
+    while pending:
+        child = pending.pop()
+        if child.type == "command_substitution" or (
+            child.type == "process_substitution"
+            and child.children
+            and child.children[0].type == "<("
+        ):
+            found.extend(
+                c
+                for inner in child.named_children
+                for c in _group_commands(inner, seen)
+            )
+            continue
+        pending.extend(child.named_children)
+    return found
+
+
+def _function_body_commands(
+    call: "Node", seen: set[tuple[int, int, str]]
+) -> list["Node"]:
+    """Commands in the body of a same-script function ``call`` invokes.
+
+    A function defined outside the checked text cannot be resolved; a plain
+    command name falls through to the caller's shell-name check.
+    """
+    name_node = call.child_by_field_name("name")
+    if name_node is None:
+        return []
+    name = re.sub(rb"""["'\\]""", b"", name_node.text or b"")
+    root = call
+    while root.parent is not None:
+        root = root.parent
+    found: list[Node] = []
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        pending.extend(node.named_children)
+        if node.type != "function_definition" or _span(node) in seen:
+            continue
+        defined = node.child_by_field_name("name")
+        body = node.child_by_field_name("body")
+        if defined is None or body is None or defined.text != name:
+            continue
+        seen.add(_span(node))
+        # `f() { bash; } < /dev/null` reads /dev/null on every call.
+        if not consumes_inherited_stdin(node):
+            continue
+        found.extend(_group_commands(body, seen))
+    return found
 
 
 def _command_redirects(node: "Node") -> list["Node"]:
