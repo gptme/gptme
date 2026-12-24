@@ -30,13 +30,15 @@ BELOW the model and ABOVE the OS that:
 **Modes** (set via ``GPTME_GUARDRAILS`` env var):
   ``shadow``  — log what would be blocked, return ``None`` (allow, fall through).
                 This is the default — zero behavior change, fully observable.
+                Exception: ``read`` of a secret path is denied in shadow mode
+                too, because ``read`` has no confirmation step to fall back on.
   ``enforce`` — return ``ConfirmationResult.skip(reason)`` to block execution.
   ``off``     — return ``None`` always (hook is a no-op; disable fully).
 
 **Priority** is 200 — higher than ``server_confirm`` (100) and ``cli_confirm``
 (0), so the guardrail fires before any interactive prompt in server/CLI mode
 and before ``auto_confirm`` in autonomous mode. In shadow mode the hook falls
-through, so existing behavior is fully preserved.
+through (except for ``read`` secret paths, see above).
 
 Example usage in a plugin or gptme.toml::
 
@@ -1208,6 +1210,17 @@ def _get_mode() -> str:
     return raw
 
 
+def _blocks_in_shadow(tool_use: "ToolUse") -> bool:
+    """True for calls that shadow mode must still block.
+
+    ``read`` is loaded by default and never asks for confirmation, so in shadow
+    mode a secret-path rule that only logs would let every default session read
+    ``~/.ssh/id_rsa`` or ``.env`` with no prompt. ``GPTME_GUARDRAILS=off`` is the
+    explicit opt-out.
+    """
+    return tool_use.tool == "read"
+
+
 # ---------------------------------------------------------------------------
 # The guardrail hook
 # ---------------------------------------------------------------------------
@@ -1243,7 +1256,7 @@ def guardrail_hook(
     if block_reason is None:
         return None  # Allow — fall through to next hook
 
-    if mode == "shadow":
+    if mode == "shadow" and not _blocks_in_shadow(tool_use):
         logger.warning("Guardrail (shadow): would block — %s", block_reason)
         return None  # Shadow mode: log but don't actually block
 
@@ -1322,9 +1335,10 @@ def guardrail_pre_hook(
 
     ``read`` is read-only and never calls ``execute_with_confirmation()``, so
     the confirmation chain cannot see it. Blocking here keeps that no-prompt
-    guarantee: nothing in this path can ask for consent, and in shadow/off
-    modes it does not block at all. A denial is reported to the model by
-    ``ToolUse.execute`` as the call's result.
+    guarantee: nothing in this path can ask for consent. Because ``read`` has
+    no confirmation step to fall back on, its secret-path rule blocks in
+    shadow mode too; the other tools here only log in shadow mode. A denial is
+    reported to the model by ``ToolUse.execute`` as the call's result.
 
     ``patch_many`` and ``tmux`` are checked here too, through their public
     structured-input accessors: one secret-path target denies the whole
@@ -1369,7 +1383,7 @@ def guardrail_pre_hook(
     if block_reason is None:
         return
 
-    if mode == "shadow":
+    if mode == "shadow" and not _blocks_in_shadow(tool_use):
         logger.warning("Guardrail (shadow): would block — %s", block_reason)
         return
 

@@ -593,10 +593,52 @@ class TestPreExecutionSeam:
         assert "[policy-block]" in contents
         assert "Secret path access blocked" in contents
 
-    def test_read_safe_path_still_reads(self, tmp_path, monkeypatch):
+    def test_read_secret_path_denied_in_shadow_mode(self, tmp_path, monkeypatch):
+        """``read`` has no confirm step, so shadow mode must not let it through."""
+        secret = tmp_path / ".env"
+        secret.write_text("TOKEN=unique-synthetic-value\n")
+        self._register_guardrails(monkeypatch, "shadow")
+        try:
+            msgs = list(
+                ToolUse(tool="read", args=[str(secret)], content=None).execute()
+            )
+        finally:
+            self._unregister_guardrails()
+
+        contents = "\n".join(m.content for m in msgs)
+        assert "unique-synthetic-value" not in contents
+        assert "Secret path access blocked" in contents
+
+    def test_read_secret_path_denied_in_shadow_at_confirm_seam(
+        self, tmp_path, monkeypatch
+    ):
+        """Direct executors (MCP) police ``read`` through TOOL_CONFIRM."""
+        from gptme.hooks.confirm import ConfirmAction
+        from gptme.hooks.guardrails import guardrail_hook
+
+        monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+        result = guardrail_hook(
+            ToolUse(tool="read", args=[str(tmp_path / ".env")], content=None)
+        )
+        assert result is not None and result.action == ConfirmAction.SKIP
+
+    def test_read_secret_path_allowed_when_off(self, tmp_path, monkeypatch):
+        """``GPTME_GUARDRAILS=off`` stays the explicit opt-out."""
+        from gptme.hooks.guardrails import guardrail_hook
+
+        monkeypatch.setenv("GPTME_GUARDRAILS", "off")
+        assert (
+            guardrail_hook(
+                ToolUse(tool="read", args=[str(tmp_path / ".env")], content=None)
+            )
+            is None
+        )
+
+    @pytest.mark.parametrize("mode", ["enforce", "shadow"])
+    def test_read_safe_path_still_reads(self, tmp_path, monkeypatch, mode):
         notes = tmp_path / "notes.txt"
         notes.write_text("ordinary notes\n")
-        self._register_guardrails(monkeypatch, "enforce")
+        self._register_guardrails(monkeypatch, mode)
         try:
             msgs = list(ToolUse(tool="read", args=[str(notes)], content=None).execute())
         finally:
