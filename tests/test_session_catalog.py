@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -40,6 +41,13 @@ def _native(conv_id: str, workspace: str | None, *, agent=None, modified=100.0):
         model=None,
         created=modified - 10,
         modified=modified,
+    )
+
+
+def _conv(conv_id: str, *, modified: float) -> SimpleNamespace:
+    """A stand-in for the ``ConversationMeta`` rows the endpoint scans."""
+    return SimpleNamespace(
+        **vars(_native(conv_id, None, modified=modified)), messages=1
     )
 
 
@@ -239,8 +247,14 @@ class _FakeProvider:
 
 @pytest.fixture(autouse=True)
 def _fresh_scan_cache(monkeypatch):
-    # The endpoint caches the external scan process-wide; isolate each test.
+    # The endpoint caches the external scan and the conversation list
+    # process-wide; isolate each test.
+    from gptme.server.api_v2 import _invalidate_conversations_cache
+
     monkeypatch.setattr("gptme.server.api_v2._session_catalog_scan_cache", None)
+    _invalidate_conversations_cache()
+    yield
+    _invalidate_conversations_cache()
 
 
 def _use_provider(monkeypatch, provider):
@@ -611,7 +625,7 @@ def test_background_catalog_keeps_native_rows_and_recovers(
     _use_provider(monkeypatch, provider)
     monkeypatch.setattr(
         "gptme.server.api_v2.get_user_conversations",
-        lambda **kw: [_native("active", None, modified=now.timestamp())],
+        lambda **kw: [_conv("active", modified=now.timestamp())],
     )
     url = "/api/v2/session-catalog?background=true"
     data = client.get(url).get_json()
@@ -870,9 +884,7 @@ def test_endpoint_reports_cli_discovery_failure_without_dropping_native(
     _use_provider(monkeypatch, provider)
     monkeypatch.setattr(
         "gptme.server.api_v2.get_user_conversations",
-        lambda **kw: [
-            _native("active", None, modified=datetime.now(timezone.utc).timestamp())
-        ],
+        lambda **kw: [_conv("active", modified=datetime.now(timezone.utc).timestamp())],
     )
     for _ in range(2):
         data = client.get("/api/v2/session-catalog").get_json()
@@ -894,9 +906,7 @@ def test_endpoint_counts_executing_tools_as_running(
     _use_provider(monkeypatch, _FakeProvider())
     monkeypatch.setattr(
         "gptme.server.api_v2.get_user_conversations",
-        lambda **kw: [
-            _native("active", None, modified=datetime.now(timezone.utc).timestamp())
-        ],
+        lambda **kw: [_conv("active", modified=datetime.now(timezone.utc).timestamp())],
     )
     command_active = activity == "command"
     monkeypatch.setattr(
@@ -1097,9 +1107,7 @@ def test_endpoint_reports_command_without_live_session(
     _use_provider(monkeypatch, _FakeProvider())
     monkeypatch.setattr(
         "gptme.server.api_v2.get_user_conversations",
-        lambda **kw: [
-            _native("active", None, modified=datetime.now(timezone.utc).timestamp())
-        ],
+        lambda **kw: [_conv("active", modified=datetime.now(timezone.utc).timestamp())],
     )
     monkeypatch.setattr(SessionManager, "get_all_sessions", lambda: [])
     SessionManager.start_command("active")
@@ -1190,7 +1198,6 @@ def test_endpoint_reuses_conversations_cache_and_honors_refresh(
 
     import gptme.server.api_v2 as api_v2_mod
 
-    api_v2_mod._invalidate_conversations_cache()
     _use_provider(monkeypatch, _FakeProvider())
     calls = 0
     now = datetime.now(timezone.utc).timestamp()
@@ -1198,7 +1205,7 @@ def test_endpoint_reuses_conversations_cache_and_honors_refresh(
     def counting_convs(**kw):
         nonlocal calls
         calls += 1
-        return [_native(f"conv-{calls}", None, modified=now)]
+        return [_conv(f"conv-{calls}", modified=now)]
 
     monkeypatch.setattr(api_v2_mod, "get_user_conversations", counting_convs)
 

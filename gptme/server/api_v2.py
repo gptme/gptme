@@ -2007,9 +2007,6 @@ def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput
         return _session_catalog_scan_cache
 
 
-_conversations_cache_getter: object = None
-
-
 def _get_cached_conversations_full(
     *, force_refresh: bool = False
 ) -> list[ConversationMeta]:
@@ -2018,38 +2015,35 @@ def _get_cached_conversations_full(
         _conversations_cache, \
         _conversations_cache_logs_dir, \
         _conversations_cache_time, \
-        _conversations_cache_complete, \
-        _conversations_cache_getter
+        _conversations_cache_complete
     logs_dir = conversations_module.get_logs_dir()
-    getter = get_user_conversations
     if not force_refresh:
+        # Snapshot list and flag together: a concurrent capped legacy fill
+        # must never pair its list with an earlier fill's complete flag.
         with _conversations_cache_lock:
             _cached = _conversations_cache
             _cached_complete = _conversations_cache_complete
             _cached_logs_dir = _conversations_cache_logs_dir
             _cached_time = _conversations_cache_time
-            _cached_getter = _conversations_cache_getter
         if (
             _cached is not None
             and _cached_complete
             and _cached_logs_dir == logs_dir
-            and (_cached_getter is None or _cached_getter is getter)
             and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
         ):
             record_cache_result(hit=True)
             return _cached
     with _conversations_cache_lock:
         fill_generation = _conversations_cache_generation
-    full_list = list(getter(detail=False))
+    full_list = list(get_user_conversations(detail=False))
     with _conversations_cache_lock:
         if _conversations_cache_generation == fill_generation:
             _conversations_cache = full_list
             _conversations_cache_logs_dir = logs_dir
             _conversations_cache_time = time.monotonic()
             _conversations_cache_complete = True
-            _conversations_cache_getter = getter
     record_cache_result(hit=False)
-    n_msgs = sum(getattr(c, "messages", 0) for c in full_list)
+    n_msgs = sum(c.messages for c in full_list)
     update_conversation_metrics(len(full_list), n_msgs)
     return full_list
 
@@ -2509,34 +2503,7 @@ def api_conversations():
         # Load full list (use cache when possible for the common non-search, non-detail case)
         full_list: list[ConversationMeta]
         if not search and not detail:
-            # Snapshot list and flag together: a concurrent capped legacy fill
-            # must never pair its list with an earlier fill's complete flag.
-            with _conversations_cache_lock:
-                _cached = _conversations_cache
-                _cached_complete = _conversations_cache_complete
-                _cached_logs_dir = _conversations_cache_logs_dir
-                _cached_time = _conversations_cache_time
-            if (
-                _cached is not None
-                and _cached_complete
-                and _cached_logs_dir == logs_dir
-                and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
-            ):
-                full_list = _cached
-                record_cache_result(hit=True)
-            else:
-                with _conversations_cache_lock:
-                    fill_generation = _conversations_cache_generation
-                full_list = list(get_user_conversations(detail=False))
-                with _conversations_cache_lock:
-                    if _conversations_cache_generation == fill_generation:
-                        _conversations_cache = full_list
-                        _conversations_cache_logs_dir = logs_dir
-                        _conversations_cache_time = time.monotonic()
-                        _conversations_cache_complete = True
-                record_cache_result(hit=False)
-                n_msgs = sum(c.messages for c in full_list)
-                update_conversation_metrics(len(full_list), n_msgs)
+            full_list = _get_cached_conversations_full()
         elif search:
             full_list = [
                 conv

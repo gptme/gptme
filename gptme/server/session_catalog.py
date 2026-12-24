@@ -180,44 +180,15 @@ def canonical_workspace(path: str | None) -> str | None:
         return os.path.normpath(path)
 
 
-def _apply_workspace_override(
-    workspace: str, overrides: Mapping[str, str] | None
-) -> str | None:
-    """Map ``workspace`` through the longest matching override prefix."""
-    if not overrides:
-        return None
-    ws = Path(workspace)
-    best: tuple[int, str] | None = None
-    for prefix, target in overrides.items():
-        canon_prefix = canonical_workspace(prefix)
-        if not canon_prefix:
-            continue
-        if ws == Path(canon_prefix) or ws.is_relative_to(canon_prefix):
-            if best is None or len(canon_prefix) > best[0]:
-                best = (len(canon_prefix), target)
-    if best is None:
-        return None
-    return canonical_workspace(best[1])
-
-
-def _resolve_workspace(
-    raw: str | None, attribution: AttributionConfig
-) -> tuple[str | None, AttributionSource]:
-    canon = canonical_workspace(raw)
-    if canon is None:
-        return None, "unknown"
-    overridden = _apply_workspace_override(canon, attribution.workspace_overrides)
-    if overridden is not None:
-        return overridden, "override"
-    return canon, "metadata"
-
-
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
 
 def _parse_iso_ts(*values: str | None) -> float:
     """Parse the first valid ISO-8601 timestamp to a UTC POSIX float."""
+    # Compare instants, not ISO strings with potentially different offsets.
+    # Older transcripts may omit the offset; interpret those as UTC rather
+    # than letting the server's local timezone change pagination order.
     for value in values:
         if value:
             try:
@@ -228,13 +199,6 @@ def _parse_iso_ts(*values: str | None) -> float:
             except (ValueError, OverflowError, OSError):
                 continue
     return float("-inf")
-
-
-def _sort_key(summary: SessionSummary) -> float:
-    # Compare instants, not ISO strings with potentially different offsets.
-    # Older transcripts may omit the offset; interpret those as UTC rather
-    # than letting the server's local timezone change pagination order.
-    return _parse_iso_ts(summary.last_activity, summary.started_at)
 
 
 def _compile_workspace_overrides(
