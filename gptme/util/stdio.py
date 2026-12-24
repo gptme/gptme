@@ -6,7 +6,14 @@ import codecs
 import io
 import os
 import sys
-from typing import IO
+from contextlib import contextmanager
+from typing import IO, TYPE_CHECKING, TextIO
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+# The real stdout while ``reserve_json_stdout()`` is in effect.
+_json_stdout: TextIO | None = None
 
 
 def allow_unencodable_stdout() -> None:
@@ -50,3 +57,60 @@ def capture_stdio_transport() -> tuple[IO[bytes], IO[bytes]]:
     real_stdout = os.fdopen(real_stdout_fd, "wb", buffering=0)
 
     return real_stdin, real_stdout
+
+
+def json_stdout() -> TextIO:
+    """Return the stream for JSONL events: the reserved stdout, else ``sys.stdout``."""
+    return _json_stdout or sys.stdout
+
+
+@contextmanager
+def reserve_json_stdout() -> Iterator[None]:
+    """Keep stdout for JSONL events; everything else printed goes to stderr.
+
+    Tools echo their output live, and child processes inherit fd 1, so the
+    redirect happens on the fd, not at each ``print()``. It then lasts until the
+    process ends, because exit handlers and background threads can still print.
+    An embedded stdout (``CliRunner``, pytest) has no fd 1 of its own: there only
+    ``sys.stdout`` is swapped, and put back on exit.
+    """
+    global _json_stdout
+    if _json_stdout is not None:
+        yield
+        return
+
+    stdout = sys.stdout
+    try:
+        owns_fd = stdout.fileno() == 1
+    except (AttributeError, OSError, ValueError):
+        owns_fd = False
+
+    if owns_fd:
+        stdout.flush()
+        _json_stdout = open(
+            os.dup(1), "w", encoding=stdout.encoding, errors=stdout.errors
+        )
+        os.dup2(2, 1)
+        if isinstance(stdout, io.TextIOWrapper):
+            stdout.reconfigure(line_buffering=True)  # keep order with stderr
+        yield
+        return
+
+    _json_stdout, sys.stdout = stdout, sys.stderr
+    try:
+        yield
+    finally:
+        _json_stdout, sys.stdout = None, stdout
+
+
+def release_json_stdout() -> None:
+    """Point fd 1 back at the real stdout, for a process that replaces this one."""
+    if _json_stdout is None or _json_stdout is sys.stdout:
+        return
+    try:
+        fd = _json_stdout.fileno()
+    except (OSError, ValueError):
+        return  # embedded stdout: fd 1 was never redirected
+    sys.stdout.flush()
+    _json_stdout.flush()
+    os.dup2(fd, 1)

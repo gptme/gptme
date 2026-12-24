@@ -30,6 +30,7 @@ from ..constants import MULTIPROMPT_SEPARATOR
 from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
+from ..util.stdio import reserve_json_stdout
 from .completion import complete_model, complete_prompt, complete_tools
 from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
 from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
@@ -1262,6 +1263,8 @@ def main(
     # same Console, preventing stderr/stdout interleave mid-stream.
     # In non-interactive/pipe modes, keep traditional stderr routing.
     init_logging(verbose, stderr=not interactive)
+    if output_format == "json":
+        click.get_current_context().with_resource(reserve_json_stdout())
 
     if not interactive:
         no_confirm = True
@@ -1291,11 +1294,7 @@ def main(
                 interactive = False
                 no_confirm = True
                 auto_switched_noninteractive = True
-                # Reconfigure logging to stderr: the handler was set up before
-                # the auto-switch (when interactive was True, stderr=False), so
-                # it still points at stdout.  Re-init with stderr=True so that
-                # subsequent logger.info calls (e.g. from init_telemetry) don't
-                # contaminate JSON stdout.
+                # The handler set up before the auto-switch still points at stdout.
                 init_logging(verbose, stderr=True)
 
     if stop_on_answer and interactive:
