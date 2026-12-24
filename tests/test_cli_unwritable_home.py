@@ -66,7 +66,9 @@ def test_home_that_cannot_be_written(
     # A file in place of HOME fails for every user, root included.
     home = tmp_path / "home"
     home.touch()
-    _assert_one_error_line(_run(args, tmp_path, HOME=str(home)), home)
+    result = _run(args, tmp_path, HOME=str(home))
+    _assert_one_error_line(result, home)
+    assert "XDG_DATA_HOME" in result.stdout + result.stderr
 
 
 @pytest.mark.skipif(
@@ -85,6 +87,8 @@ def test_existing_logs_dir_that_is_read_only(tmp_path: Path, extra: list[str]):
     finally:
         logs.chmod(0o755)
     _assert_one_error_line(result, logs)
+    # It would have no effect while GPTME_LOGS_HOME is set.
+    assert "XDG_DATA_HOME" not in result.stdout + result.stderr
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ~user expansion")

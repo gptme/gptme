@@ -135,11 +135,15 @@ def create_logs_dir(path: Path, *, exist_ok: bool = True) -> None:
     except OSError as e:
         if not exist_ok and isinstance(e, FileExistsError):
             raise
+        # The other two have no effect while GPTME_LOGS_HOME is set.
+        names = "GPTME_LOGS_HOME"
+        if not _get_env_path(names):
+            names += ", XDG_DATA_HOME or HOME"
         # ``e.filename`` is the parent that failed, often far above ``path``.
         raise LogsDirError(
             f"Cannot create the conversation logs directory {path}: "
-            f"{e.strerror} ({e.filename}). Set GPTME_LOGS_HOME, XDG_DATA_HOME "
-            "or HOME to a directory you can write to."
+            f"{e.strerror} ({e.filename}). Set {names} to a directory you can "
+            "write to."
         ) from e
 
 
