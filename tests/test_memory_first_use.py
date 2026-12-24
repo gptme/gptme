@@ -63,13 +63,14 @@ def test_one_shared_word_only_counts_when_nothing_better_matches(store):
     assert names == ["deploy"]
 
 
-def test_prompt_hook_still_wants_two_words(store):
+@pytest.mark.parametrize("stdin", [["--prompt", "-"], ["-"]])
+def test_prompt_hook_still_wants_two_words(store, stdin):
     """A hook runs on every prompt, so one common word must not inject a memory."""
     store.save("prefer-short-answers", "User prefers short, direct answers.")
     payload = json.dumps(
         {"hook_event_name": "UserPromptSubmit", "prompt": "check my answers"}
     )
-    result = run("recall", "--prompt", "-", "--format", "hook-json", input=payload)
+    result = run("recall", *stdin, "--format", "hook-json", input=payload)
     output = json.loads(result.output)["hookSpecificOutput"]
     assert output["additionalContext"] == ""
 
@@ -96,6 +97,29 @@ def test_description_repeated_in_the_body_is_shown_once(store):
     store.save("staging", rule, f"{rule} Never use git add -A.", keywords=["git add"])
     assert run("recall", "stage explicit paths").output.count(rule) == 1
     assert run("match", "git add .").output.count(rule) == 1
+
+
+def test_description_inside_another_word_is_not_repeated_text(store):
+    store.save("uv", "Use uv", "Servers here use uvloop.", keywords=["pip install"])
+    assert "Use uv\n" in run("match", "pip install x").output
+    assert "uv: Use uv (" in run("recall", "uvloop servers").output
+
+
+def test_description_and_body_share_the_budget(store):
+    store.save("long", "long description " * 5, "body text " * 50)
+    text = run("recall", "long description", "--body-chars", "100").output
+    entry = text.split("- [general] long: ")[1].split("</memory")[0]
+    description, body = entry.split(" (score")[0], entry.splitlines()[-1].strip()
+    assert body.endswith("...")
+    assert len(description) + len(body) <= 100
+
+
+def test_entry_is_found_by_the_name_an_older_gptme_shortened(store):
+    """Names used to keep only their ASCII letters."""
+    store.save(
+        "kaffe-p-morgonen", "Före åtta", metadata={"source_name": "Kaffe på morgonen"}
+    )
+    assert "Före åtta" in run("show", "kaffe på morgonen").output
 
 
 def test_no_result_is_said_on_stderr(store):

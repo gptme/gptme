@@ -443,6 +443,11 @@ class MemoryStore:
         for e in self.entries(scope=scope):
             if e.name in wanted or e.path is not None and e.path.stem in wanted:
                 return e
+        # The name as typed: an older gptme kept only its ASCII letters.
+        typed = name.strip().casefold()
+        for e in self.entries(scope=scope):
+            if str(e.metadata.get("source_name") or "").casefold() == typed != "":
+                return e
         return None
 
     # -- writes ------------------------------------------------------------

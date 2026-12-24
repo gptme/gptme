@@ -562,7 +562,7 @@ def memory_match(
     type=click.IntRange(min=1),
     default=1200,
     show_default=True,
-    help="Maximum body characters to inject per text result.",
+    help="Maximum characters of description and body to inject per text result.",
 )
 @click.option(
     "--dedup-session",
@@ -594,6 +594,9 @@ def memory_recall(
     if query is not None and prompt is not None:
         raise click.UsageError("use either QUERY or --prompt, not both")
     source = prompt if prompt is not None else query
+    # A typed QUERY is a question. --prompt and "-" are what hooks use, for
+    # every prompt of a session.
+    asked = query is not None and query != "-"
     prompt_text, payload_session, raw_stdin = _read_recall_payload(source)
     session_key = session_id or payload_session
     if dedup_session and not session_key:
@@ -616,13 +619,12 @@ def memory_recall(
     # never crowd unseen ones out of the -k cap.
     pool = max(limit, len(store.entries(status="living"))) if dedup else limit
     try:
-        # A typed QUERY is a question; --prompt is every prompt of a session.
         result = recall(
             store,
             prompt_text,
             limit=pool,
             backend=backend,
-            single_term=query is not None,
+            single_term=asked,
         )
     except (RecallBackendUnavailable, ValueError) as e:
         raise click.ClickException(str(e)) from e
@@ -650,7 +652,7 @@ def memory_recall(
         return
     if rendered:
         click.echo(rendered)
-    elif query is not None:
+    elif asked:
         click.echo("No matching memories.", err=True)
 
 

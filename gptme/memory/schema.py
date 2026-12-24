@@ -106,8 +106,10 @@ class MemoryEntry:
 
     @property
     def description_in_body(self) -> bool:
-        description = " ".join(self.description.split()).casefold()
-        return description in " ".join(self.body.split()).casefold()
+        description = re.escape(" ".join(self.description.split()).casefold())
+        body = " ".join(self.body.split()).casefold()
+        # Whole words: "Use uv" is not in "Use uvloop".
+        return re.search(rf"(?<!\w){description}(?!\w)", body) is not None
 
     def index_line(self) -> str:
         return f"- [{self.index_title}]({self.filename}) — {self.description}"

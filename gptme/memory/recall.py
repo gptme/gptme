@@ -255,7 +255,9 @@ def render_recall(result: RecallResult, *, body_chars: int = DEFAULT_BODY_CHARS)
         )
         if hit.matched_terms:
             lines.append(f"  Match: {', '.join(hit.matched_terms)}")
-        if summary := _shorten(entry.body, body_chars) or description:
+        # Description and body share the budget.
+        left = body_chars - len(shown)
+        if summary := _shorten(entry.body, left) if entry.body.strip() else description:
             lines.append(f"  {summary}")
     lines.append("</memory_relevant_entries>")
     return "\n".join(lines)
