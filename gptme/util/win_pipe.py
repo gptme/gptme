@@ -133,16 +133,23 @@ def _terminate_job(job: int) -> None:  # pragma: no cover - Windows only
     terminate(job, 1)
 
 
-def kill_process_tree(process: subprocess.Popen) -> None:
+def kill_process_tree(process: subprocess.Popen, *, after_exit: bool = False) -> None:
     """Kill a Windows process and everything it started.
 
     Git's ``bin\\bash.exe`` is a launcher that runs the real bash as a child, so
     killing only that process leaves the command running.
+
+    ``after_exit`` also kills what the process left behind once it has exited.
+    Only the job object can reach those.
     """
-    if process.poll() is not None:
+    exited = process.poll() is not None
+    if exited and not after_exit:
         return
     if job := _jobs.get(process):
         _terminate_job(job)
+    if exited:
+        return
+    if job:
         try:
             process.wait(timeout=2)
             return

@@ -2536,7 +2536,8 @@ class ShellSession:
         )
         try:
             if _is_windows:  # pragma: no cover - Windows only
-                kill_process_tree(self.process)
+                # The shell may have exited, leaving the flooding program behind.
+                kill_process_tree(self.process, after_exit=True)
             else:
                 pgid = os.getpgid(self.process.pid)
                 os.killpg(pgid, signal.SIGTERM)
