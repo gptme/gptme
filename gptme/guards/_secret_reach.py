@@ -1055,6 +1055,11 @@ def find_secret_reach(
             expanded_patterns = _glob_patterns(raw, include_literal=True)
             if expanded_patterns:
                 patterns.setdefault(word, []).extend(expanded_patterns)
+        # A word repeated N times extended its own list N times, so classifying
+        # the N operands below cost N^2 (`cat a a a ...`: 1200 words took 3 s).
+        patterns = {
+            word: list(dict.fromkeys(found)) for word, found in patterns.items()
+        }
         check_path = partial(
             _check_reader_path,
             grep=grep,

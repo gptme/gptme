@@ -233,6 +233,20 @@ def test_many_substitutions_cost_linear_time_and_memory(
     assert peak < 50_000_000
 
 
+def test_repeated_operands_cost_linear_time(tmp_path: Path) -> None:
+    """A repeated word extended its own pattern list, so N operands cost N^2.
+
+    Flattening substitutions turns each backtick span into a word, which made
+    `cat {a,b} \`a\`a...` stall the hook for seconds at about 4 KB.
+    """
+    import time
+
+    for cmd in ("cat {a,b} " + "`a" * 2000, "cat " + " ".join(["a"] * 2000)):
+        start = time.monotonic()
+        assert _find_secret_path_in_cmd(cmd, tmp_path) is None
+        assert time.monotonic() - start < 5
+
+
 def test_brace_read_among_many_substitutions_is_found(tmp_path: Path) -> None:
     many = " ".join(["$(date)"] * 80)
     for read in ('"$(cat ~/.{aws,x}/config)"', "`cat ~/.{ssh,x}/id_rsa`"):
