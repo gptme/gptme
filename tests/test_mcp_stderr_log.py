@@ -16,6 +16,7 @@ from click.testing import CliRunner
 from gptme.cli import cmd_mcp
 from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.mcp import client as mcp_client
+from gptme.mcp import imports
 from gptme.mcp.client import (
     MCPClient,
     _StdioServerErrlog,
@@ -326,9 +327,50 @@ def test_startup_names_the_command_instead_of_a_traceback(
     assert record.exc_info is None
 
 
-def test_tail_keeps_only_the_last_lines(state_dir: Path) -> None:
+def test_tail_starts_with_a_whole_line(state_dir: Path) -> None:
     errlog = _StdioServerErrlog("noisy")
     for i in range(5000):
-        errlog.writer.write(f"line {i}\n\n")
+        errlog.writer.write(f"line {i}\n")
     _drain(errlog)
-    assert errlog.tail().splitlines() == [f"line {i}" for i in range(4988, 5000)]
+    first, *rest = errlog.tail().splitlines()
+    assert first == "…"
+    assert rest == [f"line {i}" for i in range(5000 - len(rest), 5000)]
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize(
+    ("secret", "output"),
+    [
+        # the kept output begins in the middle of the secret
+        ("s3cr3t-" * 40, "{secret}" + "x" * (8 * 1024 - 100)),
+        ("s3cr3t-" * 40, "{secret}" + "x" * (8 * 1024 - 100) + "\nbye"),
+        # more lines than are shown
+        ("\n".join(f"s3cr3t-{i}" for i in range(20)), "{secret}\nbye"),
+    ],
+    ids=["one-long-line", "long-line-then-more", "many-lines"],
+)
+def test_no_part_of_a_secret_is_shown(
+    tmp_path: Path,
+    state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    secret: str,
+    output: str,
+) -> None:
+    script = tmp_path / "crash.py"
+    script.write_text(
+        "import os, sys\n"
+        f"sys.exit({output!r}.replace('{{secret}}', os.environ['API_TOKEN']))\n"
+    )
+    server = MCPServerConfig(
+        name="crash",
+        command=sys.executable,
+        args=[str(script)],
+        env={"API_TOKEN": secret},
+    )
+    monkeypatch.setattr(Config, "mcp", MCPConfig(enabled=True, servers=[server]))
+    monkeypatch.setattr(cmd_mcp, "_confirm_project_connection", lambda *_: True)
+    monkeypatch.setitem(imports._scrub_registry, "crash", [server])
+    result = CliRunner().invoke(cmd_mcp.mcp, ["test", "crash"])
+    assert "Connection failed" in result.output
+    assert "s3cr3t" not in result.output
+    assert "crash.log" in result.output.replace("\n", "")

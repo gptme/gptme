@@ -367,6 +367,10 @@ def _connection_test(
             client.close()
 
 
+# How many of a failed server's last lines are shown.
+_SERVER_OUTPUT_LINES = 12
+
+
 def _echo_connection_failed(
     client: "MCPClient | None", server_name: str, error: Exception, label: str = ""
 ) -> None:
@@ -382,10 +386,13 @@ def _echo_connection_failed(
     reason = scrub_error(error, server_name) or type(error).__name__
     click.echo(f"{label}❌ Connection failed: {reason}")
     output = client.failed_server_output if client is not None else ""
-    if not output:
+    # Scrub before cutting: a credential can span several lines.
+    lines = scrub_error(output, server_name).splitlines()
+    lines = [line.rstrip() for line in lines if line.strip()]
+    if not lines:
         return
     click.echo("   The server's last output:")
-    for line in scrub_error(output, server_name).splitlines():
+    for line in lines[-_SERVER_OUTPUT_LINES:]:
         click.echo(f"     {visible(sanitize_for_prompt(line))}")
     log = path_with_tilde(get_stdio_server_errlog_path(server_name))
     click.echo(f"   Full log: {log}")

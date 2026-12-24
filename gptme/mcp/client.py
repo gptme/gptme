@@ -548,7 +548,6 @@ _STDERR_READ_CHUNK_BYTES = 64 * 1024
 MCP_STDERR_DRAIN_TIMEOUT_S = 1.0
 # How much of a server's last output is kept to explain a failed start.
 _STDERR_TAIL_BYTES = 8 * 1024
-_STDERR_TAIL_LINES = 12
 # After the log could not be opened, how often the pump tries again.
 _STDERR_REOPEN_INTERVAL_S = 5.0
 
@@ -579,6 +578,7 @@ class _StdioServerErrlog:
         self.server_name = server_name
         self.path = get_stdio_server_errlog_path(server_name)
         self._tail = b""
+        self._tail_cut = False
         self._warned = False
         self._last_open_attempt = 0.0
         read_fd, write_fd = os.pipe()
@@ -601,10 +601,15 @@ class _StdioServerErrlog:
         self._thread.join(timeout)
 
     def tail(self) -> str:
-        """The last lines this server wrote (not those of an earlier start)."""
-        lines = self._tail.decode("utf-8", errors="replace").splitlines()
-        lines = [line.rstrip() for line in lines if line.strip()]
-        return "\n".join(lines[-_STDERR_TAIL_LINES:])
+        """The last output of this server (not that of an earlier start).
+
+        Holds whole lines only: half a line could hold half a credential, which
+        scrubbing would not recognize. "…" stands for what was left out.
+        """
+        tail = self._tail
+        if self._tail_cut:
+            tail = "…\n".encode() + tail.partition(b"\n")[2]
+        return tail.decode("utf-8", errors="replace")
 
     def _stale(self, out: BinaryIO) -> bool:
         """True if ``out`` is no longer the file at ``self.path``.
@@ -667,7 +672,9 @@ class _StdioServerErrlog:
             for chunk in iter(
                 lambda: self._reader.read1(_STDERR_READ_CHUNK_BYTES), b""
             ):
-                self._tail = (self._tail + chunk)[-_STDERR_TAIL_BYTES:]
+                tail = self._tail + chunk
+                self._tail_cut = self._tail_cut or len(tail) > _STDERR_TAIL_BYTES
+                self._tail = tail[-_STDERR_TAIL_BYTES:]
                 if out is None:
                     # Keep draining so the server never blocks, and retry the
                     # log now and then in case the problem was transient.
