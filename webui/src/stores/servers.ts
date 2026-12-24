@@ -2,6 +2,7 @@ import { observable } from '@legendapp/state';
 import {
   DEFAULT_SERVER_CONFIG,
   generateServerId,
+  serverIdForUrl,
   type ServerConfig,
   type ServerRegistry,
 } from '@/types/servers';
@@ -506,9 +507,11 @@ export function addServer(
     throw new Error(`A server with URL "${config.baseUrl}" already exists: "${duplicate.name}"`);
   }
 
+  // Another entry can hold this id if its URL was edited after it was added.
+  const stableId = serverIdForUrl(normalized);
   const server: ServerConfig = {
     ...config,
-    id: generateServerId(),
+    id: registry.servers.some((s) => s.id === stableId) ? generateServerId() : stableId,
     createdAt: Date.now(),
     lastUsedAt: Date.now(),
   };

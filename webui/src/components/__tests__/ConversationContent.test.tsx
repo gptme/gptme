@@ -18,6 +18,7 @@ import {
   stepGroupMembers$,
   stepGroupResponses$,
 } from '@/stores/sidebar';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { ConversationContent } from '../ConversationContent';
 import { EXECUTING_CARD_DELAY_MS } from '../InlineToolExecution';
 import { CONNECTION_GRACE_MS } from '@/hooks/useConnectionStatus';
@@ -1042,6 +1043,22 @@ describe('server disconnected banner — removed server', () => {
   it('shows banner when serverId refers to a server no longer in the registry', () => {
     render(<ConversationContent conversationId="demo/test" serverId="removed-server" />);
     expect(screen.getByText(/server not connected/i)).toBeInTheDocument();
+    expect(screen.getByText(/no longer registered/i)).toBeInTheDocument();
+  });
+
+  it('leaves a missing server to a host that shows its own connection notice', () => {
+    const { rerender } = render(
+      <EmbeddedContextProvider hideLocalConnectionHelp>
+        <ConversationContent conversationId="demo/test" serverId="removed-server" />
+      </EmbeddedContextProvider>
+    );
+    expect(screen.queryByText(/server not connected/i)).toBeNull();
+
+    rerender(
+      <EmbeddedContextProvider>
+        <ConversationContent conversationId="demo/test" serverId="removed-server" />
+      </EmbeddedContextProvider>
+    );
     expect(screen.getByText(/no longer registered/i)).toBeInTheDocument();
   });
 

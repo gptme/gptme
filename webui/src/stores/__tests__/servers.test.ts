@@ -720,3 +720,36 @@ describe('implicit Local preset', () => {
     expect(() => addServer(explicit)).toThrow('already exists');
   });
 });
+
+describe('server ids', () => {
+  const instance = {
+    name: 'Cloud',
+    baseUrl: 'https://fleet.example.com/api/v1/instances/abc',
+    authToken: 'token',
+    useAuthToken: true,
+  };
+
+  beforeEach(() => {
+    serverRegistry$.set({
+      servers: [{ ...DEFAULT_SERVER_CONFIG, id: 'preset', createdAt: 0, lastUsedAt: 0 }],
+      activeServerId: 'preset',
+      connectedServerIds: ['preset'],
+    });
+  });
+
+  it('gives a re-added URL its old id, so conversation links keep working', () => {
+    const first = findOrCreateServerByUrl(instance.baseUrl, instance);
+    removeServer(first.id);
+    const again = findOrCreateServerByUrl(`${instance.baseUrl}/`, instance);
+    expect(again.id).toBe(first.id);
+    expect(addServer({ ...instance, baseUrl: `${instance.baseUrl}d` }).id).not.toBe(first.id);
+  });
+
+  it('does not reuse the id of an entry whose URL was edited', () => {
+    const first = addServer(instance);
+    updateServer(first.id, { baseUrl: 'https://moved.example.com' });
+    const second = addServer(instance);
+    expect(second.id).not.toBe(first.id);
+    expect(serverRegistry$.get().servers.map((s) => s.id)).toEqual(['preset', first.id, second.id]);
+  });
+});
