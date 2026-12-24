@@ -352,3 +352,34 @@ class TestAttachmentsAndNonRegularEntries:
             )
         assert resp.status_code == 200
         assert (real_logs / "conv1" / "attachments" / "up.txt").read_bytes() == b"x"
+
+
+@pytest.mark.usefixtures("requires_symlinks")
+def test_message_attachment_does_not_follow_escaping_attachments(
+    tmp_path: Path,
+) -> None:
+    from gptme.server.api_v2 import _validate_message_file_references
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("TOP_SECRET")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    real_logs = tmp_path / "real_logs"
+    (real_logs / "escape").mkdir(parents=True)
+    (real_logs / "escape" / "attachments").symlink_to(outside)
+    upload = real_logs / "ok" / "attachments" / "note.txt"
+    upload.parent.mkdir(parents=True)
+    upload.write_text("attached")
+    link_logs = tmp_path / "link_logs"
+    link_logs.symlink_to(real_logs)
+
+    escaped = _validate_message_file_references(
+        ["attachments/secret.txt"], ws, logdir=real_logs / "escape"
+    )
+    assert escaped == [ws.resolve() / "attachments" / "secret.txt"]
+    # A symlinked logs directory is not an escape.
+    kept = _validate_message_file_references(
+        ["attachments/note.txt"], ws, logdir=link_logs / "ok"
+    )
+    assert kept == [upload.resolve()]

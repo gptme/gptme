@@ -691,7 +691,7 @@ def _validate_message_file_references(
             return flask.jsonify({"error": _BAD_FILE_PATH_ERROR}), 400
         f = Path(f_str)
         if logdir is not None and not is_uri(f_str) and f.parts[:1] == ("attachments",):
-            attachments_root = (logdir / "attachments").resolve()
+            attachments_root = logdir.resolve() / "attachments"
             uploaded = (logdir / f).resolve()
             try:
                 is_upload = (
