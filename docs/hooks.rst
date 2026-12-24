@@ -468,9 +468,10 @@ from grep.
 A simple grep pattern must match a non-comment assignment line in dotenv files
 (or any line in other protected file formats). This leaves searches such as
 ``grep -rn 'def foo' .`` alone while detecting ``grep -rn API_KEY .`` when a
-matching assignment is in reach. Include/exclude filters, including
-``--exclude-from``, fixed strings, case-insensitive, word and whole-line matching
-are recognized. Ripgrep ``--no-fixed-strings`` last-wins against
+matching assignment is in reach. Include/exclude filters, fixed strings,
+case-insensitive, word and whole-line matching are recognized. Rules in an
+``--exclude-from`` file are not trusted, because the file can change before grep
+opens it; use a pattern such as ``--exclude='.env*'`` instead. Ripgrep ``--no-fixed-strings`` last-wins against
 ``-F``/``--fixed-strings`` and restores regex matching. GNU grep ``-z``/``--null-data`` treats ``.`` as matching an embedded LF
 inside the NUL-delimited record; ripgrep ``--null-data`` does not.
 Ripgrep ``--crlf``

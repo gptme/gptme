@@ -488,7 +488,7 @@ class TestGuardrailHookEnforceMode:
 
     @pytest.mark.parametrize("option", ["--exclude-from=rules", "--exclude-from rules"])
     @pytest.mark.parametrize("excluded", [False, True])
-    def test_shell_grep_exclusions_use_workspace(
+    def test_shell_grep_exclusion_file_does_not_narrow_reach(
         self, monkeypatch, tmp_path, option, excluded
     ):
         import subprocess
@@ -514,11 +514,9 @@ class TestGuardrailHookEnforceMode:
             _make_tool_use("shell", cmd), preview=cmd, workspace=home
         )
 
-        if excluded:
-            assert result is None
-        else:
-            assert isinstance(result, ConfirmationResult)
-            assert result.action == ConfirmAction.SKIP
+        # The file may change before grep opens it, so its contents never allow.
+        assert isinstance(result, ConfirmationResult)
+        assert result.action == ConfirmAction.SKIP
 
     def test_shell_workspace_overrides_process_cwd(self, monkeypatch, tmp_path):
         home = tmp_path / "home"

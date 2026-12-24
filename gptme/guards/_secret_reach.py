@@ -107,7 +107,6 @@ def _parse_grep(
     *,
     ripgrep: bool = False,
     node: object | None = None,
-    workspace: Path | None = None,
 ) -> _Grep:
     result = _Grep(ripgrep=ripgrep)
     operands: list[tuple[str, str]] = []
@@ -240,23 +239,12 @@ def _parse_grep(
         elif flag == "exclude_dir":
             result.exclude_dirs.append(value)
         elif flag == "exclude_from":
-            try:
-                path = (
-                    os.path.join(workspace, value) if workspace is not None else value
-                )
-                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as stream:
-                    data = stream.read(65537)
-            except OSError:
-                return
-            if len(data) > 65536:
-                # A partial record must not become an exclusion of its own.
-                data = data[:65536].rpartition(b"\n")[0]
-            # GNU grep splits only at LF and strips trailing ASCII whitespace.
-            for record in data.split(b"\n"):
-                record = record.rstrip(b" \t\r\v\f")
-                if record:
-                    result.filters.append((False, os.fsdecode(record)))
+            # The file can change between this check and grep opening it
+            # (`: > f; grep --exclude-from=f ...`), so its rules must not narrow
+            # reach. Dropping the option is not enough: an exclude rule before
+            # any --include makes unmatched names searched. A rule that matches
+            # no basename is the widest reach any contents could give.
+            result.filters.append((False, os.sep))
         elif flag == "d":
             if value == "recurse":
                 add_flag("r")
@@ -304,12 +292,7 @@ def _parse_grep(
                     raw_value = _raw_option_value(raw, len(name) + 1)
                 else:
                     value, raw_value = next(args_iter, ("", ""))
-                if value_flags[name] in {
-                    "include",
-                    "exclude",
-                    "exclude_dir",
-                    "exclude_from",
-                }:
+                if value_flags[name] in {"include", "exclude", "exclude_dir"}:
                     value = _expand_parameters(raw_value)
                 value_option(value_flags[name], value, raw_value)
             else:
@@ -999,7 +982,7 @@ def find_secret_reach(
             continue
         name = Path(words[0]).name
         grep = (
-            _parse_grep(words[1:], ripgrep=name == "rg", node=node, workspace=workspace)
+            _parse_grep(words[1:], ripgrep=name == "rg", node=node)
             if name in {"grep", "egrep", "fgrep", "rg"}
             else None
         )

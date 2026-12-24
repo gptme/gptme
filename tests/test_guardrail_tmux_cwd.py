@@ -88,19 +88,6 @@ def test_send_keys_uses_target_pane_directory(pane_tree, target, secret_in_pane)
     assert blocked(use) == secret_in_pane
 
 
-@pytest.mark.parametrize("excluded_in_pane", [True, False])
-def test_exclusion_file_is_read_from_pane_directory(pane_tree, excluded_in_pane):
-    process, pane = pane_tree
-    for directory in (process, pane):
-        (directory / ".env").write_text("TOKEN=synthetic\n")
-    (pane / "exclude").write_text(".env\n" if excluded_in_pane else "nothing\n")
-    (process / "exclude").write_text("nothing\n" if excluded_in_pane else ".env\n")
-    use = ToolUse(
-        "tmux", [], "send-keys 1 'grep -r TOKEN --exclude-from=exclude .' Enter"
-    )
-    assert blocked(use) != excluded_in_pane
-
-
 @pytest.mark.parametrize("secret_in_process", [True, False])
 def test_new_session_uses_process_directory_not_hook_workspace(
     pane_tree, secret_in_process

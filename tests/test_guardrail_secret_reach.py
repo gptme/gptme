@@ -899,50 +899,33 @@ def test_ripgrep_case_modes(
     "option",
     ["--exclude-from excludes.txt", "--exclude-from=excludes.txt"],
 )
-def test_exclude_from_applies_listed_globs(secret_tree: Path, option: str) -> None:
-    (secret_tree / "excludes.txt").write_text(".env\n")
-    assert _find_secret_path_in_cmd(f"grep -r {option} OPENROUTER .") is None
-    assert _find_secret_path_in_cmd(f"grep -r {option} TOKEN nested") is not None
+@pytest.mark.parametrize("prefix", ["", ": > excludes.txt; "])
+def test_exclude_from_contents_do_not_narrow_reach(
+    secret_tree: Path, option: str, prefix: str
+) -> None:
+    """The file can be rewritten between the check and grep opening it."""
+    (secret_tree / "excludes.txt").write_text("*\n")
+    command = f"{prefix}grep -r {option} OPENROUTER ."
+    assert _find_secret_path_in_cmd(command) is not None
 
 
 @pytest.mark.parametrize(
-    "separator", ["\v", "\f", "\r", "\x1c", "\x85", "\u2028", "\u2029"]
+    ("options", "detected"),
+    [
+        # GNU grep: a leading exclude rule makes unmatched names searched, so
+        # `.env` is read here even though it does not match the --include.
+        ("--exclude-from=excludes.txt --include='*.py'", True),
+        ("--include='*.py' --exclude-from=excludes.txt", False),
+        # Filters written in the command itself still count.
+        ("--exclude-from=excludes.txt --exclude='.env*'", False),
+    ],
 )
-def test_exclude_from_preserves_non_newline_characters(
-    secret_tree: Path, separator: str
+def test_exclude_from_keeps_command_line_filters(
+    secret_tree: Path, options: str, detected: bool
 ) -> None:
-    (secret_tree / "excludes.txt").write_bytes(f".env{separator}other\n".encode())
-    assert (
-        _find_secret_path_in_cmd("grep -r --exclude-from excludes.txt OPENROUTER .")
-        is not None
-    )
-
-
-@pytest.mark.parametrize("suffix", [b"", b"\n", b"\r\n", b" \t\v\f\n"])
-def test_exclude_from_final_record_and_trailing_whitespace(
-    secret_tree: Path, suffix: bytes
-) -> None:
-    (secret_tree / "excludes.txt").write_bytes(b".env" + suffix)
-    assert (
-        _find_secret_path_in_cmd("grep -r --exclude-from excludes.txt OPENROUTER .")
-        is None
-    )
-
-
-def test_exclude_from_does_not_apply_truncated_record(secret_tree: Path) -> None:
-    (secret_tree / "excludes.txt").write_text("\n" * (65536 - 4) + ".env.other\n")
-    assert (
-        _find_secret_path_in_cmd("grep -r --exclude-from excludes.txt OPENROUTER .")
-        is not None
-    )
-
-
-def test_exclude_from_blank_lines_are_ignored(secret_tree: Path) -> None:
-    (secret_tree / "excludes.txt").write_text("\n.env\n\n")
-    assert (
-        _find_secret_path_in_cmd("grep -r --exclude-from excludes.txt OPENROUTER .")
-        is None
-    )
+    (secret_tree / "excludes.txt").write_text("unrelated\n")
+    command = f"grep -r {options} OPENROUTER ."
+    assert (_find_secret_path_in_cmd(command) is not None) is detected
 
 
 @pytest.mark.parametrize(
@@ -1439,7 +1422,7 @@ def test_double_quoted_grep_backslash_preserved(
         ('grep -r --exclude="$FILTER" TOKEN .', False),
         ("grep -r --exclude='$FILTER' TOKEN .", True),
         ('grep -r --exclude-dir="$DIR_FILTER" TOKEN .', False),
-        ('grep -r --exclude-from="$FILTER_FILE" TOKEN .', False),
+        ('grep -r --exclude-from="$FILTER_FILE" TOKEN .', True),
     ],
 )
 def test_grep_filter_parameter_expansion(
