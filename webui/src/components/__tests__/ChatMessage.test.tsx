@@ -1020,6 +1020,32 @@ describe('isSystemSuccessContent', () => {
       }
     );
 
+    it.each([
+      ['unknown', false],
+      ['rejected', true],
+    ] as const)(
+      'offers Retry for a %s save only when it cannot duplicate',
+      (persistence, retry) => {
+        render(
+          <SettingsProvider>
+            <ChatMessage
+              message$={observable<Message>({
+                ...prompt,
+                _status: 'failed',
+                _error: 'Failed to fetch',
+                _retry: { persistence, options: {} },
+              })}
+              conversationId="test-conversation"
+              onRetry={jest.fn()}
+            />
+          </SettingsProvider>
+        );
+
+        expect(Boolean(screen.queryByRole('button', { name: 'Retry' }))).toBe(retry);
+        expect(Boolean(screen.queryByText(/Not confirmed saved/))).toBe(!retry);
+      }
+    );
+
     it('hides the saved error once an answer follows it', () => {
       const answer: Message = { role: 'assistant', content: 'hi', timestamp: '2026-11-29T07:48Z' };
       render(
