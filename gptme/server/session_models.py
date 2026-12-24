@@ -891,6 +891,7 @@ class SessionManager:
     ) -> bool:
         from ..config import ChatConfig
         from ..dirs import get_logs_dir
+        from ..logmanager.locking import held_by_another_process
 
         with cls.conversation_lock(conversation_id):
             sessions = cls.get_sessions_for_conversation(conversation_id)
@@ -922,6 +923,10 @@ class SessionManager:
                 ):
                     return False
                 conv_logdir = get_logs_dir() / conversation_id
+                # A terminal that has the conversation open would get a second
+                # reply written into its log. The event stays queued.
+                if held_by_another_process(conv_logdir):
+                    return False
                 # Stat before loading: a repair that lands between the two
                 # then differs from the recorded signature and is retried.
                 config_stat = _config_toml_stat(conv_logdir)

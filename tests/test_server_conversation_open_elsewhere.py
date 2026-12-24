@@ -1,0 +1,166 @@
+"""The server must not answer a conversation that a terminal has open.
+
+Steps and tools load the log with ``lock=False``. Without a check, server and
+terminal both answer an unanswered turn, and both can run its tool call.
+"""
+
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+pytest.importorskip(
+    "flask", reason="flask not installed, install server extras (-E server)"
+)
+
+from gptme.logmanager import LogManager
+from gptme.logmanager.locking import held_by_another_process
+from gptme.message import Message
+from gptme.server.session_models import SessionManager, ToolExecution
+from gptme.tools import ToolUse
+
+_OWN = (
+    "import sys; from pathlib import Path; from gptme.logmanager import LogManager; "
+    "manager = LogManager.load(Path(sys.argv[1]), create=True); "
+    "print('open', flush=True); sys.stdin.read()"
+)
+_PROBE = (
+    "import sys; from pathlib import Path; "
+    "from gptme.logmanager.locking import unowned_conversation\n"
+    "with unowned_conversation(Path(sys.argv[1])):\n"
+    "    print('open', flush=True); sys.stdin.read()"
+)
+
+
+@contextmanager
+def other_process(logdir: Path, code: str = _OWN) -> Iterator[None]:
+    """Run ``code`` on the conversation in a second process, as a terminal does."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}
+    process = subprocess.Popen(
+        [sys.executable, "-c", code, str(logdir)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        assert process.stdout is not None
+        assert process.stdout.readline().strip() == "open"
+        yield
+    finally:
+        process.communicate("")
+
+
+@pytest.fixture
+def conversation(client, tmp_path, monkeypatch) -> Iterator[tuple[str, Path, str]]:
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    url = "/api/v2/conversations/shared"
+    response = client.put(url, json={"prompt": "test"})
+    assert response.status_code == 200
+    session_id = response.get_json()["session_id"]
+    content = "```shell\necho hi\n```"
+    response = client.post(url, json={"role": "assistant", "content": content})
+    assert response.status_code == 200
+    yield url, tmp_path / "shared", session_id
+    SessionManager.remove_session(session_id)
+
+
+@pytest.mark.parametrize("action", ["step", "rerun", "confirm", "edit", "auto", "skip"])
+def test_refuses_while_open_in_a_terminal(client, conversation, action) -> None:
+    url, logdir, session_id = conversation
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    tool = ToolExecution(tool_id="t", tooluse=ToolUse("shell", [], "echo hi"))
+    if action not in ("step", "rerun"):
+        session.pending_tools["t"] = tool
+    pending = dict(session.pending_tools)
+    log = (logdir / "conversation.jsonl").read_bytes()
+    path = action if action in ("step", "rerun") else "tool/confirm"
+    body = {
+        "session_id": session_id,
+        "tool_id": "t",
+        "action": action,
+        "content": "echo edited",
+        "model": "local/test",
+    }
+
+    module = "gptme.server.api_v2_sessions"
+    with (
+        patch(f"{module}.start_tool_execution") as execute,
+        patch(f"{module}._start_step_thread", return_value=True) as generate,
+    ):
+        with other_process(logdir):
+            response = client.post(f"{url}/{path}", json=body)
+        assert response.status_code == 409, response.get_json()
+        assert "open in another gptme process" in response.get_json()["error"]
+        execute.assert_not_called()
+        generate.assert_not_called()
+        assert session.pending_tools == pending
+        assert not session.handled_tools
+        assert not session.generating
+        assert (logdir / "conversation.jsonl").read_bytes() == log
+
+        # The terminal is closed: the same request goes through.
+        if action == "step":
+            # No worker runs behind the mock, so don't wait for its first token.
+            generate.side_effect = lambda **kwargs: SessionManager.add_event(
+                "shared", {"type": "generation_progress", "token": "x"}
+            )
+        response = client.post(f"{url}/{path}", json=body)
+        assert response.status_code == 200, response.get_json()
+
+
+@pytest.mark.parametrize("wake", ["watch", "shell"])
+def test_wake_waits_while_open_in_a_terminal(conversation, monkeypatch, wake) -> None:
+    import gptme.server.session_models as models
+
+    _, logdir, session_id = conversation
+    monkeypatch.setattr(models, "_resolve_watch_wake_model", lambda _: "local/test")
+    log = (logdir / "conversation.jsonl").read_bytes()
+    message = Message("system", "job finished")
+
+    def request() -> bool:
+        if wake == "watch":
+            return SessionManager.request_watch_wake("shared", message)
+        return SessionManager.request_shell_wake(
+            "shared", message, branch="main", session_id=session_id
+        )
+
+    with patch("gptme.server.session_step._start_step_thread") as generate:
+        with other_process(logdir):
+            assert request() is False
+        generate.assert_not_called()
+        assert (logdir / "conversation.jsonl").read_bytes() == log
+        assert request() is True
+        generate.assert_called_once()
+
+
+def test_own_lock_and_short_probes_are_not_another_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logdir = tmp_path / "conversation"
+    assert not held_by_another_process(logdir)
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    manager = LogManager(logdir=logdir)
+    try:
+        assert not held_by_another_process(logdir)
+        # The probe must not have released or replaced our lock.
+        assert (logdir / ".lock").read_text() == str(os.getpid())
+    finally:
+        manager._release_lock()
+    assert not held_by_another_process(logdir)
+
+    if os.name != "nt":
+        # `gptme-util chats clean` holds the lock for a moment while it looks.
+        with other_process(logdir, _PROBE):
+            assert not held_by_another_process(logdir)
+
+    with other_process(logdir):
+        assert held_by_another_process(logdir)
+    assert not held_by_another_process(logdir)
