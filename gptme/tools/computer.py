@@ -393,10 +393,12 @@ def _get_display_resolution(display: str | None = None) -> tuple[int, int]:
         ValueError,
         IndexError,
     ) as e:
+        # Only a failed xrandr call points at the display; a parse error does not.
         hint = (
-            ""
-            if IS_MACOS
-            else f" on DISPLAY={disp} (is an X server running there? Set DISPLAY or use xvfb-run)"
+            f" on DISPLAY={disp} (is an X server running there? Set DISPLAY or use xvfb-run)"
+            if not IS_MACOS
+            and isinstance(e, subprocess.CalledProcessError | subprocess.TimeoutExpired)
+            else ""
         )
         raise RuntimeError(f"Failed to get display resolution{hint}: {e}") from e
     raise RuntimeError("Failed to get display resolution")

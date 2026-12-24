@@ -434,6 +434,9 @@ def rag_index_conversations(
             shutil.rmtree(export_path, ignore_errors=True)
 
 
+_RAG_CONFIG_HINT = "rag is off for this project: set [rag] enabled = true in gptme.toml"
+
+
 def init() -> ToolSpec:
     """Initialize the RAG tool."""
     # Check if gptme-rag CLI is available
@@ -447,10 +450,10 @@ def init() -> ToolSpec:
         enabled = config.rag.enabled
         if not enabled:
             logger.debug("RAG not enabled in the project configuration")
-            return replace(tool, available=False)
+            return replace(tool, available=False, available_hint=_RAG_CONFIG_HINT)
     else:
         logger.debug("Project configuration not found, not enabling")
-        return replace(tool, available=False)
+        return replace(tool, available=False, available_hint=_RAG_CONFIG_HINT)
 
     return tool
 

@@ -138,3 +138,14 @@ def test_get_display_resolution_failure_names_display():
         pytest.raises(RuntimeError, match=r"DISPLAY=:5 .*xvfb-run"),
     ):
         _get_display_resolution()
+
+
+@mock.patch("gptme.tools.computer.IS_MACOS", False)
+def test_get_display_resolution_parse_error_has_no_display_hint():
+    """xrandr ran fine; unexpected output must not send the user to xvfb-run."""
+    with (
+        mock.patch("subprocess.check_output", return_value="   weird*\n"),
+        pytest.raises(RuntimeError) as exc,
+    ):
+        _get_display_resolution(":1")
+    assert "xvfb-run" not in str(exc.value)

@@ -805,3 +805,20 @@ def test_project_namespace_only_warns_for_actual_legacy_index(
     assert {
         path: path.read_bytes() for path in namespace.rglob("*") if path.is_file()
     } == before
+
+
+def test_rag_init_hint_names_the_real_cause(tmp_path):
+    """Installed but switched off: the hint points at the config, not the install."""
+    from gptme.tools.rag import init
+
+    with patch("gptme.tools.rag._has_gptme_rag", return_value=False):
+        assert "uv tool install" in (init().available_hint or "")
+    with (
+        patch("gptme.tools.rag._has_gptme_rag", return_value=True),
+        patch("gptme.tools.rag.get_project_gptme_dir", return_value=tmp_path),
+        patch("gptme.tools.rag.get_project_config") as mock_config,
+    ):
+        mock_config.return_value.rag = RagConfig(enabled=False)
+        spec = init()
+    assert not spec.is_available
+    assert "enabled = true" in (spec.available_hint or "")
