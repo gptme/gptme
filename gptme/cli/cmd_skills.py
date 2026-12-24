@@ -380,7 +380,10 @@ def skills_init(path: str, name: str | None, description: str, author: str, tags
         click.echo(f"    1. Edit {target}/SKILL.md with your instructions")
         click.echo(f"    2. Add supporting scripts/files to {target}/")
         click.echo(f"    3. Validate: gptme-util skills validate {target}")
-        click.echo(f"    4. Publish: gptme-util skills publish {target}")
+        click.echo(
+            f"    4. Use it in every project: gptme-util skills install {target}"
+        )
+        click.echo(f"    5. Publish: gptme-util skills publish {target}")
     else:
         click.echo(f"Error: {message}", err=True)
         sys.exit(1)

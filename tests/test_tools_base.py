@@ -1313,6 +1313,22 @@ tool_b = ToolSpec(name="tool_b", desc="Second")
         assert "tool_a" in names
         assert "tool_b" in names
 
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("x = 1\ny = (\n", r"SyntaxError: .*line 2"),
+            (
+                "x = 1\nimport nosuchdep_xyz\n",
+                r"No module named 'nosuchdep_xyz' \(line 2\)",
+            ),
+        ],
+    )
+    def test_broken_file_names_file_and_line(self, tmp_path, text, expected):
+        tool_file = tmp_path / "broken.py"
+        tool_file.write_text(text)
+        with pytest.raises(ValueError, match=rf"broken\.py: .*{expected}"):
+            load_from_file(tool_file)
+
 
 # ── set/get tool_format ────────────────────────────────────────────
 
