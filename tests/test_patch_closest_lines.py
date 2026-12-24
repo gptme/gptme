@@ -5,6 +5,11 @@ import pytest
 from gptme.tools.patch import apply
 
 
+@pytest.fixture(autouse=True)
+def no_recovery_mode(monkeypatch):
+    monkeypatch.delenv("GPTME_PATCH_RECOVERY", raising=False)
+
+
 def error(original: str, content: str) -> str:
     patch = f"<<<<<<< ORIGINAL\n{original}\n=======\nnew\n>>>>>>> UPDATED"
     with pytest.raises(ValueError, match="original chunk not found") as e:
