@@ -2105,12 +2105,12 @@ class TestOpenAIRetryLogic:
     def _warnings_for(
         caplog, status: int, message: str, text: str | None = None
     ) -> list[str]:
-        import httpx
+        import httpx2
         from openai import APIStatusError
 
         from gptme.llm.llm_openai import _handle_openai_transient_error
 
-        response = httpx.Response(status, request=httpx.Request("POST", "http://x"))
+        response = httpx2.Response(status, request=httpx2.Request("POST", "http://x"))
         error = APIStatusError(
             text or f"Error code: {status} - {message}",
             response=response,
