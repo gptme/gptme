@@ -1338,9 +1338,15 @@ export class ApiClient {
       // even with limit=1 the server reads every conversation for it, which
       // takes longer than this timeout with a long history on a small machine,
       // and the app then never connects.
-      const authUrl = `${this.baseUrl}/api/v2/user`;
-      const authResponse = await this.fetchWithTimeout(authUrl, {}, 3000);
+      let authUrl = `${this.baseUrl}/api/v2/user`;
+      let authResponse = await this.fetchWithTimeout(authUrl, {}, 3000);
       if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
+      if (authResponse.status === 404) {
+        // Servers from before /api/v2/user existed (gptme#1252).
+        authUrl = `${this.baseUrl}/api/v2/conversations?limit=1`;
+        authResponse = await this.fetchWithTimeout(authUrl, {}, 3000);
+        if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
+      }
       if (authResponse.status === 401) {
         console.error('API accepted the root probe but rejected authenticated routes:', 401);
         this.isConnected$.set(false);
