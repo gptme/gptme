@@ -19,6 +19,14 @@ from ._credential_output import _unwrap
 from ._credential_words import _split_words, argument_word
 
 _LIMIT = 256
+# GNU grep long options the parser does not model. Listed only so that a prefix
+# they share with a modelled option counts as ambiguous, as it does for getopt.
+_GREP_OTHER_LONG = frozenset(
+    "--basic-regexp --binary --byte-offset --color --colour --extended-regexp "
+    "--help --initial-tab --line-buffered --line-number --no-filename "
+    "--no-group-separator --no-ignore-case --no-messages --null --only-matching "
+    "--perl-regexp --text --unix-byte-offsets --version --with-filename".split()
+)
 # Names a command's globs may list after the entry budget runs out. Every
 # match is then checked (about 70us each), so this bounds the guard's latency.
 _NAME_LIMIT = 16384
@@ -215,6 +223,15 @@ def _parse_grep(
             }
         )
 
+    def full_name(name: str) -> str:
+        """Complete an abbreviated long option (`--exclude-f`) as getopt does."""
+        known = {*long_flags, *value_flags, *_GREP_OTHER_LONG}
+        if name in known:
+            return name
+        matches = [option for option in known if option.startswith(name)]
+        # grep rejects an ambiguous prefix and reads nothing.
+        return matches[0] if len(matches) == 1 else name
+
     def add_flag(flag: str) -> None:
         # Ripgrep's last case-mode option wins (GNU grep -s is unrelated).
         if ripgrep and flag in {"i", "s", "S"}:
@@ -258,7 +275,8 @@ def _parse_grep(
             operands.extend(args_iter)
             break
         if arg.startswith("--"):
-            name, eq, value = arg.partition("=")
+            spelled, eq, value = arg.partition("=")
+            name = spelled if ripgrep else full_name(spelled)
             # --crlf has no short option; -N is ripgrep --no-line-number.
             if ripgrep and name == "--crlf":
                 result.crlf = True
@@ -289,7 +307,7 @@ def _parse_grep(
                 continue
             if name in value_flags:
                 if eq:
-                    raw_value = _raw_option_value(raw, len(name) + 1)
+                    raw_value = _raw_option_value(raw, len(spelled) + 1)
                 else:
                     value, raw_value = next(args_iter, ("", ""))
                 if value_flags[name] in {"include", "exclude", "exclude_dir"}:

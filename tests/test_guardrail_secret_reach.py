@@ -929,6 +929,26 @@ def test_exclude_from_keeps_command_line_filters(
 
 
 @pytest.mark.parametrize(
+    ("command", "detected"),
+    [
+        ("grep --recur --rege=OPENROUTER .", True),
+        ("grep -r --exclude-f=excludes.txt --include='*.py' OPENROUTER .", True),
+        ("grep -r --exclude-f excludes.txt OPENROUTER .", True),
+        ("grep -r --inc='*.py' OPENROUTER .", False),
+        ("grep -r --exclude-d=nested TOKEN .", False),
+        ("grep -r --exclude-d=other TOKEN .", True),
+        # Quoting inside an abbreviated option still parses as one value.
+        ("grep -r '--inc=*.py' OPENROUTER .", False),
+    ],
+)
+def test_grep_abbreviated_long_options(
+    secret_tree: Path, command: str, detected: bool
+) -> None:
+    (secret_tree / "excludes.txt").write_text("*\n")
+    assert (_find_secret_path_in_cmd(command) is not None) is detected
+
+
+@pytest.mark.parametrize(
     "options",
     [
         "--directories=recurse --directories=skip",
