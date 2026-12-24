@@ -216,8 +216,10 @@ jobs:
         Xvfb :99 -screen 0 1024x768x24 > /dev/null 2>&1 &
         echo "DISPLAY=:99" >> $GITHUB_ENV
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Install dependencies
@@ -341,9 +343,11 @@ jobs:
         path: shard-artifacts
         merge-multiple: true
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       if: needs.test-no-api-shard.result != 'skipped'
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Combine shard coverage reports
@@ -435,8 +439,10 @@ jobs:
         Xvfb :99 -screen 0 1024x768x24 > /dev/null 2>&1 &
         echo "DISPLAY=:99" >> $GITHUB_ENV
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.11'
 
     - name: Install dependencies (no extras)
@@ -531,8 +537,10 @@ jobs:
         Xvfb :99 -screen 0 1024x768x24 > /dev/null 2>&1 &
         echo "DISPLAY=:99" >> $GITHUB_ENV
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.15'
 
     - name: Install dependencies (no extras)
@@ -570,8 +578,10 @@ jobs:
       with:
         submodules: 'recursive'
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Install dependencies
@@ -616,8 +626,10 @@ jobs:
       with:
         submodules: 'recursive'
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Install dependencies
@@ -654,8 +666,10 @@ jobs:
       with:
         submodules: 'recursive'
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Install project + dev group (frozen)
@@ -716,8 +730,10 @@ jobs:
         Xvfb :99 -screen 0 1024x768x24 > /dev/null 2>&1 &
         echo "DISPLAY=:99" >> $GITHUB_ENV
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.11'
 
     - name: Install dependencies
