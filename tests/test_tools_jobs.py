@@ -223,6 +223,12 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "env -S 'kill\\_2'",  # `\_` is a word separator inside an env -S value
         "env -S 'kill 2\\c junk'",  # `\c` ends the command line; the kill is before it
         "env -S 'FOO=1 kill 2'",
+        # An unset expansion inside the string leaves the protected PID (gptme#6971).
+        "env -S 'kill -9 2${X}'",
+        "env -S 'kill -9 ${X}2'",
+        'env -S "kill -9 2$X"',
+        'env -S "kill -9 2$(true)"',
+        "env -S 'kill${X} 2'",
         # A comment or `\\c` ends the split string; the outer words still run.
         "env -S '#x' kill 2",
         "env -S '\\c ignored' kill 2",
@@ -570,6 +576,9 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill -0 2 -s KILL",  # the trailing -s is an operand: still only a probe
         "kill --signal=0 2",
         "env -S 'echo kill 2'",  # the split command is echo, not kill
+        "env -S 'kill -9 3${X}'",
+        'env -S "kill -9 $PID"',
+        "env -S 'echo kill 2${X}'",
         "env -S 'FOO=kill 2' true",
         "env -S 'echo #' kill 2",  # echo runs; `kill 2` is its argument
         "env -S 'true \\c' kill 2",

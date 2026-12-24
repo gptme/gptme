@@ -754,10 +754,23 @@ def _skip_wrapper_options(
     return words, options
 
 
+# An expansion that can be empty, in the source text of an `env -S` word.
+_ENV_SPLIT_EXPANSION = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$\w+")
+
+
 def _unresolved_word(word: str) -> _Word:
-    """``word`` as a decoded word that holds an expansion."""
+    """``word`` as a decoded word that holds an expansion.
+
+    Like :func:`_decode_word`, with the other spellings the word can have: every
+    expansion empty (``2${X}`` is ``2``), and each literal piece on its own.
+    """
     marked = _Word(word)
     marked.unresolved = True
+    pieces = _ENV_SPLIT_EXPANSION.split(word)
+    if len(pieces) > 1:
+        marked.alternatives = tuple(
+            dict.fromkeys(["".join(pieces), *(piece for piece in pieces if piece)])
+        )
     return marked
 
 
