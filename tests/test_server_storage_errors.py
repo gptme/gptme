@@ -36,7 +36,8 @@ def test_full_disk_is_named_and_the_same_id_works_afterwards(
         response = _create(client)
     assert response.status_code == 507
     assert response.json["error"] == (
-        f"The disk is full. Free some space for {logs} and try again."
+        "The disk is full. Free some space and try again. "
+        f"gptme saves chats in {logs}; files go to the project folder."
     )
 
     assert _create(client).status_code == 200
@@ -45,7 +46,8 @@ def test_full_disk_is_named_and_the_same_id_works_afterwards(
 @pytest.mark.parametrize(
     ("error", "message"),
     [
-        (OSError(errno.EROFS, "ro", "/x/logs"), "Cannot write to /x/logs: the disk is read-only."),
+        (OSError(errno.EROFS, "ro", "/x/logs"), "Cannot write to /x/logs: it is read-only."),
+        (OSError(errno.EROFS, "ro"), "Cannot write to the disk: it is read-only."),
         (PermissionError(errno.EACCES, "no", "/x/logs"), "No permission to access /x/logs."),
     ],
 )  # fmt: skip
@@ -57,6 +59,16 @@ def test_unwritable_folder_is_named(client, monkeypatch, error, message):
     response = _create(client)
     assert response.status_code == 500
     assert response.json["error"] == message
+
+
+def test_full_disk_names_the_file_when_the_error_does(client, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "full", "/x/project/a.txt")
+
+    monkeypatch.setattr("gptme.server.api_v2._create_conversation", fail)
+    response = _create(client)
+    assert response.status_code == 507
+    assert "Free some space for /x/project/a.txt" in response.json["error"]
 
 
 def test_other_os_errors_stay_generic(client, monkeypatch):

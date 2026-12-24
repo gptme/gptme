@@ -50,12 +50,20 @@ _DISK_FULL = (errno.ENOSPC, errno.EDQUOT)
 
 def _storage_error_message(e: OSError) -> str | None:
     """What a user can do about a failed write, or None for any other error."""
-    path = e.filename or get_logs_dir(create=False)
+    # A failed write() has no filename, so which disk it was is unknown: chats and
+    # the project can be on different ones.
+    path = e.filename
     if e.errno in _DISK_FULL:
-        return f"The disk is full. Free some space for {path} and try again."
+        if path:
+            return f"The disk is full. Free some space for {path} and try again."
+        logs = get_logs_dir(create=False)
+        return (
+            "The disk is full. Free some space and try again. "
+            f"gptme saves chats in {logs}; files go to the project folder."
+        )
     if e.errno == errno.EROFS:
-        return f"Cannot write to {path}: the disk is read-only."
-    if e.errno in (errno.EACCES, errno.EPERM) and e.filename:
+        return f"Cannot write to {path or 'the disk'}: it is read-only."
+    if e.errno in (errno.EACCES, errno.EPERM) and path:
         return f"No permission to access {path}."
     return None
 
