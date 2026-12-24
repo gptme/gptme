@@ -1,5 +1,6 @@
 """Unit tests for context-scout pre-pass module."""
 
+import errno
 import os
 import signal
 import subprocess
@@ -909,6 +910,48 @@ class TestScoutHardening:
         loop_ws.symlink_to(loop_ws)
 
         assert _build_file_tree(loop_ws) == ""
+
+    def test_build_file_tree_falls_back_to_raw_workspace(self, tmp_path, monkeypatch):
+        """A file outside the resolved root is relative to the raw workspace.
+
+        A file outside both roots is dropped.
+        """
+        (tmp_path / "app.py").write_text("x = 1\n")
+        # Simulate a root that resolves elsewhere (symlinked root on <3.13 loops).
+        monkeypatch.setattr(
+            "gptme.context.scout.resolve_path", lambda _p: tmp_path / "other-root"
+        )
+        outside = tmp_path.parent / "outside.py"
+        with patch(
+            "gptme.context.selector.file_selector.get_workspace_files",
+            return_value=[tmp_path / "app.py", outside],
+        ):
+            assert _build_file_tree(tmp_path) == "app.py"
+
+    def test_advertised_resolved_returns_empty_on_resolve_oserror(
+        self, tmp_path, monkeypatch
+    ):
+        """A workspace that cannot be resolved advertises nothing."""
+
+        def _raise(_path):
+            raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+
+        monkeypatch.setattr("gptme.context.scout.resolve_path", _raise)
+        assert _advertised_resolved(tmp_path, "app.py") == {}
+
+    def test_hook_returns_when_workspace_unresolvable(self, tmp_path, monkeypatch):
+        """The pre-pass skips injection instead of raising on an unresolvable root."""
+        target = tmp_path / "app.py"
+        target.write_text("pass\n")
+        hook = _make_turn_pre_hook("cheap-model", tmp_path)
+        long_msg = "please inspect the main application entry point and explain it " * 2
+
+        def _raise(_path):
+            raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+
+        monkeypatch.setattr("gptme.context.scout.resolve_path", _raise)
+        with patch("gptme.context.scout.scout_files", return_value=[target]):
+            assert list(hook(manager=[Message("user", long_msg)])) == []
 
     def test_select_advertised_path_symlink_loop_returns_none(self, tmp_path):
         """Symlink-loop candidate from scout LLM must not raise RuntimeError on Python <3.13."""
