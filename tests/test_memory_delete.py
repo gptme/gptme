@@ -97,6 +97,55 @@ def test_delete_refuses_a_name_in_two_files_of_one_root(roots):
     assert not twin.exists() and (near / "note.md").exists()
 
 
+def test_delete_takes_a_file_name(roots):
+    near, _ = roots
+    note = save(near, "note")
+    twin = near / "twin.md"
+    twin.write_text("---\nname: note\ndescription: another one\n---\n")
+    assert run("delete", "note.md", "--yes").exit_code == 0
+    assert twin.exists() and not note.exists()
+
+
+@pytest.mark.parametrize("change", ["edited", "deleted"])
+def test_delete_refuses_an_entry_that_changed_after_the_question(roots, change):
+    near, _ = roots
+    path = save(near, "note", "What was shown")
+    store = MemoryStore([MemoryRoot("explicit", near)])
+    shown = store.find_exact("note")
+    if change == "edited":
+        save(near, "note", "New and never shown")
+    else:
+        path.unlink()
+    before = {p: p.read_bytes() for p in near.iterdir()}
+    with pytest.raises(ValueError, match="changed since"):
+        store.delete(shown)
+    assert {p: p.read_bytes() for p in near.iterdir()} == before
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_a_failed_delete_leaves_everything_as_it_was(roots, monkeypatch, managed):
+    near, _ = roots
+    old = save(near, "old")
+    save(near, "new")
+    assert run("supersede", "old", "new").exit_code == 0
+    if managed:
+        policy = {"version": 1, "budget": 1000, "selected": ["new.md"]}
+        (near / ".memory-index.json").write_text(json.dumps(policy))
+    before = {p.name: p.read_bytes() for p in near.iterdir()}
+    unlink = Path.unlink
+
+    def locked(self, *args, **kwargs):
+        if self == old:  # Windows, while another program has the file open
+            raise PermissionError("file is in use")
+        unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    result = run("delete", "old", "--yes")
+    assert result.exit_code == 1
+    assert "file is in use" in result.output
+    assert {p.name: p.read_bytes() for p in near.iterdir()} == before
+
+
 def test_delete_keeps_supersession_links_consistent(roots):
     near, _ = roots
     save(near, "old")

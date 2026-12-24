@@ -96,8 +96,13 @@ def _atomic_write(path: Path, text: str | bytes) -> None:
         raise
 
 
-def _commit_replacements(pairs: list[tuple[Path, str]]) -> None:
+def _commit_replacements(
+    pairs: list[tuple[Path, str]], *, delete: Path | None = None
+) -> None:
     """Replace each destination with staged content; restore on failure.
+
+    ``delete`` is removed last, so a file that cannot be deleted (open in
+    another program on Windows) also restores the replaced destinations.
 
     All payloads land in sibling temp files before any destination is renamed
     into place, so a disk-full error during staging leaves originals untouched.
@@ -120,6 +125,8 @@ def _commit_replacements(pairs: list[tuple[Path, str]]) -> None:
         for dest, tmp, original in staged:
             os.replace(tmp, dest)
             replaced.append((dest, original))
+        if delete is not None:
+            delete.unlink()
     except OSError:
         for _dest, tmp, _original in staged:
             tmp.unlink(missing_ok=True)
@@ -612,7 +619,8 @@ class MemoryStore:
 
         Unlike :meth:`get`, a name that only shares its slug with an entry does
         not match ("C# tips" is not "C++ tips"), and a name that several files
-        use is refused. The path of the file always works as ``name``.
+        use is refused. The path of the file always works as ``name``, its file
+        name too when only one root has it.
         """
         if scope is not None:
             self.root(scope)  # an unknown scope is an error, not "not found"
@@ -623,7 +631,10 @@ class MemoryStore:
             source = str(e.metadata.get("source_name") or "")
             if (
                 wanted == e.name
-                or (e.path is not None and wanted in (e.path.stem, str(e.path)))
+                or (
+                    e.path is not None
+                    and wanted in (e.path.stem, e.path.name, str(e.path))
+                )
                 or (wanted and wanted.casefold() == source.casefold())
             ):
                 found.append(e)
@@ -642,19 +653,22 @@ class MemoryStore:
     def delete(self, entry: MemoryEntry) -> None:
         """Remove an entry's file, its index line and its place in the policy.
 
-        An entry that replaced others stays until those are deleted: without it
-        they would point nowhere, and their outdated text would look current.
+        ``entry`` is what the user was shown: a file that changed since then is
+        left alone. An entry that replaced others stays until those are deleted:
+        without it they would point nowhere, and their outdated text would look
+        current.
         """
         path = entry.path
         root = next((r for r in self.roots if path and r.path == path.parent), None)
         if path is None or root is None:
             raise ValueError(f"memory {entry.name!r} is not in this store")
         with _locked_root(root.path):
-            others = [
-                e
-                for e in self._entries_from_roots([root], deduplicate=False)
-                if e.path != path
-            ]
+            entries = self._entries_from_roots([root], deduplicate=False)
+            if entry not in entries:
+                raise ValueError(
+                    f"{path} changed since it was read, nothing deleted; try again"
+                )
+            others = [e for e in entries if e.path != path]
             replaced = [e.name for e in others if e.superseded_by == entry.name]
             if replaced:
                 raise ValueError(
@@ -677,14 +691,13 @@ class MemoryStore:
                     )
                     if index_text is not None:
                         replacements.append((index_path, index_text))
-                    _commit_replacements(replacements)
+                    _commit_replacements(replacements, delete=path)
             else:
                 policy = policy.without(path.name)
                 replacements.append((root.path / POLICY_FILENAME, policy.to_json()))
                 index_text = self._render_with_policy(others, policy)
                 replacements.append((root.path / INDEX_FILENAME, index_text))
-                _commit_replacements(replacements)
-            path.unlink()
+                _commit_replacements(replacements, delete=path)
 
     def audit(self, *, scope: str | None = None) -> list[AuditIssue]:
         """Return parse and supersession consistency issues for one root."""
