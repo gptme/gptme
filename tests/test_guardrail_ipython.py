@@ -204,6 +204,12 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         'import builtins; builtins.__import__("os").popen("printenv")',
         'from builtins import __import__ as imp; imp("os").popen("printenv")',
         'import importlib; importlib.import_module(name="os").popen("printenv")',
+        # a relative name is resolved against ``package``
+        'import importlib; importlib.import_module(".", "os").popen("printenv")',
+        'import importlib; importlib.import_module(".", package="os").popen("printenv")',
+        'import importlib; importlib.import_module(".subprocess", package="asyncio").create_subprocess_shell("printenv")',
+        # an empty ``a`` makes "PATH" the display name: bare printenv runs
+        'a = []; import subprocess; subprocess.run([*a, "PATH"], executable="/usr/bin/printenv")',
     ],
 )
 def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -> None:
@@ -259,6 +265,8 @@ def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -
         'import subprocess; subprocess.run("echo hi", shell=True, executable="/bin/bash")',
         'import asyncio; asyncio.create_subprocess_exec("x", "PATH", executable="printenv")',
         'dict(executable="env")',
+        # a keyword argv is known even after ``*a``
+        'import os; a = (os.P_WAIT,); os.spawnv(*a, file="/usr/bin/printenv", args=["printenv", "PATH"])',
         'from importlib import import_module as im; im("os").popen("ls")',
         'from importlib import reload as im; im("os").popen("printenv")',
         'import os; os.system("ls", executable="printenv")',

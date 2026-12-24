@@ -664,7 +664,24 @@ def _imported_modules(
     )
     if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
         return []
-    return sorted({arg.value, arg.value.split(".")[0]})
+    name = arg.value
+    if name.startswith("."):
+        # ``import_module(".", "os")`` is ``os``, resolved against ``package``
+        package = (
+            positional[1]
+            if len(positional) > 1
+            else next((k.value for k in node.keywords if k.arg == "package"), None)
+        )
+        if not (isinstance(package, ast.Constant) and isinstance(package.value, str)):
+            return []
+        rest = name.lstrip(".")
+        level = len(name) - len(rest)
+        parts = package.value.split(".")
+        if level > len(parts):
+            return []
+        base = ".".join(parts[: len(parts) - level + 1])
+        name = f"{base}.{rest}" if rest else base
+    return sorted({name, name.split(".")[0]})
 
 
 def _dotted_name(node: ast.expr) -> str | None:
@@ -783,13 +800,16 @@ def _program_text(
     if text is None:
         return None
     args = _positional_args(call)
-    if any(isinstance(a, ast.Starred) for a in args[:start]):
+    shifted = any(isinstance(a, ast.Starred) for a in args[:start])
+    if shifted and variadic:
         return text  # the argv position is unknown
     rest: list[ast.expr] = []
     if variadic:
         rest = args[start + 1 :]
     else:
-        argv = args[start] if len(args) > start else None
+        # after ``*a`` only a keyword argv is known: had ``*a`` supplied it too,
+        # the call would raise
+        argv = None if shifted or len(args) <= start else args[start]
         if argv is None:
             argv = next(
                 (
@@ -800,6 +820,9 @@ def _program_text(
                 None,
             )
         if isinstance(argv, (ast.List, ast.Tuple)):
+            if argv.elts and isinstance(argv.elts[0], ast.Starred):
+                # ``[*a, "PATH"]``: an empty ``a`` makes "PATH" the display name
+                return text
             rest = list(argv.elts[1:])
     parts = [text, *(t for t in (_literal_command(a) for a in rest) if t)]
     return " ".join(parts)
