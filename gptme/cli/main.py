@@ -974,7 +974,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "allow_hosts",
     default=None,
     envvar="GPTME_ALLOW_HOSTS",
-    help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. Wildcard subdomains supported.",
+    help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. An empty value blocks every host. Wildcard subdomains supported.",
 )
 @persist_option
 def main(
