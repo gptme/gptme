@@ -171,10 +171,12 @@ def _strace_options_print_env(args: list[str], end: int | None) -> bool:
     options = args if end is None else args[:end]
     if end is not None and end < len(args) and args[end].lstrip("$").startswith("-"):
         return True  # `$'-v'`: bash unquotes an option that looks like a command
+    if any("$" in word and "\\" in word for word in options):
+        # `$'-\x76'`, `-e $'\x61=none'`, `-e a$'\x3d'none`: escapes can spell
+        # any option or value; do not guess.
+        return True
     i = 0
     while i < len(options):
-        if options[i].startswith("$") and "\\" in options[i]:
-            return True  # `$'-\x76'`: escapes can spell any option; do not guess
         # shlex keeps the `$` of `$'...'` quoting; bash drops it.
         word = options[i].lstrip("$")
         following = options[i + 1].lstrip("$") if i + 1 < len(options) else ""

@@ -121,8 +121,8 @@ _ASSIGNMENTS_BEFORE_REDIRECT = re.compile(
 
 
 def _is_stdin_path(path: str) -> bool:
-    """True for any spelling of stdin from some cwd (`/dev//stdin`, `fd/0`)."""
-    return path_names(path, _STDIN_PATHS)
+    """True for stdin from some cwd (`/dev//stdin`, `fd/0`) or a copy (`fd/3`)."""
+    return path_names(re.sub(r"(?<=fd/)\d+/*$", "0", path), _STDIN_PATHS)
 
 
 # Expansions and globs (extglob too): the shell picks at run time what this names.

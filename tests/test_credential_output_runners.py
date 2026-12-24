@@ -160,6 +160,11 @@ def test_strace_output_command_is_read_as_sh_whatever_shell_launched_it(shell):
         "strace -e 'abbrev=!all' true",
         "strace -e abbrev=execveat true",
         "strace -e abbrev=%creds true",
+        # Escapes in an option's value word spell `abbrev=none` too.
+        "strace -e $'\\x61bbrev=none' true",
+        "strace -e $'\\141=none' true",
+        "strace -e$'\\x61=none' true",
+        "strace -e a$'\\x3d'none true",
         "strace --abbrev=none true",
         "strace --abbrev none true",
         "strace --abbr=none true",
@@ -247,6 +252,15 @@ def test_strace_keeping_the_environment_abbreviated_is_allowed(command):
         "echo env | bash ~-/fd/0",
         "echo env | bash < ~+/stdin",
         "echo env | bash .?/dev/stdin",
+        # Kernel symlinks: /proc/PID/root is `/`, /proc/PID/cwd the cwd, and
+        # /dev/fd is /proc/self/fd.
+        "echo env | bash ../../proc/self/root/dev/stdin",
+        "echo env | bash ../proc/self/cwd/../dev/stdin",
+        "echo env | bash /dev/fd/../../self/fd/0",
+        "echo env | bash /proc/1/root/dev/stdin",
+        # A copy of the pipe on another descriptor, reopened as stdin.
+        "echo env | bash 3<&0 < /dev/fd/3",
+        "cd /dev; echo env | bash 3<&0 < fd/3",
     ],
 )
 def test_relative_stdin_operands_from_any_cwd_are_refused(command):

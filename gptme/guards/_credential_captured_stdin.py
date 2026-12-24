@@ -788,6 +788,10 @@ def glob_may_name_path(word: str, paths: Iterable[str]) -> bool:
     )
 
 
+_PROC_LINK = re.compile(r"(?:^|/)proc/[^/]+/(root|cwd)(?=/|$)")
+_DEV_FD_UP = re.compile(r"(^|/)dev/fd/(?=\.\.(?:/|$))")
+
+
 def path_names(
     path: str,
     paths: Iterable[str],
@@ -804,6 +808,14 @@ def path_names(
     if path.startswith("~"):
         # `~+` is $PWD, `~-` $OLDPWD, `~user` a home: any directory.
         path = path.partition("/")[2]
+    if link := _PROC_LINK.search(path):
+        # `/proc/PID/root` is `/` and `/proc/PID/cwd` a cwd: the rest names a
+        # path from there.
+        rest = path[link.end() :].lstrip("/")
+        rest = "/" + rest if link.group(1) == "root" else rest or "."
+        return path_names(rest, paths, match)
+    # `/dev/fd` links to `/proc/self/fd`, so `..` below it climbs from there.
+    path = _DEV_FD_UP.sub(r"\1proc/self/fd/", path)
     if path.startswith("/"):
         # POSIX keeps a leading `//`; Linux reads it as `/`.
         pattern = posixpath.normpath("/" + path.lstrip("/"))
