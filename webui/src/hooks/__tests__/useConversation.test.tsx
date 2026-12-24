@@ -2659,6 +2659,45 @@ describe('useConversation', () => {
     expect(oldOwnerClose).toHaveBeenCalledWith('shared-id');
   });
 
+  it.each(['before', 'after'])(
+    'knows a message is saved when only the answer to its POST got lost (event %s the error)',
+    async (order) => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      // The first send subscribes to the event stream.
+      jest.useFakeTimers({ now: new Date('2026-11-18T15:59:00Z') });
+      await act(async () => {
+        await result.current.sendMessage({ message: 'First' });
+      });
+      jest.setSystemTime(new Date('2026-11-18T15:59:01Z'));
+      const saved = () =>
+        eventHandlers!.onMessageAdded!({
+          role: 'user',
+          content: 'Hello',
+          timestamp: '2026-11-18T16:00:00Z', // The server's own time
+        });
+      sendMessageApi.mockImplementationOnce(async () => {
+        if (order === 'before') saved();
+        throw new TypeError('Failed to fetch');
+      });
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Hello' });
+      });
+      if (order === 'after') act(saved);
+
+      const rows = conversations$
+        .get('chat-placeholder')!
+        .data.log.get()
+        .filter((message) => message.content === 'Hello');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]._retry?.persistence).toBe('saved');
+      expect(rows[0]._status).toBe(order === 'before' ? 'sent' : 'failed');
+      if (order === 'after') await act(async () => result.current.retryMessage(rows[0]));
+      expect(sendMessageApi).toHaveBeenCalledTimes(2); // First, Hello
+      expect(step).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it.each([false, true])(
     'keeps a refusal retryable after a system error event (%s)',
     async (systemError) => {

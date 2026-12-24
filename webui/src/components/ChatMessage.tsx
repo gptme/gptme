@@ -1129,11 +1129,12 @@ const ChatMessageComponent: FC<Props> = ({
                             );
                         if (!failed && !persistedError) return null;
                         // An ambiguous save cannot be retried without risking a duplicate: say so
-                        // here instead of offering a Retry that only toasts the reason.
+                        // here instead of offering a Retry that only toasts the reason. The next
+                        // reconnect settles it (mergeReconnectSnapshot).
                         const unconfirmed = failed && msg._retry?.persistence === 'unknown';
                         const error = msg._error || persistedError || 'Failed to send';
                         const message = unconfirmed
-                          ? `${error.replace(/\.$/, '')}. Not confirmed saved: refresh and check the history before sending again.`
+                          ? `${error.replace(/\.$/, '')}. Not confirmed saved: copy it, then refresh to check before sending again.`
                           : error;
                         // The host matches on the error itself, without the guidance.
                         const purchaseUrl = getCreditPurchaseUrl?.(error, client.baseUrl);

@@ -537,7 +537,7 @@ describe('mergeReconnectSnapshot', () => {
     expect(log).toEqual([reply]);
   });
 
-  it('keeps a failed send the server never persisted', () => {
+  it('keeps a failed send the server never persisted, and lets it be sent again', () => {
     const failedDraft: Message = {
       role: 'user',
       content: 'q2',
@@ -546,7 +546,10 @@ describe('mergeReconnectSnapshot', () => {
       _retry: { persistence: 'unknown', options: {} },
     };
     const { log } = mergeReconnectSnapshot([failedDraft, reply], [reply], opts);
-    expect(log).toEqual([reply, failedDraft]);
+    expect(log).toEqual([
+      reply,
+      { ...failedDraft, _retry: { persistence: 'rejected', options: {} } },
+    ]);
   });
 
   it('marks a failed send as saved once the server has it', () => {
@@ -559,6 +562,56 @@ describe('mergeReconnectSnapshot', () => {
     const { log } = mergeReconnectSnapshot([failed], [prompt], opts);
     expect(log).toHaveLength(1);
     expect(log[0]._retry?.persistence).toBe('saved');
+  });
+
+  describe('a send whose answer was lost', () => {
+    const unconfirmed: Message = {
+      role: 'user',
+      content: 'again',
+      timestamp: '2026-11-24T10:00:05.100Z',
+      _status: 'failed',
+      _error: 'Failed to fetch',
+      _retry: { persistence: 'unknown', options: {} },
+    };
+    // The server stamps its own time on it.
+    const saved: Message = { role: 'user', content: 'again', timestamp: '2026-11-24T10:00:05.4Z' };
+
+    it('is shown once and saved, though the server gave it another time', () => {
+      const { log } = mergeReconnectSnapshot(
+        [user, reply, unconfirmed],
+        [user, reply, saved],
+        opts
+      );
+      expect(log).toHaveLength(3);
+      expect(log[2]).toMatchObject({ _status: 'failed', _retry: { persistence: 'saved' } });
+    });
+
+    it('is no failure any more once it has a reply', () => {
+      const later: Message = { ...reply, timestamp: '2026-11-24T10:00:09Z' };
+      const { log } = mergeReconnectSnapshot([user, unconfirmed], [user, saved, later], opts);
+      expect(log).toHaveLength(3);
+      expect(log[1]).toMatchObject({ _status: 'sent', _error: '' });
+    });
+
+    it('can be sent again when the server does not have it', () => {
+      const { log } = mergeReconnectSnapshot([user, reply, unconfirmed], [user, reply], opts);
+      expect(log[2]).toMatchObject({ content: 'again', _retry: { persistence: 'rejected' } });
+    });
+
+    it('is not mistaken for an earlier message with the same text', () => {
+      const earlier: Message = { ...unconfirmed, timestamp: '2026-11-24T10:00:03Z' };
+      const sent: Message = { ...earlier, _status: 'sent', _retry: undefined };
+      const { log } = mergeReconnectSnapshot([user, sent, unconfirmed], [user, saved], opts);
+      expect(log.at(-1)).toMatchObject({ _retry: { persistence: 'rejected' } });
+    });
+
+    it('stays unconfirmed if it was still being sent when the snapshot was requested', () => {
+      const { log } = mergeReconnectSnapshot([user, unconfirmed], [user], {
+        ...opts,
+        pendingAtStart: [unconfirmed],
+      });
+      expect(log[1]._retry?.persistence).toBe('unknown');
+    });
   });
 
   it('drops a row a peer deleted during the outage instead of resurrecting it', () => {

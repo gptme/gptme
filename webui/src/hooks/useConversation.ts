@@ -50,6 +50,7 @@ import { findLatestAssistantIndexForError } from '@/utils/conversationErrorHandl
 import { notifyGenerationComplete, notifyToolConfirmation } from '@/utils/notifications';
 import {
   ApiClientError,
+  SAVED_BUT_UNFINISHED,
   AttachmentUploadError,
   getApiErrorPresentation,
   getClientGeneration,
@@ -60,6 +61,11 @@ import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
 import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
+
+// These are returned before append; timeouts, aborts, proxy errors and 5xx are ambiguous: never repost.
+const isRejectedSend = (error: unknown) =>
+  ApiClientError.isApiError(error) &&
+  [400, 401, 403, 404, 409, 413, 422].includes(error.status ?? 0);
 
 // Delays between step() retries when the server still holds the generating
 // reservation (409) after the message is persisted.
@@ -646,6 +652,13 @@ export function useConversation(conversationId: string, serverId?: string) {
                 lastMessage$?.role.get() === message.role &&
                 lastMessage$?.content.get() === message.content
               ) {
+                // Our own prompt: it is saved, even if the answer to its POST gets lost.
+                if (lastMessage$._retry.peek()?.persistence === 'unknown') {
+                  lastMessage$._retry.persistence.set('saved');
+                  if (lastMessage$._status.peek() === 'failed') {
+                    lastMessage$._error.set(SAVED_BUT_UNFINISHED);
+                  }
+                }
                 return;
               }
               addMessage(conversationId, message);
@@ -1308,7 +1321,15 @@ export function useConversation(conversationId: string, serverId?: string) {
       if (!messageSent) {
         // A missing response does not prove rejection: the server may have saved it.
         setRetryState('unknown');
-        await api.sendMessage(conversationId, userMessage);
+        await api.sendMessage(conversationId, userMessage).catch((error) => {
+          // The answer got lost, but the event stream has shown the saved message.
+          const saved = conversation$?.data.log
+            .peek()
+            .some(
+              (m) => m.timestamp === userMessage.timestamp && m._retry?.persistence === 'saved'
+            );
+          if (!saved || isRejectedSend(error)) throw error;
+        });
         messageSent = true;
         hostAnalytics.emitUserMessageSent({
           conversationId,
@@ -1406,10 +1427,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         }
       }
     } catch (error) {
-      // These are returned before append; timeouts, aborts, proxy errors and 5xx are ambiguous: never repost.
-      const rejected =
-        ApiClientError.isApiError(error) &&
-        [400, 401, 403, 404, 409, 413, 422].includes(error.status ?? 0);
+      const rejected = isRejectedSend(error);
       options?.onPersistenceOutcome?.(messageSent ? 'saved' : rejected ? 'rejected' : 'unknown');
       console.error('Error sending message:', error);
       // 409 before the message was persisted: remove the optimistic copy and

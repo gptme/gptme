@@ -195,6 +195,60 @@ const RECONNECT_RESYNC_TIMEOUT_MS = 10_000;
  */
 const RECONNECT_RESYNC_MAX_TIMEOUT_RETRIES = 2;
 
+/** Shown with Retry, which then only asks for the reply. */
+export const SAVED_BUT_UNFINISHED = 'Message saved, but sending it did not finish';
+
+/**
+ * Settle prompts whose save could not be confirmed (the answer to the POST was
+ * lost), now that the server has shown its log: `saved`, or `rejected`, which
+ * offers Retry. The server stamps its own time on a prompt, so look for the same
+ * text after the last row both sides know, past earlier prompts with that text.
+ */
+function settleUnconfirmedPrompts(
+  local: Message[],
+  snapshot: Message[],
+  options: { fromStart: boolean; pendingAtStart?: Message[] }
+): Message[] {
+  const samePrompt = (a: Message, b: Message) =>
+    a.role === b.role &&
+    a.content === b.content &&
+    JSON.stringify(a.files ?? []) === JSON.stringify(b.files ?? []);
+  return local.map((entry, index) => {
+    if (entry._status !== 'failed' || entry._retry?.persistence !== 'unknown') return entry;
+    // Still being sent when the snapshot was requested: it may predate the save.
+    if (options.pendingAtStart?.includes(entry)) return entry;
+    let at = snapshot.findIndex(
+      (saved) => sameLogMessage(entry, saved) && samePrompt(entry, saved)
+    );
+    if (at < 0) {
+      let known = -1;
+      let before = index - 1;
+      for (; before >= 0; before--) {
+        const row = local[before];
+        known = snapshot.findIndex((saved) => sameLogMessage(row, saved) && samePrompt(row, saved));
+        if (known >= 0) break;
+      }
+      if (known < 0 && !options.fromStart) return entry;
+      const earlier = local
+        .slice(before + 1, index)
+        .filter((row) => samePrompt(row, entry) && row._retry?.persistence !== 'rejected').length;
+      const candidates = [...snapshot.keys()].filter(
+        (key) => key > known && samePrompt(snapshot[key], entry)
+      );
+      at = candidates[earlier] ?? -1;
+    }
+    if (at < 0) return { ...entry, _retry: { ...entry._retry, persistence: 'rejected' } };
+    const answered = snapshot.slice(at + 1).some((saved) => saved.role === 'assistant');
+    return {
+      ...entry,
+      timestamp: snapshot[at].timestamp,
+      _retry: { ...entry._retry, persistence: 'saved' },
+      _status: answered ? 'sent' : 'failed',
+      _error: answered ? '' : SAVED_BUT_UNFINISHED,
+    };
+  });
+}
+
 /**
  * Merge a fresh server window into the local log after an event-stream
  * reconnect. The snapshot recovers persisted changes that replay missed.
@@ -217,7 +271,7 @@ const RECONNECT_RESYNC_MAX_TIMEOUT_RETRIES = 2;
  *   at a fabricated position.
  */
 export function mergeReconnectSnapshot(
-  local: Message[],
+  localLog: Message[],
   snapshot: Message[],
   options: {
     generating: boolean;
@@ -234,6 +288,10 @@ export function mergeReconnectSnapshot(
     startRows?: Message[];
   }
 ): { log: Message[]; window?: { logOffset: number; hasMoreBefore: boolean } } {
+  const local = settleUnconfirmedPrompts(localLog, snapshot, {
+    fromStart: !options.snapshotHasMore,
+    pendingAtStart: options.pendingAtStart,
+  });
   const isIncomplete = (entry: Message) => 'isComplete' in entry && entry.isComplete === false;
   const matches = (entry: Message, saved: Message) => {
     const unsavedPrompt =
@@ -304,12 +362,7 @@ export function mergeReconnectSnapshot(
     // spelling and the client-only `_` fields.
     const clientFields = Object.fromEntries(
       Object.entries(previous).filter(([key]) => key.startsWith('_'))
-    ) as Partial<Message>;
-    // The server has the row, so a save we could not confirm did happen.
-    if (previous._status === 'failed' && previous._retry?.persistence === 'unknown') {
-      clientFields._retry = { ...previous._retry, persistence: 'saved' };
-      clientFields._error = 'Message saved, but sending it did not finish';
-    }
+    );
     return {
       ...entry,
       ...clientFields,
