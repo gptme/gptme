@@ -24,7 +24,7 @@ import { isEmbeddedMode } from '@/utils/viteEnv';
 interface HostChatOptions {
   /**
    * The host renders its own guidance while the default local preset is
-   * disconnected, or while a conversation's server is missing from the registry.
+   * disconnected, or stands in for a conversation's missing server.
    */
   hideLocalConnectionHelp?: boolean;
   /**

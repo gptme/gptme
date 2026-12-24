@@ -1173,10 +1173,11 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // connection drops mid-session. This fires on load when the server was never reachable.
   // Only once the server is genuinely unreachable — not during the initial probe or a
   // client swap (token refresh), which used to flash this banner on every load.
-  // A host such as gptme.ai knows more than the registry does: it drops the entry
-  // of a sleeping instance and shows its own notice with a wake button.
+  // A host such as gptme.ai drops the entry of a sleeping instance and shows its own
+  // notice with a wake button. Only the local preset is left then. With another server
+  // as the fallback the banner stays: the chat would silently use the wrong server.
   const hostHandlesConnection =
-    hideLocalConnectionHelp && (serverNotFound || isDefaultLocalServerUrl(serverClient.baseUrl));
+    hideLocalConnectionHelp && isDefaultLocalServerUrl(serverClient.baseUrl);
   const showServerDisconnectedBanner =
     (serverNotFound || serverConnectionStatus === 'disconnected') &&
     !hostHandlesConnection &&

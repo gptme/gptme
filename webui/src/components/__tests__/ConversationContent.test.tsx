@@ -185,6 +185,7 @@ jest.mock('react-router-dom', () => {
   };
 });
 
+let mockPrimaryBaseUrl = 'http://localhost:5700';
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: {
@@ -221,7 +222,7 @@ jest.mock('@/contexts/ApiContext', () => ({
         checkConnection: mockCheckConnection,
         getUserInfo: mockGetUserInfo,
         userInfo$: mockUserInfo$,
-        baseUrl: 'http://localhost:5700',
+        baseUrl: mockPrimaryBaseUrl,
       };
     },
     connectionConfig: {
@@ -1046,19 +1047,21 @@ describe('server disconnected banner — removed server', () => {
     expect(screen.getByText(/no longer registered/i)).toBeInTheDocument();
   });
 
-  it('leaves a missing server to a host that shows its own connection notice', () => {
-    const { rerender } = render(
-      <EmbeddedContextProvider hideLocalConnectionHelp>
+  it('leaves a missing server to a host only while the local preset stands in for it', () => {
+    const pane = (host: boolean) => (
+      <EmbeddedContextProvider hideLocalConnectionHelp={host}>
         <ConversationContent conversationId="demo/test" serverId="removed-server" />
       </EmbeddedContextProvider>
     );
+    const { rerender } = render(pane(true));
     expect(screen.queryByText(/server not connected/i)).toBeNull();
 
-    rerender(
-      <EmbeddedContextProvider>
-        <ConversationContent conversationId="demo/test" serverId="removed-server" />
-      </EmbeddedContextProvider>
-    );
+    rerender(pane(false));
+    expect(screen.getByText(/no longer registered/i)).toBeInTheDocument();
+
+    mockPrimaryBaseUrl = 'https://other.example.com';
+    rerender(pane(true));
+    mockPrimaryBaseUrl = 'http://localhost:5700';
     expect(screen.getByText(/no longer registered/i)).toBeInTheDocument();
   });
 
