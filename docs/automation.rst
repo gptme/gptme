@@ -155,10 +155,14 @@ Use gptme as a pre-commit hook to catch issues before they land:
    git diff --cached --quiet --diff-filter=ACM -- '*.py' && exit 0
 
    echo "Running AI review on staged files..."
-   issues=$(git diff --cached --diff-filter=ACM -- '*.py' |
+   export GPTME_LLM_MAX_RETRIES=1  # don't hold up the commit during an outage
+   if ! issues=$(git diff --cached --diff-filter=ACM -- '*.py' |
        gptme -n -t none --stop-on-answer --output-format json \
            "List any bugs or serious issues in this diff. Answer only OK if there are none." |
-       jq -Rrn '[inputs | fromjson? | select(.role? == "assistant") | .content] | last // empty')
+       jq -Rrn '[inputs | fromjson? | select(.role? == "assistant") | .content] | last // empty'); then
+       echo "gptme could not review this commit, continuing without it"
+       exit 0
+   fi
 
    # Compare only the letters, so that "OK." and "**OK**" pass too
    if ! echo "$issues" | tr -cd '[:alpha:]' | grep -qix "ok"; then
