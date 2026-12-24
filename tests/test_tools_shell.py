@@ -3359,6 +3359,8 @@ def test_closing_output_pipe_keeps_output_when_restart_fails():
         assert rc == -1
         assert stdout == "before"
         assert "A fresh shell could not be started: no bash" in stderr
+        # The cause stays next to the failure, so the model does not retry it.
+        assert "The command closed a persistent shell output pipe" in stderr
         assert "fresh shell was started" not in stderr
         assert shell.consume_restart_notice() is None
     finally:
@@ -3405,6 +3407,26 @@ def test_run_tail_flush_uses_pre_restart_decoders(monkeypatch):
         # The restarted shell must still be usable for the next command.
         rc, stdout, _stderr = shell.run("echo alive", timeout=5.0)
         assert (rc, stdout) == (0, "alive")
+    finally:
+        shell.close()
+
+
+@pytest.mark.timeout(30)
+def test_shell_exit_keeps_cause_when_restart_fails():
+    """A shell that exits and cannot be replaced still says why it was replaced."""
+    from unittest.mock import patch
+
+    from gptme.tools.shell import ShellSession
+
+    shell = ShellSession()
+    try:
+        with patch.object(
+            shell, "_start_replacement", side_effect=FileNotFoundError("no bash")
+        ):
+            rc, stdout, stderr = shell.run("echo before; exit 3", timeout=20.0)
+        assert (rc, stdout) == (3, "before")
+        assert "The shell exited" in stderr
+        assert "A fresh shell could not be started: no bash" in stderr
     finally:
         shell.close()
 

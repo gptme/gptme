@@ -2196,7 +2196,12 @@ class ShellSession:
                                     trim_blank_lines("".join(stderr)),
                                 )
                             restored = self._has_state_snapshot()
-                            if not self._try_restart(self.restart, stderr):
+                            if not self._try_restart(
+                                self.restart,
+                                stderr,
+                                cause="The command closed a persistent shell "
+                                "output pipe, so the old shell was terminated.",
+                            ):
                                 # Keep the output the command already produced.
                                 return (
                                     -1,
@@ -2447,21 +2452,29 @@ class ShellSession:
         return captured_bytes
 
     def _restart_keeping_output(
-        self, status: int | None, when: str, stderr: list[str]
+        self, status: int | None, when: str, stderr: list[str], cause: str = ""
     ) -> bool:
         """Restart the shell. If that fails, note it in ``stderr``, so the output
         and exit code of the command that already ran are still returned."""
         return self._try_restart(
-            lambda: self._restart_after_death(status, when), stderr
+            lambda: self._restart_after_death(status, when), stderr, cause
         )
 
-    def _try_restart(self, restart: Callable[[], None], stderr: list[str]) -> bool:
-        """Run ``restart``; on failure note it in ``stderr`` and return False."""
+    def _try_restart(
+        self, restart: Callable[[], None], stderr: list[str], cause: str = ""
+    ) -> bool:
+        """Run ``restart``; on failure note it in ``stderr`` and return False.
+
+        ``cause`` says why the old shell had to be replaced. It is kept next to
+        the failure so the model does not see a startup error with no reason.
+        """
         try:
             restart()
         except (OSError, RuntimeError) as e:
             if getattr(self, "_starting", False):
                 raise  # this shell never started: there is no command to keep
+            if cause:
+                stderr.append(f"\n[gptme] {cause}")
             stderr.append(f"\n[gptme] A fresh shell could not be started: {e}\n")
             return False
         return True
@@ -2484,7 +2497,12 @@ class ShellSession:
         )
         if captured_bytes > max_output_bytes:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
-        if self._restart_keeping_output(rc, "during this command", stderr):
+        if self._restart_keeping_output(
+            rc,
+            "during this command",
+            stderr,
+            cause=f"The shell exited ({_describe_exit_status(rc)}).",
+        ):
             stderr.append(
                 f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
                 "fresh shell was started (see note below). Don't run `exit` in the "
