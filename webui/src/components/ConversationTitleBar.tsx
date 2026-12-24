@@ -12,7 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { getConversationName } from '@/components/ConversationItem';
+import { useConversationName } from '@/components/ConversationItem';
 import { DeleteConversationConfirmationDialog } from '@/components/DeleteConversationConfirmationDialog';
 import { useApi } from '@/contexts/ApiContext';
 import { useConversationMetadata } from '@/hooks/useConversationMetadata';
@@ -42,7 +42,7 @@ export const ConversationTitleBar: FC<Props> = ({ conversation, serverId, onOpen
   const navigate = useNavigate();
   const { toggleStar } = useConversationMetadata();
   const owned = { ...conversation, serverId: serverId ?? conversation.serverId };
-  const name = getConversationName(owned);
+  const name = useConversationName(owned) ?? '';
   const readOnly = Boolean(conversation.readonly);
   const titleSlot = useMenuBarTitleSlot();
 

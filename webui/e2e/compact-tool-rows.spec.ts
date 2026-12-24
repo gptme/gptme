@@ -134,30 +134,71 @@ for (const width of [1280, 390]) {
   });
 }
 
-test('an expanded turn in the transcript uses the same result rows', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto('/?demo=1');
-  await page.getByText('Introduction to gptme').first().click();
-  await expect(page.locator('[data-message-index]').first()).toBeVisible();
-  await page.evaluate(async (fixture) => {
-    const { replaceLog } = await import('/src/stores/conversations.ts');
-    replaceLog('introduction', fixture);
-  }, log);
-  // Shift keeps the turn inline instead of sending it to the side panel.
-  await page
-    .getByRole('button', { name: /steps?/ })
-    .first()
-    .click({ modifiers: ['Shift'] });
-  const rows = page.locator('[data-message-index] [data-tool-result-row]');
-  await expect(rows).toHaveCount(5);
-  await expect(rows.nth(0)).toContainText('ls -la');
-  await expect(rows.nth(0)).toContainText('6 lines');
-  await expect(page.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
-  // The closed call rows name their command, not just the tool.
-  const callSummaries = page.locator('[data-tool-call-summary]');
-  await expect(callSummaries.first()).toHaveText('ls -la');
-  await expect(callSummaries.nth(1)).toHaveText('ls | wc -l');
-});
+for (const width of [1280, 390]) {
+  test(`an expanded turn in the transcript uses the same result rows (${width}px)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    // By URL: the conversation list is behind the drawer at phone width.
+    await page.goto('/chat/introduction?demo=1');
+    await expect(page.locator('[data-message-index]').first()).toBeVisible();
+    await page.evaluate(async (fixture) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', fixture);
+    }, log);
+    // Shift keeps the turn inline instead of sending it to the side panel.
+    await page
+      .getByRole('button', { name: /steps?/ })
+      .first()
+      .click({ modifiers: ['Shift'] });
+    // The two consecutive single-call shell units fold into one run row; the
+    // failed read stays open under its own row; the call with prose around it and
+    // the unpaired result are not folded.
+    const run = page.locator('[data-tool-fold="run"][data-tool-fold-tool="shell"]');
+    await expect(run).toHaveCount(1);
+    await expect(run).toContainText('×2');
+    await expect(run).toHaveAttribute('aria-expanded', 'false');
+    // The folded calls leave no call row of their own behind.
+    await expect(
+      page.locator('[data-tool-call-summary]').filter({ hasText: 'echo d' })
+    ).toHaveCount(0);
+
+    const failed = page.locator('[data-tool-fold="unit"][data-tool-fold-tool="read"]');
+    await expect(failed).toContainText('missing.txt');
+    await expect(failed).toContainText('failed');
+    await expect(failed).toHaveAttribute('aria-expanded', 'true');
+
+    const rows = page.locator('[data-message-index] [data-tool-result-row]');
+    await expect(rows.nth(0)).toContainText('ls -la');
+    await expect(rows.nth(0)).toContainText('6 lines');
+    await expect(page.getByText('LEGACY-UNPAIRED-RESULT')).toBeVisible();
+
+    // Opening the run shows one closed row per call; opening a call shows both
+    // its call block and its output.
+    await run.click();
+    await expect(run).toHaveAttribute('aria-expanded', 'true');
+    const units = page.locator('[data-tool-fold="unit"][data-tool-fold-tool="shell"]');
+    await expect(units).toHaveCount(2);
+    await expect(units.first()).toContainText('echo d');
+    await expect(units.first()).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByText('Ran command').filter({ hasText: 'echo d' })).toHaveCount(0);
+    await units.first().click();
+    await expect(page.getByText('Ran command').filter({ hasText: 'echo d' })).toBeVisible();
+    // Neither the rows nor the opened output (visible now) may push the transcript sideways.
+    const overflow = await page
+      .locator('[data-message-index]')
+      .first()
+      .evaluate((el) => {
+        let node: HTMLElement | null = el;
+        while (node && node.scrollWidth <= node.clientWidth + 1) node = node.parentElement;
+        return node ? node.scrollWidth - node.clientWidth : 0;
+      });
+    expect(overflow).toBeLessThanOrEqual(1);
+
+    await run.click();
+    await expect(units).toHaveCount(0);
+  });
+}
 
 test('a second same-tool call joining a run does not close an opened result', async ({ page }) => {
   const unit = (id: string, cmd: string, n: number) => [
@@ -272,6 +313,59 @@ test('a call watched live folds to its row when its result arrives', async ({ pa
   await expect(panel.getByText('Ran command').nth(1)).toBeHidden();
 });
 
+test('a call watched live in an expanded transcript turn keeps its run open when its result arrives', async ({
+  page,
+}) => {
+  const call = (id: string, cmd: string, n: number) => ({
+    role: 'assistant',
+    content: `@shell(${id}): {"command": "${cmd}"}`,
+    timestamp: ts(n),
+  });
+  const done = (id: string, cmd: string, n: number) => ({
+    role: 'system',
+    content: `Ran command: \`${cmd}\`\n\n\`\`\`stdout\nout\n\`\`\``,
+    call_id: id,
+    metadata: { tool: 'shell' },
+    timestamp: ts(n),
+  });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/chat/introduction?demo=1');
+  await expect(page.locator('[data-message-index]').first()).toBeVisible();
+  await page.evaluate(
+    async (f) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', f);
+    },
+    [
+      { role: 'user', content: 'Run two things.', timestamp: ts(0) },
+      call('call_a', 'echo a', 1),
+      done('call_a', 'echo a', 2),
+      call('call_b', 'echo b', 3),
+    ]
+  );
+  await page
+    .getByRole('button', { name: /steps?/ })
+    .first()
+    .click({ modifiers: ['Shift'] });
+  const unitRows = page.locator('[data-tool-fold="unit"][data-tool-fold-tool="shell"]');
+  await expect(unitRows).toHaveCount(1);
+  // B is on screen as a running call; its result arrives. The run it forms with A
+  // stays open because B was shown, with both calls folded to their rows.
+  await page.evaluate(
+    async (m) => {
+      const { addMessage } = await import('/src/stores/conversations.ts');
+      addMessage('introduction', m);
+    },
+    done('call_b', 'echo b', 4)
+  );
+  const run = page.locator('[data-tool-fold="run"][data-tool-fold-tool="shell"]');
+  await expect(run).toContainText('×2');
+  await expect(run).toHaveAttribute('aria-expanded', 'true');
+  await expect(unitRows).toHaveCount(2);
+  await expect(unitRows.nth(0)).toHaveAttribute('aria-expanded', 'false');
+  await expect(unitRows.nth(1)).toHaveAttribute('aria-expanded', 'false');
+});
+
 for (const width of [1280, 390]) {
   test(`multi-call messages have independent call rows in a mixed run (${width}px)`, async ({
     page,
@@ -379,3 +473,59 @@ test('tagged unpaired results have no extra disclosure control', async ({ page }
   await expect(summary).toBeHidden();
   await expect(summary).toBeEmpty();
 });
+
+// An unbroken long command and output line must wrap or scroll inside its own block,
+// not widen the Turn details panel or the transcript (Radix's table-sized wrapper
+// grows to the widest line).
+const LONG = 'x'.repeat(400);
+const longLog = [
+  { role: 'user', content: 'Inspect long output.', timestamp: ts(0) },
+  {
+    role: 'assistant',
+    content: `@shell(call_l): {"command": "echo ${LONG}"}`,
+    timestamp: ts(1),
+  },
+  {
+    role: 'system',
+    content: `Ran command: \`echo ${LONG}\`\n\n\`\`\`stdout\n${LONG}\n${out(40)}\n\`\`\``,
+    call_id: 'call_l',
+    timestamp: ts(2),
+  },
+  { role: 'assistant', content: 'FINAL REPLY: long.', timestamp: ts(3) },
+];
+
+for (const inline of [false, true]) {
+  test(`a long unbroken output line stays inside a 390px ${inline ? 'transcript' : 'panel'}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.goto('/chat/introduction?demo=1');
+    await expect(page.locator('[data-message-index]').first()).toBeVisible();
+    await page.evaluate(async (fixture) => {
+      const { replaceLog } = await import('/src/stores/conversations.ts');
+      replaceLog('introduction', fixture);
+    }, longLog);
+    await page
+      .getByRole('button', { name: /steps?/ })
+      .first()
+      .click({ modifiers: inline ? ['Shift'] : [] });
+
+    // The single call and its output are one row; open it so the long line is rendered.
+    const row = inline
+      ? page.locator('[data-tool-fold="unit"][data-tool-fold-tool="shell"]')
+      : page.getByTestId('step-panel').locator('[data-tool-unit="shell"]');
+    await expect(row).toContainText('41 lines');
+    await row.click();
+    await expect(page.getByText('Ran command').first()).toBeVisible();
+
+    const overflow = await page
+      .locator(inline ? '[data-message-index]' : '[data-testid="turn-details-scroll"]')
+      .first()
+      .evaluate((el) => {
+        let node: HTMLElement | null = el;
+        while (node && node.scrollWidth <= node.clientWidth + 1) node = node.parentElement;
+        return node ? node.scrollWidth - node.clientWidth : 0;
+      });
+    expect(overflow).toBeLessThanOrEqual(1);
+  });
+}

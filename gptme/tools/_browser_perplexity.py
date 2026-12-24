@@ -3,6 +3,8 @@ Perplexity search backend for the browser tool.
 """
 
 import logging
+import re
+from typing import Any
 
 from ..llm.constants import OPENROUTER_APP_HEADERS
 
@@ -20,6 +22,46 @@ Steps:
 2. If it is a list of suggestions, first, write a brief and natural introduction based on the original query.
 3. Followed by a list of suggestions, each suggestion should be split by two newlines.
 """.strip()
+
+
+def _sources(data: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return the (title, url) pairs a response carries, in ``[n]`` marker order.
+
+    Perplexity puts them in top-level ``search_results`` (or plain ``citations``
+    URLs); OpenRouter moves them to ``url_citation`` annotations on the message.
+    """
+    message = data["choices"][0]["message"]
+    items = (
+        data.get("search_results")
+        or [
+            a.get("url_citation") or {}
+            for a in message.get("annotations") or []
+            if a.get("type") == "url_citation"
+        ]
+        or [{"url": url} for url in data.get("citations") or []]
+    )
+    return [
+        (" ".join((item.get("title") or "").split()), item.get("url") or "")
+        for item in items
+    ]
+
+
+def _with_sources(content: str, sources: list[tuple[str, str]]) -> str:
+    """Append the links behind the ``[n]`` markers in ``content``.
+
+    A response lists every page it looked at, so only the cited ones are kept,
+    or all of them when the answer has no usable marker.
+    """
+    numbered = [(n, title, url) for n, (title, url) in enumerate(sources, 1) if url]
+    markers = {int(n) for n in re.findall(r"\[(\d+)\]", content)}
+    cited = [source for source in numbered if source[0] in markers]
+    lines = [
+        f"[{n}] {title} - {url}" if title else f"[{n}] {url}"
+        for n, title, url in cited or numbered
+    ]
+    if not lines:
+        return content
+    return f"{content}\n\nSources:\n" + "\n".join(lines)
 
 
 def search_perplexity(query: str) -> str:
@@ -84,7 +126,7 @@ def search_perplexity(query: str) -> str:
         if not msg.content:
             return "Error: No response from Perplexity API"
 
-        return msg.content
+        return _with_sources(msg.content, _sources(response.model_dump()))
 
     except Exception as e:
         # Keep the shared "Error:" prefix so search() falls back to the next engine.

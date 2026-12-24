@@ -3,13 +3,40 @@ Constants
 """
 
 import functools
+import logging
+import math
 import os
+
+
+def _env_float(name: str, default: float) -> float:
+    """Read a float env var; an empty, non-numeric or non-finite value falls back to *default*.
+
+    These run at import time, so raising here would break every gptme command
+    (even --help) when e.g. TEMPERATURE= is exported by another tool.
+    """
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        logging.getLogger(__name__).warning(
+            "Ignoring invalid %s=%r (expected a finite number), using %s",
+            name,
+            raw,
+            default,
+        )
+        return default
+    return value
+
 
 # Optimized for code
 # Discussion here: https://community.openai.com/t/cheat-sheet-mastering-temperature-and-top-p-in-chatgpt-api-a-few-tips-and-tricks-on-controlling-the-creativity-deterministic-output-of-prompt-responses/172683
 # NOTE: getting the environment variables like this ignores if they are set in the gptme config
-TEMPERATURE = float(os.getenv("TEMPERATURE", "0"))
-TOP_P = float(os.getenv("TOP_P", "0.1"))
+TEMPERATURE = _env_float("TEMPERATURE", 0.0)
+TOP_P = _env_float("TOP_P", 0.1)
 
 # Verbosity level for GPT-5+ OpenAI models. One of "low", "medium", "high".
 # Unset (default) means the parameter is not sent and OpenAI's default applies.

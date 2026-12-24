@@ -256,6 +256,10 @@ def test_batch_read_survives_enametoolong(monkeypatch, tmp_path):
         ("anthropic/claude-opus-5-5", 0.20),
         ("anthropic/claude-sonnet-5-5", 0.10),
         ("anthropic/claude-fable-5-2", 0.20),
+        ("anthropic/claude-opus-5-6", 0.20),
+        ("anthropic/claude-sonnet-5-6", 0.10),
+        ("openrouter/anthropic/claude-opus-5.6", 0.20),
+        ("openrouter/anthropic/claude-sonnet-5.6", 0.10),
     ],
 )
 def test_claude_cache_read_prices(model, cache_read):
@@ -294,3 +298,21 @@ def test_is_tool_file_path(entry, is_path):
     from gptme.tools._allowlist import is_tool_file_path
 
     assert is_tool_file_path(entry) is is_path
+
+
+@pytest.mark.parametrize(
+    ("slug", "prices"),
+    [
+        ("anthropic/claude-opus-5.6", (4, 20, 0.20)),
+        ("anthropic/claude-sonnet-5.6", (2, 10, 0.10)),
+    ],
+)
+def test_claude_5_6_openrouter_metadata_is_static(slug, prices):
+    # Without a static row, an offline lookup falls back to 5.5 metadata with no
+    # cache-read price; online it depends on a live catalog fetch.
+    from gptme.llm.models.data import MODELS
+
+    meta = MODELS["openrouter"][slug]
+    assert (meta["price_input"], meta["price_output"]) == prices[:2]
+    assert meta["price_cache_read"] == pytest.approx(prices[2])
+    assert (meta["context"], meta["max_output"]) == (1_000_000, 128_000)

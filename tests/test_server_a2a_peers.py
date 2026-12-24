@@ -64,6 +64,7 @@ def peers(client, monkeypatch, tmp_path):
     def start(**kw):
         starts.append(kw["conversation_id"])
         kw["session"].generating = True
+        kw["session"].generating_branch = "main"
         return True
 
     monkeypatch.setattr(api, "_start_step_thread", start)

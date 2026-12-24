@@ -1082,7 +1082,7 @@ class TestFileToolSecretPaths:
         container-as-root setup, where HOME and the workspace are under
         ``/root``. Secrets outside the workspace stay blocked.
         """
-        from gptme.hooks import guardrails
+        from gptme.guards import secret_path
         from gptme.hooks.guardrails import guardrail_hook
         from gptme.util.workspace import workspace_scope
 
@@ -1090,7 +1090,7 @@ class TestFileToolSecretPaths:
         # Stands in for ``/root/`` in the container-as-root case: HOME and the
         # workspace both live under the broad prefix.
         monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setattr(guardrails, "_SECRET_ABS_PREFIXES", (str(tmp_path) + "/",))
+        monkeypatch.setattr(secret_path, "_SECRET_ABS_PREFIXES", (str(tmp_path) + "/",))
         workspace = tmp_path / "project"
         workspace.mkdir()
         with workspace_scope(workspace):

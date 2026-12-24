@@ -127,6 +127,31 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # https://docs.anthropic.com/en/docs/about-claude/models
     # Active models here; deprecated models in llm_anthropic_models_deprecated.py
     "anthropic": {
+        # Claude 5.6 (2026-12-21), verified 2026-12-23 against the models overview
+        "claude-opus-5-6": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 4,
+            "price_output": 20,
+            "price_cache_read": 0.2,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 10, 1, tzinfo=timezone.utc),
+        },
+        "claude-sonnet-5-6": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 2,
+            "price_output": 10,
+            "price_cache_read": 0.1,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 10, 1, tzinfo=timezone.utc),
+        },
         # Specs verified 2026-10-02 against https://platform.claude.com/docs/en/models/overview
         "claude-sonnet-5-5": {
             "context": 1_000_000,
@@ -701,6 +726,29 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_cache_read": 0.07,
             "supports_vision": True,
             "supports_reasoning": True,
+            "preferred_edit_format": "diff",
+        },
+        # OpenRouter catalog 2026-12-23: 1M context, 128k max completion, reasoning.
+        "anthropic/claude-opus-5.6": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 4,
+            "price_output": 20,
+            "price_cache_read": 0.2,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+        },
+        "anthropic/claude-sonnet-5.6": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 2,
+            "price_output": 10,
+            "price_cache_read": 0.1,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
             "preferred_edit_format": "diff",
         },
         "anthropic/claude-opus-5.5": {
