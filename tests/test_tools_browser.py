@@ -219,6 +219,17 @@ def test_perplexity_fence_text_after_backticks_is_not_a_close(monkeypatch):
     assert result == f"{content}\n\nSources:\n[2] https://b.example"
 
 
+def test_perplexity_quoted_fence_line_does_not_close_a_plain_fence(monkeypatch):
+    """A ``> ```` line inside a plain fenced block is code content."""
+    content = "```python\n> ```\narr[1]\n```\ntext.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
 def test_perplexity_deleting_code_does_not_join_a_marker(monkeypatch):
     """``[`x`2]`` is not the citation ``[2]`` once the span is removed."""
     result = _perplexity_answer(
