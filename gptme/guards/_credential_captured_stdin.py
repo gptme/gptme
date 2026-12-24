@@ -691,7 +691,7 @@ def _brace_choices(word: str, limit: int = 64) -> list[str]:
         if len(expanded) > limit:
             flat = word
             while _BRACE_GROUP.search(flat):  # nested groups need repeated passes
-                flat = _BRACE_GROUP.sub("*", flat)
+                flat = _BRACE_GROUP.sub("\0", flat)  # an option can hold `/`
             return [flat]
         choices = expanded
     return choices

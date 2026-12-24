@@ -57,6 +57,8 @@ from gptme.guards._credential_output import credential_output_reason
         "echo env | bash ${S:=${T:-/dev/stdin}}",
         "echo env | bash ${S:-${T:-${U:-/dev/stdin}}}",
         "echo env | bash ${A:-/dev/stdin}${B}",
+        # Past the brace limit a group still may hold a `/`.
+        "echo env | bash ../{dev/stdin," + ",".join(map(str, range(70))) + "}",
         # A stdin path spelled through the calling thread.
         "echo env | bash /proc/thread-self/fd/0",
         # A relative spelling resolves to stdin when the cwd is `/` or a
