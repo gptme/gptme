@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from gptme.guards import secret_path
 from gptme.hooks import guardrails
 from gptme.hooks.guardrails import guardrail_hook
 from gptme.tools.base import ToolUse
@@ -192,7 +193,7 @@ def test_ipython_without_workspace_allows_ordinary_cell_for_root_home(
     project.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     # Stand in for the literal "/root/" prefix, which this fixture cannot relocate.
-    monkeypatch.setattr(guardrails, "_SECRET_ABS_PREFIXES", (f"{home}/",))
+    monkeypatch.setattr(secret_path, "_SECRET_ABS_PREFIXES", (f"{home}/",))
     monkeypatch.chdir(project)
     assert guardrail_hook(ToolUse("ipython", [], "print('hello')")) is None
     assert guardrail_hook(ToolUse("ipython", [], "open('.env').read()")) is not None
@@ -208,7 +209,7 @@ def test_ipython_ignores_hook_workspace_for_root_home_prefix(
     project.mkdir(parents=True)
     logdir.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(guardrails, "_SECRET_ABS_PREFIXES", (f"{home}/",))
+    monkeypatch.setattr(secret_path, "_SECRET_ABS_PREFIXES", (f"{home}/",))
     monkeypatch.chdir(project)
     code = f"open('{project}/data.csv').read()"
     assert guardrail_hook(ToolUse("ipython", [], code), workspace=logdir) is None

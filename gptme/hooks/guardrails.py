@@ -767,10 +767,10 @@ def _ipython_secret_path_reason(
             # ("production secrets.env"), and a longer path has a separator.
             and ("/" in text or len(text.split()) <= 3)
             and (
-                _is_secret_path(text, workspace)
+                _secret_path._is_secret_path(text, workspace)
                 # ``open("notes.txt")`` where notes.txt links to ~/.ssh/id_rsa:
                 # a literal is one concrete path, so its symlinks are followed.
-                or _links_to_secret(text, workspace)
+                or _secret_path._links_to_secret(text, workspace)
             )
         ):
             return _secret_literal_reason(text)
@@ -784,7 +784,7 @@ def _quoted_secret_reason(line: str, workspace: Path | None) -> str | None:
     hiding a literal path.
     """
     for _, text in _QUOTED.findall(line):
-        if _is_secret_path(text, workspace):
+        if _secret_path._is_secret_path(text, workspace):
             return _secret_literal_reason(text)
     return None
 

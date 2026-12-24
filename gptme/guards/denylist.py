@@ -115,6 +115,11 @@ _HINT_EXPANDED_PATH = (
     "The script path `{}` uses a shell expansion (`$`, a glob or braces), which "
     "could leave the interpreter reading the pipe. Spell the script path literally."
 )
+_HINT_EXPANDED_ARG = (
+    "The argument `{}` after the inline program uses a shell expansion (`$`, a "
+    "glob or braces), which could become an option such as `-i` that runs the "
+    "pipe. Quote it as a literal, or pass the value another way."
+)
 # Applies to every cause: without the pipe there is nothing to check.
 _HINT_SAVE_TO_FILE = (
     "Or save the output to a file and run the interpreter on it without a pipe "
@@ -349,9 +354,10 @@ def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
             continue
         if inline_seen:
             if not _is_plain_path(arg, literal):
-                # An expansion may vanish, leaving a later option. A quoted
-                # word (`'a*b'`) always stays, so it starts the arguments.
-                continue
+                # An expansion may vanish, leaving a later option, or expand
+                # to an option itself (`"$OPTS"` holding `-i`). A quoted word
+                # (`'a*b'`) always stays as spelled, so it starts the arguments.
+                return _HINT_EXPANDED_ARG.format(arg)
             return None  # the program's own arguments start here
         return _script_path_problem(arg, literal)  # the script file
     return None if inline_seen else _HINT_NO_PROGRAM

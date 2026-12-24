@@ -153,8 +153,14 @@ def _is_secret_path(
 
 
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
+    # The command's home (see :mod:`._env`) and this process's: a command env
+    # with another HOME still reads the real home's credentials by absolute
+    # path, so both stay protected.
+    guard_home = str(Path.home()).rstrip("/")
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
+            return True
+        if _path_has_prefix(expanded, guard_home + secret_dir[1:]):
             return True
 
     for prefix in _SECRET_ABS_PREFIXES:

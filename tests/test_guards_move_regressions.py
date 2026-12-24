@@ -214,6 +214,18 @@ def test_secret_home_dirs_follow_the_command_home(
     assert check(command, env={"HOME": "/home/u"}).action == "deny"
 
 
+@pytest.mark.parametrize(
+    "command",
+    ["cat /home/guard/.aws/config", "cat /home/guard/.config/gh/hosts.yml"],
+)
+def test_secret_home_dirs_keep_the_guard_home(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """A command env with another HOME still reaches the real home's files."""
+    monkeypatch.setenv("HOME", "/home/guard")
+    assert check(command, env={"HOME": "/tmp/h"}).action == "deny"
+
+
 def test_secret_reach_expands_against_the_command_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -292,6 +304,10 @@ def test_shell_validation_reexports_the_live_denylist_entry_point() -> None:
         ("cat f | node -e 'x' \"$y\" -i", True),
         ("cat f | node -e 'x' \"$@\" -i", True),
         ("cat f | node -e 'x' `y` -i", True),
+        # The expansion itself may be the option (`OPTS=-i`).
+        ("cat f | node -e 'x' \"$OPTS\"", True),
+        ("cat f | node -e 'x' $OPTS", True),
+        ("cat f | node -e 'x' 'a' \"$OPTS\"", False),
         ("cat f | node -e 'x' -i", True),
         ("cat f | node -e 'x' '-i'", True),
         # A quoted script path is opened as spelled; `-` is still stdin.
