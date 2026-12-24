@@ -3093,8 +3093,16 @@ def test_windows_byte_cap_kill_drains_without_select_poll(monkeypatch):
         shell_module, "pipe_bytes_available", lambda fd: next(ready[fd], 0)
     )
     chunks = {10: [b"tail\n"], 11: [b""]}
-    monkeypatch.setattr(shell_module.os, "read", lambda fd, n: chunks[fd].pop(0))
-    monkeypatch.setattr(shell_module.time, "sleep", Mock())
+    # Replace the module's `os` and `time` names, not the process-wide modules:
+    # other threads still reading pipes or sleeping must see the real ones.
+    monkeypatch.setattr(
+        shell_module,
+        "os",
+        Mock(wraps=shell_module.os, read=lambda fd, n: chunks[fd].pop(0)),
+    )
+    monkeypatch.setattr(
+        shell_module, "time", Mock(wraps=shell_module.time, sleep=Mock())
+    )
 
     rc, stdout, stderr = shell._kill_for_byte_cap([], [], False, 1024 * 1024)
 
