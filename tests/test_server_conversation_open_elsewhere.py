@@ -320,12 +320,16 @@ def test_failed_dispatch_takes_back_only_auto_confirmed_tools(
             "gptme.server.session_step.threading.Thread",
             side_effect=RuntimeError("can't start new thread"),
         ),
+        patch("gptme.server.session_step.save_pending_approvals") as save,
         pytest.raises(RuntimeError, match="start new thread"),
     ):
         session_step.start_tool_execution(
             "shared", session, "a", None, "local/test", ChatConfig(workspace=logdir)
         )
     assert list(session.pending_tools) == left
+    # What was taken back must not return as a waiting approval after a restart.
+    if len(left) < 2:
+        save.assert_called_with("shared")
     assert not session._executing_tools
     # A grant that was never used up must not appear: it would let a later tool
     # run without approval.

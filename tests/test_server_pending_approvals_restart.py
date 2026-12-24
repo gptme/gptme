@@ -5,9 +5,11 @@ restart dropped the card without a word.
 """
 
 import json
+import os
 import threading
 import uuid
 from datetime import timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -290,6 +292,84 @@ def test_answered_native_call_is_not_offered_again(client):
     )
     pending = _connect(client, conversation_id)["pending_tools"]
     assert [t["tooluse"]["kwargs"]["command"] for t in pending] == ["echo b"]
+
+
+def _terminal(conversation_id: str, *messages: Message) -> None:
+    """Leave the log and lock file as a terminal does that opened and closed it."""
+    manager = LogManager.load(conversation_id, lock=False)
+    for message in messages:
+        manager.append(message)
+    (manager.logdir / ".lock").write_text(str(os.getppid()))
+
+
+@pytest.mark.parametrize("action", ["confirm", "skip"])
+@pytest.mark.parametrize("restarted", [False, True])
+def test_approval_the_terminal_dealt_with_does_not_run(client, action, restarted):
+    """A terminal may open the conversation while a call waits for approval."""
+    conversation_id = _waiting(client)
+    if restarted:
+        _restart(conversation_id)
+    connected = _connect(client, conversation_id)
+    first, second = (t["tool_id"] for t in connected["pending_tools"])
+    _terminal(conversation_id, Message("system", "interrupted", call_id="call_a"))
+    with (
+        patch("gptme.server.api_v2_sessions.start_tool_execution") as execute,
+        patch("gptme.server.api_v2_sessions._start_step_thread") as generate,
+    ):
+        response = client.post(
+            f"/api/v2/conversations/{conversation_id}/tool/confirm",
+            json={"tool_id": first, "action": action},
+        )
+    assert response.status_code == 200, response.json
+    assert "already handled" in response.json["message"]
+    execute.assert_not_called()
+    generate.assert_not_called()
+    # The other call is untouched, also after the next restart.
+    for _ in range(2):
+        pending = _connect(client, conversation_id)["pending_tools"]
+        assert [t["tool_id"] for t in pending] == [second]
+        _restart(conversation_id)
+
+
+def test_every_window_follows_a_terminal_that_went_on(client):
+    conversation_id = _waiting(client)
+    _terminal(conversation_id)  # only looked at it
+    assert len(_connect(client, conversation_id)["pending_tools"]) == 2
+    owner = next(
+        s
+        for s in SessionManager.get_sessions_for_conversation(conversation_id)
+        if s.pending_tools
+    )
+    seen = len(owner.events)
+    _terminal(conversation_id, Message("user", "forget it"))
+    assert _connect(client, conversation_id)["pending_tools"] == []
+    # The window that was already open follows.
+    events: list[Any] = owner.events[seen:]
+    edited, state = events
+    assert edited["type"] == "conversation_edited"
+    assert edited["log"][-1]["content"] == "forget it"
+    assert state["type"] == "tool_state"
+    assert state["pending_tools"] == []
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_model_learns_that_a_restored_call_never_ran(client, restarted):
+    """The card said "Not run", so the model must not hear "may have run"."""
+    from gptme.server.pending_approvals import _discard_pending_approvals
+    from gptme.server.session_step import _repair_dangling_calls
+
+    conversation_id = _waiting(client)
+    if restarted:
+        _restart(conversation_id)
+        _connect(client, conversation_id)
+    LogManager.load(conversation_id, lock=False).append(Message("user", "go on"))
+    with SessionManager.conversation_lock(conversation_id):
+        assert _discard_pending_approvals(conversation_id)
+        assert _repair_dangling_calls(conversation_id, "main")
+    messages = LogManager.load(conversation_id, lock=False).log.messages
+    results = [m.content for m in messages if m.call_id]
+    assert len(results) == 2
+    assert all(r.startswith("Not run:") is restarted for r in results)
 
 
 def test_hook_message_saved_before_the_approval_keeps_it(client):

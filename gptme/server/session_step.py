@@ -865,7 +865,15 @@ def _repair_dangling_calls(conversation_id: str, branch: str) -> bool:
     if not _has_dangling_calls(manager):
         return False
     messages = manager.log.messages
-    interrupted: dict[tuple[datetime, str], Message] = {}
+    interrupted: dict[tuple[datetime, str], Message] = {
+        key: Message(
+            "system",
+            "Not run: it was still waiting for approval when the user went on.",
+            call_id=key[1],
+        )
+        for owner in sessions
+        for key in owner._unrun_calls
+    }
     settled = _settle_native_replies(messages, interrupted)
     logger.warning(
         "Repairing unanswered or displaced tool calls in %s (branch %s)",
@@ -3902,6 +3910,7 @@ def start_tool_execution(
                 for queued_id, tool in list(session.pending_tools.items()):
                     if tool.auto_confirm and tool.step_seq == my_seq:
                         del session.pending_tools[queued_id]
+                save_pending_approvals(conversation_id)
                 from .api_v2_sessions import _publish_tool_state  # fmt: skip
 
                 _publish_tool_state(conversation_id)

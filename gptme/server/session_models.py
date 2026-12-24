@@ -221,6 +221,9 @@ class ConversationSession(BaseSession):
     # reply identity. Retain across failed cleanup retries; retire once the
     # current batch drains or cleanup succeeds.
     _tool_reply_timestamps: dict[str, datetime] = field(default_factory=dict)
+    # Native calls (reply timestamp, call id) restored after a restart and then
+    # passed over by a new turn. They are known not to have run.
+    _unrun_calls: set[tuple[datetime, str]] = field(default_factory=set)
     # Failed interrupt cleanup outlives pending/finished workers. Retry via
     # interrupt before allowing another generation into the conversation.
     _failed_cleanup_branches: set[str] = field(default_factory=set)
