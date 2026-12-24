@@ -7,7 +7,8 @@ Save normally stages a complete replacement beside the destination and then
 publishes it with a rename, so a failed write or close leaves the original intact.
 Existing permission bits and symlink targets are preserved, and the parent directory
 must be writable. Hard-linked destinations are refused rather than silently
-splitting aliases.
+splitting aliases, except on Windows and macOS, where rewriting in place updates
+all linked names.
 
 Without a staging file, an existing file is rewritten in place and a new one is
 created directly. gptme does this where a staged replacement is not safe:

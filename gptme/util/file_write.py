@@ -104,23 +104,22 @@ def _rewrite_in_place(path: Path, info: os.stat_result, data: bytes) -> None:
 
 def _create_directly(path: Path, data: bytes) -> None:
     """Create ``path`` itself, with no staging name; remove it if the write fails."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    fd = os.open(path, flags, 0o666)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    created = os.fstat(fd)
     try:
-        created = os.fstat(fd)
         try:
             _write_all(fd, data)
-        except BaseException:
-            # Someone else may have replaced the name; only remove our own file.
-            try:
-                now = os.lstat(path)
-                if (now.st_dev, now.st_ino) == (created.st_dev, created.st_ino):
-                    os.unlink(path)
-            except OSError:
-                pass
-            raise
-    finally:
-        os.close(fd)
+        finally:
+            os.close(fd)  # network drives can report a failed write only here
+    except BaseException:
+        # Someone else may have replaced the name; only remove our own file.
+        try:
+            now = os.lstat(path)
+            if (now.st_dev, now.st_ino) == (created.st_dev, created.st_ino):
+                os.unlink(path)
+        except OSError:
+            pass
+        raise
 
 
 def _staging_is_safe(parent: Path) -> bool:

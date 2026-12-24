@@ -574,8 +574,9 @@ def test_shared_writable_parent_is_written_without_staging(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
+@pytest.mark.parametrize("phase", ["write", "close"])
 def test_failed_new_file_in_shared_parent_leaves_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
     import errno
 
@@ -583,11 +584,19 @@ def test_failed_new_file_in_shared_parent_leaves_nothing(
 
     tmp_path.chmod(0o775)
 
-    def full_disk(fd, data):
-        os.write(fd, bytes(data[:2]))
+    real_close = os.close
+
+    def full_disk(fd, data=b""):
+        if phase == "write":
+            os.write(fd, bytes(data[:2]))
+        else:
+            real_close(fd)
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(file_write, "_write_all", full_disk)
+    if phase == "write":
+        monkeypatch.setattr(file_write, "_write_all", full_disk)
+    else:
+        monkeypatch.setattr(file_write.os, "close", full_disk)
     with pytest.raises(OSError, match="No space left"):
         file_write.write_text_preserving_original(
             tmp_path / "new", "CONTENT\n", newline=""
