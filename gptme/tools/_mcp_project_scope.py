@@ -98,6 +98,21 @@ def publish_client(
     return previous
 
 
+def withdraw_client(
+    clients: dict[str, Any], name: str, client: Any, config_clients: dict[str, Any]
+) -> None:
+    """Undo a publication: drop *client* and its owner together.
+
+    The owner record is shared by name, so it stays while a configured client
+    uses that name.
+    """
+    with publish_lock:
+        if clients.get(name) is client:
+            del clients[name]
+            if name not in config_clients:
+                _project_mcp_servers.pop(name, None)
+
+
 def live_client_reusable(
     live: Any, config: Config, server_config: MCPServerConfig, layer: MCPConfig | None
 ) -> bool:

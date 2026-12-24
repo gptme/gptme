@@ -519,6 +519,32 @@ def test_session_lookup_does_not_return_a_client_published_during_the_owner_chec
     assert registry["shared"] is client_b
 
 
+def test_failed_load_rolls_back_the_client_and_its_owner(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A load that fails after publishing must not leave the owner record behind."""
+    ws_a = isolated_env / "ws_a"
+    ws_a.mkdir()
+    _write_demo_plugin(ws_a)
+    _write_project_toml(ws_a)
+    monkeypatch.setattr(
+        "gptme.mcp.client.MCPClient",
+        lambda config=None, *a, **kw: _make_fake_mcp_client(
+            "revokable_dyn_mcp", config
+        ),
+    )
+    monkeypatch.setattr(
+        "gptme.tools.extend_tools_cache",
+        MagicMock(side_effect=RuntimeError("boom")),
+    )
+    _trust_workspace(ws_a)
+    set_config(Config.from_workspace(ws_a))
+
+    assert "boom" in load_mcp_server("revokable_dyn_mcp")
+    assert "revokable_dyn_mcp" not in _dynamic_servers
+    assert "revokable_dyn_mcp" not in _project_mcp_servers
+
+
 def test_session_lookup_keeps_the_owner_check_when_unload_races_it(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ):

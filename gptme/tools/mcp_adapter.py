@@ -33,6 +33,7 @@ from ._mcp_project_scope import (
     publish_lock,
     record_project_mcp_server,
     registry_client,
+    withdraw_client,
 )
 from ._mcp_results import _bound_mcp_result, _source_descriptor
 from .base import (
@@ -1291,7 +1292,7 @@ def load_mcp_server(
     except Exception as e:
         # Roll back everything the attempt may have published
         if client is not None:
-            _dynamic_servers.pop(name, None)
+            withdraw_client(_dynamic_servers, name, client, _mcp_clients)
             try:
                 client.close()
             except Exception:
