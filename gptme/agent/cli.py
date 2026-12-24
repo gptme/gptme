@@ -361,6 +361,7 @@ def create_cmd(
 
     click.echo()
     click.echo("✅ Workspace created!")
+    _approve_workspace_config(workspace)
     click.echo()
     click.echo("Next steps:")
     click.echo(f"  1. cd {workspace}")
@@ -368,6 +369,35 @@ def create_cmd(
     click.echo('  3. gptme "hello"          # First conversation')
     click.echo("  4. gptme-agent install    # Run it on a schedule")
     click.echo("  5. gptme-agent status     # Check status")
+
+
+def _stdin_is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+def _approve_workspace_config(workspace: Path) -> None:
+    """Ask once whether scheduled runs may use the new workspace's gptme.toml.
+
+    Unattended runs skip an unapproved project config (context_cmd, MCP,
+    plugins, env), so without this the agent's first scheduled run would
+    silently run without its own context.
+    """
+    from ..config.project import get_project_config
+    from ..config.trust import check_project_trust, is_project_trusted, trust_source
+
+    try:
+        project = get_project_config(workspace)
+    except Exception as e:
+        click.echo(f"⚠️  Could not read gptme.toml: {e}")
+        return
+    if project is None or is_project_trusted(trust_source(project), workspace):
+        return
+    click.echo()
+    if _stdin_is_tty() and check_project_trust(project, workspace, interactive=True):
+        return
+    click.echo("⚠️  gptme.toml is not approved yet: scheduled runs will skip its")
+    click.echo("   context_cmd, MCP servers, plugins and env. Run `gptme` in the")
+    click.echo("   workspace once and approve it before `gptme-agent install`.")
 
 
 @main.command("install")
