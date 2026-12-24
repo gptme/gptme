@@ -1,0 +1,141 @@
+"""gptme-mcp-server: cancelled calls, a client that disappears, wrong options."""
+
+import asyncio
+import json
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+pytest.importorskip("mcp")
+
+import mcp.types as types
+from click.testing import CliRunner
+
+from gptme.mcp.server import GptmeMCPServer
+from gptme.message import Message
+from gptme.tools.base import Parameter, ToolSpec
+
+
+def _server(execute) -> tuple:
+    server = GptmeMCPServer(tool_names=["shell"])
+    server._get_or_create_shell_session = lambda: None  # type: ignore[assignment,return-value,method-assign]
+    server._loaded_tools = [
+        ToolSpec(
+            name="shell",
+            desc="Shell.",
+            execute=execute,
+            parameters=[Parameter(name="command", type="string", required=True)],
+        )
+    ]
+    handler = server._server.request_handlers[types.CallToolRequest]
+
+    def call(command: str):
+        params = types.CallToolRequestParams(
+            name="shell", arguments={"command": command}
+        )
+        return handler(types.CallToolRequest(method="tools/call", params=params))
+
+    return server, call
+
+
+def test_cancelled_call_stops_before_the_next_starts() -> None:
+    events: list[str] = []
+    started = threading.Event()
+
+    def execute(code, args, kwargs):
+        name = kwargs["command"]
+        events.append(f"{name} starts")
+        try:
+            if name == "long":
+                started.set()
+                for _ in range(100):
+                    time.sleep(0.05)
+        finally:
+            events.append(f"{name} ends")
+        yield Message("system", f"{name} result")
+
+    _, call = _server(execute)
+
+    async def scenario():
+        task = asyncio.create_task(call("long"))
+        await asyncio.to_thread(started.wait, 5)
+        begin = time.monotonic()
+        task.cancel()
+        result = await call("next")
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return time.monotonic() - begin, result
+
+    elapsed, result = asyncio.run(scenario())
+    assert events == ["long starts", "long ends", "next starts", "next ends"]
+    assert result.root.content[0].text == "next result"
+    assert elapsed < 3
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
+def test_command_ends_when_the_client_disappears(tmp_path) -> None:
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "from gptme.cli.cmd_mcp_serve import main; main()",
+            "--tools",
+            "shell",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        cwd=tmp_path,
+        text=True,
+    )
+    assert process.stdin and process.stdout
+    try:
+
+        def send(**message) -> None:
+            assert process.stdin
+            process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+            process.stdin.flush()
+
+        client = {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        }
+        send(id=1, method="initialize", params=client)
+        process.stdout.readline()
+        send(method="notifications/initialized")
+        arguments = {"command": "touch started; sleep 30"}
+        send(
+            id=2, method="tools/call", params={"name": "shell", "arguments": arguments}
+        )
+        deadline = time.monotonic() + 20
+        while not (tmp_path / "started").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        process.stdin.close()
+        process.wait(timeout=15)
+    finally:
+        process.kill()
+        process.stdout.close()
+
+
+@pytest.mark.parametrize(
+    ("option", "message"),
+    [
+        (["--workspace", "/no/such/folder"], "/no/such/folder does not exist"),
+        (["--tools", "shel"], "Tool 'shel' not found"),
+    ],
+)
+@pytest.mark.parametrize("command", ["gptme-mcp-server", "gptme-util"])
+def test_wrong_option_is_one_error_line(command, option, message) -> None:
+    from gptme.cli.cmd_mcp import mcp_serve
+    from gptme.cli.cmd_mcp_serve import main
+
+    main_command = main if command == "gptme-mcp-server" else mcp_serve
+    result = CliRunner().invoke(main_command, option)
+    assert result.exit_code == 2
+    assert message in result.output
+    assert "Traceback" not in result.output
