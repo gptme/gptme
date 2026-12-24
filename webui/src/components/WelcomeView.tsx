@@ -111,7 +111,7 @@ export const WelcomeView = () => {
   }, [connectionConfig.baseUrl]);
   const demoMode = isDemoMode();
   const isTauri = isTauriEnvironment();
-  const { managesLocalServer } = useTauriServerStatus();
+  const { managesLocalServer, serverStatus: tauriServerStatus } = useTauriServerStatus();
   const queryClient = useQueryClient();
   const isConnected = use$(isConnected$);
   const isAutoConnecting = use$(isAutoConnecting$);
@@ -131,26 +131,6 @@ export const WelcomeView = () => {
   const isDefaultLocalServer = isDefaultLocalServerUrl(activeServerBaseUrl);
   const hostHandlesConnection = hideLocalConnectionHelp && isDefaultLocalServer;
 
-  // The bundled server can take longer to boot than the connection grace period,
-  // so a failed probe alone does not mean it failed to start. Ask the app again
-  // after each probe (useTauriServerStatus caches its first answer).
-  const usesBundledServer = isTauri && !!managesLocalServer && isDefaultLocalServer;
-  useEffect(() => {
-    if (!usesBundledServer || connectionStatus !== 'disconnected') return;
-    let cancelled = false;
-    invokeTauri<{ running: boolean }>('get_server_status')
-      .then((status) => {
-        if (!cancelled) setSidecarRunning(status.running);
-      })
-      .catch(() => {
-        if (!cancelled) setSidecarRunning(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [usesBundledServer, connectionStatus, lastConnectionResult]);
-  // Once the retry loop gives up, a live but silent process counts as failed.
-  const isServerStarting = usesBundledServer && isAutoConnecting && sidecarRunning !== false;
   const installCommand = `pipx install 'gptme[server]'`;
   const serverCommand = `gptme-server --cors-origin='${window.location.origin}'`;
   // Chrome 142+ Local Network Access only gates requests from a non-local page
@@ -164,6 +144,39 @@ export const WelcomeView = () => {
   const isActiveServerLoopback = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(
     activeServerBaseUrl
   );
+
+  // The bundled server can take longer to boot than the connection grace period,
+  // so a failed probe alone does not mean it failed to start. Ask the app while
+  // auto-connect retries (useTauriServerStatus caches its first answer). Poll:
+  // a repeated identical failure does not notify lastConnectionResult$ observers.
+  // GPTME_SERVER_PORT can move the server off the default port.
+  const usesBundledServer =
+    isTauri &&
+    !!managesLocalServer &&
+    isActiveServerLoopback &&
+    activeServerBaseUrl.endsWith(`:${tauriServerStatus?.port ?? 5700}`);
+  const awaitsBundledServer =
+    usesBundledServer && isAutoConnecting && connectionStatus === 'disconnected';
+  useEffect(() => {
+    if (!awaitsBundledServer) return;
+    let cancelled = false;
+    const check = () =>
+      invokeTauri<{ running: boolean }>('get_server_status')
+        .then((status) => {
+          if (!cancelled) setSidecarRunning(status.running);
+        })
+        .catch(() => {
+          if (!cancelled) setSidecarRunning(null);
+        });
+    void check();
+    const timer = setInterval(check, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [awaitsBundledServer]);
+  // Once the retry loop gives up, a live but silent process counts as failed.
+  const isServerStarting = usesBundledServer && isAutoConnecting && sidecarRunning !== false;
 
   // Stable observable for ChatInput autoFocus — must not be recreated on re-renders
   const autoFocus$ = useObservable(true);
@@ -303,6 +316,8 @@ export const WelcomeView = () => {
       }
       // Server is already running — just retry the connection below
     }
+    // Drop the answer about the process this one replaces.
+    setSidecarRunning(null);
     try {
       // Not connect(): the server may not accept requests yet, so keep retrying.
       // Not retryConnection() either: it can wait on a probe sent before launch.

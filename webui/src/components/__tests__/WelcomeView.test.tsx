@@ -24,7 +24,7 @@ const mockInvokeTauri = jest.fn();
 const mockUseTauriServerStatus = jest.fn(() => ({
   isLoading: false,
   managesLocalServer: false,
-  serverStatus: null,
+  serverStatus: null as { port: number } | null,
 }));
 const isConnected$ = observable(true);
 const isAutoConnecting$ = observable(false);
@@ -1086,14 +1086,16 @@ describe('WelcomeView', () => {
           ok: false,
           url: 'http://localhost:5700/api/v2',
           reason: 'network',
-          message: 'Could not reach server (connection refused), again',
+          message: 'Could not reach server (connection refused)',
         });
       });
-      expect(await screen.findByText(/The built-in server failed to start/i)).toBeInTheDocument();
+      expect(
+        await screen.findByText(/The built-in server failed to start/i, {}, { timeout: 3000 })
+      ).toBeInTheDocument();
     });
 
     it('reports a failure once auto-connect gives up on a running process', async () => {
-      isAutoConnecting$.set(false);
+      isAutoConnecting$.set(true);
       mockInvokeTauri.mockResolvedValue({ running: true });
 
       render(
@@ -1102,8 +1104,43 @@ describe('WelcomeView', () => {
         </SettingsProvider>
       );
 
-      await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('get_server_status'));
+      expect(await screen.findByText(/The built-in server is starting/i)).toBeInTheDocument();
+      act(() => isAutoConnecting$.set(false));
       expect(screen.getByText(/The built-in server failed to start/i)).toBeInTheDocument();
+    });
+
+    it('says the server is starting again after a restart of a dead process', async () => {
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockResolvedValue({ running: false });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      expect(await screen.findByText(/The built-in server failed to start/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /restart server/i }));
+      expect(await screen.findByText(/The built-in server is starting/i)).toBeInTheDocument();
+    });
+
+    it('recognizes the bundled server on a custom port', async () => {
+      mockBaseUrl = 'http://127.0.0.1:5999';
+      mockUseTauriServerStatus.mockReturnValue({
+        isLoading: false,
+        managesLocalServer: true,
+        serverStatus: { port: 5999 },
+      });
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockResolvedValue({ running: true });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      expect(await screen.findByText(/The built-in server is starting/i)).toBeInTheDocument();
     });
 
     it('shows "Restart server" button in Tauri that invokes start_server then retries', async () => {
