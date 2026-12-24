@@ -352,6 +352,41 @@ def test_startup_keeps_the_traceback_where_the_command_cannot_help(
     assert "gptme-util mcp test" not in record.getMessage()
 
 
+def test_startup_keeps_the_traceback_when_the_server_did_connect(
+    crashing_server: Config,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`mcp test` would report success: the failure came after connecting."""
+    monkeypatch.setattr(MCPClient, "connect", lambda *_: (None, None))
+
+    def broken(*args: Any) -> None:
+        raise KeyError("odd schema")
+
+    monkeypatch.setattr("gptme.tools.mcp_adapter._build_tool_specs_for_server", broken)
+    with caplog.at_level(logging.DEBUG, logger="gptme.tools.mcp_adapter"):
+        assert create_mcp_tools(crashing_server) == []
+    (record,) = [r for r in caplog.records if r.exc_info]
+    assert record.levelno == logging.ERROR
+    assert "Failed to load the tools of MCP server crash" in record.getMessage()
+    assert "gptme-util mcp test" not in record.getMessage()
+
+
+def test_output_is_logged_by_the_time_it_is_shown(state_dir: Path) -> None:
+    """A child of the server can keep the pipe open, so the pump never ends."""
+    errlog = _StdioServerErrlog("open")
+    errlog.writer.write("the reason\n")
+    errlog.writer.flush()
+    deadline = time.monotonic() + 10
+    while not errlog.tail() and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert errlog._thread.is_alive()
+    assert errlog.tail() == "the reason\n"
+    assert errlog.logged
+    assert "the reason" in errlog.path.read_text()
+    _drain(errlog)
+
+
 @pytest.mark.timeout(60)
 def test_output_of_an_earlier_start_is_forgotten(crashing_server: Config) -> None:
     client = MCPClient(crashing_server)

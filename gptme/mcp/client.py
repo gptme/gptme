@@ -577,8 +577,8 @@ class _StdioServerErrlog:
     def __init__(self, server_name: str) -> None:
         self.server_name = server_name
         self.path = get_stdio_server_errlog_path(server_name)
-        self._tail = b""
-        self._tail_cut = False
+        # (is it cut, last output): one tuple, because another thread reads it
+        self._tail = (False, b"")
         self.logged = False  # whether any of the server's output is in the log
         self._warned = False
         self._last_open_attempt = 0.0
@@ -607,8 +607,8 @@ class _StdioServerErrlog:
         Holds whole lines only: half a line could hold half a credential, which
         scrubbing would not recognize. "…" stands for what was left out.
         """
-        tail = self._tail
-        if self._tail_cut:
+        cut, tail = self._tail
+        if cut:
             tail = "…\n".encode() + tail.partition(b"\n")[2]
         return tail.decode("utf-8", errors="replace")
 
@@ -656,6 +656,32 @@ class _StdioServerErrlog:
         except OSError:
             logger.debug("MCP stderr log close failed", exc_info=True)
 
+    def _log(self, out: BinaryIO | None, chunk: bytes) -> BinaryIO | None:
+        """Write ``chunk`` to the log; returns the file to use for the next one."""
+        if out is None:
+            # Keep draining so the server never blocks, and retry the log now
+            # and then in case the problem was transient.
+            if time.monotonic() - self._last_open_attempt < _STDERR_REOPEN_INTERVAL_S:
+                return None
+            out = self._open()
+            if out is None:
+                return None
+        try:
+            if self._stale(out):
+                self._close_log(out)
+                out = self._open()
+                if out is None:
+                    return None
+            out.write(chunk)
+            out.flush()
+            self.logged = True
+            if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
+                self._close_log(out)
+                out = self._open()
+        except OSError:
+            logger.debug("MCP stderr log write failed", exc_info=True)
+        return out
+
     def _pump(self) -> None:
         out = self._open()
         try:
@@ -673,34 +699,15 @@ class _StdioServerErrlog:
             for chunk in iter(
                 lambda: self._reader.read1(_STDERR_READ_CHUNK_BYTES), b""
             ):
-                tail = self._tail + chunk
-                self._tail_cut = self._tail_cut or len(tail) > _STDERR_TAIL_BYTES
-                self._tail = tail[-_STDERR_TAIL_BYTES:]
-                if out is None:
-                    # Keep draining so the server never blocks, and retry the
-                    # log now and then in case the problem was transient.
-                    if (
-                        time.monotonic() - self._last_open_attempt
-                        < _STDERR_REOPEN_INTERVAL_S
-                    ):
-                        continue
-                    out = self._open()
-                    if out is None:
-                        continue
-                try:
-                    if self._stale(out):
-                        self._close_log(out)
-                        out = self._open()
-                        if out is None:
-                            continue
-                    out.write(chunk)
-                    out.flush()
-                    self.logged = True
-                    if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
-                        self._close_log(out)
-                        out = self._open()
-                except OSError:
-                    logger.debug("MCP stderr log write failed", exc_info=True)
+                out = self._log(out, chunk)
+                # After the log, so that whoever sees the output here can rely
+                # on `logged`, also while the server's children keep the pipe open.
+                cut, tail = self._tail
+                tail += chunk
+                self._tail = (
+                    cut or len(tail) > _STDERR_TAIL_BYTES,
+                    tail[-_STDERR_TAIL_BYTES:],
+                )
         finally:
             if out is not None:
                 self._close_log(out)

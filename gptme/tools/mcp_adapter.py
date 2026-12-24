@@ -504,12 +504,14 @@ def create_mcp_tools(
         ):
             continue
         client: MCPClient | None = None
+        connected = False
         try:
             if clients is None and server_config.name in _dynamic_servers:
                 # Borrow the connection, but share per-server error handling.
                 # Do not mark it owned: discovery must not close a client
                 # previously published by load_mcp_server() on setup failure.
                 dynamic_client = _dynamic_servers[server_config.name]
+                connected = True
                 if dynamic_client.tools is not None:
                     tool_specs.extend(
                         _build_tool_specs_for_server(
@@ -524,6 +526,7 @@ def create_mcp_tools(
 
             # Connect to server
             tools, session = client.connect(server_config.name)
+            connected = True
 
             # Store the client in the caller-selected registry for execution/restart.
             client_registry[server_config.name] = client
@@ -576,16 +579,19 @@ def create_mcp_tools(
             in_config_files = servers is None and not (
                 chat_mcp and any(s.name == server_config.name for s in chat_mcp.servers)
             )
+            # It can only explain a failed connection, not what came after it.
+            hint = in_config_files and not connected
             logger.error(
-                "Failed to connect to MCP server %s: %s%s",
+                "Failed to %s MCP server %s: %s%s",
+                "connect to" if not connected else "load the tools of",
                 server_config.name,
                 _scrub_error(e, server_config.name) or type(e).__name__,
                 f". To see why, run: gptme-util mcp test {shlex.quote(server_config.name)}"
-                if in_config_files
+                if hint
                 else "",
-                exc_info=not in_config_files and not _needs_scrub(server_config.name),
+                exc_info=not hint and not _needs_scrub(server_config.name),
             )
-            if in_config_files:  # otherwise the error above has the traceback
+            if hint:  # otherwise the error above has the traceback
                 logger.debug(
                     "MCP connection failure",
                     exc_info=not _needs_scrub(server_config.name),
