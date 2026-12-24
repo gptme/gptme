@@ -292,6 +292,38 @@ def test_refused_rerun_leaves_no_tools_waiting(
     execute.assert_called_once()
 
 
+@pytest.mark.parametrize("auto", [True, False])
+def test_failed_dispatch_takes_back_only_auto_confirmed_tools(
+    conversation, auto
+) -> None:
+    """A tool the user approved stays, so that they can approve it again."""
+    from gptme.config import ChatConfig
+    from gptme.server import session_step
+
+    _, logdir, session_id = conversation
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    for tool_id in ("a", "b"):
+        session.pending_tools[tool_id] = ToolExecution(
+            tool_id=tool_id,
+            tooluse=ToolUse("shell", [], "echo hi"),
+            auto_confirm=auto,
+            step_seq=session.step_seq,
+        )
+    with (
+        patch(
+            "gptme.server.session_step.threading.Thread",
+            side_effect=RuntimeError("can't start new thread"),
+        ),
+        pytest.raises(RuntimeError, match="start new thread"),
+    ):
+        session_step.start_tool_execution(
+            "shared", session, "a", None, "local/test", ChatConfig(workspace=logdir)
+        )
+    assert list(session.pending_tools) == ([] if auto else ["a", "b"])
+    assert not session._executing_tools
+
+
 def test_unlocking_at_exit_does_not_keep_managers_alive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
