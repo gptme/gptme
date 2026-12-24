@@ -549,7 +549,9 @@ class MCPRegistry:
                     try:
                         command, args = package_command(stdio_pkg)
                     except ValueError as exc:
-                        logger.warning("Cannot run package for %s: %s", name, exc)
+                        # Not a warning: a search lists many servers nobody asked
+                        # about, and adding or loading this one says it can't run.
+                        logger.debug("Cannot run package for %s: %s", name, exc)
                     if command:
                         pinned_id = shlex.quote(args[0])
                         if registry_type == "npm":
