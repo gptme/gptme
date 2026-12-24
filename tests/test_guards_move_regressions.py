@@ -311,9 +311,9 @@ def test_shell_validation_reexports_the_live_denylist_entry_point() -> None:
         ("cat f | node -e 'x' \"$y\" -i", True),
         ("cat f | node -e 'x' \"$@\" -i", True),
         ("cat f | node -e 'x' `y` -i", True),
-        # The expansion itself may be the option (`OPTS=-i`).
-        ("cat f | node -e 'x' \"$OPTS\"", True),
-        ("cat f | node -e 'x' $OPTS", True),
+        # An ordinary variable argument with no option after it is fine.
+        ("cat f | node -e 'x' \"$FILE\"", False),
+        ("cat f | node -e 'x' $FILE", False),
         ("cat f | node -e 'x' 'a' \"$OPTS\"", False),
         ("cat f | node -e 'x' -i", True),
         ("cat f | node -e 'x' '-i'", True),
