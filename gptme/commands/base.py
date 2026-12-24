@@ -221,10 +221,18 @@ def get_command_completer(name: str) -> CommandCompleter | None:
     return _command_completers.get(name)
 
 
-def execute_cmd(msg: "Message", log: "LogManager", *, from_user: bool = False) -> bool:
+def execute_cmd(
+    msg: "Message",
+    log: "LogManager",
+    *,
+    from_user: bool = False,
+    report_errors: bool = False,
+) -> bool:
     """Executes any user-command, returns True if command was executed.
 
     ``from_user``: see :func:`handle_cmd`.
+    ``report_errors``: print a failure instead of raising it, so that a failed
+    command (e.g. ``/export`` while offline) does not end an interactive chat.
     """
     from ..util.content import is_message_command  # fmt: skip
 
@@ -233,8 +241,28 @@ def execute_cmd(msg: "Message", log: "LogManager", *, from_user: bool = False) -
     # if message starts with / treat as command
     # absolute paths dont trigger false positives by checking for single /
     if is_message_command(msg.content):
-        for resp in handle_cmd(msg.content, log, from_user=from_user):
-            log.append(resp)
+        try:
+            for resp in handle_cmd(msg.content, log, from_user=from_user):
+                log.append(resp)
+        except Exception as e:
+            from ..message import is_output_json  # fmt: skip
+            from ..tools.complete import SessionCompleteException  # fmt: skip
+
+            # Ctrl-D at a command's own prompt and a completed session still end it.
+            if not report_errors or isinstance(e, EOFError | SessionCompleteException):
+                raise
+            logger.debug("Command failed", exc_info=True)
+            reason = str(e).strip() or f"({type(e).__name__})"
+            notice = f"❌ {msg.content.split()[0]} failed: {reason}"
+            if is_output_json():
+                _emit_json_command_output(notice)
+            else:
+                print(notice)
+            # A command that failed before removing its own line would otherwise
+            # be answered by the model as if it were a prompt.
+            last = log.log[-1] if len(log.log) else None
+            if last and last.role == "user" and last.content == msg.content:
+                log.undo(1, quiet=True)
         return True
     return False
 
