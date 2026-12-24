@@ -92,6 +92,7 @@ Type=simple
 WorkingDirectory={work_dir}
 Environment=GPTME_AGENT_NAME={name}
 Environment="GPTME_AGENT_MODEL={model}"
+{path_line}
 ExecStart=:"{exec_work_dir}/gptme-agent-run.sh"
 StandardOutput=journal
 StandardError=journal
@@ -781,6 +782,8 @@ def init(
         escaped_work_dir = _escape_systemd_value(str(work))
         escaped_exec_work_dir = _escape_systemd_exec_value(str(work))
         escaped_model = _escape_systemd_value(model)
+        from ..agent.service import systemd_path_line
+
         _write_file(
             out_dir / f"{name}.service",
             SYSTEMD_SERVICE_TEMPLATE.format(
@@ -788,6 +791,7 @@ def init(
                 model=escaped_model,
                 work_dir=escaped_work_dir,
                 exec_work_dir=escaped_exec_work_dir,
+                path_line=systemd_path_line(),
             ),
             force=force,
         )
@@ -910,6 +914,7 @@ def init(
         click.echo("  systemctl --user daemon-reload")
         if timer_schedule != "on-demand":
             click.echo(f"  systemctl --user enable --now {name}.timer")
+            click.echo("  loginctl enable-linger   # keep the timer when you log out")
         click.echo(f"  systemctl --user start {name}.service   # first run")
         click.echo(f"  journalctl --user -u {name}.service -f  # follow logs")
 

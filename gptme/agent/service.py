@@ -12,6 +12,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,6 +107,43 @@ class ServiceManager(ABC):
         ...
 
 
+def service_path(*system_dirs: str) -> str:
+    """PATH for a scheduled agent: the installing shell's, plus ``system_dirs``.
+
+    launchd and a server's systemd user manager start agents without the user's
+    shell setup, so ~/.local/bin, where uv and pipx put gptme, is not on their PATH.
+    """
+    gptme = shutil.which("gptme")
+    own_bin = Path(sys.executable).parent
+    dirs = [
+        *([str(Path(gptme).parent)] if gptme else []),
+        *os.environ.get("PATH", "").split(os.pathsep),
+        *system_dirs,
+        # Run by its full path, before the install directory is on PATH. Last, so
+        # the Python in there doesn't replace the system's.
+        *([str(own_bin)] if not gptme and (own_bin / "gptme").exists() else []),
+    ]
+    return ":".join(dict.fromkeys(d for d in dirs if os.path.isabs(d)))
+
+
+def systemd_path_line() -> str:
+    """The ``Environment=`` line that gives a systemd unit ``service_path()``."""
+    path = service_path(
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+        "/snap/bin",
+    )
+    # A directory with a line break in its name can't be written in a unit file
+    path = ":".join(d for d in path.split(":") if d.isprintable())
+    for char, escaped in (("\\", "\\\\"), ('"', '\\"'), ("%", "%%")):
+        path = path.replace(char, escaped)
+    return f'Environment="PATH={path}"'
+
+
 class SystemdManager(ServiceManager):
     """Systemd service manager for Linux."""
 
@@ -140,10 +178,13 @@ class SystemdManager(ServiceManager):
         """Install systemd service and timer files."""
         workspace = workspace.resolve()
 
-        # Environment variables
-        env_lines = ""
-        if env:
-            env_lines = "\n".join(f"Environment={k}={v}" for k, v in env.items())
+        # Environment variables; a PATH in env comes later, so it wins
+        env_lines = "\n".join(
+            [
+                systemd_path_line(),
+                *(f"Environment={k}={v}" for k, v in (env or {}).items()),
+            ]
+        )
 
         # Service file content. The template's run script stops a session itself
         # after 50 minutes and records it; systemd must not kill it before that.
@@ -413,23 +454,15 @@ def parse_schedule(schedule: str) -> dict:
 
 
 def launchd_path() -> str:
-    """PATH for a launchd agent: the installing shell's, plus the usual macOS directories.
-
-    launchd starts agents with /usr/bin:/bin:/usr/sbin:/sbin only, so neither gptme
-    (~/.local/bin after a uv or pipx install) nor Homebrew's tools would be found.
-    """
-    gptme = shutil.which("gptme")
-    dirs = [
-        *([str(Path(gptme).parent)] if gptme else []),
-        *os.environ.get("PATH", "").split(os.pathsep),
+    """PATH for a launchd agent, which would get /usr/bin:/bin:/usr/sbin:/sbin."""
+    return service_path(
         "/opt/homebrew/bin",
         "/usr/local/bin",
         "/usr/bin",
         "/bin",
         "/usr/sbin",
         "/sbin",
-    ]
-    return ":".join(dict.fromkeys(d for d in dirs if os.path.isabs(d)))
+    )
 
 
 def _build_launchd_plist(

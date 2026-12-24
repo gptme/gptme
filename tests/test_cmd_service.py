@@ -539,6 +539,28 @@ def test_unsafe_work_dir_rejected(tmp_path: Path, value: str) -> None:
     assert result.exit_code != 0, f"unsafe work-dir {value!r} must be rejected"
 
 
+def test_systemd_unit_has_the_installing_shells_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """systemd's user manager on a server has no ~/.local/bin on its PATH."""
+    local_bin = tmp_path / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    monkeypatch.setenv("PATH", f"{local_bin}{os.pathsep}{os.environ['PATH']}")
+    args = ["init", "--name", "patha", "--platform", "linux", "--work-dir"]
+    args += [str(tmp_path / "work"), "--output-dir", str(tmp_path / "units")]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert "loginctl enable-linger" in result.output
+    [line] = [
+        line
+        for line in (tmp_path / "units" / "patha.service").read_text().splitlines()
+        if line.startswith('Environment="PATH=')
+    ]
+    dirs = line.removeprefix('Environment="PATH=').removesuffix('"').split(":")
+    assert str(local_bin) in dirs
+    assert "/usr/bin" in dirs
+
+
 def test_model_with_spaces_is_quoted_in_unit(tmp_path: Path) -> None:
     """A model containing spaces must remain one Environment assignment."""
     runner = CliRunner()

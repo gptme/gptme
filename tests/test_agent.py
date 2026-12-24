@@ -3,6 +3,7 @@
 import os
 import plistlib
 import re
+import shlex
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -17,6 +18,7 @@ from gptme.agent.service import (
     _build_launchd_plist,
     detect_service_manager,
     parse_schedule,
+    service_path,
 )
 from gptme.agent.workspace import (
     DetectedWorkspace,
@@ -301,6 +303,46 @@ class TestSystemdManager:
         timer_content = timer_path.read_text()
         assert "OnCalendar=*:00/30" in timer_content
         assert "Persistent=true" in timer_content
+
+    def test_install_puts_gptme_on_path(self, manager, tmp_path, monkeypatch):
+        """A server's user manager has no ~/.local/bin on its PATH."""
+        workspace = tmp_path / "my-agent"
+        workspace.mkdir()
+        odd = tmp_path / 'a 100% "odd" dir'
+        local_bin = tmp_path / ".local" / "bin"
+        for directory in (odd, local_bin):
+            directory.mkdir(parents=True)
+        gptme = local_bin / "gptme"
+        gptme.write_text("#!/bin/sh\n")
+        gptme.chmod(0o755)
+        monkeypatch.setenv("PATH", os.pathsep.join([str(odd), str(local_bin), "a\nb"]))
+
+        with patch.object(
+            manager, "_run_systemctl", return_value=MagicMock(returncode=0)
+        ):
+            manager.install("test", workspace, env={"PATH": "/mine"})
+
+        lines = manager._service_path("test").read_text().splitlines()
+        env = [line for line in lines if line.startswith("Environment=")]
+        assert len(env) == 2
+        [assignment] = shlex.split(env[0].partition("=")[2])
+        dirs = assignment.removeprefix("PATH=").replace("%%", "%").split(":")
+        assert dirs[:2] == [str(local_bin), str(odd)]
+        assert "/usr/bin" in dirs
+        assert "%%" in env[0]
+        # systemd uses the last assignment, so the caller's PATH wins
+        assert env[1] == "Environment=PATH=/mine"
+
+    def test_install_finds_gptme_run_by_full_path(self, tmp_path, monkeypatch):
+        """Right after `uv tool install`, ~/.local/bin may not be on PATH yet."""
+        (tmp_path / "gptme").touch()
+        monkeypatch.setattr("sys.executable", str(tmp_path / "python"))
+        monkeypatch.setenv("PATH", "/nonexistent")
+        assert service_path("/usr/bin").split(":") == [
+            "/nonexistent",
+            "/usr/bin",
+            str(tmp_path),
+        ]
 
     def test_install_with_env(self, manager, tmp_path):
         """Test that install includes environment variables."""
