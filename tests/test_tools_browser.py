@@ -230,6 +230,37 @@ def test_perplexity_quoted_fence_line_does_not_close_a_plain_fence(monkeypatch):
     assert result == f"{content}\n\nSources:\n[2] https://b.example"
 
 
+def test_perplexity_crlf_fence_close_keeps_later_citations(monkeypatch):
+    """A CRLF answer's closing fence line ends in ``\\r`` and still closes."""
+    content = "First.[1]\r\n\r\n~~~python\r\nx = 1\r\n~~~\r\nSecond.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "````\nx\n````\nParis.[2]",
+        "````md\n```py\nx[1]\n```\n````\nParis.[2]",
+        "~~~~\nx[1]\n~~~~~\nParis.[2]",
+    ],
+)
+def test_perplexity_longer_fence_closes_on_a_run_at_least_as_long(monkeypatch, content):
+    """A 4+ run opens a block that a 3-run does not close, and ends at its own length."""
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
 def test_perplexity_deleting_code_does_not_join_a_marker(monkeypatch):
     """``[`x`2]`` is not the citation ``[2]`` once the span is removed."""
     result = _perplexity_answer(
