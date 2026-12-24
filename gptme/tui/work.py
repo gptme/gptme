@@ -17,22 +17,17 @@ from ..logmanager.locking import conversation_lifecycle_lock
 if TYPE_CHECKING:
     from ..tools.subagent import SubagentSnapshot
 
-ATTENTION_STATUSES = frozenset(
-    {
-        "failure",
-        "timeout",
-        "budget_exceeded",
-        "clarification_needed",
-        "blocked_external",
-    }
-)
+# Requests: opening the transcript does not resolve them.
+REQUEST_STATUSES = frozenset({"clarification_needed", "blocked_external"})
+# Failures: nothing is left to resolve once the operator has seen them.
+FAILURE_STATUSES = frozenset({"failure", "timeout", "budget_exceeded"})
 VIEWED_FILENAME = "tui-work-viewed.json"
 WorkKey = tuple[str, str, str, float, str]
 
 
-def needs_attention(status: str) -> bool:
-    """True when the child needs operator intervention, not just a look."""
-    return status in ATTENTION_STATUSES
+def needs_attention(status: str, *, viewed: bool) -> bool:
+    """True for a pending request, or a failure whose transcript is unopened."""
+    return status in REQUEST_STATUSES or (status in FAILURE_STATUSES and not viewed)
 
 
 def format_work_indicator(
@@ -244,7 +239,6 @@ def _format_child_row(
     selected: bool,
     unread: bool,
     width: int | None = None,
-    tag: str = "unviewed",
 ) -> str:
     """Format one child of the Work overview as a single line.
 
@@ -264,8 +258,7 @@ def _format_child_row(
     if sa.latest_progress:
         detail += f" — {' '.join(sa.latest_progress.split())[:160]}"
     marker = "> " if selected else "  "
-    label = f" · {tag}" if unread else ""
-    prefix = f"{marker}{icon} [{status}] {elapsed}{label}  "
+    prefix = f"{marker}{icon} [{status}] {elapsed}{' · unviewed' if unread else ''}  "
     if width is None:
         return f"{prefix}{agent_id}  {detail}"
 

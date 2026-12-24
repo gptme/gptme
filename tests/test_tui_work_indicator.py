@@ -34,15 +34,24 @@ def test_format_work_indicator_omits_zeros() -> None:
     assert "unread" not in (format_work_indicator(running=1) or "")
 
 
-def test_success_is_not_attention_clarification_is() -> None:
-    assert not needs_attention("success")
-    assert not needs_attention("running")
-    assert not needs_attention("cancelled")
-    assert needs_attention("clarification_needed")
-    assert needs_attention("failure")
-    assert needs_attention("timeout")
-    assert needs_attention("budget_exceeded")
-    assert needs_attention("blocked_external")
+@pytest.mark.parametrize(
+    ("status", "unviewed", "viewed"),
+    [
+        ("success", False, False),
+        ("running", False, False),
+        ("cancelled", False, False),
+        # Opening a transcript does not resolve a request...
+        ("clarification_needed", True, True),
+        ("blocked_external", True, True),
+        # ...but a failure must not sit in the footer after it has been seen.
+        ("failure", True, False),
+        ("timeout", True, False),
+        ("budget_exceeded", True, False),
+    ],
+)
+def test_needs_attention(status: str, unviewed: bool, viewed: bool) -> None:
+    assert needs_attention(status, viewed=False) is unviewed
+    assert needs_attention(status, viewed=True) is viewed
 
 
 def test_viewed_roundtrip_is_per_logdir(tmp_path: Path) -> None:

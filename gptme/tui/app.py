@@ -4140,7 +4140,9 @@ class GptmeApp(App):
     def _work_attention(
         self, logdir: Path | None, branch: str | None, child: "SubagentSnapshot"
     ) -> bool:
-        return needs_attention(child.status)
+        return needs_attention(
+            child.status, viewed=not self._work_unread(logdir, branch, child)
+        )
 
     async def _update_work_indicator(self) -> None:
         """Read child logs off-loop, even while a modal covers the parent."""

@@ -145,6 +145,9 @@ async def test_acknowledgement_does_not_cross_parent_branch(
     app = GptmeApp(manager, workspace=tmp_path)
     async with app.run_test() as pilot:
         parent = app.screen
+        await app._update_work_indicator()
+        indicator = parent.query_one("#work-indicator", Static)
+        assert "1 attention" in str(indicator.render())
         app.push_screen(WorkOverviewScreen(manager.logdir, "main"))
         await pilot.pause()
         await pilot.press("enter", "escape")
@@ -158,10 +161,9 @@ async def test_acknowledgement_does_not_cross_parent_branch(
         content = str(app.screen.query_one("#work-overview-content", Static).render())
         assert "researcher" in content
         assert "unviewed" not in content
-        await pilot.pause()
-        assert "1 attention" in str(
-            app.screen_stack[0].query_one("#work-indicator", Static).render()
-        )
+        # The failure has been seen: it must not stay in the footer for good.
+        await app._update_work_indicator()
+        assert not indicator.display
         await pilot.press("escape")
         app.push_screen(WorkOverviewScreen(manager.logdir, "other"))
         await pilot.pause()
