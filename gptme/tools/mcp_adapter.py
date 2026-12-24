@@ -1212,15 +1212,12 @@ def load_mcp_server(
 
     client: MCPClient | None = None
     owners: tuple[Path | None, Path | None] = (None, None)
+    project_dir = imported.project_dir if imported is not None else None
     try:
         from ..mcp.client import MCPClient
 
         # Create client and connect
-        client = (
-            MCPClient(config=config, cwd=imported.project_dir)
-            if imported is not None and imported.project_dir is not None
-            else MCPClient(config=config)
-        )
+        client = MCPClient(config=config, cwd=project_dir)
         tools, session = client.connect(name)
 
         # Build ToolSpecs BEFORE publishing the client: a spec-building error
@@ -1233,7 +1230,6 @@ def load_mcp_server(
         # Publish the client, then register the specs everywhere tools are
         # discovered: the available-tools cache (prompt/listing) and the
         # context-local loaded set (get_tools()/get_tool() selection+execution).
-        project_dir = imported.project_dir if imported is not None else None
         with publish_lock:
             load_workspace.record(name)
             _dynamic_servers[name] = client
