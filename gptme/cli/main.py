@@ -1511,15 +1511,15 @@ def main(
     # Imported lazily: a module-level import of gptme.tools initializes the
     # whole tools package even for --help/--version/external dispatch, which
     # is startup-benchmarked.
-    from ..tools._url_safety import parse_allow_hosts
+    from ..tools._url_safety import allow_hosts_from_cli
 
     # Parse allow_hosts: comma-separated string → list[str] or None.
     # Empty string is a deliberate empty allowlist (block all hosts), not
-    # "unrestricted" -- parse_allow_hosts preserves that distinction.
+    # "unrestricted" -- allow_hosts_from_cli preserves that distinction.
     # Invalid entries (e.g. a bare '*') surface as a click usage error,
     # not a traceback.
     try:
-        allow_hosts_list = parse_allow_hosts(allow_hosts)
+        allow_hosts_list = allow_hosts_from_cli(allow_hosts)
     except ValueError as e:
         raise click.UsageError(str(e)) from e
 

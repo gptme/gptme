@@ -7,6 +7,7 @@ See: https://github.com/gptme/gptme/issues/1021
      https://github.com/gptme/gptme/pull/3663
 """
 
+import os
 from contextvars import ContextVar
 from urllib.parse import urlparse
 
@@ -54,6 +55,19 @@ def parse_allow_hosts(value: str | None) -> list[str] | None:
             "hosts/wildcards (e.g. '*.example.com')."
         )
     return entries
+
+
+def allow_hosts_from_cli(value: str | None) -> list[str] | None:
+    """Parse the ``--allow-hosts`` option as click hands it over.
+
+    click reads an empty environment variable as "not set" and passes ``None``.
+    Look again, so that an empty ``GPTME_ALLOW_HOSTS`` blocks every host like
+    ``--allow-hosts ""`` does, instead of lifting the restriction. Only for the
+    CLI: sessions in a server must not read a process-level value.
+    """
+    if value is None:
+        value = os.environ.get("GPTME_ALLOW_HOSTS")
+    return parse_allow_hosts(value)
 
 
 def _host_matches(hostname: str, pattern: str) -> bool:
