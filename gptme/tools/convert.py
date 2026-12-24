@@ -1220,13 +1220,15 @@ def find_converter(
     return None
 
 
-def _no_converter_error(src_mime: str, dest_ext: str) -> str:
+def _no_converter_error(src: Path, src_mime: str, dest_ext: str) -> str:
     """Say why nothing can do this conversion, and what would."""
     ext = dest_ext.lower()
     prefix = f"No converter found for {src_mime} → {dest_ext}."
     needed = [conv.requires for conv in _CONVERTERS if conv.can_handle(src_mime, ext)]
-    if needed and src_mime == "application/msword":
-        needed = ["LibreOffice"]  # python-docx reads .docx only
+    if DocumentToTextConverter.requires in needed and not (
+        "wordprocessingml" in src_mime and src.suffix.lower() == ".docx"
+    ):
+        needed = ["LibreOffice"]  # python-docx is used for .docx files only
     if needed:
         return f"{prefix} Install {' or '.join(needed)}."
     text_exts = ("txt", "text", "md", "csv", "tsv", "json", "html", "docx", "xlsx")
@@ -1280,7 +1282,7 @@ def convert_file(
             success=False,
             output_path=None,
             converter_used="none",
-            error=_no_converter_error(src_mime, dest_ext),
+            error=_no_converter_error(src, src_mime, dest_ext),
         )
 
     if _is_same_existing_file(src, dest):

@@ -89,11 +89,24 @@ def test_unsupported_pair_does_not_suggest_installing(
     assert "view_image" not in result.error
 
 
-def test_old_word_file_needs_libreoffice(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+@pytest.mark.parametrize(
+    ("src_name", "mime"),
+    [
+        ("old.doc", "application/msword"),
+        ("notes.odt", "application/vnd.oasis.opendocument.text"),
+        # python-magic recognizes a .docx without its suffix; python-docx is not used.
+        ("upload", DOCX_MIME),
+    ],
+)
+def test_documents_python_docx_cannot_read_need_libreoffice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, src_name: str, mime: str
 ) -> None:
     _bare_system(monkeypatch)
-    src = tmp_path / "old.doc"
+    monkeypatch.setattr(convert, "_detect_mime", lambda path: mime)
+    src = tmp_path / src_name
     src.write_bytes(b"data")
 
     result = convert.convert_file(src, tmp_path / "out.txt")
