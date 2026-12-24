@@ -511,7 +511,17 @@ def _maybe_authenticate_gptme_interactively(
     return True
 
 
-class CompactRichHandler(RichHandler):
+class ReplyAwareRichHandler(RichHandler):
+    """RichHandler that never starts a record in the middle of a streamed reply line."""
+
+    def emit(self, record):
+        from .util.reply_line import end_reply_line
+
+        end_reply_line(self.console.file)
+        super().emit(record)
+
+
+class CompactRichHandler(ReplyAwareRichHandler):
     """RichHandler variant for user-facing CLIs.
 
     Hides the level label for INFO and below (WARNING/ERROR still shown)
@@ -563,7 +573,7 @@ def init_logging(verbose, *, stderr: bool = True, compact: bool = True):
     """
     allow_unencodable_stdout()
     compact = compact and not verbose
-    handler_cls = CompactRichHandler if compact else RichHandler
+    handler_cls = CompactRichHandler if compact else ReplyAwareRichHandler
     if not stderr:
         # Use the shared Rich Console (same instance rprint uses) so log
         # output is serialized with streaming assistant output through a

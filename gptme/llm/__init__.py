@@ -25,6 +25,7 @@ from ..message import (
 from ..telemetry import trace_function
 from ..tools import ToolSpec, ToolUse, get_tool_format
 from ..util import console
+from ..util.reply_line import reply_line_done, reply_wrote
 from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
 from .models import (
     MODELS,
@@ -1038,7 +1039,12 @@ def _reply_stream(
 
     def _display_normal(text: str) -> None:
         for part in tool_display.feed(text):
-            rprint(part.render() if isinstance(part, ToolCodeDisplay) else part, end="")
+            if isinstance(part, ToolCodeDisplay):
+                rprint(part.render(), end="")
+                reply_line_done()  # renders whole lines
+            else:
+                rprint(part, end="")
+                reply_wrote(str(part))
 
     # Creation can itself send a request (plugin/non-generator adapters).
     try:
@@ -1302,6 +1308,7 @@ def _reply_stream(
             if pending := tool_display.finish():
                 rprint(Text(pending), end="")
         print_clear()
+        reply_line_done()
         if first_token_time:
             end_time = time.time()
             gen_time = max(
