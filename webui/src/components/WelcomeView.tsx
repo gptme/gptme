@@ -98,6 +98,9 @@ export const WelcomeView = () => {
   const [isRestartingServer, setIsRestartingServer] = useState(false);
   // Whether the desktop app's bundled server process is alive; null until asked.
   const [sidecarRunning, setSidecarRunning] = useState<boolean | null>(null);
+  // Bumped when the answer is dropped, so a status request already in flight
+  // cannot write the old process's state back.
+  const sidecarEpoch = useRef(0);
   const [providerConfigured, setProviderConfigured] = useState<boolean | null>(null);
   const navigate = useNavigate();
   const serverEpoch = useRef(0);
@@ -160,14 +163,17 @@ export const WelcomeView = () => {
   useEffect(() => {
     if (!awaitsBundledServer) return;
     let cancelled = false;
-    const check = () =>
-      invokeTauri<{ running: boolean }>('get_server_status')
+    const check = () => {
+      const epoch = sidecarEpoch.current;
+      const isCurrent = () => !cancelled && epoch === sidecarEpoch.current;
+      return invokeTauri<{ running: boolean }>('get_server_status')
         .then((status) => {
-          if (!cancelled) setSidecarRunning(status.running);
+          if (isCurrent()) setSidecarRunning(status.running);
         })
         .catch(() => {
-          if (!cancelled) setSidecarRunning(null);
+          if (isCurrent()) setSidecarRunning(null);
         });
+    };
     void check();
     const timer = setInterval(check, 1000);
     return () => {
@@ -316,7 +322,9 @@ export const WelcomeView = () => {
       }
       // Server is already running — just retry the connection below
     }
-    // Drop the answer about the process this one replaces.
+    // Drop the answer about the process this one replaces, including any
+    // status request that was already sent.
+    sidecarEpoch.current += 1;
     setSidecarRunning(null);
     try {
       // Not connect(): the server may not accept requests yet, so keep retrying.
