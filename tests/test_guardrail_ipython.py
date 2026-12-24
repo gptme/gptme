@@ -213,6 +213,14 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         'a = []; import asyncio; asyncio.create_subprocess_exec(*a, "PATH", executable="/usr/bin/printenv")',
         'a = []; import os; os.execl("/usr/bin/printenv", *a, "PATH")',
         'import subprocess; subprocess.run([*["ls"], "-c", "printenv"], executable="/bin/sh")',
+        # a literal starred list is expanded: the real argv is ``ls -c printenv``
+        'import subprocess; subprocess.run([*["ls", "-c"], "printenv"], executable="/bin/sh")',
+        'import os; os.execv("/bin/sh", [*("ls", "-c"), "printenv"])',
+        # ``executable`` is also the third positional parameter of ``Popen``
+        'import subprocess; subprocess.run(["ls"], -1, "/usr/bin/printenv")',
+        'import subprocess; subprocess.check_output(["ls"], -1, "printenv")',
+        'import subprocess as sp; sp.Popen(["ls"], 0, "/usr/bin/printenv")',
+        'import subprocess; subprocess.run(["ls", "-c", "printenv"], -1, "/bin/sh")',
     ],
 )
 def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -> None:
@@ -268,6 +276,9 @@ def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -
         'import subprocess; subprocess.run("echo hi", shell=True, executable="/bin/bash")',
         'import asyncio; asyncio.create_subprocess_exec("x", "PATH", executable="printenv")',
         'dict(executable="env")',
+        'import subprocess; subprocess.run(["printenv", "PATH"], -1, "/usr/bin/printenv")',
+        'import subprocess; subprocess.run(["ls", "-la"], -1, "/bin/ls")',
+        'import subprocess; subprocess.run(["ls"], -1)',
         # a keyword argv is known even after ``*a``
         'import os; a = (os.P_WAIT,); os.spawnv(*a, file="/usr/bin/printenv", args=["printenv", "PATH"])',
         'from importlib import import_module as im; im("os").popen("ls")',

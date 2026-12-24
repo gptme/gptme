@@ -719,15 +719,20 @@ def _call_qualnames(func: ast.expr, aliases: dict[str, set[str]]) -> list[str]:
     )
 
 
+def _expand_starred(nodes: list[ast.expr]) -> list[ast.expr]:
+    """``nodes`` with literal ``*[...]`` / ``*(...)`` expanded in place."""
+    out: list[ast.expr] = []
+    for a in nodes:
+        if isinstance(a, ast.Starred) and isinstance(a.value, (ast.List, ast.Tuple)):
+            out.extend(_expand_starred(a.value.elts))
+        else:
+            out.append(a)
+    return out
+
+
 def _positional_args(call: ast.Call) -> list[ast.expr]:
     """Positional arguments with literal ``*[...]`` / ``*(...)`` expanded."""
-    args: list[ast.expr] = []
-    for a in call.args:
-        if isinstance(a, ast.Starred) and isinstance(a.value, (ast.List, ast.Tuple)):
-            args.extend(a.value.elts)
-        else:
-            args.append(a)
-    return args
+    return _expand_starred(call.args)
 
 
 def _python_shell_call_texts(
@@ -752,21 +757,12 @@ def _python_shell_call_texts(
         specs = sorted({_PYTHON_SHELL_CALLS[q] for q in qualnames})
         # ``executable=`` is the program that runs; ``args[0]`` is only a
         # display name. Read it with its argv tail, and only on such a runner.
-        executable = next(
-            (k.value for k in call.keywords if k.arg == "executable"), None
-        )
-        if executable is not None:
-            texts += [
-                text
-                for spec in sorted(
-                    {
-                        _PYTHON_SHELL_CALLS[q]
-                        for q in qualnames
-                        if q in _PYTHON_EXECUTABLE_RUNNERS
-                    }
-                )
-                for text in _program_text(call, executable, *spec)
-            ]
+        for q in qualnames:
+            if q not in _PYTHON_EXECUTABLE_RUNNERS:
+                continue
+            executable = _executable_arg(call, q)
+            if executable is not None:
+                texts += _program_text(call, executable, *_PYTHON_SHELL_CALLS[q])
     texts += [_call_text_for_spec(call, *spec) for spec in specs]
     # ``os.execv(path, argv)``: the OS runs ``path``; ``argv[0]`` is only a
     # display name. Read the call with ``path`` as the command as well.
@@ -774,6 +770,20 @@ def _python_shell_call_texts(
         text for spec in specs if spec[0] > 0 for text in _exec_path_text(call, *spec)
     ]
     return [t for t in texts if t]
+
+
+def _executable_arg(call: ast.Call, qualname: str) -> ast.expr | None:
+    """The ``executable`` of a runner call: the keyword, or for ``subprocess``
+    the third positional parameter of ``Popen(args, bufsize, executable)``, which
+    ``run`` and the others forward unchanged."""
+    keyword = next((k.value for k in call.keywords if k.arg == "executable"), None)
+    if keyword is not None or not qualname.startswith("subprocess."):
+        return keyword
+    args = _positional_args(call)
+    # after ``*a`` the position is unknown; the argv reading covers every operand
+    if len(args) > 2 and not any(isinstance(a, ast.Starred) for a in args[:3]):
+        return args[2]
+    return None
 
 
 def _exec_path_text(call: ast.Call, start: int, variadic: bool) -> list[str]:
@@ -826,8 +836,10 @@ def _program_text(
                 None,
             )
         if isinstance(argv, (ast.List, ast.Tuple)):
-            unknown_head = bool(argv.elts) and isinstance(argv.elts[0], ast.Starred)
-            rest = list(argv.elts[1:])
+            # ``[*["ls", "-c"], "printenv"]``: expand literal starred lists
+            elts = _expand_starred(argv.elts)
+            unknown_head = bool(elts) and isinstance(elts[0], ast.Starred)
+            rest = elts[1:]
     parts = [text, *(t for t in (_literal_command(a) for a in rest) if t)]
     # ``[*a, "PATH"]``: an empty ``a`` makes "PATH" the display name
     return [" ".join(parts), text] if unknown_head else [" ".join(parts)]
