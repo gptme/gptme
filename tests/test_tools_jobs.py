@@ -360,6 +360,14 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         # util-linux --timeout MS SIGNAL sends a follow-up signal; procps -q
         # takes a value that can be `--`.
         "/usr/bin/kill -0 --timeout 1 KILL 2",
+        # getopt_long accepts a unique prefix of --timeout: it eats the next two
+        # words, and the PID after them is still a target (consensus on gptme/gptme#6899).
+        "/bin/kill -0 --ti 1 KILL 2",
+        # `-si` runs a shell (`s` comes before any valued letter): its builtin reads the line.
+        "sudo -si kill -9 --signal 2",
+        # An unresolved word after the first target is an operand for the binary
+        # (util-linux, POSIXLY_CORRECT procps), so the literal PID before it is a target.
+        "/bin/kill 2 $X",
         "/bin/kill -0 -q -- --signal 9 2",
         "/bin/kill -0 --queue -- --signal 9 2",
         "/bin/kill -0 --qu -- --signal 9 2",
@@ -635,6 +643,15 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill 1\\\n2",  # one word: PID 12
         "kill $PID",
         "kill -9 $!",
+        # `--ti` is `--timeout`: its two value words are not targets, so no PID is
+        # signalled (a procps `kill` rejects the option and signals nothing).
+        "/bin/kill --ti 1 KILL 4242",
+        "/bin/kill --ti 1 2",
+        # `-u` takes the user name `i`; it is not `-i`, so sudo runs the binary.
+        "sudo -ui kill -9 --signal 2",
+        # A spelling that may be the builtin or the binary is a probe only when
+        # both parsers read it as one: `-0 2` is, `-0 --signal 9 2` is not.
+        "${X}kill -0 2",
         # Bash leaves a mixed numeric and letter sequence literal.
         "kill {1..a}",
         "echo # {kill,2}\nkill 3",
