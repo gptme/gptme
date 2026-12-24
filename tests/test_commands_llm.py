@@ -52,6 +52,7 @@ def test_cmd_model_appends_replacement_prompt_and_persists_generation(
 
     with (
         patch("gptme.config.ChatConfig.from_logdir") as from_logdir,
+        patch("gptme.llm.llm_openai_subscription.get_auth"),
         patch("gptme.llm.models.set_default_model"),
         patch("gptme.llm.models.get_default_model", return_value=model_meta),
         patch("gptme.commands.llm._replacement_prompt", return_value=[replacement]),
@@ -74,6 +75,56 @@ def test_cmd_model_appends_replacement_prompt_and_persists_generation(
     if current_tool_format != expected_tool_format:
         expected_output.append(f"Switched tool format to '{expected_tool_format}'")
     assert capsys.readouterr().out.splitlines() == expected_output
+
+
+@pytest.mark.parametrize(
+    ("new_model", "reason"),
+    [
+        ("nosuch/model", "Unknown provider: nosuch"),
+        ("groq/llama-3.3-70b-versatile", "Environment variable GROQ_API_KEY not set"),
+        (
+            "openai-subscription/gpt-6.1-sol",
+            "OpenAI subscription not authenticated.",
+        ),
+    ],
+)
+def test_cmd_model_keeps_current_model_when_provider_cannot_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    new_model: str,
+    reason: str,
+) -> None:
+    """A typo or a missing key is reported, and nothing is switched or saved."""
+    from gptme.llm import llm_openai, llm_openai_subscription
+    from gptme.llm.models import get_default_model, set_default_model
+
+    monkeypatch.setattr(llm_openai, "clients", {})
+    monkeypatch.setattr(llm_openai_subscription, "_auth", None)
+    monkeypatch.setattr(llm_openai_subscription, "_load_tokens", lambda: None)
+    monkeypatch.setattr("gptme.credentials.get_stored_api_key", lambda _provider: None)
+    monkeypatch.setattr(
+        "gptme.config.core.Config.get_env", lambda _self, _key, default=None: default
+    )
+    monkeypatch.setattr(
+        "gptme.llm.models.resolution._default_model_var",
+        ContextVar("default_model", default=None),
+    )
+    set_default_model("mock/echo")
+    ctx = CommandContext(
+        args=[new_model], full_args=new_model, manager=_make_manager(tmp_path)
+    )
+
+    assert list(cmd_model(ctx)) == []
+
+    out = capsys.readouterr().out
+    assert f"Can't switch to {new_model}: {reason}" in out
+    assert "Still using mock/echo." in out
+    assert "Set model to" not in out
+    current = get_default_model()
+    assert current is not None
+    assert current.full == "mock/echo"
+    assert not (tmp_path / "config.toml").exists()
 
 
 def test_cmd_tools_load_appends_replacement_prompt(tmp_path: Path):
