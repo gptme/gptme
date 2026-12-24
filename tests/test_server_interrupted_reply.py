@@ -20,6 +20,13 @@ if TYPE_CHECKING:
 STORY = "Once upon a time there was a ship.\n"
 
 
+@pytest.fixture(autouse=True)
+def _no_auto_name(monkeypatch):
+    monkeypatch.setattr(
+        "gptme.server.session_step._try_auto_name_and_notify", lambda *a, **k: None
+    )
+
+
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize(
     ("shown", "saved"),
@@ -86,7 +93,7 @@ def test_stop_keeps_shown_text(
         release.set()
     post("/step", session_id=session_id, model="openai/gpt-4o-mini")
     deadline = time.monotonic() + 20
-    while ("assistant", "Second reply.") not in conversation():
+    while ("assistant", "Second reply.") not in conversation() or session.generating:
         assert time.monotonic() < deadline
         time.sleep(0.05)
 
@@ -95,6 +102,60 @@ def test_stop_keeps_shown_text(
     sent = [m for m in prompts[1] if m[0] != "system"]
     assert [content for _, content in sent][-len(turn) :] == [c for _, c in turn]
 
-    # A later stop must not save the first reply again.
-    post("/interrupt", session_id=session_id)
-    assert conversation() == [*turn, ("assistant", "Second reply.")]
+    # A stop before the next reply starts must not save an earlier one again.
+    preparing, go_on = threading.Event(), threading.Event()
+
+    def slow_palette(*args, **kwargs):
+        preparing.set()
+        go_on.wait(30)
+        return {}
+
+    monkeypatch.setattr("gptme.server.tool_palette.capture_tool_palette", slow_palette)
+    post("/step", session_id=session_id, model="openai/gpt-4o-mini")
+    try:
+        assert preparing.wait(20)
+        post("/interrupt", session_id=session_id)
+        assert conversation() == [*turn, ("assistant", "Second reply.")]
+    finally:
+        go_on.set()
+
+
+@pytest.mark.timeout(60)
+def test_nothing_is_sent_after_a_stop(setup_conversation, auth_headers, monkeypatch):
+    """The provider has sent its last text but has not closed the stream yet."""
+    port, conversation_id, session_id = setup_conversation
+    url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
+    streaming, release = threading.Event(), threading.Event()
+    workers: list[threading.Thread] = []
+
+    def stream(messages, model, *args, **kwargs):
+        def gen():
+            # The tail is shorter than a batch, so the worker still holds it.
+            yield from (STORY, "tail")
+            workers.append(threading.current_thread())
+            streaming.set()
+            release.wait(30)
+            return {"model": model}
+
+        return llm._StreamWithMetadata(gen(), model)
+
+    def post(path: str, **body) -> None:
+        requests.post(
+            url + path, json=body, headers=auth_headers, timeout=10
+        ).raise_for_status()
+
+    monkeypatch.setattr("gptme.server.session_step._stream", stream)
+    post("", role="user", content="a story")
+    post("/step", session_id=session_id, model="openai/gpt-4o-mini")
+    assert streaming.wait(20)
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    try:
+        post("/interrupt", session_id=session_id)
+    finally:
+        release.set()
+    workers[0].join(20)
+    assert not workers[0].is_alive()
+    types = [e["type"] for e in session.events]
+    assert "generation_progress" in types
+    assert "generation_progress" not in types[types.index("interrupted") :]

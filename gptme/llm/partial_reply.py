@@ -9,6 +9,7 @@ its result.
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import TYPE_CHECKING, cast
 
@@ -20,6 +21,8 @@ if TYPE_CHECKING:
     from ..logmanager import LogManager
     from ..message import MessageMetadata
     from ..tools import ToolFormat
+
+logger = logging.getLogger(__name__)
 
 _PARTIAL_REPLY_ATTR = "_gptme_partial_reply"
 
@@ -84,7 +87,20 @@ def _text_before_tool_calls(content: str, tool_format: ToolFormat) -> str:
 def partial_reply(
     content: str, tool_format: ToolFormat, metadata: MessageMetadata | None = None
 ) -> Message | None:
-    """Build the message to keep for a stopped reply, or None if no text is left."""
+    """Build the message to keep for a stopped reply, or None if no text is left.
+
+    Never raises: a failure here must not get in the way of the stop itself.
+    """
+    try:
+        return _partial_reply(content, tool_format, metadata)
+    except Exception:
+        logger.exception("Failed to keep the text of the stopped reply")
+        return None
+
+
+def _partial_reply(
+    content: str, tool_format: ToolFormat, metadata: MessageMetadata | None
+) -> Message | None:
     text = _text_before_tool_calls(content, tool_format)
     # The full parser decides what counts as a call. If it still finds one (an
     # unusual nesting of code blocks), cut at the first code block instead.

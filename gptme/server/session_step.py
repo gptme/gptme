@@ -2398,15 +2398,17 @@ def step(
             def _flush_sse_batch() -> None:
                 if not sse_token_batch:
                     return
-                streamed.chunks.append("".join(sse_token_batch))
-                SessionManager.add_event(
-                    conversation_id,
-                    {
-                        "type": "generation_progress",
-                        "token": "".join(sse_token_batch),
-                    },
-                )
+                text = "".join(sse_token_batch)
                 sse_token_batch.clear()
+                # Under the lock, so that nothing follows a stop: the interrupt
+                # saves what clients had received until then.
+                with session.step_lock:
+                    if not retry_allowed():
+                        return
+                    streamed.chunks.append(text)
+                    SessionManager.add_event(
+                        conversation_id, {"type": "generation_progress", "token": text}
+                    )
 
             # Mirror `llm.reply()`: GENERATION_PRE hooks see the prepared
             # messages and may contribute context for this request only (the
@@ -2493,8 +2495,6 @@ def step(
                         or session.interrupted
                         or session.step_seq != my_step_seq
                     ):
-                        # The interrupt saved what clients had received.
-                        sse_token_batch.clear()
                         output += INTERRUPTED_SUFFIX
                         break
 

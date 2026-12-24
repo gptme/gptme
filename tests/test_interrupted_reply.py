@@ -96,6 +96,14 @@ def test_partial_reply(shown, tool_format, expected):
         assert kept.content == expected + INTERRUPTED_SUFFIX
 
 
+def test_a_failure_does_not_replace_the_stop(monkeypatch):
+    def fail(*args):
+        raise ValueError("cannot parse")
+
+    monkeypatch.setattr(ToolUse, "iter_from_content", fail)
+    assert partial_reply("Some text", "markdown") is None
+
+
 def test_mark_is_left_out_of_summaries():
     assert extract_content_summary("A story" + INTERRUPTED_SUFFIX) == "A story"
 
