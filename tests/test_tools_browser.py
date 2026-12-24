@@ -162,6 +162,19 @@ def test_perplexity_prose_mention_of_a_fence_hides_no_citation(monkeypatch):
     )
 
 
+def test_perplexity_inline_span_cannot_start_inside_a_longer_backtick_run(
+    monkeypatch,
+):
+    """A mid-sentence triple backtick plus a later lone backtick is no span."""
+    content = "Open a block with ``` and a language.[1] Use `x`."
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[1] https://a.example"
+
+
 def test_perplexity_code_index_alone_falls_back_to_all_sources(monkeypatch):
     result = _perplexity_answer(
         monkeypatch,

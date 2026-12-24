@@ -51,7 +51,7 @@ def _sources(data: dict[str, Any]) -> list[tuple[str, str]]:
 # length): indexing such as ``xs[3]`` there is not a citation marker. A triple
 # backtick mentioned mid-sentence opens nothing.
 _CODE = re.compile(
-    r"^ {0,3}(```|~~~)(?s:.*?)(?:^ {0,3}\1|\Z)|(`+)(?!`)[^\n]*?(?<!`)\2(?!`)",
+    r"^ {0,3}(```|~~~)(?s:.*?)(?:^ {0,3}\1|\Z)|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\2(?!`)",
     re.MULTILINE,
 )
 
