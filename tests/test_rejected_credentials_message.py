@@ -26,6 +26,7 @@ def _no_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "LLM_PROXY_API_KEY",
         "LLM_PROXY_URL",
         "GPTME_CLOUD_API_KEY",
+        "CLOUD_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(f"GPTME_{name}", raising=False)
@@ -141,6 +142,27 @@ def test_gptme_cloud_key_is_not_a_sign_in(monkeypatch: pytest.MonkeyPatch) -> No
     text, _ = _message(monkeypatch, "gptme/m", _openai_401())
     assert "the GPTME_CLOUD_API_KEY environment variable" in text
     assert "gptme-auth" not in text
+
+
+def test_gptme_cloud_key_from_the_bare_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ``Config.get_env`` reads CLOUD_API_KEY for the GPTME_-prefixed name.
+    monkeypatch.setenv("CLOUD_API_KEY", SECRET)
+    monkeypatch.setattr("gptme.llm.llm_gptme._load_token", lambda: None)
+    text, _ = _message(monkeypatch, "gptme/m", _openai_401())
+    assert "the CLOUD_API_KEY environment variable" in text
+    assert "GPTME_GPTME_CLOUD_API_KEY" not in text
+
+
+def test_gptme_cloud_key_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = Config()
+    config.user.env["CLOUD_API_KEY"] = SECRET
+    set_config(config)
+    monkeypatch.setattr("gptme.llm.llm_gptme._load_token", lambda: None)
+    text, _ = _message(monkeypatch, "gptme/m", _openai_401())
+    assert "CLOUD_API_KEY in your gptme config" in text
+    assert "GPTME_CLOUD_API_KEY in your gptme config" not in text
 
 
 def test_gptme_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:

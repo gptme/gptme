@@ -34,10 +34,13 @@ def _env_key_source(config: "Config", env_var: str) -> str | None:
     value = config.get_env(env_var)
     if not value:
         return None
-    for name in (f"GPTME_{env_var}", env_var):
+    # Mirror ``Config.get_env``: ``GPTME_<KEY>`` and ``<KEY>`` are both env names,
+    # and the config file is always read under the bare key.
+    bare = env_var.removeprefix("GPTME_")
+    for name in (f"GPTME_{bare}", bare):
         if os.environ.get(name) == value:
             return f"the {name} environment variable"
-    return f"{env_var} in your gptme config"
+    return f"{bare} in your gptme config"
 
 
 def _uses_proxy_key(provider: str, error: BaseException) -> bool:
