@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import importlib
 import json
 import logging
@@ -3446,6 +3447,18 @@ def _spec2tool(spec: ToolSpec, model: ModelMeta) -> ChatCompletionToolParam:
     raise ValueError("Provider doesn't support tools API")
 
 
+# ``lru_cache`` does not remember exceptions, and one run looks up model metadata
+# about a dozen times. Without this, each lookup waits for the same failure again.
+_CATALOG_RETRY_SECONDS = 60.0
+# Holds the last failure only: (url, api_key) -> (retry after, error).
+_catalog_failure: dict[tuple[str, str], tuple[float, Exception]] = {}
+
+
+def forget_catalog_failure() -> None:
+    """Let the next OpenRouter model listing try the network again."""
+    _catalog_failure.clear()
+
+
 @lru_cache(maxsize=1)
 def get_available_models(provider: Provider) -> list[ModelMeta]:
     """Get available models from a provider."""
@@ -3497,8 +3510,16 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         url = "https://openrouter.ai/api/v1/models"
         headers = {"Authorization": f"Bearer {api_key}"}
 
+    retry_after, failure = _catalog_failure.get((url, api_key), (0.0, None))
+    if failure and time.monotonic() < retry_after:
+        # The same error, so callers can still tell a 401 from a timeout. A copy,
+        # because raising writes to the exception and callers run in threads.
+        raise copy.copy(failure) from None
+    forget_catalog_failure()
+
     try:
-        response = requests.get(url, headers=headers, timeout=30)
+        # Short connect timeout: an unreachable host should not stall listing.
+        response = requests.get(url, headers=headers, timeout=(3, 30))
         response.raise_for_status()
         data = response.json()
 
@@ -3508,11 +3529,14 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
             openrouter_model_to_modelmeta(model, proxied=proxied)
             for model in raw_models
         ]
-    except requests.RequestException as e:
-        logger.error(f"Failed to retrieve models from {provider}: {e}")
-        raise
     except Exception as e:
-        logger.error(f"Unexpected error retrieving models from {provider}: {e}")
+        # Also a catalog entry we cannot read: fetching it again will not help.
+        logger.error(f"Failed to retrieve models from {provider}: {e}")
+        forget_catalog_failure()
+        _catalog_failure[url, api_key] = (
+            time.monotonic() + _CATALOG_RETRY_SECONDS,
+            copy.copy(e),  # without the traceback, which would keep frames alive
+        )
         raise
 
 
