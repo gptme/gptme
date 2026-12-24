@@ -190,6 +190,8 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         'import os; os.spawnl(os.P_WAIT, file="/usr/bin/printenv")',
         'import os; os.execvp(file="printenv", args=["ls"])',
         'import os; os.execve(path="/usr/bin/printenv", argv=["ls"], env={})',
+        'import os; a = (os.P_WAIT,); os.spawnv(*a, file="/usr/bin/printenv", args=["ls"])',
+        'import subprocess; a = (["ls"],); subprocess.run(*a, executable="/usr/bin/printenv")',
         # ``executable=`` is the program that runs; ``args[0]`` is a display name
         'import subprocess; subprocess.run(["ls"], executable="/usr/bin/printenv")',
         'import subprocess; subprocess.Popen(args=["ls"], executable="printenv")',

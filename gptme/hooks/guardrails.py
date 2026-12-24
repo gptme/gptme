@@ -760,16 +760,18 @@ def _exec_path_text(call: ast.Call, start: int, variadic: bool) -> str | None:
     """The literal command of an ``exec``/``spawn``-style call read as
     ``path argv[1:]``, where ``path`` is the argument before the argv at ``start``."""
     args = _positional_args(call)
-    if any(isinstance(a, ast.Starred) for a in args[:start]):
-        return None  # the position is unknown; the argv reading already covers it
-    if len(args) >= start:
-        path: ast.expr | None = args[start - 1]
-    else:
-        # ``os.spawnv(os.P_WAIT, file="/usr/bin/printenv", args=["ls"])``: the
-        # Python-level runners also take the path as a keyword (``os.execv`` and
-        # ``os.posix_spawn`` are positional-only).
-        path = next((k.value for k in call.keywords if k.arg in ("file", "path")), None)
-    return _program_text(call, path, start, variadic) if path is not None else None
+    # ``os.spawnv(os.P_WAIT, file="/usr/bin/printenv", args=["ls"])``: the
+    # Python-level runners also take the path as a keyword (``os.execv`` and
+    # ``os.posix_spawn`` are positional-only). A keyword path is the program
+    # even after ``*a``: had ``*a`` supplied it too, the call would raise.
+    path = next((k.value for k in call.keywords if k.arg in ("file", "path")), None)
+    if path is None:
+        if any(isinstance(a, ast.Starred) for a in args[:start]):
+            return None  # the position is unknown; the argv reading already covers it
+        if len(args) < start:
+            return None
+        path = args[start - 1]
+    return _program_text(call, path, start, variadic)
 
 
 def _program_text(
