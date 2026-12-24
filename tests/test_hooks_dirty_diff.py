@@ -733,10 +733,10 @@ def test_hook_checks_a_clean_tree_once_per_conversation(
 
     calls: list[str] = []
     monkeypatch.setattr(
-        dirty_diff, "_get_dirty_summary", lambda ws: calls.append("summary")
+        dirty_diff, "_capture_dirty_summary", lambda ws: calls.append("summary")
     )
     monkeypatch.setattr(
-        dirty_diff, "_get_untracked", lambda ws: calls.append("untracked")
+        dirty_diff, "_capture_untracked", lambda ws: calls.append("untracked")
     )
     (git_repo / "file.txt").write_text("edited by gptme\n")
     assert _run([], None, manager) == []
@@ -746,3 +746,33 @@ def test_hook_checks_a_clean_tree_once_per_conversation(
     monkeypatch.undo()
     other = SimpleNamespace(workspace=git_repo, logdir=tmp_path / "other", log=[])
     assert "file.txt" in _run([], None, other)[0].content
+
+
+def test_hook_rechecks_after_a_failed_git_run(git_repo, tmp_path, monkeypatch):
+    """A timeout looks like a clean tree but proves nothing: the next turn asks
+    git again and reports the changes once it answers."""
+    from types import SimpleNamespace
+
+    from gptme.hooks import dirty_diff
+
+    (git_repo / "file.txt").write_text("changed\n")
+    manager = SimpleNamespace(workspace=git_repo, logdir=tmp_path / "conv", log=[])
+
+    real = dirty_diff._git_capture_bounded
+    monkeypatch.setattr(dirty_diff, "_git_capture_bounded", lambda *a, **k: None)
+    assert _run([], None, manager) == []
+
+    monkeypatch.setattr(dirty_diff, "_git_capture_bounded", real)
+    assert "file.txt" in _run([], None, manager)[0].content
+
+
+def test_hook_does_not_cache_a_dirty_tree(git_repo, tmp_path):
+    """A resumed conversation can drop the message the first call yielded; the
+    next turn must report the changes again, not trust a cached key."""
+    from types import SimpleNamespace
+
+    (git_repo / "file.txt").write_text("changed\n")
+    manager = SimpleNamespace(workspace=git_repo, logdir=tmp_path / "conv", log=[])
+
+    assert "file.txt" in _run([], None, manager)[0].content
+    assert "file.txt" in _run([], None, manager)[0].content

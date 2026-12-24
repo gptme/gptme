@@ -87,10 +87,12 @@ _UNTRUSTED_NOTE = (
 )
 
 
-# Conversations whose tree this process already checked. A clean tree leaves
+# Conversations whose tree this process confirmed clean. A clean tree leaves
 # no message to dedup on, so without this the git commands ran again on every
 # turn, and once gptme had edited a file a later turn reported its own edit as
-# uncommitted work. A conversation resumed in a new process is checked again.
+# uncommitted work. A dirty tree is deduplicated by its message in the log, and
+# a failed or timed-out git run is not a clean result, so neither is stored.
+# A conversation resumed in a new process is checked again.
 _checked_conversations: set[Path] = set()
 _checked_lock = threading.Lock()
 
@@ -434,6 +436,29 @@ def _redact_untracked_path(line: str) -> str:
     return json.dumps(redacted) if line.startswith('"') else redacted
 
 
+def _capture_untracked(workspace: Path) -> tuple[str, bool] | None:
+    """Raw ``git ls-files --others`` read; ``None`` when git failed."""
+    return _git_capture_bounded(
+        workspace,
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        max_lines=_MAX_UNTRACKED_PATHS + 1,
+    )
+
+
+def _untracked_from_capture(
+    result: tuple[str, bool] | None,
+) -> tuple[list[str], bool]:
+    if result is None:
+        return [], False
+    text, truncated = result
+    raw = [line for line in text.splitlines() if line.strip()]
+    more = truncated or len(raw) > _MAX_UNTRACKED_PATHS
+    paths = [_redact_untracked_path(line) for line in raw[:_MAX_UNTRACKED_PATHS]]
+    return paths, more
+
+
 def _get_untracked(workspace: Path) -> tuple[list[str], bool]:
     """Return untracked file paths (names only) for `workspace`.
 
@@ -444,25 +469,12 @@ def _get_untracked(workspace: Path) -> tuple[list[str], bool]:
     ``GITHUB_TOKEN=ghp_...`` is rewritten to ``GITHUB_TOKEN=[REDACTED]``, while
     a legitimate name like ``token=parser.py`` is left intact.
     """
-    result = _git_capture_bounded(
-        workspace,
-        "ls-files",
-        "--others",
-        "--exclude-standard",
-        max_lines=_MAX_UNTRACKED_PATHS + 1,
-    )
-    if result is None:
-        return [], False
-    text, truncated = result
-    raw = [line for line in text.splitlines() if line.strip()]
-    more = truncated or len(raw) > _MAX_UNTRACKED_PATHS
-    paths = [_redact_untracked_path(line) for line in raw[:_MAX_UNTRACKED_PATHS]]
-    return paths, more
+    return _untracked_from_capture(_capture_untracked(workspace))
 
 
-def _get_dirty_summary(workspace: Path) -> tuple[str, bool] | None:
-    """List tracked changes including files omitted from the patch preview."""
-    result = _git_capture_bounded(
+def _capture_dirty_summary(workspace: Path) -> tuple[str, bool] | None:
+    """Raw ``git diff --name-status`` read; ``None`` when git failed."""
+    return _git_capture_bounded(
         workspace,
         "diff",
         "--no-ext-diff",
@@ -473,6 +485,11 @@ def _get_dirty_summary(workspace: Path) -> tuple[str, bool] | None:
         "HEAD",
         max_chars=_MAX_SUMMARY_CHARS,
     )
+
+
+def _summary_from_capture(
+    result: tuple[str, bool] | None,
+) -> tuple[str, bool] | None:
     if result is None or not result[0].strip():
         return None
     text, truncated = result
@@ -486,6 +503,11 @@ def _get_dirty_summary(workspace: Path) -> tuple[str, bool] | None:
         lines.append(status + sep + _redact_untracked_path(path))
     summary = "\n".join(lines)
     return summary[:_MAX_SUMMARY_CHARS], truncated or len(summary) > _MAX_SUMMARY_CHARS
+
+
+def _get_dirty_summary(workspace: Path) -> tuple[str, bool] | None:
+    """List tracked changes including files omitted from the patch preview."""
+    return _summary_from_capture(_capture_dirty_summary(workspace))
 
 
 def inject_dirty_diff(
@@ -526,10 +548,22 @@ def inject_dirty_diff(
         workspace = Path(workspace)
         # The summary covers every tracked change, so without one there is no
         # patch to ask for. Each command takes most of a second in a large tree.
-        summary = _get_dirty_summary(workspace)
+        summary_capture = _capture_dirty_summary(workspace)
+        summary = _summary_from_capture(summary_capture)
         diff_result = _get_dirty_diff(workspace) if summary is not None else None
-        untracked, untracked_more = _get_untracked(workspace)
-        if key is not None:
+        untracked_capture = _capture_untracked(workspace)
+        untracked, untracked_more = _untracked_from_capture(untracked_capture)
+        # Remember only a *confirmed* clean tree. A git failure or timeout
+        # looks clean but is not, and a dirty result is deduplicated by its
+        # message in the log. Caching it here would also hide the changes when
+        # a resumed conversation drops the message this hook yields.
+        confirmed_clean = (
+            summary_capture is not None
+            and summary is None
+            and untracked_capture is not None
+            and not untracked
+        )
+        if key is not None and confirmed_clean:
             with _checked_lock:
                 _checked_conversations.add(key)
         if diff_result is None and summary is None and not untracked:
