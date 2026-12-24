@@ -1,4 +1,4 @@
-import { Clock, Folder, Loader2, Send, X } from 'lucide-react';
+import { Clock, File, Folder, Loader2, Send, X } from 'lucide-react';
 import type { FC } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -82,3 +82,33 @@ export const WorkspaceBadge: FC<{ workspace: string; onRemove: () => void }> = (
     </Badge>
   );
 };
+
+export const AttachedFileBadge: FC<{
+  name: string;
+  previewUrl?: string;
+  onRemove: () => void;
+  disabled?: boolean;
+}> = ({ name, previewUrl, onRemove, disabled }) => (
+  <Badge variant="secondary" className="flex items-center gap-1.5 pr-1">
+    <div className="flex items-center gap-1.5">
+      {previewUrl ? (
+        <img src={previewUrl} alt={name} className="h-6 w-6 rounded object-cover" />
+      ) : (
+        <File className="h-3 w-3" />
+      )}
+      <span className="max-w-[120px] truncate text-xs" title={name}>
+        {name}
+      </span>
+    </div>
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={onRemove}
+      className="h-4 w-4 p-0 hover:bg-destructive/20"
+      aria-label={`Remove file ${name}`}
+      disabled={disabled}
+    >
+      <X className="h-2.5 w-2.5" />
+    </Button>
+  </Badge>
+);

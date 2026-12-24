@@ -4,7 +4,6 @@ import {
   Bot,
   Clock,
   Paperclip,
-  File,
   ChevronDown,
   SlidersHorizontal,
   Bookmark,
@@ -14,7 +13,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PromptTextarea } from '@/components/PromptTextarea';
-import { SubmitButton, WorkspaceBadge } from '@/components/ChatInputControls';
+import { AttachedFileBadge, SubmitButton, WorkspaceBadge } from '@/components/ChatInputControls';
 import {
   useState,
   useEffect,
@@ -666,36 +665,6 @@ const QueuedMessageBadge: FC<{
     </Badge>
   );
 };
-
-const AttachedFileBadge: FC<{
-  name: string;
-  previewUrl?: string;
-  onRemove: () => void;
-  disabled?: boolean;
-}> = ({ name, previewUrl, onRemove, disabled }) => (
-  <Badge variant="secondary" className="flex items-center gap-1.5 pr-1">
-    <div className="flex items-center gap-1.5">
-      {previewUrl ? (
-        <img src={previewUrl} alt={name} className="h-6 w-6 rounded object-cover" />
-      ) : (
-        <File className="h-3 w-3" />
-      )}
-      <span className="max-w-[120px] truncate text-xs" title={name}>
-        {name}
-      </span>
-    </div>
-    <Button
-      variant="ghost"
-      size="sm"
-      onClick={onRemove}
-      className="h-4 w-4 p-0 hover:bg-destructive/20"
-      aria-label={`Remove file ${name}`}
-      disabled={disabled}
-    >
-      <X className="h-2.5 w-2.5" />
-    </Button>
-  </Badge>
-);
 
 export const ChatInput: FC<Props> = ({
   conversationId,
@@ -1490,6 +1459,22 @@ export const ChatInput: FC<Props> = ({
         void submitMessage('composer', 'queue');
         return true;
       }
+      // Enter in an empty composer never stops the turn: the Stop button and
+      // Escape do. With an approval card open, the keypress goes on to the
+      // card, which says "Press Enter to execute".
+      if (
+        e.key === 'Enter' &&
+        !e.shiftKey &&
+        !e.nativeEvent.isComposing &&
+        !editMode &&
+        isBusy &&
+        !message.trim() &&
+        attachedFiles.length === 0
+      ) {
+        // A held key must not send a message and then approve its first tool.
+        if (e.repeat || !conversation?.pendingTool) e.preventDefault();
+        return true;
+      }
       return false;
     }
     const handled = fileAutocomplete.handleKeyDown(e);
@@ -1750,6 +1735,7 @@ export const ChatInput: FC<Props> = ({
                   ref={textareaRef}
                   value={message}
                   data-testid={editMode ? 'edit-input' : 'chat-input'}
+                  data-chat-composer={editMode ? undefined : ''}
                   onValueChange={handleTextareaValueChange}
                   onSubmit={() => void submitMessage()}
                   onEscape={handleEscape}
