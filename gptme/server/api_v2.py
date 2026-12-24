@@ -3426,8 +3426,17 @@ def api_conversation_post(conversation_id: str):
                     "message": msg2dict(error_msg, log.workspace, log.logdir),
                 },
             )
+        from ..chat import _should_prompt_for_input  # fmt: skip
+
         return flask.jsonify(
-            {"status": "ok", "command": True, "responses": len(responses)}
+            {
+                "status": "ok",
+                "command": True,
+                "responses": len(responses),
+                # Same decision as the terminal: clients call /step only if the
+                # command left something for the model to answer.
+                "awaiting_reply": not _should_prompt_for_input(log.log),
+            }
         )
     finally:
         SessionManager.finish_command(conversation_id)

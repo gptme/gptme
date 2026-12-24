@@ -306,8 +306,8 @@ it('keeps a new-chat attachment draft locked until message persistence finishes'
   let finishPost!: () => void;
   const post = jest.spyOn(mockClient, 'sendMessage').mockImplementation(
     () =>
-      new Promise<void>((resolve) => {
-        finishPost = resolve;
+      new Promise<undefined>((resolve) => {
+        finishPost = () => resolve(undefined);
       })
   );
   const create = jest.spyOn(mockClient, 'createConversationWithPlaceholder');
@@ -344,7 +344,9 @@ it('does not send a canceled composer message after Stop and a fresh send', asyn
   let releaseFirst!: () => void;
   const post = jest
     .spyOn(mockClient, 'sendMessage')
-    .mockImplementationOnce(() => new Promise<void>((resolve) => (releaseFirst = resolve)))
+    .mockImplementationOnce(
+      () => new Promise<undefined>((resolve) => (releaseFirst = () => resolve(undefined)))
+    )
     .mockResolvedValue(undefined);
   const interrupt = jest.spyOn(mockClient, 'interruptGeneration').mockResolvedValue(undefined);
   render(<ExistingComposer />);

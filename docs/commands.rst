@@ -321,7 +321,7 @@ Browse and read the skills and lessons available in the current workspace.
    /skills read <name>         # Read a skill or lesson without invoking it
 
 The output of ``/skills``, ``/lesson``, ``/mcp`` and ``/compact`` stays in the
-conversation, but in the terminal the model does not reply to it. Your next
+conversation, but the model does not reply to it. Your next
 message can refer to it.
 
 /skill:<name>
