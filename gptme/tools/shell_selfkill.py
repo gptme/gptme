@@ -1181,7 +1181,9 @@ def _may_spell_kill(cmd: str) -> bool:
         # NUL marks a letter source. The source text stays: the braces may be
         # quoted, and then their letters are literal.
         marked = _LETTER_SOURCE_RE.sub(lambda m: "\0" + m[0], word)
-        return re.search("[k\0].*?[i\0].*?[l\0].*?[l\0]", marked, re.DOTALL) is not None
+        # One forward pass: a `.*?` regex backtracks badly on long words.
+        rest = iter(marked)
+        return all(any(c in (want, "\0") for c in rest) for want in "kill")
 
     i, word_start = 0, 0
     while i < len(cmd):

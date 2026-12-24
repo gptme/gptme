@@ -1,5 +1,6 @@
 """The typed ``jobs`` tool, the shell's legacy-control pointer and the self-kill guard (#6410)."""
 
+import time
 from unittest.mock import patch
 
 import pytest
@@ -795,6 +796,15 @@ def test_bulk_braces_that_cannot_spell_kill_run(bulk):
         # A `kill` in a `$(...)` of the same command keeps the size refusal: the
         # parser can misread braces in there (gptme/gptme#6922), so its text counts.
         assert "too many to check" in (find_self_kill(f"{bulk} $(kill 2)") or "")
+
+
+def test_kill_letter_search_is_linear_in_the_word():
+    """A backtracking regex took seconds on a long word that cannot spell kill."""
+    from gptme.tools.shell_selfkill import _may_spell_kill
+
+    start = time.perf_counter()
+    assert not _may_spell_kill("echo " + "k" * 1500 + "i" * 1500 + "{a,b}" * 13)
+    assert time.perf_counter() - start < 2
 
 
 def test_numeric_sequence_past_maxsize_keeps_protected_pids():
