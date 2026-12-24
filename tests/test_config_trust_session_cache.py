@@ -596,3 +596,39 @@ def test_unsaved_approval_yields_to_newer_denial_over_older_one(
 
     assert trust_mod.check_project_trust(project, ws, interactive=False) is False
     assert trust_mod.is_project_trusted(project, ws) is False
+
+
+@pytest.mark.parametrize("wipe", ["delete", "truncate"])
+def test_unsaved_approval_yields_to_a_wiped_trust_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wipe: str
+):
+    """Deleting or truncating project-trust.toml revokes an unsaved approval too.
+
+    Same reset a user does for saved approvals (see
+    ``test_external_db_delete_revokes_project_and_shell_trust``). The approval
+    is not in the db, so only the wipe itself can revoke it.
+    """
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo w"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo w", env={"K": "v"})
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    real_save = _refuse_approval_saves(monkeypatch)
+    # A db that already holds another workspace's entry, as on a real machine.
+    other = _write_project(tmp_path, "other", 'context_cmd = "echo o"\n')
+    db = trust_mod._load_db()
+    db.setdefault("workspaces", {})[trust_mod._workspace_key(other)] = {
+        "abc": {"approved": True, "at": "2026-12-23T00:00:00+00:00"}
+    }
+    real_save(db)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is True
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is True
+
+    if wipe == "delete":
+        trust_mod._trust_db_path().unlink()
+    else:
+        trust_mod._trust_db_path().write_text("", encoding="utf-8")
+
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+    assert trust_mod.is_project_trusted(project, ws) is False

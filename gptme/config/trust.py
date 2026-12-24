@@ -101,9 +101,11 @@ def _sync_session_decisions() -> tuple:
     what the user just refused.
 
     An approval that could not be saved also stays, unless the db now denies
-    it. It was never in the db, so no edit there can revoke it except an
-    explicit denial, and dropping it on any write (including this process's
-    own in-place denial) would withhold what the user approved mid-session.
+    it or has been emptied. It was never in the db, so an edit there can revoke
+    it only by an explicit denial or by wiping the db (deleting or truncating
+    the file is how a user resets trust). Dropping it on any other write,
+    including this process's own in-place denial, would withhold what the user
+    approved mid-session.
     """
     global _session_decisions_db_sig
     sig = _db_fingerprint()
@@ -113,10 +115,12 @@ def _sync_session_decisions() -> tuple:
             del _unsaved_approvals[k]
         if sig != _session_decisions_db_sig:
             db = _load_db() if _unsaved_approvals else {}
+            wiped = not db.get("workspaces")
             for key in [k for k, v in _session_decisions.items() if v]:
-                if key in _unsaved_approvals and _db_denial_at(db, key) in (
-                    None,
-                    _unsaved_approvals[key],
+                if (
+                    key in _unsaved_approvals
+                    and not wiped
+                    and _db_denial_at(db, key) in (None, _unsaved_approvals[key])
                 ):
                     continue
                 del _session_decisions[key]
