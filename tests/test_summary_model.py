@@ -29,6 +29,14 @@ def _configure(monkeypatch, summary: str | None) -> None:
     monkeypatch.setattr(get_config().user.models, "summary", summary)
 
 
+@pytest.fixture
+def no_model_fetch(monkeypatch) -> None:
+    """Resolve models that are not in the registry without asking OpenRouter."""
+    monkeypatch.setattr(
+        "gptme.llm.models.listing._get_models_for_provider", lambda *a, **kw: []
+    )
+
+
 def test_summary_resolution(monkeypatch) -> None:
     _configure(monkeypatch, None)
     assert get_summary_model_for("gemini") == "gemini/gemini-3.8-flash"
@@ -49,14 +57,18 @@ def test_summary_resolution(monkeypatch) -> None:
         "openrouter/cohere/north-mini-code:free@cohere",
     ],
 )
-def test_free_main_model_is_its_own_summary_model(monkeypatch, model: str) -> None:
+def test_free_main_model_is_its_own_summary_model(
+    monkeypatch, no_model_fetch, model: str
+) -> None:
     _configure(monkeypatch, None)
     assert get_summary_model_for(model) == model
     _configure(monkeypatch, "openai/gpt-5-mini")
     assert get_summary_model_for(model) == "openai/gpt-5-mini"
 
 
-def test_paid_openrouter_model_keeps_recommended_summary(monkeypatch) -> None:
+def test_paid_openrouter_model_keeps_recommended_summary(
+    monkeypatch, no_model_fetch
+) -> None:
     from gptme.llm.models.recommended import SUMMARY_MODELS
 
     _configure(monkeypatch, None)
@@ -68,7 +80,9 @@ def test_paid_openrouter_model_keeps_recommended_summary(monkeypatch) -> None:
     "outcome",
     [RuntimeError("402 no credits"), "<think>unfinished", "I cannot name this"],
 )
-def test_failed_naming_does_not_warn(monkeypatch, caplog, outcome) -> None:
+def test_failed_naming_does_not_warn(
+    monkeypatch, no_model_fetch, caplog, outcome
+) -> None:
     from gptme.util.auto_naming import auto_generate_display_name
 
     _configure(monkeypatch, None)
