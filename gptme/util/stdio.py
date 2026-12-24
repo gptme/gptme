@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import io
 import os
 import sys
@@ -13,16 +14,20 @@ def allow_unencodable_stdout() -> None:
 
     A redirected stdout on Windows uses the ANSI code page (often cp1252), so
     printing an emoji raises ``UnicodeEncodeError``. Python already escapes on
-    stderr; do the same on stdout. An explicit error handler, for example
-    ``PYTHONIOENCODING=cp1252:replace``, is kept.
+    stderr; do the same on stdout. Handlers that never raise on an emoji, for
+    example from ``PYTHONIOENCODING=cp1252:replace``, are kept.
     """
-    # Python's defaults: "surrogateescape" on Windows and in the C locale,
-    # otherwise "strict". Both raise on an emoji in cp1252.
-    if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.errors in (
-        "strict",
-        "surrogateescape",
+    stdout = sys.stdout
+    if not isinstance(stdout, io.TextIOWrapper):
+        return
+    # "surrogateescape" is Python's default on Windows, where it does not help
+    # with an emoji. It is also the default in the C.UTF-8 locale: keep it
+    # there, so undecodable file names are still written as their own bytes.
+    if stdout.errors == "strict" or (
+        stdout.errors == "surrogateescape"
+        and codecs.lookup(stdout.encoding).name != "utf-8"
     ):
-        sys.stdout.reconfigure(errors="backslashreplace")
+        stdout.reconfigure(errors="backslashreplace")
 
 
 def capture_stdio_transport() -> tuple[IO[bytes], IO[bytes]]:
