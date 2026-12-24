@@ -60,7 +60,7 @@ def test_redirected_log_leaves_the_reply_alone():
 
 
 def test_no_line_break_without_a_streamed_reply(capsys):
-    from gptme.util.reply_line import end_reply_line, reply_line_done, reply_wrote
+    from gptme.util.terminal import end_reply_line, reply_line_done, reply_wrote
 
     reply_line_done()
     end_reply_line(sys.stdout)
@@ -68,3 +68,28 @@ def test_no_line_break_without_a_streamed_reply(capsys):
     end_reply_line(sys.stdout)
 
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs pty")
+def test_log_on_another_terminal_leaves_the_reply_alone(monkeypatch):
+    import os
+
+    from gptme.util.terminal import end_reply_line, reply_line_done, reply_wrote
+
+    fds = [*os.openpty(), *os.openpty()]
+    try:
+        with (
+            os.fdopen(os.dup(fds[1]), "w") as out,
+            os.fdopen(os.dup(fds[1]), "w") as same,
+            os.fdopen(os.dup(fds[3]), "w") as other,
+        ):
+            monkeypatch.setattr(sys, "stdout", out)
+            reply_wrote("half")
+            end_reply_line(other)
+            out.write("|")
+            end_reply_line(same)
+            assert os.read(fds[0], 100) == b"|\r\n"
+    finally:
+        reply_line_done()
+        for fd in fds:
+            os.close(fd)

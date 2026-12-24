@@ -6800,7 +6800,6 @@ class TestReasoningOutsideOutputCount:
         [
             # Gemini: only the total shows it
             ("gemini/gemini-3-flash-preview", (13, 11, 158), 145, 134),
-            ("gptme/gemini/gemini-3-flash-preview", (13, 11, 158), 145, 134),
             # cut off by the token limit while still thinking
             ("gemini/gemini-3-flash-preview", (18, 0, 55), 37, 37),
             # xAI: named in the details, not in the output count

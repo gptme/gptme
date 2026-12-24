@@ -25,7 +25,7 @@ from ..message import (
 from ..telemetry import trace_function
 from ..tools import ToolSpec, ToolUse, get_tool_format
 from ..util import console
-from ..util.reply_line import reply_line_done, reply_wrote
+from ..util.terminal import reply_line_done, reply_wrote
 from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
 from .models import (
     MODELS,

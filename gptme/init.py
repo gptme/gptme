@@ -514,8 +514,8 @@ def _maybe_authenticate_gptme_interactively(
 class ReplyAwareRichHandler(RichHandler):
     """RichHandler that never starts a record in the middle of a streamed reply line."""
 
-    def emit(self, record):
-        from .util.reply_line import end_reply_line
+    def emit(self, record: logging.LogRecord) -> None:
+        from .util.terminal import end_reply_line
 
         end_reply_line(self.console.file)
         super().emit(record)
