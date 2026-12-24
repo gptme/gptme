@@ -185,3 +185,11 @@ def test_fork_copies_unread_siblings(logdir, tmp_path, monkeypatch):
     forked = tmp_path / "logs" / "copy"
     for rel in ("branches/dev.jsonl", "views/compacted-002.jsonl", "lossless.jsonl"):
         assert (forked / rel).read_text() == (logdir / rel).read_text()
+
+
+def test_changes_on_a_branch_do_not_parse_mains_archive(logdir):
+    manager = _load(logdir, "dev")
+    manager.append(_msg())
+    manager.insert_after(lambda m: m.content == "dev 1", _msg())
+    manager.revise(lambda m: m.content == "dev 2", "revised")
+    assert manager._main_lossless.nothing_to_write("main", logdir / "lossless.jsonl")

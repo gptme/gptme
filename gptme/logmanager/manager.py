@@ -2016,7 +2016,7 @@ class LogManager:
             self._branches[self.current_branch] = self._branches[
                 self.current_branch
             ].append(msg)
-            if self._lossless_log is not None and self.current_branch == "main":
+            if self.current_branch == "main" and self._lossless_log is not None:
                 self._lossless_log = self._lossless_log.append(msg)
             elif self.current_branch in self._branch_lossless_logs:
                 self._branch_lossless_logs[self.current_branch] = (
@@ -2029,7 +2029,7 @@ class LogManager:
             # Not on a view, append to current branch normally (no dual-write)
             self.log = self.log.append(msg)
             # Keep lossless snapshot current when on main (manual-compact path)
-            if self._lossless_log is not None and self.current_branch == "main":
+            if self.current_branch == "main" and self._lossless_log is not None:
                 self._lossless_log = self._lossless_log.append(msg)
             elif self.current_branch in self._branch_lossless_logs:
                 self._branch_lossless_logs[self.current_branch] = (
@@ -2505,7 +2505,7 @@ class LogManager:
         self._branches[branch] = inserted(self._branches[branch])
         if self.current_view is not None and self.current_view in self._views:
             self._views[self.current_view] = inserted(self._views[self.current_view])
-        if self._lossless_log is not None and branch == "main":
+        if branch == "main" and self._lossless_log is not None:
             self._lossless_log = inserted(self._lossless_log)
         if branch in self._branch_lossless_logs:
             self._branch_lossless_logs[branch] = inserted(
@@ -2572,7 +2572,7 @@ class LogManager:
         ]
         for name in views:
             self._views[name] = updated(self._views[name])
-        if self._lossless_log is not None and branch == "main":
+        if branch == "main" and self._lossless_log is not None:
             self._lossless_log = updated(self._lossless_log)
         if branch in self._branch_lossless_logs:
             self._branch_lossless_logs[branch] = updated(
