@@ -694,7 +694,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // first message from the welcome screen renders immediately without waiting.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    // A failed prefetch is not an error: rendering the view retries and reports it.
+    // Ignore a failed prefetch: rendering the view reports a chunk that cannot load.
     const prefetch = () => {
       loadConversationContent().catch(() => {});
     };
