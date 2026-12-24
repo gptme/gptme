@@ -289,13 +289,13 @@ def use_fresh_context() -> bool:
         enabled = true  # Opt-in (default: false)
 
     Backward compatibility:
-        - Checks GPTME_FRESH env var if [context] config not available
+        - Checks GPTME_FRESH env var if [context] enabled is not set
         - Defaults to False (opt-in) if neither is set
     """
     config = get_config()
 
     # Check new unified config first
-    if config.project and config.project.context:
+    if config.project and config.project.context.enabled is not None:
         return config.project.context.enabled
 
     # Backward compatibility: check GPTME_FRESH env var
