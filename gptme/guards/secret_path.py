@@ -262,17 +262,20 @@ def _parse_glob(pattern: str) -> list[_GlobElement]:
         elif part[0] == "[" and len(part) > 2:
             negated = part[1] in "!^"
             body = part[2:-1] if negated else part[1:-1]
+            # Secret names are ASCII, so a range is cut there; ``[a-\uffff]``
+            # would otherwise expand to 65k characters.
             chars = re.sub(
                 r"(.)-(.)",
-                lambda m: "".join(map(chr, range(ord(m[1]), ord(m[2]) + 1))),
+                lambda m: "".join(map(chr, range(ord(m[1]), min(ord(m[2]), 127) + 1))),
                 body,
                 flags=re.DOTALL,
             )
             # ``_is_secret_basename`` ignores case, so ``ID_RS[A]`` counts. A
             # negated class only excludes a letter if it excludes both cases.
             if negated:
+                excluded = set(chars)
                 chars = "".join(
-                    c for c in chars.lower() if {c, c.upper()} <= set(chars)
+                    c for c in excluded if {c.lower(), c.upper()} <= excluded
                 )
             elements.append((chars.lower(), negated))
         else:
