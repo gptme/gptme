@@ -102,6 +102,22 @@ def test_helper_loaded_by_conftest_runs_all(repo: Path) -> None:
     assert reasons == ["tests.thread_leak: loaded by tests/conftest.py, running all"]
 
 
+def test_helper_behind_a_helper_of_conftest_runs_all(repo: Path) -> None:
+    _write(repo, "tests/conftest.py", "from thread_leak import snapshot\n")
+    _write(repo, "tests/thread_leak.py", "from slow_budget import budget\n")
+    _write(repo, "tests/slow_budget.py")
+    selected, reasons = cat.select(["tests/slow_budget.py"], repo)
+    assert selected is None
+    assert "tests/conftest.py" in reasons[0]
+
+
+def test_data_file_counts_for_the_modules_that_name_it(repo: Path) -> None:
+    _write(repo, "gptme/pkg/a.py", 'PAGE = DIR / "page.html"\n')
+    selected, _ = cat.select(["gptme/pkg/static/page.html"], repo)
+    assert selected == ["tests/test_a.py", "tests/test_b.py"]
+    assert cat.select(["gptme/pkg/static/unknown.html"], repo)[0] is None
+
+
 def test_other_helper_selects_the_tests_that_import_it(repo: Path) -> None:
     _write(repo, "tests/streams.py")
     _write(repo, "tests/test_upload.py", "from streams import record\n")

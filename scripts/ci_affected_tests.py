@@ -7,7 +7,8 @@ test, so nothing reaches master without the whole suite (gptme/gptme#7033).
 A test file is selected when it is changed itself, imports a changed (or
 deleted) module, imports a module that imports one (two import hops), or names a
 changed module or file in its source (tests that load scripts, docs or workflows
-by path). Some changes reach every test (``conftest.py`` and the helpers it loads,
+by path). A changed data file inside ``gptme/`` counts as a change of the modules
+that name it. Some changes reach every test (``conftest.py`` and the helpers it loads,
 dependencies, the workflow): those print ``ALL`` instead of a list, and so does
 any failure, so a broken selection can only make a PR run more tests.
 
@@ -91,6 +92,24 @@ def helper_modules(paths: Iterable[str]) -> dict[str, str]:
         for p in paths
         if p.startswith("tests/") and p.count("/") == 1 and (mod := module_name(p))
     }
+
+
+def loading_conftest(
+    module: str, importers: Mapping[str, set[str]], helpers: set[str]
+) -> str | None:
+    """The conftest.py that loads this helper, directly or through other helpers."""
+    seen: set[str] = set()
+    queue = [module]
+    while queue:
+        mod = queue.pop()
+        if mod in seen or mod not in helpers:
+            continue
+        seen.add(mod)
+        for f in sorted(importers.get(mod, ())):
+            if f.rsplit("/", 1)[-1] in FULL_RUN_BASENAMES:
+                return f
+            queue.append(module_name(f) or "")
+    return None
 
 
 def imported_modules(
@@ -182,7 +201,21 @@ def select(
         if test in tests and test not in why:
             why[test] = reason
 
-    changed_mods = sorted({m for p in changed if (m := module_name(p))})
+    mods = {m for p in changed if (m := module_name(p))}
+    # Tests reach a template or data file through the modules that read it.
+    for path in changed:
+        if path.startswith("gptme/") and not path.endswith(".py"):
+            needles = names_for(path)
+            readers = {
+                m
+                for f in files
+                if f.startswith("gptme/") and any(n in sources[f] for n in needles)
+                if (m := module_name(f))
+            }
+            if not readers:
+                return None, [f"{path}: no module names it, running all"]
+            mods |= readers
+    changed_mods = sorted(mods)
     # Python runs a package's __init__.py for every import below the package, so a
     # changed one counts as imported there. Doing this for unchanged packages too
     # would add every user of gptme.tools.* to any module gptme/tools/__init__.py loads.
@@ -191,9 +224,8 @@ def select(
             below = [m for m in importers if m.startswith(f"{pkg}.")]
             importers[pkg].update(*(importers[m] for m in below))
     for mod in changed_mods:
-        for f in sorted(importers.get(mod, ())):
-            if mod in helpers.values() and f.rsplit("/", 1)[-1] in FULL_RUN_BASENAMES:
-                return None, [f"{mod}: loaded by {f}, running all"]
+        if conftest := loading_conftest(mod, importers, set(helpers.values())):
+            return None, [f"{mod}: loaded by {conftest}, running all"]
     for path in changed:
         pick(path, "changed")
     for mod in changed_mods:
