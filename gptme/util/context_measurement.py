@@ -16,7 +16,7 @@ _DIGEST_KEYS = (
     "call_id",
 )
 _NO_PROMPT_GEN = object()
-_MESSAGE_DIGEST_CACHE: WeakKeyDictionary[Message, tuple[object, bytes]] = (
+_MESSAGE_DIGEST_CACHE: WeakKeyDictionary[Message, tuple[tuple, bytes]] = (
     WeakKeyDictionary()
 )
 
@@ -25,7 +25,9 @@ def _message_digest_bytes(message: Message) -> bytes:
     """Serialize the digest-relevant fields of a message (plus NUL delimiter).
 
     Cached per frozen ``Message`` when ``files`` and ``file_hashes`` are empty
-    (the common case), validated against ``metadata["prompt_generation"]``.
+    (the common case). ``Message.__eq__``/``__hash__`` only cover role and
+    content, so distinct messages can share a cache slot: every other digested
+    field is stored in the entry's key and validated on lookup.
     """
     prompt_gen = (
         message.metadata["prompt_generation"]
@@ -33,9 +35,15 @@ def _message_digest_bytes(message: Message) -> bytes:
         else _NO_PROMPT_GEN
     )
     cacheable = not message.files and not message.file_hashes
+    cache_key = (
+        message.call_id,
+        message.ui_only,
+        message.ephemeral_ttl,
+        prompt_gen,
+    )
     if cacheable:
         cached = _MESSAGE_DIGEST_CACHE.get(message)
-        if cached is not None and cached[0] == prompt_gen:
+        if cached is not None and cached[0] == cache_key:
             return cached[1]
 
     fields = message.to_dict(keys=_DIGEST_KEYS)
@@ -43,7 +51,7 @@ def _message_digest_bytes(message: Message) -> bytes:
         fields["prompt_generation"] = prompt_gen
     payload = json.dumps(fields, sort_keys=True).encode() + b"\x00"
     if cacheable:
-        _MESSAGE_DIGEST_CACHE[message] = (prompt_gen, payload)
+        _MESSAGE_DIGEST_CACHE[message] = (cache_key, payload)
     return payload
 
 

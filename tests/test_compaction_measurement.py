@@ -568,6 +568,23 @@ def test_digest_cache_invalidates_on_prompt_generation_mutation():
     assert d2 == prefix_digests([msg])[-1]
 
 
+def test_digest_cache_not_shared_between_equal_messages_with_different_fields():
+    """Message.__eq__ covers only role/content; digest fields beyond that must not collide."""
+    from gptme.util.context_measurement import input_log_digest
+
+    base = Message("system", "ok", call_id="c1")
+    variants = [
+        base.replace(call_id="c2"),
+        base.replace(ui_only=True),
+        base.replace(ephemeral_ttl="5m"),
+    ]
+    d_base = input_log_digest([base])  # populate the cache while `base` is alive
+    for variant in variants:
+        assert variant == base  # same cache slot under __eq__/__hash__
+        assert input_log_digest([variant]) != d_base
+    assert input_log_digest([base]) == d_base
+
+
 def test_autocompact_hook_measures_context_tokens_once_when_none(monkeypatch, tmp_path):
     """autocompact_hook should not call measure_context_tokens twice when action == 'none'."""
     from types import SimpleNamespace
