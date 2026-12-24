@@ -439,6 +439,7 @@ class MemoryStore:
         return self._entries_from_roots([root], deduplicate=not has_policy)
 
     def get(self, name: str, scope: str | None = None) -> MemoryEntry | None:
+        """The first entry whose name, slug or file stem matches ``name``, or None."""
         wanted = {name, slugify(name)}
         for e in self.entries(scope=scope):
             if e.name in wanted or e.path is not None and e.path.stem in wanted:
