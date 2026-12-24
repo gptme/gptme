@@ -9,6 +9,7 @@ import importlib
 import logging
 import math
 import os
+import stat
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -91,6 +92,33 @@ def _resolve_workspace(path: Path) -> Path:
             return base.joinpath(*reversed(tail))
 
 
+_NO_FOLLOW = (
+    getattr(os, "O_BINARY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+)
+
+
+def _open_regular(path: Path, flags: int, mode: str):
+    """Open *path* only if it is a regular file, never through a symlink.
+
+    A FIFO would block the reader forever, and a link would let a chat's config
+    read (and on save copy) another file's settings and ``[env]`` secrets.
+    """
+    if path.is_symlink():  # O_NOFOLLOW is missing on Windows
+        raise OSError(f"Refusing symlinked chat file: {path}")
+    file = os.fdopen(os.open(path, flags | _NO_FOLLOW, 0o666), mode)
+    if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+        file.close()
+        raise OSError(f"Not a regular file: {path}")
+    return file
+
+
+def _read_chat_config(path: Path) -> str:
+    with _open_regular(path, os.O_RDONLY, "rb") as file:
+        return _read_config_text(path, file.read())
+
+
 try:
     fcntl: Any = importlib.import_module("fcntl")
 except ImportError:  # pragma: no cover - Windows
@@ -107,7 +135,7 @@ def chat_config_lock(logdir: Path):
     """Serialize config.toml read-modify-write operations for one chat."""
     lock_path = logdir / ".config.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as lock:
+    with _open_regular(lock_path, os.O_RDWR | os.O_CREAT, "r+b") as lock:
         if fcntl is not None:
             fcntl.flock(lock, fcntl.LOCK_EX)
         elif msvcrt is not None:  # pragma: no cover - Windows
@@ -554,7 +582,7 @@ class ChatConfig:
         conversation startup keeps the default isolated-workspace initialization.
         """
         chat_config_path = path / "config.toml"
-        if not chat_config_path.exists():
+        if not os.path.lexists(chat_config_path):
             # For new conversations without a saved config, use a
             # per-conversation workspace directory under the logdir.
             # This ensures server sessions get isolated workspaces
@@ -572,7 +600,7 @@ class ChatConfig:
         try:
             # `_read_config_text` decodes as UTF-8 per the TOML spec, with a
             # fallback for configs an older gptme wrote in the platform encoding.
-            text = _read_config_text(chat_config_path)
+            text = _read_chat_config(chat_config_path)
             if tomllib is not None:
                 config_data = tomllib.loads(text)
             else:
@@ -669,7 +697,7 @@ class ChatConfig:
             logger.warning(f"Failed to load chat config from {chat_config_path}: {e}")
             # Keep _logdir unset so save() cannot overwrite an unreadable config
             # with defaults. The workspace is still safe for read-only recovery.
-            return cls(workspace=path.resolve())
+            return cls(workspace=_resolve_workspace(path))
 
     @contextmanager
     def _workspace_transition(self) -> Iterator[None]:
@@ -846,8 +874,8 @@ class ChatConfig:
         # Load existing config as TOMLDocument to preserve formatting/comments.
         # Read first so an unreadable file raises before any replacement; the
         # tomlkit fallback must not overwrite content it could not see.
-        if chat_config_path.exists():
-            existing_text = _read_config_text(chat_config_path)
+        if os.path.lexists(chat_config_path):
+            existing_text = _read_chat_config(chat_config_path)
             try:
                 doc = tomlkit.loads(existing_text)
                 # Update document in-place, preserving formatting
@@ -1002,7 +1030,7 @@ class ChatConfig:
         indistinguishable from the default and a resume keeps the saved one.
         """
         # Check before from_logdir: it may create dirs but never writes config.toml.
-        is_new_conversation = not (logdir / "config.toml").exists()
+        is_new_conversation = not os.path.lexists(logdir / "config.toml")
 
         # Load existing config if it exists
         config = cls.from_logdir(logdir)

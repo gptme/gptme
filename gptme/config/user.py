@@ -216,7 +216,7 @@ class InvalidConfigError(ValueError, tomlkit.exceptions.TOMLKitError):
     """
 
 
-def _read_config_text(path: str | Path) -> str:
+def _read_config_text(path: str | Path, data: bytes | None = None) -> str:
     """Read a TOML config file as text.
 
     TOML is defined to be UTF-8, so that is what we decode as. But gptme wrote
@@ -243,7 +243,7 @@ def _read_config_text(path: str | Path) -> str:
     too, and the more damaging one: U+FFFD discards which byte it stood for, so
     only the backup can undo it.
     """
-    data = Path(path).read_bytes()
+    data = Path(path).read_bytes() if data is None else data
     # Windows editors may prepend a UTF-8 BOM; tomlkit rejects it as an empty key.
     data = data.removeprefix(b"\xef\xbb\xbf")
     try:

@@ -829,7 +829,7 @@ def test_fast_meta_cache_does_not_pin_failed_reads(
     (conv_dir / "config.toml").write_text('[chat]\nname = "Named"\n', encoding="utf-8")
     (conv_dir / "metadata.toml").write_text("starred = true\n", encoding="utf-8")
 
-    real_read_config = chat_mod._read_config_text
+    real_read_config = chat_mod._read_chat_config
     real_read_metadata = conversations_mod.read_metadata
     failing = {"config": True, "metadata": True}
 
@@ -843,7 +843,7 @@ def test_fast_meta_cache_does_not_pin_failed_reads(
             raise PermissionError("sharing violation")
         return real_read_metadata(logdir, **kwargs)
 
-    monkeypatch.setattr(chat_mod, "_read_config_text", flaky_config)
+    monkeypatch.setattr(chat_mod, "_read_chat_config", flaky_config)
     monkeypatch.setattr(conversations_mod, "read_metadata", flaky_metadata)
 
     conversations_mod._fast_meta_cached.cache_clear()

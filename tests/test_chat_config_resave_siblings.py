@@ -540,7 +540,7 @@ def test_save_aborts_when_existing_file_cannot_be_reread(logs, ws, monkeypatch):
     def unreadable(path):
         raise PermissionError(errno.EACCES, "Permission denied", str(path))
 
-    monkeypatch.setattr(chat_module, "_read_config_text", unreadable)
+    monkeypatch.setattr(chat_module, "_read_chat_config", unreadable)
     cfg.name = "renamed"
     with pytest.raises(PermissionError):
         cfg.save()
