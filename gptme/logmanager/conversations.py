@@ -154,16 +154,24 @@ def _short_tool_calls(content: str) -> str:
     """
     if "@" not in content:
         return content
-    from ..tools.base import find_json_end, toolcall_re
+    from ..tools.base import _codeblock_char_ranges, find_json_end, toolcall_re
 
+    fences = _codeblock_char_ranges(content)
     parts: list[str] = []
     pos = 0
     while match := toolcall_re.search(content, pos):
+        # A call inside a fenced block is an example, not a call: leave it alone.
+        block_end = next((e for s, e in fences if s <= match.start() < e), None)
+        if block_end is not None:
+            parts.append(content[pos:block_end])
+            pos = block_end
+            continue
         parts.append(content[pos : match.start()])
         json_start = match.start(3)
         json_end = find_json_end(content, json_start)
         args: Any = None
-        with suppress(json.JSONDecodeError):
+        # RecursionError: deeply nested text must not fail the whole listing.
+        with suppress(json.JSONDecodeError, RecursionError):
             args = json.loads(content[json_start:json_end])
         short = match.group(1)
         if isinstance(args, dict):

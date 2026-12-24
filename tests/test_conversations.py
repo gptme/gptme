@@ -181,6 +181,16 @@ def test_last_message_preview_empty_conversation(logs_dir):
             'Starting.\n@save(call_5): {"path": "b.py", "content": "pri',
             "Starting. save",
         ),
+        # An example inside a fenced block is not a call; the text after it stays.
+        (
+            'Try:\n```\n@save(c1): {"path": "a.py"\n```\nWhy does it hang?',
+            'Try: ``` @save(c1): {"path": "a.py" ``` Why does it hang?',
+        ),
+        # Deeply nested JSON must not raise out of the listing.
+        (
+            "@save(c): " + '{"a":' * 100000 + "1" + "}" * 100000,
+            "save",
+        ),
     ],
 )
 def test_last_message_preview_shortens_tool_calls(logs_dir, content, expected):
