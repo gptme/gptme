@@ -557,6 +557,11 @@ def setup_config_from_cli(
     # instructions for the previous model and tool format.
     config._cli_resume_model_changed = cli_model_changed if cli_resume_model else None
     if existing_chat_config is not None:
-        config._cli_resume_saved_format = existing_chat_config.tool_format
+        # The server leaves a defaulted format unsaved; name the one it used.
+        config._cli_resume_saved_format = (
+            existing_chat_config.tool_format
+            or _get_model_default_tool_format(existing_chat_config.model)
+            or "markdown"
+        )
     set_config(config)
     return config

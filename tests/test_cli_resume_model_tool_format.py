@@ -551,3 +551,21 @@ def test_unstamped_log_keeps_its_prompt_unless_the_format_changed(
         append_cli_resume_prompt(Manager(), model=new_model, tool_format=tool_format)
         assert calls == expected
         (logdir / "config.toml").unlink()
+
+
+@pytest.mark.parametrize(
+    ("saved_model", "used"),
+    [("mock/echo", "markdown"), (None, "markdown"), (OPENAI, "tool")],
+)
+def test_defaulted_saved_format_is_resolved_before_comparing(
+    tmp_path, saved_model, used
+):
+    # The server saves no tool format when it used the default. That is not a
+    # format change, so an unstamped prompt must not be replaced for it.
+    ws, logdir = tmp_path / "ws", tmp_path / "log"
+    ws.mkdir()
+    logdir.mkdir()
+    model_line = f'model = "{saved_model}"\n' if saved_model else ""
+    (logdir / "config.toml").write_text(f"[chat]\n{model_line}")
+    cfg = setup_config_from_cli(workspace=ws, logdir=logdir, model="mock/static")
+    assert cfg._cli_resume_saved_format == used
