@@ -707,6 +707,17 @@ describe('brackets that are not links', () => {
       expect(cells).toEqual(['![a', 'b', 'c', 'd']);
     });
 
+    it.each(['see [a](\n\nnext para', 'see ![a](\n\nnext para'])(
+      `keeps the paragraph break after an empty URL: %j (${how})`,
+      (markdown) => {
+        const paragraphs = [...parse(markdown, streaming).querySelectorAll('p')];
+        expect(paragraphs.map((p) => p.textContent?.trimEnd())).toEqual([
+          markdown.split('\n')[0],
+          'next para',
+        ]);
+      }
+    );
+
     it(`ends link text at a table cell (${how})`, () => {
       const div = parse('| [a | b |\n|---|---|\n| c[0] | d |\n', streaming);
       const cells = [...div.querySelectorAll('th, td')].map((c) => c.textContent?.trim());

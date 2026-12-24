@@ -1248,12 +1248,13 @@ export function parser_write(p, chunk) {
 				          ^
 				*/
           // A URL may start on the next line, but it never spans lines after that.
-          if ('\n' === char && p.url) {
-            const url = p.url;
+          if ('\n' === char && (p.url.trim() || p.url.includes('\n'))) {
+            const url = p.url.trimEnd();
             p.url = '';
             end_tokens_to_len(p, p.len - 1);
             p.text = '](' + url;
-            p.pending = char;
+            p.pending = url ? char : '\n';
+            if (!url) parser_write(p, char); // a blank line: both newlines count
           } else if (')' === char) {
             const type = p.token === LINK ? HREF : SRC;
             p.renderer.set_attr(p.renderer.data, type, p.url.trim());
