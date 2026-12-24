@@ -10,6 +10,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
+    from pathlib import Path
 
     import mcp.types as mcp_types
 
@@ -29,10 +30,11 @@ from ..util.ask_execute import execute_with_confirmation
 from ._mcp_project_scope import (
     _project_mcp_servers,
     live_client_reusable,
-    project_server_visible,
     publish_client,
+    publish_lock,
     record_project_mcp_server,
     registry_client,
+    withdraw_client,
 )
 from ._mcp_results import _bound_mcp_result, _source_descriptor
 from .base import (
@@ -172,19 +174,17 @@ def _get_mcp_client(server_name: str, *, session: bool = False) -> MCPClient | N
     config (for example after trust revocation or from another workspace).
     """
     if session:
-        if server_name in _mcp_clients:
-            if not project_server_visible(server_name, dynamic=False):
-                return None
-            return _mcp_clients[server_name]
         from ..mcp.imports import load_workspace  # lazy: gptme.mcp imports the SDK
 
-        if load_workspace.refuse(server_name):
-            return None
-        if server_name in _dynamic_servers:
-            if not project_server_visible(server_name, dynamic=True):
-                return None
-            return _dynamic_servers[server_name]
-        return None
+        # One lock around choosing the registry, the owner check and the lookup:
+        # another workspace may publish the same name in between.
+        with publish_lock:
+            clients = _mcp_clients
+            if server_name not in clients:
+                if load_workspace.refuse(server_name):
+                    return None
+                clients = _dynamic_servers
+            return registry_client(clients, server_name, _mcp_clients, _dynamic_servers)
     return _mcp_clients.get(server_name) or _dynamic_servers.get(server_name)
 
 
@@ -1214,15 +1214,13 @@ def load_mcp_server(
     set_config(config)
 
     client: MCPClient | None = None
+    owners: tuple[Path | None, Path | None] = (None, None)
+    project_dir = imported.project_dir if imported is not None else None
     try:
         from ..mcp.client import MCPClient
 
         # Create client and connect
-        client = (
-            MCPClient(config=config, cwd=imported.project_dir)
-            if imported is not None and imported.project_dir is not None
-            else MCPClient(config=config)
-        )
+        client = MCPClient(config=config, cwd=project_dir)
         tools, session = client.connect(name)
 
         # Build ToolSpecs BEFORE publishing the client: a spec-building error
@@ -1235,11 +1233,10 @@ def load_mcp_server(
         # Publish the client, then register the specs everywhere tools are
         # discovered: the available-tools cache (prompt/listing) and the
         # context-local loaded set (get_tools()/get_tool() selection+execution).
-        load_workspace.record(name)
-        _dynamic_servers[name] = client
-        record_project_mcp_server(
-            config, name, layer, imported.project_dir if imported is not None else None
-        )
+        with publish_lock:
+            load_workspace.record(name)
+            _dynamic_servers[name] = client
+            owners = record_project_mcp_server(config, name, layer, project_dir)
         if from_import:
             # Only after a successful connect: a failed load rolls the entry
             # back, and the name must not stay marked for a later definition.
@@ -1296,7 +1293,7 @@ def load_mcp_server(
     except Exception as e:
         # Roll back everything the attempt may have published
         if client is not None:
-            _dynamic_servers.pop(name, None)
+            withdraw_client(_dynamic_servers, name, client, owners)
             try:
                 client.close()
             except Exception:
@@ -1406,8 +1403,10 @@ def _detach_mcp_server(name: str) -> MCPClient | None:
 
     # Detach before closing: transport shutdown can block, and must not hold
     # the process-wide registry lock or prevent another server's unload.
-    client = registry.pop(name)
-    _project_mcp_servers.pop(name, None)
+    # A lookup must not see the client without its owner: unowned is visible to all.
+    with publish_lock:
+        client = registry.pop(name)
+        _project_mcp_servers.pop(name, None)
 
     # Remove this server's ToolSpecs from the available-tools cache
     from gptme.tools import remove_from_tools_cache  # lazy import avoids circular
@@ -1727,9 +1726,9 @@ def list_mcp_roots(server_name: str | None = None) -> str:
         return "\n".join(output)
     # List roots for all loaded servers
     all_clients = {
-        n: c
-        for n, c in {**_mcp_clients, **_dynamic_servers}.items()
-        if _get_mcp_client(n, session=True)
+        n: client
+        for n in {**_mcp_clients, **_dynamic_servers}
+        if (client := _get_mcp_client(n, session=True))
     }
     if not all_clients:
         return "No MCP servers loaded."
@@ -1984,9 +1983,9 @@ def get_mcp_elicitation_status(server_name: str | None = None) -> str:
         return f"Elicitation for '{server_name}': {status}"
     # Show status for this workspace's loaded servers
     all_clients = {
-        n: c
-        for n, c in {**_mcp_clients, **_dynamic_servers}.items()
-        if _get_mcp_client(n, session=True)
+        n: client
+        for n in {**_mcp_clients, **_dynamic_servers}
+        if (client := _get_mcp_client(n, session=True))
     }
     if not all_clients:
         return "No MCP servers loaded."
