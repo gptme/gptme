@@ -151,7 +151,8 @@ def create_workspace_from_template(
         fork_command: Allowlisted relative script under ./scripts/ (default
             callers pass DEFAULT_FORK_SCRIPT). The legacy
             ``./scripts/fork.sh {path} {name}`` form is accepted; other extra
-            tokens are rejected. Arbitrary commands are rejected. None skips
+            tokens are rejected. Arbitrary commands are rejected. The script
+            gets a destination that exists and is empty. None skips
             the fork script and falls back to in-process template string
             replacement.
         project_config: Optional ProjectConfig to merge with template config
