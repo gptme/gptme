@@ -21,6 +21,7 @@ screenshot_*
 # Build scripts
 scripts
 !scripts/computer_home
+!scripts/github_bot.py
 .github
 
 # Build/test/coverage/docs/prof directories

@@ -112,7 +112,7 @@ Blast radius
 
 Your laptop is a high-stakes place for an unsupervised agent: it holds SSH keys,
 cloud credentials, password managers, logged-in browser sessions, and personal
-files. A dedicated environment, such as a container or VM holding only the
+files. A dedicated environment, such as a :doc:`container <docker>` or VM holding only the
 repositories, tools, and scoped credentials the agent needs, can be let loose far
 more safely. gptme's own autonomous agents, like `Bob <https://github.com/TimeToBuildBob>`__
 (an autonomous agent that helps develop gptme; see :doc:`agents`), run this way: in their own

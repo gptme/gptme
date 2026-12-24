@@ -55,10 +55,15 @@ However, we recommend running it in Docker to improve isolation and reproducibil
 .. code-block:: bash
 
     make build-docker
-    docker run \
+    mkdir -p eval_results
+    docker run --rm \
+        --user "$(id -u):$(id -g)" -e HOME=/tmp \
         -e "ANTHROPIC_API_KEY=<your api key>" \
-        -v $(pwd)/eval_results:/app/eval_results \
+        -v "$(pwd)/eval_results:/app/eval_results" \
         gptme-eval hello --model anthropic/claude-sonnet-4-6
+
+Create ``eval_results`` first: if Docker creates it, it belongs to root and the
+results can't be saved after the run.
 
 Policy-governed sandboxes
 -------------------------
