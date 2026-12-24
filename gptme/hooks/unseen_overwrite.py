@@ -27,6 +27,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The shell tool's result starts by repeating the command, inline or fenced.
+_COMMAND_ECHO = re.compile(
+    r"\ARan (?:allowlisted )?command:(?: `[^\n]*`|\n(`{3,})[^\n]*\n.*?\n\1)", re.DOTALL
+)
+
 
 def register() -> None:
     register_hook(
@@ -41,7 +46,7 @@ def _mentions(messages: "list[Message]", name: str) -> bool:
     """Whether ``messages`` name or attach a file called ``name``."""
     pattern = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-])")
     return any(
-        pattern.search(msg.content)
+        pattern.search(_COMMAND_ECHO.sub("", msg.content))
         or any(PurePath(str(f)).name == name for f in msg.files)
         for msg in messages
     )

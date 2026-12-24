@@ -56,6 +56,18 @@ def test_the_models_own_words_are_not_a_mention(existing):
     assert denials([Message("user", "fix pages.py"), plan, result, CALL])
 
 
+@pytest.mark.parametrize(
+    "echo",
+    [
+        "Ran command: `git add pages.py test_pages.py`\nNo output",
+        "Ran allowlisted command: `ls test_pages.py.bak`",
+        "Ran command:\n```bash\nmkdir tmp\necho hi > tmp/test_pages.py\n```\nNo output",
+    ],
+)
+def test_the_commands_echo_is_not_a_mention(existing, echo):
+    assert denials([Message("user", "fix pages.py"), Message("system", echo), CALL])
+
+
 def test_save_after_another_tool_in_the_same_reply(existing):
     """The server appends the first tool's result before it runs the next one."""
     reply = Message("assistant", f"```shell\nls docs\n```\n{CALL.content}")
