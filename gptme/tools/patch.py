@@ -246,13 +246,23 @@ class Patch:
             original = self.original
         original_lines = original.splitlines(keepends=True)
         content_lines = content.splitlines(keepends=True)
+        # ORIGINAL usually has no line end after its last line, but the file's
+        # line has one if more text follows. Leave it out of the match then, so
+        # that it neither prevents the match nor gets replaced.
+        ends_mid_line = original_lines[-1:] == original.splitlines()[-1:]
+
+        def window_at(i: int) -> list[str]:
+            window = content_lines[i : i + len(original_lines)]
+            if ends_mid_line and window:
+                window[-1] = window[-1].splitlines()[0]
+            return window
 
         # Slide a window through content looking for matches
-        matches = []
-        for i in range(len(content_lines) - len(original_lines) + 1):
-            window = content_lines[i : i + len(original_lines)]
-            if self._lines_match_relaxed(window, original_lines):
-                matches.append(i)
+        matches = [
+            i
+            for i in range(len(content_lines) - len(original_lines) + 1)
+            if self._lines_match_relaxed(window_at(i), original_lines)
+        ]
 
         if len(matches) == 0:
             return None
@@ -266,9 +276,7 @@ class Patch:
         # Only calculate character offsets for the unique matching window.
         i = matches[0]
         start = sum(len(line) for line in content_lines[:i])
-        end = start + sum(
-            len(line) for line in content_lines[i : i + len(original_lines)]
-        )
+        end = start + sum(len(line) for line in window_at(i))
         return start, end
 
     def _lines_match_relaxed(
