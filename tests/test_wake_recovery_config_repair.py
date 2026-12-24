@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from gptme.config import ChatConfig
 from gptme.logmanager import LogManager
 from gptme.message import Message
+from gptme.server import auth as server_auth
 from gptme.server.api_v2 import v2_api
 from gptme.server.session_models import SessionManager, _config_toml_stat
 from gptme.server.session_step import _run_peer_wake_check
@@ -50,6 +51,9 @@ def env_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     logs_dir.mkdir()
     monkeypatch.setenv("GPTME_LOGS_HOME", str(logs_dir))
     monkeypatch.setenv("GPTME_SERVER_TOKEN", "test-token")
+    # get_server_token() caches the first token it sees in a module global, so
+    # an earlier test on the same worker would otherwise decide the token here.
+    monkeypatch.setattr(server_auth, "_server_token", None)
     while not _subagent_completion_queue.empty():
         _subagent_completion_queue.get_nowait()
     while not _shell_completion_queue.empty():
