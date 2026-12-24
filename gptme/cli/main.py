@@ -972,7 +972,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "allow_hosts",
     default=None,
     envvar="GPTME_ALLOW_HOSTS",
-    help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. Wildcard subdomains supported.",
+    help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. An empty value blocks every host. Wildcard subdomains supported.",
 )
 @persist_option
 def main(
@@ -1511,14 +1511,13 @@ def main(
     # is startup-benchmarked.
     from ..tools._url_safety import parse_allow_hosts
 
-    # Parse allow_hosts: comma-separated string → list[str] or None.
-    # Empty string is a deliberate empty allowlist (block all hosts), not
-    # "unrestricted" -- parse_allow_hosts preserves that distinction.
-    # Invalid entries (e.g. a bare '*') surface as a click usage error,
-    # not a traceback.
+    # "" is a deliberate empty allowlist (block all), None is unrestricted. click
+    # reports an empty GPTME_ALLOW_HOSTS as unset, so recover that case here.
+    if allow_hosts is None and os.environ.get("GPTME_ALLOW_HOSTS") == "":
+        allow_hosts = ""
     try:
         allow_hosts_list = parse_allow_hosts(allow_hosts)
-    except ValueError as e:
+    except ValueError as e:  # e.g. a bare '*': a usage error, not a traceback
         raise click.UsageError(str(e)) from e
 
     # Setup complete configuration from CLI arguments and workspace
