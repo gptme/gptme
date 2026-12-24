@@ -347,6 +347,8 @@ class Converter(ABC):
     name: ClassVar[str] = "base"
     # Supported (source_mime_prefix, target_ext) pairs
     supported: ClassVar[list[tuple[str, str]]] = []
+    # What to install when `is_available` is false, for the error message
+    requires: ClassVar[str] = ""
 
     @abstractmethod
     def is_available(self, avail: ToolAvailability) -> bool: ...
@@ -441,6 +443,7 @@ class PDFToImageConverter(Converter):
     """PDF first page → one raster image (PNG/JPEG) via pdftoppm or ImageMagick."""
 
     name = "pdf-to-image"
+    requires = "Poppler (`pdftoppm`) or ImageMagick"
     supported = [
         ("application/pdf", "png"),
         ("application/pdf", "jpg"),
@@ -583,6 +586,7 @@ class ImageConverter(Converter):
     """Image ↔ image format conversion via FFmpeg (primary) or ImageMagick."""
 
     name = "image"
+    requires = "FFmpeg or ImageMagick"
     supported = [
         ("image/", "png"),
         ("image/", "jpg"),
@@ -787,6 +791,7 @@ class PDFToTextConverter(Converter):
     """PDF → plain text via pypdf or pdftotext (Poppler)."""
 
     name = "pdf-to-text"
+    requires = "the `pypdf` Python package or Poppler (`pdftotext`)"
     supported = [
         ("application/pdf", "txt"),
         ("application/pdf", "text"),
@@ -919,6 +924,7 @@ class DocumentToTextConverter(Converter):
     """DOCX/ODT/etc. → plain text or markdown via python-docx or LibreOffice."""
 
     name = "document-to-text"
+    requires = "the `python-docx` Python package or LibreOffice"
     supported = [
         ("application/vnd.openxmlformats-officedocument.wordprocessingml", "txt"),
         ("application/vnd.openxmlformats-officedocument.wordprocessingml", "md"),
@@ -1105,6 +1111,7 @@ class VideoThumbnailConverter(Converter):
     """Video → JPEG thumbnail via FFmpeg."""
 
     name = "video-thumbnail"
+    requires = "FFmpeg"
     supported = [
         ("video/", "jpg"),
         ("video/", "jpeg"),
@@ -1185,8 +1192,8 @@ _CONVERTERS: list[Converter] = [
 ]
 
 
-def _detect_mime(path: Path) -> str:
-    """Detect MIME type via python-magic or mimetypes fallback."""
+def _content_mime(path: Path) -> str | None:
+    """MIME type from the content; None without a working python-magic."""
     if get_availability().python_magic:
         try:
             import magic
@@ -1194,6 +1201,13 @@ def _detect_mime(path: Path) -> str:
             return magic.from_file(str(path), mime=True) or ""
         except Exception:
             pass
+    return None
+
+
+def _detect_mime(path: Path) -> str:
+    """Detect MIME type via python-magic or mimetypes fallback."""
+    if (content_mime := _content_mime(path)) is not None:
+        return content_mime
     mime, _ = mimetypes.guess_type(str(path))
     return mime or "application/octet-stream"
 
@@ -1211,6 +1225,32 @@ def find_converter(
         if conv.can_handle(src_mime, dest_ext) and conv.is_available(avail):
             return conv
     return None
+
+
+def _no_converter_error(src: Path, src_mime: str, dest_ext: str) -> str:
+    """Say why nothing can do this conversion, and what would."""
+    ext = dest_ext.lower()
+    prefix = f"No converter found for {src_mime} → {dest_ext}."
+    needed = [conv.requires for conv in _CONVERTERS if conv.can_handle(src_mime, ext)]
+    if DocumentToTextConverter.requires in needed and not (
+        "wordprocessingml" in src_mime and src.suffix.lower() == ".docx"
+    ):
+        needed = ["LibreOffice"]  # python-docx is used for .docx files only
+    if needed:
+        return f"{prefix} Install {' or '.join(needed)}."
+    text_exts = ("txt", "text", "md", "csv", "tsv", "json", "html", "docx", "xlsx")
+    if src_mime.startswith("image/") and ext in text_exts:
+        return (
+            f"{prefix} convert does no OCR, so it cannot read text from a picture: "
+            "look at it with `view_image` (vision tool) instead."
+        )
+    if not src.suffix and _content_mime(src) is None:
+        return (
+            f"{prefix} The type of {src.name} is unknown. Give it its usual file "
+            "extension; to detect types without one, `python-magic` and libmagic "
+            "must be installed."
+        )
+    return f"{prefix} This conversion is not supported."
 
 
 def _is_same_existing_file(src: Path, dest: Path) -> bool:
@@ -1255,10 +1295,7 @@ def convert_file(
             success=False,
             output_path=None,
             converter_used="none",
-            error=(
-                f"No converter found for {src_mime} → {dest_ext}. "
-                f"Run `gptme-convert check-tools` to see available converters."
-            ),
+            error=_no_converter_error(src, src_mime, dest_ext),
         )
 
     if _is_same_existing_file(src, dest):
@@ -1377,7 +1414,8 @@ tool = ToolSpec(
     instructions=(
         "Convert files offline: render PDFs as images, extract document text, "
         "make video thumbnails, or reformat images. Falls back to available "
-        "converters.\n\n"
+        "converters. It does no OCR: to read text from a picture, use "
+        "`view_image`.\n\n"
         "The `output_path` extension selects the format (e.g. `.png`, `.jpg`, "
         "`.txt`, `.md`). Use `quality` low/medium/high where supported. "
         "For each new conversion, first pass `dry_run` = true to inspect "
