@@ -110,11 +110,9 @@ def test_env_takes_precedence_over_project_spool_quota():
 @pytest.mark.parametrize("bad", [0, -5, "128", 1.5, True])
 def test_invalid_project_spool_quota_falls_back_to_default(bad):
     """Zero, negative, string, float or bool quotas must not reach the reader."""
-    from types import SimpleNamespace
+    from gptme.config.models import ProjectConfig, ShellConfig
 
-    from gptme.config.models import ProjectConfig
-
-    project_cfg = ProjectConfig(shell=SimpleNamespace(spool_quota_mb=bad))  # type: ignore[arg-type]
+    project_cfg = ProjectConfig(shell=ShellConfig(spool_quota_mb=bad))
     mock_cfg = MagicMock()
     mock_cfg.get_env.return_value = None
     mock_cfg.project = project_cfg

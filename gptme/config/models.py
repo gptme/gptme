@@ -872,17 +872,6 @@ class ShellConfig:
     overrides continue to work unchanged.
     """
 
-    def __post_init__(self) -> None:
-        if (
-            isinstance(self.spool_quota_mb, bool)
-            or not isinstance(self.spool_quota_mb, int)
-            or self.spool_quota_mb <= 0
-        ):
-            raise ValueError(
-                "shell.spool_quota_mb must be a positive integer, "
-                f"got {self.spool_quota_mb!r}"
-            )
-
 
 @dataclass
 class SubagentConfig:
@@ -911,34 +900,6 @@ class SubagentConfig:
     warning. Explicit ``complete`` never waits. Resolution order:
     ``GPTME_SUBAGENT_DRAIN_TIMEOUT`` env var > this field > ``0``.
     """
-
-    def __post_init__(self) -> None:
-        if self.max_concurrent is not None and (
-            isinstance(self.max_concurrent, bool)
-            or not isinstance(self.max_concurrent, int)
-            or self.max_concurrent < 1
-        ):
-            raise ValueError(
-                "subagent.max_concurrent must be a positive integer, "
-                f"got {self.max_concurrent!r}"
-            )
-        if self.drain_timeout is not None:
-            if isinstance(self.drain_timeout, bool) or not isinstance(
-                self.drain_timeout, (int, float)
-            ):
-                raise ValueError(
-                    "subagent.drain_timeout must be a non-negative finite number, "
-                    f"got {type(self.drain_timeout).__name__}"
-                )
-            try:
-                finite = math.isfinite(self.drain_timeout)
-            except OverflowError:
-                finite = False
-            if not finite or self.drain_timeout < 0:
-                raise ValueError(
-                    "subagent.drain_timeout must be a non-negative finite number, "
-                    f"got {self.drain_timeout!r}"
-                )
 
 
 # Raw project-config keys (top level, or inside a [prompt] table) and the
@@ -1318,11 +1279,9 @@ class ProjectConfig:
 
         # Convert to dict and remove None values (including in nested dicts), using custom dict factory to handle Path objects
         def remove_none_values(d):
-            if isinstance(d, dict):
-                return {k: remove_none_values(v) for k, v in d.items() if v is not None}
-            if isinstance(d, list):
-                return [remove_none_values(v) for v in d if v is not None]
-            return d
+            if not isinstance(d, dict):
+                return d
+            return {k: remove_none_values(v) for k, v in d.items() if v is not None}
 
         config_dict = remove_none_values(
             {
