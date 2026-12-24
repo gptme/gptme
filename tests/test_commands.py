@@ -572,8 +572,8 @@ class TestExecuteCmd:
 
     def test_rename_keeps_every_word(self, mock_manager):
         with patch("gptme.commands.session._rename") as rename:
-            execute_cmd(Message("user", "/rename my long day"), mock_manager)
-        rename.assert_called_once_with(mock_manager, "my long day")
+            execute_cmd(Message("user", "/rename my long  day"), mock_manager)
+        rename.assert_called_once_with(mock_manager, "my long  day")
 
 
 # ── Built-in Commands Smoke Tests ──
