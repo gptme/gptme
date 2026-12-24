@@ -164,12 +164,13 @@ def test_prompt_tools_no_model_includes_examples():
     assert "### Examples" in prompt_no_model
 
 
-def test_prompt_tools_renders_the_same_without_loaded_tools():
+def test_prompt_tools_renders_the_same_without_loaded_tools(monkeypatch):
     """A server request thread builds the prompt with no tools loaded.
 
     Native examples used to lose their arguments there (`@shell: {}`), and
     `{% if tools: X %}` sections were kept whether or not X was described.
     """
+    monkeypatch.setattr("gptme.tools.python.registered_functions", {})
     clear_tools()
     tools = init_tools(allowlist=["shell", "save", "patch", "ipython", "vision"])
     loaded = next(prompt_tools(tools, "tool")).content
