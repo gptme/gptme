@@ -1757,9 +1757,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-amber-500" />
               <span className="min-w-0 break-words">
                 Model request failed:{' '}
-                {generationRetry.reason.replace(/[.?!]?$/, (end) => end || '.')} Retrying after a{' '}
-                {Math.ceil(generationRetry.delay)}s wait (attempt {generationRetry.attempt + 1} of{' '}
-                {generationRetry.maxAttempts}).
+                {generationRetry.reason.replace(/[.?!]?$/, (end) => end || '.')} Retrying (attempt{' '}
+                {generationRetry.attempt + 1} of {generationRetry.maxAttempts}, pause{' '}
+                {Math.ceil(generationRetry.delay)}s).
               </span>
             </div>
           )}
