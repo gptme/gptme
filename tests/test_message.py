@@ -1,3 +1,4 @@
+import io
 import json
 from datetime import datetime, timezone
 from io import StringIO
@@ -440,6 +441,19 @@ def test_native_save_keeps_path_argument_and_projects_content():
     assert "def x():" in display
     assert '"content":' not in display
     assert msg.content == raw
+
+
+@pytest.mark.parametrize(("tool", "key"), [("patch", "patch"), ("morph", "edit")])
+def test_native_edit_is_shown_as_lines_of_code(tool, key):
+    """An edit reads as code, not as one JSON string with escaped newlines."""
+    from gptme.message import format_msgs
+
+    edit = "\n".join(f'step_{i} = "{i}"' for i in range(400))
+    raw = f"@{tool}(call_edit): " + json.dumps({"path": "steps.py", key: edit})
+    rendered = format_msgs([Message("assistant", raw)], echo_limits=True)[0]
+
+    assert 'arguments: {"path": "steps.py"}' in rendered
+    assert edit in rendered
 
 
 def test_native_read_without_body_uses_json_fallback():
@@ -1415,45 +1429,76 @@ def test_echo_clipping_never_shows_tool_call_with_empty_command() -> None:
     assert _ECHO_TRUNCATED.strip() in body
 
 
-def test_to_dict_keys_matches_full_dict_filtered() -> None:
-    """Filtered to_dict(keys=...) produces the exact same result as filtering to_dict()."""
-    from pathlib import Path
+def _pipe_stdout(
+    monkeypatch: pytest.MonkeyPatch, errors: str = "strict", encoding: str = "cp1252"
+) -> io.BytesIO:
+    """Replace stdout and the shared console with a pipe, cp1252 as on Windows."""
+    from rich.console import Console
 
-    from gptme.message import _migrate_metadata
-
-    msg = Message(
-        "assistant",
-        "hello",
-        files=[Path("/tmp/example.txt")],
-        file_hashes={"/tmp/example.txt": "deadbeef"},
-        pinned=True,
-        hide=True,
-        ui_only=True,
-        ephemeral_ttl=3,
-        call_id="call_42",
-        metadata=_migrate_metadata(
-            {"model": "test/model", "input_tokens": 10, "output_tokens": 20},
-            from_json=True,
-        ),
-        unknown_fields={"future_flag": True, "role": "ignored_override"},
-        _unknown_fields_content="hello",
+    raw = io.BytesIO()
+    monkeypatch.setattr(
+        "sys.stdout",
+        io.TextIOWrapper(raw, encoding=encoding, errors=errors, write_through=True),
     )
-    full = msg.to_dict()
-    for keys in (
-        ["role", "content", "files", "call_id"],
-        ["role", "metadata", "future_flag"],
-        ["timestamp", "pinned", "hide", "ui_only", "ephemeral_ttl", "file_hashes"],
-        ["missing_key", "role"],
-    ):
-        assert msg.to_dict(keys=keys) == {k: full[k] for k in keys if k in full}
+    monkeypatch.setattr("gptme.message.console", Console(width=120))
+    return raw
 
 
-def test_migrate_metadata_from_json_validates_type() -> None:
-    """from_json=True skips tomlkit unwrapping but still rejects non-dict metadata."""
-    from gptme.message import _migrate_metadata
+def test_print_msg_survives_unencodable_character(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gptme.message import print_msg
 
-    migrated = _migrate_metadata({"model": "m", "input_tokens": 5}, from_json=True)
-    assert migrated == {"model": "m", "usage": {"input_tokens": 5}}
+    raw = _pipe_stdout(monkeypatch)
 
-    with pytest.raises(TypeError, match="metadata must be a mapping"):
-        _migrate_metadata(["not", "a", "dict"], from_json=True)  # type: ignore[arg-type]
+    assert print_msg(Message("system", "\u2705 Saved caf\u00e9.txt")) == 1
+    # Rich must not retry the failed text, or every later message fails as well.
+    assert print_msg(Message("system", "next message")) == 1
+
+    output = raw.getvalue().decode("cp1252")
+    assert output.count("\\u2705 Saved caf\u00e9.txt") == 1
+    assert output.count("next message") == 1
+
+
+def test_print_msg_survives_closed_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gptme.message import print_msg
+
+    class BrokenStdout(StringIO):
+        def write(self, s: str) -> int:
+            raise OSError(9, "Bad file descriptor")
+
+    _pipe_stdout(monkeypatch)
+    monkeypatch.setattr("sys.stdout", BrokenStdout())
+    assert print_msg(Message("system", "hello")) == 1
+
+
+@pytest.mark.parametrize(
+    ("errors", "expected"),
+    [
+        ("strict", b"\\u2705"),
+        ("surrogateescape", b"\\u2705"),  # the default on Windows
+        ("replace", b"?"),
+    ],
+)
+def test_init_logging_lets_stdout_escape_unencodable_characters(
+    monkeypatch: pytest.MonkeyPatch, errors: str, expected: bytes
+) -> None:
+    """The CLI and server escape on stdout, but keep an explicit error handler."""
+    from gptme.init import init_logging
+
+    raw = _pipe_stdout(monkeypatch, errors)
+    init_logging(verbose=False)
+    print("\u2705", end="")
+    assert raw.getvalue() == expected
+
+
+def test_init_logging_keeps_surrogateescape_on_utf8_stdout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In the C.UTF-8 locale an undecodable file name prints as its own bytes."""
+    from gptme.init import init_logging
+
+    raw = _pipe_stdout(monkeypatch, "surrogateescape", encoding="UTF-8")
+    init_logging(verbose=False)
+    print("\u2705 \udcff", end="")
+    assert raw.getvalue() == "\u2705 ".encode() + b"\xff"

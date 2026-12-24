@@ -373,11 +373,6 @@ class Log:
     persisted_file_id: tuple[int, int] | None = field(
         default=None, compare=False, repr=False
     )
-    persisted_mtime_ns: int | None = field(default=None, compare=False, repr=False)
-    # True when the full persisted transcript was read or written without any
-    # skipped/unreadable rows, allowing a full rewrite to skip rescanning disk
-    # as long as (path, inode, size, mtime_ns) still match.
-    persisted_clean: bool = field(default=False, compare=False, repr=False)
     # In-memory baseline after load-time attachment snapshotting. Unlike
     # persisted, these objects may contain hashes not yet present on disk.
     loaded: tuple[Message, ...] | None = field(default=None, compare=False, repr=False)
@@ -418,14 +413,7 @@ class Log:
     def read_jsonl(cls, path: PathLike, limit=None) -> "Log":
         output = Path(path).resolve()
         snapshot: list[os.stat_result] = []
-        skipped_flag = [False]
-        mtime_ns_out: list[int] = []
-        gen: Iterator[Message] = _gen_read_jsonl(
-            output,
-            snapshot=snapshot,
-            skipped=skipped_flag,
-            mtime_ns=mtime_ns_out,
-        )
+        gen: Iterator[Message] = _gen_read_jsonl(output, snapshot=snapshot)
         if limit:
             gen = islice(gen, limit)
         messages = list(gen)
@@ -436,8 +424,6 @@ class Log:
             persisted_path=output,
             persisted_size=info.st_size,
             persisted_file_id=(info.st_dev, info.st_ino),
-            persisted_mtime_ns=mtime_ns_out[0] if mtime_ns_out else None,
-            persisted_clean=(limit is None and not skipped_flag[0]),
         )
 
     def _replaced(self, info: os.stat_result) -> bool:
@@ -1346,8 +1332,6 @@ class Log:
                 persisted_path=output.resolve(),
                 persisted_size=acked_size,
                 persisted_file_id=(info.st_dev, info.st_ino),
-                persisted_mtime_ns=info.st_mtime_ns,
-                persisted_clean=False,
                 _retry=_TranscriptRetry(),
             )
         if append_safe:
@@ -1378,24 +1362,7 @@ class Log:
             # temporary file goes in the *target* directory so the replacement
             # stays on one filesystem. The append path follows symlinks too.
             target = output.resolve()
-            skip_preserve = False
-            if (
-                self.persisted_clean
-                and self.persisted_path == target
-                and self.persisted_file_id is not None
-                and self.persisted_size is not None
-                and self.persisted_mtime_ns is not None
-                and target.exists()
-            ):
-                st = target.stat()
-                if (
-                    (st.st_dev, st.st_ino) == self.persisted_file_id
-                    and st.st_size == self.persisted_size
-                    and st.st_mtime_ns == self.persisted_mtime_ns
-                ):
-                    skip_preserve = True
-            if not skip_preserve:
-                _preserve_skipped_rows(target)
+            _preserve_skipped_rows(target)
             existing_mode = target.stat().st_mode if target.exists() else None
             temp_path: Path | None = None
             digest = hashlib.sha256() if undone is not None or guard else None
@@ -1516,8 +1483,6 @@ class Log:
             persisted_path=output.resolve(),
             persisted_size=written.st_size,
             persisted_file_id=(written.st_dev, written.st_ino),
-            persisted_mtime_ns=written.st_mtime_ns,
-            persisted_clean=(not append_safe or self.persisted_clean),
             _retry=_TranscriptRetry(),
         )
 
@@ -3641,11 +3606,7 @@ def _conversation_logdir(output: Path) -> Path:
 
 
 def _gen_read_jsonl(
-    path: PathLike,
-    *,
-    snapshot: list[os.stat_result] | None = None,
-    skipped: list[bool] | None = None,
-    mtime_ns: list[int] | None = None,
+    path: PathLike, *, snapshot: list[os.stat_result] | None = None
 ) -> Generator[Message, None, None]:
     # errors="replace": a log truncated mid-character or otherwise corrupted must
     # not make the conversation (and every listing that reads it) unreadable.
@@ -3655,17 +3616,11 @@ def _gen_read_jsonl(
         info = os.fstat(file.fileno())
         if snapshot is not None:
             snapshot.append(info)
-        if mtime_ns is not None:
-            mtime_ns.append(info.st_mtime_ns)
         _file_mtime = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc)
         for line in iter(file.readline, ""):
-            if not line.removeprefix("\ufeff").strip():
-                continue
             message = _parse_jsonl_message(line, path, _file_mtime)
             if message is not None:
                 yield message
-            elif skipped is not None:
-                skipped[0] = True
         if snapshot is not None:
             # Record the bytes actually consumed, including appends observed
             # during iteration, without adopting bytes appended after EOF.
@@ -3766,6 +3721,7 @@ def _parse_jsonl_message(
 
 
 def _parse_iso_timestamp(value: str) -> datetime:
+    # fromisoformat is much faster; dateutil covers the forms it rejects
     try:
         return datetime.fromisoformat(value)
     except ValueError:
