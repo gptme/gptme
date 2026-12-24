@@ -1264,7 +1264,7 @@ def main(
     # In non-interactive/pipe modes, keep traditional stderr routing.
     init_logging(verbose, stderr=not interactive)
     if output_format == "json":
-        click.get_current_context().with_resource(reserve_json_stdout())
+        click.get_current_context().with_resource(reserve_json_stdout(_owns_process_gc))
 
     if not interactive:
         no_confirm = True

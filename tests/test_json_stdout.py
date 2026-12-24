@@ -98,6 +98,33 @@ print("after")
     assert result.stderr.splitlines() == ["python", "child", "after", "exit handler"]
 
 
+def test_embedder_with_fd_1_gets_stdout_back(tmp_path: Path):
+    """``main(..., standalone_mode=False)`` returns to a host that still prints."""
+    result = run_code(
+        """
+import subprocess, sys
+from gptme.util.stdio import json_stdout, reserve_json_stdout
+
+for n in (1, 2):
+    with reserve_json_stdout(until_exit=False):
+        print("tool output")
+        json_stdout().write(f"event {n}\\n")
+    print(f"host {n}", flush=True)
+    subprocess.run([sys.executable, "-c", "print('child')"], check=True)
+""",
+        tmp_path,
+    )
+    assert result.stdout.splitlines() == [
+        "event 1",
+        "host 1",
+        "child",
+        "event 2",
+        "host 2",
+        "child",
+    ]
+    assert result.stderr.splitlines() == ["tool output", "tool output"]
+
+
 def test_restarted_process_gets_the_real_stdout(tmp_path: Path):
     result = run_code(
         """

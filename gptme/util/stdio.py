@@ -67,14 +67,15 @@ def json_stdout() -> TextIO:
 
 
 @contextmanager
-def reserve_json_stdout() -> Iterator[None]:
+def reserve_json_stdout(until_exit: bool = True) -> Iterator[None]:
     """Keep stdout for JSONL events; everything else printed goes to stderr.
 
     Tools echo their output live, and child processes inherit fd 1, so the
-    redirect happens on the fd, not at each ``print()``. It then lasts until the
-    process ends, because exit handlers and background threads can still print.
-    An embedded stdout (``CliRunner``, pytest) has no fd 1 of its own: there only
-    ``sys.stdout`` is swapped, and put back on exit.
+    redirect happens on the fd, not at each ``print()``. With ``until_exit`` it
+    lasts until the process ends, because exit handlers and background threads
+    can still print; an embedder, which goes on after the call, passes False to
+    get fd 1 back. An embedded stdout (``CliRunner``, pytest) has no fd 1 of its
+    own: there only ``sys.stdout`` is swapped, and put back on exit.
     """
     global _json_stdout, _real_stdout_fd
     if _json_stdout is not None:
@@ -91,12 +92,29 @@ def reserve_json_stdout() -> Iterator[None]:
         stdout.flush()
         _real_stdout_fd = os.dup(1)
         _json_stdout = open(
-            _real_stdout_fd, "w", encoding=stdout.encoding, errors=stdout.errors
+            _real_stdout_fd,
+            "w",
+            encoding=stdout.encoding,
+            errors=stdout.errors,
+            closefd=False,
         )
         os.dup2(2, 1)
+        line_buffering = getattr(stdout, "line_buffering", False)
         if isinstance(stdout, io.TextIOWrapper):
             stdout.reconfigure(line_buffering=True)  # keep order with stderr
-        yield
+        if until_exit:
+            yield
+            return
+        try:
+            yield
+        finally:
+            stdout.flush()  # still to stderr
+            _json_stdout.close()  # flushes, but leaves the fd open
+            os.dup2(_real_stdout_fd, 1)
+            os.close(_real_stdout_fd)
+            _json_stdout = _real_stdout_fd = None
+            if isinstance(stdout, io.TextIOWrapper):
+                stdout.reconfigure(line_buffering=line_buffering)
         return
 
     _json_stdout, sys.stdout = stdout, sys.stderr
