@@ -1381,9 +1381,18 @@ class ShellSession:
                 'eval "${__gptme_old_debug:-trap - DEBUG}"; unset __gptme_old_debug; '
             )
         full_command += snapshot_trap
+        # Tracing the user turned on (`set -x`, `set -v`) is paused while the
+        # wrapper itself runs. Otherwise bash echoes the wrapper, completion
+        # marker included, to stderr around every command. `test`, not `[`: only
+        # _FAST_BASH_BUILTINS pass the DEBUG trap without a new snapshot, and one
+        # here would overwrite the state that a restart is about to restore.
+        full_command += (
+            'test -z "${__gptme_trace:-}" || builtin set "-$__gptme_trace"\n'
+        )
         full_command += f"{command}\n"
         full_command += (
-            "__gptme_rc=$?; "
+            "{ __gptme_rc=$?; __gptme_trace=${-//[!vx]/}; builtin set +vx; } "
+            "2>/dev/null; "
             f"{restore_trap}"
             f"{snapshot}"
             "__gptme_pwd=$(pwd -P | od -An -v -tx1 | "
@@ -1666,7 +1675,7 @@ class ShellSession:
                         if (
                             "ReturnCode:" in line
                             and delimiter_pattern in line
-                            and re_returncode.search(line)
+                            and re_returncode.match(line, line.rfind("ReturnCode:"))
                         ):
                             # Extract any command output that precedes the
                             # delimiter on the same line.  This happens when
@@ -2148,7 +2157,7 @@ class ShellSession:
                         if (
                             "ReturnCode:" in line
                             and delimiter_pattern in line
-                            and re_returncode.search(line)
+                            and re_returncode.match(line, line.rfind("ReturnCode:"))
                         ):
                             # Extract any command output that precedes the
                             # delimiter on the same line.  This happens when
@@ -2706,9 +2715,10 @@ def _inflight_state_trap(state_path: str) -> str:
     """
     skip = "|".join(_FAST_BASH_BUILTINS)
     body = (
-        f"case ${{BASH_COMMAND%% *}} in {skip}) ;; "
+        # Under `set -x` the trap body would be traced before every command.
+        f"{{ case ${{BASH_COMMAND%% *}} in {skip}) ;; "
         f"*) {_shell_state_snapshot_cmd(state_path)} ;; "
-        "esac"
+        "esac; } 2>/dev/null"
     )
     return (
         "__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n"
