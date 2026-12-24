@@ -324,7 +324,32 @@ def test_startup_names_the_command_instead_of_a_traceback(
         assert create_mcp_tools(crashing_server) == []
     (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert "gptme-util mcp test crash" in record.getMessage()
-    assert record.exc_info is None
+    assert not record.exc_info
+
+
+@pytest.mark.timeout(60)
+def test_startup_keeps_the_traceback_where_the_command_cannot_help(
+    crashing_server: Config, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`mcp test` does not know a server that a protocol host supplied."""
+    servers = crashing_server.mcp.servers
+    with caplog.at_level(logging.INFO, logger="gptme"):
+        assert create_mcp_tools(crashing_server, servers=servers, clients={}) == []
+    (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert "gptme-util mcp test" not in record.getMessage()
+    assert record.exc_info
+
+
+@pytest.mark.timeout(60)
+def test_output_of_an_earlier_start_is_forgotten(crashing_server: Config) -> None:
+    client = MCPClient(crashing_server)
+    with pytest.raises(Exception, match="."):
+        client.connect("crash")
+    assert "AttributeError" in client.failed_server_output
+    with pytest.raises(ValueError, match="No MCP server config"):
+        client.connect("other")
+    assert client.failed_server_output == ""
+    client.close()
 
 
 def test_tail_starts_with_a_whole_line(state_dir: Path) -> None:
@@ -344,10 +369,26 @@ def test_tail_starts_with_a_whole_line(state_dir: Path) -> None:
         # the kept output begins in the middle of the secret
         ("s3cr3t-" * 40, "{secret}" + "x" * (8 * 1024 - 100)),
         ("s3cr3t-" * 40, "{secret}" + "x" * (8 * 1024 - 100) + "\nbye"),
+        # the kept output begins between two lines of the secret
+        (
+            "\n".join(f"s3cr3t-line-{i:02}" for i in range(28)),
+            "x" * 100 + "\n{secret}\n" + ("y" * 99 + "\n") * 78 + "bye",
+        ),
+        # the same, and the end of the secret is among the lines shown
+        (
+            "\n".join(f"s3cr3t-{i:03}-" + "z" * 53 for i in range(200)),
+            "{secret}\nbye",
+        ),
         # more lines than are shown
         ("\n".join(f"s3cr3t-{i}" for i in range(20)), "{secret}\nbye"),
     ],
-    ids=["one-long-line", "long-line-then-more", "many-lines"],
+    ids=[
+        "one-long-line",
+        "long-line-then-more",
+        "cut-between-lines",
+        "cut-and-shown",
+        "many-lines",
+    ],
 )
 def test_no_part_of_a_secret_is_shown(
     tmp_path: Path,

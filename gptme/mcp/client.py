@@ -1196,6 +1196,7 @@ class MCPClient:
     def connect(self, server_name: str) -> tuple[types.ListToolsResult, ClientSession]:
         """Connect to an MCP server by name"""
         self._server_name = server_name
+        self.failed_server_output = ""
         if not self.config.mcp.enabled:
             raise RuntimeError(
                 "MCP is not enabled in config (set `enabled = true` under `[mcp]`)"

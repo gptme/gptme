@@ -570,12 +570,20 @@ def create_mcp_tools(
                     f"Failed to connect to MCP server {server_config.name!r}: "
                     f"{_scrub_error(e, server_config.name)}"
                 ) from (None if _needs_scrub(server_config.name) else e)
+            # `mcp test` reads the config files, so it does not know a server that
+            # a protocol host or only this conversation supplied.
+            chat_mcp = config.chat.mcp if config.chat else None
+            in_config_files = servers is None and not (
+                chat_mcp and any(s.name == server_config.name for s in chat_mcp.servers)
+            )
             logger.error(
-                "Failed to connect to MCP server %s: %s. "
-                "To see why, run: gptme-util mcp test %s",
+                "Failed to connect to MCP server %s: %s%s",
                 server_config.name,
                 _scrub_error(e, server_config.name) or type(e).__name__,
-                shlex.quote(server_config.name),
+                f". To see why, run: gptme-util mcp test {shlex.quote(server_config.name)}"
+                if in_config_files
+                else "",
+                exc_info=not in_config_files and not _needs_scrub(server_config.name),
             )
             logger.debug(
                 "MCP connection failure",
