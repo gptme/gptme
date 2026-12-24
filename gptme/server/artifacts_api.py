@@ -11,7 +11,6 @@ render artifacts and choose a preview renderer from typed data instead of
 filename heuristics.
 """
 
-import errno
 import hashlib
 import logging
 import mimetypes
@@ -831,15 +830,6 @@ def list_artifacts(conversation_id: str):
             manager = LogManager.load(conversation_id, lock=False)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
-        except (OSError, RuntimeError) as e:
-            # A conversation directory that is a symlink loop cannot be loaded
-            # (RuntimeError from Path.resolve() before Python 3.13, OSError
-            # afterwards); treat it like a missing conversation.
-            if isinstance(e, RuntimeError) and "symlink loop" not in str(e).lower():
-                raise
-            if isinstance(e, OSError) and e.errno != errno.ELOOP:
-                raise
-            return flask.jsonify({"error": "Conversation not found"}), 404
 
         artifacts = derive_artifacts(manager)
         return flask.jsonify({"artifacts": [a.model_dump() for a in artifacts]})
@@ -868,15 +858,6 @@ def get_artifact(conversation_id: str, artifact_id: str):
         try:
             manager = LogManager.load(conversation_id, lock=False)
         except FileNotFoundError:
-            return flask.jsonify({"error": "Conversation not found"}), 404
-        except (OSError, RuntimeError) as e:
-            # A conversation directory that is a symlink loop cannot be loaded
-            # (RuntimeError from Path.resolve() before Python 3.13, OSError
-            # afterwards); treat it like a missing conversation.
-            if isinstance(e, RuntimeError) and "symlink loop" not in str(e).lower():
-                raise
-            if isinstance(e, OSError) and e.errno != errno.ELOOP:
-                raise
             return flask.jsonify({"error": "Conversation not found"}), 404
 
         artifacts = derive_artifacts(manager, target_id=artifact_id)

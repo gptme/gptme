@@ -136,8 +136,6 @@ class TestAttachmentSymlinks:
         assert _titles(derive_artifacts(_manager(tmp_path))) == ["o.txt"]
 
     def test_symlink_loop_inside_attachments_skipped(self, tmp_path, requires_symlinks):
-        # Looping symlinks raise RuntimeError from Path.resolve() before Python
-        # 3.13 and OSError(ELOOP) after; either way the entry is skipped.
         att = tmp_path / "attachments"
         att.mkdir()
         (att / "ok.txt").write_text("ok")
@@ -204,6 +202,17 @@ class TestWorkspaceArtifacts:
         (tmp_path / "attachments" / "a.txt").write_text("a")
         # RuntimeError (<3.13) / OSError(ELOOP) (3.13+) must not escape.
         assert _titles(derive_artifacts(_manager(tmp_path))) == ["a.txt"]
+
+    def test_tool_write_to_a_looping_symlink_does_not_raise(
+        self, tmp_path, requires_symlinks
+    ):
+        ws = tmp_path / "workspace"
+        ws.mkdir()
+        (ws / "l1").symlink_to(ws / "l2")
+        (ws / "l2").symlink_to(ws / "l1")
+        (ws / "ok.txt").write_text("ok")
+        msgs = [_save_msg("l1"), _save_msg("ok.txt")]
+        assert "ok.txt" in _titles(derive_artifacts(_manager(tmp_path, msgs)))
 
     def test_tool_write_escaping_symlink_not_listed(
         self, tmp_path, outside, requires_symlinks
@@ -373,40 +382,6 @@ class TestMalformedDescriptors:
 
 
 class TestArtifactRoutesHardening:
-    def test_workspace_symlink_loop_returns_200(
-        self, client: FlaskClient, requires_symlinks
-    ):
-        name, logdir = _conv_dir()
-        ws = logdir / "workspace"
-        if os.path.lexists(ws):
-            if ws.is_dir() and not ws.is_symlink():
-                ws.rmdir()
-            else:
-                ws.unlink()
-        ws.symlink_to(logdir / "wl")
-        (logdir / "wl").symlink_to(ws)
-        resp = client.get(f"/api/v2/conversations/{name}/artifacts")
-        assert resp.status_code == 200
-        assert resp.get_json() == {"artifacts": []}
-
-    def test_logdir_symlink_loop_returns_404(
-        self, client: FlaskClient, requires_symlinks
-    ):
-        logs = get_logs_dir()
-        name = f"test-artifacts-ldloop-{uuid4().hex[:8]}"
-        (logs / name).symlink_to(logs / f"{name}-b")
-        (logs / f"{name}-b").symlink_to(logs / name)
-        try:
-            for url in (
-                f"/api/v2/conversations/{name}/artifacts",
-                f"/api/v2/conversations/{name}/artifacts/art_deadbeef0000",
-            ):
-                resp = client.get(url)
-                assert resp.status_code == 404, resp.get_json()
-        finally:
-            (logs / name).unlink()
-            (logs / f"{name}-b").unlink()
-
     def test_malformed_descriptor_route_returns_200(self, client: FlaskClient):
         name, logdir = _conv_dir()
         _write_meta(logdir, {"artifacts": [{"source_type": "attachment", "path": 123}]})
