@@ -50,6 +50,28 @@ describe('PromptTextarea', () => {
     expect(onEscape).not.toHaveBeenCalled();
   });
 
+  it('does not submit on the Enter that accepts an IME candidate in WebKit', () => {
+    // Safari sends it after compositionend: isComposing is already false.
+    const onSubmit = jest.fn();
+    const onKeyDownCapture = jest.fn(() => false);
+    render(
+      <PromptTextarea
+        value="こんにちは"
+        onValueChange={jest.fn()}
+        onSubmit={onSubmit}
+        onKeyDownCapture={onKeyDownCapture}
+        aria-label="Prompt"
+      />
+    );
+    fireEvent.keyDown(screen.getByLabelText('Prompt'), {
+      key: 'Enter',
+      keyCode: 229,
+      isComposing: false,
+    });
+    expect(onKeyDownCapture).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('calls onEscape on Escape', () => {
     const onEscape = jest.fn();
     render(
