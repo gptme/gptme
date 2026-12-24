@@ -102,8 +102,13 @@ def _atomic_write(path: Path, text: str | bytes) -> None:
         raise
 
 
-def _commit_replacements(pairs: list[tuple[Path, str]]) -> None:
+def _commit_replacements(
+    pairs: list[tuple[Path, str]], *, delete: Path | None = None
+) -> None:
     """Replace each destination with staged content; restore on failure.
+
+    ``delete`` is removed last, so a file that cannot be deleted (open in
+    another program on Windows) also restores the replaced destinations.
 
     All payloads land in sibling temp files before any destination is renamed
     into place, so a disk-full error during staging leaves originals untouched.
@@ -126,6 +131,8 @@ def _commit_replacements(pairs: list[tuple[Path, str]]) -> None:
         for dest, tmp, original in staged:
             os.replace(tmp, dest)
             replaced.append((dest, original))
+        if delete is not None:
+            delete.unlink()
     except OSError:
         for _dest, tmp, _original in staged:
             tmp.unlink(missing_ok=True)
@@ -445,6 +452,7 @@ class MemoryStore:
         return self._entries_from_roots([root], deduplicate=not has_policy)
 
     def get(self, name: str, scope: str | None = None) -> MemoryEntry | None:
+        """The first entry whose name, slug or file stem matches ``name``, or None."""
         wanted = {name, slugify(name)}
         for e in self.entries(scope=scope):
             if e.name in wanted or e.path is not None and e.path.stem in wanted:
@@ -631,6 +639,98 @@ class MemoryStore:
             replacements.append((self.index_path(root.scope), index_text))
             _commit_replacements(replacements)
             return old, new
+
+    def find_exact(self, name: str, *, scope: str | None = None) -> MemoryEntry:
+        """The one entry ``name`` stands for, for changes that can't be undone.
+
+        Unlike :meth:`get`, a name that only shares its slug with an entry does
+        not match ("C# tips" is not "C++ tips"), and a name that several files
+        use is refused. The path of the file always works as ``name``, its file
+        name too when only one root has it.
+        """
+        if scope is not None:
+            self.root(scope)  # an unknown scope is an error, not "not found"
+        wanted = name.strip()
+        # A typed path may be relative or start with "~"; entry paths are absolute.
+        as_path = None
+        if os.sep in wanted or wanted.startswith("~"):
+            as_path = os.path.realpath(os.path.expanduser(wanted))
+        found: list[MemoryEntry] = []
+        roots = [r for r in self.roots if scope in (None, r.scope)]
+        for e in self._entries_from_roots(roots, deduplicate=False):
+            source = str(e.metadata.get("source_name") or "")
+            if (
+                wanted == e.name
+                or (
+                    e.path is not None
+                    and (
+                        wanted in (e.path.stem, e.path.name, str(e.path))
+                        or (as_path is not None and os.path.realpath(e.path) == as_path)
+                    )
+                )
+                or (wanted and wanted.casefold() == source.casefold())
+            ):
+                found.append(e)
+        if len(found) > 1:
+            where = ", ".join(f"{e.path} ({e.scope})" for e in found)
+            raise ValueError(
+                f"{name!r} names {len(found)} memories, "
+                f"pass the path of one instead: {where}"
+            )
+        if not found:
+            similar = self.get(name, scope=scope)
+            hint = f"; did you mean {similar.name!r}?" if similar else ""
+            raise ValueError(f"no memory entry named {name!r}{hint}")
+        return found[0]
+
+    def delete(self, entry: MemoryEntry) -> None:
+        """Remove an entry's file, its index line and its place in the policy.
+
+        ``entry`` is what the user was shown: a file that changed since then is
+        left alone. An entry that replaced others stays until those are deleted:
+        without it they would point nowhere, and their outdated text would look
+        current.
+        """
+        path = entry.path
+        root = next((r for r in self.roots if path and r.path == path.parent), None)
+        if path is None or root is None:
+            raise ValueError(f"memory {entry.name!r} is not in this store")
+        with _locked_root(root.path):
+            entries = self._entries_from_roots([root], deduplicate=False)
+            if entry not in entries:
+                raise ValueError(
+                    f"{path} changed since it was read, nothing deleted; try again"
+                )
+            others = [e for e in entries if e.path != path]
+            replaced = [e.name for e in others if e.superseded_by == entry.name]
+            if replaced:
+                raise ValueError(
+                    f"{entry.name!r} replaced {', '.join(map(repr, replaced))}; "
+                    "delete the replaced memory first"
+                )
+            replacements: list[tuple[Path, str]] = []
+            for i, other in enumerate(others):
+                if entry.name in other.supersedes and other.path is not None:
+                    other = parse_entry(other.path, scope=root.scope, strict=True)
+                    kept = [n for n in other.supersedes if n != entry.name]
+                    others[i] = other = replace(other, supersedes=kept)
+                    assert other.path is not None
+                    replacements.append((other.path, other.to_markdown()))
+            policy = IndexPolicy.read(root.path)
+            if policy is None:
+                with _locked_legacy_index(root.path / INDEX_FILENAME) as index_path:
+                    index_text = _legacy_index_text(
+                        index_path, replace(entry, status="historical")
+                    )
+                    if index_text is not None:
+                        replacements.append((index_path, index_text))
+                    _commit_replacements(replacements, delete=path)
+            else:
+                policy = policy.without(path.name)
+                replacements.append((root.path / POLICY_FILENAME, policy.to_json()))
+                index_text = self._render_with_policy(others, policy)
+                replacements.append((root.path / INDEX_FILENAME, index_text))
+                _commit_replacements(replacements, delete=path)
 
     def audit(self, *, scope: str | None = None) -> list[AuditIssue]:
         """Return parse and supersession consistency issues for one root."""
