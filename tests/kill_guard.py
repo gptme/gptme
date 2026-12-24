@@ -39,6 +39,22 @@ def _start_ticks(pid: int) -> int | None:
         return None
 
 
+def _process_of(pid: int) -> int:
+    """The process that thread ``pid`` belongs to, or ``pid`` itself.
+
+    ``kill`` also takes a thread ID and signals the thread's whole process, but
+    ``/proc/<tid>/stat`` has the start time of the thread.
+    """
+    try:
+        with FileIO(f"/proc/{pid}/status") as file:
+            for line in file.read().splitlines():
+                if line.startswith(b"Tgid:"):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    return pid
+
+
 _run_started = _start_ticks(os.getpid())
 # Without procfs (macOS): the PIDs and process groups there were at the start.
 # If the numbers wrap around during the run, a new process can get an old one's PID
@@ -50,7 +66,7 @@ _groups_before: set[int] = set()
 def _process_is_older(pid: int) -> bool:
     if _run_started is None:
         return pid in _pids_before
-    started = _start_ticks(pid)
+    started = _start_ticks(_process_of(pid))
     return started is not None and started < _run_started
 
 

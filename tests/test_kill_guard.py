@@ -82,6 +82,40 @@ def test_patched_file_reads_dont_switch_the_guard_off(
     assert sent == []
 
 
+def test_new_thread_of_an_older_process_is_refused(monkeypatch, sent):
+    if kill_guard._run_started is None:
+        pytest.skip("needs procfs")
+    code = (
+        "import sys, threading, time\n"
+        "input()\n"
+        "thread = threading.Thread(target=time.sleep, args=(60,), daemon=True)\n"
+        "thread.start()\n"
+        "print(thread.native_id, flush=True)\n"
+        "sys.stdin.read()\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as process:
+        assert process.stdin is not None
+        assert process.stdout is not None
+        ticks = kill_guard._start_ticks(process.pid)
+        assert ticks is not None
+        time.sleep(0.05)  # start times count in 1/100 s
+        process.stdin.write("\n")
+        process.stdin.flush()
+        thread_id = int(process.stdout.readline())
+        monkeypatch.setattr(kill_guard, "_run_started", ticks + 1)
+        thread_ticks = kill_guard._start_ticks(thread_id)
+        assert thread_ticks is not None
+        assert thread_ticks > ticks, "the thread has to look younger"
+        with pytest.raises(ProcessLookupError):
+            os.kill(thread_id, signal.SIGTERM)
+        assert sent == []
+
+
 def test_signal_0_still_finds_an_older_process(older_process):
     os.kill(older_process.pid, 0)
     os.killpg(older_process.pid, 0)
