@@ -52,6 +52,7 @@ def test_documented_loop_parses_every_line(tmp_path: Path, tool: str, code: str)
     result = subprocess.run(
         [
             *(sys.executable, "-m", "gptme", "-n", "--output-format", "json"),
+            "--profile",  # prints before the first message and at exit
             *("-m", "mock/echo", "--tools", "shell,ipython", "-w", str(workspace)),
             f"Run this:\n```{tool}\n{code}\n```",
         ],

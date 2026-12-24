@@ -1174,6 +1174,9 @@ def main(
                 "Change to an existing directory and retry."
             ) from e
 
+    if output_format == "json" and not show_version:
+        click.get_current_context().with_resource(reserve_json_stdout(_owns_process_gc))
+
     if profile and not show_version:
         import cProfile
         import pstats
@@ -1261,8 +1264,6 @@ def main(
     # same Console, preventing stderr/stdout interleave mid-stream.
     # In non-interactive/pipe modes, keep traditional stderr routing.
     init_logging(verbose, stderr=not interactive)
-    if output_format == "json":
-        click.get_current_context().with_resource(reserve_json_stdout(_owns_process_gc))
 
     if not interactive:
         no_confirm = True

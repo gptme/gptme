@@ -15,6 +15,7 @@ import click
 import pytest
 
 from gptme.config import ChatConfig, setup_config_from_cli
+from gptme.dirs import LogsDirError
 
 
 @pytest.fixture(autouse=True)
@@ -358,7 +359,7 @@ def test_full_disk_creating_the_conversation_is_one_line(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "mkdir", mkdir)
 
-    with pytest.raises(click.ClickException) as error:
+    with pytest.raises(LogsDirError) as error:
         setup_config_from_cli(workspace=ws, logdir=logdir)
 
-    assert f"No space left on device: can't create {logdir}" in error.value.message
+    assert f"{logdir}: No space left on device" in str(error.value)
