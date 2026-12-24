@@ -11,8 +11,8 @@ from gptme.message import Message
 from gptme.tools import init_tools
 
 
-def _model_calls(tmp_path, command: str) -> tuple[int, list[Message]]:
-    """Type ``command`` after a finished turn, then exit; count model turns."""
+def _model_calls(tmp_path, *commands: str) -> tuple[int, list[Message]]:
+    """Type ``commands`` after a finished turn, then exit; count model turns."""
     chat = sys.modules["gptme.chat"]
     init_tools(["shell", "mcp", "lessons", "autocompact", "precommit"])
     manager = LogManager(
@@ -27,7 +27,7 @@ def _model_calls(tmp_path, command: str) -> tuple[int, list[Message]]:
         calls += 1
         manager.append(Message("assistant", "unrequested reply"))
 
-    typed = iter([Message("user", command)])
+    typed = iter([Message("user", command) for command in commands])
 
     def get_input(log, *args, **kwargs):
         # Same contract as _get_user_input: None with an unanswered log
@@ -81,6 +81,16 @@ def test_precommit_only_asks_the_model_about_failures(tmp_path, result, expected
     with patch("gptme.tools.precommit.run_precommit_checks", return_value=result):
         calls, _ = _model_calls(tmp_path, "/pre-commit")
     assert calls == expected
+
+
+def test_later_command_still_goes_to_the_model(tmp_path):
+    """/pre-commit removes its own line, so only the last message may decide."""
+    with patch(
+        "gptme.tools.precommit.run_precommit_checks",
+        return_value=(False, "ruff failed"),
+    ):
+        calls, _ = _model_calls(tmp_path, "/skills list", "/pre-commit")
+    assert calls == 1
 
 
 def test_marker_survives_save_and_load(tmp_path):
