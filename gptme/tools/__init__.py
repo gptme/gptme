@@ -19,7 +19,6 @@ from ..util.terminal import terminal_state_title
 from ._allowlist import (
     TOOL_PRESETS,
     allowlist_contains_glob,
-    canonicalize_relative_spec,
     expand_tool_allowlist_presets,
     is_hint_pattern,
     is_mcp_allowlist_entry,
@@ -674,42 +673,6 @@ def resolve_tool_allowlist_spec(
     return [tool.strip() for tool in spec.split(",") if tool.strip()], False
 
 
-def freeze_tool_allowlist_to_names(
-    allowlist: list[str] | None,
-    *,
-    interactive: bool,
-    include_mcp: bool = True,
-) -> list[str] | None:
-    """Resolve relative specs, presets, globs, and hints to concrete names.
-
-    Server persist uses this so a stored selection cannot widen later.
-    File-path entries become absolute paths. ``None`` stays ``None``.
-    """
-    if allowlist is None:
-        return None
-    if spec := relative_tool_selector(allowlist):
-        spec = canonicalize_relative_spec(spec)
-        allowlist, _ = resolve_tool_allowlist_spec(
-            spec, interactive=interactive, include_mcp=include_mcp
-        )
-    expanded: list[str] = []
-    named = [item for item in allowlist if not is_tool_file_path(item)]
-    tools = get_toolchain(named, strict=False, include_mcp=include_mcp) if named else []
-    named_set = set(named)
-    for item in allowlist:
-        if is_tool_file_path(item):
-            expanded.append(str(Path(item).expanduser().resolve()))
-            continue
-        if item not in named_set:
-            continue
-        matched = matching_allowlist_tools(item, tools)
-        if matched:
-            expanded.extend(tool.name for tool in matched)
-        elif not is_hint_pattern(item) and not any(char in item for char in "*?["):
-            expanded.append(item)
-    return list(dict.fromkeys(expanded))
-
-
 def init_tools(
     allowlist: list[str] | None = None,
     *,
@@ -793,6 +756,14 @@ def init_tools(
                 interactive=frontend_interactive,
                 include_mcp=include_mcp,
             )
+            # "Defaults plus or minus X" keeps what plain defaults get below:
+            # without `complete` an autonomous session cannot end its turn.
+            if (
+                config.chat is not None
+                and not frontend_interactive
+                and "complete" not in allowlist
+            ):
+                allowlist.append("complete")
 
         allowlist = expand_tool_allowlist_presets(allowlist)
         set_session_allowlist(allowlist)

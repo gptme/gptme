@@ -205,25 +205,6 @@ def test_combined_preset_is_resolved_not_orphaned():
     assert _conversation_tools(client, conv_id) == ["read"]
 
 
-@pytest.mark.parametrize("selector", ["+read", "-save", "+read,+save", "-save,-shell"])
-@pytest.mark.parametrize("interactive", [False, True])
-def test_relative_patch_matches_permitted_create(selector: str, interactive: bool):
-    """A permitted relative request has the same concrete boundary in PUT/PATCH."""
-    from gptme.tools import freeze_tool_allowlist_to_names
-
-    tools = freeze_tool_allowlist_to_names([selector], interactive=interactive)
-    assert tools is not None
-    client = _client(tools)
-    payload = {"chat": {"tools": [selector], "interactive": interactive}}
-    _, created = _put(client, {"config": payload})
-    assert created.status_code == 200, created.get_json()
-    conv_id, response = _put(client)
-    assert response.status_code == 200
-    response = client.patch(f"/api/v2/conversations/{conv_id}/config", json=payload)
-    assert response.status_code == 200, response.get_json()
-    assert _conversation_tools(client, conv_id) == tools
-
-
 def test_patch_may_narrow_with_preset():
     client = _client(["read"])
     conv_id, _ = _put(client)
@@ -246,3 +227,39 @@ def test_forbidden_create_leaves_no_conversation_lock_entry():
     )
     assert resp.status_code == 403
     assert conv_id not in SessionManager._conversation_locks
+
+
+@pytest.mark.parametrize("added", [[], ["subagent"]])
+def test_config_patch_keeps_a_saved_relative_selection(added: list[str]):
+    """A web UI settings save sends the whole config back. A conversation started
+    with ``-t +read`` must accept that and keep following the defaults."""
+    from gptme.config import ChatConfig  # fmt: skip
+    from gptme.dirs import get_logs_dir  # fmt: skip
+
+    client = _client(None)
+    conv_id, response = _put(client)
+    assert response.status_code == 200
+    chat_config = ChatConfig.from_logdir(get_logs_dir() / conv_id)
+    chat_config.tools = ["+read"]
+    chat_config.save()
+    chat = client.get(f"/api/v2/conversations/{conv_id}/config").get_json()["chat"]
+    chat["tools"] += added
+
+    response = client.patch(
+        f"/api/v2/conversations/{conv_id}/config", json={"chat": chat}
+    )
+
+    assert response.status_code == 200, response.get_json()
+    assert _conversation_tools(client, conv_id) == ["+read", *added]
+
+
+def test_relative_selection_cannot_exceed_the_server_allowlist():
+    client = _client(["read"])
+    conv_id, _ = _put(client)
+    for selection in (["+read"], ["-save"]):
+        response = client.patch(
+            f"/api/v2/conversations/{conv_id}/config",
+            json={"chat": {"tools": selection}},
+        )
+        assert response.status_code == 403
+        assert _conversation_tools(client, conv_id) == ["read"]

@@ -52,10 +52,10 @@ def relative_tool_selector(tools: list[str] | None) -> str | None:
     """Return the relative ``+x``/``-x`` spec if ``tools`` stores one.
 
     Canonical persist form is a single-element list like ``["+read"]`` or
-    ``["-watch"]``, matching how presets are stored. A list of only ``+``
-    entries or only ``-`` entries is also accepted. Concrete names, presets,
-    ``none`` (empty list), and mixed lists are not relative selectors — never
-    infer intent from a frozen name list.
+    ``["-watch"]``, matching how presets are stored. A list with ``+`` entries
+    (other names join them) or of only ``-`` entries is also accepted. Concrete
+    names, presets, ``none`` (empty list), and lists mixing signs are not
+    relative selectors — never infer intent from a frozen name list.
     """
     if not tools:
         return None
@@ -67,12 +67,19 @@ def relative_tool_selector(tools: list[str] | None) -> str | None:
             opposite = "-" if prefix == "+" else "+"
             if any(part.startswith(opposite) for part in parts):
                 raise ValueError(
-                    "Cannot mix '+tool' (additive) and '-tool' (exclusion) syntax"
+                    "Cannot mix '+tool' (additive) and '-tool' (exclusion) syntax "
+                    f"in tool selection {item!r}"
                 )
             return prefix + ",".join(part.removeprefix(prefix) for part in parts)
         return None
-    if all(item.startswith("+") for item in tools):
-        return relative_tool_selector(["+" + ",".join(item[1:] for item in tools)])
+    # Bare names join an additive list, as in ``--tools +read,subagent``: the web
+    # UI appends the tool a user adds to the saved ``["+read"]``.
+    if any(item.startswith("+") for item in tools) and not any(
+        item.startswith("-") for item in tools
+    ):
+        return relative_tool_selector(
+            ["+" + ",".join(item.removeprefix("+") for item in tools)]
+        )
     if all(item.startswith("-") for item in tools):
         return relative_tool_selector(["-" + ",".join(item[1:] for item in tools)])
     return None

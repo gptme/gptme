@@ -92,7 +92,9 @@ def test_relative_selector_shape():
     assert relative_tool_selector(["read-only"]) is None
     assert relative_tool_selector([]) is None
     assert relative_tool_selector(None) is None
-    assert relative_tool_selector(["+read", "shell"]) is None
+    assert relative_tool_selector(["+read", "subagent"]) == "+read,subagent"
+    assert relative_tool_selector(["+read", "-shell"]) is None
+    assert relative_tool_selector(["-watch", "shell"]) is None
 
 
 def test_canonicalize_relative_spec_paths(tmp_path, monkeypatch):
@@ -335,6 +337,30 @@ def test_init_tools_parses_tool_allowlist_env_mixed(monkeypatch):
     assert "read" in loaded
     assert "save" in loaded
     assert "shell" in loaded
+
+
+@pytest.mark.parametrize("selection", ["+read", "-watch"])
+@pytest.mark.parametrize("source", ["env", "saved"])
+def test_init_tools_relative_keeps_complete_when_autonomous(
+    monkeypatch, selection, source
+):
+    """Like plain defaults: without ``complete`` the session cannot end its turn."""
+    chat = ChatConfig(interactive=False)
+    if source == "env":
+        monkeypatch.setenv("TOOL_ALLOWLIST", selection)
+    else:
+        chat.tools = [selection]
+    get_config().chat = chat
+    clear_tools()
+    assert "complete" in [t.name for t in init_tools()]
+    clear_tools()
+    assert "complete" not in [t.name for t in init_tools(interactive=True)]
+
+
+def test_mixed_saved_selection_is_refused_by_name():
+    """Refused, not dropped: falling back to defaults would re-enable ``shell``."""
+    with pytest.raises(ValueError, match=r"\+read,-shell"):
+        relative_tool_selector(["+read,-shell"])
 
 
 def test_cmd_tools_load_replaces_relative_selector(tmp_path):

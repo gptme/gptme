@@ -3012,27 +3012,6 @@ def _parse_conversation_create(
         if mcp_override_error:
             return flask.jsonify({"error": mcp_override_error}), 400
 
-    from ..tools import (
-        freeze_tool_allowlist_to_names,
-        relative_tool_selector,
-        resolve_tool_allowlist_spec,
-    )
-
-    # Freeze ``+x``/``-x`` to concrete names before mkdir/get_toolchain/save so
-    # a create with ``["+read"]`` cannot persist a selector that CLI resume
-    # would re-expand, and an invalid selector (e.g. ``-read-only``) 400s
-    # without leaving a directory that blocks retry.
-    try:
-        if spec := relative_tool_selector(request_config.tools):
-            _, request_config.implicit_watch = resolve_tool_allowlist_spec(
-                spec, interactive=request_config.interactive
-            )
-            request_config.tools = freeze_tool_allowlist_to_names(
-                request_config.tools, interactive=request_config.interactive
-            )
-    except ValueError as exc:
-        return flask.jsonify({"error": str(exc)}), 400
-
     # Rejected here rather than after the conversation's directory is created,
     # so a request that can never succeed doesn't allocate its lock. This lets
     # the 403/400 precede the 409 for an existing id, as the checks above do.
@@ -4592,6 +4571,23 @@ def api_conversation_config_patch(conversation_id: str):
         ) is not None:
             return flask.jsonify({"error": workspace_error}), 400
 
+    normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
+    if forbidden:
+        return (
+            flask.jsonify(
+                {
+                    "error": "Tools not permitted by the server --tools allowlist: "
+                    + ", ".join(forbidden)
+                }
+            ),
+            403,
+        )
+    if isinstance(chat_patch, dict) and "tools" in chat_patch:
+        # Save the resolved concrete names, not the client's patterns, so the
+        # stored selection cannot widen when a new matching tool appears later.
+        tool_allowlist = normalized_tools
+        chat_patch["tools"] = normalized_tools
+
     logdir = get_logs_dir() / conversation_id
 
     # Guard: check conversation exists before any side-effecting operations.
@@ -4662,45 +4658,6 @@ def api_conversation_config_patch(conversation_id: str):
         # init_tools mutates process-wide state; must run AFTER guards, not before.
         if tool_allowlist is not None:
             try:
-                from ..tools import (
-                    freeze_tool_allowlist_to_names,
-                    relative_tool_selector,
-                    resolve_tool_allowlist_spec,
-                )
-
-                # Server settings freeze a resolved concrete list so a stored
-                # ``+x``/``-x`` selector cannot reappear on CLI resume.
-                if spec := relative_tool_selector(tool_allowlist):
-                    interactive = (
-                        chat_patch.get("interactive", existing_config.interactive)
-                        if isinstance(chat_patch, dict)
-                        else existing_config.interactive
-                    )
-                    _, implicit_watch = resolve_tool_allowlist_spec(
-                        spec, interactive=interactive
-                    )
-                    frozen = freeze_tool_allowlist_to_names(
-                        tool_allowlist, interactive=interactive
-                    )
-                    if frozen is not None:
-                        tool_allowlist = frozen
-                        if isinstance(chat_patch, dict):
-                            chat_patch["tools"] = tool_allowlist
-                            chat_patch["implicit_watch"] = implicit_watch
-                # Check the concrete selection, as PUT does: raw relative
-                # selectors are not tool names and may expand beyond the
-                # server's capability boundary.
-                normalized_tools, forbidden = _resolve_requested_tools(tool_allowlist)
-                if forbidden:
-                    return flask.jsonify(
-                        {
-                            "error": "Tools not permitted by the server --tools allowlist: "
-                            + ", ".join(forbidden)
-                        }
-                    ), 403
-                tool_allowlist = normalized_tools
-                if isinstance(chat_patch, dict):
-                    chat_patch["tools"] = normalized_tools
                 init_tools(tool_allowlist)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
