@@ -33,8 +33,9 @@ def trust_list() -> None:
 def trust_revoke(directory: Path) -> None:
     """Take back every approval for DIRECTORY (default: the current one).
 
-    gptme asks again the next time you start it there. Sessions that are already
-    running keep the MCP servers they started.
+    gptme asks again the next time you start it there. A session that is already
+    running keeps the settings it started with, such as environment variables,
+    plugins and MCP servers. End it if you no longer trust the project.
     """
     from ..config.trust import revoke_approvals, sanitize_for_prompt
 

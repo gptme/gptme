@@ -245,8 +245,9 @@ To see which directories you approved, and to take an approval back:
     gptme-util trust list
     gptme-util trust revoke path/to/project
 
-gptme then asks again the next time you start it there. Sessions that are already
-running keep the MCP servers they started.
+gptme then asks again the next time you start it there. A session that is already
+running keeps the settings it started with, such as environment variables, plugins
+and MCP servers. End it if you no longer trust the project.
 
 ``[plugin.*]`` tables, ``base_prompt`` / ``prompt``, and
 ``context.scout_model`` shape the model prompt rather than executing code, so
