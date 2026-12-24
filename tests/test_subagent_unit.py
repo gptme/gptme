@@ -2471,6 +2471,51 @@ class TestSubagentContinue:
         assert captured["resume"] is True
         assert captured["prompt"] == "follow up"
 
+    def test_acp_continuation_failure_saves_duration(self, tmp_path, monkeypatch):
+        from gptme.logmanager import Log
+        from gptme.message import Message
+        from gptme.tools.subagent.api import subagent_continue
+
+        logdir = tmp_path / "acp-failed-log"
+        logdir.mkdir()
+        Log([Message("assistant", "```complete\nFirst result\n```")]).write_jsonl(
+            logdir / "conversation.jsonl"
+        )
+        sa = Subagent(
+            agent_id="acp-failing-agent",
+            prompt="first task",
+            thread=None,
+            logdir=logdir,
+            model=None,
+            use_acp=True,
+            execution_mode="acp",
+            acp_command="fake-acp",
+            acp_session_id="session-123",
+            workdir=tmp_path,
+        )
+        with _subagents_lock:
+            _subagents.append(sa)
+
+        async def refused_turn(_sa, _workspace, _message):
+            return ReturnType("failure", "ACP stop_reason=refusal")
+
+        sem = threading.Semaphore(10)
+        monkeypatch.setattr(subagent_api, "get_slot_sem", lambda: sem)
+        monkeypatch.setattr(subagent_api, "_run_acp_turn", refused_turn)
+
+        subagent_continue(sa.agent_id, "follow up")
+        with _subagents_lock:
+            continued = next(s for s in _subagents if s.agent_id == sa.agent_id)
+        assert continued.thread is not None
+        continued.thread.join(timeout=5)
+        assert not continued.thread.is_alive()
+
+        with _subagent_results_lock:
+            cached = _subagent_results["acp-failing-agent"]
+        assert cached.status == "failure"
+        assert cached.duration_s is not None
+        assert 0 <= cached.duration_s < 60
+
     def test_acp_reloads_existing_session(self, tmp_path, monkeypatch):
         from gptme.logmanager import Log
         from gptme.message import Message
