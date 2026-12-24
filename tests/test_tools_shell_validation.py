@@ -450,12 +450,25 @@ class TestIsDenylisted:
             "git add :/",
             "git add -u .",
             "git add -u 2>&1",
+            "git add -uv",
+            "git add -u -v",
+            "git add --update --verbose",
+            "git add -v -u; git commit -m x",
         ):
             denied, _, matched = is_denylisted(cmd)
             assert denied, (cmd, matched)
 
     def test_git_add_scoped_spellings_ok(self):
-        for cmd in ("git add -u src/a.py", "git add :/src", "git stage file.py"):
+        for cmd in (
+            "git add -u src/a.py",
+            "git add -uv src/a.py",
+            "git add -u -- src/a.py",
+            "git add -nu",
+            "git add --dry-run -u",
+            "git add --no-all src/a.py",
+            "git add :/src",
+            "git stage file.py",
+        ):
             denied, _, matched = is_denylisted(cmd)
             assert not denied, (cmd, matched)
 

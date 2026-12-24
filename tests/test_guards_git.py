@@ -1175,13 +1175,21 @@ def test_abbreviated_commit_option_values_are_not_paths(option, value) -> None:
 
 @pytest.mark.parametrize("wrapper", ["sudo", "doas"])
 def test_privilege_wrapper_repo_environment_is_unverifiable(wrapper: str) -> None:
-    found = git.detect(
-        f"export GIT_DIR={OTHER}/.git; export GIT_WORK_TREE={OTHER}; {wrapper} git restore .",
-        SHARED,
-        shared_checkout=lambda p: p == SHARED,
-        stash_stack_shared=lambda p: False,
-    )
-    assert found is not None
+    env = {"GIT_DIR": f"{OTHER}/.git", "GIT_WORK_TREE": str(OTHER)}
+
+    def run(command: str):
+        return git.detect(
+            command,
+            SHARED,
+            env=env,
+            shared_checkout=lambda p: p == SHARED,
+            stash_stack_shared=lambda p: False,
+        )
+
+    assert run("git restore .") is None
+    assert run(f"{wrapper} git restore .") is not None
+    # The word elsewhere on the line is not a wrapper.
+    assert run(f"echo {wrapper}; git restore .") is None
 
 
 def test_separate_git_dir_marker_recognized(tmp_path: Path) -> None:
@@ -1296,3 +1304,13 @@ def test_long_untokenizable_command_is_checked_quickly() -> None:
     started = time.monotonic()
     assert detect("git " * 20000 + "'", SHARED) is None
     assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize(
+    "command", ['cd "$WT" && git reset --hard', 'git -C "$WT" clean -f']
+)
+def test_unknown_dir_from_an_unmarked_repo_with_worktrees(command: str) -> None:
+    # Only stash writes are guarded there, so `cd "$WT"` idioms keep working.
+    assert detect(command, OTHER, worktrees=True) is None
+    assert detect('cd "$WT" && git stash', OTHER, worktrees=True)
+    assert detect(command, SHARED)

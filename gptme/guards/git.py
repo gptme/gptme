@@ -881,10 +881,13 @@ def detect(
         skipped_cd = previous == "||" or block_depth > 0
         in_pipeline = previous == "|" or separator == "|"
         previous = separator
+        words = argv
+        argv, prefix_env, chdirs, unset, clear = _strip_wrappers(words)
+        # Only words consumed as wrappers: `git commit -m sudo` is not one.
         privilege_wrapper = any(
-            os.path.basename(word) in ("sudo", "doas") for word in argv
+            os.path.basename(word) in ("sudo", "doas")
+            for word in words[: len(words) - len(argv)]
         )
-        argv, prefix_env, chdirs, unset, clear = _strip_wrappers(argv)
         if argv and _is_env_split_string(argv[0]):
             # env has its own quoting for that string. Do not model it.
             if any("git" in w.translate(_QUOTING) for w in argv):
@@ -994,7 +997,8 @@ def detect(
                         # directory it was reached from); an unmarked repo
                         # keeps its contract (`cd "$X"` idioms work).
                         if any(
-                            shared_checkout(d) or stash_stack_shared(d)
+                            shared_checkout(d)
+                            or (stack_write and stash_stack_shared(d))
                             for d in sorted(seen)
                         ):
                             return UNPARSED, _unknown_reason(name)
