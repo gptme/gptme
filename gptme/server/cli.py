@@ -144,10 +144,16 @@ def _start_parent_death_watcher(
         while True:
             time.sleep(poll_interval)
             if not _pid_alive(initial_pid):
-                logger.warning(
-                    "Watched PID %d is gone, shutting down gptme-server",
-                    initial_pid,
-                )
+                try:
+                    logger.warning(
+                        "Watched PID %d is gone, shutting down gptme-server",
+                        initial_pid,
+                    )
+                except BaseException:
+                    # When the dead parent was reading our stdout (the Tauri
+                    # sidecar pipe), Rich turns BrokenPipeError into
+                    # SystemExit, which would end this thread before the kill.
+                    pass
                 # Send SIGTERM to ourselves so Flask's signal handlers run and
                 # the `finally: shutdown_telemetry()` block fires.
                 os.kill(os.getpid(), signal.SIGTERM)

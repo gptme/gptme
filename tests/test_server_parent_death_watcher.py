@@ -66,6 +66,36 @@ def test_watcher_sends_sigterm_when_watched_pid_disappears():
         signal.signal(signal.SIGTERM, original)
 
 
+def test_watcher_sends_sigterm_when_logging_raises():
+    """A failing log call must not skip the shutdown.
+
+    The desktop sidecar's stdout is a pipe read by the Tauri parent. When that
+    parent dies, Rich's Console turns the BrokenPipeError into SystemExit(1),
+    which silently ends the watcher thread before it reaches os.kill, leaving
+    the sidecar orphaned on its port.
+    """
+    received: list[int] = []
+    original = signal.getsignal(signal.SIGTERM)
+
+    def _handler(signum, _frame):
+        received.append(signum)
+
+    signal.signal(signal.SIGTERM, _handler)
+    try:
+        with (
+            patch("gptme.server.cli._pid_alive", return_value=False),
+            patch("gptme.server.cli.logger.warning", side_effect=SystemExit(1)),
+        ):
+            _start_parent_death_watcher(watch_pid=99_999_999, poll_interval=0.01)
+            for _ in range(50):
+                if received:
+                    break
+                time.sleep(0.01)
+        assert received == [signal.SIGTERM]
+    finally:
+        signal.signal(signal.SIGTERM, original)
+
+
 def test_install_sigterm_handler_raises_keyboardinterrupt():
     """SIGTERM should re-raise as KeyboardInterrupt so the server's graceful
     shutdown path (Werkzeug catches KeyboardInterrupt → `finally` cleanup runs)
