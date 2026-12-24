@@ -1551,7 +1551,7 @@ def test_pasted_callback_url_rejects_wrong_state_then_accepts(capsys):
     assert "No authorization code" in out
 
 
-def test_pasted_callback_url_error_and_eof():
+def test_pasted_callback_url_error_and_eof(capsys):
     _reset_callback_state("s")
     lines = iter(["http://localhost:1455/auth/callback?error=access_denied&state=s"])
     llm_openai_subscription._read_pasted_callback(lambda: next(lines), "s")
@@ -1564,6 +1564,8 @@ def test_pasted_callback_url_error_and_eof():
 
     llm_openai_subscription._read_pasted_callback(eof, "s")
     assert llm_openai_subscription._OAuthCallbackHandler.authorization_code is None
+    # Ctrl+D ends the pasting, not the login: say so.
+    assert "still waiting for the browser" in capsys.readouterr().out
 
 
 @pytest.mark.slow

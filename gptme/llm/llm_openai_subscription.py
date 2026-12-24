@@ -323,6 +323,11 @@ def _read_pasted_callback(
         try:
             line = read_line().strip()
         except (EOFError, OSError, ValueError):
+            print(
+                "   No longer reading a pasted URL; still waiting for the browser "
+                "(Ctrl+C cancels).",
+                flush=True,
+            )
             return
         if not line or (stop is not None and stop.is_set()):
             continue

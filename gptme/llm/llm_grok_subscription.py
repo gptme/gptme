@@ -386,6 +386,10 @@ def oauth_authenticate(
     should_open_browser = True
     if on_url_ready is not None:
         should_open_browser = on_url_ready(auth_url) is not False
+    else:
+        from ..util.headless import is_headless
+
+        should_open_browser = not is_headless()
 
     result: dict = {}
 
@@ -437,10 +441,23 @@ def oauth_authenticate(
 
         threading.Thread(target=_open, daemon=True).start()
     else:
-        logger.info(
-            "Headless host: skipping browser open for xAI authentication (url: %s)",
-            auth_url,
-        )
+        if on_url_ready is not None:
+            logger.info(
+                "Headless host: skipping browser open for xAI authentication (url: %s)",
+                auth_url,
+            )
+        else:
+            from ..util.headless import headless_oauth_hint
+
+            print(
+                f"\n🔐 Headless host — open this URL to authenticate:\n   {auth_url}",
+                flush=True,
+            )
+            print(f"   {headless_oauth_hint(OAUTH_CALLBACK_PORT)}", flush=True)
+            print(
+                f"   Waiting for authentication callback on port {OAUTH_CALLBACK_PORT}...",
+                flush=True,
+            )
 
     # Monotonic deadline + accepted-socket timeout: HTTPServer.timeout only
     # bounds accept(), not a stalled client on an already-accepted connection.

@@ -753,9 +753,13 @@ def _setup_openai_subscription() -> tuple[str, str]:
 def _setup_grok_subscription() -> tuple[str, str]:
     """Authenticate a Grok SuperGrok subscription and persist it as the default."""
     from ..llm.llm_grok_subscription import oauth_authenticate
+    from ..util.headless import is_headless
 
+    heading = (
+        "Grok sign-in" if is_headless() else "Opening your browser for Grok sign-in"
+    )
     console.print(
-        "\n[bold]Opening your browser for Grok sign-in...[/bold]\n"
+        f"\n[bold]{heading}...[/bold]\n"
         "[dim]This uses your existing SuperGrok subscription; no API key is needed.[/dim]\n"
         "[dim]If you already have the grok CLI installed and ran 'grok login', "
         "tokens are reused automatically.[/dim]"
@@ -771,9 +775,15 @@ def _setup_grok_subscription() -> tuple[str, str]:
 def _setup_openrouter_oauth() -> tuple[str, str]:  # pragma: no cover
     """Authenticate via OpenRouter OAuth and persist the API key as the default."""
     from ..llm.llm_openrouter_subscription import oauth_get_api_key
+    from ..util.headless import is_headless
 
+    heading = (
+        "OpenRouter sign-in"
+        if is_headless()
+        else "Opening your browser for OpenRouter sign-in"
+    )
     console.print(
-        "\n[bold]Opening your browser for OpenRouter sign-in...[/bold]\n"
+        f"\n[bold]{heading}...[/bold]\n"
         "[dim]OpenRouter gives access to 300+ models (GPT, Claude, Gemini, …).[/dim]\n"
         "[dim]The sign-in returns a permanent API key — no subscription required.[/dim]"
     )
