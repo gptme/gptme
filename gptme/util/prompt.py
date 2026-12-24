@@ -796,7 +796,7 @@ def get_prompt_session() -> PromptSession:
             # Text wins: Excel, Numbers and Word put a picture of the copied cells
             # next to the text, and a file dropped on the terminal arrives as a
             # paste while the clipboard may still hold an unrelated image.
-            image_path = None if data.strip() else paste_image()
+            image_path = None if data else paste_image()
             if image_path:
                 logger.debug(f"BracketedPaste: found image in clipboard: {image_path}")
                 event.current_buffer.insert_text(_clipboard_image_reference(image_path))

@@ -580,6 +580,7 @@ async def test_cli_aborted_directory_completion_does_not_authorize_next_prompt(
     [
         ("ordinary clipboard text", "ordinary clipboard text"),
         ("first\r\nsecond\rthird", "first\r\nsecond\rthird"),
+        ("\t\t\n", "\t\t\n"),  # blank cells
         (
             "https://example.com/image.png",
             "View this image: https://example.com/image.png",
