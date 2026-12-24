@@ -23,8 +23,10 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from ..message import Message
+if TYPE_CHECKING:
+    from ..message import Message  # slow, and the CLI imports this module early
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +230,8 @@ def resume_delegation(tools: list, resuming: bool) -> Message | None:
     section = delegation_prompt(names) if resuming else None
     if section is None:
         return None
+    from ..message import Message
+
     return Message(
         "system",
         section,

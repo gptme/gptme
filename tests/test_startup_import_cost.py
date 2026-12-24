@@ -44,6 +44,9 @@ def _run(code: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
         ("gptme.mcp", "mcp"),
         ("gptme.mcp.imports", "mcp"),
         ("gptme.tools.mcp", "mcp"),
+        # `gptme --version` loads these two; Message alone doubled its time.
+        ("gptme.cli.main", "gptme.message"),
+        ("gptme.cli.delegate_option", "gptme.message"),
     ],
 )
 def test_module_does_not_import_heavy_sdk(module: str, heavy: str, tmp_path: Path):

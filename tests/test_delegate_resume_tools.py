@@ -166,6 +166,14 @@ def test_cli_says_when_tool_allowlist_turns_delegation_off(tmp_path, monkeypatch
     assert "Delegation is off" in out
 
 
+def test_additive_tool_allowlist_keeps_delegation_on(tmp_path, monkeypatch):
+    """TOOL_ALLOWLIST=+x only adds a tool, exactly like -t +x."""
+    monkeypatch.chdir(tmp_path)
+    out = _run_cli("--delegate", "/tools", TOOL_ALLOWLIST="+browser")
+    assert "Delegation is off" not in out
+    assert "subagent" in out
+
+
 def test_cli_flag_does_not_reach_nested_commands(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     out = _run_cli("--delegate", "/shell echo cap=${GPTME_DELEGATE:-unset}")

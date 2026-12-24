@@ -283,7 +283,12 @@ def setup_config_from_cli(
                 allowlist_spec = ""
             else:
                 try:
-                    allowlist_spec = parse_tool_specs([tools_env])
+                    # "+x" adds to the defaults, so delegation may add its tool.
+                    from ..util.delegate import delegate_tool_allowlist
+
+                    allowlist_spec = delegate_tool_allowlist(
+                        parse_tool_specs([tools_env])
+                    )
                 except ValueError as e:
                     # TOOL_ALLOWLIST is ambient configuration (environment or
                     # [env]) that can outlive the version which accepted it, so
