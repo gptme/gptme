@@ -2,26 +2,53 @@
 
 import hashlib
 import json
+from weakref import WeakKeyDictionary
 
 from ..message import Message, len_tokens
 
+_DIGEST_KEYS = (
+    "role",
+    "content",
+    "files",
+    "file_hashes",
+    "ui_only",
+    "ephemeral_ttl",
+    "call_id",
+)
+_NO_PROMPT_GEN = object()
+_MESSAGE_DIGEST_CACHE: WeakKeyDictionary[Message, tuple[object, bytes]] = (
+    WeakKeyDictionary()
+)
+
+
+def _message_digest_bytes(message: Message) -> bytes:
+    """Serialize the digest-relevant fields of a message (plus NUL delimiter).
+
+    Cached per frozen ``Message`` when ``files`` and ``file_hashes`` are empty
+    (the common case), validated against ``metadata["prompt_generation"]``.
+    """
+    prompt_gen = (
+        message.metadata["prompt_generation"]
+        if message.metadata and "prompt_generation" in message.metadata
+        else _NO_PROMPT_GEN
+    )
+    cacheable = not message.files and not message.file_hashes
+    if cacheable:
+        cached = _MESSAGE_DIGEST_CACHE.get(message)
+        if cached is not None and cached[0] == prompt_gen:
+            return cached[1]
+
+    fields = message.to_dict(keys=_DIGEST_KEYS)
+    if prompt_gen is not _NO_PROMPT_GEN:
+        fields["prompt_generation"] = prompt_gen
+    payload = json.dumps(fields, sort_keys=True).encode() + b"\x00"
+    if cacheable:
+        _MESSAGE_DIGEST_CACHE[message] = (prompt_gen, payload)
+    return payload
+
 
 def _digest_chunks(message: Message):
-    fields = message.to_dict(
-        keys=(
-            "role",
-            "content",
-            "files",
-            "file_hashes",
-            "ui_only",
-            "ephemeral_ttl",
-            "call_id",
-        )
-    )
-    if message.metadata and "prompt_generation" in message.metadata:
-        fields["prompt_generation"] = message.metadata["prompt_generation"]
-    yield json.dumps(fields, sort_keys=True).encode()
-    yield b"\x00"
+    yield _message_digest_bytes(message)
 
 
 def prefix_digests(messages: list[Message]) -> list[str]:
@@ -29,15 +56,17 @@ def prefix_digests(messages: list[Message]) -> list[str]:
     digest = hashlib.sha256()
     digests = [digest.copy().hexdigest()]
     for message in messages:
-        for chunk in _digest_chunks(message):
-            digest.update(chunk)
+        digest.update(_message_digest_bytes(message))
         digests.append(digest.copy().hexdigest())
     return digests
 
 
 def input_log_digest(messages: list[Message]) -> str:
     """Fingerprint input structure, excluding timestamps and response metadata."""
-    return prefix_digests(messages)[-1]
+    digest = hashlib.sha256()
+    for message in messages:
+        digest.update(_message_digest_bytes(message))
+    return digest.hexdigest()
 
 
 def anchor_context_usage(
@@ -67,12 +96,8 @@ def measure_context_tokens(messages: list[Message], model: str) -> int:
     provider change. Legacy logs without an anchor use the estimate until a new
     response arrives.
     """
-    visible = [message for message in messages if not message.ui_only]
-    # Single-pass prefix digests: scanning candidate anchors must not
-    # re-serialize the whole log per stale response (quadratic on edits).
-    digests = prefix_digests(messages)
-    for index in range(len(messages) - 1, -1, -1):
-        response = messages[index]
+    candidates: list[tuple[int, str, int]] = []
+    for index, response in enumerate(messages):
         metadata = response.metadata or {}
         usage = metadata.get("usage")
         count = metadata.get("input_log_messages")
@@ -80,8 +105,6 @@ def measure_context_tokens(messages: list[Message], model: str) -> int:
         if response.role != "assistant" or response.ui_only or not usage:
             continue
         if count != index or not expected:
-            continue
-        if digests[index] != expected:
             continue
         stored_model = metadata.get("input_log_model")
         if stored_model is not None and stored_model != model:
@@ -96,8 +119,27 @@ def measure_context_tokens(messages: list[Message], model: str) -> int:
         total = sum(counts)
         if total <= 0:
             continue
-        tail = [message for message in messages[index:] if not message.ui_only]
-        return total + len_tokens(tail, model)
+        candidates.append((index, expected, total))
+
+    if candidates:
+        candidate_indices = {index for index, _, _ in candidates}
+        max_index = candidates[-1][0]
+        digest = hashlib.sha256()
+        prefix_by_index: dict[int, str] = {}
+        if 0 in candidate_indices:
+            prefix_by_index[0] = digest.copy().hexdigest()
+        for idx in range(max_index):
+            digest.update(_message_digest_bytes(messages[idx]))
+            next_idx = idx + 1
+            if next_idx in candidate_indices:
+                prefix_by_index[next_idx] = digest.copy().hexdigest()
+
+        for index, expected, total in reversed(candidates):
+            if prefix_by_index[index] == expected:
+                tail = [message for message in messages[index:] if not message.ui_only]
+                return total + len_tokens(tail, model)
+
+    visible = [message for message in messages if not message.ui_only]
     return len_tokens(visible, model)
 
 
