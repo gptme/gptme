@@ -647,6 +647,21 @@ def _model_override_blocking_repair() -> str | None:
     return _model_source_label(source)
 
 
+def _gh_has_login(gh_path: str) -> bool:
+    """Whether gh has a stored login or token. Local only, no network call."""
+    try:
+        result = subprocess.run(
+            [gh_path, "auth", "token"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # can't tell; don't report a missing login
+    return result.returncode == 0
+
+
 def _check_tools(verbose: bool = False) -> list[CheckResult]:
     """Check required and optional tool dependencies."""
     results = []
@@ -732,7 +747,17 @@ def _check_tools(verbose: bool = False) -> list[CheckResult]:
     # Check optional tools
     for tool, desc, fix_hint in optional_tools:
         path = shutil.which(tool)
-        if path:
+        if path and tool == "gh" and not _gh_has_login(path):
+            results.append(
+                CheckResult(
+                    name="Tool: gh",
+                    status=CheckStatus.WARNING,
+                    message="Installed but not logged in - GitHub integration fails",
+                    fix_hint="Run: gh auth login",
+                    details=path if verbose else None,
+                )
+            )
+        elif path:
             results.append(
                 CheckResult(
                     name=f"Tool: {tool}",

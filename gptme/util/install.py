@@ -186,6 +186,11 @@ def get_browser_install_command(browser: str = "chromium-headless-shell") -> str
     return _shell_join([sys.executable, "-m", "playwright", "install", browser])
 
 
+def get_browser_deps_command(browser: str = "chromium-headless-shell") -> str:
+    """The command that installs a browser's system libraries (Debian and Ubuntu)."""
+    return _shell_join([sys.executable, "-m", "playwright", "install-deps", browser])
+
+
 def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:
     """The commands, one a line, that add the browser extra and download a browser."""
     extra = get_extras_install_command("browser")

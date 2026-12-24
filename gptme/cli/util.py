@@ -618,8 +618,13 @@ def context_index(path: str):
     init()
 
     # Index the file/directory
-    n_docs = rag_index(path)
-    print(f"Indexed {n_docs} documents")
+    click.echo("Indexing. This can take minutes for hundreds of files.", err=True)
+    try:
+        output = rag_index(path)
+    except RuntimeError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+    print(output)
 
 
 @context.command("retrieve")

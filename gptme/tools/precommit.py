@@ -516,6 +516,7 @@ tool = ToolSpec(
     instructions="""
 """.strip(),
     available=check_precommit_available,
+    available_hint="precommit needs pre-commit or prek on PATH",
     hooks={
         "precommit_file": (
             HookType.FILE_SAVE_POST.value,

@@ -188,16 +188,20 @@ def format_tools_list(
             lines.append("")
             lines.append(f"Unavailable tools ({len(unavailable)}):")
             lines.append("")
-            lines.extend(
-                prefix
-                + format_tool_summary(
-                    tool,
-                    show_status,
-                    use_color=use_color,
-                    show_default=show_defaults,
+            for tool in sorted(unavailable, key=lambda t: t.name):
+                lines.append(
+                    prefix
+                    + format_tool_summary(
+                        tool,
+                        show_status,
+                        use_color=use_color,
+                        show_default=show_defaults,
+                    )
                 )
-                for tool in sorted(unavailable, key=lambda t: t.name)
-            )
+                if tool.available_hint and not compact:
+                    lines.append(
+                        f"{prefix}    → {escape_for_display(tool.available_hint)}"
+                    )
     else:
         # Only show available (default)
         if compact:
@@ -268,6 +272,12 @@ def format_tool_info(
     # Status line
     status = "✓ available" if tool.is_available else "✗ not available"
     lines.append(f"Status: {status}")
+    if not tool.is_available and tool.available_hint:
+        lines.append(f"Requires: {escape_for_display(tool.available_hint)}")
+    if getattr(tool, "disabled_by_default", False):
+        lines.append(
+            f"Not loaded by default: start gptme with '-t +{escape_for_display(tool.name)}'"
+        )
 
     # Token estimates if requested
     if include_tokens:

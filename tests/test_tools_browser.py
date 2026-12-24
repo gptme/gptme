@@ -17,6 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from unittest.mock import call as mock_call
 
 import pytest
 
@@ -1894,10 +1895,15 @@ class TestOpenPageSessionReuse:
         assert bp._current_context is ctx
 
     @pytest.mark.parametrize(
-        ("commit_finished", "remaining_ms"), [(110.0, 6000.0), (116.5, 1.0)]
+        ("commit_finished", "load_finished", "remaining_ms", "idle_ms"),
+        [
+            (110.0, 111.0, 6000.0, 3000),
+            (110.0, 115.0, 6000.0, 1000.0),
+            (116.5, 116.5, 1.0, None),
+        ],
     )
-    def test_commit_and_load_share_navigation_budget(
-        self, commit_finished, remaining_ms
+    def test_navigation_waits_share_one_budget(
+        self, commit_finished, load_finished, remaining_ms, idle_ms
     ):
         from gptme.tools import _browser_playwright as bp
 
@@ -1907,7 +1913,9 @@ class TestOpenPageSessionReuse:
         with (
             # Patch the module's local alias, not the stdlib module: replacing
             # time.monotonic globally would affect every thread in the process.
-            patch.object(bp, "_monotonic", side_effect=[100.0, commit_finished]),
+            patch.object(
+                bp, "_monotonic", side_effect=[100.0, commit_finished, load_finished]
+            ),
             patch.object(bp, "_page_snapshot", return_value="snapshot"),
         ):
             assert bp._goto_and_snapshot(page.url) == "snapshot"
@@ -1915,7 +1923,10 @@ class TestOpenPageSessionReuse:
         page.goto.assert_called_once_with(
             page.url, wait_until="commit", timeout=bp.INTERACTIVE_NAVIGATION_TIMEOUT_MS
         )
-        page.wait_for_load_state.assert_called_once_with("load", timeout=remaining_ms)
+        waits = [mock_call("load", timeout=remaining_ms)]
+        if idle_ms is not None:
+            waits.append(mock_call("networkidle", timeout=idle_ms))
+        assert page.wait_for_load_state.call_args_list == waits
 
     def test_load_timeout_before_commit_drops_tab_and_keeps_session(self):
         """A stalled commit must not leave an ambiguous tab live for later actions.
