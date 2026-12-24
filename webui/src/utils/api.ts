@@ -1619,6 +1619,9 @@ export class ApiClient {
     // This eliminates the race condition where SSE connects before cookie is set.
     if (this.authCookiePromise) {
       await this.authCookiePromise;
+      // Closed or replaced meanwhile: a stream opened now would belong to nobody.
+      const current = this.eventStreamTimers.get(conversationId)?.sessionIdTimeout;
+      if (current !== sessionIdTimeout) return;
     }
 
     // Only bypass the sseToken when cookie auth is actually available right now.

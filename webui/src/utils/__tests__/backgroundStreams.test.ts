@@ -10,7 +10,7 @@ import { makeRoomForStream, showOnScreen } from '../backgroundStreams';
 
 const closeEventStream = jest.fn();
 const pauseEventStream = jest.fn();
-const client = { closeEventStream, pauseEventStream };
+const client = { baseUrl: 'http://127.0.0.1:5700', closeEventStream, pauseEventStream };
 const leave: (() => void)[] = [];
 
 function show(id: string) {
@@ -114,16 +114,17 @@ describe('backgroundStreams', () => {
   it('keeps idle chats connected until the tabs together hold too many streams', async () => {
     // Another tab's streams, next to the locks this tab takes.
     let elsewhere = 1;
+    let elsewhereHost = '127.0.0.1:5700';
     const held = new Set<object>();
     const locks = {
-      request: async (_name: string, _options: object, callback: () => Promise<void>) => {
-        const lock = {};
+      request: async (name: string, _options: object, callback: () => Promise<void>) => {
+        const lock = { name };
         held.add(lock);
         await callback();
         held.delete(lock);
       },
       query: async () => ({
-        held: Array.from({ length: held.size + elsewhere }, () => ({ name: 'gptme-event-stream' })),
+        held: [...held, ...Array(elsewhere).fill({ name: `gptme-event-stream ${elsewhereHost}` })],
       }),
     };
     Object.defineProperty(navigator, 'locks', { value: locks, configurable: true });
@@ -135,7 +136,14 @@ describe('backgroundStreams', () => {
       await jest.advanceTimersByTimeAsync(60_000);
       expect(closeEventStream).not.toHaveBeenCalled();
 
+      // Streams to another server use other connections.
+      elsewhere = 5;
+      elsewhereHost = 'other.example';
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(closeEventStream).not.toHaveBeenCalled();
+
       elsewhere = 2;
+      elsewhereHost = '127.0.0.1:5700';
       await jest.advanceTimersByTimeAsync(5_000);
       expect(closeEventStream.mock.calls).toEqual([['a']]);
       elsewhere = 5;
@@ -173,6 +181,13 @@ describe('backgroundStreams', () => {
       expect(pauseEventStream).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(5_000);
       expect(pauseEventStream).toHaveBeenCalledTimes(2);
+
+      // A new token replaces the client, which opens a stream again.
+      const newClient = { ...client, pauseEventStream: jest.fn() };
+      leave.splice(0).forEach((hide) => hide());
+      leave.push(showOnScreen('a', newClient));
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(newClient.pauseEventStream.mock.calls).toEqual([['a']]);
       expect(closeEventStream).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();
@@ -191,5 +206,18 @@ describe('backgroundStreams', () => {
     expect(closeEventStream.mock.calls).toEqual([['old']]);
     expect(connected('shown')).toBe(true);
     expect(connected('new')).toBe(true);
+  });
+
+  it('does not count closing a disconnected chat as making room', () => {
+    for (const id of ['dropped', 'shown', 'old', 'new']) {
+      const hide = show(id);
+      setGenerating(id, true);
+      if (id === 'shown') continue;
+      hide();
+      leave.pop();
+    }
+    setConnectionStatus('dropped', 'disconnected');
+    makeRoomForStream();
+    expect(closeEventStream.mock.calls).toEqual([['old']]);
   });
 });

@@ -13,6 +13,7 @@ describe('pauseEventStream', () => {
   const originalEventSource = global.EventSource;
 
   beforeEach(() => {
+    MockEventSource.instances = [];
     jest.useFakeTimers();
     Object.defineProperty(global, 'EventSource', { value: MockEventSource, configurable: true });
   });
@@ -43,5 +44,22 @@ describe('pauseEventStream', () => {
     expect(MockEventSource.instances).toHaveLength(2);
     expect(new URL(MockEventSource.instances[1].url).searchParams.get('cursor')).toBe('s:3');
     client.closeEventStream('conv-1');
+  });
+
+  it('opens no stream for a chat closed while its login cookie was on the way', async () => {
+    const client = new ApiClient('http://127.0.0.1:5700');
+    let cookieSet = () => {};
+    const cookie = new Promise<void>((resolve) => (cookieSet = resolve));
+    Object.assign(client, { authCookiePromise: cookie });
+    const callbacks = {} as Parameters<ApiClient['subscribeToEvents']>[1];
+    const closed = client.subscribeToEvents('conv-1', callbacks);
+    client.closeEventStream('conv-1');
+    const open = client.subscribeToEvents('conv-2', callbacks);
+    cookieSet();
+    await Promise.all([closed, open]);
+    expect(MockEventSource.instances.map(({ url }) => new URL(url).pathname)).toEqual([
+      '/api/v2/conversations/conv-2/events',
+    ]);
+    client.closeEventStream('conv-2');
   });
 });

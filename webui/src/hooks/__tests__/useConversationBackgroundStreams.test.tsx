@@ -17,6 +17,7 @@ interface Handlers {
 describe('event streams of chats in the background', () => {
   const open = new Set<string>();
   const client = {
+    baseUrl: 'http://127.0.0.1:5700',
     subscribeToEvents: jest.fn(async (id: string, handlers: Handlers) => {
       open.add(id);
       handlers.onReconnectState({ generating: false, pendingTools: [] });

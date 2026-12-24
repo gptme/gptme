@@ -14,14 +14,13 @@ import type { ApiClient } from '@/utils/api';
 
 /** Upper limit for one tab. */
 const MAX_CONNECTED = 3;
-/** Upper limit for all tabs, which leaves two connections for loading and sending. */
+/** Upper limit for all tabs per server, which leaves two connections for loading and sending. */
 const MAX_SHARED = 4;
 const CHECK_MS = 1000;
 /** A turn looks idle for a moment between two steps, so one idle check is not enough. */
 const IDLE_CHECKS = 3;
-const LOCK_NAME = 'gptme-event-stream';
 
-type StreamClient = Pick<ApiClient, 'closeEventStream' | 'pauseEventStream'>;
+type StreamClient = Pick<ApiClient, 'baseUrl' | 'closeEventStream' | 'pauseEventStream'>;
 
 interface Chat {
   client: StreamClient;
@@ -38,19 +37,24 @@ const chats = new Map<string, Chat>();
 const slots = new Map<string, () => void>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-function holdSlot(id: string) {
-  if (slots.has(id)) return;
-  const held = new Promise<void>((resolve) => slots.set(id, resolve));
-  navigator.locks?.request(LOCK_NAME, { mode: 'shared' }, () => held).catch(() => {});
+/** Browsers limit connections per host, so streams to different servers don't add up. */
+function lockName(client: StreamClient): string {
+  return `gptme-event-stream ${new URL(client.baseUrl, window.location.href).host}`;
 }
 
-/** Whether the tabs hold too many streams. Assumed so where the browser can't tell (plain http). */
-async function isCrowded(): Promise<boolean> {
+function holdSlot(id: string, client: StreamClient) {
+  if (slots.has(id)) return;
+  const held = new Promise<void>((resolve) => slots.set(id, resolve));
+  navigator.locks?.request(lockName(client), { mode: 'shared' }, () => held).catch(() => {});
+}
+
+/** Tells to which servers the tabs hold too many streams: all, if the browser can't say (plain http). */
+async function findCrowded(): Promise<(client: StreamClient) => boolean> {
   try {
     const { held = [] } = await navigator.locks.query();
-    return held.filter((lock) => lock.name === LOCK_NAME).length > MAX_SHARED;
+    return (client) => held.filter(({ name }) => name === lockName(client)).length > MAX_SHARED;
   } catch {
-    return true;
+    return () => true;
   }
 }
 
@@ -103,11 +107,12 @@ async function checkStreams() {
   for (const [id, chat] of unseenChats()) {
     chat.idleChecks = isBusy(id) ? 0 : chat.idleChecks + 1;
   }
-  const nextIdle = () => unseenChats().find(([, chat]) => chat.idleChecks >= IDLE_CHECKS);
-  if (nextIdle() && (await isCrowded())) {
+  const idleChats = () => unseenChats().filter(([, chat]) => chat.idleChecks >= IDLE_CHECKS);
+  if (idleChats().length > 0) {
+    const crowded = await findCrowded();
     // One at a time: other tabs are making room as well. Looked up again, since
-    // the chat may have come back on screen meanwhile.
-    const [id, chat] = nextIdle() ?? [];
+    // a chat may have come back on screen meanwhile.
+    const [id, chat] = idleChats().find(([, { client }]) => crowded(client)) ?? [];
     if (id && chat && !isBusy(id)) {
       if (chat.panes === 0) closeStream(id);
       else pauseStream(id, chat);
@@ -125,7 +130,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     for (const [id, chat] of chats) {
       // The client reopens a paused stream itself when the page is shown.
-      if (chat.paused) holdSlot(id);
+      if (chat.paused) holdSlot(id, chat.client);
       chat.paused = false;
       chat.idleChecks = 0;
     }
@@ -136,11 +141,16 @@ document.addEventListener('visibilitychange', () => {
 /** Mark a chat as shown by one pane. Returns the function that takes the mark away. */
 export function showOnScreen(id: string, client: StreamClient): () => void {
   const chat = chats.get(id) ?? { client, panes: 0, idleChecks: 0, paused: false };
-  chat.client = client;
+  if (chat.client !== client) {
+    // Replaced, e.g. by a new token: it opens a stream of its own, also in a hidden tab.
+    freeSlot(id);
+    chat.client = client;
+    chat.paused = false;
+  }
   chat.panes += 1;
   chat.idleChecks = 0;
   chats.set(id, chat);
-  if (!chat.paused) holdSlot(id);
+  if (!chat.paused) holdSlot(id, client);
   scheduleCheck();
   return () => {
     chat.panes -= 1;
@@ -155,9 +165,10 @@ export function showOnScreen(id: string, client: StreamClient): () => void {
 
 /** Before a chat opens its stream: close the oldest background ones over the limit. */
 export function makeRoomForStream() {
-  const connected = [...conversations$.peek().values()].filter((c) => c.isConnected).length;
+  const isConnected = (id: string) => !!conversations$.get(id)?.peek()?.isConnected;
+  const connected = [...conversations$.peek().keys()].filter(isConnected).length;
   const excess = connected - MAX_CONNECTED + 1;
   if (excess <= 0) return;
-  const background = [...chats].filter(([, chat]) => chat.panes === 0);
+  const background = [...chats].filter(([id, chat]) => chat.panes === 0 && isConnected(id));
   background.slice(0, excess).forEach(([id]) => closeStream(id));
 }
