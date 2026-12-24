@@ -71,13 +71,33 @@ def test_picture_to_text_points_at_view_image(tmp_path: Path, dest_name: str) ->
     assert "Install" not in result.error
 
 
-def test_unsupported_pair_does_not_suggest_installing(tmp_path: Path) -> None:
-    src = tmp_path / "notes.txt"
-    src.write_text("hi")
+@pytest.mark.parametrize(
+    ("src_name", "dest_name"), [("notes.txt", "out.png"), ("scan.png", "out.pdf")]
+)
+def test_unsupported_pair_does_not_suggest_installing(
+    tmp_path: Path, src_name: str, dest_name: str
+) -> None:
+    src = tmp_path / src_name
+    src.write_bytes(PNG if src_name.endswith(".png") else b"hi")
 
-    result = convert.convert_file(src, tmp_path / "out.png")
+    result = convert.convert_file(src, tmp_path / dest_name)
 
     assert not result.success
     assert result.error is not None
     assert "not supported" in result.error
     assert "Install" not in result.error
+    assert "view_image" not in result.error
+
+
+def test_old_word_file_needs_libreoffice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _bare_system(monkeypatch)
+    src = tmp_path / "old.doc"
+    src.write_bytes(b"data")
+
+    result = convert.convert_file(src, tmp_path / "out.txt")
+
+    assert result.error is not None
+    assert "Install LibreOffice" in result.error
+    assert "python-docx" not in result.error

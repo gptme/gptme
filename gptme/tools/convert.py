@@ -1225,9 +1225,12 @@ def _no_converter_error(src_mime: str, dest_ext: str) -> str:
     ext = dest_ext.lower()
     prefix = f"No converter found for {src_mime} → {dest_ext}."
     needed = [conv.requires for conv in _CONVERTERS if conv.can_handle(src_mime, ext)]
+    if needed and src_mime == "application/msword":
+        needed = ["LibreOffice"]  # python-docx reads .docx only
     if needed:
         return f"{prefix} Install {' or '.join(needed)}."
-    if src_mime.startswith("image/"):
+    text_exts = ("txt", "text", "md", "csv", "tsv", "json", "html", "docx", "xlsx")
+    if src_mime.startswith("image/") and ext in text_exts:
         return (
             f"{prefix} convert does no OCR, so it cannot read text from a picture: "
             "look at it with `view_image` (vision tool) instead."
