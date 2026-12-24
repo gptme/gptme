@@ -21,6 +21,8 @@ REFUSED = [
     r"find . -maxdepth 0 -exec bash \; <<< env",
     # A double-quoted or bare `$@` can still expand to new find actions.
     r'find . -name "$@" -exec test -n "$API_KEY" \;',
+    # The same, with `$(` split by a line continuation (prints the key in bash).
+    'set -- x -o -exec echo y; find . -name "$\\\n(printf "\'")"$@""x\\\' -exec test -n "$API_KEY" \\;',
     r'find . -name $@ -exec test -n "$API_KEY" \;',
     r"""find . -name "it's $@" -exec test -n "$API_KEY" \;""",
     # A literal pattern still refuses when an action prints the secret.
@@ -46,6 +48,10 @@ NESTED_QUOTE_WORDS = [
     r'''"$(printf "'")"$@"'"''',
     r'''"`printf "'"`"$@"'"''',
     r'''"${X:-"'"}"$@"'"''',
+    # A line continuation hides `$(` and `${` from a plain regex; bash removes it.
+    '"$\\\n(printf "\'")"$@"\'"',
+    '"$\\\n{X:-"\'"}"$@"\'"',
+    '"$\\\n@"',
 ]
 
 

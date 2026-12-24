@@ -1566,7 +1566,10 @@ _QUOTED_MULTI_WORD = re.compile(r"\$@|\$\{(?:!|[^}]*@)")
 
 def _may_split(node: "Node") -> bool:
     """True when bash can turn this one source word into several argv words."""
-    text = (node.text or b"").decode()
+    # Bash drops a backslash-newline before parsing, so `$\<newline>(` opens a
+    # substitution. Inside single quotes it is literal; removing it there only
+    # sends more words to the broad check.
+    text = (node.text or b"").decode().replace("\\\n", "")
     # Keep double-quoted text, where `"$@"` still expands; `'$@'` is a literal.
     # The regex cannot see quotes nested in a substitution (`"$(printf "'")"$@"'"`
     # reads as a single-quoted `$@` but bash leaves it unquoted), so a word with
