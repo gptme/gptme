@@ -1059,11 +1059,60 @@ describe('first use', () => {
       { role: 'user', content: '[Page context]\nSelected text:\n> one\n> \n> two\n\nexplain' },
       { role: 'assistant', content: 'It means one' },
       { role: 'system', content: 'Saved to a.txt' },
+      // Older versions quoted only the first line of a selection.
+      {
+        role: 'user',
+        content: '[Page context]\nSelected text:\n> old one\nold two\n\nold question',
+      },
+      { role: 'user', content: '[Page context]\nSelected text:\n> foo\n\n> my own quote\n\nwhy?' },
     ];
     answers.LOAD_CONV = { ok: true, conversation: { id: 'c1', log } };
     render(<ExtensionChat />);
     expect(await screen.findByText('explain')).toBeInTheDocument();
     expect(screen.queryByText(/Output format/)).not.toBeInTheDocument();
     expect(screen.getByText('Saved to a.txt')).toBeInTheDocument();
+    expect(screen.getByText('old question')).toBeInTheDocument();
+    expect(screen.queryByText(/old two/)).not.toBeInTheDocument();
+    // A question that itself starts with a quote keeps it.
+    expect(screen.getByText(/my own quote/)).toBeInTheDocument();
+    expect(screen.queryByText(/foo/)).not.toBeInTheDocument();
+  });
+
+  it('waits for the page before sending, so it reaches this question', async () => {
+    let answerPage: (page: unknown) => void = () => {};
+    const sendMessage = jest.fn(() => new Promise((resolve) => (answerPage = resolve)));
+    Object.assign(chrome, { tabs: { query: async () => [{ id: 7 }], sendMessage } });
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add this page' })));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'what is it?' } });
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(0);
+
+    await act(async () => answerPage({ title: 'T', url: 'http://x', text: 'body', cut: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content).toBe(
+      '[Page context]\nPage: T\nURL: http://x\nPage text:\n> body\n\nwhat is it?'
+    );
+  });
+
+  it('applies changed settings after the answer, not during it', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hi' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await worker({ type: 'REPLY', content: 'partial' });
+    const pings = () => sent.filter((m) => m.type === 'PING').length;
+    const before = pings();
+
+    onSettings({ serverUrl: { newValue: 'http://other:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    expect(pings()).toBe(before);
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+
+    await worker({ type: 'STEP_COMPLETE' });
+    await act(async () => jest.advanceTimersByTimeAsync(0));
+    expect(pings()).toBe(before + 1);
   });
 });

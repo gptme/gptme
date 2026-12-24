@@ -56,8 +56,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   el<HTMLInputElement>('serverUrl').value = data.serverUrl ?? DEFAULT_URL;
   el<HTMLInputElement>('apiKey').value = data.apiKey ?? '';
 
+  let hideSaved: ReturnType<typeof setTimeout> | undefined;
   el('save-btn').addEventListener('click', async () => {
     const saved = el('saved');
+    // A pending hide from an earlier save must not take this message away.
+    clearTimeout(hideSaved);
     const serverUrl = normalizeServerUrl(el<HTMLInputElement>('serverUrl').value);
     if (!serverUrl) {
       saved.textContent = 'Not saved: enter an address like http://localhost:5700';
@@ -78,6 +81,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     saved.textContent = 'Saved ✓';
     saved.classList.remove('error');
     saved.classList.add('visible');
-    setTimeout(() => saved.classList.remove('visible'), 2500);
+    hideSaved = setTimeout(() => saved.classList.remove('visible'), 2500);
   });
 });

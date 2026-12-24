@@ -427,10 +427,11 @@ function withContext(text: string, selection: string | null, page: PageText | nu
 
 /** The question as it was typed, without what `withContext` put before it. */
 function withoutContext(content: string): string {
-  return content.replace(
-    /^\[Page context\]\n(?:(?:>|Page: |URL: |Page text|Selected text:)[^\n]*\n)+\n/,
-    ''
-  );
+  if (!content.startsWith(`${CONTEXT_HEADER}\n`)) return content;
+  // The block ends at its first blank line: every quoted line starts with `>`,
+  // and older versions quoted only a selection's first line.
+  const end = content.indexOf('\n\n');
+  return end < 0 ? content : content.slice(end + 2);
 }
 
 function normalizeMessages(log: Message[] | undefined): Message[] {
@@ -466,6 +467,8 @@ export default function ExtensionChat() {
   // Sent with the next question, once.
   const [page, setPage] = useState<PageText | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
+  // Send waits for a page that is still being read, so it reaches this question.
+  const [readingPage, setReadingPage] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const msgsEndRef = useRef<HTMLDivElement>(null);
   const streamPortRef = useRef<chrome.runtime.Port | null>(null);
@@ -481,6 +484,8 @@ export default function ExtensionChat() {
   const recoveringRef = useRef(false);
   // Mirrors `busy`, for callbacks that outlive a render.
   const busyRef = useRef(false);
+  // Settings changed during a turn; connect again once it ends.
+  const settingsChangedRef = useRef(false);
   const runningToolsRef = useRef<string[]>([]);
   const convIdRef = useRef('');
   // Bumped by every live event and send, so a slow log reload can tell the panel moved on.
@@ -789,7 +794,12 @@ export default function ExtensionChat() {
     function onSettings(changes: Record<string, unknown>) {
       if (!('serverUrl' in changes || 'apiKey' in changes)) return;
       clearTimeout(settle);
-      settle = setTimeout(() => void connect(), 200);
+      settle = setTimeout(() => {
+        // Reconnecting mid-turn would drop the answer and unlock Send while the
+        // server still works on it: wait until the turn has ended.
+        if (busyRef.current) settingsChangedRef.current = true;
+        else void connect();
+      }, 200);
     }
     chrome.storage.onChanged.addListener(onSettings);
     return () => {
@@ -882,6 +892,11 @@ export default function ExtensionChat() {
     runningToolsRef.current = state.runningTools;
     convIdRef.current = state.convId;
   }, [busy, state.convId, state.runningTools]);
+  useEffect(() => {
+    if (busy || !settingsChangedRef.current) return;
+    settingsChangedRef.current = false;
+    void connect();
+  }, [busy, connect]);
 
   const decideTool = useCallback(
     async (tool: PendingTool, action: 'confirm' | 'skip') => {
@@ -935,6 +950,7 @@ export default function ExtensionChat() {
   const addPage = useCallback(async () => {
     setPage(null);
     setPageError(null);
+    setReadingPage(true);
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       const read = (await chrome.tabs.sendMessage(tab.id!, { type: 'GET_PAGE' })) as PageText;
@@ -944,12 +960,14 @@ export default function ExtensionChat() {
       // No content script: a browser page, or a tab opened before the extension.
       setPageError("Can't read this page. If it is a website, reload it and try again.");
     }
+    setReadingPage(false);
     inputRef.current?.focus();
   }, []);
 
   const send = useCallback(() => {
     const input = inputRef.current;
     if (!input || !state.online || busy || state.ownershipLost || pendingRef.current) return;
+    if (readingPage) return;
     const text = input.value.trim();
     if (!text) return;
 
@@ -978,6 +996,7 @@ export default function ExtensionChat() {
     state.selection,
     state.convId,
     page,
+    readingPage,
   ]);
 
   const handleKeyDown = useCallback(
@@ -1179,11 +1198,11 @@ export default function ExtensionChat() {
           ) : (
             <button
               onClick={() => void addPage()}
-              disabled={!state.online}
+              disabled={!state.online || readingPage}
               className="shrink-0 rounded-md border border-input px-2 py-1 hover:bg-muted hover:text-foreground disabled:opacity-50"
               title="Send the text of the open page with your next question"
             >
-              Add this page
+              {readingPage ? 'Reading the page…' : 'Add this page'}
             </button>
           )}
           {pageError && <span role="alert">{pageError}</span>}
@@ -1207,7 +1226,7 @@ export default function ExtensionChat() {
           />
           <button
             onClick={() => void send()}
-            disabled={!state.online || busy || state.ownershipLost}
+            disabled={!state.online || busy || state.ownershipLost || readingPage}
             className="self-end rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
           >
             Send
