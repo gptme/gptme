@@ -1464,6 +1464,41 @@ def tools():
     """Tool-related utilities."""
 
 
+def _load_tool_plugins() -> None:
+    """Register plugins the way a chat does, so their tools are found."""
+    from ..init import _init_plugins  # fmt: skip
+
+    # A broken plugin must not take the built-in tools down with it, and what a
+    # plugin prints while loading must not mix with output that scripts parse.
+    try:
+        with redirect_stdout(sys.stderr):
+            _init_plugins()
+    except Exception as exc:
+        click.echo(f"Warning: could not load plugins: {exc}", err=True)
+
+
+def _init_tools_with_plugins(quiet: bool = False) -> None:
+    """Initialize tools, including those from plugins.
+
+    *quiet* keeps everything printed or logged meanwhile out of JSON on stdout. Log
+    handlers can hold the real stdout, so redirecting alone does not catch them.
+    """
+    from ..tools import init_tools  # fmt: skip
+
+    if not quiet:
+        _load_tool_plugins()
+        init_tools()
+        return
+    previous = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    try:
+        _load_tool_plugins()  # its failure warning goes to stderr
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            init_tools()
+    finally:
+        logging.disable(previous)
+
+
 @tools.command("list")
 @click.option(
     "--available/--all", default=True, help="Show only available tools or all tools"
@@ -1477,19 +1512,14 @@ def tools_list(available: bool, langtags: bool, compact: bool, as_json: bool):
     By default shows only available tools (dependencies installed).
     Use --all to include unavailable tools as well.
     """
-    from ..tools import get_available_tools, init_tools  # fmt: skip
+    from ..tools import get_available_tools  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
         format_langtags,
         format_tools_list,
         tool_to_dict,
     )
 
-    # Suppress console output during init for JSON mode (e.g. rich console.log)
-    if as_json:
-        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            init_tools()
-    else:
-        init_tools()
+    _init_tools_with_plugins(quiet=as_json)
 
     # get_available_tools() returns all discovered tools (loaded or not)
     tools = get_available_tools()
@@ -1531,15 +1561,11 @@ def tools_info(
 
     Output is truncated by default. Use -v for full output.
     """
-    from ..tools import get_available_tools, get_tool, init_tools  # fmt: skip
+    from ..tools import get_available_tools, get_tool  # fmt: skip
+    from ..tools.base import _loaded_tool_names, render_tool_conditionals  # fmt: skip
     from ..util.tool_format import format_tool_info, tool_to_dict  # fmt: skip
 
-    # Suppress console output during init for JSON mode (e.g. rich console.log)
-    if as_json:
-        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            init_tools()
-    else:
-        init_tools()
+    _init_tools_with_plugins(quiet=as_json)
 
     # Look in both loaded and all available tools
     tool = get_tool(tool_name)
@@ -1572,7 +1598,9 @@ def tools_info(
     if as_json:
         d = tool_to_dict(tool)
         # Include full instructions and examples for info output
-        d["instructions"] = tool.instructions.strip() if tool.instructions else ""
+        d["instructions"] = render_tool_conditionals(
+            tool.instructions or "", _loaded_tool_names()
+        ).strip()
         examples = tool.get_examples()
         d["examples"] = examples.strip() if examples else ""
         print(json.dumps(d, indent=2))
@@ -1615,6 +1643,7 @@ def tools_call(tool_name: str, function_name: str, arg: list[str]):
     # when the tool is available (has its runtime deps installed); tools that
     # are discovered but unavailable (is_available=False) fall through to the
     # default init so get_toolchain's strict-mode dep check is never hit.
+    _load_tool_plugins()
     available_names = {t.name for t in get_available_tools() if t.is_available}
     if tool_name in available_names:
         init_tools(allowlist=[tool_name])

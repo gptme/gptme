@@ -685,7 +685,7 @@ Utilities:
   gptme chats rename      Rename a conversation
   gptme models list       List available models
   gptme snapshot list     List workspace snapshots outside a session
-  gptme context index     Index project files for RAG
+  gptme context index DIR Index project files for RAG
   gptme llm generate      Direct LLM generation without chat
 
 Run 'gptme-util --help' for all utility commands."""
