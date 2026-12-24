@@ -1007,6 +1007,7 @@ def _ipython_secret_path_reason(
             and name.value in _IPYTHON_DATA_MAGICS
         ):
             data_bodies.add(id(cell))
+    data_bodies |= _non_path_literals(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             reason = _ipython_magic_block_reason(node, workspace, depth, aliases)
@@ -1039,6 +1040,34 @@ def _ipython_secret_path_reason(
         ):
             return _secret_literal_reason(text)
     return None
+
+
+_STRING_TEST_METHODS = frozenset(
+    {"endswith", "startswith", "removeprefix", "removesuffix"}
+)
+
+
+def _non_path_literals(tree: ast.AST) -> set[int]:
+    """Ids of string constants that are lookups or string tests, not paths.
+
+    ``data["credentials"]`` and ``name.endswith(".key")`` name a key or a
+    suffix; they open nothing. Anything a path can flow through stays checked:
+    call arguments (``glob.glob("*.pem")``, ``open(...)``), assignments, and
+    f-strings.
+    """
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
+            ids.add(id(node.slice))
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _STRING_TEST_METHODS
+        ):
+            for arg in node.args[:1]:
+                parts = arg.elts if isinstance(arg, ast.Tuple) else [arg]
+                ids.update(id(p) for p in parts if isinstance(p, ast.Constant))
+    return ids
 
 
 def _quoted_secret_reason(line: str, workspace: Path | None) -> str | None:

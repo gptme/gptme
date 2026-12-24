@@ -220,6 +220,11 @@ def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -
         '%%bash\nkey="example.key"',
         '%%sh\nkey="example.key"',
         '%%script bash\nkey="example.key"',
+        # gptme/gptme#6866 item 4: a key lookup or a suffix test opens nothing
+        'data = {}; data["credentials"]',
+        'name = "a"; name.endswith(".key")',
+        'name = "a"; name.startswith(("id_rsa", ".env"))',
+        'name = "a"; name.removesuffix(".pem")',
         # shell text that names no secret
         'import os; os.system("ls -la")',
         'import subprocess; subprocess.run("echo hi", shell=True)',
@@ -237,6 +242,22 @@ def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -
 )
 def test_ipython_ordinary_cells_are_allowed(code: str, tmp_path: Path) -> None:
     assert guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        # only a lookup key or a suffix test is exempt; a path that can reach a read is not
+        'import glob; glob.glob("*.pem")',
+        'name = "a"; name.endswith(open("~/.netrc").read())',
+        'data = {}; data[open("~/.netrc").read()]',
+        'data = {}; data["k"] = "~/.netrc"; open(data["k"])',
+        'p = "~/.netrc"; data = {}; data[p]',
+        'name = "a"; name.replace(".key", "")',
+    ],
+)
+def test_ipython_non_lookup_literals_stay_blocked(code: str, tmp_path: Path) -> None:
+    assert guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path) is not None
 
 
 def test_ipython_shadow_mode_does_not_block(
