@@ -346,9 +346,7 @@ class TestFenceNewlineAfterDroppedSentence:
         long = "This " + "very long descriptive sentence " * 10 + "end."
         content = FILLER + " " + long + "\n  ```python\n  print('hi')\n  ```\nDone."
         out = extractive_compress(content, target_ratio=0.5)
-        # The fence indentation is not kept, but the fence still starts its line
-        assert "\n```python" in out, repr(out)
-        assert "print('hi')" in out
+        assert "\n  ```python\n  print('hi')\n  ```" in out, repr(out)
 
     def test_second_fence_keeps_newline_after_gap(self):
         long = "This " + "very long descriptive sentence " * 10 + "end."
@@ -661,6 +659,17 @@ class TestDerivedKeywordForms:
     )
     def test_fix_compounds_still_match(self, prompt, score):
         assert _extract_prompt_signals(prompt)["fix_score"] == pytest.approx(score)
+
+
+class TestNoKeywordCapNeedsWeakEvidence:
+    def test_file_evidence_keeps_the_reference_ratio(self):
+        features = TaskFeatures(
+            files_to_modify=5, new_files_count=5, has_reference_impl=True
+        )
+        classification = classify_task(features)
+        assert classification.primary_type == "implementation"
+        assert classification.confidence == pytest.approx(1.0)
+        assert select_compression_ratio(classification, features) == pytest.approx(0.5)
 
 
 class TestTildeFenceSearch:

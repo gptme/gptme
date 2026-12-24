@@ -378,8 +378,9 @@ def extractive_compress(
                 joiner = separators[idx]
             elif _LINE_START_MARKER_RE.match(sent) and "\n" in separators[idx]:
                 # A line-starting code block must stay at the start of its line
-                # even if the sentence(s) directly before it were dropped
-                joiner = "\n"
+                # even if the sentence(s) directly before it were dropped. Keep
+                # its indentation too: the block's inner lines still have it.
+                joiner = "\n" + separators[idx].rpartition("\n")[2]
             else:
                 joiner = " "
             pieces.append(joiner)

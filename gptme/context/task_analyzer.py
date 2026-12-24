@@ -378,7 +378,8 @@ def classify_task(features: TaskFeatures) -> TaskClassification:
     }
 
     # Rule 1: File impact classification
-    if features.files_to_modify <= 2 and features.new_files_count == 0:
+    few_files = features.files_to_modify <= 2 and features.new_files_count == 0
+    if few_files:
         scores["fix"] += 0.3
         scores["diagnostic"] += 0.2
 
@@ -423,11 +424,11 @@ def classify_task(features: TaskFeatures) -> TaskClassification:
     total_score = sum(scores.values())
     confidence = scores[primary_type] / total_score if total_score > 0 else 0.0
 
-    # Without any prompt keywords, the result rests only on the default rule
-    # for "few files to modify", which also applies when nothing is known
-    # about the task. Cap such classifications below the low-confidence
-    # threshold so callers treat them as uncertain.
-    if not any(v > 0 for v in features.prompt_signals.values()):
+    # Without any prompt keywords, a "few files to modify" result rests on the
+    # default rule, which also applies when nothing is known about the task.
+    # Cap it below the low-confidence threshold so callers treat it as
+    # uncertain. Many or new files are evidence of their own, so no cap there.
+    if few_files and not any(v > 0 for v in features.prompt_signals.values()):
         confidence = min(confidence, _NO_KEYWORD_CONFIDENCE_CAP)
 
     # Secondary types (score > 0.5)
