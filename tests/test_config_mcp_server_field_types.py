@@ -9,7 +9,9 @@ and a non-string ``url`` or ``transport`` was saved and then crashed
 import pytest
 import tomlkit
 
+from gptme.config import ChatConfig
 from gptme.config.models import MCPConfig, MCPServerConfig
+from gptme.dirs import get_logs_dir
 
 BAD_FIELDS = [
     ("name", None),
@@ -125,3 +127,22 @@ def test_conversation_config_rejects_null_server_field(client, method: str):
 
     assert response.status_code == 400, response.get_json()
     assert "env" in response.get_json()["error"]
+
+
+def test_masked_secret_is_kept_next_to_a_typed_env_value(client):
+    """The saved ``"true"`` must still match the ``true`` the client sends back."""
+    url = "/api/v2/conversations/test-mcp-typed-env"
+
+    def body(key: str) -> dict:
+        env = {"DEBUG": True, "API_KEY": key}
+        server = {"name": "srv", "command": "srv-mcp", "env": env}
+        return {"mcp": {"enabled": False, "servers": [server]}}
+
+    created = client.put(url, json={"prompt": "test", "config": body("real")})
+    assert created.status_code == 200, created.get_json()
+    response = client.patch(f"{url}/config", json=body("***"))
+
+    assert response.status_code == 200, response.get_json()
+    config = ChatConfig.from_logdir(get_logs_dir() / "test-mcp-typed-env")
+    assert config.mcp is not None
+    assert config.mcp.servers[0].env == {"DEBUG": "true", "API_KEY": "real"}

@@ -1164,6 +1164,9 @@ def _mcp_server_signature(server: dict | object) -> tuple:
                     str(key),
                     _REDACT_SENTINEL
                     if _MCP_SECRET_KEY_RE.search(str(key))
+                    # A saved server holds `true` as "true" (_stringify_env).
+                    else str(value).lower()
+                    if isinstance(value, bool)
                     else str(value),
                 )
                 for key, value in values.items()
