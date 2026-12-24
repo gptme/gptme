@@ -14,6 +14,13 @@ class _Converter(MarkdownConverter):
         code = text.strip("\n")
         return f"\n\n{fence}{_code_language(el)}\n{code}\n{fence}\n\n" if code else ""
 
+    # A bare | would end the cell, also inside code. Tables in Markdown want it as \|.
+    def convert_td(self, el: Any, text: str, parent_tags: set[str]) -> str:
+        return super().convert_td(el, text.replace("|", r"\|"), parent_tags)  # type: ignore[misc]
+
+    def convert_th(self, el: Any, text: str, parent_tags: set[str]) -> str:
+        return super().convert_th(el, text.replace("|", r"\|"), parent_tags)  # type: ignore[misc]
+
 
 def _code_language(pre: Any) -> str:
     for tag in (pre, *pre.select("code")):

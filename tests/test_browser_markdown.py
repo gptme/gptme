@@ -73,6 +73,18 @@ def test_code_in_a_table_keeps_its_lines():
     assert html_to_markdown(one_line).startswith("| Run |\n| --- |\n|")
 
 
+def test_a_pipe_in_a_cell_does_not_end_the_cell():
+    row = "<tr><td><code>a | b</code></td><td>x | y</td></tr>"
+    table = f"<table><tr><th>Op|Sign</th><th>Text</th></tr>{row}</table>"
+    assert html_to_markdown(table).splitlines() == [
+        r"| Op\|Sign | Text |",
+        "| --- | --- |",
+        r"| `a \| b` | x \| y |",
+    ]
+    # Outside of tables a pipe is an ordinary character.
+    assert html_to_markdown("<p><code>a | b</code></p>") == "`a | b`"
+
+
 def test_tables_nested_deeply_are_walked_once(monkeypatch):
     from bs4 import BeautifulSoup, Tag
 
