@@ -3288,7 +3288,11 @@ def api_conversation_post(conversation_id: str):
             return flask.jsonify({"error": str(exc)}), 409
 
         try:
-            init_tools(tool_allowlist)
+            # A list sent with the request is never a saved one.
+            init_tools(
+                tool_allowlist,
+                saved_tools=() if tool_allowlist is not None else None,
+            )
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         except Exception as exc:
@@ -4663,7 +4667,8 @@ def api_conversation_config_patch(conversation_id: str):
         # init_tools mutates process-wide state; must run AFTER guards, not before.
         if tool_allowlist is not None:
             try:
-                init_tools(tool_allowlist)
+                # A settings form echoes the saved list back.
+                init_tools(tool_allowlist, saved_tools=existing_config._saved_tools)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             except Exception as exc:
