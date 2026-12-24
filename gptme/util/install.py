@@ -119,11 +119,13 @@ def _uv_install_command(extras: tuple[str, ...], upgrade: bool = False) -> str:
     return f"{command} {_quote(_uv_requirement(gptme))}"
 
 
-def _pip_install_command() -> str:
+def _pip_install_command(env: str) -> str:
     """Install into the Python that runs gptme, not into the first pip on the PATH."""
     if importlib.util.find_spec("pip") is None:  # uv makes venvs without pip
+        # No --user here: uv refuses it.
         return _shell_join(["uv", "pip", "install", "--python", sys.executable])
-    return _shell_join([sys.executable, "-m", "pip", "install"])
+    user = [] if env == "venv" else ["--user"]
+    return _shell_join([sys.executable, "-m", "pip", "install", *user])
 
 
 def get_extras_install_command(*extras: str) -> str:
@@ -140,8 +142,7 @@ def get_extras_install_command(*extras: str) -> str:
     if env == "pipx":
         # Without --force, some versions of pipx (1.7) skip a package that is there.
         return f"pipx inject --force gptme {package}"
-    user = "" if env == "venv" else " --user"
-    return f"{_pip_install_command()}{user} {package}"
+    return f"{_pip_install_command(env)} {package}"
 
 
 def _is_pinned(requirement: dict[str, Any]) -> bool:
@@ -169,8 +170,7 @@ def get_upgrade_command() -> str:
         return "uv tool upgrade gptme"
     if env == "pipx":
         return "pipx upgrade gptme"
-    user = "" if env == "venv" else " --user"
-    return f"{_pip_install_command()}{user} --upgrade gptme"
+    return f"{_pip_install_command(env)} --upgrade gptme"
 
 
 def _shell_join(command: list[str]) -> str:

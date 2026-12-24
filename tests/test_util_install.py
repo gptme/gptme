@@ -241,13 +241,18 @@ def test_browser_is_installed_through_gptmes_own_python(monkeypatch):
     assert get_browser_install_command("firefox") == f"{python} {install} firefox"
 
 
-def test_a_venv_without_pip_gets_a_uv_command(installed_with, monkeypatch):
-    installed_with("venv")
+@pytest.mark.parametrize("method", ["venv", "pip --user"])
+def test_a_python_without_pip_gets_a_uv_command(installed_with, monkeypatch, method):
+    """Without --user, which `uv pip install` refuses."""
+    installed_with(method)
     monkeypatch.setattr(sys, "executable", "/its/python")
     monkeypatch.setattr("importlib.util.find_spec", lambda _: None)
     assert (
         get_extras_install_command("server")
         == 'uv pip install --python /its/python "gptme[server]"'
+    )
+    assert (
+        get_upgrade_command() == "uv pip install --python /its/python --upgrade gptme"
     )
 
 
