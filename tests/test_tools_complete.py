@@ -1217,9 +1217,17 @@ class TestCompleteHookVerification:
         mock_proc.__enter__ = lambda s: mock_proc
         mock_proc.__exit__ = MagicMock(return_value=False)
 
-        with patch("gptme.tools.complete.subprocess.Popen", return_value=mock_proc):
+        # 12345 can be a real process on the machine that runs the tests.
+        with (
+            patch("gptme.tools.complete._is_windows", False),
+            patch("gptme.tools.complete.subprocess.Popen", return_value=mock_proc),
+            patch("gptme.tools.complete.os.getpgid", return_value=12345, create=True),
+            patch("gptme.tools.complete.os.killpg", create=True) as killpg,
+            patch("gptme.tools.complete.signal.SIGKILL", 9, create=True),
+        ):
             results = list(complete_hook(self._COMPLETE_MSG, workspace=tmp_path))
 
+        killpg.assert_called_once_with(12345, 9)
         assert len(results) == 1
         msg = results[0]
         assert isinstance(msg, Message)

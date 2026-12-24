@@ -33,6 +33,7 @@ from .message import is_output_json
 from .tools import ToolFormat, init_tools, set_tool_format
 from .util import console
 from .util.env_file import load_user_dotenv
+from .util.stdio import allow_unencodable_stdout
 
 logger = logging.getLogger(__name__)
 _init_done = False
@@ -154,6 +155,7 @@ def _register_core_compaction_hook() -> None:
 
 def _init_plugins():
     """Discover and initialize all plugins (folder-based + entry-point)."""
+    from .config._plugins_migration import warn_plugins_kept_out
     from .plugins import discover_all_plugins
     from .tools import (
         _get_available_tools_cache,
@@ -162,6 +164,7 @@ def _init_plugins():
     )
 
     config = get_config()
+    warn_plugins_kept_out(config)
     folder_paths, enabled = config.get_plugin_config()
     discover_all_plugins(folder_paths=folder_paths or None, enabled_plugins=enabled)
     # Refresh a pre-discovery snapshot without reconnecting MCP servers. Their
@@ -558,6 +561,7 @@ def init_logging(verbose, *, stderr: bool = True, compact: bool = True):
     conversation output (verbose mode disables it to keep full detail).
     The server passes compact=False to keep conventional log output.
     """
+    allow_unencodable_stdout()
     compact = compact and not verbose
     handler_cls = CompactRichHandler if compact else RichHandler
     if not stderr:

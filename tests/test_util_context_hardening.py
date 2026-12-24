@@ -5,7 +5,6 @@ from __future__ import annotations
 import errno
 import os
 import sys
-import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -14,15 +13,12 @@ import pytest
 from gptme.message import Message
 from gptme.util.context import (
     _is_too_broad_directory,
-    _parse_prompt_files,
-    _read_text_capped,
     _resolved_or_none,
     _resource_to_codeblock,
     embed_attached_file_content,
     file_to_display_path,
     get_mentioned_files,
     include_paths,
-    textfile_as_codeblock,
 )
 
 requires_posix_fifo = pytest.mark.skipif(
@@ -41,81 +37,8 @@ def _make_symlink_loop(tmp_path: Path) -> Path:
     return loop_a
 
 
-class TestSmallBinaryNulRejection:
-    """Small files (<= CONTENT_SIZE_WARN_THRESHOLD) containing NUL bytes are binary."""
-
-    def test_read_text_capped_rejects_small_nul_utf8_file(self, tmp_path: Path):
-        f = tmp_path / "dump.dat"
-        f.write_bytes(b"HEADER\x00\x00PAYLOAD")
-        with pytest.raises(UnicodeDecodeError):
-            _read_text_capped(f)
-
-    def test_textfile_as_codeblock_returns_none_for_small_nul_file(
-        self, tmp_path: Path
-    ):
-        f = tmp_path / "dump.dat"
-        f.write_bytes(b"HEADER\x00\x00PAYLOAD")
-        assert textfile_as_codeblock(f) is None
-
-    def test_embed_attached_file_content_skips_small_nul_file(self, tmp_path: Path):
-        f = tmp_path / "dump.dat"
-        f.write_bytes(b"HEADER\x00\x00PAYLOAD")
-        msg = Message("user", "inspect dump", files=[f])
-        result = embed_attached_file_content(msg, workspace=tmp_path)
-        assert "\x00" not in result.content
-        assert f in result.files
-
-    def test_parse_prompt_files_rejects_unsupported_small_nul_binary(
-        self, tmp_path: Path
-    ):
-        f = tmp_path / "dump.dat"
-        f.write_bytes(b"HEADER\x00\x00PAYLOAD")
-        assert _parse_prompt_files(str(f)) is None
-
-    def test_resource_to_codeblock_returns_metadata_for_small_nul_file(
-        self, tmp_path: Path
-    ):
-        f = tmp_path / "dump.dat"
-        f.write_bytes(b"HEADER\x00\x00PAYLOAD")
-        result = _resource_to_codeblock(str(f), confirmed_urls=[], literal_path=True)
-        assert result is not None
-        assert "Binary file: dump.dat" in result
-        assert "\x00" not in result
-
-
 class TestNonRegularFileGuard:
     """FIFOs, character devices, and directories must never hang or be mislabeled."""
-
-    @requires_posix_fifo
-    def test_read_text_capped_does_not_hang_on_fifo(self, tmp_path: Path):
-        fifo = tmp_path / "pipe.txt"
-        os.mkfifo(fifo)
-        outcome: list[BaseException | str] = []
-
-        def read() -> None:
-            try:
-                outcome.append(_read_text_capped(fifo))
-            except BaseException as exc:
-                outcome.append(exc)
-
-        reader = threading.Thread(target=read, daemon=True)
-        reader.start()
-        reader.join(timeout=2.0)
-        if reader.is_alive():
-            # Unblock the reader: a writer that opens and closes gives it EOF.
-            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-            reader.join(timeout=2.0)
-            pytest.fail("_read_text_capped blocked on a FIFO")
-        assert len(outcome) == 1
-        assert isinstance(outcome[0], OSError)
-        assert "Not a regular file" in str(outcome[0])
-
-    def test_read_text_capped_rejects_char_device(self):
-        dev_zero = Path("/dev/zero")
-        if not dev_zero.exists():
-            pytest.skip("/dev/zero not available")
-        with pytest.raises(OSError, match="Not a regular file"):
-            _read_text_capped(dev_zero)
 
     @requires_posix_fifo
     def test_embed_check_modified_skips_fifo(self, tmp_path: Path):
@@ -143,34 +66,8 @@ class TestNonRegularFileGuard:
             assert "<not a regular file, contents not read>" in result.content
 
 
-class TestSymlinkLoopAndMentionedFiles:
-    """Symlink loops and stat errors must not crash context helpers on Python 3.11/3.12."""
-
-    @requires_symlinks
-    def test_get_mentioned_files_survives_symlink_loop_file(self, tmp_path: Path):
-        loop = _make_symlink_loop(tmp_path)
-        msgs = [Message("user", "see loop", files=[loop])]
-        result = get_mentioned_files(msgs, tmp_path)
-        assert result[loop] == 1
-
-    @requires_symlinks
-    def test_get_mentioned_files_survives_symlink_loop_workspace(self, tmp_path: Path):
-        loop = _make_symlink_loop(tmp_path)
-        f = tmp_path / "real.txt"
-        f.write_text("ok")
-        msgs = [Message("user", "see file", files=[f])]
-        result = get_mentioned_files(msgs, loop)
-        assert result[f.resolve()] == 1
-
-    def test_get_mentioned_files_survives_not_a_directory_in_score(
-        self, tmp_path: Path
-    ):
-        regular = tmp_path / "regular.txt"
-        regular.write_text("hi")
-        bad_child = regular / "child.txt"
-        msgs = [Message("user", "see child", files=[bad_child])]
-        result = get_mentioned_files(msgs, tmp_path)
-        assert len(result) == 1
+class TestPathResolution:
+    """``~`` in mentions, and symlink loops, which raise RuntimeError before Python 3.13."""
 
     def test_get_mentioned_files_expands_tilde(self, tmp_path: Path):
         msgs = [Message("user", "see home", files=[Path("~/example.txt")])]

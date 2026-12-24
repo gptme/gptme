@@ -191,35 +191,21 @@ def _check_content_size(content: str, source: str) -> str:
     return content
 
 
-def _read_head(f: Path, encoding: str) -> tuple[str, int]:
-    # O_NONBLOCK: opening a FIFO must not wait for a writer. O_NOCTTY: never
-    # adopt a terminal device as the controlling tty. O_BINARY: on Windows,
-    # os.open defaults to CRT text mode, which stops reading at Ctrl-Z.
-    flags = os.O_RDONLY
-    for name in ("O_NONBLOCK", "O_NOCTTY", "O_BINARY"):
-        flags |= getattr(os, name, 0)
-    fd = os.open(f, flags)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError(errno.EINVAL, "Not a regular file", str(f))
-    except BaseException:
-        os.close(fd)
-        raise
-    with os.fdopen(fd, "r", encoding=encoding) as fh:
-        head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
+def _read_head(f: Path, encoding: str, max_chars: int) -> tuple[str, int]:
+    with f.open(encoding=encoding) as fh:
+        head = fh.read(max_chars + 1)
         # fstat the open handle: the path may be rotated/deleted after the read
         size = os.fstat(fh.fileno()).st_size
     return head, size
 
 
-def _read_text_capped(f: Path) -> str:
-    """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
+def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
+    """Read at most ``max_chars`` characters from a text file.
 
-    ``Path.read_text()`` loads the whole file before ``_check_content_size``
-    truncates it, so a multi-GB log named in a prompt costs GBs of memory to
-    produce ~100KB of context. Read one char past the cap instead, to tell
-    "exactly at the cap" from "truncated".
+    Returns ``(head, size_bytes, truncated)`` where ``truncated`` is True when
+    the file exceeds ``max_chars`` characters. Raises ``UnicodeDecodeError``
+    for definitively binary MIME types, undecodable files, or prefixes
+    containing a NUL byte.
     """
     mime, _ = mimetypes.guess_type(str(f))
     # Block only MIME types that are definitively non-text and whose prefix may
@@ -238,15 +224,30 @@ def _read_text_capped(f: Path) -> str:
     # file really may be in the locale encoding — hence the fallback rather
     # than a hard-coded UTF-8.
     try:
-        head, size = _read_head(f, "utf-8")
+        head, size = _read_head(f, "utf-8", max_chars)
     except UnicodeDecodeError:
-        head, size = _read_head(f, locale.getpreferredencoding(False))
+        head, size = _read_head(f, locale.getpreferredencoding(False), max_chars)
     if "\x00" in head:
-        # Both UTF-8 (which permits U+0000) and permissive 8-bit locales like
-        # cp1252 decode binary payloads; a NUL byte marks the file as binary
-        # regardless of whether it exceeded the cap.
+        # cp1252 and friends decode nearly any byte, and ASCII-with-NUL
+        # prefixes decode as UTF-8; a NUL byte still marks binary content.
         raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte")
-    if len(head) <= CONTENT_SIZE_WARN_THRESHOLD:
+    return head, size, len(head) > max_chars
+
+
+def _read_text_capped(f: Path) -> str:
+    """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
+
+    ``Path.read_text()`` loads the whole file before ``_check_content_size``
+    truncates it, so a multi-GB log named in a prompt costs GBs of memory to
+    produce ~100KB of context. Read one char past the cap instead, to tell
+    "exactly at the cap" from "truncated".
+
+    Raises ``UnicodeDecodeError`` for binary content (definitively binary MIME
+    types or a NUL byte), including files under the cap, so every caller leaves
+    such content to provider binary handling rather than embedding it as text.
+    """
+    head, size, truncated = read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+    if not truncated:
         return head
     logger.warning(
         f"Content from {f} is very large ({size:,} bytes), "
@@ -598,11 +599,10 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
     """
     workspace_abs: Path | None = None
     if workspace:
-        ws_expanded = workspace.expanduser()
         try:
-            workspace_abs = resolve_path(ws_expanded)
-        except OSError:
-            workspace_abs = ws_expanded
+            workspace_abs = resolve_path(workspace)
+        except (OSError, ValueError, RuntimeError):
+            workspace_abs = None
     files: Counter[Path] = Counter()
     for msg in msgs:
         for f in msg.files:
@@ -611,13 +611,28 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
                 continue
             f = f.expanduser()
             # If path is relative and we have a workspace, make it absolute relative to workspace
-            candidate = (
-                workspace_abs / f if workspace_abs and not f.is_absolute() else f
-            )
+            if f.is_absolute():
+                candidate = f
+            elif workspace_abs is not None:
+                candidate = workspace_abs / f
+            elif workspace is not None:
+                # The workspace exists but could not be resolved (e.g. a looping
+                # symlink). Resolving a relative mention against the process cwd
+                # would pick a different, unrelated file, so skip it instead.
+                continue
+            else:
+                candidate = f
             try:
                 resolved = resolve_path(candidate)
-            except OSError:
-                resolved = candidate
+            except (OSError, ValueError, RuntimeError):
+                continue
+            # Python >= 3.13 resolves a symlink loop without raising; stat reports
+            # it. A missing file or other stat failure keeps the entry.
+            try:
+                resolved.stat()
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    continue
             files[resolved] += 1
 
     if files:

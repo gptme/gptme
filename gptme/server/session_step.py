@@ -209,10 +209,11 @@ def _pending_peer_branches(logdir: Path) -> set[str]:
 
 
 def _run_peer_wake_check() -> None:
-    """One poll iteration: wake each active conversation that has peer mail."""
+    """One poll iteration: wake active conversations with peer mail or repaired config."""
     from ..dirs import get_logs_dir
     from .session_models import SessionManager
 
+    SessionManager.retry_repaired_config_wakes()
     logs_dir = get_logs_dir()
     for conversation_id in SessionManager.active_conversation_ids():
         logdir = logs_dir / conversation_id
