@@ -39,5 +39,6 @@ def headless_oauth_hint(port: int) -> str:
     return (
         f"No local browser detected — forward the callback port "
         f"(`ssh -L {port}:localhost:{port} <host>`) before opening the URL, "
-        f"or cancel (Ctrl+C) and paste an API key instead."
+        f"or cancel (Ctrl+C), start setup again, and choose gptme.ai (device sign-in) "
+        f"or a provider API key."
     )

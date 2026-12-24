@@ -27,7 +27,10 @@ def _set_ssh_headless(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_headless_oauth_hint_mentions_port_forward_and_api_key() -> None:
     hint = headless_oauth_hint(1458)
     assert "ssh -L 1458:localhost:1458" in hint
-    assert "API key" in hint
+    # Cancelling only ends the sign-in: name the setup options that need no browser.
+    assert "start setup again" in hint
+    assert "gptme.ai (device sign-in)" in hint
+    assert "provider API key" in hint
 
 
 def test_openrouter_oauth_headless_prints_guidance_and_skips_browser(
