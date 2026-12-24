@@ -2259,6 +2259,7 @@ def test_tools_commands_show_entry_point_plugin_tools(
     monkeypatch: pytest.MonkeyPatch, args: list[str]
 ) -> None:
     """A tool from an installed plugin is listed, as a chat would load it."""
+    from gptme.config import Config
     from gptme.plugins import registry
     from gptme.plugins.plugin import GptmePlugin
     from gptme.tools import clear_tools
@@ -2270,6 +2271,10 @@ def test_tools_commands_show_entry_point_plugin_tools(
     monkeypatch.setattr(
         registry, "discover_entrypoint_plugins", lambda _enabled, errors=None: [plugin]
     )
+    # Do not depend on the plugins or the plugin config of the machine running this.
+    monkeypatch.setattr(registry, "_discover_legacy_provider_plugins", lambda: [])
+    monkeypatch.setattr(Config, "get_plugin_config", lambda _self: ([], None))
+    monkeypatch.setattr(Config, "plugins_disabled", lambda _self: False)
     registry.clear_registry()
     clear_tools()
     try:
