@@ -61,15 +61,42 @@ def _feeds_stdin(redirect: "Node") -> bool:
     return not _names_new_descriptor(redirect)
 
 
-def fed_texts(statement: "Node", body: "Node | None" = None) -> list[str]:
+def _replaced_after(
+    statement: "Node", fed_at: int, operators: list[int], hoisted: list["Node"]
+) -> bool:
+    """Whether a `< file` after the last fed redirect gives stdin a file instead.
+
+    `{ bash; } <<< env < /dev/null` reads only /dev/null. tree-sitter can nest
+    that redirect inside a heredoc_redirect, or misread a `<<<` as an ERROR and
+    a `< operand` file_redirect; the latter is the here-string, not a file.
+    """
+    from ._credential_output import _stdin_after
+
+    later, pending = [], [*statement.named_children, *hoisted]
+    while pending:
+        node = pending.pop()
+        if node.type == "heredoc_redirect":
+            pending.extend(node.named_children)
+        elif node.type == "file_redirect" and node.start_byte > fed_at:
+            if not any(at < node.start_byte <= at + 3 for at in operators):
+                later.append(node)
+    later.sort(key=lambda node: node.start_byte)
+    return bool(later) and not _stdin_after(later, True)
+
+
+def fed_texts(
+    statement: "Node", body: "Node | None" = None, hoisted: list["Node"] | None = None
+) -> list[str]:
     """Readings of the text a statement's heredocs and here-strings feed stdin.
 
     tree-sitter-bash drops the `<<<` of `{ bash; } <<< env` and of a here-string
     after another redirect, so the raw operators are read as well. With a
     `body`, only operators after it count: a `<<<` inside `{ cat <<< x; }`
-    feeds `cat`, not the statement.
+    feeds `cat`, not the statement. `hoisted` redirects (held by the parent
+    statement) can still replace stdin afterwards.
     """
     texts: list[str] = []
+    fed_at = -1
     for redirect in statement.named_children:
         if not _feeds_stdin(redirect):
             continue
@@ -82,13 +109,20 @@ def fed_texts(statement: "Node", body: "Node | None" = None) -> list[str]:
         elif redirect.type == "herestring_redirect":
             for value in redirect.named_children:
                 texts.extend(stdin_code_readings((value.text or b"").decode()))
+        else:
+            continue
+        fed_at = max(fed_at, redirect.start_byte)
     after = 0 if body is None else body.end_byte - statement.start_byte
     offsets = [(t, i) for t, i in _herestring_offsets(statement) if i >= after]
+    operators = [statement.start_byte + i for _, i in offsets]
     if offsets:
         # Bash applies the last stdin redirection; earlier operands are covered
         # by the parsed redirects above when tree-sitter kept them.
         text, index = offsets[-1]
         texts.extend(stdin_code_readings(text[index + 3 :].decode().strip()))
+        fed_at = max(fed_at, operators[-1])
+    if texts and _replaced_after(statement, fed_at, operators, hoisted or []):
+        return []
     return list(dict.fromkeys(texts))
 
 
@@ -99,6 +133,7 @@ def fed_stdin_reason(
     words: list[str],
     reads_code: Callable[[], object],
     body: "Node | None" = None,
+    hoisted: list["Node"] | None = None,
 ) -> str | None:
     """REASON when fed stdin reaches a shell that runs it and the text dumps.
 
@@ -108,7 +143,7 @@ def fed_stdin_reason(
     is not tracked, so it is checked as bash, as `shell` and as every shell
     named in `words`.
     """
-    texts = fed_texts(statement, body)
+    texts = fed_texts(statement, body, hoisted)
     if not texts or not reads_code():
         return None
     from ._credential_output import _SHELLS, _names, credential_output_reason

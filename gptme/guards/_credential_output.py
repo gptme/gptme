@@ -1917,7 +1917,9 @@ def credential_output_reason(
                     return reason
                 # `sh -c bash <<< env`: a shell further in reads the text.
                 reads = partial(_command_reason, words, depth, shell, True)
-                if reason := fed_stdin_reason(node, depth, shell, words, reads):
+                if reason := fed_stdin_reason(
+                    node, depth, shell, words, reads, hoisted=redirects
+                ):
                     return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
@@ -1976,6 +1978,9 @@ def credential_output_reason(
             # `{ bash; } <<< env`: the body hands its stdin to a shell further in.
             code = (body.text or b"").decode() if body is not None else ""
             reads = partial(credential_output_reason, code, depth + 1, shell, True)
+            if body is not None and body.type == "command":
+                # Read argv as rebuilt above: `bash <<EOF -c cat` hides `-c cat`.
+                reads = partial(_command_reason, words, depth, shell, True)
             if code and (
                 reason := fed_stdin_reason(node, depth, shell, [code], reads, body)
             ):

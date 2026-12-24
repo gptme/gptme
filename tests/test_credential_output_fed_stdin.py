@@ -98,3 +98,31 @@ def test_allowed(command: str) -> None:
 )
 def test_stdin_code_readings_decode_ansi_c(operand: str, code: str) -> None:
     assert code in stdin_code_readings(operand)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # A later `< file` replaces the fed text as stdin.
+        "{ bash; } <<< env < /dev/null",
+        "sh -c bash <<< env < /dev/null",
+        "sh -c bash <<EOF < /dev/null\nenv\nEOF",
+        # Arguments tree-sitter keeps with the heredoc still make it data.
+        "bash <<EOF -c cat\nenv\nEOF",
+    ],
+)
+def test_replaced_or_data_stdin_is_allowed(command: str) -> None:
+    assert credential_output_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The fed text is the last stdin source, so it is still read.
+        "{ bash; } < /dev/null <<< env",
+        "sh -c bash < /dev/null <<< env",
+        "{ bash; } <<< env < /dev/stdin",
+    ],
+)
+def test_fed_text_after_a_file_is_refused(command: str) -> None:
+    assert credential_output_reason(command) is not None
