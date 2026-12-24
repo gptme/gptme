@@ -129,10 +129,14 @@ def screenshot(path: Path | str | None = None) -> Path:
             )
             return path
         if os.name == "posix":
+            env = dict(os.environ)
+            if not IS_WAYLAND and not env.get("DISPLAY"):
+                env["DISPLAY"] = ":1"  # the computer tool's documented default
             # TODO: add support for specifying window/fullscreen?
             if shutil.which("gnome-screenshot"):
                 subprocess.run(
                     ["gnome-screenshot", "-f", str(path)],
+                    env=env,
                     check=True,
                     capture_output=True,
                     text=True,
@@ -142,6 +146,7 @@ def screenshot(path: Path | str | None = None) -> Path:
             if not IS_WAYLAND and shutil.which("scrot"):
                 subprocess.run(
                     ["scrot", "--overwrite", str(path)],
+                    env=env,
                     check=True,
                     capture_output=True,
                     text=True,

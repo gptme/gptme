@@ -51,6 +51,26 @@ class TestValidateScreenshotPath:
                 with pytest.raises(ValueError, match="Leave the path out"):
                     screenshot(path)
 
+    @pytest.mark.parametrize(("display", "used"), [(None, ":1"), (":7", ":7")])
+    def test_capture_uses_the_default_display(
+        self, tmp_path: Path, monkeypatch, display, used
+    ):
+        """computer() works on :1 when DISPLAY is unset; captures must too."""
+        monkeypatch.setattr("gptme.tools.screenshot.OUTPUT_DIR", tmp_path)
+        monkeypatch.setattr("gptme.tools.screenshot.IS_MACOS", False)
+        monkeypatch.setattr("gptme.tools.screenshot.IS_WAYLAND", False)
+        monkeypatch.setattr("gptme.tools.screenshot.os.name", "posix")
+        if display is None:
+            monkeypatch.delenv("DISPLAY", raising=False)
+        else:
+            monkeypatch.setenv("DISPLAY", display)
+        with (
+            patch("shutil.which", lambda c: c == "scrot"),
+            patch("subprocess.run") as run,
+        ):
+            screenshot()
+        assert run.call_args.kwargs["env"]["DISPLAY"] == used
+
     def test_valid_subdirectory(self, tmp_path: Path, monkeypatch):
         """Accepts path in subdirectory of OUTPUT_DIR."""
         monkeypatch.setattr("gptme.tools.screenshot.OUTPUT_DIR", tmp_path)
