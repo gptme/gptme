@@ -1230,7 +1230,7 @@ def main(
     from ..config import ensure_workspace_dir, get_config, setup_config_from_cli
     from ..init import init_logging
     from ..llm import get_provider_from_model, is_custom_provider
-    from ..llm.models import PROVIDERS, get_model
+    from ..llm.models import get_model
     from ..logmanager.manager import UnreadableConversationError
     from ..message import Message
     from ..profiles import get_profile
@@ -1619,13 +1619,12 @@ def main(
         try:
             if "/" in config.chat.model:
                 get_provider_from_model(config.chat.model)
-            elif (
-                (not is_existing_conversation or model_from_cli)
-                and config.chat.model not in PROVIDERS
-                and not is_custom_provider(config.chat.model)
-            ):
+            elif not is_existing_conversation or model_from_cli:
+                # Raises for a provider that has no default model
                 resolved = get_model(config.chat.model)
-                if resolved.provider == "unknown":
+                if resolved.provider == "unknown" and not is_custom_provider(
+                    config.chat.model
+                ):
                     raise ValueError(
                         f"Unknown model {config.chat.model!r}. Use 'provider/model' "
                         "with a known provider "

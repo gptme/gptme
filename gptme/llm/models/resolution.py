@@ -390,7 +390,10 @@ def _resolve_model(model: str) -> ModelMeta:
     if custom_provider:
         if custom_provider.default_model:
             return get_model(f"{model}/{custom_provider.default_model}")
-        raise ValueError(f"Custom provider '{model}' has no default_model configured")
+        raise ValueError(
+            f"Custom provider '{model}' has no default_model configured. "
+            f"Name a model, e.g. gptme -m {model}/your-model-name"
+        )
 
     # Check if model starts with a custom provider prefix
     if "/" in model:

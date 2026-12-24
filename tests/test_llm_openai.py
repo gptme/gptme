@@ -2101,6 +2101,52 @@ class TestOpenAIRetryLogic:
             f"Expected an actionable 402 diagnostic mentioning max_tokens, got: {warning_messages}"
         )
 
+    @staticmethod
+    def _warnings_for(
+        caplog, status: int, message: str, text: str | None = None
+    ) -> list[str]:
+        import httpx2
+        from openai import APIStatusError
+
+        from gptme.llm.llm_openai import _handle_openai_transient_error
+
+        response = httpx2.Response(status, request=httpx2.Request("POST", "http://x"))
+        error = APIStatusError(
+            text or f"Error code: {status} - {message}",
+            response=response,
+            body={"detail" if text else "message": message},
+        )
+        with caplog.at_level("WARNING"), pytest.raises(APIStatusError):
+            _handle_openai_transient_error(
+                error, attempt=0, max_retries=3, base_delay=0.1
+            )
+        return [r.getMessage() for r in caplog.records]
+
+    def test_out_of_credits_says_the_reason_once(self, caplog):
+        reason = "Insufficient credits. Add more at https://example.com/Credits"
+        (warning,) = self._warnings_for(caplog, 402, reason)
+        assert warning.count(reason) == 1
+        assert "{" not in warning
+
+    def test_out_of_credits_reason_only_in_the_body(self, caplog):
+        """openai 3 leaves just the code in the text for some body shapes."""
+        (warning,) = self._warnings_for(
+            caplog, 402, "Insufficient credits", text="Error code: 402"
+        )
+        assert "Insufficient credits" in warning
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "registry.ollama.ai/library/gemma:2b does not support tools",
+            '"auto" tool choice requires --enable-auto-tool-choice and '
+            "--tool-call-parser to be set",
+        ],
+    )
+    def test_server_without_tool_calls_names_the_way_out(self, caplog, message):
+        (warning,) = self._warnings_for(caplog, 400, message)
+        assert "--tool-format markdown" in warning
+
     def test_handle_openai_transient_error_generic_402_no_diagnostic(self, caplog):
         """Test that a generic 402 (no OpenRouter hint keywords) does NOT emit the
         credits diagnostic, proving the detection branch is keyword-gated."""
