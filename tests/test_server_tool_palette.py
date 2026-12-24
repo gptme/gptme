@@ -313,6 +313,65 @@ def test_mcp_defaults_respect_explicit_server_selection(
         assert _default_conversation_tools() == expected
 
 
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [
+        ("shell, save,patch", {"shell", "save", "patch"}),
+        ("none", set()),
+        (" , ", set()),
+        ("read-only", {"read"}),
+        ("shell,no_such_tool", {"shell"}),
+        ("shell,./evil.py", {"shell"}),
+    ],
+)
+def test_tool_allowlist_setting_is_the_default_for_new_conversations(
+    client, monkeypatch, setting, expected
+):
+    from gptme.server.api_v2_common import _default_conversation_tools
+
+    monkeypatch.setenv("TOOL_ALLOWLIST", setting)
+    client.application.config["SERVER_TOOL_ALLOWLIST"] = None
+    with client.application.app_context():
+        assert set(_default_conversation_tools()) == expected
+
+
+def test_tool_allowlist_setting_relative_and_invalid_values(client, monkeypatch):
+    from gptme.server.api_v2_common import _default_conversation_tools
+
+    client.application.config["SERVER_TOOL_ALLOWLIST"] = None
+    monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
+    with client.application.app_context():
+        defaults = set(_default_conversation_tools())
+        assert "shell" in defaults
+        assert "read" not in defaults
+        for setting, expected in [
+            ("+read", defaults | {"read"}),
+            ("-shell", defaults - {"shell"}),
+            ("+read,-shell", defaults),  # invalid: falls back like the CLI
+            ("read-only,shell", defaults),
+        ]:
+            monkeypatch.setenv("TOOL_ALLOWLIST", setting)
+            assert set(_default_conversation_tools()) == expected, setting
+
+
+def test_tool_allowlist_setting_does_not_limit_the_client(client, monkeypatch):
+    """The setting is a default; only the server's --tools is a limit."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", "shell,save")
+    client.application.config["SERVER_TOOL_ALLOWLIST"] = None
+
+    def create(name: str, chat: dict) -> set[str]:
+        url = f"/api/v2/conversations/{name}"
+        res = client.put(url, json={"messages": [], "config": {"chat": chat}})
+        assert res.status_code == 200, res.get_json()
+        return set(client.get(f"{url}/config").get_json()["chat"]["tools"])
+
+    assert create("allowlist-default", {}) == {"shell", "save"}
+    assert create("allowlist-picked", {"tools": ["patch"]}) == {"patch"}
+
+    client.application.config["SERVER_TOOL_ALLOWLIST"] = ["patch"]
+    assert create("allowlist-capped", {}) == {"patch"}
+
+
 @pytest.mark.parametrize("capture_error", [False, True])
 @pytest.mark.parametrize("fingerprint_error", [False, True])
 @pytest.mark.parametrize("enabled", [False, True])

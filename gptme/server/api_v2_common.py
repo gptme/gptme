@@ -250,17 +250,57 @@ def _tools_unset(tools: list[str] | None) -> bool:
     return tools is None
 
 
+def _configured_default_tools() -> list[str] | None:
+    """The ``TOOL_ALLOWLIST`` setting as a tool list, or None when it is unset.
+
+    Takes the same syntax as the CLI (``a,b``, ``+a``, ``-a``, ``none``). Unlike
+    the server's ``--tools`` this is only a default: a client may still pick any
+    tool. Tool files are left out, since the setting can come from a project's
+    config and a new conversation must not load code from there.
+    """
+    from ..config.cli_setup import parse_tool_specs
+    from ..tools import get_toolchain
+
+    value = get_config().get_env("TOOL_ALLOWLIST")
+    if not value:
+        return None
+    if not value.strip(", "):
+        return []  # only separators: selects nothing, as in the CLI
+    try:
+        spec = parse_tool_specs([value])
+        if spec is None:
+            return None
+        names = [t for t in spec.lstrip("+-").split(",") if t]
+        names = [t for t in names if not _is_tool_file_entry(t)]
+        if spec.startswith(("+", "-")):
+            defaults = [t.name for t in get_toolchain(None, strict=False)]
+            if spec.startswith("-"):
+                return [t for t in defaults if t not in names]
+            return list(dict.fromkeys([*defaults, *names]))
+        get_toolchain(names, strict=False)  # rejects a preset mixed with tools
+        return names
+    except ValueError as e:
+        # Same as the CLI: a bad ambient value must not block every new chat.
+        logger.warning(
+            "Ignoring invalid TOOL_ALLOWLIST %r: %s. Using default tools.", value, e
+        )
+        return None
+
+
 def _default_conversation_tools() -> list[str]:
     """Tool names a new conversation gets when the client doesn't pick any.
 
-    Honors the server's ``--tools`` selection, including MCP tools named
-    individually (not through presets/globs/hints); without one, every available
-    non-MCP tool. File-path entries from the
-    allowlist are kept verbatim (get_toolchain() skips them).
+    Honors the server's ``--tools`` selection, else the ``TOOL_ALLOWLIST``
+    setting, including MCP tools named individually (not through
+    presets/globs/hints); without either, every available non-MCP tool.
+    File-path entries from ``--tools`` are kept verbatim (get_toolchain()
+    skips them).
     """
     from ..tools import get_toolchain
 
     allowlist = _server_tool_allowlist()
+    if allowlist is None:
+        allowlist = _configured_default_tools()
     names = [
         t.name
         for t in get_toolchain(allowlist, strict=False)
