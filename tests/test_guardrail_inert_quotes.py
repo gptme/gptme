@@ -33,6 +33,7 @@ READ = "cat ~/.aws/config"
         "cat <<A\ndon't $(echo $(pwd); cp ~/.aws/config x) it's\nA",
         # A ``)`` in a comment does not close the substitution.
         "cat <<A\ndon't $(printf ok # )\ncp ~/.aws/config x\n) it's\nA",
+        "cat <<A\ndon't $(printf %s \\ #; cp ~/\".aws/config\" x) it's\nA",
         # Bash joins ``A\`` and the empty line into the terminator.
         f"cat <<A\ndon't\nA\\\n\n{READ}\nA\n: it's",
         f"cat <<-A\ndon't\n\tA\\\n\n{READ}\nA\n: it's",
@@ -82,7 +83,16 @@ def test_keeps_length_and_lines():
 
 
 @pytest.mark.parametrize(
-    "unit", ["# don't\n", "x <<A\n'\nA\n", "a <<Z ", "\\\n", "$(", "x <<A\n$(\nA\n"]
+    "unit",
+    [
+        "# don't\n",
+        "x <<A\n'\nA\n",
+        "a <<Z ",
+        "\\\n",
+        "$(",
+        "x <<A\n$(\nA\n",
+        "x <<A\nA\\\n\nA\n",
+    ],
 )
 def test_linear_on_large_input(unit):
     cmd = "'' # \n" + unit * (200_000 // len(unit))

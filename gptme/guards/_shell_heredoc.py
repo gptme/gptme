@@ -702,8 +702,10 @@ _ARITHMETIC_CLOSE = re.compile(r"[ \t]*\)\)")
 _SUBSTITUTION_START = re.compile(r"\\.|\$\(|`", re.DOTALL)
 _BACKTICK_TOKEN = re.compile(r"\\.|`", re.DOTALL)
 # A comment is matched so that a ``)`` inside it does not close the substitution.
+# The comment arms take the blank before ``#``, so ``\ #`` stays one escaped word.
 _PAREN_TOKEN = re.compile(
-    r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|(?<![^\s;&|()])#[^\n]*|[()]", re.DOTALL
+    r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|\s#[^\n]*|(?<=[;&|()])(?<!\\.)#[^\n]*|[()]",
+    re.DOTALL,
 )
 
 
@@ -784,6 +786,13 @@ def blank_inert_text(cmd: str) -> str:
         tabbed.setdefault(line.lstrip("\t"), []).extend(starts)
     for starts in tabbed.values():
         starts.sort()
+    # Merged once per delimiter: unquoted heredocs also end at a joined line.
+    unquoted = {
+        (strip_tabs, word): sorted(
+            (tabbed if strip_tabs else lines).get(word, []) + extra
+        )
+        for (strip_tabs, word), extra in joined.items()
+    }
 
     out: list[str] = []
     pending: list[tuple[str, bool, bool]] = []  # delimiter, literal body, <<-
@@ -832,8 +841,8 @@ def blank_inert_text(cmd: str) -> str:
             i = end
             for delimiter, literal, strip_tabs in pending:
                 starts = (tabbed if strip_tabs else lines).get(delimiter, [])
-                if not literal and (extra := joined.get((strip_tabs, delimiter))):
-                    starts = sorted(starts + extra)
+                if not literal:
+                    starts = unquoted.get((strip_tabs, delimiter), starts)
                 at = bisect_left(starts, i)
                 if at == len(starts):
                     continue  # no terminator: `$((1<<X))`, or a cut-off command
