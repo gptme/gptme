@@ -1,3 +1,4 @@
+import io
 import json
 from datetime import datetime, timezone
 from io import StringIO
@@ -1413,3 +1414,78 @@ def test_echo_clipping_never_shows_tool_call_with_empty_command() -> None:
     body = output.removeprefix("Assistant: \n")
     assert len(body) <= _ECHO_MAX_CHARS
     assert _ECHO_TRUNCATED.strip() in body
+
+
+def _pipe_stdout(
+    monkeypatch: pytest.MonkeyPatch, errors: str = "strict", encoding: str = "cp1252"
+) -> io.BytesIO:
+    """Replace stdout and the shared console with a pipe, cp1252 as on Windows."""
+    from rich.console import Console
+
+    raw = io.BytesIO()
+    monkeypatch.setattr(
+        "sys.stdout",
+        io.TextIOWrapper(raw, encoding=encoding, errors=errors, write_through=True),
+    )
+    monkeypatch.setattr("gptme.message.console", Console(width=120))
+    return raw
+
+
+def test_print_msg_survives_unencodable_character(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gptme.message import print_msg
+
+    raw = _pipe_stdout(monkeypatch)
+
+    assert print_msg(Message("system", "\u2705 Saved caf\u00e9.txt")) == 1
+    # Rich must not retry the failed text, or every later message fails as well.
+    assert print_msg(Message("system", "next message")) == 1
+
+    output = raw.getvalue().decode("cp1252")
+    assert output.count("\\u2705 Saved caf\u00e9.txt") == 1
+    assert output.count("next message") == 1
+
+
+def test_print_msg_survives_closed_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gptme.message import print_msg
+
+    class BrokenStdout(StringIO):
+        def write(self, s: str) -> int:
+            raise OSError(9, "Bad file descriptor")
+
+    _pipe_stdout(monkeypatch)
+    monkeypatch.setattr("sys.stdout", BrokenStdout())
+    assert print_msg(Message("system", "hello")) == 1
+
+
+@pytest.mark.parametrize(
+    ("errors", "expected"),
+    [
+        ("strict", b"\\u2705"),
+        ("surrogateescape", b"\\u2705"),  # the default on Windows
+        ("replace", b"?"),
+    ],
+)
+def test_init_logging_lets_stdout_escape_unencodable_characters(
+    monkeypatch: pytest.MonkeyPatch, errors: str, expected: bytes
+) -> None:
+    """The CLI and server escape on stdout, but keep an explicit error handler."""
+    from gptme.init import init_logging
+
+    raw = _pipe_stdout(monkeypatch, errors)
+    init_logging(verbose=False)
+    print("\u2705", end="")
+    assert raw.getvalue() == expected
+
+
+def test_init_logging_keeps_surrogateescape_on_utf8_stdout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In the C.UTF-8 locale an undecodable file name prints as its own bytes."""
+    from gptme.init import init_logging
+
+    raw = _pipe_stdout(monkeypatch, "surrogateescape", encoding="UTF-8")
+    init_logging(verbose=False)
+    print("\u2705 \udcff", end="")
+    assert raw.getvalue() == "\u2705 ".encode() + b"\xff"
