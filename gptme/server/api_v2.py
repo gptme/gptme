@@ -1493,6 +1493,23 @@ v2_api.register_blueprint(sessions_api)
 v2_api.register_blueprint(agents_api)
 
 
+def _session_message_count(logdir: Path) -> int:
+    """Count the messages in a conversation's current log.
+
+    The admin panel polls this for every active session, so count transcript
+    lines (cached until the file changes) instead of parsing each message. An
+    active compacted view replaces the transcript as the current log; only
+    LogManager knows whether its marker is valid, so load that case in full.
+    """
+    if (logdir / "views" / ".current").exists():
+        return len(LogManager.load(logdir, lock=False).log.messages)
+    logfile = logdir / "conversation.jsonl"
+    st = logfile.stat()
+    return conversations_module._count_messages(
+        str(logfile), st.st_mtime_ns, st.st_size, st.st_ino
+    )
+
+
 @v2_api.route("/api/v2/sessions")
 @require_auth
 @api_doc_simple(tags=["admin"])
@@ -1503,7 +1520,6 @@ def api_sessions_list():
     for the admin panel (session ID, conversation ID, model, message count,
     generating status, elapsed time).
     """
-    from ..dirs import get_logs_dir
     from .api_v2_sessions import SessionManager
 
     now = datetime.now(tz=timezone.utc)
@@ -1516,11 +1532,9 @@ def api_sessions_list():
         model: str | None = None
         if conversation_id:
             try:
-                manager = LogManager.load(conversation_id, lock=False)
-                message_count = len(list(manager.log.messages))
                 logdir = get_logs_dir() / conversation_id
-                chat_config = ChatConfig.load_or_create(logdir)
-                model = chat_config.model
+                message_count = _session_message_count(logdir)
+                model = ChatConfig.from_logdir(logdir, create_workspace=False).model
             except Exception:
                 pass
 
