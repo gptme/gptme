@@ -769,8 +769,15 @@ class TestCLI:
         monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@test.com")
         monkeypatch.setenv("GIT_COMMITTER_NAME", "Test")
         monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@test.com")
+        # fork.sh links the agent's memory into ~/.claude/projects
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
 
         workspace = tmp_path / "test-agent-e2e"
+        # an exported CLAUDE_HOME would get the memory link of fork.sh
+        monkeypatch.delenv("CLAUDE_HOME", raising=False)
         result = runner.invoke(
             main,
             [
