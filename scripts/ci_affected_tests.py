@@ -11,10 +11,10 @@ by path). A changed data file inside ``gptme/`` or ``tests/`` counts as a change
 the modules and test helpers that name it.
 
 It prints ``ALL`` instead of a list for changes that reach every test
-(``conftest.py`` and what it loads, dependencies, the workflow), for a change
-inside ``gptme/`` or ``tests/`` that no test can be found for, and when anything
-here fails. The rest is a good guess, not a proof: a test further away than two
-imports first runs in the merge queue.
+(``conftest.py`` and what it loads, dependencies, the workflow), for a change in
+``TESTED_ROOTS`` that no test can be found for, and when anything here fails. The
+rest is a good guess, not a proof: a test further away than two imports first
+runs in the merge queue.
 
 Prints one selected path per line (or ``ALL``) on stdout and the reason for
 each choice on stderr, so a surprise in the merge queue is easy to trace.
@@ -58,6 +58,17 @@ FULL_RUN_PATHS: frozenset[str] = frozenset(
     }
 )
 FULL_RUN_BASENAMES: frozenset[str] = frozenset({"conftest.py"})
+
+#: What the tests read (the ``code`` filter in test.yml). A change here that no test
+#: can be found for runs all of them.
+TESTED_ROOTS = (
+    "gptme/",
+    "tests/",
+    "scripts/",
+    "docs/",
+    ".github/workflows/",
+    "tauri/scripts/",
+)
 
 #: Basenames too common to mean a test reads that particular file.
 GENERIC_BASENAMES: frozenset[str] = frozenset(
@@ -195,6 +206,10 @@ def names_for(rel_path: str) -> set[str]:
     # Tests that walk a directory (docs/lessons/) name the directory, not the file.
     for i in range(2, len(parts)):
         names.add("/".join(parts[:i]))
+    # ROOT / "docs" / "lessons", or ROOT / "scripts" on sys.path. Not for gptme/: most
+    # of its 53 matches are a config directory of that name, and imports cover it.
+    if len(parts) > 1 and parts[0] != "gptme":
+        names.add(f'/ "{parts[0]}"')
     return names
 
 
@@ -261,7 +276,7 @@ def select(
         found = {f: reason for f, reason in found.items() if f in tests}
         if (
             not found
-            and path.startswith(("gptme/", "tests/"))
+            and path.startswith(TESTED_ROOTS)
             and not _is_test_filename(path.rsplit("/", 1)[-1])
         ):
             return None, [f"{path}: no test found for it, running all"]

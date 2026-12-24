@@ -134,6 +134,19 @@ def test_change_no_test_can_be_found_for_runs_all(repo: Path) -> None:
         assert reasons == [f"{changed}: no test found for it, running all"]
 
 
+@pytest.mark.parametrize(
+    "changed", ["docs/howto/new.md", "scripts/no_test_names_me.py"]
+)
+def test_tests_that_join_the_folder_onto_the_root_are_selected(
+    repo: Path, changed: str
+) -> None:
+    folder = changed.split("/")[0]
+    _write(repo, "tests/test_joins.py", f'sys.path.insert(0, ROOT / "{folder}")\n')
+    assert cat.select([changed], repo)[0] == ["tests/test_joins.py"]
+    (repo / "tests/test_joins.py").unlink()
+    assert cat.select([changed], repo)[0] is None
+
+
 def test_deleted_test_file_selects_nothing(repo: Path) -> None:
     assert cat.select(["tests/test_gone.py"], repo)[0] == []
 
@@ -168,7 +181,7 @@ def test_deleted_module_selects_its_importers(repo: Path) -> None:
 
 
 def test_unrelated_change_selects_nothing(repo: Path) -> None:
-    assert cat.select(["docs/changelog.rst"], repo)[0] == []
+    assert cat.select(["webui/src/App.tsx"], repo)[0] == []
 
 
 def test_failure_prints_all(
