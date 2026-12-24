@@ -179,6 +179,9 @@ def test_stderr_just_after_return_is_still_captured(command: str):
         shell.close()
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the stderr marker is Linux-only"
+)
 def test_foreground_command_skips_the_timed_drain(monkeypatch: pytest.MonkeyPatch):
     """No 0.1s stderr polls once the marker has arrived."""
     import gptme.tools.shell as shell_module
