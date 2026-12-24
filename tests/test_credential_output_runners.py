@@ -238,6 +238,15 @@ def test_strace_keeping_the_environment_abbreviated_is_allowed(command):
         "echo env | bash @(stdin)",
         "echo env | bash ../dev/+(std)in",
         "echo env | bash STD?N",
+        # shlex keeps the `$` of ANSI-C quoting; tilde prefixes name any cwd;
+        # `.?` expands to `..` without globskipdots.
+        "echo env | bash $'../dev/'std?n",
+        "echo env | bash $'./'std?n",
+        "echo env | bash $'/dev/'std?n",
+        "echo env | bash ~+/stdin",
+        "echo env | bash ~-/fd/0",
+        "echo env | bash < ~+/stdin",
+        "echo env | bash .?/dev/stdin",
     ],
 )
 def test_relative_stdin_operands_from_any_cwd_are_refused(command):

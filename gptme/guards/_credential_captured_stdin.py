@@ -777,6 +777,8 @@ def glob_may_name_path(word: str, paths: Iterable[str]) -> bool:
     """
     if _EXPANSION.fullmatch(word):
         return False  # a script named by a variable (`"$SCRIPT"`) stays allowed
+    if word.startswith("$") and not _EXPANSION.match(word):
+        word = word[1:]  # shlex keeps the `$` of `$'../dev/'std?n` quoting
     choices = [_as_fnmatch(c) for c in _brace_choices(_EXPANSION.sub("*", word))]
     # nocaseglob (set by an earlier `shopt` in a persistent shell) ignores case.
     return any(
@@ -799,14 +801,20 @@ def path_names(
     `/proc/self`, `../dev/stdin` from `/` or `/tmp`. Leading `..` can climb to
     any directory, so what is left must end one of ``paths``.
     """
+    if path.startswith("~"):
+        # `~+` is $PWD, `~-` $OLDPWD, `~user` a home: any directory.
+        path = path.partition("/")[2]
     if path.startswith("/"):
         # POSIX keeps a leading `//`; Linux reads it as `/`.
         pattern = posixpath.normpath("/" + path.lstrip("/"))
         targets = list(paths)
     else:
-        pattern = posixpath.normpath(path)
-        while pattern == ".." or pattern.startswith("../"):
-            pattern = pattern[3:]
+        components = posixpath.normpath(path).split("/")
+        # Leading `..` (or a glob that can expand to it, like `.?` without
+        # globskipdots) climbs to any directory.
+        while len(components) > 1 and match("..", components[0]):
+            components.pop(0)
+        pattern = "" if components == [".."] else "/".join(components)
         parts = [p.strip("/").split("/") for p in paths]
         targets = ["/".join(p[i:]) for p in parts for i in range(len(p))]
     return bool(pattern) and any(match(t, pattern) for t in targets)
