@@ -1312,7 +1312,33 @@ def _tool_block_reason(
     elif tool_use.tool in _RAG_INDEX_TOOLS:
         block_reason = _rag_index_secret_path_reason(tool_use, preview)
 
-    return block_reason
+    return block_reason or _helper_call_secret_path_reason(tool_use)
+
+
+# Helpers whose string arguments are search queries, not paths.
+_QUERY_HELPERS = frozenset({"rag_search", "search", "search_chats"})
+
+
+def _helper_call_secret_path_reason(tool_use: "ToolUse") -> str | None:
+    """Apply the ``ipython`` rule to a cell that is one registered helper call.
+
+    ``execute_python`` confirms ``view_image("x")`` as the helper's owning tool,
+    with the cell as content, so the ``ipython`` branch above never sees it.
+    """
+    from ..tools.python import (
+        _single_registered_function_owner,
+        registered_function_tools,
+    )
+
+    # Only tools that own helpers: a file tool's content is not Python.
+    if tool_use.tool not in registered_function_tools.values():
+        return None
+    code = (tool_use.content or "").strip()
+    if _single_registered_function_owner(code) != tool_use.tool:
+        return None
+    if code.split("(", 1)[0].strip() in _QUERY_HELPERS:
+        return None
+    return _ipython_secret_path_reason(code)
 
 
 def guardrail_pre_hook(

@@ -9,6 +9,7 @@ import pytest
 
 from gptme.hooks import guardrails
 from gptme.hooks.guardrails import guardrail_hook
+from gptme.tools import python as python_tool
 from gptme.tools.base import ToolUse
 from gptme.util.workspace import current_workspace, workspace_scope
 
@@ -348,3 +349,25 @@ def test_ipython_literal_naming_a_symlink_to_a_secret_is_blocked(
         assert "secret path access blocked" in (result.message or "").lower()
         plain = ToolUse("ipython", [], "open('plain.txt').read()")
         assert guardrail_hook(plain, workspace=project) is None
+
+
+@pytest.mark.parametrize(
+    ("code", "blocked"),
+    [
+        ('view_image("~/.netrc")', True),
+        ('view_image(image_path="~/.ssh/id_rsa")', True),
+        ('view_image("plot.png")', False),
+        # a search query names a topic, not a file
+        ('rag_search("credentials")', False),
+    ],
+)
+def test_ipython_single_helper_call_gets_the_ipython_rule(
+    code: str, blocked: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``execute_python`` confirms a lone helper call as the helper's tool (gptme/gptme#6866)."""
+    owners = {"view_image": "vision", "rag_search": "rag"}
+    for name, owner in owners.items():
+        monkeypatch.setitem(python_tool.registered_function_tools, name, owner)
+    owner = owners[code.split("(")[0]]
+    result = guardrail_hook(ToolUse(owner, [], code), workspace=tmp_path)
+    assert (result is not None) is blocked
