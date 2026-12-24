@@ -59,6 +59,12 @@ jobs:
           uv tool update-shell || true
           echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
 
+      - name: gptme on PATH
+        # Gates on every OS, including Windows PR runs: it is the first command
+        # to use the PATH entry the install step wrote, so "command not found"
+        # must not be hidden by the tolerated cp1252 failure below.
+        run: gptme --version
+
       - name: First run without an API key
         # Published 0.39.0 crashes `gptme --help` on Windows (cp1252, fixed in
         # #6933). A PR cannot change what is on PyPI, so report it on PR runs;
@@ -66,7 +72,6 @@ jobs:
         continue-on-error: ${{ github.event_name == 'pull_request' && matrix.os == 'windows-latest' }}
         run: |
           set -x
-          gptme --version
           gptme --help > /dev/null
           gptme-util --help > /dev/null
 
