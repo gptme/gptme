@@ -86,6 +86,7 @@ from .session_step import (  # noqa: F401
     _append_steer_prompts,
     _close_revoked_calls,
     _continue_after_tools,
+    _early_error_status,
     _get_use_acp_default,
     _repair_dangling_calls,
     _run_health_check,
@@ -527,8 +528,10 @@ def api_conversation_refresh_events(conversation_id: str):
     responses={
         200: StatusResponse,
         400: ErrorResponse,
+        402: ErrorResponse,
         404: ErrorResponse,
         409: ErrorResponse,
+        429: ErrorResponse,
         500: ErrorResponse,
     },
     parameters=[
@@ -930,7 +933,7 @@ def api_conversation_step(conversation_id: str):
                         "error": event.get("error", "Unknown error"),
                         "session_id": session_id,
                     }
-                ), 500
+                ), _early_error_status(event.get("error"))
             if event_type == "generation_progress":
                 # First token received — LLM call succeeded
                 return flask.jsonify(
@@ -1191,10 +1194,7 @@ def api_conversation_tool_confirm(conversation_id: str):
             # Check all sessions for the conversation (not just this one) —
             # another client's session may be generating into the same log.
             if SessionManager.conversation_generating(conversation_id):
-                return (
-                    flask.jsonify({"error": "Generation already in progress"}),
-                    409,
-                )
+                return (flask.jsonify({"error": "Generation already in progress"}), 409)
 
             # Capture the continuation config only after the shared lock is held,
             # so a config PATCH that completed first cannot be silently ignored.
