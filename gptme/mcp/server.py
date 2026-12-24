@@ -138,12 +138,13 @@ class _InterruptibleCall:
         self._processes: set[int] = set()
 
     def run(self, tool: Callable[[], str]) -> str:
-        with self._lock:
-            if self._interrupted:
-                return ""
-            self._thread_id = threading.get_ident()
+        # Before _thread_id is set, so that no interrupt can land in here.
         self._processes = start_tracking()
         try:
+            with self._lock:
+                if self._interrupted:
+                    return ""
+                self._thread_id = threading.get_ident()
             return tool()
         except KeyboardInterrupt:
             return "Interrupted"  # nobody is waiting for the result

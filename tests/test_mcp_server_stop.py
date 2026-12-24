@@ -75,6 +75,22 @@ def test_cancelled_call_stops_before_the_next_starts() -> None:
     assert elapsed < 3
 
 
+def test_call_cancelled_while_it_starts_leaves_no_tracker(monkeypatch) -> None:
+    from gptme.mcp import server
+    from gptme.util import interrupt
+
+    call = server._InterruptibleCall()
+
+    def start_tracking():
+        processes = interrupt.start_tracking()
+        call.interrupt()
+        return processes
+
+    monkeypatch.setattr(server, "start_tracking", start_tracking)
+    assert call.run(lambda: "ran") == ""
+    assert threading.get_ident() not in interrupt._tracking
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
 def test_command_ends_when_the_client_disappears(tmp_path) -> None:
     process = subprocess.Popen(
@@ -92,6 +108,7 @@ def test_command_ends_when_the_client_disappears(tmp_path) -> None:
         text=True,
     )
     assert process.stdin and process.stdout
+    ticks = tmp_path / "ticks"
     try:
 
         def send(**message) -> None:
@@ -107,16 +124,20 @@ def test_command_ends_when_the_client_disappears(tmp_path) -> None:
         send(id=1, method="initialize", params=client)
         process.stdout.readline()
         send(method="notifications/initialized")
-        arguments = {"command": "touch started; sleep 30"}
+        loop = "for i in $(seq 1 100); do echo $i >> ticks; sleep 0.2; done"
+        arguments = {"command": loop}
         send(
             id=2, method="tools/call", params={"name": "shell", "arguments": arguments}
         )
         deadline = time.monotonic() + 20
-        while not (tmp_path / "started").exists():
+        while not ticks.exists():
             assert time.monotonic() < deadline
             time.sleep(0.05)
         process.stdin.close()
         process.wait(timeout=15)
+        count = len(ticks.read_text().split())
+        time.sleep(1)
+        assert len(ticks.read_text().split()) == count
     finally:
         process.kill()
         process.stdout.close()
