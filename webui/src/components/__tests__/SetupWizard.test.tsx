@@ -1855,6 +1855,35 @@ describe('SetupWizard', () => {
     }
   });
 
+  it.each([
+    { name: 'finishes when the restarted server finds the provider', found: true },
+    { name: 'says so when it still finds none', found: false },
+  ])('"I configured a provider" restarts the server and $name', async ({ found }) => {
+    let restarted = false;
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: found && restarted },
+    }));
+    mockInvokeTauri.mockImplementation(async (command: string) => {
+      if (command === 'start_server') restarted = true;
+    });
+    await reachProviderStep();
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    if (found) {
+      expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
+    } else {
+      expect(await screen.findByRole('alert')).toHaveTextContent(/still finds no provider/i);
+      expect(screen.getByRole('button', { name: /i configured a provider/i })).toBeEnabled();
+    }
+    expect(mockInvokeTauri).toHaveBeenCalledWith('stop_server');
+    expect(restarted).toBe(true);
+  });
+
   it('surfaces API key save errors without advancing', async () => {
     mockIsTauriEnvironment.mockReturnValue(true);
     mockUseTauriServerStatus.mockReturnValue({
