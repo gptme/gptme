@@ -282,23 +282,29 @@ To run gptme without an API key, use a local model via `Ollama <https://ollama.c
 .. code-block:: bash
 
     # Install Ollama (see https://ollama.com), then pull a model
-    ollama pull llama3.2:1b
-    ollama serve  # run in background or separate terminal
+    ollama pull llama3.1:8b
+
+    # Run the server in the background or a separate terminal, with a context
+    # window that gptme's instructions fit in (Ollama's default is too small)
+    OLLAMA_CONTEXT_LENGTH=32768 ollama serve
 
     # Check that gptme can see the local server (probes /v1/models)
     gptme providers list
 
     # Use with gptme (OPENAI_BASE_URL is required by the local provider)
     export OPENAI_BASE_URL="http://127.0.0.1:11434/v1"
-    gptme "hello" -m local/llama3.2:1b
+    gptme "hello" -m local/llama3.1:8b
 
-For better results on coding tasks, use a larger model:
+.. important::
 
-.. code-block:: bash
+   **Raise the context window.** gptme's instructions and tools take about 11,000
+   tokens. With less than 24 GB of VRAM, Ollama gives a model 4,096 and cuts off the
+   rest without an error, so the model answers without having read the instructions.
+   If Ollama already runs as an app or a service, set the window
+   `there <https://docs.ollama.com/context-length>`_.
 
-    ollama pull llama3.1:8b
-    export OPENAI_BASE_URL="http://127.0.0.1:11434/v1"
-    gptme -m local/llama3.1:8b
+Very small models such as ``llama3.2:1b`` run on almost any machine, but they can't
+handle gptme's tools: use one to check the connection, not to work with.
 
 .. tip::
 
@@ -5053,11 +5059,14 @@ To achieve that with ``ollama``, install it then run:
 
 .. code-block:: sh
 
-    ollama pull llama3.2:1b
-    ollama serve
-    OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.2:1b
+    ollama pull llama3.1:8b
+    OLLAMA_CONTEXT_LENGTH=32768 ollama serve
+    OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.1:8b
 
 .. note::
+
+    Keep ``OLLAMA_CONTEXT_LENGTH``: with its default window Ollama cuts off gptme's
+    instructions without an error (see :doc:`providers-custom`).
 
     Small models won't work well with tools, severely limiting the usefulness of gptme. You can find an overview of how different models perform on the :doc:`evals` page.
 
@@ -5089,9 +5098,17 @@ Ollama's OpenAI-compatible API.
 
     # Install Ollama (https://ollama.com/download)
     ollama pull llama3.2:3b
-    ollama serve
+    OLLAMA_CONTEXT_LENGTH=32768 ollama serve
 
     OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.2:3b
+
+.. important::
+
+   Without ``OLLAMA_CONTEXT_LENGTH``, Ollama gives a model a window of 4,096 tokens on
+   machines with less than 24 GB of VRAM. gptme's instructions and tools take about
+   11,000. Ollama cuts off what doesn't fit, from the start and without an error. If it
+   already runs as an app or a service, set the window
+   `there <https://docs.ollama.com/context-length>`_; ``ollama ps`` shows the one in use.
 
 **Persistent config** (``~/.config/gptme/config.toml``):
 
@@ -5130,7 +5147,12 @@ Then: ``gptme 'hello' -m ollama/llama3.2:3b``
 +---------------------------+----------------------------------+------------------------------------------+
 | Unknown model X (warning) | Model not in gptme's known list  | Harmless; the model still works          |
 +---------------------------+----------------------------------+------------------------------------------+
-| Tool use fails or loops   | Model too small for tool format  | Use 7B+ (e.g. ``llama3.1:8b``, Mistral)  |
+| Answers miss the question | Ollama's default window is too   | ``OLLAMA_CONTEXT_LENGTH=32768 ollama     |
+| ("read only 2,050 of      | small and cut off gptme's        | serve``, or the setting in the app       |
+| about 11,000 tokens")     | instructions                     |                                          |
++---------------------------+----------------------------------+------------------------------------------+
+| Tool use fails or loops   | Window too small (see above), or | Use 7B+ (e.g. ``llama3.1:8b``, Mistral)  |
+|                           | model too small for tool format  |                                          |
 +---------------------------+----------------------------------+------------------------------------------+
 
 .. note::
@@ -22843,7 +22865,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 366,692 source lines · 553,898 test lines · generated 2026-12-24T02:36:21+00:00
+Profile: **monorepo** · 366,754 source lines · 554,040 test lines · generated 2026-12-24T02:57:24+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22855,8 +22877,8 @@ Counts exclude prose and configuration files.
 | 5,968 | `gptme/tui/app.py` | Core | 70 |
 | 4,424 | `gptme/tools/shell.py` | Tools | 42 |
 | 4,166 | `gptme/server/session_step.py` | Server | 77 |
+| 3,766 | `gptme/llm/llm_openai.py` | LLM | 55 |
 | 3,758 | `gptme/logmanager/manager.py` | Core | 64 |
-| 3,709 | `gptme/llm/llm_openai.py` | LLM | 54 |
 | 3,340 | `webui/src/utils/api.ts` | Web UI | 31 |
 | 3,128 | `gptme/tools/subagent/api.py` | Tools | 40 |
 | 3,000 | `gptme/tools/computer.py` | Tools | 5 |
@@ -22869,8 +22891,8 @@ Counts exclude prose and configuration files.
 
 # Over threshold
 
-- **≥ 1,500 lines** (45): `gptme/server/api_v2.py` (6,455), `gptme/tui/app.py` (5,968), `gptme/tools/shell.py` (4,424), `gptme/server/session_step.py` (4,166), `gptme/logmanager/manager.py` (3,758), `gptme/llm/llm_openai.py` (3,709), `webui/src/utils/api.ts` (3,340), `gptme/tools/subagent/api.py` (3,128), `gptme/tools/computer.py` (3,000), `gptme/cli/doctor.py` (2,800), `gptme/tools/shell_background.py` (2,651), `gptme/acp/agent.py` (2,638), `gptme/tools/subagent/execution.py` (2,402), `gptme/cli/util.py` (2,319), `gptme/llm/llm_anthropic.py` (2,309), `gptme/cli/cmd_computer.py` (2,192), `gptme/chat.py` (1,999), `gptme/cli/main.py` (1,999), `gptme/config/user.py` (1,999), `gptme/guards/_credential_output.py` (1,999), `webui/src/hooks/useConversation.ts` (1,999), `gptme/codeblock.py` (1,998), `gptme/server/api_v2_sessions.py` (1,998), `webui/src/components/ChatInput.tsx` (1,998), `gptme/mcp/imports.py` (1,996), `webui/src/utils/smd.js` (1,979), `gptme/tools/mcp_adapter.py` (1,941), `gptme/util/gh.py` (1,908), `gptme/tools/base.py` (1,894), `gptme/tools/autocompact/resume.py` (1,876), `webui/src/components/ConversationContent.tsx` (1,764), `gptme/server/openapi_docs.py` (1,687), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/mcp/client.py` (1,645), `gptme/hooks/workspace_agents.py` (1,643), `gptme/tools/browser.py` (1,613), `gptme/tools/_browser_playwright.py` (1,584), `gptme/tools/python.py` (1,565), `gptme/tools/subagent/batch.py` (1,552), `gptme/util/context.py` (1,543), `gptme/llm/__init__.py` (1,539), `gptme/eval/leaderboard.py` (1,531), `gptme/tools/__init__.py` (1,518), `gptme/util/review.py` (1,514), `gptme/tools/gh.py` (1,504)
-- **≥ 3,000 lines** (9): `gptme/server/api_v2.py` (6,455), `gptme/tui/app.py` (5,968), `gptme/tools/shell.py` (4,424), `gptme/server/session_step.py` (4,166), `gptme/logmanager/manager.py` (3,758), `gptme/llm/llm_openai.py` (3,709), `webui/src/utils/api.ts` (3,340), `gptme/tools/subagent/api.py` (3,128), `gptme/tools/computer.py` (3,000)
+- **≥ 1,500 lines** (45): `gptme/server/api_v2.py` (6,455), `gptme/tui/app.py` (5,968), `gptme/tools/shell.py` (4,424), `gptme/server/session_step.py` (4,166), `gptme/llm/llm_openai.py` (3,766), `gptme/logmanager/manager.py` (3,758), `webui/src/utils/api.ts` (3,340), `gptme/tools/subagent/api.py` (3,128), `gptme/tools/computer.py` (3,000), `gptme/cli/doctor.py` (2,800), `gptme/tools/shell_background.py` (2,651), `gptme/acp/agent.py` (2,638), `gptme/tools/subagent/execution.py` (2,402), `gptme/cli/util.py` (2,319), `gptme/llm/llm_anthropic.py` (2,309), `gptme/cli/cmd_computer.py` (2,192), `gptme/chat.py` (1,999), `gptme/cli/main.py` (1,999), `gptme/config/user.py` (1,999), `gptme/guards/_credential_output.py` (1,999), `webui/src/hooks/useConversation.ts` (1,999), `gptme/codeblock.py` (1,998), `gptme/server/api_v2_sessions.py` (1,998), `webui/src/components/ChatInput.tsx` (1,998), `gptme/mcp/imports.py` (1,996), `webui/src/utils/smd.js` (1,979), `gptme/tools/mcp_adapter.py` (1,941), `gptme/util/gh.py` (1,908), `gptme/tools/base.py` (1,894), `gptme/tools/autocompact/resume.py` (1,876), `webui/src/components/ConversationContent.tsx` (1,764), `gptme/server/openapi_docs.py` (1,687), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/mcp/client.py` (1,645), `gptme/hooks/workspace_agents.py` (1,643), `gptme/tools/browser.py` (1,613), `gptme/tools/_browser_playwright.py` (1,584), `gptme/tools/python.py` (1,565), `gptme/tools/subagent/batch.py` (1,552), `gptme/util/context.py` (1,543), `gptme/llm/__init__.py` (1,539), `gptme/eval/leaderboard.py` (1,531), `gptme/tools/__init__.py` (1,518), `gptme/util/review.py` (1,514), `gptme/tools/gh.py` (1,504)
+- **≥ 3,000 lines** (9): `gptme/server/api_v2.py` (6,455), `gptme/tui/app.py` (5,968), `gptme/tools/shell.py` (4,424), `gptme/server/session_step.py` (4,166), `gptme/llm/llm_openai.py` (3,766), `gptme/logmanager/manager.py` (3,758), `webui/src/utils/api.ts` (3,340), `gptme/tools/subagent/api.py` (3,128), `gptme/tools/computer.py` (3,000)
 
 # Hotspots (size × churn)
 
@@ -22881,7 +22903,7 @@ Counts exclude prose and configuration files.
 | 36793 | 4,166 | 77 | `gptme/server/session_step.py` |
 | 30298 | 3,758 | 64 | `gptme/logmanager/manager.py` |
 | 29010 | 4,424 | 42 | `gptme/tools/shell.py` |
-| 27507 | 3,709 | 54 | `gptme/llm/llm_openai.py` |
+| 28182 | 3,766 | 55 | `gptme/llm/llm_openai.py` |
 | 20029 | 3,128 | 40 | `gptme/tools/subagent/api.py` |
 | 18894 | 3,340 | 31 | `webui/src/utils/api.ts` |
 | 14785 | 2,309 | 40 | `gptme/llm/llm_anthropic.py` |
@@ -22896,18 +22918,18 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 136,411 | 11,724 | 8% | 2026-12-23 |
+| Core | 136,416 | 11,724 | 8% | 2026-12-24 |
 | Tools | 66,361 | 0 | 0% | 2026-12-23 |
 | Web UI | 63,508 | 68,445 | 52% | 2026-12-23 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
 | Server | 29,961 | 0 | 0% | 2026-12-23 |
-| LLM | 18,026 | 0 | 0% | 2026-12-23 |
+| LLM | 18,083 | 0 | 0% | 2026-12-23 |
 | scripts | 11,265 | 0 | 0% | 2026-12-22 |
 | Desktop | 3,443 | 267 | 7% | 2026-12-21 |
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 725 | 0 | 0% | 2026-12-23 |
 | .github | 88 | 0 | 0% | 2026-12-23 |
-| Tests | 0 | 472,956 | 100% | 2026-12-23 |
+| Tests | 0 | 473,098 | 100% | 2026-12-24 |
 
 # Trend (weekly git samples)
 
@@ -22920,7 +22942,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 73d4367a6f | 366,692 | 553,898 | `gptme/server/api_v2.py` (6,455) |
+| 2026-W52 | 0fc11a6b4a | 366,754 | 554,040 | `gptme/server/api_v2.py` (6,455) |
 
 
    :parser: myst_parser.parsers.docutils_

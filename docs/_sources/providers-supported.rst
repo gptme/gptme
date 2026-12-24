@@ -533,11 +533,14 @@ To achieve that with ``ollama``, install it then run:
 
 .. code-block:: sh
 
-    ollama pull llama3.2:1b
-    ollama serve
-    OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.2:1b
+    ollama pull llama3.1:8b
+    OLLAMA_CONTEXT_LENGTH=32768 ollama serve
+    OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.1:8b
 
 .. note::
+
+    Keep ``OLLAMA_CONTEXT_LENGTH``: with its default window Ollama cuts off gptme's
+    instructions without an error (see :doc:`providers-custom`).
 
     Small models won't work well with tools, severely limiting the usefulness of gptme. You can find an overview of how different models perform on the :doc:`evals` page.
 

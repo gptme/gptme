@@ -662,9 +662,11 @@ and <a href="https://gptme.org/docs/system-dependencies.html">System dependencie
 prefixes, and setup details: <a href="https://gptme.org/docs/providers.html">Providers</a>.</p>
 <h3 id="can-i-run-it-fully-locally" class="group relative"><a class="absolute -left-[1.1em] font-normal text-muted opacity-0 group-hover:opacity-100" href="#can-i-run-it-fully-locally" aria-hidden="true" tabindex="-1">#</a>Can I run it fully locally?</h3>
 <p>Yes, against any OpenAI-compatible server (Ollama, LM Studio, vLLM, llama.cpp):</p>
-<pre><code class="language-sh">ollama pull llama3.2:3b &amp;&amp; ollama serve
-OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.2:3b
+<pre><code class="language-sh">ollama pull llama3.1:8b &amp;&amp; OLLAMA_CONTEXT_LENGTH=32768 ollama serve
+OPENAI_BASE_URL="http://127.0.0.1:11434/v1" gptme 'hello' -m local/llama3.1:8b
 </code></pre>
+<p>Keep <code>OLLAMA_CONTEXT_LENGTH</code>: gptme's instructions take about 11,000 tokens, and Ollama's
+default window (4,096 with less than 24 GB of VRAM) cuts them off without an error.</p>
 <p>Put <code>OPENAI_BASE_URL</code> under <code>[env]</code> in <code>~/.config/gptme/config.toml</code> to make it stick,
 or define a named provider entry. Note that small local models are significantly less
 capable at tool use. See <a href="https://gptme.org/docs/providers-custom.html">Local &amp; custom providers</a>.</p>

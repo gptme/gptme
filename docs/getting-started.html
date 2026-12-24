@@ -750,23 +750,30 @@ per-model options.</p>
 <span id="local-models"></span><h2>Local Models (No API Key Required)<a class="headerlink" href="#local-models-no-api-key-required" title="Link to this heading">#</a></h2>
 <p>To run gptme without an API key, use a local model via <a class="reference external" href="https://ollama.com">Ollama</a>:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Install Ollama (see https://ollama.com), then pull a model</span>
-ollama<span class="w"> </span>pull<span class="w"> </span>llama3.2:1b
-ollama<span class="w"> </span>serve<span class="w">  </span><span class="c1"># run in background or separate terminal</span>
+ollama<span class="w"> </span>pull<span class="w"> </span>llama3.1:8b
+
+<span class="c1"># Run the server in the background or a separate terminal, with a context</span>
+<span class="c1"># window that gptme's instructions fit in (Ollama's default is too small)</span>
+<span class="nv">OLLAMA_CONTEXT_LENGTH</span><span class="o">=</span><span class="m">32768</span><span class="w"> </span>ollama<span class="w"> </span>serve
 
 <span class="c1"># Check that gptme can see the local server (probes /v1/models)</span>
 gptme<span class="w"> </span>providers<span class="w"> </span>list
 
 <span class="c1"># Use with gptme (OPENAI_BASE_URL is required by the local provider)</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">OPENAI_BASE_URL</span><span class="o">=</span><span class="s2">"http://127.0.0.1:11434/v1"</span>
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>local/llama3.2:1b
+gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>local/llama3.1:8b
 </pre></div>
 </div>
-<p>For better results on coding tasks, use a larger model:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>ollama<span class="w"> </span>pull<span class="w"> </span>llama3.1:8b
-<span class="nb">export</span><span class="w"> </span><span class="nv">OPENAI_BASE_URL</span><span class="o">=</span><span class="s2">"http://127.0.0.1:11434/v1"</span>
-gptme<span class="w"> </span>-m<span class="w"> </span>local/llama3.1:8b
-</pre></div>
+<div class="admonition important">
+<p class="admonition-title">Important</p>
+<p><strong>Raise the context window.</strong> gptme’s instructions and tools take about 11,000
+tokens. With less than 24 GB of VRAM, Ollama gives a model 4,096 and cuts off the
+rest without an error, so the model answers without having read the instructions.
+If Ollama already runs as an app or a service, set the window
+<a class="reference external" href="https://docs.ollama.com/context-length">there</a>.</p>
 </div>
+<p>Very small models such as <code class="docutils literal notranslate"><span class="pre">llama3.2:1b</span></code> run on almost any machine, but they can’t
+handle gptme’s tools: use one to check the connection, not to work with.</p>
 <div class="admonition tip">
 <p class="admonition-title">Tip</p>
 <p>Local models work well for simple tasks and private workflows. For complex multi-step

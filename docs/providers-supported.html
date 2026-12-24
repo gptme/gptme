@@ -1070,13 +1070,15 @@ gptme-auth<span class="w"> </span><span class="nb">logout</span><span class="w">
 <span id="local-providers"></span><h2>Local and OpenAI-compatible servers<a class="headerlink" href="#local-and-openai-compatible-servers" title="Link to this heading">#</a></h2>
 <p>You can use local LLM models using any OpenAI API-compatible server.</p>
 <p>To achieve that with <code class="docutils literal notranslate"><span class="pre">ollama</span></code>, install it then run:</p>
-<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>ollama<span class="w"> </span>pull<span class="w"> </span>llama3.2:1b
-ollama<span class="w"> </span>serve
-<span class="nv">OPENAI_BASE_URL</span><span class="o">=</span><span class="s2">"http://127.0.0.1:11434/v1"</span><span class="w"> </span>gptme<span class="w"> </span><span class="s1">'hello'</span><span class="w"> </span>-m<span class="w"> </span>local/llama3.2:1b
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span>ollama<span class="w"> </span>pull<span class="w"> </span>llama3.1:8b
+<span class="nv">OLLAMA_CONTEXT_LENGTH</span><span class="o">=</span><span class="m">32768</span><span class="w"> </span>ollama<span class="w"> </span>serve
+<span class="nv">OPENAI_BASE_URL</span><span class="o">=</span><span class="s2">"http://127.0.0.1:11434/v1"</span><span class="w"> </span>gptme<span class="w"> </span><span class="s1">'hello'</span><span class="w"> </span>-m<span class="w"> </span>local/llama3.1:8b
 </pre></div>
 </div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
+<p>Keep <code class="docutils literal notranslate"><span class="pre">OLLAMA_CONTEXT_LENGTH</span></code>: with its default window Ollama cuts off gptme’s
+instructions without an error (see <a class="reference internal" href="providers-custom.html"><span class="doc">Custom and Local Providers</span></a>).</p>
 <p>Small models won’t work well with tools, severely limiting the usefulness of gptme. You can find an overview of how different models perform on the <a class="reference internal" href="evals.html"><span class="doc">Evals</span></a> page.</p>
 </div>
 <p>For a guided walkthrough, see <a class="reference internal" href="getting-started.html#local-models"><span class="std std-ref">Local Models (No API Key Required)</span></a> in Getting Started. For

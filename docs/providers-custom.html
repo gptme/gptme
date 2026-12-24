@@ -651,10 +651,18 @@ Ollama’s OpenAI-compatible API.</p>
 <p><strong>Quick start:</strong></p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="c1"># Install Ollama (https://ollama.com/download)</span>
 ollama<span class="w"> </span>pull<span class="w"> </span>llama3.2:3b
-ollama<span class="w"> </span>serve
+<span class="nv">OLLAMA_CONTEXT_LENGTH</span><span class="o">=</span><span class="m">32768</span><span class="w"> </span>ollama<span class="w"> </span>serve
 
 <span class="nv">OPENAI_BASE_URL</span><span class="o">=</span><span class="s2">"http://127.0.0.1:11434/v1"</span><span class="w"> </span>gptme<span class="w"> </span><span class="s1">'hello'</span><span class="w"> </span>-m<span class="w"> </span>local/llama3.2:3b
 </pre></div>
+</div>
+<div class="admonition important">
+<p class="admonition-title">Important</p>
+<p>Without <code class="docutils literal notranslate"><span class="pre">OLLAMA_CONTEXT_LENGTH</span></code>, Ollama gives a model a window of 4,096 tokens on
+machines with less than 24 GB of VRAM. gptme’s instructions and tools take about
+11,000. Ollama cuts off what doesn’t fit, from the start and without an error. If it
+already runs as an app or a service, set the window
+<a class="reference external" href="https://docs.ollama.com/context-length">there</a>; <code class="docutils literal notranslate"><span class="pre">ollama</span> <span class="pre">ps</span></code> shows the one in use.</p>
 </div>
 <p><strong>Persistent config</strong> (<code class="docutils literal notranslate"><span class="pre">~/.config/gptme/config.toml</span></code>):</p>
 <div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[env]</span>
@@ -694,8 +702,18 @@ gptme<span class="w"> </span><span class="s1">'hi'</span><span class="w"> </span
 <td><p>Model not in gptme’s known list</p></td>
 <td><p>Harmless; the model still works</p></td>
 </tr>
-<tr class="row-even"><td><p>Tool use fails or loops</p></td>
-<td><p>Model too small for tool format</p></td>
+<tr class="row-even"><td><p>Answers miss the question
+(“read only 2,050 of
+about 11,000 tokens”)</p></td>
+<td><p>Ollama’s default window is too
+small and cut off gptme’s
+instructions</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">OLLAMA_CONTEXT_LENGTH=32768</span> <span class="pre">ollama</span>
+<span class="pre">serve</span></code>, or the setting in the app</p></td>
+</tr>
+<tr class="row-odd"><td><p>Tool use fails or loops</p></td>
+<td><p>Window too small (see above), or
+model too small for tool format</p></td>
 <td><p>Use 7B+ (e.g. <code class="docutils literal notranslate"><span class="pre">llama3.1:8b</span></code>, Mistral)</p></td>
 </tr>
 </tbody>
