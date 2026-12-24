@@ -1,0 +1,68 @@
+name: First tool call
+
+# Can the published gptme run a tool on each OS, not just start? Installs the
+# latest release from PyPI and runs scripts/smoke_first_tool_call.sh against it.
+# The checkout only provides that script.
+
+on:
+  schedule:
+    - cron: "37 4 * * *"  # nightly, 04:37 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/first-tool-call.yml"
+      - "scripts/smoke_first_tool_call.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  tool-call:
+    name: tool call on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v7
+
+      - name: Install gptme from PyPI
+        run: |
+          set -euo pipefail
+          uv tool install gptme
+          uv tool dir --bin >> "$GITHUB_PATH"
+
+      - name: Look up known-broken releases
+        id: known
+        # These releases cannot run any shell command on Windows (#6902). The
+        # list names versions, so the first release after them is checked
+        # strictly without anyone editing this file.
+        run: |
+          set -euo pipefail
+          version=$(gptme --version | tr -d '\r')
+          echo "Installed: $version"
+          broken=false
+          if [ "$RUNNER_OS" = Windows ]; then
+            case "$version" in
+              0.39.0 | 0.40.0)
+                broken=true
+                echo "::warning::gptme $version cannot run shell commands on Windows (#6902); a failure below does not fail this job"
+                ;;
+            esac
+          fi
+          echo "broken=$broken" >> "$GITHUB_OUTPUT"
+
+      - name: First tool call
+        continue-on-error: ${{ steps.known.outputs.broken == 'true' }}
+        # A broken shell tool can restart forever instead of exiting.
+        timeout-minutes: 3
+        run: bash scripts/smoke_first_tool_call.sh
