@@ -158,6 +158,12 @@ def reduce_log(
             # Confirm on one counting basis before declaring success; the
             # recursive version recounted on every pass.
             recount()
+        elif prev_len == tokens and recount():
+            # Stalled, but the counts changed under us: earlier verdicts were
+            # made on a stale basis. Retry unless the log now fits.
+            prev_len = None
+            if tokens > limit:
+                continue
         if tokens <= limit:
             if _initial_tokens is not None:
                 saved = _initial_tokens - tokens
@@ -174,9 +180,6 @@ def reduce_log(
         # keep going until we are below the limit
         # but if prev_len == tokens, we are not making progress, so just return the log as-is
         if prev_len == tokens:
-            if recount():
-                prev_len = None
-                continue
             logger.warning("Not making progress, returning log as-is")
             if _initial_tokens is not None:
                 blocks_str = (

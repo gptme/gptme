@@ -199,3 +199,43 @@ def test_reduce_log_retries_messages_rejected_on_a_stale_basis(monkeypatch):
 
     # The limit is unreachable on the real basis, so every message gets cut.
     assert all("[...]" in m.content for m in out)
+
+
+def test_reduce_log_leaves_the_log_alone_when_a_recount_shows_it_fits(monkeypatch):
+    """After a stall, a recount that puts the total under the limit ends it.
+
+    Prose counts 4 chars/token on the estimate and 8 on the real tokenizer;
+    code counts 4, then 1. The code messages' truncation is rejected against
+    their stale estimates, the stall triggers a recount, and the real total
+    (prose is cheaper than estimated) is already under the limit.
+    """
+    real = {"on": False}
+
+    def fake_len_tokens(c, model=MODEL, **_k):
+        if isinstance(c, list):
+            return sum(fake_len_tokens(m) for m in c)
+        if isinstance(c, Message):
+            c = c.content
+        if not real["on"]:
+            return len(c) // 4
+        return len(c) if "```" in c else len(c) // 8
+
+    def truncate_then_switch(msg, *a, **k):
+        out = truncate_msg(msg, *a, **k)
+        real["on"] = True
+        return out
+
+    msgs = [Message("system", "prose words " * 340) for _ in range(6)]
+    msgs += [Message("system", _block("out", 30, i)) for i in range(2)]
+    estimate = fake_len_tokens(msgs)
+    real["on"] = True
+    on_real_basis = fake_len_tokens(msgs)
+    real["on"] = False
+    limit = (estimate + on_real_basis) // 2
+    assert on_real_basis <= limit < estimate
+
+    monkeypatch.setattr(reduce_mod, "len_tokens", fake_len_tokens)
+    monkeypatch.setattr(reduce_mod, "truncate_msg", truncate_then_switch)
+    out = list(reduce_log(msgs, limit=limit))
+
+    assert out == msgs
