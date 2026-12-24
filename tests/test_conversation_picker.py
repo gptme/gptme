@@ -68,3 +68,26 @@ def test_load_more_lists_the_rest(logs, menus):
     assert len(menus[0]) == 4
     assert "Load more" not in menus[1]
     assert len(menus[1]) == 4
+
+
+@pytest.mark.parametrize(
+    ("answers", "opens_listed"),
+    [
+        ([""], False),
+        (["0"], False),
+        (["1"], True),
+        # not on the list: ask again
+        (["x", "-1", "99", "2", " 1 "], True),
+    ],
+)
+def test_numbered_menu_without_pick(logs, monkeypatch, answers, opens_listed):
+    """On Windows ``pick`` is not installed, so the menu asks for a number."""
+    make_convs(logs, 1)
+    monkeypatch.setitem(sys.modules, "pick", None)
+    left = iter(answers)
+    monkeypatch.setattr("builtins.input", lambda _: next(left))
+
+    logdir = pick_log()
+
+    assert list(left) == []
+    assert (logdir.name == "conv-000") is opens_listed

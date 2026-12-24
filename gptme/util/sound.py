@@ -375,11 +375,11 @@ def print_bell():
     sys.stdout.write("\a")
     sys.stdout.flush()
 
-    # Look for audio only when a sound was asked for: most users never set
-    # GPTME_DING, and this runs before every prompt.
-    if not get_config().get_env_bool("GPTME_DING"):
-        log.debug("GPTME_DING not set, skipping ding sound playback")
-    elif is_audio_available():
+    # If audio is available and GPTME_DING is enabled, play the ding sound
+    if is_audio_available() and get_config().get_env_bool("GPTME_DING"):
         play_ding()
     else:
-        log.debug("Audio not available, skipping ding sound playback")
+        if not is_audio_available():
+            log.info("Audio not available, skipping ding sound playback")
+        else:
+            log.debug("GPTME_DING not set, skipping ding sound playback")

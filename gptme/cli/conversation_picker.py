@@ -11,6 +11,17 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+def _ask_number(count: int) -> int:
+    """Ask for one of the listed numbers until we get one. Enter means the first."""
+    while True:
+        answer = input("Select option number [0]: ").strip()
+        if not answer:
+            return 0
+        if answer.isdecimal() and int(answer) < count:
+            return int(answer)
+        print(f"Enter a number from 0 to {count - 1}.")
+
+
 def pick_log(limit: int = 20) -> Path:
     """Let the user start a new conversation or load a previous one.
 
@@ -59,7 +70,7 @@ def pick_log(limit: int = 20) -> Path:
         console.print(f"[bold]{title}[/bold]")
         for i, option in enumerate(options):
             console.print(f"  {i}: {option}")
-        index = int(input("Select option number: "))
+        index = _ask_number(len(options))
     else:
         _, index = pick(options, title)
     if index == 0:
