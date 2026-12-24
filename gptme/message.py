@@ -1103,6 +1103,23 @@ def _clip_or_notice(text: str, *, max_chars: int, room: int) -> str:
     return clipped
 
 
+def _print_raw(text: str) -> None:
+    """Print without Rich, after Rich failed. Never raises.
+
+    Callers print while persisting messages, so an unprintable message must not
+    fail the operation that produced it.
+    """
+    try:
+        # Rich keeps text it failed to write and retries it on every later
+        # print, which would then fail too. Capturing discards it.
+        with console.capture():
+            pass
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(text.encode(encoding, "backslashreplace").decode(encoding))
+    except Exception:
+        logger.exception("Could not print message")
+
+
 def print_msg(
     msg: Message | list[Message],
     oneline: bool = False,
@@ -1169,7 +1186,7 @@ def print_msg(
         except Exception:
             # rich can throw errors, if so then print the raw message
             logger.exception("Error printing message")
-            print(s)
+            _print_raw(s)
         shown += 1
     # Only show the skip notice when printing a multi-message log (e.g. /log),
     # not when a single appended message happens to be hidden (spammy mid-reply).

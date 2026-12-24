@@ -110,6 +110,7 @@ from enum import Enum
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Literal, TypedDict
 
+from ..util.install import get_browser_setup_commands
 from ..util.workspace import current_workspace
 from ._computer_gate import action_risk_level, sensitive_action_gate
 from .base import (
@@ -2216,8 +2217,7 @@ def observe_web(url: str, screenshot_too: bool = False) -> list[Message]:
         else:
             _playwright_missing = True
             _failure_reasons.append(
-                "Playwright not installed — snapshot_url unavailable "
-                "(fix: pip install playwright && playwright install chromium)"
+                "Playwright not installed — snapshot_url unavailable"
             )
     except Exception as e:
         _failure_reasons.append(f"snapshot_url raised: {e}")
@@ -2274,8 +2274,7 @@ def observe_web(url: str, screenshot_too: bool = False) -> list[Message]:
                 "system",
                 f"observe_web({url!r}) failed — no observation could be collected.\n"
                 f"Reasons: {detail}\n"
-                "To enable structured web observation: "
-                "pip install playwright && playwright install chromium",
+                f"To enable structured web observation:\n{get_browser_setup_commands()}",
             )
         )
 

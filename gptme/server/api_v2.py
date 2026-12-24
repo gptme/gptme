@@ -4779,6 +4779,9 @@ def api_conversation_config_patch(conversation_id: str):
         # Initialize tools in this thread before saving: a saved tool that
         # cannot load (the patch left `tools` alone) refuses the request
         # without changing it. Sending valid `tools` repairs the conversation.
+        from ..tools import clear_tools
+
+        clear_tools()
         try:
             init_tools(chat_config.tools)
         except ValueError as exc:

@@ -331,26 +331,35 @@ def _restore_hook_registry(snapshot: dict) -> None:
         )
 
 
-def _copy_command_registry() -> tuple[dict, dict, dict]:
+def _copy_command_registry() -> tuple[dict, dict, dict, dict]:
     """Return copies of the command registries."""
     from ..commands.base import (
         _command_completers,
         _command_owners,
+        _command_plugin_owners,
         _command_registry,
     )
 
-    return dict(_command_registry), dict(_command_completers), dict(_command_owners)
+    return (
+        dict(_command_registry),
+        dict(_command_completers),
+        dict(_command_owners),
+        dict(_command_plugin_owners),
+    )
 
 
-def _restore_command_registry(snapshot: tuple[dict, dict, dict]) -> None:
+def _restore_command_registry(snapshot: tuple[dict, dict, dict, dict]) -> None:
     """Replace command registries with a previous snapshot."""
     from ..commands.base import (
         _command_completers,
         _command_owners,
+        _command_plugin_owners,
         _command_registry,
     )
 
-    registry, completers, owners = snapshot
+    registry, completers, owners, plugin_owners = snapshot
+    _command_plugin_owners.clear()
+    _command_plugin_owners.update(plugin_owners)
     _command_registry.clear()
     _command_registry.update(registry)
     _command_completers.clear()
@@ -362,9 +371,9 @@ def _restore_command_registry(snapshot: tuple[dict, dict, dict]) -> None:
 def _plugin_tool_ids() -> set[int]:
     """Identify plugin specs, including module exports, without name collisions."""
     from ..config import get_config
-    from ..plugins.registry import get_all_plugins
+    from ..plugins.registry import get_active_plugins
 
-    plugins = get_all_plugins()
+    plugins = get_active_plugins(get_config())
     modules = [module for plugin in plugins for module in plugin.tool_modules]
     paths, enabled = get_config().get_plugin_config()
     if paths:
@@ -1201,10 +1210,10 @@ def get_available_tools(include_mcp: bool = True) -> list[ToolSpec]:
             )
             tool_modules.extend(plugin_tool_modules)
 
-        # Add tool modules from unified plugins (entry-point plugins)
-        from ..plugins.registry import get_all_plugins
+        # Add tool modules from active plugins (scoped to current config)
+        from ..plugins.registry import get_active_plugins
 
-        all_plugins = get_all_plugins()
+        all_plugins = get_active_plugins(config)
         for plugin in all_plugins:
             for mod in plugin.tool_modules:
                 if mod not in tool_modules:

@@ -539,7 +539,19 @@ def _resolve_model(model: str) -> ModelMeta:
             # No models at all for this provider (e.g. azure, local with no entries).
             # Local models are never in the registry and cost nothing, so for them
             # the fallback is the normal case and not worth a warning at every start.
-            if provider != "local":
+            # The assumed context is the one part a user may need to correct: a local
+            # server serving fewer tokens than we assume truncates without gptme ever
+            # compacting, so name it at debug level instead of warning every start.
+            if provider == "local":
+                logger.debug(
+                    "Unknown local model %s: assuming %d token context; "
+                    'set [models."%s/%s"] context_budget to override',
+                    model_name,
+                    128_000,
+                    provider,
+                    model_name,
+                )
+            else:
                 log_warn_once(
                     f"Unknown model: using generic fallback for {provider}/{model_name}"
                 )
