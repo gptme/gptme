@@ -76,6 +76,27 @@ def test_cwd_free_options_still_work(locked_cwd: Path, args: list[str]):
     assert "Cannot access the current directory" not in result.output
 
 
+@pytest.mark.parametrize(
+    "args",
+    [["skills", "--help"], ["models", "list", "--help"], ["skills", "list", "--help"]],
+)
+def test_util_subcommand_help_still_works(locked_cwd: Path, args: list[str]):
+    """Subcommand help is parsed after the group's invoke, so it must not be refused."""
+    from gptme.cli.util import main
+
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    assert "Cannot access the current directory" not in result.output
+
+
+def test_main_forwarded_subcommand_help_still_works(locked_cwd: Path):
+    """``gptme chats --help`` forwards to gptme-util, which prints the help."""
+    from gptme.cli.main import main
+
+    result = CliRunner().invoke(main, ["chats", "--help"])
+    assert "Cannot access the current directory" not in result.output
+
+
 def test_util_help_still_works(locked_cwd: Path):
     from gptme.cli.util import main
 

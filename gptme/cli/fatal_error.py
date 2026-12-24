@@ -44,11 +44,19 @@ class ReportUnreachableCwd(click.Command):
     Every absolute-path probe there fails, and gptme makes hundreds. Python
     3.14+ ``Path.exists()`` and ``os.path.exists`` report the failure as a
     missing file rather than raising, so check once before the command runs.
-    ``--help``, completion and ``--version`` never touch the cwd and still work.
+    ``--help``, completion and ``--version`` never touch the cwd and still work,
+    including a subcommand's ``--help`` (``gptme-util skills --help``), which
+    Click only parses after this command's ``invoke``: look for it in the
+    arguments still to be dispatched.
     """
 
     def invoke(self, ctx: click.Context) -> Any:
-        if not (ctx.params.get("version") or ctx.params.get("version_json")):
+        pending = [*ctx._protected_args, *ctx.args, *ctx.params.get("prompts", ())]
+        if not (
+            ctx.params.get("version")
+            or ctx.params.get("version_json")
+            or "--help" in pending
+        ):
             _refuse_unreachable_cwd()
         return super().invoke(ctx)
 
