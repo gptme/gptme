@@ -323,6 +323,28 @@ def test_unreadable_record_restores_nothing(client, content):
     assert _connect(client, conversation_id)["pending_tools"] == []
 
 
+@pytest.mark.parametrize("broken", ["missing field", "missing branch"])
+def test_one_broken_call_does_not_drop_the_others(client, broken):
+    from gptme.server.pending_approvals import _record_path
+
+    conversation_id = _waiting(client)
+    first, second = _connect(client, conversation_id)["pending_tools"]
+    path = _record_path(conversation_id)
+    record = json.loads(path.read_text())
+    assert record["calls"][0]["tool_id"] == first["tool_id"]
+    if broken == "missing field":
+        del record["calls"][0]["reply_sha256"]
+    else:
+        record["calls"][0]["branch"] = "gone"
+    path.write_text(json.dumps(record))
+
+    _restart(conversation_id)
+    for _ in range(2):  # the rewritten record keeps the good call too
+        after = _connect(client, conversation_id)["pending_tools"]
+        assert [t["tool_id"] for t in after] == [second["tool_id"]]
+        _restart(conversation_id)
+
+
 def test_deleted_conversation_leaves_no_record(client):
     from gptme.server.pending_approvals import _record_path
 

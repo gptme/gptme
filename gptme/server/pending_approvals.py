@@ -194,10 +194,18 @@ def restore_pending_approvals(
         conversation_id, SessionManager.get_sessions_for_conversation(conversation_id)
     ):
         return
+    # Losing an approval is what happened before; losing the stream is worse.
+    try:
+        records = list(json.loads(path.read_text(encoding="utf-8"))["calls"])
+    except Exception:
+        logger.warning(
+            "Could not restore pending approvals of %s", conversation_id, exc_info=True
+        )
+        records = []
     logs: dict[str, list[Message]] = {}
     restored: list[ToolExecution] = []
-    try:
-        for record in json.loads(path.read_text(encoding="utf-8"))["calls"]:
+    for record in records:
+        try:
             branch = record["branch"]
             if branch not in logs:
                 logs[branch] = LogManager.load(
@@ -205,12 +213,12 @@ def restore_pending_approvals(
                 ).log.messages
             if tool := _restore_call(record, logs[branch], session.step_seq):
                 restored.append(tool)
-    except Exception:
-        # Losing an approval is what happened before; losing the stream is worse.
-        logger.warning(
-            "Could not restore pending approvals of %s", conversation_id, exc_info=True
-        )
-        restored = []
+        except Exception:
+            logger.warning(
+                "Could not restore a pending approval of %s",
+                conversation_id,
+                exc_info=True,
+            )
     session.pending_tools.update({tool.tool_id: tool for tool in restored})
     save_pending_approvals(conversation_id)
 
