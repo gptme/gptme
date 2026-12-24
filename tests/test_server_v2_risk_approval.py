@@ -178,12 +178,12 @@ def test_project_config_cannot_loosen_policy(workspace):
 # --- server step flow ---
 
 
-def _publish_directory(conversation_id: str, cwd: Path) -> None:
+def _publish_directory(conversation_id: str, cwd: Path, branch: str = "main") -> None:
     """Record ``cwd`` as the directory an earlier completed ``cd`` left behind."""
     from gptme.server.session_cwd import start_cwd
 
     workspace = ChatConfig.from_logdir(get_logs_dir() / conversation_id).workspace
-    state, _, _ = start_cwd(conversation_id, "main", workspace, bind=False)
+    state, _, _ = start_cwd(conversation_id, branch, workspace, bind=False)
     state.cwd = cwd
 
 
@@ -420,6 +420,69 @@ def test_rerun_assesses_against_its_execution_directory(
     assert len(pending) == 1
     assert pending[0]["auto_confirm"] is (not outside)
     assert bool(started) is (not outside)
+
+
+@pytest.mark.parametrize("feature_outside", [False, True])
+def test_rerun_assesses_against_the_requested_branch_directory(
+    client, monkeypatch, tmp_path, feature_outside
+):
+    """A rerun on a non-main branch uses that branch's last completed directory.
+
+    ``main`` is published to the opposite directory so a hardcoded ``"main"``
+    cwd would invert the approval decision.
+    """
+    from gptme.logmanager import LogManager
+    from gptme.server import api_v2_sessions
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.delenv("GPTME_TOOL_AUTO_APPROVE", raising=False)
+    conversation_id = f"risk-rerun-branch-{uuid.uuid4().hex}"
+    url = f"/api/v2/conversations/{conversation_id}"
+    created = client.put(url, json={"prompt": "You are a helpful assistant."})
+    session_id = created.get_json()["session_id"]
+    LogManager.load(conversation_id, branch="feature", create=True, lock=False)
+    workspace = ChatConfig.from_logdir(get_logs_dir() / conversation_id).workspace
+    feature_cwd = tmp_path if feature_outside else workspace
+    main_cwd = workspace if feature_outside else tmp_path
+    _publish_directory(conversation_id, main_cwd, branch="main")
+    _publish_directory(conversation_id, feature_cwd, branch="feature")
+    posted = client.post(
+        url,
+        json={
+            "role": "assistant",
+            "content": "```shell\nls\n```",
+            "branch": "feature",
+        },
+    )
+    assert posted.status_code == 200, posted.get_json()
+    started: list[object] = []
+    started_kwargs: list[dict] = []
+    events: list[dict] = []
+    monkeypatch.setattr(
+        api_v2_sessions,
+        "start_tool_execution",
+        lambda *a, **kw: started.append(a) or started_kwargs.append(kw),
+    )
+    monkeypatch.setattr(
+        api_v2_sessions.SessionManager,
+        "add_event",
+        classmethod(lambda cls, cid, event: events.append(dict(event))),
+    )
+
+    response = client.post(
+        f"{url}/rerun", json={"session_id": session_id, "branch": "feature"}
+    )
+
+    assert response.status_code == 200, response.get_json()
+    pending = [event for event in events if event["type"] == "tool_pending"]
+    assert len(pending) == 1
+    assert pending[0]["auto_confirm"] is (not feature_outside)
+    assert bool(started) is (not feature_outside)
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    assert {t.branch for t in session.pending_tools.values()} == {"feature"}
+    if started_kwargs:
+        assert started_kwargs[0].get("branch") == "feature"
 
 
 @pytest.mark.parametrize("initially_auto", [False, True])
