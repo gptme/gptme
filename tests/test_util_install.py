@@ -11,6 +11,7 @@ from gptme.util.install import (
     get_browser_install_command,
     get_browser_setup_commands,
     get_extras_install_command,
+    get_plugin_install_command,
     get_upgrade_command,
 )
 
@@ -263,3 +264,35 @@ def test_unexpected_types_in_the_uv_receipt(installed_with, wrong):
     )
     assert get_extras_install_command("server") == 'uv tool install "gptme[server]"'
     assert get_upgrade_command() == "uv tool upgrade gptme"
+
+
+@pytest.mark.parametrize(
+    ("method", "command"),
+    [
+        ("pipx", 'pipx inject --force --editable gptme "/my plugins/plug"'),
+        ("uv", 'uv tool install --with-editable "/my plugins/plug" "gptme[browser]"'),
+        ("venv", '/its/python -m pip install -e "/my plugins/plug"'),
+        ("pip --user", '/its/python -m pip install --user -e "/my plugins/plug"'),
+    ],
+)
+def test_a_plugin_goes_next_to_gptme(installed_with, monkeypatch, method, command):
+    installed_with(method, extras='"browser"')
+    monkeypatch.setattr(sys, "executable", "/its/python")
+    monkeypatch.setattr("importlib.util.find_spec", lambda _: object())
+    assert get_plugin_install_command(Path("/my plugins/plug")) == command
+
+
+def test_a_plugin_that_is_there_is_named_once(monkeypatch, tmp_path):
+    (tmp_path / "uv-receipt.toml").write_text(
+        '[tool]\nrequirements = [{ name = "gptme" }, { name = "tomli" },'
+        ' { name = "plug", editable = "/src/plug" }]\n'
+    )
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    command = 'uv tool install --with "tomli" --with-editable "/src/plug" "gptme"'
+    assert get_plugin_install_command(Path("/src/plug")) == command
+
+
+def test_a_plugin_with_uvx_comes_with_the_start_command(run_with_uvx, monkeypatch):
+    monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["browser"])
+    command = 'uvx --with-editable "/src/plug" --from "gptme[browser]" gptme'
+    assert get_plugin_install_command(Path("/src/plug")) == command

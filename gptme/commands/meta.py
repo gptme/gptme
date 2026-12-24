@@ -311,10 +311,7 @@ def _complete_plugin(partial: str, prev_args: list[str]) -> list[tuple[str, str]
 def cmd_plugin(ctx: CommandContext) -> None:
     """Manage plugins - list, show info, check installation status."""
     from ..config import get_config
-    from ..plugins import (
-        detect_install_environment,
-        get_install_instructions,
-    )
+    from ..util.install import get_plugin_install_command
 
     config = get_config()
 
@@ -432,13 +429,9 @@ def cmd_plugin(ctx: CommandContext) -> None:
                 print(f"\n  📦 Plugin package: {pyproject_path.parent}")
 
                 # Show installation instructions
-                env_type = detect_install_environment()
-                install_cmd = get_install_instructions(pyproject_path.parent, env_type)
-                print(f"\n  To install dependencies ({env_type} environment):")
+                install_cmd = get_plugin_install_command(pyproject_path.parent)
+                print("\n  To install dependencies, run:")
                 print(f"    {install_cmd}")
-                print()
-                print("  Note: Installation must be done manually to respect your")
-                print("        environment (pipx/uvx/venv/system).")
 
             if selected_plugin.tool_modules:
                 print(f"\n  Tool modules ({len(selected_plugin.tool_modules)}):")

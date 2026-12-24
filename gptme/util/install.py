@@ -91,19 +91,26 @@ def _uv_requirement(requirement: dict[str, Any]) -> str:
     return f"{name}{requirement.get('specifier', '')}"
 
 
-def _uv_install_command(extras: tuple[str, ...], upgrade: bool = False) -> str:
+def _uv_install_command(
+    extras: tuple[str, ...] = (), upgrade: bool = False, plugin: Path | None = None
+) -> str:
     """`uv tool install` replaces everything, so repeat what is there already.
 
     With ``upgrade``, a pinned version of gptme is the one thing left out.
+    ``plugin`` is a folder to install next to gptme.
     """
     gptme: dict[str, Any] = {"name": "gptme"}
     command = "uv tool install" + (" --upgrade" if upgrade else "")
     for requirement in _uv_tool_requirements():
         if requirement["name"] == "gptme":
             gptme = requirement
+        elif plugin and requirement.get("editable") == str(plugin):
+            continue  # added below
         else:
             option = "--with-editable" if "editable" in requirement else "--with"
             command += f" {option} {_quote(_uv_requirement(requirement))}"
+    if plugin:
+        command += f" --with-editable {_quote(str(plugin))}"
     if "editable" in gptme:
         command += " --editable"
     gptme = {**gptme, "extras": {*extras, *gptme.get("extras", [])}}
@@ -136,6 +143,22 @@ def get_extras_install_command(*extras: str) -> str:
         # Without --force, some versions of pipx (1.7) skip a package that is there.
         return f"pipx inject --force gptme {package}"
     return f"{_pip_install_command(env)} {package}"
+
+
+def get_plugin_install_command(plugin: Path) -> str:
+    """The command that installs a plugin's folder next to this installation of gptme."""
+    folder = _quote(str(plugin))
+    env = detect_install_environment()
+    if env == "uvx":
+        if _runs_from_uv_cache():
+            return f'uvx --with-editable {folder} --from "{_uvx_package()}" gptme'
+        try:
+            return _uv_install_command(plugin=plugin)
+        except (TypeError, ValueError, AttributeError):  # a receipt we can't read
+            return f'uv tool install --with-editable {folder} "gptme"'
+    if env == "pipx":
+        return f"pipx inject --force --editable gptme {folder}"
+    return f"{_pip_install_command(env)} -e {folder}"
 
 
 def _is_pinned(requirement: dict[str, Any]) -> bool:
