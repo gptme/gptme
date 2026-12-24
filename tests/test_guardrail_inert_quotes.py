@@ -30,6 +30,11 @@ READ = "cat ~/.aws/config"
         "cat <<A\ndon't `cp ~/.a\\ws/config x` it's\nA",
         "cat <<A\ndon't $(echo ')'; cp ~/.aws/config x) it's\nA",
         "cat <<A\ndon't $(echo $(pwd); cp ~/.aws/config x) it's\nA",
+        # A ``)`` in a comment does not close the substitution.
+        "cat <<A\ndon't $(printf ok # )\ncp ~/.aws/config x\n) it's\nA",
+        # Bash joins ``A\`` and the empty line into the terminator.
+        f"cat <<A\ndon't\nA\\\n\n{READ}\nA\n: it's",
+        f"cat <<-A\ndon't\n\tA\\\n\n{READ}\nA\n: it's",
     ],
 )
 def test_refused(cmd):

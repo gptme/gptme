@@ -699,7 +699,10 @@ _LEXER_CHARS = re.compile(r"['\"\\]")
 
 _SUBSTITUTION_START = re.compile(r"\\.|\$\(|`", re.DOTALL)
 _BACKTICK_TOKEN = re.compile(r"\\.|`", re.DOTALL)
-_PAREN_TOKEN = re.compile(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|[()]", re.DOTALL)
+# A comment is matched so that a ``)`` inside it does not close the substitution.
+_PAREN_TOKEN = re.compile(
+    r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|(?<![^\s;&|()])#[^\n]*|[()]", re.DOTALL
+)
 
 
 def _spaces(text: str) -> str:
@@ -761,9 +764,18 @@ def blank_inert_text(cmd: str) -> str:
 
     # Start offsets of each distinct line, for finding heredoc terminators.
     lines: dict[str, list[int]] = {}
+    # Lines that end an unquoted heredoc only after bash joins a backslash-newline.
+    joined: dict[tuple[bool, str], list[int]] = {}
     offset = 0
-    for line in cmd.split("\n"):
+    split = cmd.split("\n")
+    for number, line in enumerate(split):
         lines.setdefault(line, []).append(offset)
+        if line.endswith("\\") and split[number + 1 : number + 2] == [""]:
+            for strip_tabs, text in (
+                (False, line[:-1]),
+                (True, line[:-1].lstrip("\t")),
+            ):
+                joined.setdefault((strip_tabs, text), []).append(offset)
         offset += len(line) + 1
     tabbed: dict[str, list[int]] = {}
     for line, starts in lines.items():
@@ -817,6 +829,8 @@ def blank_inert_text(cmd: str) -> str:
             i = end
             for delimiter, literal, strip_tabs in pending:
                 starts = (tabbed if strip_tabs else lines).get(delimiter, [])
+                if not literal and (extra := joined.get((strip_tabs, delimiter))):
+                    starts = sorted(starts + extra)
                 at = bisect_left(starts, i)
                 if at == len(starts):
                     continue  # no terminator: `$((1<<X))`, or a cut-off command
