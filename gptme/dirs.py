@@ -124,6 +124,25 @@ def get_state_dir() -> Path:
     return path if path.is_absolute() else Path("~/.local/state/gptme").expanduser()
 
 
+class LogsDirError(OSError):
+    """The conversation logs directory, or one inside it, cannot be created."""
+
+
+def create_logs_dir(path: Path, *, exist_ok: bool = True) -> None:
+    """Create ``path``, naming it and the variables that move it on failure."""
+    try:
+        path.mkdir(parents=True, exist_ok=exist_ok)
+    except OSError as e:
+        if not exist_ok and isinstance(e, FileExistsError):
+            raise
+        # ``e.filename`` is the parent that failed, often far above ``path``.
+        raise LogsDirError(
+            f"Cannot create the conversation logs directory {path}: "
+            f"{e.strerror} ({e.filename}). Set GPTME_LOGS_HOME, XDG_DATA_HOME "
+            "or HOME to a directory you can write to."
+        ) from e
+
+
 def get_logs_dir(*, create: bool = True) -> Path:
     """Get the conversation logs path, optionally without creating it."""
     if logs_home := _get_env_path("GPTME_LOGS_HOME"):
@@ -131,7 +150,7 @@ def get_logs_dir(*, create: bool = True) -> Path:
     else:
         path = get_data_dir() / "logs"
     if create:
-        path.mkdir(parents=True, exist_ok=True)
+        create_logs_dir(path)
     return path
 
 

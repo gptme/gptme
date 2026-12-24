@@ -1,0 +1,87 @@
+"""The CLIs report a logs directory they cannot create as one error line."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+MAIN = ["-m", "gptme", "-n", "-m", "mock/echo", "hi"]
+UTIL = ["-m", "gptme.cli.util", "chats", "list"]
+RESUME = ["-c", "from gptme.cli.cmd_resume import resume; resume()", "--list"]
+STATS = ["-c", "from gptme.cli.cmd_stats import stats; stats()"]
+SERVER = ["-m", "gptme.server", "serve", "--port", "0"]
+TUI = ["-c", "from gptme.tui.main import main; main()", "hi"]
+
+
+def _run(args: list[str], cwd: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    base = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("XDG_", "GPTME_", "OTEL_", "OTLP_"))
+    }
+    return subprocess.run(
+        [sys.executable, *args],
+        cwd=cwd,
+        env=base | env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+
+
+def _assert_one_error_line(
+    result: subprocess.CompletedProcess[str], path: Path
+) -> None:
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "Traceback" not in output
+    errors = [line for line in output.splitlines() if line.startswith("Error: ")]
+    assert len(errors) == 1, output
+    assert str(path) in errors[0]
+    assert "GPTME_LOGS_HOME" in errors[0]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="HOME decides the location on POSIX")
+@pytest.mark.parametrize(
+    ("args", "extra"),
+    [
+        pytest.param(MAIN, None, id="gptme"),
+        pytest.param(UTIL, None, id="gptme-util"),
+        pytest.param(RESUME, None, id="gptme-resume"),
+        pytest.param(STATS, None, id="gptme-stats"),
+        pytest.param(SERVER, "flask", id="gptme-server"),
+        pytest.param(TUI, "textual", id="gptme-tui"),
+    ],
+)
+def test_home_that_cannot_be_written(
+    tmp_path: Path, args: list[str], extra: str | None
+):
+    if extra:
+        pytest.importorskip(extra)
+    # A file in place of HOME fails for every user, root included.
+    home = tmp_path / "home"
+    home.touch()
+    _assert_one_error_line(_run(args, tmp_path, HOME=str(home)), home)
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="needs POSIX permissions enforced for the current user",
+)
+@pytest.mark.parametrize("extra", [[], ["--name", "x", "--new"]], ids=["random", "new"])
+def test_existing_logs_dir_that_is_read_only(tmp_path: Path, extra: list[str]):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    logs.chmod(0o555)
+    try:
+        result = _run(
+            [*MAIN, *extra], tmp_path, HOME=str(tmp_path), GPTME_LOGS_HOME=str(logs)
+        )
+    finally:
+        logs.chmod(0o755)
+    _assert_one_error_line(result, logs)

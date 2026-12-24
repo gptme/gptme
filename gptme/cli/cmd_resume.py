@@ -22,17 +22,10 @@ from pathlib import Path
 import click
 import tomllib
 
+from ..dirs import get_logs_dir as _get_logs_dir
+from .fatal_error import ReportLogsDirError
+
 # ── helpers ────────────────────────────────────────────────────────────
-
-
-def _get_logs_dir() -> Path:
-    """Return the gptme logs directory, raising UsageError if not found."""
-    try:
-        from ..dirs import get_logs_dir  # fmt: skip
-
-        return get_logs_dir()
-    except Exception as exc:
-        raise click.UsageError("Could not locate gptme logs directory") from exc
 
 
 def _list_sessions(logs_dir: Path, n: int | None = 20) -> list[Path]:
@@ -261,7 +254,7 @@ def synthesize_prompt(session_dir: Path, max_chars: int = 3000) -> str:
 # ── command ────────────────────────────────────────────────────────────
 
 
-@click.command("resume")
+@click.command("resume", cls=ReportLogsDirError)
 @click.option("--list", "do_list", is_flag=True, help="List recent sessions and exit.")
 @click.option(
     "--last",
