@@ -151,8 +151,7 @@ def create_workspace_from_template(
         fork_command: Allowlisted relative script under ./scripts/ (default
             callers pass DEFAULT_FORK_SCRIPT). The legacy
             ``./scripts/fork.sh {path} {name}`` form is accepted; other extra
-            tokens are rejected. Arbitrary commands are rejected. The script
-            gets a destination that exists and is empty. None skips
+            tokens are rejected. Arbitrary commands are rejected. None skips
             the fork script and falls back to in-process template string
             replacement.
         project_config: Optional ProjectConfig to merge with template config
@@ -179,6 +178,8 @@ def create_workspace_from_template(
     temp_dir.mkdir(parents=True, exist_ok=True)
 
     _success = False
+    claim = path.with_name(f".{path.name}.creating")
+    claimed = False
     owns_path = False
     try:
         # Clone template repository
@@ -208,15 +209,21 @@ def create_workspace_from_template(
                 f"Failed to update submodules: {result.stderr.decode()}"
             )
 
-        # The clone can take minutes, and somebody else may have created the
+        # The clone can take minutes, and another create may have made the
         # destination meanwhile. Theirs is not ours to write to or clean up, so
-        # claim it with mkdir: of several creates, only one can succeed.
-        # The fork script accepts an existing directory if it is empty.
+        # claim it first: mkdir succeeds for only one of several creates. The
+        # claim is a directory beside the destination, because a fork script may
+        # refuse a destination that exists.
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            path.mkdir()
+            claim.mkdir()
         except FileExistsError:
-            raise WorkspaceError(f"Destination path already exists: {path}") from None
+            raise WorkspaceError(
+                f"Another create for {path} is running. If not, remove {claim}"
+            ) from None
+        claimed = True
+        if path.exists():
+            raise WorkspaceError(f"Destination path already exists: {path}")
         owns_path = True
 
         # Run the allowlisted template fork script if provided
@@ -246,8 +253,7 @@ def create_workspace_from_template(
         else:
             # No fork command - move the clone and create clean git history
             # (without this, the full template repo history would be included)
-            for item in temp_dir.iterdir():
-                shutil.move(str(item), str(path / item.name))
+            shutil.move(str(temp_dir), str(path))
             _replace_template_strings(path, agent_name)
             _reset_git_history(path, agent_name)
 
@@ -269,6 +275,8 @@ def create_workspace_from_template(
             # clean up the partially-created workspace so callers can retry
             # without hitting "Destination path already exists".
             shutil.rmtree(path, ignore_errors=True)
+        if claimed:  # last, so that nobody else starts before the cleanup is done
+            shutil.rmtree(claim, ignore_errors=True)
 
 
 def create_workspace_structure(path: Path, agent_name: str) -> Path:

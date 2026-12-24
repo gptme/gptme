@@ -190,10 +190,12 @@ def test_create_workspace_claims_the_destination_before_writing(
     ):
         create_workspace_from_template(dest, "first", fork_command=fork_command)
 
-    assert "Destination path already exists" in second_error[0]
-    assert dest.is_dir()
+    assert "Another create" in second_error[0]
     if fork_command is None:
         assert [p.name for p in dest.iterdir()] == ["scripts"]
+        assert [p.name for p in dest.parent.iterdir()] == ["new-agent"]
+    else:  # the script is faked, so nothing is made, and no claim stays behind
+        assert list(dest.parent.iterdir()) == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
@@ -206,7 +208,8 @@ def test_create_workspace_leaves_no_clone_behind(
     script = template / "scripts" / "fork.sh"
     script.parent.mkdir(parents=True)
     script.write_text(
-        f'#!/bin/sh\nmkdir -p "$1" && echo "$2" > "$1/NAME"\nexit {exit_code}\n'
+        # a script may refuse a destination that exists
+        f'#!/bin/sh\n[ -e "$1" ] && exit 3\nmkdir "$1" && echo "$2" > "$1/NAME"\nexit {exit_code}\n'
     )
     script.chmod(0o755)
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
@@ -241,3 +244,4 @@ def test_create_workspace_leaves_no_clone_behind(
         assert create() == dest
         assert (dest / "NAME").read_text() == "test-agent\n"
     assert list(temp_root.iterdir()) == []
+    assert not list(tmp_path.glob(".*")), "the claim is still there"

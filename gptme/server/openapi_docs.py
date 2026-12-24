@@ -765,8 +765,7 @@ class AgentCreateRequest(BaseModel):
         None,
         description=(
             "Optional relative script under ./scripts/ in the cloned template "
-            "(default: ./scripts/fork.sh). Arbitrary commands are rejected. "
-            "The script gets a destination directory that exists and is empty."
+            "(default: ./scripts/fork.sh). Arbitrary commands are rejected."
         ),
     )
     path: str = Field(..., description="Path where the agent will be created")
