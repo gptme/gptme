@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 import threading
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -121,6 +122,31 @@ def test_mcp_servers_are_connected_again(agent, chat, tmp_path, monkeypatch):
     sid = asyncio.run(scenario())
     assert connected == [servers, servers]
     assert "notes" in agent._session_mcp_clients[sid]
+
+
+def test_next_prompt_while_mcp_servers_close(agent, chat, tmp_path, monkeypatch):
+    """A client may send its next message while the servers still close."""
+
+    async def create(servers):
+        client = MagicMock()
+        client.close.side_effect = lambda: time.sleep(0.5)
+        return [], {"notes": client}
+
+    monkeypatch.setattr(agent, "_create_session_mcp_tools", create)
+
+    async def scenario():
+        new = await agent.new_session(cwd=str(tmp_path), mcp_servers=[MagicMock()])
+        sid = new.session_id
+        await _prompt(agent, sid, "first")
+        stop = asyncio.create_task(agent.cancel(session_id=sid))
+        await asyncio.sleep(0.1)
+        assert not stop.done()
+        result = await asyncio.wait_for(_prompt(agent, sid, "next"), 5)
+        await stop
+        return result
+
+    assert asyncio.run(scenario()).stop_reason == "end_turn"
+    assert chat.seen[-1] == ["first", "next"]
 
 
 def test_waits_for_the_stopped_command(agent, chat, tmp_path, monkeypatch):
@@ -246,3 +272,29 @@ def test_refused_tool_is_reported_once(agent, tmp_path, monkeypatch):
     assert (
         str(agent._conn.session_update.call_args_list).count("Permission denied") == 1
     )
+
+
+def test_output_of_an_unreported_call_is_still_sent(agent, tmp_path, monkeypatch):
+    """A stalled client may miss the call: its output then comes as text."""
+    from gptme.tools import execute_msg, init_tools
+
+    monkeypatch.chdir(tmp_path)
+    agent._tools = init_tools(["shell"])
+    replies = ["```shell\necho $((6 * 7))-from-the-tool\n```", "done"]
+
+    def step(log, on_token=None, on_tool_execution=None, **kwargs):
+        reply = Message("assistant", replies.pop(0))
+        yield reply
+        yield from execute_msg(reply, on_tool_execution=on_tool_execution)
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", step)
+    # Nothing is recorded, as when the send times out before it starts.
+    monkeypatch.setattr(agent, "_report_tool_call", AsyncMock())
+
+    async def scenario():
+        sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+        await agent.set_session_mode(mode_id="auto", session_id=sid)
+        return await _prompt(agent, sid, "go")
+
+    asyncio.run(scenario())
+    assert "42-from-the-tool" in _sent(agent)

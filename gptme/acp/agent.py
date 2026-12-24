@@ -1470,7 +1470,13 @@ class GptmeAgent:
             )
 
         load_lock = self._session_load_locks.get(session_id)
-        if load_lock is not None and load_lock.locked():
+        # cancel() holds the lock while it closes a stopped session's MCP
+        # servers: reopen() below waits for that.
+        if (
+            load_lock is not None
+            and load_lock.locked()
+            and session_id not in self._stopped_sessions
+        ):
             _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
             return _PromptResponse(stop_reason="cancelled")
 
@@ -1686,6 +1692,9 @@ class GptmeAgent:
             # Tool calls of the current step, keyed by their position among the
             # calls of the assistant message (execute_msg's call_index).
             step_tool_calls: dict[int, str] = {}
+            # Calls whose report never started (a stalled client). Their output
+            # has no call to belong to, so it goes out as chat text.
+            unreported: set[str] = set()
             # Messages yielded so far by the current step.
             step_msgs: list[Message] = []
             turn = _AcpTurn(
@@ -1723,6 +1732,8 @@ class GptmeAgent:
                 _send_from_worker(
                     partial(self._report_tool_call, session_id, tool_call)
                 )
+                if tool_call.tool_call_id not in self._tool_calls.get(session_id, {}):
+                    unreported.add(tool_call.tool_call_id)
                 # The flush and report can each wait seconds on a slow client;
                 # a cancel arriving meanwhile must still keep the tool from
                 # starting (tools without confirmation have no other check).
@@ -1750,7 +1761,10 @@ class GptmeAgent:
                 for index, tool_call_id in step_tool_calls.items():
                     stored = reported.get(tool_call_id)
                     # The call's update carries these: not again as chat text.
-                    delivered_as_content.update(id(m) for m in outputs.get(index, []))
+                    if tool_call_id not in unreported:
+                        delivered_as_content.update(
+                            id(m) for m in outputs.get(index, [])
+                        )
                     # Gone means a terminal update was already delivered; a
                     # stored FAILED awaits the end-of-turn retry. Either way it
                     # was settled already, e.g. by a permission denial.
