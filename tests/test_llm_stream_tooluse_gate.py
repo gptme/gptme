@@ -30,7 +30,7 @@ def test_gate_skips_ordinary_lines_and_keeps_fence_and_blank_lines():
     assert not _may_complete_tooluse(F + "shell\necho hi\n", "\n")
     assert _may_complete_tooluse(F + "shell\necho hi\n" + F + "\n", "\n")
     assert _may_complete_tooluse(F + "shell\necho hi\n" + F + "\n\n", "\n")
-    assert _may_complete_tooluse("~~~\n", "\n")
+    assert not _may_complete_tooluse("~~~\n", "\n")  # not a fence to the parser
     # A blank line only matters right after a fence line (past other blanks).
     assert not _may_complete_tooluse(F + "shell\necho hi\n\n", "\n")
     assert not _may_complete_tooluse("hello\n \n\n", "\n")

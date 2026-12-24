@@ -79,7 +79,7 @@ def _may_complete_tooluse(output: str, char: str) -> bool:
         body = output.rstrip()
         last = body[body.rfind("\n") + 1 :]
     # The parser also ends a line at a lone "\r", so that line may hold a fence.
-    return "\r" in last or last.lstrip().startswith(("```", "~~~"))
+    return "\r" in last or last.lstrip().startswith("```")
 
 
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
