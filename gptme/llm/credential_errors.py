@@ -1,0 +1,103 @@
+"""Say which credential a provider rejected, where it came from and how to fix it.
+
+A mistyped or expired key is a common first-run failure. The SDKs report it as
+a bare 401 with a serialized body, which names neither the key nor its source.
+"""
+
+import os
+from typing import TYPE_CHECKING
+
+from .recovery import _reason_in_body, describe_connection_failure
+
+if TYPE_CHECKING:
+    from ..config import Config
+
+# Set by ``reply()``, which knows the provider. The SDK class does not tell:
+# most providers are reached through the OpenAI SDK.
+PROVIDER_ATTR = "_gptme_llm_provider"
+
+# Providers whose key ``LLM_PROXY_API_KEY`` replaces (see ``llm_openai.init``
+# and ``llm_anthropic.init``).
+_PROXY_KEY_PROVIDERS = frozenset({"openai", "anthropic", "openrouter"})
+
+_SIGN_IN_COMMANDS = {
+    "openai-subscription": "gptme-auth openai-subscription",
+    "grok-subscription": "gptme-auth grok-subscription",
+    "gptme": "gptme-auth login",
+}
+
+_FIX_THERE = "Set a working key there and restart gptme."
+
+
+def _env_key_source(config: "Config", env_var: str) -> str | None:
+    """Where ``config.get_env(env_var)`` found the key, or None if it is not set."""
+    value = config.get_env(env_var)
+    if not value:
+        return None
+    for name in (f"GPTME_{env_var}", env_var):
+        if os.environ.get(name) == value:
+            return f"the {name} environment variable"
+    return f"{env_var} in your gptme config"
+
+
+def _key_advice(provider: str, reason: str) -> str | None:
+    """Name the source of ``provider``'s API key and how to replace it."""
+    from ..config import get_config
+    from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
+    from . import PROVIDER_API_KEYS
+    from .validate import PROVIDER_DOCS
+
+    config = get_config()
+    if provider in _PROXY_KEY_PROVIDERS and (
+        source := _env_key_source(config, "LLM_PROXY_API_KEY")
+    ):
+        # The proxy issued this key, so the provider's key page does not help.
+        return f"The key comes from {source}. {_FIX_THERE}"
+
+    env_var = PROVIDER_API_KEYS.get(provider)
+    if env_var is None:
+        return None
+    if source := _env_key_source(config, env_var):
+        advice = f"The key comes from {source}. {_FIX_THERE}"
+    elif get_stored_api_key(provider):
+        advice = (
+            f"The key comes from {STORED_CREDENTIALS_SOURCE}. "
+            f"Replace it there, or set {env_var}, and restart gptme."
+        )
+    else:
+        return None
+    docs = PROVIDER_DOCS.get(provider)
+    if docs and docs not in reason:  # OpenAI's own text already links it
+        advice += f" Get one at {docs}"
+    return advice
+
+
+def describe_rejected_credentials(error: BaseException) -> str | None:
+    """Explain a provider 401 raised by ``reply()``, or None for other errors.
+
+    The key itself is never printed.
+    """
+    provider = getattr(error, PROVIDER_ATTR, None)
+    status = getattr(error, "status_code", None)
+    if status is None:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+    if not provider or status != 401:
+        return None
+
+    reason = _reason_in_body(getattr(error, "body", None)) or str(error)
+    sign_in = _SIGN_IN_COMMANDS.get(provider)
+    credential = "sign-in" if sign_in else "API key"
+    text = f"{provider} rejected the {credential} (401: {reason.rstrip('.')})."
+    advice = (
+        f"Sign in again with: {sign_in}" if sign_in else _key_advice(provider, reason)
+    )
+    return f"{text}\n{advice}" if advice else text
+
+
+def describe_provider_failure(error: BaseException) -> str:
+    """The text to show a user for a failed LLM request."""
+    return (
+        describe_connection_failure(error)
+        or describe_rejected_credentials(error)
+        or str(error)
+    )

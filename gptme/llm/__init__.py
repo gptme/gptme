@@ -491,6 +491,7 @@ def reply(
         )
     )
 
+    from .credential_errors import PROVIDER_ATTR
     from .recovery import check_generation_gate, recover_generation
 
     # Hooks can be slow: let the caller abort (e.g. on Stop) before any request.
@@ -517,20 +518,24 @@ def reply(
     # The strict request allowance surrounds all attempts, not each replay.
     # Hooks above run once; only provider work below is replayed.
     with request_limits(model, max_input_bytes, max_provider_requests):
-        return recover_generation(
-            lambda: _reply_after_hooks(
-                generation_msgs,
-                model,
-                stream,
-                tools,
-                output_schema,
-                on_token,
-                on_thinking,
-                max_tokens,
-                temperature,
-                top_p,
+        try:
+            return recover_generation(
+                lambda: _reply_after_hooks(
+                    generation_msgs,
+                    model,
+                    stream,
+                    tools,
+                    output_schema,
+                    on_token,
+                    on_thinking,
+                    max_tokens,
+                    temperature,
+                    top_p,
+                )
             )
-        )
+        except Exception as e:
+            setattr(e, PROVIDER_ATTR, model.split("/", 1)[0])
+            raise
 
 
 def _reply_after_hooks(

@@ -1,0 +1,148 @@
+"""A rejected key or sign-in says which one it was and how to replace it."""
+
+from pathlib import Path
+
+import anthropic
+import httpx2
+import openai
+import pytest
+import requests
+
+from gptme import llm
+from gptme.cli.fatal_error import _classify_fatal_error, _format_fatal_error
+from gptme.config import Config, set_config
+from gptme.credentials import set_stored_api_key
+from gptme.llm import PROVIDER_API_KEYS
+from gptme.message import Message
+
+SECRET = "sk-very-secret"
+
+
+@pytest.fixture(autouse=True)
+def _no_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No credential of the developer's own may decide what the message says."""
+    for name in (*PROVIDER_API_KEYS.values(), "LLM_PROXY_API_KEY", "LLM_PROXY_URL"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(f"GPTME_{name}", raising=False)
+    monkeypatch.setattr("gptme.credentials.get_credentials_dir", lambda: tmp_path)
+    set_config(Config())
+
+
+def _anthropic_401() -> anthropic.AuthenticationError:
+    body = {
+        "type": "error",
+        "error": {"type": "authentication_error", "message": "invalid x-api-key"},
+    }
+    return anthropic.AuthenticationError(
+        f"Error code: 401 - {body}",
+        response=httpx2.Response(
+            401, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+        ),
+        body=body,
+    )
+
+
+def _openai_401(status: int = 401) -> openai.APIStatusError:
+    body = {"message": "Incorrect API key provided.", "code": "invalid_api_key"}
+    return openai.APIStatusError(
+        f"Error code: {status} - {body['message']}",
+        response=httpx2.Response(
+            status, request=httpx2.Request("POST", "https://example.com/v1")
+        ),
+        body=body,
+    )
+
+
+def _message(
+    monkeypatch: pytest.MonkeyPatch, model: str, error: Exception
+) -> tuple[str, Exception]:
+    """What the user reads when the provider call inside ``reply()`` raises."""
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(llm, "_reply_after_hooks", fail)
+    with pytest.raises(type(error)) as exc:
+        llm.reply([Message("user", "hi")], model, stream=False)
+    return _format_fatal_error(exc.value), exc.value
+
+
+def test_key_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
+    text, error = _message(monkeypatch, "anthropic/claude-sonnet-5-5", _anthropic_401())
+    assert text == (
+        "anthropic rejected the API key (401: invalid x-api-key).\n"
+        "The key comes from the ANTHROPIC_API_KEY environment variable. "
+        "Set a working key there and restart gptme. "
+        "Get one at https://console.anthropic.com/settings/keys"
+    )
+    # Scripts depend on the exit code, so the wording must not change it.
+    assert _classify_fatal_error(error) == ("auth_error", 76)
+
+
+def test_key_page_is_not_linked_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", SECRET)
+    page = "https://platform.openai.com/account/api-keys"
+    error = _openai_401()
+    error.body = {"message": f"Incorrect API key provided. Find yours at {page}."}
+    text, _ = _message(monkeypatch, "openai/gpt-5", error)
+    assert text.count(page) == 1
+
+
+def test_prefixed_variable_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-good")
+    monkeypatch.setenv("GPTME_OPENAI_API_KEY", SECRET)
+    text, _ = _message(monkeypatch, "openai/gpt-5", _openai_401())
+    assert "the GPTME_OPENAI_API_KEY environment variable" in text
+
+
+def test_key_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = Config()
+    config.user.env["GROQ_API_KEY"] = SECRET
+    set_config(config)
+    # Groq goes through the OpenAI SDK, but its key is the one to replace.
+    text, _ = _message(monkeypatch, "groq/llama-3.3-70b-versatile", _openai_401())
+    assert text.startswith("groq rejected the API key (401: Incorrect API key")
+    assert "GROQ_API_KEY in your gptme config" in text
+    assert "OPENAI_API_KEY" not in text
+    assert SECRET not in text
+
+
+def test_stored_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_stored_api_key("openai", SECRET)
+    text, _ = _message(monkeypatch, "openai/gpt-5", _openai_401())
+    assert "The key comes from credentials.toml." in text
+    assert SECRET not in text
+
+
+def test_proxy_key_replaces_the_provider_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-good")
+    monkeypatch.setenv("LLM_PROXY_API_KEY", SECRET)
+    text, _ = _message(monkeypatch, "openai/gpt-5", _openai_401())
+    assert "the LLM_PROXY_API_KEY environment variable" in text
+    assert "OPENAI_API_KEY" not in text
+    assert "platform.openai.com" not in text
+
+
+def test_subscription_asks_for_a_new_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    response = requests.Response()
+    response.status_code = 401
+    error = requests.HTTPError("Codex API error 401: token expired", response=response)
+    text, _ = _message(monkeypatch, "openai-subscription/gpt-5.5", error)
+    assert text == (
+        "openai-subscription rejected the sign-in "
+        "(401: Codex API error 401: token expired).\n"
+        "Sign in again with: gptme-auth openai-subscription"
+    )
+
+
+def test_other_statuses_keep_the_provider_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", SECRET)
+    error = _openai_401(status=400)
+    text, _ = _message(monkeypatch, "openai/gpt-5", error)
+    assert text == str(error)
+
+
+def test_401_from_outside_a_reply_is_not_blamed_on_a_key() -> None:
+    error = _openai_401()
+    assert _format_fatal_error(error) == str(error)
