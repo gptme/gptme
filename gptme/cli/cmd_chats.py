@@ -559,16 +559,20 @@ def chats_export(
     ext = "md" if fmt == "markdown" else fmt
     output_path = Path(output) if output else Path(f"{id}.{ext}")
 
-    # The default JSONL filename can coincide with conversation.jsonl.
-    if output_path.exists() and output_path.samefile(log.logfile):
-        raise click.ClickException("Cannot overwrite the source conversation log")
+    try:
+        # The default JSONL filename can coincide with conversation.jsonl.
+        if output_path.exists() and output_path.samefile(log.logfile):
+            raise click.ClickException("Cannot overwrite the source conversation log")
 
-    if fmt == "jsonl":
-        export_chat_to_jsonl(log.log, output_path)
-    elif fmt == "html":
-        export_chat_to_html(id, log.log, output_path)
-    else:
-        export_chat_to_markdown(id, log.log, output_path)
+        if fmt == "jsonl":
+            export_chat_to_jsonl(log.log, output_path)
+        elif fmt == "html":
+            export_chat_to_html(id, log.log, output_path)
+        else:
+            export_chat_to_markdown(id, log.log, output_path)
+    except (OSError, RuntimeError) as exc:
+        # RuntimeError: the HTML export could not fetch its display assets.
+        raise click.ClickException(f"Export failed: {exc}") from exc
 
     click.echo(f"Exported conversation to {output_path}")
 
@@ -643,7 +647,7 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
                     ):
                         deleted_count += 1
                         freed_bytes += r["size_bytes"]
-                except PermissionError as e:
+                except OSError as e:
                     click.echo(
                         f"Warning: could not delete {r['conversation'].id}: {e}",
                         err=True,
@@ -687,7 +691,7 @@ def chats_clean(max_messages: int, include_test: bool, delete: bool, json_output
                 if delete_empty_conversation(conv_id, max_messages=max_messages):
                     deleted += 1
                     freed_bytes += r["size_bytes"]
-            except PermissionError as e:
+            except OSError as e:
                 click.echo(f"Warning: could not delete {conv_id}: {e}", err=True)
 
         click.echo(

@@ -433,6 +433,29 @@ class TestExportJsonl:
         assert json.loads(output.read_text())["content"] == "Hello"
         assert conversation.read_bytes() == original
 
+    @pytest.mark.parametrize(
+        ("fmt", "output"),
+        [
+            ("markdown", "missing/chat.txt"),
+            ("jsonl", "missing/chat.txt"),
+            ("markdown", "x" * 300),  # too long: fails before the file is opened
+        ],
+    )
+    def test_unwritable_output_is_a_clean_error(
+        self, conversation: Path, fmt: str, output: str
+    ) -> None:
+        from click.testing import CliRunner
+
+        from gptme.cli.util import main
+
+        result = CliRunner().invoke(
+            main,
+            ["chats", "export", "conversation", "-f", fmt, "-o", output],
+        )
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "Error: Export failed:" in result.output
+
     @pytest.mark.parametrize("alias", [False, True])
     def test_source_collision(
         self, conversation: Path, monkeypatch: pytest.MonkeyPatch, alias: bool
