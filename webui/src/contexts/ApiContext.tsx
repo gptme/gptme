@@ -1,4 +1,4 @@
-import type { IApiClient } from '@/utils/api';
+import type { ConnectionProbeResult, IApiClient } from '@/utils/api';
 import {
   getConnectionConfigFromSources,
   processConnectionFromHash,
@@ -149,6 +149,15 @@ export function shouldSkipHostedLoopbackAutoConnect(
   }
 }
 
+/** The server answered (or the browser refused), so the same probe fails again. */
+const isPermanentFailure = (probe: ConnectionProbeResult | null): boolean =>
+  !!probe &&
+  !probe.ok &&
+  (probe.reason === 'cors' ||
+    probe.reason === 'parse_error' ||
+    probe.status === 401 ||
+    probe.status === 403);
+
 const stopAutoConnect = () => {
   // Invalidate any in-flight probe: if it resolves later it must not set state
   // or clear a retry timer that a newer attempt scheduled.
@@ -221,7 +230,7 @@ export function ApiProvider({
     async (
       config?: Partial<ConnectionConfig>,
       serverId?: string,
-      options?: { suppressErrorToast?: boolean }
+      options?: { suppressErrorToast?: boolean; onTransientFailure?: () => void }
     ) => {
       stopAutoConnect();
 
@@ -364,7 +373,9 @@ export function ApiProvider({
             errorMessage += ' Error: ' + error.message;
           }
         }
-        if (!options?.suppressErrorToast) {
+        if (options?.onTransientFailure && !isPermanentFailure(probe)) {
+          options.onTransientFailure();
+        } else if (!options?.suppressErrorToast) {
           toast.error(errorMessage);
         }
         throw error;
@@ -609,11 +620,18 @@ export function ApiProvider({
       console.log('[ApiContext] Auth code detected, starting exchange...');
       setIsExchangingAuthCode(true);
 
-      let exchanged = false;
+      let config: ConnectionConfig;
       try {
-        const config = await processConnectionFromHash(currentHash);
-        exchanged = true;
-        console.log('[ApiContext] Auth code exchange successful, connecting');
+        config = await processConnectionFromHash(currentHash);
+      } catch (error) {
+        console.error('[ApiContext] Auth code exchange failed:', error);
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to authenticate. The link may have expired.';
+        toast.error(message);
+        return;
+      } finally {
         // The exchange is the only step the UI must block on: once the token is
         // registered, the chat shell can render while the connection probe runs
         // in the background (isConnecting$/isConnected$ drive the indicators).
@@ -621,26 +639,17 @@ export function ApiProvider({
         // "signing in" screen for the full probe round-trips — or many seconds
         // against a waking instance.
         setIsExchangingAuthCode(false);
-        await connect(config, undefined, { suppressErrorToast: true });
-      } catch (error) {
-        if (exchanged) {
-          // The token is registered; only the first probe failed. A cloud
-          // instance that just woke can take longer than the probe timeout, and
-          // connect() cancelled the auto-connect loop, so nothing would retry.
-          // Hand over to the loop: it retries quietly and reports what it
-          // cannot recover from (CORS, 401, exhausted budget).
-          console.warn('[ApiContext] First connection after the auth code exchange failed:', error);
-          void restartAutoConnect();
-          return;
-        }
-        console.error('[ApiContext] Auth code exchange failed:', error);
-        const message =
-          error instanceof Error
-            ? error.message
-            : 'Failed to authenticate. The link may have expired.';
-        toast.error(message);
-      } finally {
-        setIsExchangingAuthCode(false);
+      }
+
+      console.log('[ApiContext] Auth code exchange successful, connecting');
+      try {
+        // A cloud instance that just woke can take longer than the probe timeout,
+        // and connect() cancelled the auto-connect loop, so nothing would retry.
+        await connect(config, undefined, {
+          onTransientFailure: () => void restartAutoConnect(),
+        });
+      } catch {
+        // connect() has reported it, or the loop above is retrying.
       }
     };
 
