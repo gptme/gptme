@@ -14,6 +14,7 @@ import shutil
 import stat
 import textwrap
 import threading
+import time
 from typing import Any
 
 try:
@@ -57,8 +58,10 @@ from ..message import (
     print_msg,
 )
 from ..tools import ToolUse
+from ..util.content import is_message_command
 from ..util.context import enrich_messages_with_context
 from ..util.conversation_ids import conversation_id_error, validate_conversation_id
+from ..util.generate_name import display_name_from_id
 from ..util.reduce import (
     _drop_orphaned_tool_pairs,
     limit_log,
@@ -280,6 +283,9 @@ class _UndoRebase:
     emitted_messages: dict[int, Message] = field(default_factory=dict)
     emitted_starts: dict[int, int] = field(default_factory=dict)
 
+
+# How long startup waits for a short-lived holder of our released lock.
+_FOREIGN_LOCK_HOLDER_TIMEOUT = 2.0
 
 #: A `.lineage` sidecar names the snapshots an edit is derived from: each entry
 #: is a 64-char hex id plus a separator, so the read budget below covers
@@ -588,22 +594,46 @@ class Log:
             return []
         return [p for p in parents if len(p) == 64]
 
-    def _tail_cursors(self, merged: "_MergedSnapshot", raw: bytes) -> list[bytes]:
+    def _tail_cursors(
+        self, merged: "_MergedSnapshot", raw: bytes, target: Path
+    ) -> list[bytes]:
         """Snapshot ids at each row boundary strictly inside the foreign tail."""
         # Blank lines count toward the byte offset but are not rows. A line
         # holding only a BOM is blank to `_parse_jsonl_message`, which strips
         # it first, so strip it here too or the row counts disagree.
         ends: list[int] = []
+        lines: list[bytes] = []
         offset = 0
         for line in raw.splitlines(keepends=True):
             offset += len(line)
             if line.removeprefix(b"\xef\xbb\xbf").strip():
                 ends.append(offset)
+                lines.append(line)
+        # Accepted-message count after each row. The reader skips unparsable
+        # rows (hand-edit typo, wrong field type), so they are not in
+        # `merged.messages`; a writer that loaded the file after one holds
+        # the byte size past it, paired with the messages accepted so far.
+        # Keep every row boundary, or lineage is lost and a stale writer's
+        # append reverts the edit.
+        accepted = list(range(1, len(ends) + 1))
         if len(ends) != len(merged.messages):
-            return []
+            mtime = datetime.fromtimestamp(0, tz=timezone.utc)
+            accepted = []
+            count = 0
+            for line in lines:
+                if (
+                    _parse_jsonl_message(line.decode("utf-8", "replace"), target, mtime)
+                    is not None
+                ):
+                    count += 1
+                accepted.append(count)
+            if count != len(merged.messages):
+                return []
         ids = [
-            _snapshot_id(merged.file_id, ends[end - 1], merged.messages[:end]).encode()
-            for end in range(len(self.persisted) + 1, len(ends))
+            _snapshot_id(merged.file_id, end, merged.messages[:k]).encode()
+            for end, k in list(zip(ends, accepted, strict=True))[:-1]
+            if k > len(self.persisted)
+            or (k == len(self.persisted) and end > (self.persisted_size or 0))
         ]
         # Every writer that contributed to the tail holds one of these boundaries
         # as its cursor, so dropping one can let that writer's stale append win.
@@ -649,7 +679,7 @@ class Log:
                 # Several writers may have produced the tail. Each one holds the
                 # file up to its own last row as a cursor, so name every row
                 # boundary inside the tail, not only the end of the file.
-                parents[1:1] = self._tail_cursors(merged, raw)
+                parents[1:1] = self._tail_cursors(merged, raw, target)
             if marker.is_file():
                 room = max(0, _LINEAGE_MAX_PARENTS - len(parents))
                 parents.extend(self._edit_ancestors(marker, raw)[:room])
@@ -1378,6 +1408,7 @@ class Log:
                         else:
                             os.chmod(temp_path, existing_mode)
                     os.fsync(temp.fileno())
+                    written = os.fstat(temp.fileno())
 
                 def drifted() -> bool:
                     if not guard:
@@ -1443,16 +1474,15 @@ class Log:
             finally:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
-        # An append cursor belongs to the handle we wrote, not a replacement
-        # that may have landed after the inode check. Keep later drift visible.
-        info = written if append_safe else output.stat()
+        # The cursor belongs to the handle we wrote, not a later append or
+        # replacement that may have landed on the path. Keep later drift visible.
         return self.replace(
             loaded=None,
             messages=messages,
             persisted=tuple(messages),
             persisted_path=output.resolve(),
-            persisted_size=info.st_size,
-            persisted_file_id=(info.st_dev, info.st_ino),
+            persisted_size=written.st_size,
+            persisted_file_id=(written.st_dev, written.st_ino),
             _retry=_TranscriptRetry(),
         )
 
@@ -1731,11 +1761,25 @@ class LogManager:
             lock_pid = self._read_lock_pid()
 
             if lock_pid == os.getpid():
-                # Same process - we already hold this lock (server mode)
-                # Close the duplicate fd, we don't need it
+                # A same-process owner is reused through the registry in
+                # _acquire_lock_fd and never gets here. Our PID left by an
+                # earlier release means another descriptor holds the flock,
+                # such as cleanup discovery's probe. Wait for that transient
+                # holder; never return without the lock (gptme#5975).
+                deadline = time.monotonic() + _FOREIGN_LOCK_HOLDER_TIMEOUT
+                while time.monotonic() < deadline:
+                    time.sleep(0.02)
+                    try:
+                        self._acquire_lock_fd()
+                    except (BlockingIOError, OSError, PermissionError):
+                        continue
+                    atexit.register(self._release_lock)
+                    return
                 self._lock_fd.close()
                 self._lock_fd = None
-                return
+                raise RuntimeError(
+                    f"Another gptme instance is using {self.logdir}"
+                ) from None
 
             if lock_pid is not None:
                 # Check if that process is still running
@@ -1899,9 +1943,9 @@ class LogManager:
 
     @property
     def name(self) -> str:
-        """Get the user-friendly display name from ChatConfig, fallback to chat_id."""
+        """The name from ChatConfig, or one derived from chat_id."""
         chat_config = ChatConfig.from_logdir(self.logdir)
-        return chat_config.name or self.chat_id
+        return chat_config.name or display_name_from_id(self.chat_id)
 
     def _write_event_log(self, event_type: str, **extra: object) -> None:
         """Write an event to the event log and optionally a checkpoint.
@@ -1971,8 +2015,10 @@ class LogManager:
             messages=self._branches[self.current_branch].messages,
         )
 
-    def append(self, msg: Message) -> None:
+    def append(self, msg: Message) -> Message:
         """Appends a message to the log, writes the log, prints the message.
+
+        Returns the stored message, which carries its attachment snapshots.
 
         When on a view branch, implements dual-write:
         - Appends to the current branch (preserves full history)
@@ -2015,6 +2061,7 @@ class LogManager:
             self._record_merged_transcript()
         if not msg.quiet:
             print_msg(msg, oneline=False)
+        return msg
 
     def _store_message_files(
         self, msg: Message, *, preserve_existing: bool = False
@@ -2691,8 +2738,12 @@ class LogManager:
         command wrapper auto-undoes it before ``cmd_undo`` runs.
         """
         self._require_writable_transcript()
-        # don't save backup branch if undoing a command
-        if self.log and not self.log[-1].content.startswith("/"):
+        # Skip the backup only when every removed message is a user command.
+        # A prompt starting with an absolute path is ordinary conversation.
+        if n > 0 and any(
+            msg.role != "user" or not is_message_command(msg.content)
+            for msg in self.log.messages[-n:]
+        ):
             self._save_backup_branch(type="undo")
 
         peek = self.log[-1] if self.log else None
@@ -3074,7 +3125,12 @@ class LogManager:
         self.write()
         logsdir = get_logs_dir()
         sync_root = existing_parent(logsdir / name)
-        shutil.copytree(self.logfile.parent, logsdir / name, symlinks=True)
+        shutil.copytree(
+            self.logdir,
+            logsdir / name,
+            symlinks=True,
+            ignore=lambda d, _: [".lock"] if Path(d) == self.logdir else [],
+        )
         self.logdir = logsdir / name
         self._sync_root = sync_root
         self.chat_id = name

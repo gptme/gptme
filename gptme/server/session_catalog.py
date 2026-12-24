@@ -408,8 +408,8 @@ class ExternalScanCache(Generic[T]):
     - Within ``ttl`` seconds the stored scan is returned as-is.
     - After ``ttl`` the stale scan is returned immediately and one background
       refresh starts. A failed refresh keeps the previous scan, reports the
-      error and is retried after another ``ttl``; background first scans report failures
-      for one ttl before allowing another background attempt.
+      error and is retried after another ``ttl``. Initial scan failures are
+      shared by foreground and background callers for one ``ttl``.
     - An entry belongs to the provider object that produced it, so swapping the
       provider never serves another provider's results.
     """
@@ -471,26 +471,37 @@ class ExternalScanCache(Generic[T]):
             scan_lock = self._scan_locks.setdefault(days, threading.Lock())
         if result is not None:
             # Outside the lock: the refresh takes it when it finishes.
-            if start_refresh:
-                self._spawn(lambda: self._refresh(owner, days, scan))
+            if start_refresh and entry is not None:
+                stale = entry
+                try:
+                    self._spawn(lambda: self._refresh(stale, days, scan))
+                except Exception as exc:
+                    # Thread creation can fail before the worker runs.
+                    self._refresh_failed(stale, exc)
+                    return stale.items, self._meta(stale, cached=True)
             return result
 
         if not background:
             with scan_lock:
-                return self._populate(owner, days, scan)
+                if error := self._cold_error(owner, days):
+                    return self._pending(error=error)
+                try:
+                    return self._populate(owner, days, scan)
+                except Exception as exc:
+                    self._remember_cold_error(owner, days, exc)
+                    raise
 
         if not scan_lock.acquire(blocking=False):
             return self._pending()
         # Recheck after taking the window lock: another scan may have finished.
         with self._lock:
             entry = self._current(owner, days)
-            failure = self._failures.get(days)
         if entry is not None:
             scan_lock.release()
             return entry.items, self._meta(entry, cached=True)
-        if failure and failure[0] is owner and self._clock() < failure[1]:
+        if error := self._cold_error(owner, days):
             scan_lock.release()
-            return self._pending(error=failure[2])
+            return self._pending(error=error)
         if not self._cold_slots.acquire(blocking=False):
             scan_lock.release()
             return self._pending()
@@ -500,9 +511,7 @@ class ExternalScanCache(Generic[T]):
                 self._populate(owner, days, scan)
             except Exception as exc:
                 logger.warning("Initial external scan failed", exc_info=True)
-                retry_at = self._clock() + self.ttl
-                with self._lock:
-                    self._failures[days] = (owner, retry_at, type(exc).__name__)
+                self._remember_cold_error(owner, days, exc)
             finally:
                 self._cold_slots.release()
                 scan_lock.release()
@@ -514,6 +523,18 @@ class ExternalScanCache(Generic[T]):
             scan_lock.release()
             raise
         return self._pending()
+
+    def _cold_error(self, owner: object, days: int) -> str | None:
+        with self._lock:
+            entry = self._failures.get(days)
+        if entry and entry[0] is owner and self._clock() < entry[1]:
+            return entry[2]
+        return None
+
+    def _remember_cold_error(self, owner: object, days: int, exc: Exception) -> None:
+        retry_at = self._clock() + self.ttl
+        with self._lock:
+            self._failures[days] = (owner, retry_at, type(exc).__name__)
 
     def _pending(self, error: str | None = None) -> tuple[list[T], dict[str, Any]]:
         return [], {
@@ -541,22 +562,26 @@ class ExternalScanCache(Generic[T]):
             self._failures.pop(days, None)
         return items, self._meta(entry, cached=False)
 
-    def _refresh(self, owner: object, days: int, scan: Callable[[], list[T]]) -> None:
+    def _refresh_failed(self, entry: _ScanEntry[T], exc: Exception) -> None:
+        logger.warning("Background external session refresh failed", exc_info=True)
+        with self._lock:
+            entry.refreshing = False
+            entry.refresh_error = type(exc).__name__
+            entry.retry_at = self._clock() + self.ttl
+
+    def _refresh(
+        self, entry: _ScanEntry[T], days: int, scan: Callable[[], list[T]]
+    ) -> None:
         try:
             items = scan()
-        except Exception as e:
-            logger.warning("Background external session refresh failed", exc_info=True)
-            with self._lock:
-                entry = self._current(owner, days)
-                if entry is not None:
-                    entry.refreshing = False
-                    entry.refresh_error = type(e).__name__
-                    entry.retry_at = self._clock() + self.ttl
+        except Exception as exc:
+            self._refresh_failed(entry, exc)
             return
         with self._lock:
-            if self._current(owner, days) is not None:
+            # clear() can replace the entry even for the same provider.
+            if self._entries.get(days) is entry:
                 self._entries[days] = _ScanEntry(
-                    owner=owner, items=items, scanned_at=self._clock()
+                    owner=entry.owner, items=items, scanned_at=self._clock()
                 )
 
     def _meta(self, entry: _ScanEntry[T], *, cached: bool) -> dict[str, Any]:

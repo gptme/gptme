@@ -11,14 +11,26 @@ on:
   pull_request:
     branches:
       - master
-    # the web UI and desktop app aren't part of the docs build
-    paths-ignore:
-      - 'webui/**'
-      - 'tauri/**'
+    # The web UI, desktop app, tests (except the two fixtures docs
+    # literalinclude) and other workflows aren't part of the docs build.
+    # Order matters: the last matching pattern wins.
+    paths:
+      - '**'
+      - '!webui/**'
+      - '!tauri/**'
+      - '!tests/**'
+      - 'tests/fixtures/**'
+      - '!.github/**'
+      - '.github/workflows/docs.yml'
+      - '.github/actions/apt-install/**'
+      - '!.pre-commit-config.yaml'
   # Daily rebuild so gptme.org/stats/ (and the stars count in the header) picks
   # up the numbers gptme/stats collects at 04:17 UTC, without committing data here.
   schedule:
     - cron: '7 5 * * *'
+  # Also dispatched on master by the refresh-downloads jobs in tauri.yml and
+  # build.yml after a release's assets are uploaded, so the links prerendered
+  # into gptme.org/downloads/ include them.
   workflow_dispatch:
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
@@ -86,7 +98,7 @@ jobs:
       - name: Build site
         run: make site
         env:
-          # scripts/build_releases_json.py: authenticated API calls aren't
+          # Release data for /downloads/ (site/next): authenticated API calls aren't
           # subject to the shared runner IP's 60/h unauthenticated limit.
           GITHUB_TOKEN: ${{ github.token }}
 

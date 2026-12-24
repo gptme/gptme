@@ -1,16 +1,30 @@
 import type { FC } from 'react';
 import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { measureElement, useVirtualizer } from '@tanstack/react-virtual';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChatMessage, isSystemErrorContent } from './ChatMessage';
+import { followingToolCallIdsKey } from '@/utils/nativeToolCalls';
 import { MergedUserMessage } from './MergedUserMessage';
 import { mergeUserRuns } from '@/utils/messageUtils';
 import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap';
 import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
+import { describeToolResult } from '@/utils/toolResultRows';
+import {
+  buildInlineToolFolds,
+  foldStandIn,
+  resolveToolFolds,
+  runsWatchedLive,
+  toggleToolFold,
+  type ToolFold,
+  type ToolFoldView,
+} from '@/utils/inlineToolFolds';
+import { ToolFoldRow } from './ToolFoldRow';
+import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
+import { useReadingAnchor } from '@/hooks/useReadingAnchor';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
 import { buildStepRoles, groupMemberIndices, type StepRole } from '@/utils/stepGrouping';
@@ -18,6 +32,7 @@ import {
   openStepInPanel,
   selectedStep$,
   stepGroupMembers$,
+  stepGroupResponses$,
   retainStepGroupView,
   rightSidebarActiveTab$,
   rightSidebarVisible$,
@@ -53,6 +68,8 @@ interface Props {
 // instead of handing shortcuts and tool approvals to the remaining split pane.
 let activePaneOwner: symbol | null = null;
 const mountedPanes = new Map<symbol, () => void>();
+// Shared empty fold-choice map for a log that has no stored choices yet.
+const NO_FOLD_CHOICES: ReadonlyMap<string, boolean> = new Map();
 
 export const ConversationContent: FC<Props> = ({ conversationId, serverId, isReadOnly }) => {
   const {
@@ -325,6 +342,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!messageCount) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
 
@@ -333,6 +351,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!messages?.length) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
 
@@ -352,11 +371,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     if (!doGroupTurns) {
       stepRoles$.set({});
       stepGroupMembers$[conversationId].set({});
+      stepGroupResponses$[conversationId].set({});
       return;
     }
     const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     stepRoles$.set(Object.fromEntries(roles) as Record<number, StepRole>);
     stepGroupMembers$[conversationId].set(groupMemberIndices(roles));
+    stepGroupResponses$[conversationId].set(
+      Object.fromEntries(
+        [...roles].flatMap(([index, role]) =>
+          role.type === 'group-start' && role.responseIndex !== undefined
+            ? [[index, role.responseIndex]]
+            : []
+        )
+      )
+    );
   });
 
   // Split panes share membership; only the last view may remove it.
@@ -399,6 +428,101 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   });
   const forkPointsValue = use$(forkPoints$);
 
+  // Expanded turns fold each completed call (and run of same-tool calls) behind
+  // one row. The reader's open/closed choice per fold survives re-renders; a
+  // failed or unrun call starts open. Keys carry the absolute start index, so
+  // they belong to one log (edit, branch switch, conversation). Choices are
+  // stored with that log's scope and ignored during render once it changes, so
+  // the first render of a new log never applies the old log's choices (#6883).
+  const logRevisionValue = use$(() => conversation$?.logRevision?.get() ?? 0);
+  const foldScope = `${serverId ?? ''}:${conversationId}:${logRevisionValue}`;
+  const [foldChoiceState, setFoldChoiceState] = useState<{
+    scope: string;
+    choices: ReadonlyMap<string, boolean>;
+  }>(() => ({ scope: foldScope, choices: new Map() }));
+  const foldChoice =
+    foldChoiceState.scope === foldScope ? foldChoiceState.choices : NO_FOLD_CHOICES;
+  const toolFoldsRef = useRef<{ folds: ToolFold[]; view: ToolFoldView; scope: string }>({
+    folds: [],
+    view: resolveToolFolds([], new Map()),
+    scope: foldScope,
+  });
+  const toggleFold = useCallback((key: string) => {
+    const { folds, view, scope } = toolFoldsRef.current;
+    setFoldChoiceState((prev) => ({
+      scope,
+      choices: toggleToolFold(
+        folds,
+        view,
+        prev.scope === scope ? prev.choices : NO_FOLD_CHOICES,
+        key
+      ),
+    }));
+  }, []);
+  const toolFolds = useMemo(() => {
+    const roles = Object.entries(stepRolesValue);
+    if (roles.length === 0 || expandedGroups.size === 0) return [];
+    const byGroup = new Map<number, number[]>();
+    for (const [absolute, role] of roles) {
+      if (role.type === 'response' || !expandedGroups.has(role.groupId)) continue;
+      const members = byGroup.get(role.groupId) ?? [];
+      members.push(Number(absolute) - logOffsetValue);
+      byGroup.set(role.groupId, members);
+    }
+    const messages = (conversation$?.data.log.peek() ?? []) as Message[];
+    return buildInlineToolFolds(
+      messages,
+      [...byGroup.values()].map((members) => members.sort((a, b) => a - b)),
+      logOffsetValue,
+      (local) => forkPointsValue.has(logOffsetValue + local)
+    );
+    // messageCount tracks pairing: a call folds only once its result exists; a
+    // log replacement at the same length (edit, branch switch) bumps the revision.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    conversation$,
+    expandedGroups,
+    forkPointsValue,
+    logOffsetValue,
+    logRevisionValue,
+    messageCount,
+    stepRolesValue,
+  ]);
+  // A call that was on screen while it ran folds to its row when its result
+  // arrives; the run it forms stays open (as in Turn details) so the output
+  // being read doesn't collapse. Only a recompute with the same expanded turns
+  // counts: expanding a turn must not open every run it already holds.
+  const watched = useRef({
+    scope: '',
+    seen: null as Set<string> | null,
+    groups: new Set<number>(),
+    open: new Set<string>(),
+  });
+  const watchedRuns = useMemo(() => {
+    const state = watched.current;
+    // Keys are absolute, so a window shift (loading older messages) keeps them.
+    const scope = `${conversationId}:${logRevisionValue}`;
+    if (state.scope !== scope) {
+      state.scope = scope;
+      state.seen = null;
+      state.open = new Set();
+    }
+    const sameGroups =
+      state.groups.size === expandedGroups.size &&
+      [...expandedGroups].every((g) => state.groups.has(g));
+    if (state.seen && sameGroups) {
+      for (const key of runsWatchedLive(toolFolds, state.seen)) state.open.add(key);
+    }
+    state.seen = new Set(toolFolds.filter((fold) => fold.kind === 'unit').map((fold) => fold.key));
+    state.groups = new Set(expandedGroups);
+    return new Set(state.open);
+  }, [toolFolds, expandedGroups, conversationId, logRevisionValue]);
+  const toolFoldView = useMemo(
+    () => resolveToolFolds(toolFolds, foldChoice, watchedRuns),
+    [toolFolds, foldChoice, watchedRuns]
+  );
+  toolFoldsRef.current = { folds: toolFolds, view: toolFoldView, scope: foldScope };
+
   // Consecutive user messages render as one row (userRuns: the run's indices
   // by its first); the run's later messages get no row of their own.
   const { rows: visibleMessageIndices, runs: userRuns } = useMemo(() => {
@@ -420,6 +544,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         !expandedGroups.has(stepRole.groupId)
       )
         continue;
+      if (toolFoldView.dropped.has(index)) continue;
       indices.push(index);
     }
     const failed = new Set(failedPromptsKey.split(',').filter(Boolean).map(Number));
@@ -440,6 +565,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     settings.showHiddenMessages,
     settings.showInitialSystem,
     stepRolesValue,
+    toolFoldView,
   ]);
 
   // Virtualizer: renders only visible messages, dramatically reducing DOM nodes
@@ -450,6 +576,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     getScrollElement: () => scrollContainerRef.current,
     estimateSize: () => 150,
     overscan: 5,
+    // A cached summary height puts the following result on top of the
+    // expanded reply until ResizeObserver runs. Read the actual height on
+    // group ref attachment. Keep the normal cache for all other messages.
+    measureElement: (element, entry, instance) =>
+      !entry && element instanceof HTMLElement && element.hasAttribute('data-step-group')
+        ? element.offsetHeight
+        : measureElement(element, entry, instance),
     getItemKey: (virtualIndex) => {
       const index = visibleMessageIndices[virtualIndex];
       const off = conversation$?.logOffset?.peek() ?? 0;
@@ -462,6 +595,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     },
   });
 
+  // Switch ref identity on disclosure to remeasure without remounting
+  // the summary button (which would drop keyboard focus).
+  const measureCollapsedStep = useCallback(
+    (element: HTMLDivElement | null) => virtualizer.measureElement(element),
+    [virtualizer]
+  );
+
   // Mutable refs so effects/callbacks always hold the latest virtualizer and
   // visible index mapping without stale-closure issues.
   const virtualizerRef = useRef(virtualizer);
@@ -470,6 +610,11 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   virtualizerRef.current = virtualizer;
   visibleMessageIndicesRef.current = visibleMessageIndices;
   userRunsRef.current = userRuns;
+  const readingAnchorRef = useReadingAnchor(
+    virtualizerRef,
+    conversationId,
+    () => conversation$?.isGenerating.peek() ?? false
+  );
 
   // Pending rAF handle for scroll-to-bottom — cancelled before re-scheduling so
   // a burst of log updates queues at most one scroll per animation frame.
@@ -533,9 +678,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     [paneRef, scrollContainerRef]
   );
 
-  // Reset the autoScrollAborted flag when generation is complete or starts again
+  // Re-arm auto-scroll when a generation starts or ends, but only for a reader
+  // at the tail or one who just sent a message. Each agent step starts a new
+  // generation; re-arming unconditionally pulled a reader who had scrolled up
+  // (or jumped to an earlier turn) back to the bottom on every step. Measure
+  // the viewport rather than infer the reader's position from UI state.
   useObserveEffect(conversation$?.isGenerating, () => {
-    autoScrollAborted$.set(false);
+    const log = conversation$?.data.log.peek();
+    const justSent = log?.[log.length - 1]?.role === 'user';
+    const el = scrollContainerRef.current;
+    const atBottom = !el || Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+    if (justSent || atBottom) autoScrollAborted$.set(false);
   });
 
   const scrollToBottom = useCallback(() => {
@@ -573,32 +726,40 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         return;
       }
       const container = scrollContainerRef.current;
+      const pinnedTop = container ? container.scrollHeight - container.clientHeight : 0;
       if (container) {
         // If scrollTop regressed below where we started, the user scrolled up
         // during the isAutoScrolling$ lock window.  Abort without snapping.
         const composerShift = composerScrollShiftRef.current - composerShiftAtSnapshot;
         if (container.scrollTop - composerShift < scrollTopSnapshot) {
           autoScrollAborted$.set(true);
+          isScrolledUp$.set(true);
           if (scrollGenRef.current === gen) isAutoScrolling$.set(false);
           return;
         }
-        container.scrollTop = container.scrollHeight - container.clientHeight;
+        container.scrollTop = pinnedTop;
       }
+      // Compare against the position we assigned, not the next frame's bottom:
+      // streamed content can grow the tail without the reader moving at all.
+      const composerShiftAtPin = composerScrollShiftRef.current;
       requestAnimationFrame(() => {
         if (scrollGenRef.current === gen) {
-          // If scrollTop drifted away from true bottom while isAutoScrolling$
-          // was true, the user scrolled during the lock (onScroll exits early
-          // and can't set autoScrollAborted$ itself).  Honour it here before
-          // releasing the lock so the viewport stays where the user put it.
+          // onScroll exits early during the lock. Detect backward movement here,
+          // discounting composer shifts and browser clamping if content shrank.
           const c = scrollContainerRef.current;
-          if (c && c.scrollHeight - c.scrollTop - c.clientHeight > 1) {
+          const composerShift = composerScrollShiftRef.current - composerShiftAtPin;
+          if (
+            c &&
+            c.scrollTop < Math.min(pinnedTop + composerShift, c.scrollHeight - c.clientHeight) - 1
+          ) {
             autoScrollAborted$.set(true);
+            isScrolledUp$.set(true);
           }
           isAutoScrolling$.set(false);
         }
       });
     });
-  }, [autoScrollAborted$, isAutoScrolling$, scrollContainerRef]);
+  }, [autoScrollAborted$, isAutoScrolling$, isScrolledUp$, scrollContainerRef]);
 
   // Turn minimap: one tick per user row. Roles of rendered rows do not change
   // while streaming, so ticks only recompute when the row list does.
@@ -735,7 +896,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   }, [scrollContainerRef]);
 
   const isMessageHidden = useCallback(
-    (idx: number) => {
+    // `ignoreFolds`: search still matches output behind a closed fold row (the
+    // jump lands on that row).
+    (idx: number, ignoreFolds = false) => {
       // idx is a LOCAL index (array position in the current log window).
       const messages = conversation$.data.log.get();
       const msg = messages?.[idx];
@@ -759,9 +922,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         return true;
       }
 
-      return false;
+      return !ignoreFolds && toolFoldView.dropped.has(idx);
     },
     [
+      toolFoldView,
       conversation$,
       expandedGroups$,
       firstNonSystemIndex$,
@@ -782,6 +946,8 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       for (const [head, run] of userRunsRef.current) {
         if (run.includes(localIndex)) localIndex = head;
       }
+      // A message inside a closed fold is found at the row standing in for it.
+      localIndex = foldStandIn(toolFoldsRef.current.folds, toolFoldsRef.current.view, localIndex);
       const virtualIndex = visibleMessageIndicesRef.current.indexOf(localIndex);
       if (virtualIndex === -1) return;
       const rowIndex = logOff + localIndex;
@@ -810,6 +976,31 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     [clearSearchHighlights, conversation$]
   );
 
+  // The target may be virtualized out of the DOM. Reuse the search jump's
+  // absolute-index handling and bounded wait for the row to mount.
+  useEffect(() => {
+    const jump = (event: Event) => {
+      const { detail } = event as CustomEvent<{ conversationId: string; messageIndex: number }>;
+      if (detail?.conversationId !== conversationId) return;
+      if (scrollRAFRef.current !== null) {
+        cancelAnimationFrame(scrollRAFRef.current);
+        scrollRAFRef.current = null;
+      }
+      jumpGenRef.current++;
+      autoScrollAborted$.set(true);
+      highlightSearchMatch(detail.messageIndex);
+      requestAnimationFrame(() => {
+        const el = scrollContainerRef.current;
+        if (!el) return;
+        const atBottom = Math.abs(el.scrollHeight - (el.scrollTop + el.clientHeight)) <= 1;
+        autoScrollAborted$.set(!atBottom);
+        isScrolledUp$.set(!atBottom);
+      });
+    };
+    window.addEventListener('gptme:jump-to-message', jump);
+    return () => window.removeEventListener('gptme:jump-to-message', jump);
+  }, [conversationId, highlightSearchMatch, autoScrollAborted$, isScrolledUp$]);
+
   const computeSearchMatches = useCallback(
     (query: string): number[] => {
       if (!query.trim()) return [];
@@ -822,7 +1013,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         .map((msg, i) => {
           const content = typeof msg.content === 'string' ? msg.content.toLowerCase() : '';
           // Return ABSOLUTE index so highlightSearchMatch finds the right data-message-index.
-          return !isMessageHidden(i) && content.includes(q) ? logOffset + i : -1;
+          return !isMessageHidden(i, true) && content.includes(q) ? logOffset + i : -1;
         })
         .filter((i) => i >= 0);
     },
@@ -1192,6 +1383,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             The outer div establishes the total scroll height; each item is
             absolutely positioned via transform so the container never reflows. */}
         <div
+          ref={readingAnchorRef}
           style={{
             height: `${virtualizer.getTotalSize()}px`,
             width: '100%',
@@ -1298,7 +1490,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                     selectedStepValue?.conversationId === conversationId &&
                     selectedStepValue.groupId === stepRole.groupId
                   }
-                />
+                >
+                  {stepRole.viewed && (
+                    <ViewedImageThumbnails
+                      images={stepRole.viewed}
+                      conversationId={conversationId}
+                      serverId={serverId}
+                    />
+                  )}
+                </CollapsedStepGroup>
               ) : null;
 
             if (stepRole?.type === 'group-start' && !expandedGroups.has(stepRole.groupId)) {
@@ -1306,10 +1506,40 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                 <div
                   key={virtualItem.key}
                   data-index={virtualItem.index}
+                  data-step-group=""
+                  ref={measureCollapsedStep}
+                  style={wrapperStyle}
+                >
+                  <div>{groupSummary}</div>
+                </div>
+              );
+            }
+
+            // Fold rows for a completed call or run starting here. While one is
+            // closed it stands in for the message, so only the rows render.
+            const foldRows = toolFoldView.rowsAt
+              .get(index)
+              ?.map((fold) => (
+                <ToolFoldRow
+                  key={fold.key}
+                  fold={fold}
+                  open={toolFoldView.open.get(fold.key) ?? false}
+                  onToggle={toggleFold}
+                />
+              ));
+            if (toolFoldView.replaced.has(index)) {
+              return (
+                <div
+                  key={virtualItem.key}
+                  data-index={virtualItem.index}
+                  data-step-group={groupSummary ? '' : undefined}
                   ref={virtualizer.measureElement}
                   style={wrapperStyle}
                 >
-                  {groupSummary}
+                  <div data-message-index={absoluteIndex}>
+                    {groupSummary}
+                    {foldRows}
+                  </div>
                 </div>
               );
             }
@@ -1320,11 +1550,31 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               : undefined;
             const agentName = conversation$.data.agent?.name?.peek();
             const agentColor = conversation$.data.agent?.color?.peek();
+            // Bare plugin tool names are recognized by matching a following
+            // tool-result `call_id`. Peek (not get) so this stays a structural
+            // read; the parent re-renders when the log grows. Pass the
+            // serialized key, not a Set, so `memo(ChatMessage)` keeps skipping
+            // unchanged rows.
+            const knownCallIdsKey = followingToolCallIdsKey(
+              (conversation$.data.log.peek() ?? []) as Message[],
+              index + 1
+            );
+            // A tool result inside an expanded turn sits behind one row naming its call.
+            const toolResult =
+              stepRole?.type === 'tool-result' && !toolFoldView.unitResults.has(index)
+                ? describeToolResult((conversation$.data.log.peek() ?? []) as Message[], index)
+                : null;
             const messageProps = {
+              resultTool: toolResult?.tool,
+              resultSummary: toolResult?.summary,
+              resultLines: toolResult?.lines,
+              resultFailed: toolResult?.failed,
+              resultDenied: toolResult?.denied,
               previousMessage$,
               nextMessage$,
               nextLogMessage$,
               messagesAfterNextLog$,
+              knownCallIdsKey,
               conversationId,
               serverId,
               agentAvatarUrl,
@@ -1351,6 +1601,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               <div
                 key={virtualItem.key}
                 data-index={virtualItem.index}
+                data-step-group={groupSummary ? '' : undefined}
                 ref={virtualizer.measureElement}
                 style={wrapperStyle}
               >
@@ -1358,6 +1609,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                 <div data-message-index={absoluteIndex}>
                   {/* Show summary bar above first message when group is expanded */}
                   {groupSummary}
+                  {foldRows}
                   {run ? (
                     // one message for the run; editing or deleting it would
                     // need to change several log messages, so it's not offered

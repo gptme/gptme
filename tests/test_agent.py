@@ -1,6 +1,7 @@
 """Tests for gptme.agent module."""
 
 import plistlib
+import re
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -288,6 +289,9 @@ class TestSystemdManager:
         assert str(workspace) in service_content
         assert "autonomous-run.sh" in service_content
         assert "Type=oneshot" in service_content
+        # The template's run script allows a session 3000 s, plus its setup
+        limit = re.search(r"^TimeoutStartSec=(\d+)$", service_content, re.MULTILINE)
+        assert limit and int(limit[1]) > 3000
 
         timer_content = timer_path.read_text()
         assert "OnCalendar=*:00/30" in timer_content
@@ -305,6 +309,69 @@ class TestSystemdManager:
 
         service_content = manager._service_path("test").read_text()
         assert "Environment=API_KEY=secret" in service_content
+
+    @pytest.mark.parametrize("failing", ["daemon-reload", "enable", "start"])
+    def test_install_fails_when_systemctl_fails(
+        self, manager, tmp_path, caplog, failing
+    ):
+        """An agent whose timer isn't running must not be reported as installed."""
+
+        def mock_systemctl(*args):
+            if args[0] == failing:
+                return MagicMock(returncode=1, stderr="Failed to connect to bus\n")
+            return MagicMock(returncode=0)
+
+        with patch.object(manager, "_run_systemctl", side_effect=mock_systemctl):
+            result = manager.install("test", tmp_path, schedule="*:00/30")
+
+        assert result is False
+        assert "Failed to connect to bus" in caplog.text
+        assert manager.list_agents() == []
+        assert not manager._timer_path("test").exists()
+
+    def test_failed_reinstall_keeps_the_agent_that_was_there(self, manager, tmp_path):
+        """A failed change of schedule must not remove or change a working agent."""
+        with patch.object(
+            manager, "_run_systemctl", return_value=MagicMock(returncode=0)
+        ):
+            assert manager.install("test", tmp_path, schedule="*:00/30")
+        paths = (manager._service_path("test"), manager._timer_path("test"))
+        before = [path.read_text() for path in paths]
+
+        with patch.object(
+            manager,
+            "_run_systemctl",
+            return_value=MagicMock(returncode=1, stderr="Failed to connect to bus\n"),
+        ) as systemctl:
+            assert not manager.install("test", tmp_path / "other", schedule="*:00")
+
+        assert [path.read_text() for path in paths] == before
+        assert "disable" not in [call.args[0] for call in systemctl.call_args_list]
+
+    @pytest.mark.parametrize("state", ["disabled", "enabled"])
+    def test_failed_reinstall_keeps_a_paused_agent_paused(
+        self, manager, tmp_path, state
+    ):
+        """If start fails after enable, a paused agent must not come back by itself."""
+        with patch.object(
+            manager, "_run_systemctl", return_value=MagicMock(returncode=0)
+        ):
+            assert manager.install("test", tmp_path, schedule="*:00/30")
+
+        calls = []
+
+        def mock_systemctl(*args):
+            calls.append(args[0])
+            return MagicMock(
+                returncode=1 if args[0] == "start" else 0,
+                stdout=f"{state}\n" if args[0] == "is-enabled" else "",
+                stderr="",
+            )
+
+        with patch.object(manager, "_run_systemctl", side_effect=mock_systemctl):
+            assert not manager.install("test", tmp_path, schedule="*:00")
+
+        assert ("disable" in calls) == (state == "disabled")
 
     def test_start_enables_and_starts_timer(self, manager):
         """Test that start both enables and starts the timer."""
@@ -348,7 +415,21 @@ class TestSystemdManager:
             result = manager.run("test")
 
         assert result is True
-        assert ("start", "gptme-agent-test.service") in calls
+        # Without --no-block, systemctl waits for the whole run and times out.
+        assert ("start", "--no-block", "gptme-agent-test.service") in calls
+
+    @pytest.mark.parametrize(
+        ("state", "running"),
+        [("activating", True), ("active", True), ("inactive", False)],
+    )
+    def test_status_of_a_oneshot_run(self, manager, state, running):
+        """A oneshot service stays "activating" until its run is over."""
+        shown = MagicMock(returncode=0, stdout=f"ActiveState={state}\nMainPID=0\n")
+        with patch.object(manager, "_run_systemctl", return_value=shown):
+            status = manager.status("test")
+
+        assert status is not None
+        assert status.running is running
 
     def test_uninstall_removes_files(self, manager, tmp_path):
         """Test that uninstall removes service and timer files."""

@@ -35,16 +35,21 @@ from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
-from ..prompt_queue import drain_steer_prompts, get_prompt_queue_path
+from ..prompt_queue import (
+    append_steer_prompts,
+    get_prompt_queue_path,
+    has_stranded_steers,
+)
+from ..prompts import _loaded_agent_files_var
 from ..telemetry import trace_function
-from ..tools import ToolUse, get_tools, stamp_tool_result_timing
+from ..tools import ToolUse, get_native_tools, stamp_tool_result_timing
 from ..tools._url_safety import set_session_allow_hosts
 from ..tools.autocompact.recovery import recover_reply
 from ..tools.base import toolcall_re, unanswered_call_ids
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
-from ..util.workspace import start_workspace_context
+from ..util.workspace import current_workspace, start_workspace_context
 from .acp_session_runtime import (
     AcpPromptNotSent,
 )
@@ -58,10 +63,12 @@ from .api_v2_common import (
     msg2dict,
 )
 from .approval_policy import (
+    SOURCE_RISK_CLASS,
     SOURCE_SESSION_POLICY,
     SOURCE_TURN,
     session_policy_allows,
 )
+from .risk_approval import assess_tool_risk
 from .session_cwd import publish_cwd, start_cwd
 from .session_models import (
     ConversationSession,
@@ -202,10 +209,11 @@ def _pending_peer_branches(logdir: Path) -> set[str]:
 
 
 def _run_peer_wake_check() -> None:
-    """One poll iteration: wake each active conversation that has peer mail."""
+    """One poll iteration: wake active conversations with peer mail or repaired config."""
     from ..dirs import get_logs_dir
     from .session_models import SessionManager
 
+    SessionManager.retry_repaired_config_wakes()
     logs_dir = get_logs_dir()
     for conversation_id in SessionManager.active_conversation_ids():
         logdir = logs_dir / conversation_id
@@ -480,7 +488,7 @@ def _compact_after_tool_results(
 
 def _append_and_notify(manager: LogManager, session: ConversationSession, msg: Message):
     """Append a message and notify clients."""
-    manager.append(msg)
+    msg = manager.append(msg)
     if session.conversation_id is None:
         raise ValueError("Server sessions must have conversation_id")
     SessionManager.add_event(
@@ -555,8 +563,11 @@ def _reply_step_stopped(
 
 def _append_steer_prompts(manager: LogManager, session: ConversationSession) -> None:
     """Move queued steering messages into the log, in the order they were sent."""
-    for msg in drain_steer_prompts(manager.logdir, branch=manager.current_branch):
-        _append_and_notify(manager, session, msg)
+    append_steer_prompts(
+        manager.logdir,
+        lambda msg: _append_and_notify(manager, session, msg),
+        branch=manager.current_branch,
+    )
 
 
 def _keep_steer_prompts(
@@ -569,7 +580,10 @@ def _keep_steer_prompts(
     callers still have a reservation to release.
     """
     try:
-        if not get_prompt_queue_path(get_logs_dir() / conversation_id).exists():
+        logdir = get_logs_dir() / conversation_id
+        if not get_prompt_queue_path(logdir).exists() and not has_stranded_steers(
+            logdir, branch
+        ):
             return False
         manager = LogManager.load(conversation_id, branch=branch, lock=False)
         before = len(manager.log.messages)
@@ -909,6 +923,56 @@ _STATUS_LABEL_RE = re.compile(
 )
 
 
+# Provider refusals the caller can act on: out of credits (402) or rate limited
+# (429). Any other early error, including a provider 401 (our own key is bad),
+# is a server fault and stays a 500.
+_CALLER_ACTIONABLE_STATUSES = frozenset({402, 429})
+
+
+def _early_error_status(error: object) -> int:
+    """HTTP status for an error event the step endpoint sees while a step starts.
+
+    The provider's status survives only as an ``Error code: 402 - ...`` label
+    in the error text; a quota refusal returned as 500 reads as a server fault.
+    """
+    match = _STATUS_LABEL_RE.match(str(error).strip())
+    if match and int(match.group(1)) in _CALLER_ACTIONABLE_STATUSES:
+        return int(match.group(1))
+    return 500
+
+
+# The prose after a 402 label, as in ``Error code: 402 - Daily limit reached.``
+# Braces, brackets and angle brackets mean a serialized payload or a raw HTML/XML
+# body, which is a dump rather than a reason.
+_PAYMENT_REASON_RE = re.compile(
+    r"^(?:error:\s*)?(?:error code|http(?: status)?)\s*:?\s*402\s*[-:]\s*"
+    r"([^\s{}\[\]<>][^{}\[\]<>\n]{0,399})$",
+    re.IGNORECASE,
+)
+
+
+# Words of an HTTP status rendering. A reason made only of these
+# (``HTTP 402 Payment Required``, ``Payment Required (402)``) restates the
+# label. Version digits (``HTTP/1.1`` → ``1``) are accepted separately:
+# ``[^\W_]+`` splits them out of the protocol token.
+_PAYMENT_STATUS_WORDS = frozenset(
+    {"http", "status", "error", "code", "402", "payment", "required"}
+)
+
+
+def _is_uninformative_payment_reason(reason: str) -> bool:
+    """True for a status phrase, a bare machine code, or a null scalar."""
+    text = reason.strip().rstrip(".").strip("'\"")
+    words = re.findall(r"[^\W_]+", text.lower())
+    if words and all(word in _PAYMENT_STATUS_WORDS or word.isdigit() for word in words):
+        return True
+    return bool(
+        re.fullmatch(
+            r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+|none|null|nil", text, re.IGNORECASE
+        )
+    )
+
+
 def _has_provider_error_hint(error_message: str, hints: tuple[str, ...]) -> bool:
     """Match error labels, Responses stream codes, or quoted type/code fields."""
     labels = "|".join(re.escape(hint) for hint in hints)
@@ -948,6 +1012,15 @@ def classify_generation_error(error_message: str) -> str:
         or re.match(r"^(?:error:\s*)?payment required\b", lowered)
         or _has_provider_error_hint(lowered, _PAYMENT_ERROR_HINTS)
     ):
+        # The provider's own sentence can carry what the user needs next (when a
+        # daily limit resets, where to add credits), so prefer it to a guess.
+        reason = _PAYMENT_REASON_RE.match(error_message.strip())
+        # A bare "Payment Required" (or "402 Payment Required") is the status
+        # phrase, and a lone machine code (``insufficient_credits``) or null
+        # scalar (``None``) says nothing a user can act on: repeating either
+        # would drop the generic line's guidance.
+        if reason and not _is_uninformative_payment_reason(reason.group(1)):
+            return f"Payment required — {reason.group(1).strip()}"
         return (
             "Payment required — the model account has no credits left. "
             "Add credits or switch models, then retry."
@@ -986,6 +1059,10 @@ def _try_auto_name_and_notify(
 
     name = try_auto_name(config, messages, model)
     if name:
+        # The step's config may predate a settings change made while the name was
+        # generated; clients replace their copy with what this event carries.
+        if config._logdir is not None:
+            config = ChatConfig.from_logdir(config._logdir, create_workspace=False)
         config_event: ConfigChangedEvent = {
             "type": "config_changed",
             "config": _conversation_config_response(config, conversation_id),
@@ -1510,7 +1587,10 @@ async def _acp_step(
         acp_runtime = session.acp_runtime  # snapshot to avoid TOCTOU races
 
         logdir = get_logs_dir() / conversation_id
-        chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+        chat_config = ChatConfig.load_or_create(logdir)
+        if chat_config._degraded is True or chat_config._logdir is None:
+            _refuse_degraded_step(conversation_id, session, "main", my_step_seq)
+            return
         effective_max_tokens = (
             max_tokens if max_tokens is not None else chat_config.max_tokens
         )
@@ -1895,7 +1975,9 @@ def _start_acp_step_thread(
     # Propagate request-scoped ContextVars (model, config, tools) into the ACP
     # worker thread; hook/session vars are then set explicitly in that thread.
     ctx = contextvars.copy_context()
-    t = threading.Thread(target=ctx.run, args=(_run,), daemon=True)
+    t = threading.Thread(
+        target=ctx.run, args=(_run_with_fresh_loaded_files, _run), daemon=True
+    )
     t.start()
     return True
 
@@ -1903,6 +1985,38 @@ def _start_acp_step_thread(
 # ---------------------------------------------------------------------------
 # In-Process Step Execution
 # ---------------------------------------------------------------------------
+
+
+def _refuse_degraded_step(
+    conversation_id: str,
+    session: ConversationSession,
+    branch: str,
+    my_step_seq: int,
+) -> None:
+    """Fail a step whose saved chat config could not be read faithfully."""
+    message = (
+        "Chat config is degraded or unreadable; repair config.toml before continuing"
+    )
+    # Publish nothing before ownership is confirmed: an interrupt bumps
+    # step_seq without waiting for this worker, so a superseded worker must not
+    # append an error to the new turn or leave last_error / an error event that
+    # fails the replacement step.
+    with SessionManager.conversation_lock(conversation_id), session.step_lock:
+        if session.step_seq != my_step_seq:
+            return
+        try:
+            manager = LogManager.load(conversation_id, branch=branch, lock=False)
+            _persist_generation_error(manager, session, message)
+        except Exception:
+            logger.exception("Failed to persist degraded-config refusal")
+        session.last_error = message
+        SessionManager.add_event(conversation_id, {"type": "error", "error": message})
+        _keep_steer_prompts(conversation_id, session, branch)
+        session.finish_skill_turn("failed")
+        session.generating = False
+        session.generating_since = None
+        # Emit while still holding step_lock — see step() finally.
+        SessionManager.add_event(conversation_id, {"type": "step_complete"})
 
 
 @trace_function("api_v2.step", attributes={"component": "api_v2"})
@@ -1952,7 +2066,19 @@ def step(
     from .tool_palette import capture_tool_palette, config_revision
 
     logdir = get_logs_dir() / conversation_id
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    chat_config = ChatConfig.load_or_create(logdir)
+    # Recovery defaults (a degraded or logdir-less read) may serve metadata but
+    # never run a step: dropped [mcp]/[chat] sections would widen tools, MCP
+    # servers and host limits. The HTTP handlers refuse earlier; this covers the
+    # wake and A2A paths, which reach step() without them.
+    if chat_config._degraded is True or chat_config._logdir is None:
+        _refuse_degraded_step(
+            conversation_id,
+            session,
+            branch,
+            step_seq if step_seq is not None else session.step_seq,
+        )
+        return
     palette_revision = config_revision(logdir)
     effective_max_tokens = (
         max_tokens if max_tokens is not None else chat_config.max_tokens
@@ -2219,7 +2345,7 @@ def step(
     )
     tools = None
     if tool_format == "tool":
-        tools = [t for t in get_tools() if t.is_runnable]
+        tools = get_native_tools()
 
     skill_outcome: SkillPhase | None = None
     skill_error_type = None
@@ -2551,23 +2677,38 @@ def step(
             if session.step_seq != my_step_seq or session.interrupted:
                 return
             policy_auto = bool(tooluses) and session_policy_allows(conversation_id)
+            # Risk approval covers only a leading run of the batch: a later safe
+            # call must not run ahead of one still waiting for the user.
+            batch_auto = True
             for tooluse in tooluses:
                 # Create a tool execution record
                 tool_id = str(uuid.uuid4())
 
                 turn_auto = session.auto_confirm_count > 0 or auto_confirm
+                risk = (
+                    # ``start_cwd`` bound this step to the last completed
+                    # directory, so an earlier reply's ``cd`` still applies.
+                    assess_tool_risk(tooluse, workspace, cwd=current_workspace())
+                    if batch_auto and not (turn_auto or policy_auto)
+                    else None
+                )
+                batch_auto = batch_auto and (turn_auto or policy_auto or bool(risk))
                 tool_exec = ToolExecution(
                     tool_id=tool_id,
                     tooluse=tooluse,
                     workspace=workspace,
-                    auto_confirm=turn_auto or policy_auto,
+                    auto_confirm=turn_auto or policy_auto or risk is not None,
                     approval_source=(
                         SOURCE_TURN
                         if turn_auto
                         else SOURCE_SESSION_POLICY
                         if policy_auto
+                        else SOURCE_RISK_CLASS
+                        if risk
                         else None
                     ),
+                    risk_class=risk.risk_class if risk else None,
+                    approval_reason=risk.reason if risk else None,
                     branch=branch,
                     assistant_msg_timestamp=msg.timestamp,
                     max_tokens=max_tokens,
@@ -3420,6 +3561,9 @@ def start_tool_execution(
                         # Under the lock the endpoint writes with, so a
                         # revocation cannot land between this read and claim.
                         policy_live = session_policy_allows(conversation_id)
+                        # Never start a risk approval beside another worker's
+                        # tool or ahead of one still waiting for the user.
+                        risk_open = not session._executing_tools - {claimed_tool_id}
                         for tid, texec in list(session.pending_tools.items()):
                             if tid in session._executing_tools or (
                                 texec.step_seq is not None and texec.step_seq > my_seq
@@ -3431,6 +3575,7 @@ def start_tool_execution(
                             ):
                                 texec.auto_confirm = False
                                 texec.approval_source = None
+                                risk_open = False
                                 continue
                             if (
                                 not texec.auto_confirm
@@ -3439,6 +3584,40 @@ def start_tool_execution(
                             ):
                                 texec.auto_confirm = True
                                 texec.approval_source = SOURCE_SESSION_POLICY
+                            elif tid not in session.handled_tools and (
+                                texec.approval_source == SOURCE_RISK_CLASS
+                                or (not texec.auto_confirm and risk_open)
+                            ):
+                                # Assess against the shell's current directory,
+                                # which earlier calls in this batch may have moved.
+                                risk = (
+                                    assess_tool_risk(
+                                        texec.tooluse,
+                                        chat_config.workspace,
+                                        cwd=current_workspace(),
+                                    )
+                                    if risk_open
+                                    else None
+                                )
+                                was_auto = texec.auto_confirm
+                                texec.auto_confirm = risk is not None
+                                texec.approval_source = (
+                                    SOURCE_RISK_CLASS if risk else None
+                                )
+                                texec.risk_class = risk.risk_class if risk else None
+                                texec.approval_reason = risk.reason if risk else None
+                                if was_auto != texec.auto_confirm:
+                                    # Keep clients in sync when approval is
+                                    # either granted or withdrawn after a call.
+                                    SessionManager.add_event(
+                                        conversation_id,
+                                        {
+                                            "type": "tool_pending",
+                                            **texec.to_pending_dict(),
+                                        },
+                                    )
+                            if not texec.auto_confirm:
+                                risk_open = False
                             if texec.auto_confirm:
                                 next_auto_id = tid
                                 session._executing_tools.add(next_auto_id)
@@ -3656,7 +3835,9 @@ def start_tool_execution(
 
     worker, release_writer = _pin_writer_worker(session, execute_with_private_shell)
     try:
-        thread = threading.Thread(target=ctx.run, args=(worker,))
+        thread = threading.Thread(
+            target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
+        )
         thread.daemon = True
         thread.start()
     except Exception:
@@ -3671,6 +3852,18 @@ def start_tool_execution(
                     session.generating_since = None
         raise
     return thread
+
+
+def _run_with_fresh_loaded_files(worker: "Callable[[], None]") -> None:
+    """Run a step with no inherited agent-file dedup set.
+
+    ``copy_context()`` copies the ContextVar binding, not the set behind it, so
+    a set bound earlier on a pooled request thread would be shared with this
+    step. Starting from None makes the hooks derive the set from this
+    conversation's own log.
+    """
+    _loaded_agent_files_var.set(None)
+    worker()
 
 
 def _pin_writer_worker(
@@ -3860,7 +4053,9 @@ def _start_step_thread(
     ctx = contextvars.copy_context() if inherit_context else contextvars.Context()
     worker, release_writer = _pin_writer_worker(session, step_thread)
     try:
-        thread = threading.Thread(target=ctx.run, args=(worker,))
+        thread = threading.Thread(
+            target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
+        )
         thread.daemon = True
         thread.start()
     except Exception:

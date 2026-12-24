@@ -262,6 +262,36 @@ async def test_real_recovery_exhaustion_or_backoff_cancel_never_completes(
 
 
 @pytest.mark.asyncio
+async def test_final_error_names_the_unreachable_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx2
+    import openai
+
+    manager = LogManager([], logdir=tmp_path / "conversation", lock=False)
+    app = GptmeApp(manager, workspace=tmp_path)
+    monkeypatch.setattr("gptme.tui.app.trigger_hook", lambda *a, **kw: [])
+    monkeypatch.setattr(app, "_restore_terminal", lambda: None)
+    shown: list[str] = []
+    monkeypatch.setattr(app, "_show_info", lambda text, *a, **kw: shown.append(text))
+
+    def fake_step(*args: Any, **kwargs: Any) -> Iterator[Message]:
+        error = openai.APIConnectionError(
+            request=httpx2.Request("POST", "http://127.0.0.1:11434/v1")
+        )
+        error.__cause__ = httpx2.ConnectError("[Errno 111] Connection refused")
+        raise error
+
+    monkeypatch.setattr("gptme.tui.app.step", fake_step)
+    async with app.run_test():
+        await asyncio.to_thread(app._generation_body)
+    errors = [text for text in shown if text.startswith("Error: ")]
+    assert len(errors) == 1
+    assert "http://127.0.0.1:11434" in errors[0]
+    assert "Connection refused" in errors[0]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("answered", [False, True])
 async def test_cancel_after_persisting_reply_pairs_native_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answered: bool

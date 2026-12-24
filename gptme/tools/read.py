@@ -125,7 +125,7 @@ def _configured_read_root() -> tuple[Path | None, str | None]:
         return None, f"{_READ_ROOT_ENV} must be an absolute path: {value!r}"
     try:
         root = configured.resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         return None, f"Invalid {_READ_ROOT_ENV} {value!r}: {exc}"
     if not root.is_dir():
         return None, f"{_READ_ROOT_ENV} is not a directory: {root}"

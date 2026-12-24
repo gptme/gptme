@@ -5,10 +5,11 @@ including their serialization helpers (from_dict, to_dict, merge).
 """
 
 import logging
+import math
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from typing_extensions import Self
@@ -44,6 +45,32 @@ def _pop_object_section(config_data: dict, key: str) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"{key} must be an object")
     return value
+
+
+def _pop_table_or_default(config_data: dict, key: str) -> dict:
+    """Pop a user config section, warning and using ``{}`` if it isn't a table."""
+    value = config_data.pop(key, {})
+    if not isinstance(value, dict):
+        logger.warning(f"[{key}] should be a table, got {type(value).__name__}")
+        return {}
+    return value
+
+
+def _drop_malformed_plugin_tables(plugin: dict) -> dict:
+    """Drop non-table ``[plugin]`` entries from a project config with a warning.
+
+    Plugins read their entry as a table. One stray value must not discard the
+    rest of the project config.
+    """
+    for name, section in list(plugin.items()):
+        if not isinstance(section, dict):
+            logger.warning(
+                "plugin.%s in the project config must be a table, got %s (skipped)",
+                name,
+                type(section).__name__,
+            )
+            del plugin[name]
+    return plugin
 
 
 def _drop_malformed_env_entries(env: dict, source: str | Path) -> dict:
@@ -91,6 +118,61 @@ def _require_str_list(key: str, value):
     return value
 
 
+def _require_str(key: str, value):
+    """Require a config value to be a string (None passes through)."""
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{key} must be a string, got {type(value).__name__}")
+    return value
+
+
+def _require_bool(key: str, value):
+    """Require a config value to be a TOML boolean (None passes through).
+
+    A quoted ``"false"`` is a non-empty string, so it would read as true.
+    """
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"{key} must be true or false, got {type(value).__name__}")
+    return value
+
+
+_MCP_NULLABLE_KEYS = ("enabled", "auto_start", "servers")
+
+
+def _drop_null_keys(table: Any, keys: tuple[str, ...]) -> bool:
+    """Remove ``keys`` whose value is null, so a null reads as omitted.
+
+    A partial config that sets a key to null declares nothing; the key then
+    inherits from the lower layer instead of overriding it or failing.
+    Returns whether any key was dropped.
+    """
+    dropped = False
+    if isinstance(table, dict):
+        for key in keys:
+            if key in table and table[key] is None:
+                del table[key]
+                dropped = True
+    return dropped
+
+
+def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> None:
+    """Set non-boolean ``[mcp]`` activation flags from a config file to ``false``.
+
+    Dropping the key instead would inherit it from a lower layer, so a quoted
+    ``"false"`` could leave MCP enabled.
+    """
+    if not isinstance(mcp, dict):
+        return
+    for key in ("enabled", "auto_start"):
+        if key in mcp and not isinstance(mcp[key], bool):
+            logger.warning(
+                "mcp.%s in %s must be true or false, got %s (using false)",
+                key,
+                source,
+                type(mcp[key]).__name__,
+            )
+            mcp[key] = False
+
+
 def _build_section(section_name: str, section_cls, section_data: dict):
     """Construct a config dataclass and normalize constructor errors."""
     try:
@@ -106,8 +188,9 @@ class PluginsConfig:
     # Plugin search paths (relative to config directory or absolute)
     paths: list[str] = field(default_factory=list)
 
-    # Optional: plugin allowlist (empty = all discovered plugins enabled)
-    enabled: list[str] = field(default_factory=list)
+    # Optional: plugin allowlist. None (key omitted) = all discovered plugins,
+    # [] = no plugins.
+    enabled: list[str] | None = None
 
 
 @dataclass
@@ -120,6 +203,9 @@ class ScriptHookConfig:
     priority: int = 0
 
     def __post_init__(self) -> None:
+        for key in ("event", "command"):
+            if not isinstance(getattr(self, key), str):
+                raise ValueError(f"hooks.scripts {key} must be a string")
         if self.event not in {"session.start", "session.end", "turn.blocked"}:
             raise ValueError(
                 f"unsupported hooks.scripts event {self.event!r}; "
@@ -165,6 +251,11 @@ class MCPServerConfig:
     oauth_client_secret_env: str = ""
     oauth_redirect_port: int = 0
 
+    def __post_init__(self) -> None:
+        # Dataclasses do not type-check fields. A quoted ``"false"`` is
+        # truthy, so it would start a server the user meant to disable.
+        _require_bool(f"mcp.servers[{self.name!r}].enabled", self.enabled)
+
     @property
     def is_http(self) -> bool:
         """Check if this is an HTTP MCP server."""
@@ -192,6 +283,17 @@ class ProviderConfig:
     api_key_env: str | None = None
     default_model: str | None = None
 
+    def __post_init__(self) -> None:
+        # Callers already turn TypeError into "skip this provider" (or a
+        # strict ValueError); an int name used to crash `providers list`.
+        for key in ("name", "base_url"):
+            if not isinstance(getattr(self, key), str):
+                raise TypeError(f"provider {key} must be a string")
+        for key in ("api_key", "api_key_env", "default_model"):
+            val = getattr(self, key)
+            if val is not None and not isinstance(val, str):
+                raise TypeError(f"provider {key} must be a string")
+
     def get_api_key(self, config: "Config") -> str:
         """Get the API key from direct value or environment variable."""
         if self.api_key:
@@ -217,6 +319,7 @@ class MCPConfig:
     # configs are explicit, including merged configs returned by Config.mcp.
     enabled_declared: bool = field(default=True, repr=False, compare=False)
     auto_start_declared: bool = field(default=True, repr=False, compare=False)
+    servers_declared: bool = field(default=True, repr=False, compare=False)
 
     def to_dict(self) -> dict:
         """Serialize only the on-disk ``[mcp]`` schema.
@@ -237,8 +340,16 @@ class MCPConfig:
         """Create a MCPConfig instance from a dictionary. Warns about unknown keys."""
         enabled_declared = "enabled" in doc
         auto_start_declared = "auto_start" in doc
+        servers_declared = "servers" in doc
         enabled = doc.pop("enabled", False)
         auto_start = doc.pop("auto_start", False)
+        # Not _require_bool: it passes None, and a JSON null here would override
+        # a lower layer and then fail to serialize to TOML.
+        for key, flag in (("enabled", enabled), ("auto_start", auto_start)):
+            if not isinstance(flag, bool):
+                raise ValueError(
+                    f"mcp.{key} must be true or false, got {type(flag).__name__}"
+                )
         raw_servers = doc.pop("servers", [])
         if not isinstance(raw_servers, list):
             raise ValueError("mcp.servers must be a list")
@@ -258,7 +369,69 @@ class MCPConfig:
             servers=servers,
             enabled_declared=enabled_declared,
             auto_start_declared=auto_start_declared,
+            servers_declared=servers_declared,
         )
+
+
+def _mcp_server_entry_constructs(server: dict[str, Any]) -> bool:
+    """Return True if ``server`` can construct an ``MCPServerConfig``."""
+    try:
+        MCPServerConfig(**server)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _parse_mcp_config(mcp_data: Any, *, strict: bool) -> MCPConfig:
+    """Parse the ``[mcp]`` section.
+
+    ``strict=True`` is for admin-managed ``config.runtime.toml``: schema
+    errors must fail loudly so ``load_user_config`` can attribute them to the
+    runtime path. ``strict=False`` skips malformed user/local entries with
+    a warning. Activation flags are an exception: ``load_user_config``
+    rejects non-booleans before calling this parser (per-server flags before
+    merging), since ignoring a disable override can leave a server enabled.
+    The stricter ``MCPConfig.from_dict``
+    (used for per-chat/project config validated over the HTTP API) always
+    raises, so that path can turn client input into a clean 4xx.
+    """
+    if not isinstance(mcp_data, dict):
+        msg = f"[mcp] should be a table, got {type(mcp_data).__name__}"
+        if strict:
+            raise ValueError(msg)
+        logger.warning(msg)
+        return MCPConfig()
+    mcp_data = dict(mcp_data)
+    enabled = mcp_data.pop("enabled", False)
+    auto_start = mcp_data.pop("auto_start", False)
+    if strict:
+        _require_bool("mcp.enabled", enabled)
+        _require_bool("mcp.auto_start", auto_start)
+    raw_servers = mcp_data.pop("servers", [])
+    if not isinstance(raw_servers, list):
+        msg = f"mcp.servers should be a list, got {type(raw_servers).__name__}"
+        if strict:
+            raise ValueError(msg)
+        logger.warning(msg)
+        raw_servers = []
+    servers: list[MCPServerConfig] = []
+    for server in raw_servers:
+        if not isinstance(server, dict):
+            msg = f"mcp.servers entries must be objects, got {type(server).__name__}"
+            if strict:
+                raise ValueError(msg)
+            logger.warning(f"{msg} (skipped)")
+            continue
+        try:
+            servers.append(MCPServerConfig(**server))
+        except (TypeError, ValueError) as e:
+            name = server.get("name", "<unnamed>")
+            if strict:
+                raise ValueError(f"mcp.servers entry invalid: {e}") from e
+            logger.warning(f"Skipping invalid mcp.servers entry {name!r}: {e}")
+    if mcp_data:
+        logger.warning(f"Unknown keys in MCP config: {sorted(mcp_data.keys())}")
+    return MCPConfig(enabled=enabled, auto_start=auto_start, servers=servers)
 
 
 def mcp_servers_by_name(*layers: MCPConfig | None) -> dict[str, MCPServerConfig]:
@@ -601,6 +774,38 @@ class RagConfig:
     workspace_only: bool = True
     paths: list[str] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        # TOML does not type-check hand-edited values: a quoted "false" is
+        # truthy (it would enable RAG), and paths = "src" would reach
+        # gptme-rag one character per argument.
+        for key in ("enabled", "post_process", "workspace_only"):
+            _require_bool(f"rag.{key}", getattr(self, key))
+        for key, types in (("max_tokens", int), ("min_relevance", (int, float))):
+            value = getattr(self, key)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, types)
+            ):
+                expected = "an integer" if types is int else "a number"
+                raise ValueError(
+                    f"rag.{key} must be {expected}, got {type(value).__name__}"
+                )
+        if self.max_tokens is not None and self.max_tokens <= 0:
+            raise ValueError(
+                f"rag.max_tokens must be a positive integer, got {self.max_tokens}"
+            )
+        if self.min_relevance is not None:
+            try:
+                finite = math.isfinite(self.min_relevance)
+            except OverflowError:  # int too large for a float
+                finite = False
+            if not finite:
+                raise ValueError(
+                    f"rag.min_relevance must be a finite number, got {self.min_relevance}"
+                )
+        for key in ("post_process_model", "post_process_prompt"):
+            _require_str(f"rag.{key}", getattr(self, key))
+        _require_str_list("rag.paths", self.paths)
+
 
 @dataclass
 class AgentConfig:
@@ -621,6 +826,20 @@ class AgentConfig:
     """Display color for the agent's name (hex, ``rgb(...)`` or a color name)."""
 
     def __post_init__(self) -> None:
+        # Required: None would pass the shared helper, then to_dict() drops
+        # it and the next load of the written [agent] table fails.
+        if not isinstance(self.name, str):
+            raise ValueError(
+                f"agent.name must be a string, got {type(self.name).__name__}"
+            )
+        _require_str("agent.avatar", self.avatar)
+        if self.urls is not None and not (
+            isinstance(self.urls, dict)
+            and all(
+                isinstance(k, str) and isinstance(v, str) for k, v in self.urls.items()
+            )
+        ):
+            raise ValueError("agent.urls must be a table of strings")
         self.color = valid_color(self.color, "agent")
 
 
@@ -674,6 +893,86 @@ class SubagentConfig:
     """
 
 
+# Raw project-config keys (top level, or inside a [prompt] table) and the
+# ProjectConfig field each one sets.
+_PROJECT_KEY_FIELDS = {
+    "base_prompt": "base_prompt",
+    "files": "files",
+    "exclude": "exclude",
+    "context_cmd": "context_cmd",
+    "hooks": "hooks",
+    "rag": "rag",
+    "agent": "agent",
+    "lessons": "lessons",
+    "context": "context",
+    "context_selector": "context",
+    "plugins": "plugins",
+    "plugin": "plugin",
+    "env": "env",
+    "mcp": "mcp",
+    "subagent": "subagent",
+    "shell": "shell",
+    "settings": "settings",
+}
+_PROMPT_SECTION_FIELDS = (
+    "prompt",
+    "system",
+    "base_prompt",
+    "files",
+    "exclude",
+    "context_cmd",
+)
+
+
+def _explicit_project_fields(config_data: dict) -> frozenset[str]:
+    """ProjectConfig fields that ``config_data`` sets, mirroring ``from_dict``."""
+    explicit: set[str] = set()
+    prompt_data = config_data.get("prompt")
+    if isinstance(prompt_data, dict):
+        # A [prompt] table owns these keys; from_dict ignores top-level copies.
+        explicit.update(
+            k for k in _PROMPT_SECTION_FIELDS if prompt_data.get(k) is not None
+        )
+        flat_prompt_keys = set(_PROMPT_SECTION_FIELDS)
+    else:
+        if prompt_data is not None:
+            explicit.add("prompt")
+        flat_prompt_keys = set()
+    explicit.update(
+        name
+        for key, name in _PROJECT_KEY_FIELDS.items()
+        if config_data.get(key) is not None and key not in flat_prompt_keys
+    )
+    # from_dict only builds an MCPConfig for a non-empty table, so an empty
+    # ``mcp = {}`` declares nothing and must not clear inherited servers.
+    if not config_data.get("mcp"):
+        explicit.discard("mcp")
+    return frozenset(explicit)
+
+
+def _merge_mcp(base: MCPConfig | None, override: MCPConfig | None) -> MCPConfig | None:
+    """Layer ``override`` over ``base`` per key, honouring the declared flags.
+
+    A key the override did not declare (``enabled``, ``auto_start``) inherits
+    from ``base``; replacing the whole object would leave it undeclared, so the
+    written ``gptme.toml`` would omit it and read back as ``False``. Servers
+    come from the override when it declares ``servers`` (even an empty list,
+    which clears them), else from ``base``.
+    """
+    if base is None or override is None:
+        return override
+    return MCPConfig(
+        enabled=override.enabled if override.enabled_declared else base.enabled,
+        auto_start=(
+            override.auto_start if override.auto_start_declared else base.auto_start
+        ),
+        servers=override.servers if override.servers_declared else base.servers,
+        enabled_declared=base.enabled_declared or override.enabled_declared,
+        auto_start_declared=base.auto_start_declared or override.auto_start_declared,
+        servers_declared=base.servers_declared or override.servers_declared,
+    )
+
+
 @dataclass
 class ProjectConfig:
     """Project-level configuration, such as which files to include in the context by default.
@@ -719,16 +1018,36 @@ class ProjectConfig:
     _untrusted_original: "ProjectConfig | None" = field(
         default=None, repr=False, compare=False
     )
+    # Fields the source dict set explicitly (from_dict only). merge() uses it to
+    # tell an explicit reset (``hooks.scripts = []``) from an omitted section.
+    _explicit_fields: frozenset[str] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @classmethod
     def from_dict(cls, config_data: dict, workspace: Path | None = None) -> Self:
         """Create a ProjectConfig instance from a dictionary. Warns about unknown keys."""
+        # Before the presence record: a null declares nothing (it is omitted).
+        # Work on copies of the nested tables: the caller's dict keeps its nulls.
+        for section in ("mcp", "hooks"):
+            if isinstance(config_data.get(section), dict):
+                config_data[section] = dict(config_data[section])
+        _drop_null_keys(config_data.get("mcp"), _MCP_NULLABLE_KEYS)
+        # ``scripts`` is the only recognised ``hooks`` key, so a null there
+        # declares nothing and keeps the inherited hooks, whatever unknown keys
+        # sit beside it. A bare ``[hooks]`` (empty from the start) stays
+        # explicit and still clears them.
+        hooks_scripts_null = _drop_null_keys(config_data.get("hooks"), ("scripts",))
+        explicit_fields = _explicit_project_fields(config_data)
+        if hooks_scripts_null:
+            explicit_fields = explicit_fields - {"hooks"}
         # Support new "prompt" section or old-style base_prompt + files + context_cmd
         prompt_data = config_data.pop("prompt", None)
         system: str | None = None
         if isinstance(prompt_data, dict):
             # New format: [prompt] section with nested values
-            prompt = prompt_data.pop("prompt", None)
+            prompt_data = dict(prompt_data)
+            prompt = _require_str("prompt.prompt", prompt_data.pop("prompt", None))
             system = prompt_data.pop("system", None)
             if system is not None and (
                 not isinstance(system, str)
@@ -736,20 +1055,28 @@ class ProjectConfig:
             ):
                 valid = ", ".join(sorted(VALID_PROJECT_SYSTEM_PROMPTS))
                 raise ValueError(f"prompt.system must be one of: {valid}")
-            base_prompt = prompt_data.pop("base_prompt", None)
+            base_prompt = _require_str(
+                "prompt.base_prompt", prompt_data.pop("base_prompt", None)
+            )
             files = _require_str_list("prompt.files", prompt_data.pop("files", None))
             exclude = _require_str_list(
                 "prompt.exclude", prompt_data.pop("exclude", [])
             )
-            context_cmd = prompt_data.pop("context_cmd", None)
+            context_cmd = _require_str(
+                "prompt.context_cmd", prompt_data.pop("context_cmd", None)
+            )
         else:
             # Old format: flat structure, prompt_data contains the prompt string
-            prompt = prompt_data
-            base_prompt = config_data.pop("base_prompt", None)
+            prompt = _require_str("prompt", prompt_data)
+            base_prompt = _require_str(
+                "base_prompt", config_data.pop("base_prompt", None)
+            )
             files = _require_str_list("files", config_data.pop("files", None))
             # to_dict() writes exclude at the top level, so read it back here
             exclude = _require_str_list("exclude", config_data.pop("exclude", []))
-            context_cmd = config_data.pop("context_cmd", None)
+            context_cmd = _require_str(
+                "context_cmd", config_data.pop("context_cmd", None)
+            )
 
         hooks_data = _pop_object_section(config_data, "hooks")
         script_hooks_data = hooks_data.pop("scripts", [])
@@ -804,8 +1131,10 @@ class ProjectConfig:
         plugins_data = _pop_object_section(config_data, "plugins")
         plugins = PluginsConfig(
             paths=_require_str_list("plugins.paths", plugins_data.get("paths", [])),
-            enabled=_require_str_list(
-                "plugins.enabled", plugins_data.get("enabled", [])
+            enabled=(
+                _require_str_list("plugins.enabled", plugins_data["enabled"])
+                if "enabled" in plugins_data
+                else None
             ),
         )
         env_source = (
@@ -823,16 +1152,18 @@ class ProjectConfig:
         if mcp_data is not None and not isinstance(mcp_data, dict):
             raise ValueError("mcp must be an object")
         if mcp_data:
+            _disable_malformed_mcp_flags(mcp_data, "the project config")
             mcp = MCPConfig.from_dict(mcp_data)
 
         # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])
         # This allows plugins to have their own config sections without triggering warnings
         plugin_config: dict[str, dict] = {}
-        if plugin_data := config_data.pop("plugin", None):
+        plugin_data = config_data.pop("plugin", None)
+        if plugin_data is not None:
             # Handle [plugin] section with nested subsections
             if not isinstance(plugin_data, dict):
                 raise ValueError("plugin must be an object")
-            plugin_config = plugin_data
+            plugin_config = _drop_malformed_plugin_tables(plugin_data)
 
         subagent = _build_section(
             "subagent", SubagentConfig, _pop_object_section(config_data, "subagent")
@@ -873,18 +1204,59 @@ class ProjectConfig:
             subagent=subagent,
             shell=shell,
             settings=settings,
+            _explicit_fields=explicit_fields,
         )
 
     def merge(self, other: Self) -> Self:
-        """Merge another ProjectConfig into this one."""
-        merged = replace(self, **dict(other.to_dict().items()))
+        """Merge another ProjectConfig into this one.
+
+        Fields ``other`` sets override this config's value; the rest are kept.
+        For a config parsed by ``from_dict`` "sets" means the source dict named
+        the field with a non-null value. An explicit empty or default value
+        (``hooks.scripts = []``) clears the inherited one. For a config built
+        in code, which carries no
+        presence record, it means the value differs from the default. Values stay
+        typed: merging through ``to_dict()`` turned nested configs such as
+        ``agent`` into plain dicts and replaced every field of ``self`` with
+        ``other``'s defaults.
+        """
+        explicit = other._explicit_fields
+        overrides: dict[str, Any] = {}
+        for f in fields(other):
+            if not f.init or f.name.startswith("_"):
+                continue
+            value = getattr(other, f.name)
+            if explicit is not None:
+                if f.name in explicit:
+                    overrides[f.name] = (
+                        _merge_mcp(self.mcp, value) if f.name == "mcp" else value
+                    )
+                continue
+            default = (
+                f.default_factory() if f.default_factory is not MISSING else f.default
+            )
+            if value != default:
+                overrides[f.name] = value
+        merged = replace(self, **overrides)
+        # Keep the base's presence record through a merge with a code-built
+        # config, adding the fields that merge overrode, so a later merge still
+        # sees an explicit clear (``exclude = []``) as an override.
+        merged._explicit_fields = (
+            self._explicit_fields
+            | (explicit if explicit is not None else overrides.keys())
+            if self._explicit_fields is not None
+            else None
+        )
         # ``to_dict`` skips private fields, so the withheld source pointer would
         # be dropped and a withheld config would look like its own full config
         # (the trust prompt would then disclose only the shell surfaces).
-        if other._untrusted_original is not None:
-            merged._untrusted_original = other._untrusted_original
-        elif self._untrusted_original is not None:
-            merged._untrusted_original = self._untrusted_original
+        if (
+            self._untrusted_original is not None
+            or other._untrusted_original is not None
+        ):
+            merged._untrusted_original = (self._untrusted_original or self).merge(
+                other._untrusted_original or other
+            )
         return merged
 
     def to_dict(self) -> dict:

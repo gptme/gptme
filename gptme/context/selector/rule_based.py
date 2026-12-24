@@ -8,7 +8,7 @@ from gptme.util.keyword_matching import (
     _match_pattern,
 )
 
-from .base import ContextItem, ContextSelector
+from .base import ContextItem, ContextSelector, check_cap
 from .config import ContextSelectorConfig
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,9 @@ class RuleBasedSelector(ContextSelector):
         max_results: int = 5,
     ) -> list[ContextItem]:
         """Select items by keyword matching."""
+        check_cap("max_results", max_results)
+        if max_results == 0:
+            return []
         query_lower = query.lower()
         scored_items: list[tuple[float, ContextItem, list[str]]] = []
 

@@ -71,6 +71,13 @@ it('reactively shows an accessible SVG icon while a tool awaits confirmation', (
   expect(screen.queryByLabelText(/Pending tool:/)).not.toBeInTheDocument();
 });
 
+it('uses a 13px medium title instead of the invalid font-small class', () => {
+  renderItem();
+  const title = screen.getByText('Pending tool test');
+  expect(title).toHaveClass('text-[13px]', 'font-medium', 'leading-snug');
+  expect(title).not.toHaveClass('font-small');
+});
+
 it('does not show a pending tool from a same-ID conversation on another server', () => {
   setPendingTool(conversationId, 'tool-1', { tool: 'shell', args: [], content: 'pwd' });
   renderItem('another-server');

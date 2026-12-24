@@ -763,3 +763,73 @@ def test_resume_append_does_not_seal_partial_row(tmp_path: Path) -> None:
     with pytest.raises(BlockingIOError, match="transcript changed"):
         stale._resume_append(path, [stale[-1]])
     assert path.read_bytes() == data
+
+
+def test_append_right_after_replace_survives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", c) for c in "axb"]).write_jsonl(path)
+    Log.read_jsonl(path).append(Message("user", "c")).write_jsonl(path, append=True)
+    edited = stale.replace(messages=[stale[0], stale[2]])
+
+    real_replace = manager_module.os.replace
+    armed = True
+
+    def replace_then_append(
+        src: str | os.PathLike[str], dst: str | os.PathLike[str]
+    ) -> None:
+        nonlocal armed
+        real_replace(src, dst)
+        if armed and Path(dst) == path.resolve():
+            armed = False
+            _foreign_line(Path(dst), "late")
+
+    monkeypatch.setattr(manager_module.os, "replace", replace_then_append)
+    saved = edited.write_jsonl(path, append=True)
+    monkeypatch.undo()
+    assert not armed
+
+    saved = saved.append(Message("user", "d")).write_jsonl(path, append=True)
+    saved.replace(messages=saved.messages[1:]).write_jsonl(path, append=True)
+    assert "late" in _contents(Log.read_jsonl(path))
+
+
+def test_rewrite_keeps_append_between_tail_read_and_replace(tmp_path: Path) -> None:
+    """gptme#6123: the rewrite path must keep an append landing after the tail read.
+
+    The persisted prefix is edited, so the unsaved suffix cannot simply be
+    appended. Another writer's tail is already on disk, and a third append lands
+    right after ``_concurrent_tail`` reads it. The drift check before
+    ``os.replace`` has to notice that and merge again instead of replacing the
+    file with a copy that omits the late line.
+    """
+    path = tmp_path / "conversation.jsonl"
+    stale = Log([Message("user", "prompt"), Message("assistant", "a1")]).write_jsonl(
+        path, append=True
+    )
+    Log.read_jsonl(path).append(Message("user", "resume")).write_jsonl(
+        path, append=True
+    )
+    stale = stale.pop().append(Message("assistant", "a1-edited"))
+
+    real_read = Log.read_jsonl
+    armed = True
+
+    def read_then_inject(file: Path, limit: int | None = None) -> Log:
+        nonlocal armed
+        log = real_read(file, limit)
+        if armed and Path(file).resolve() == path.resolve():
+            armed = False
+            real_read(file).append(Message("user", "injected")).write_jsonl(
+                file, append=True
+            )
+        return log
+
+    with patch.object(Log, "read_jsonl", side_effect=read_then_inject):
+        saved = stale.write_jsonl(path, append=True)
+    assert not armed
+
+    disk = real_read(path)
+    assert _contents(disk) == ["prompt", "a1-edited", "resume", "injected"]
+    assert _contents(saved) == _contents(disk)

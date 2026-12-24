@@ -389,8 +389,15 @@ def _convert_with_imagemagick(
             f"ImageMagick failed (exit code {e.returncode}): {e.stderr or 'no output'}"
         ) from None
 
-    # ImageMagick creates files like: page-0.png, page-1.png, etc.
-    return sorted(output_prefix.parent.glob(f"{output_prefix.name}-*.png"))
+    # ImageMagick creates unpadded names (page-0.png ... page-10.png), so sort
+    # by the page number: a lexical sort puts page-10 before page-2 (#6159).
+    def _page_number(path: Path) -> int:
+        suffix = path.stem.rsplit("-", 1)[-1]
+        return int(suffix) if suffix.isdigit() else -1
+
+    return sorted(
+        output_prefix.parent.glob(f"{output_prefix.name}-*.png"), key=_page_number
+    )
 
 
 def _convert_with_vips(

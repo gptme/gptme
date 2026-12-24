@@ -83,8 +83,14 @@ jobs:
           apt:
             - '.github/actions/setup-tauri-apt/**'
 
+  # cargo fmt/clippy/test run in tauri/src-tauri with placeholder sidecar and icons
+  # and read no webui/ file, so web-UI- or E2E-only PRs skip them (the E2E job
+  # still builds the real binary against the web UI). Pushes, tags and manual
+  # runs always lint and test; if `changes` fails, they run too.
   lint:
     name: Lint (format + clippy)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tauri == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -145,6 +151,8 @@ jobs:
 
   test:
     name: Test (unit + IPC)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tauri == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -198,6 +206,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     needs: [lint, test]
+    # lint/test are skipped on web-UI-only PRs; E2E must still run there.
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.test.result != 'failure' }}
     env:
       TAURI_DRIVER_VERSION: 2.0.6
 
@@ -322,7 +332,9 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-actions
-          sparse-checkout: .github/actions/setup-tauri-apt
+          sparse-checkout: |
+            .github/actions/setup-tauri-apt
+            tauri/scripts
           persist-credentials: false
 
       - name: Install Linux dependencies
@@ -379,27 +391,10 @@ jobs:
       - name: Verify packaged Linux callback dispatch
         if: runner.os == 'Linux'
         shell: bash
-        run: |
-          test_dir=$(mktemp -d)
-          trap 'rm -rf "$test_dir"' EXIT
-          deb_file=$(find tauri/src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)
-          [[ -n "$deb_file" ]] || { echo "no .deb produced" >&2; exit 1; }
-          dpkg-deb --extract "$deb_file" "$test_dir/package"
-          mkdir "$test_dir/bin"
-          # Record what the actual desktop launcher passes, without starting a sidecar.
-          cat > "$test_dir/bin/gptme-tauri" <<'SH'
-          #!/bin/sh
-          printf '%s\n' "$@" > "$GPTME_DESKTOP_TEST_OUTPUT"
-          SH
-          chmod +x "$test_dir/bin/gptme-tauri"
-          export GPTME_DESKTOP_TEST_OUTPUT="$test_dir/argv"
-          callback='gptme://callback?code=desktop-launch-check&state=a%2Fb'
-          PATH="$test_dir/bin:$PATH" gio launch "$test_dir/package/usr/share/applications/gptme.desktop" "$callback"
-          for _attempt in {1..50}; do
-            [[ -s "$GPTME_DESKTOP_TEST_OUTPUT" ]] && break
-            sleep 0.1
-          done
-          [[ "$(cat "$GPTME_DESKTOP_TEST_OUTPUT")" == "$callback" ]]
+        # Script comes from workflow_sha, not the tag checkout: dispatching
+        # this workflow for an older tag would otherwise fail after a
+        # successful bundle because that tree lacks verify-linux-callback.sh.
+        run: bash .workflow-actions/tauri/scripts/verify-linux-callback.sh
 
   build-sidecar:
     name: Build sidecar (${{ matrix.os }})
@@ -471,17 +466,20 @@ jobs:
 
   release:
     name: Release (${{ matrix.platform }})
-    # Require lint/test/build to pass, but tolerate partial build-sidecar failures
-    # (e.g. Windows sidecar fails but Linux/macOS succeed). Each release platform
-    # only needs its own sidecar — download-artifact grabs whatever's available.
+    # Require lint/test to pass. Do not wait on the desktop `build` matrix: a
+    # starved macOS hosted runner cancels that whole job, and requiring
+    # needs.build.result == 'success' then skips Linux, Windows and Android
+    # even when those legs passed (v0.39.1.dev20261217). Each release platform
+    # rebuilds independently (fail-fast: false). Partial build-sidecar
+    # failures are tolerated — download-artifact grabs whatever is available.
+    # macos_only still requires the macOS sidecar.
     if: >-
       !cancelled() &&
       needs.lint.result == 'success' &&
       needs.test.result == 'success' &&
-      needs.build.result == 'success' &&
       (!inputs.macos_only || needs.build-sidecar.result == 'success') &&
       (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
-    needs: [lint, test, build, build-sidecar]
+    needs: [lint, test, build-sidecar]
     environment: tauri-autoupdater-signing
     env:
       HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.KEYCHAIN_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_ID_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
@@ -503,18 +501,22 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check out workflow actions
-        if: matrix.platform == 'ubuntu-24.04'
         uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-actions
-          sparse-checkout: .github/actions/setup-tauri-apt
+          sparse-checkout: |
+            .github/actions/setup-tauri-apt
+            tauri/scripts
           persist-credentials: false
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-24.04'
         uses: ./.workflow-actions/.github/actions/setup-tauri-apt
         timeout-minutes: 15
+        with:
+          # gio launch, used by verify-linux-callback.sh in release-appimage.sh.
+          extra-packages: libglib2.0-bin
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -646,60 +648,7 @@ jobs:
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          export VERSION="${TAG#v}"
-          python3 - <<'PY'
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          pep440_version = os.environ["VERSION"]
-
-          def pep440_to_semver(version: str) -> str:
-              patterns = [
-                  (r"^(\d+\.\d+\.\d+)\.dev(\d+)$", "dev"),
-                  (r"^(\d+\.\d+\.\d+)\.(a|b|rc)(\d+)$", None),
-                  (r"^(\d+\.\d+\.\d+)(a|b|rc)(\d+)$", None),
-              ]
-              for pattern, fixed_label in patterns:
-                  match = re.match(pattern, version)
-                  if not match:
-                      continue
-                  base = match.group(1)
-                  label = fixed_label or match.group(2)
-                  number = match.group(2 if fixed_label else 3)
-                  return f"{base}-{label}.{number}"
-              return version
-
-          semver_version = pep440_to_semver(pep440_version)
-
-          version_pattern = re.compile(
-              r'(^\s*"version"\s*:\s*")[^"]+(",?$)',
-              flags=re.MULTILINE,
-          )
-          json_paths = [Path("tauri/src-tauri/tauri.conf.json"), Path("tauri/package.json")]
-          for path in json_paths:
-              original = path.read_text()
-              data = json.loads(original)
-              if "version" not in data:
-                  raise RuntimeError(f"Missing version field in {path}")
-              if not version_pattern.search(original):
-                  raise RuntimeError(f"Failed to locate version field in {path}")
-              updated = version_pattern.sub(rf'\g<1>{semver_version}\2', original, count=1)
-              path.write_text(updated)
-
-          cargo = Path("tauri/src-tauri/Cargo.toml")
-          cargo_text = cargo.read_text()
-          cargo_pattern = re.compile(r'^version = ".*"$', flags=re.MULTILINE)
-          if not cargo_pattern.search(cargo_text):
-              raise RuntimeError("Failed to locate Cargo.toml version")
-          cargo_updated = cargo_pattern.sub(f'version = "{semver_version}"', cargo_text, count=1)
-          cargo.write_text(cargo_updated)
-
-          print(f"Release tag version: {pep440_version}")
-          print(f"Tauri semver version: {semver_version}")
-          PY
+        run: python3 .workflow-actions/tauri/scripts/set-version.py "$TAG"
 
       # Resolve the existing GitHub release (created by release.yml with a
       # proper changelog) and pass its ID to tauri-action. With releaseId,
@@ -880,6 +829,24 @@ jobs:
         env:
           NDK_HOME: ${{ env.NDK_HOME }}
 
+      - name: Check out workflow actions
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-actions
+          sparse-checkout: tauri/scripts
+          persist-credentials: false
+
+      # Also sets Android's versionName and versionCode, which Tauri derives
+      # from tauri.conf.json.
+      - name: Set Tauri bundle version from release tag
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: python3 .workflow-actions/tauri/scripts/set-version.py "$TAG"
+
       - name: Build Android APK + AAB (all arches for release)
         if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
         run: cd tauri && npm run tauri android build -- --apk --aab
@@ -901,10 +868,9 @@ jobs:
       !cancelled() && !inputs.macos_only &&
       needs.lint.result == 'success' &&
       needs.test.result == 'success' &&
-      needs.build.result == 'success' &&
       needs.build-android.result == 'success' &&
       (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
-    needs: [lint, test, build, build-android]
+    needs: [lint, test, build-android]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: tauri-autoupdater-signing
@@ -1088,3 +1054,26 @@ jobs:
             echo "Uploading $new"
             gh release upload "$TAG" "$(dirname "$f")/$new" --clobber
           done
+
+  # gptme.org/downloads/ is prerendered with the releases known at docs build
+  # time. Installers land here long after the release commit triggered that
+  # build, so rebuild the docs once this run's uploads are done (succeeded or
+  # not: a partial upload is still newer than the built page). The deploy always
+  # runs from master, whatever ref dispatched this run. A GITHUB_TOKEN
+  # workflow_dispatch is one of the events that may start another workflow.
+  refresh-downloads:
+    name: Refresh downloads snapshot
+    needs: [release, release-android]
+    if: >-
+      !cancelled() &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Rebuild docs on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run docs.yml --ref master

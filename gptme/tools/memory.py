@@ -144,7 +144,7 @@ def prepare_pending_memory(call: ToolUse, workspace: Path | None = None) -> Tool
         selected = MemoryStore.from_workspace(workspace).root(scope)
         root = MemoryRoot(selected.scope, selected.path.resolve())
         target = root.path / f"{slugify(name)}.md"
-    except (KeyError, OSError, ValueError):
+    except (KeyError, OSError, RuntimeError, ValueError):
         return call
     return replace(
         call,
@@ -270,7 +270,7 @@ def execute_memory(
             selected = MemoryStore.from_workspace(get_workspace()).root(scope)
             root = MemoryRoot(selected.scope, selected.path.resolve())
         target_path = root.path / f"{slugify(name)}.md"
-    except (KeyError, OSError, ValueError) as e:
+    except (KeyError, OSError, RuntimeError, ValueError) as e:
         yield Message("system", _printable(f"Error selecting memory scope: {e}"))
         return
 

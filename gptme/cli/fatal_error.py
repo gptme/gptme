@@ -34,7 +34,9 @@ def _format_fatal_error(e: BaseException) -> str:
     """Message text for a fatal error, without KeyError's repr-style quoting."""
     if isinstance(e, KeyError) and len(e.args) == 1 and isinstance(e.args[0], str):
         return e.args[0]
-    return str(e)
+    from ..llm.recovery import describe_connection_failure
+
+    return describe_connection_failure(e) or str(e)
 
 
 def _has_http_status_code(e: BaseException, emsg: str, codes: tuple[int, ...]) -> bool:

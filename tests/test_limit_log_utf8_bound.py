@@ -58,7 +58,7 @@ def test_limit_log_matches_exact_counting(seed):
     log = _random_log(rng)
     for context in (50, 300, 1500, 8000, 128000):
         fake = dataclasses.replace(model, context=context)
-        with patch.object(reduce_mod, "get_default_model", return_value=fake):
+        with patch("gptme.llm.models.get_default_model", return_value=fake):
             assert _outcome(lambda: reduce_mod.limit_log(log)) == _outcome(
                 lambda: _exact_limit_log(log)
             )
@@ -77,7 +77,7 @@ def test_lone_surrogate_raises_like_exact_counting():
     """Master's len_tokens raises on lone surrogates; the bound must not hide that."""
     model = get_model("openai/gpt-4o")
     log = [Message("system", "sys"), Message("user", "bad \udcff byte")]
-    with patch.object(reduce_mod, "get_default_model", return_value=model):
+    with patch("gptme.llm.models.get_default_model", return_value=model):
         assert _outcome(lambda: reduce_mod.limit_log(log)) == _outcome(
             lambda: _exact_limit_log(log)
         )
@@ -92,7 +92,7 @@ def test_fitting_log_does_not_load_tokenizer(tmp_path):
         "from gptme.util import reduce\n"
         "m = get_model('openai/gpt-4o')\n"
         "log = [Message('system','hi'), Message('user','hello')]\n"
-        "with patch.object(reduce,'get_default_model',return_value=m):\n"
+        "with patch('gptme.llm.models.get_default_model', return_value=m):\n"
         "    out = reduce.limit_log(log)\n"
         "assert len(out) == 2\n"
         "assert 'tiktoken' not in sys.modules\n"

@@ -17,11 +17,9 @@ import time
 import webbrowser
 
 import click
-import requests
-import requests.exceptions
 from rich.console import Console
 
-from ..llm.llm_gptme import DEFAULT_SERVICE_URL, is_supabase_service_url
+from ..constants import DEFAULT_SERVICE_URL, is_supabase_service_url
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -99,6 +97,8 @@ def auth_login(url: str, auth_url: str | None, no_browser: bool):
 
     Works great for SSH sessions and headless environments.
     """
+    import requests  # lazy: ~40 ms, only needed once a flow actually starts
+
     from ..llm.llm_gptme import (
         DEFAULT_DEVICE_AUTH_URL,
     )
@@ -417,6 +417,8 @@ def auth_grok_subscription(no_browser: bool):
     import time
     import webbrowser
     from urllib.parse import parse_qs, urlencode, urlparse
+
+    import requests  # lazy: only needed for the PKCE flow
 
     console.print("\n[bold]Grok Subscription Authentication[/bold]\n")
     if _should_open_browser(no_browser):

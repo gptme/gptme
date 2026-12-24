@@ -2,7 +2,9 @@
 
 ACP (Agent Client Protocol) entry point for [gptme](https://github.com/gptme/gptme).
 
-This is a thin shim package that allows gptme to be listed in the [ACP agent registry](https://github.com/agentclientprotocol/registry) and launched via `uvx`, enabling agent discovery in editors like Zed and JetBrains.
+Configure an ACP client such as a terminal UI, editor, or script to launch
+`uvx gptme-acp`. The client sends prompts and receives streamed replies
+and tool updates over standard input and output.
 
 ## Usage
 
@@ -21,12 +23,8 @@ gptme-acp
 
 ## What this package does
 
-`gptme-acp` is a minimal wrapper that:
-
-1. Declares `gptme[acp]` as its dependency (pulls in gptme + the `agent-client-protocol` library)
-2. Exposes `gptme-acp` as its default executable — the ACP server that editors connect to
-
-The agent communicates with editors via JSON-RPC over stdio using the ACP protocol.
+The package installs `gptme[acp]` and exposes `gptme-acp` as its default
+executable. The agent communicates with the client using JSON-RPC over stdio.
 
 ## ACP Agent Registry
 
@@ -39,7 +37,7 @@ This package exists so gptme can be listed in the [ACP agent registry](https://g
 }
 ```
 
-The registry powers agent discovery in Zed, JetBrains, and other ACP-compatible editors. Without this package, the registry cannot launch gptme because:
+Clients that support the registry can discover the agent there. Without this package, the registry cannot launch gptme because:
 
 - `uvx gptme` runs the interactive CLI, not the ACP server
 - `uvx --from 'gptme[acp]' gptme-acp` requires `--from`, a shape the registry cannot express
@@ -47,7 +45,7 @@ The registry powers agent discovery in Zed, JetBrains, and other ACP-compatible 
 
 ## Configuration
 
-The ACP agent uses gptme's standard configuration (`~/.config/gptme/config.toml`). API keys are read from environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc.).
+The ACP agent uses gptme's standard configuration (`~/.config/gptme/config.toml`). If you use environment variables for API keys, make sure your client passes them to the agent.
 
 ## Documentation
 

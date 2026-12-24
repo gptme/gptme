@@ -10,6 +10,22 @@ export const isTauriEnvironment = () => {
   return window.__TAURI__ !== undefined || window.__TAURI_INTERNALS__ !== undefined;
 };
 
+// Detect macOS desktop Tauri, where the native titlebar uses Overlay style and
+// the top bar must reserve left inset for traffic lights and expose a drag region.
+export const isTauriMacOS = () => {
+  if (!isTauriEnvironment() || typeof navigator === 'undefined') return false;
+  // iPadOS 13+ WKWebView defaults to desktop mode ("MacIntel" / "Macintosh")
+  // with multi-touch support; exclude touch devices so iPad doesn't get a
+  // 76px traffic-light gutter.
+  if (typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1) {
+    return false;
+  }
+  const uaDataPlatform = (navigator as Navigator & { userAgentData?: { platform?: string } })
+    .userAgentData?.platform;
+  const platform = uaDataPlatform || navigator.platform || navigator.userAgent || '';
+  return /mac/i.test(platform) && !/iphone|ipad|ipod/i.test(platform);
+};
+
 // Invoke a Tauri IPC command. Tauri v2 exposes `invoke` on `window.__TAURI__.core`
 // when `withGlobalTauri` is true, and on `window.__TAURI_INTERNALS__` regardless.
 // Keeping this as a thin wrapper avoids adding `@tauri-apps/api` as a webui

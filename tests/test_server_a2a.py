@@ -1100,6 +1100,67 @@ def test_stale_tool_worker_does_not_start_continuation(v2_conv, monkeypatch):
     assert not session.generating
 
 
+def test_tool_worker_does_not_inherit_loaded_agent_files_set(v2_conv, monkeypatch):
+    """A tool approved from a pooled request thread must not share that thread's
+    agent-file dedup set (gptme/gptme#5982); the worker derives its own."""
+    import unittest.mock
+
+    from gptme.config import ChatConfig
+    from gptme.message import Message
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.server.session_step import start_tool_execution
+    from gptme.tools.base import ToolSpec, ToolUse
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+    session.step_seq = 1
+    session.interrupted = False
+    session.generating = False
+    seen: list[set[str] | None] = []
+
+    def execute(code, args, kwargs):
+        seen.append(_loaded_agent_files_var.get())
+        return Message("system", "tool output")
+
+    monkeypatch.setattr(
+        "gptme.tools.get_tool",
+        lambda name: ToolSpec(name="test_tool", desc="test", execute=execute),
+    )
+    monkeypatch.setattr("gptme.hooks.trigger_hook", lambda hook_type, data: [])
+    monkeypatch.setattr(
+        "gptme.server.session_step.prepare_execution_environment", lambda **kw: None
+    )
+    monkeypatch.setattr(
+        "gptme.server.session_step._start_step_thread", unittest.mock.Mock()
+    )
+
+    tool_exec = ToolExecution(
+        tool_id="tool-fresh", tooluse=ToolUse("test_tool", [], None)
+    )
+    session.pending_tools[tool_exec.tool_id] = tool_exec
+
+    leftover = {"/conversation-a/AGENTS.md"}
+    token = _loaded_agent_files_var.set(leftover)
+    try:
+        thread = start_tool_execution(
+            conversation_id,
+            session,
+            tool_exec.tool_id,
+            None,
+            "openai/mock-model",
+            ChatConfig(),
+        )
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    assert seen == [None]
+    assert leftover == {"/conversation-a/AGENTS.md"}
+
+
 def test_rerun_continuation_ignores_stale_executing_tool(v2_conv, monkeypatch):
     """A rerun must not lose its reply because a tool from the previous turn still runs.
 
@@ -1616,6 +1677,7 @@ def test_deferred_skip_snapshots_approvals_before_worker_can_claim(
     assert [t["tool_id"] for t in response.json["pending_tools"]] == ["keeper"]
 
 
+@pytest.mark.usefixtures("manual_approval")
 @pytest.mark.parametrize("skip_while_running", [False, True])
 def test_manual_rerun_after_interrupt_continues_once(
     v2_conv, client, monkeypatch, skip_while_running
@@ -1716,6 +1778,7 @@ def test_manual_rerun_after_interrupt_continues_once(
     assert not session.pending_tools
 
 
+@pytest.mark.usefixtures("manual_approval")
 @pytest.mark.slow
 def test_a2a_turn_leaving_approvals_does_not_block_webui_step(
     v2_conv, client, monkeypatch

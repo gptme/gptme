@@ -132,6 +132,47 @@ test.describe('Conversation Creation', () => {
     'server under test has the workspace-containment create regression (fixed by #3319)'
   );
 
+  test('two clients choosing the same words both save their first message', async ({ browser }) => {
+    const contexts = await Promise.all([browser.newContext(), browser.newContext()]);
+    try {
+      const pages = await Promise.all(contexts.map((context) => context.newPage()));
+      for (const page of pages) {
+        await page.addInitScript(() => {
+          localStorage.setItem('gptme-settings', JSON.stringify({ hasCompletedSetup: true }));
+          Math.random = () => 0;
+        });
+        await page.goto('/');
+        await page.waitForLoadState('networkidle');
+        await expect(page.getByTestId('chat-input')).toBeEnabled({ timeout: 20000 });
+      }
+      // Both clients have loaded their listings before either one creates.
+      const ids = await Promise.all(
+        pages.map(async (page, index) => {
+          const creation = page.waitForResponse(
+            (response) =>
+              response.request().method() === 'PUT' &&
+              /\/api\/v2\/conversations\/[^/]+$/.test(new URL(response.url()).pathname)
+          );
+          const input = page.getByTestId('chat-input');
+          await input.fill(`Same words client ${index}`);
+          await input.press('Enter');
+          const response = await creation;
+          expect(response.ok()).toBe(true);
+          const id = new URL(response.url()).pathname.split('/').pop()!;
+          await expect(page).toHaveURL((url) => url.pathname === `/chat/${id}`);
+          await expect(page.getByText(`Same words client ${index}`, { exact: true })).toBeVisible();
+          return id;
+        })
+      );
+      expect(ids[0]).not.toBe(ids[1]);
+      for (const id of ids) {
+        expect(id).toMatch(/^\d{4}-\d{2}-\d{2}-running-funny-cat-[a-f0-9]{32}$/);
+      }
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
+    }
+  });
+
   test('should create a new conversation when submitting a message', async ({ page }) => {
     await page.goto('/');
     await page.waitForLoadState('networkidle');
@@ -144,13 +185,26 @@ test.describe('Conversation Creation', () => {
     await expect(input).toBeVisible({ timeout: 10000 });
     await expect(input).toBeEnabled({ timeout: 20000 });
     await input.fill('Hello from the e2e test');
+    const creation = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'PUT' &&
+        /\/api\/v2\/conversations\/[^/]+$/.test(new URL(response.url()).pathname)
+    );
     await input.press('Enter');
 
     // Server-side creation must succeed and navigate to the new conversation.
     // Regression guard: the server once rejected every webui create with
     // "workspace escapes conversation logdir" because the webui sends an
     // explicit workspace ('.') with each create request.
-    await page.waitForURL(/\/chat\/chat-/, { timeout: 15000 });
+    const created = await creation;
+    expect(created.ok()).toBe(true);
+    const conversationId = new URL(created.url()).pathname.split('/').pop()!;
+    expect(conversationId).toMatch(
+      /^\d{4}-\d{2}-\d{2}-[a-z]+-[a-z]+-[a-z]+-[a-f0-9]{32}(?:-\d+)?$/
+    );
+    await expect(page).toHaveURL((url) => url.pathname === `/chat/${conversationId}`, {
+      timeout: 15000,
+    });
 
     // The submitted message should be rendered in the conversation.
     // exact: true is required — when the server under test can actually generate

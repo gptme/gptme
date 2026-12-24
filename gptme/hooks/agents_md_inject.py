@@ -55,6 +55,7 @@ from ..prompts.workspace import (
     _recorded_checkout_trust,
     _trusted_checkout,
     read_agent_file,
+    warn_if_large_instruction_file,
 )
 from ..util.context_dedup import _content_hash
 
@@ -108,7 +109,14 @@ def _derive_loaded_files_from_log(log: Log) -> set[str]:
                 msg.content,
                 re.DOTALL,
             ):
-                loaded.add(f"{_HASH_PREFIX}{_content_hash(block_match.group(1))}")
+                # Hash the file text only: injection hashes the raw content, so
+                # the heading it prepends must not enter the digest.
+                body = re.sub(
+                    r"\A\s*# Agent Instructions \([^\n]*\)\n\n",
+                    "",
+                    block_match.group(1),
+                )
+                loaded.add(f"{_HASH_PREFIX}{_content_hash(body)}")
             # Foreign agent workspaces already reported (notice emitted once).
             # Keyed by a hash of the resolved root, since the displayed path is
             # sanitized and may not round-trip.
@@ -440,7 +448,7 @@ def inject_agent_instruction_files(
         seen_candidates.add(resolved)
 
         try:
-            content = read_agent_file(agent_file, checkout=checkout)
+            content = read_agent_file(agent_file, checkout=checkout, warn_large=False)
         except (OSError, UnicodeError) as e:
             logger.warning(f"Could not read agent file {agent_file}: {e}")
             continue
@@ -488,6 +496,13 @@ def inject_agent_instruction_files(
         loaded.add(content_key)
         injected += 1
         bytes_injected += content_bytes
+
+        # Warn only for files that actually enter the context, and once: skipped
+        # files are not marked loaded and are re-read on every later event.
+        try:
+            warn_if_large_instruction_file(agent_file, agent_file.stat().st_size)
+        except OSError:
+            pass
 
         logger.info(f"Injecting agent instructions from {display_path}")
         yield Message(

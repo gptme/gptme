@@ -49,8 +49,8 @@ from .tools import (
     ToolSpec,
     ToolUse,
     execute_msg,
+    get_native_tools,
     get_tool_format,
-    get_tools,
     has_tool,
 )
 from .tools._url_safety import set_session_allow_hosts
@@ -559,7 +559,6 @@ def _run_chat_loop_inner(
     output_schema=None,
     stop_on_answer: bool = False,
 ):
-
     # After an exhausted interactive provider failure, skip drain/consume until
     # the user submits a normal (non-command) message. Slash commands must not
     # immediately retry parked work under a fresh budget.
@@ -1584,25 +1583,30 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
     )
 
 
-def _finalize_user_inquiry(inquiry: str, workspace: Path | None) -> Message | None:
-    """Build a user message from submitted prompt text, or None on interrupt."""
-    truncation_suffix = "\n\n[Message truncated due to length]"
+def _finalize_user_inquiry(
+    inquiry: str,
+    log: Log,
+    workspace: Path | None,
+    manager: LogManager | None,
+    hold: bool,
+) -> Message | IdleNotificationWake | None:
+    """Build a user message from submitted prompt text; None on EOF (exit)."""
+    suffix = "\n\n[Message truncated due to length]"
     if len(inquiry) > MAX_MESSAGE_LENGTH:
         logger.warning(
             f"Message truncated from {len(inquiry)} to {MAX_MESSAGE_LENGTH} chars"
         )
-        inquiry = (
-            inquiry[: MAX_MESSAGE_LENGTH - len(truncation_suffix)] + truncation_suffix
-        )
+        inquiry = inquiry[: MAX_MESSAGE_LENGTH - len(suffix)] + suffix
     msg = Message("user", inquiry, quiet=True)
-    # prompt_user() clears interruptible on return. Path inclusion can walk
-    # the filesystem, so Ctrl-C must cancel it instead of printing the
-    # Ctrl-D hint.
+    # Path inclusion walks the filesystem: Ctrl-C cancels this message, not the session
     set_interruptible()
     try:
         return include_paths(msg, workspace)
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         return None
+    except KeyboardInterrupt:  # re-prompt, with autowake blocked as at the prompt
+        _idle_autowake_blocked.set(True)
+        return _get_user_input(log, workspace, force_prompt=hold, manager=manager)
     finally:
         clear_interruptible()
 
@@ -1617,12 +1621,9 @@ def _get_user_input(
     """Get user input, returning None if user wants to exit."""
     clear_interruptible()  # Don't interrupt during user input
 
-    # Check if we should prompt for input or generate response directly
     if not force_prompt and not _should_prompt_for_input(log):
-        # Last message was from user (crash recovery, edited log, etc.)
-        # Don't ask for input, let the system generate a response
+        # Last message was from user (crash recovery, edited log): let it reply
         return None
-
     # print diff between now and last user message timestamp
     if get_config().get_env_bool("GPTME_SHOW_WORKED"):
         last_user_msg = next((m for m in reversed(log) if m.role == "user"), None)
@@ -1637,7 +1638,7 @@ def _get_user_input(
             return None
         if not isinstance(inquiry, str):
             return IdleNotificationWake()
-        return _finalize_user_inquiry(inquiry, workspace)
+        return _finalize_user_inquiry(inquiry, log, workspace, None, force_prompt)
 
     from .util.notification_ready import subscribe
     from .util.prompt import (
@@ -1669,7 +1670,7 @@ def _get_user_input(
         disarm_idle_prompt()
     # URL/tool confirmation shares PromptSession; it must run unarmed.
     assert isinstance(submitted, str)
-    return _finalize_user_inquiry(submitted, workspace)
+    return _finalize_user_inquiry(submitted, log, workspace, manager, force_prompt)
 
 
 def _reply_with_overflow_recovery(
@@ -1817,7 +1818,7 @@ def step(
 
         tools = None
         if tool_format == "tool":
-            tools = [t for t in get_tools() if t.is_runnable]
+            tools = get_native_tools()
 
         # generate response — `reply()` tags only the provider call, after
         # GENERATION_PRE hooks, so tool/hook failures still propagate.

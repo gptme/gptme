@@ -13,6 +13,7 @@ from pathlib import Path
 import tomlkit
 
 from ..config.user import _read_config_text
+from ..util import resolve_path
 from ..util.git_cmd import GIT_CMD
 
 try:
@@ -390,7 +391,18 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
             # Skip READMEs and already-counted files (overlapping dirs)
             if md_file.name.lower() == "readme.md":
                 continue
-            resolved = md_file.resolve()
+            try:
+                resolved = resolve_path(md_file)
+            except OSError:  # e.g. a looping symlink
+                # Key on the resolved parent so overlapping (even aliased) dirs
+                # count it once
+                key = resolve_path(md_file.parent) / md_file.name
+                if key in seen_files:
+                    continue
+                seen_files.add(key)
+                total += 1
+                parse_errors.append(md_file.name)
+                continue
             if resolved in seen_files:
                 continue
             seen_files.add(resolved)
@@ -418,7 +430,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
             if HAS_YAML:
                 try:
                     fm = yaml.safe_load(parts[1])
-                except yaml.YAMLError:
+                except (yaml.YAMLError, ValueError):
                     parse_errors.append(md_file.name)
                     continue
 

@@ -380,6 +380,89 @@ def _scan_line(line: str, open_quote: str | None = None) -> tuple[int, str | Non
     return depth, triple
 
 
+_RE_C_NOISE = re.compile(
+    r"\"(?:\\.|[^\"\\])*\""  # double-quoted string
+    r"|//.*"  # line comment
+    r"|/\*.*?\*/"  # single-line block comment
+)
+_RE_C_SINGLE_QUOTED = re.compile(r"'(?:\\.|[^'\\])*'")
+# Noise in a span of several lines. Strings stay on one line; a block comment may
+# cross lines, but only counts as one when it closes, so a lone `/*` is code.
+_RE_C_SPAN_NOISE = re.compile(
+    r"\"(?:\\.|[^\"\\\n])*\""  # double-quoted string
+    # One character between quotes, such as `'{'`. A Rust lifetime never closes
+    # with a quote, so this cannot eat code between two lifetimes.
+    r"|'(?:\\.|[^'\\\n])'"
+    # Single-quoted string. Not after `&` or `<`, where Rust writes lifetimes, and
+    # never across a brace, so two other lifetimes cannot swallow one.
+    r"|(?<![&<])'(?:\\.|[^'\\\n{}])*'"
+    r"|`(?:\\.|[^`\\\n])*`"  # single-line template literal
+    r"|//.*"  # line comment
+    r"|/\*.*?\*/"  # single-line block comment
+    # Multi-line block comment. The opener must start its line or follow one of
+    # `{;(),=` (spaces optional between). After an operator (`+ & | ? : } ] ! < > ^ % ~`),
+    # a number, or `return`/`else` it needs at least one space or tab before it, because
+    # those same characters end shell words: `${dir}/*`, `~/*` and `tmp1/*` are globs,
+    # while `x = a + /*` is a comment. Shell globs such as `dir/*` or `ls /*` do not
+    # start one, even when a later line holds a `*/` glob. Lexically a shell word and
+    # a C identifier look alike, so a comment after an identifier (`int x /*`) and an
+    # argument after a number (`du -d 1 /*`) are the price of that guard.
+    r"|(?:(?<![^\n{;(),=])[ \t]*"
+    r"|(?:(?<=[+&|?:}\]!<>^%~0-9])|(?<=\breturn)|(?<=\belse))[ \t]+)"
+    r"/\*(?s:.*?)\*/"
+)
+
+
+def _strip_c_noise(line: str, *, single_quotes: bool = False) -> str:
+    """Drop strings and comments from *line*, read as C-style code.
+
+    Single-quoted spans are dropped only on request, and only when the line has
+    an even number of unescaped ``'``: a JS string such as ``'done)'`` pairs up,
+    but Rust lifetimes (``fn f<'a>(&'a self)``) pair up too and would eat a ``(``
+    while keeping its ``)``. Brace-only callers therefore leave them alone.
+    """
+    text = _RE_C_NOISE.sub("", line)
+    if single_quotes and len(re.findall(r"(?<!\\)'", text)) % 2 == 0:
+        text = _RE_C_SINGLE_QUOTED.sub("", text)
+    return text
+
+
+def _c_bracket_delta(line: str) -> int:
+    """Net bracket depth change of *line* read as C-style code.
+
+    Strings and comments are dropped first (single-quoted spans too), so a ``}``
+    inside a comment or a ``//`` inside ``"https://"`` neither counts nor cuts
+    the line. Unlike :func:`_scan_line` this never carries state across lines;
+    it only sizes the clause that follows a ``}`` (``} else if (``).
+    """
+    text = _strip_c_noise(line, single_quotes=True)
+    return sum(text.count(c) for c in "([{") - sum(text.count(c) for c in ")]}")
+
+
+def _code_lines(lines: list[str]) -> list[str]:
+    """*lines* without strings and comments, one entry per input line."""
+    return _RE_C_SPAN_NOISE.sub(
+        lambda m: "\n" * m.group().count("\n"), "\n".join(lines)
+    ).split("\n")
+
+
+def _opens_c_brace(code: str) -> bool:
+    """True when the line of code leaves a ``{`` open."""
+    return code.count("{") > code.count("}")
+
+
+def _closes_header_brace(code: list[str]) -> bool:
+    """True when *code* (header through the current line) net-closes the header's ``{``.
+
+    Counts braces only, over the whole span, so an inner block's ``}`` leaves the
+    header's own brace open. Parentheses and quote pairing are what the
+    Python-oriented scan gets wrong, and a bare ``)`` line (a Rust
+    ``) -> &'a str`` header continuation) closes no brace.
+    """
+    text = "\n".join(code)
+    return "}" in code[-1] and text.count("{") <= text.count("}")
+
+
 def _resolve_block_end(file_lines: list[str], start: int) -> int:
     """Return the 1-indexed last line of the syntactic block starting at *start*.
 
@@ -414,9 +497,21 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
     header_indent = len(header) - len(header.lstrip())
     python_compound = bool(_RE_PYTHON_COMPOUND_HEADER.match(header.lstrip()))
     bracket_depth, open_quote = _scan_line(header)
+    # Raw text first: a `//` inside a single-quoted string would cut the stripped one.
+    header_opens_brace = header.rstrip().endswith("{") or _strip_c_noise(
+        header
+    ).rstrip().endswith("{")
 
+    # Stripped to the end of the file so that a comment's closing `*/` is seen.
+    code = _code_lines(file_lines[start - 1 :])
     end = start
     i = start  # file_lines[start] is the line AFTER the header (0-indexed)
+    # Set once the bracket scan reached depth 0 on a line that genuinely closes
+    # more brackets than it opens (so `};` and `stmt; }` count): that brace is the
+    # header's own, so a later same-indent `}` belongs to an enclosing scope (e.g.
+    # an unindented C++ namespace body). A `}` inside a comment, or a balanced
+    # `{ ... }` the Python-oriented scan miscounted, does not count.
+    scan_closed_header = False
     while i < total:
         line = file_lines[i]
         if bracket_depth > 0 or open_quote is not None:
@@ -424,6 +519,15 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # verbatim, indentation carries no meaning here.
             delta, open_quote = _scan_line(line, open_quote)
             bracket_depth += delta
+            # A later clause's `{` may follow a multi-line condition.
+            if _opens_c_brace(code[i - start + 1]):
+                scan_closed_header = False
+            if (
+                bracket_depth <= 0
+                and open_quote is None
+                and _closes_header_brace(code[: i - start + 2])
+            ):
+                scan_closed_header = True
             end = i + 1
             i += 1
             continue
@@ -448,6 +552,26 @@ def _resolve_block_end(file_lines: list[str], start: int) -> int:
             # Continuation headers can span lines just like the initial header.
             # Carry their lexical state into the same scan/EOF guard above.
             bracket_depth, open_quote = _scan_line(line)
+            # A clause that opens its own brace gets its own closing `}`. A
+            # brace-less one does not: a later `}` belongs to an enclosing scope.
+            if _opens_c_brace(code[i - start + 1]):
+                scan_closed_header = False
+            i += 1
+        elif (
+            not scan_closed_header
+            and indent == header_indent
+            and header_opens_brace
+            and line.lstrip().startswith("}")
+        ):
+            # The closing brace of a brace header whose bracket count the
+            # Python-oriented scan got wrong, e.g. Rust lifetimes or a `}` in
+            # a `//` comment (gptme#6160). Leaving it out strands an orphan `}`.
+            end = i + 1
+            # `} else {` / `} else if (` opens the next clause: scan what follows
+            # the `}` so its body (and any multi-line header) is consumed too. A
+            # bare `}` closes the header's brace; an `else` may still follow.
+            bracket_depth, open_quote = _c_bracket_delta(line.lstrip()[1:]), None
+            scan_closed_header = bracket_depth <= 0
             i += 1
         else:
             break  # same or lower indent, not a continuation clause: block is complete

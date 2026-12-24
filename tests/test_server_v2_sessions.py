@@ -75,6 +75,29 @@ class TestSteerValidation:
         )
         assert response.status_code == 400
 
+    def test_lone_surrogate_content_is_400_not_500(self, conv, client: FlaskClient):
+        """A JSON escape like "\\udcff" decodes to a lone surrogate.
+
+        Such content cannot be written as UTF-8, so queue_prompt rejects it. The
+        endpoint must answer 400 instead of surfacing an unhandled 500, and
+        nothing may reach the durable steer queue.
+        """
+        from gptme.dirs import get_logs_dir
+        from gptme.prompt_queue import drain_steer_prompts
+
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        session.generating = True
+        session.generating_branch = "main"
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/steer",
+            data=json.dumps({"content": "change course \udcff"}),
+            content_type="application/json",
+        )
+        assert response.status_code == 400
+        assert "UTF-8" in response.get_json()["error"]
+        assert drain_steer_prompts(get_logs_dir() / conv["conversation_id"]) == []
+
     def test_new_message_keeps_undelivered_steer_first(self, conv, client: FlaskClient):
         from gptme.dirs import get_logs_dir
         from gptme.prompt_queue import queue_prompt
@@ -664,8 +687,9 @@ class TestStepEndpoint:
             ) as mock_ws_config,
         ):
             from gptme.config import ChatConfig
+            from gptme.dirs import get_logs_dir
 
-            cfg = ChatConfig()
+            cfg = ChatConfig(_logdir=get_logs_dir() / conv["conversation_id"])
             cfg.model = None
             mock_config.return_value = cfg
             mock_ws_config.return_value = MagicMock(
@@ -2255,8 +2279,11 @@ class TestToolConfirmEndpoint:
         lock.__enter__.side_effect = lambda: setattr(lock, "held", True)
         lock.__exit__.side_effect = lambda *_: setattr(lock, "held", False)
         from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
 
-        cfg = ChatConfig(model="fresh/model")
+        cfg = ChatConfig(
+            model="fresh/model", _logdir=get_logs_dir() / conv["conversation_id"]
+        )
 
         def load_config(*_args, **_kwargs):
             lock.config_loaded_while_held = lock.held
@@ -3308,6 +3335,25 @@ class TestRerunEndpoint:
         finally:
             session.generating = False
 
+    def test_rerun_unknown_saved_tool_is_400(self, conv, client: FlaskClient):
+        """A saved chat.tools entry naming an unknown tool is a 400, not a 500."""
+        from gptme.config import ChatConfig
+        from gptme.dirs import get_logs_dir
+
+        logdir = get_logs_dir() / conv["conversation_id"]
+        chat_config = ChatConfig.load_or_create(logdir)
+        chat_config.tools = ["nosuch"]
+        chat_config.save()
+
+        response = client.post(
+            f"/api/v2/conversations/{conv['conversation_id']}/rerun",
+            json={"session_id": conv["session_id"]},
+        )
+        assert response.status_code == 400
+        data = response.get_json()
+        assert data is not None
+        assert "'nosuch' not found" in data["error"]
+
     def test_rerun_no_assistant_message(self, conv, client: FlaskClient):
         """Rerun with no assistant message returns 400."""
         # The conversation was just created with only a system message
@@ -3344,6 +3390,7 @@ class TestRerunEndpoint:
         assert data is not None
         assert "no tool uses" in data["error"].lower()
 
+    @pytest.mark.usefixtures("manual_approval")
     def test_rerun_with_tool_uses(self, conv, client: FlaskClient):
         """Rerun with assistant message containing tool uses creates pending tools."""
         conversation_id = conv["conversation_id"]
@@ -3389,6 +3436,7 @@ class TestRerunEndpoint:
         finally:
             session.pending_tools.clear()
 
+    @pytest.mark.usefixtures("manual_approval")
     def test_rerun_initializes_tools_before_taking_locks(
         self, conv: dict[str, str], client: FlaskClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -3455,7 +3503,12 @@ class TestRerunEndpoint:
         manager.write()
         workspace = logdir / "workspace"
         workspace.mkdir(exist_ok=True)
-        ChatConfig(_logdir=logdir, workspace=workspace, name="First name").save()
+        ChatConfig(
+            _logdir=logdir,
+            workspace=workspace,
+            name="First name",
+            tool_format="markdown",
+        ).save()
 
         session = SessionManager.create_session(conversation_id)
         parser = MagicMock(return_value=iter(()))
@@ -3495,7 +3548,9 @@ class TestRerunEndpoint:
             assert response.get_json() == {
                 "error": "No tool uses found in the last assistant message"
             }
-            parser.assert_called_once_with(assistant_text, tool_format_override=None)
+            parser.assert_called_once_with(
+                assistant_text, tool_format_override="markdown"
+            )
 
     def test_rerun_previews_project_mcp_server(
         self, conv, client: FlaskClient, tmp_path: Path
@@ -3531,6 +3586,7 @@ class TestRerunEndpoint:
         finally:
             session.pending_tools.clear()
 
+    @pytest.mark.usefixtures("manual_approval")
     def test_rerun_replaces_pending_approvals(self, conv, client: FlaskClient):
         """A second rerun must not leave approvals from two turns live."""
         conversation_id = conv["conversation_id"]
@@ -4473,6 +4529,67 @@ def test_classify_generation_error_payment(raw):
     classified = classify_generation_error(raw)
     assert classified.startswith("Payment required")
     assert raw not in classified
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Your free daily allowance is used up. It resets at midnight UTC. To keep "
+        "going now, subscribe or add credits at https://gptme.ai/account/credits",
+        "Daily credit limit reached (500 credits). Your limit resets at midnight UTC.",
+        "Daily allowance used, resets at midnight UTC",
+        "Payment required: card declined",  # gptme/gptme#6854: a word beyond the status
+    ],
+)
+def test_classify_generation_error_keeps_the_payment_reason(reason):
+    from gptme.server.session_step import classify_generation_error
+
+    assert (
+        classify_generation_error(f"Error code: 402 - {reason}")
+        == f"Payment required — {reason}"
+    )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Error code: 402 - [{'message': 'Insufficient credits.'}]",
+        "Error code: 402 - upstream said {'code': 402}",
+        "Error code: 402 - Refused\nTraceback (most recent call last):",
+        "Error code: 402 - ",
+        "Error code: 402 - Payment Required",
+        "HTTP status: 402: Payment Required.",
+        "Error code: 402 - 402 Payment Required",
+        "HTTP status: 402 - 402 Payment Required.",
+        # gptme/gptme#6854: any rendering made only of status words.
+        "Error code: 402 - HTTP 402 Payment Required",
+        "Error code: 402 - Payment Required (402)",
+        "Error code: 402 - 402 Payment Required error",
+        "Error code: 402 - Status code 402: payment required",
+        # Versioned status lines tokenize the protocol as digits
+        # (``HTTP/1.1`` → http, 1, 1).
+        "Error code: 402 - HTTP/1.1 402 Payment Required",
+        "Error code: 402 - HTTP/2 402 Payment Required",
+        # SDKs render a non-JSON gateway body verbatim after the label.
+        "Error code: 402 - <html><head><title>402 Payment Required</title></head>"
+        "<body>Payment Required</body></html>",
+        "Error code: 402 - Refused <!-- upstream -->",
+        # A bare provider code or a null body is not a reason a user can act on.
+        "Error code: 402 - insufficient_credits",
+        "Error code: 402 - payment_required",
+        "HTTP status: 402: no_subscription.",
+        "Error code: 402 - None",
+        "Error code: 402 - null",
+        "Error code: 402 - " + "x" * 401,
+    ],
+)
+def test_classify_generation_error_drops_payment_dumps(raw):
+    from gptme.server.session_step import classify_generation_error
+
+    assert classify_generation_error(raw) == (
+        "Payment required — the model account has no credits left. "
+        "Add credits or switch models, then retry."
+    )
 
 
 @pytest.mark.parametrize(

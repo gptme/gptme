@@ -62,6 +62,7 @@ _LAZY_COMMANDS: dict[str, tuple[str, str]] = {
     "chats": (".cmd_chats", "chats"),
     "computer": (".cmd_computer", "computer"),
     "explain": (".cmd_explain", "explain"),
+    "guard": (".cmd_guard", "guard"),
     "hooks": (".cmd_hooks", "hooks"),
     "mcp": (".cmd_mcp", "mcp"),
     "memory": (".cmd_memory", "memory"),
@@ -90,6 +91,7 @@ _LAZY_HELP: dict[str, str] = {
     "computer": "Computer-use tooling: audit, diagnostics.",
     "dataset": "Build fine-tuning datasets from gptme session trajectories.",
     "explain": "Explain a gptme concept, offline.",
+    "guard": "Pre-execution command guards.",
     "hooks": "Integrate gptme lessons with Claude Code via hooks.",
     "mcp": "Commands for managing MCP servers.",
     "memory": "Cross-harness memory store: CC-compatible entries, layered roots.",
@@ -167,6 +169,13 @@ class LazyGroup(click.Group):
             from ..config.user import InvalidConfigError
 
             if isinstance(e, InvalidConfigError):
+                raise click.ClickException(str(e)) from e
+            # A TOOL_ALLOWLIST (env or [env]) naming an unknown tool makes
+            # init_tools() raise; gptme reports it as a usage error, so do the
+            # same here rather than printing a traceback.
+            from ..tools import UnknownToolError
+
+            if isinstance(e, UnknownToolError):
                 raise click.ClickException(str(e)) from e
             raise
 
@@ -1162,7 +1171,12 @@ def context_files(config: str | None):
     cfg = tomllib.loads(_read_config_text(toml_path))
 
     workspace = toml_path.parent.resolve()
-    project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)
+    try:
+        project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)
+    except ValueError as e:
+        # A wrong-typed value (e.g. [rag] enabled = "false") is a config
+        # error, not a crash: name the file and exit cleanly.
+        raise click.ClickException(f"{toml_path}: {e}") from e
     files = project.files or []
     if not files:
         click.echo("No prompt files configured in gptme.toml.", err=True)

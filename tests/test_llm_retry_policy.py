@@ -9,6 +9,7 @@ short to outlast a brief upstream rate-limit.
 from email.utils import format_datetime
 
 import httpx
+import httpx2
 import pytest
 
 from gptme.llm.retry_policy import (
@@ -34,10 +35,10 @@ def _status_error_with_retry_after(value: str | None):
     from openai import RateLimitError
 
     headers = {"Retry-After": value} if value is not None else {}
-    response = httpx.Response(
+    response = httpx2.Response(
         429,
         headers=headers,
-        request=httpx.Request("POST", "https://example.test/v1/chat/completions"),
+        request=httpx2.Request("POST", "https://example.test/v1/chat/completions"),
     )
     return RateLimitError("rate limited", response=response, body=None)
 
@@ -165,7 +166,6 @@ def test_openai_compat_providers_disable_sdk_retries(
 
 
 def test_streaming_provider_error_records_whether_output_was_emitted(monkeypatch):
-    import httpx
 
     from gptme.llm import did_llm_reply_emit_visible_output, reply
     from gptme.message import Message
@@ -215,7 +215,6 @@ def test_streaming_provider_error_records_whether_output_was_emitted(monkeypatch
 
 
 def test_headless_stream_error_does_not_mark_buffered_output_visible(monkeypatch):
-    import httpx
 
     from gptme.llm import did_llm_reply_emit_visible_output, reply
     from gptme.message import Message
@@ -252,7 +251,6 @@ def test_is_provider_error_requires_reply_origin_tag():
     """Untagged SDK/httpx errors (tools, hooks) do not recover; tagged ones do."""
     from unittest.mock import MagicMock
 
-    import httpx
     from openai import RateLimitError
 
     from gptme.llm import is_provider_error, mark_llm_reply_origin
@@ -290,7 +288,6 @@ def test_is_provider_error_requires_reply_origin_tag():
 
 def test_reply_does_not_tag_generation_pre_hook_errors(monkeypatch):
     """httpx from GENERATION_PRE must not look like a recoverable LLM failure."""
-    import httpx
 
     from gptme.llm import is_provider_error, reply
     from gptme.message import Message
@@ -308,7 +305,6 @@ def test_reply_does_not_tag_generation_pre_hook_errors(monkeypatch):
 @pytest.mark.slow
 def test_reply_tags_provider_call_errors(monkeypatch):
     """httpx/SDK errors from the provider call after hooks are recoverable."""
-    import httpx
 
     from gptme.llm import is_provider_error, reply
     from gptme.message import Message
@@ -383,3 +379,37 @@ def test_anthropic_clients_have_sdk_retries_disabled():
     source = inspect.getsource(llm_anthropic)
     assert "max_retries=SDK_MAX_RETRIES" in source
     assert "max_retries=5" not in source
+
+
+def test_is_quota_exhausted_reads_requests_response_body():
+    """openai-subscription errors carry the body on the response (gptme/gptme#5907)."""
+    import requests
+
+    from gptme.llm.retry_policy import is_quota_exhausted
+
+    def http_error(text: str) -> requests.HTTPError:
+        resp = requests.Response()
+        resp.status_code = 429
+        resp._content = text.encode()
+        return requests.HTTPError("Codex API error 429", response=resp)
+
+    assert is_quota_exhausted(
+        http_error('{"error": {"type": "usage_limit_reached", "resets_in_seconds": 1}}')
+    )
+    assert not is_quota_exhausted(
+        http_error('{"error": {"type": "rate_limit_exceeded"}}')
+    )
+    assert not is_quota_exhausted(http_error("usage_limit_reached"))  # not JSON
+    # Unhashable fields must not raise while classifying a provider failure.
+    assert not is_quota_exhausted(http_error('{"error": {"type": ["x"], "code": {}}}'))
+
+
+def test_is_quota_exhausted_tolerates_unread_httpx_stream():
+    """An unread streamed httpx body raises ResponseNotRead; that is not quota."""
+    request = httpx.Request("POST", "https://example.invalid")
+    response = httpx.Response(429, request=request, stream=httpx.ByteStream(b"{}"))
+    error = httpx.HTTPStatusError("429", request=request, response=response)
+
+    from gptme.llm.retry_policy import is_quota_exhausted
+
+    assert not is_quota_exhausted(error)

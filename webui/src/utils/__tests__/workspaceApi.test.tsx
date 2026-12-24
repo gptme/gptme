@@ -2,7 +2,13 @@ import { renderHook } from '@testing-library/react';
 import { useWorkspaceApi } from '../workspaceApi';
 
 const mockApi = { baseUrl: 'https://server.invalid/prefix', authHeader: 'Bearer test-token' };
-jest.mock('@/contexts/ApiContext', () => ({ useApi: () => ({ api: mockApi }) }));
+const otherApi = { baseUrl: 'https://other.invalid', authHeader: 'Bearer other-token' };
+jest.mock('@/contexts/ApiContext', () => ({
+  useApi: () => ({
+    api: mockApi,
+    getClient: (serverId?: string) => (serverId === 'other' ? otherApi : mockApi),
+  }),
+}));
 
 const originalFetch = global.fetch;
 const mockFetch = jest.fn();
@@ -61,4 +67,18 @@ it('keeps self-contained attachment GLB previews on the authenticated blob path'
   } finally {
     URL.createObjectURL = originalCreate;
   }
+});
+
+it('previews and downloads from the server that owns the conversation', async () => {
+  mockFetch.mockResolvedValue({
+    ok: true,
+    headers: new Headers({ 'Content-Type': 'application/json' }),
+    json: async () => ({ type: 'text', content: 'hi' }),
+  });
+  const { result } = renderHook(() => useWorkspaceApi('other'));
+  await result.current.previewFile('conversation', 'a.txt');
+  expect(mockFetch).toHaveBeenCalledWith(
+    'https://other.invalid/api/v2/conversations/conversation/workspace/a.txt/preview',
+    { headers: { Authorization: 'Bearer other-token' }, signal: undefined }
+  );
 });

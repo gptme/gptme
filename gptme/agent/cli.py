@@ -364,9 +364,10 @@ def create_cmd(
     click.echo()
     click.echo("Next steps:")
     click.echo(f"  1. cd {workspace}")
-    click.echo("  2. Review and customize gptme.toml")
-    click.echo("  3. gptme-agent install    # Install services")
-    click.echo("  4. gptme-agent status     # Check status")
+    click.echo("  2. gptme-onboard          # Choose a model provider (once)")
+    click.echo('  3. gptme "hello"          # First conversation')
+    click.echo("  4. gptme-agent install    # Run it on a schedule")
+    click.echo("  5. gptme-agent status     # Check status")
 
 
 @main.command("install")

@@ -1,4 +1,4 @@
-"""Completion reports must survive native complete's empty parameter schema."""
+"""Completion reports must survive native complete calls."""
 
 import json
 from pathlib import Path
@@ -41,6 +41,42 @@ def read_result(
     assert result.status == "success"
     assert isinstance(result.result, str)
     return result.result.split("\n\nFull log:")[0]
+
+
+def test_complete_declares_the_parameter_the_parent_reads() -> None:
+    from gptme.tools.complete import tool
+
+    assert [(p.name, p.required) for p in tool.parameters] == [("result", False)]
+
+
+def test_native_complete_result_reaches_parent(tmp_path: Path) -> None:
+    report = "37 lines.\nNo trailing newline."
+    call = f"@complete(call_complete): {json.dumps({'result': report})}"
+    messages = [
+        Message("assistant", "Earlier prose."),
+        Message("assistant", "<think>Count is 37.</think>\n\n" + call),
+    ]
+    assert read_result(tmp_path, messages) == report
+
+
+@pytest.mark.parametrize("value", [{"answer": 42}, '{"answer": 42}'])
+def test_native_complete_result_with_output_schema(tmp_path: Path, value) -> None:
+    call = f"@complete(call_complete): {json.dumps({'result': value})}"
+    result = read_result(
+        tmp_path, [Message("assistant", call)], output_schema={"type": "object"}
+    )
+    assert json.loads(result) == {"answer": 42}
+
+
+@pytest.mark.parametrize("value", ["", "  ", None])
+def test_native_complete_blank_result_falls_back_to_prose(
+    tmp_path: Path, value
+) -> None:
+    call = f"@complete(call_complete): {json.dumps({'result': value})}"
+    assert (
+        read_result(tmp_path, [Message("assistant", "The report.\n\n" + call)])
+        == "The report."
+    )
 
 
 @pytest.mark.parametrize("same_message", [False, True])

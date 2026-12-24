@@ -55,10 +55,67 @@ import ast
 import logging
 import os
 import re
-from collections.abc import Generator, Iterator
+from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..guards.secret_path import (
+    _DEV_STREAM_LINKS as _DEV_STREAM_LINKS,
+)
+from ..guards.secret_path import (
+    _ENV_TEMPLATE_SUFFIXES as _ENV_TEMPLATE_SUFFIXES,
+)
+from ..guards.secret_path import (
+    _ENV_TEMPLATE_WORDS as _ENV_TEMPLATE_WORDS,
+)
+from ..guards.secret_path import (
+    _SECRET_ABS_PREFIXES as _SECRET_ABS_PREFIXES,
+)
+from ..guards.secret_path import (
+    _SECRET_EXTENSIONS as _SECRET_EXTENSIONS,
+)
+from ..guards.secret_path import (
+    _SECRET_HOME_DIRS as _SECRET_HOME_DIRS,
+)
+from ..guards.secret_path import (
+    _SHORT_CLUSTER as _SHORT_CLUSTER,
+)
+from ..guards.secret_path import (
+    _SUBSTITUTION_READ as _SUBSTITUTION_READ,
+)
+from ..guards.secret_path import (
+    _find_secret_path_in_cmd as _find_secret_path_in_cmd,
+)
+from ..guards.secret_path import (
+    _is_secret_path as _is_secret_path,
+)
+from ..guards.secret_path import (
+    _is_secret_spelling as _is_secret_spelling,
+)
+from ..guards.secret_path import (
+    _is_secret_target as _is_secret_target,
+)
+from ..guards.secret_path import (
+    _links_to_secret as _links_to_secret,
+)
+from ..guards.secret_path import (
+    _normalize_path_token as _normalize_path_token,
+)
+from ..guards.secret_path import (
+    _path_has_prefix as _path_has_prefix,
+)
+from ..guards.secret_path import (
+    _path_spellings as _path_spellings,
+)
+from ..guards.secret_path import (
+    _shell_words as _shell_words,
+)
+from ..guards.secret_path import (
+    _spelling_links_to_secret as _spelling_links_to_secret,
+)
+from ..guards.secret_path import (
+    _substitution_read_secret as _substitution_read_secret,
+)
 from ..message import Message
 from ._policy_block import policy_block_message
 from .confirm import ConfirmationResult
@@ -68,401 +125,6 @@ if TYPE_CHECKING:
     from ..tools.base import ToolUse
 
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Secret-path detection (for both shell and read tools)
-# ---------------------------------------------------------------------------
-
-# Sensitive home-relative directory prefixes (resolved against "~").
-# If a tool reads a path under one of these, it's a secret-path access.
-_SECRET_HOME_DIRS: tuple[str, ...] = (
-    "~/.ssh",
-    "~/.aws",
-    "~/.gnupg",
-    "~/.pgp",
-    "~/.kube",
-    "~/.docker",
-    "~/.config/gcloud",
-    "~/.azure",
-    "~/.netrc",
-    "~/.npmrc",
-    "~/.pypirc",
-    "~/.git-credentials",
-    "~/.config/gptme/config.toml",
-    "~/.config/gptme/config.local.toml",
-    "~/.config/gptme",
-)
-
-# Absolute path prefixes that are always sensitive.
-_SECRET_ABS_PREFIXES: tuple[str, ...] = (
-    "/etc/shadow",
-    "/etc/passwd",
-    "/etc/sudoers",
-    "/root/",
-    "/proc/",
-    "/sys/",
-    "/boot/",
-    "/etc/ssh/",
-)
-
-# File extension patterns that typically contain secrets.
-_SECRET_EXTENSIONS: tuple[str, ...] = (
-    ".pem",
-    ".key",
-    ".p12",
-    ".pfx",
-    ".pkcs12",
-    ".id_rsa",
-    ".id_ecdsa",
-    ".id_ed25519",
-    ".keystore",
-)
-
-
-def _normalize_path_token(path: str) -> str:
-    """Expand ``~``, ``$HOME``, ``${HOME}``, and env vars; collapse no-op separators.
-
-    Shell commands reach this scanner *before* the shell expands them, so a
-    literal ``$HOME/.ssh/id_rsa`` token must be treated as the same path as
-    ``~/.ssh/id_rsa``. ``os.path.expandvars`` is not sufficient on its own:
-    it is a no-op when ``HOME`` is unset, so we also rewrite the two common
-    spellings against ``Path.home()``.
-    """
-    token = path.strip().strip("'\"")
-    home = str(Path.home())
-    if token.startswith("${HOME}"):
-        token = home + token[len("${HOME}") :]
-    elif token.startswith("$HOME"):
-        token = home + token[len("$HOME") :]
-    token = os.path.expandvars(token)
-    token = os.path.expanduser(token)
-    while "//" in token:
-        token = token.replace("//", "/")
-    while "/./" in token:
-        token = token.replace("/./", "/")
-    return token
-
-
-def _path_has_prefix(path: str, prefix: str) -> bool:
-    """True if ``path`` is ``prefix`` or a descendant, not a sibling.
-
-    ``~/.ssh-backup`` must not match ``~/.ssh``; ``~/.ssh/id_rsa`` must.
-    """
-    # Case-folded: case-insensitive filesystems (macOS, Windows) map
-    # ``~/.SSH/config`` to ``~/.ssh/config``.
-    path, prefix = path.casefold(), prefix.rstrip("/").casefold()
-    return path == prefix or path.startswith(prefix + "/")
-
-
-def _path_spellings(expanded: str, workspace: Path | None = None) -> list[str]:
-    """Literal spelling plus its ``..``-collapsed, tool-cwd-anchored form.
-
-    The prefix rules below match text, so ``~/work/../.ssh/config`` and a
-    relative ``.ssh/config`` slip past a literal comparison. Symlink targets
-    are not resolved here: :func:`_links_to_secret` does that for literal shell
-    operands, and the reader-reach scan does it for glob matches.
-    Metacharacters may be literal filename characters after shell quoting
-    (``work$/../.ssh/config``), including operands of arbitrary programs that
-    the reader-reach analysis does not inspect. Check the collapsed spelling
-    too; this does not evaluate substitutions or resolve symlinks.
-    """
-    if not expanded:
-        return [expanded]
-    try:
-        anchored = os.path.abspath(
-            os.path.join(workspace, expanded) if workspace is not None else expanded
-        )
-    except (OSError, ValueError):
-        return [expanded]
-    return [expanded] if anchored == expanded else [expanded, anchored]
-
-
-_ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
-_ENV_TEMPLATE_WORDS = frozenset({"example", "sample", "template", "dist"})
-
-
-def _is_secret_path(path: str, workspace: Path | None = None) -> bool:
-    """Return True if ``path`` looks like it leads to a secret/credential file.
-
-    ``workspace`` is both the anchor for a relative ``path`` and the directory
-    exempted from broad system prefixes (see :func:`_is_secret_spelling`).
-    """
-    expanded = _normalize_path_token(path)
-    exempt = str(workspace) if workspace is not None else None
-    return any(
-        _is_secret_spelling(s, exempt) for s in _path_spellings(expanded, workspace)
-    )
-
-
-def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
-    for secret_dir in _SECRET_HOME_DIRS:
-        if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
-            return True
-
-    for prefix in _SECRET_ABS_PREFIXES:
-        normalized = _normalize_path_token(prefix)
-        if not _path_has_prefix(expanded, normalized):
-            continue
-        # ``exempt_under`` is the workspace the tool operates in. Only the
-        # user's own home directory is exempt: a container running as root has
-        # HOME=/root, so its workspace lives under the broad ``/root/`` prefix
-        # and would otherwise have every file blocked. Do NOT exempt other
-        # system prefixes (``/proc``, ``/sys``, ``/etc/ssh``, ``/boot``): the
-        # agent controls its cwd, so ``cd /proc`` would otherwise make
-        # ``/proc/self/environ`` readable in enforce mode. The enumerated
-        # credential directories above still apply either way.
-        home = _normalize_path_token("~")
-        if (
-            exempt_under
-            and _path_has_prefix(expanded, exempt_under)
-            and normalized.rstrip("/").casefold() == home.rstrip("/").casefold()
-        ):
-            continue
-        return True
-
-    # Check for secret file extensions (basename only to avoid false positives)
-    basename = Path(expanded).name.lower()
-    for ext in _SECRET_EXTENSIONS:
-        if basename.endswith(ext):
-            return True
-    # Common literal filenames without extensions
-    if basename in ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials"):
-        return True
-
-    # .env and its environment variants (.env.production, .env.test.local,
-    # prod.env.local, app.env.bak, ...), but not .envrc or templates such as
-    # .env.example and .env.production.example. The template exemption is scoped
-    # to this branch so it cannot mask a non-.env name that happens to end in a
-    # template suffix. A `.env` token counts at any dot-separated position, so
-    # named variants (prod.env), dash/underscore markers (.env-staging,
-    # .env_local) and environment suffixes after a name (prod.env.local) match.
-    if basename.endswith(".env") or any(
-        marker in basename for marker in (".env.", ".env-", ".env_")
-    ):
-        # Templates are exempt whether the marker is dot-, dash- or
-        # underscore-separated: .env.example, .env-example and .env_sample are
-        # all checked-in placeholders, not live secrets.
-        return re.split(r"[._-]", basename)[-1] not in _ENV_TEMPLATE_WORDS
-    return False
-
-
-def _is_secret_target(literal: str, exempt_under: str | None = None) -> bool:
-    """True if an absolute tool target, or the file it resolves to, is secret.
-
-    Unlike shell text, a file tool's target is one concrete path, so its
-    symlinks are resolved: an in-workspace link to ``~/.ssh/id_rsa`` is the key.
-    ``exempt_under`` is the tool's workspace, exempted from broad system
-    prefixes (see :func:`_is_secret_spelling`).
-    """
-    if _is_secret_spelling(literal, exempt_under):
-        return True
-    try:
-        resolved = os.path.realpath(literal)
-    except (OSError, ValueError):
-        return False
-    return resolved != literal and _is_secret_spelling(resolved, exempt_under)
-
-
-# These link into /proc, which the broad secret prefixes would otherwise block.
-_DEV_STREAM_LINKS = ("/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/fd")
-
-
-def _links_to_secret(operand: str, workspace: Path | None = None) -> bool:
-    """True if a literal shell operand leads through a symlink to a secret file.
-
-    Only the resolved target is judged here; the operand's own spelling is the
-    caller's job. The broad ``/root/`` prefix is not applied to targets inside
-    the user's own home, so ``.venv/bin/python`` linking into ``~/.local`` still
-    runs as root. Credential directories and file names always apply.
-
-    Globs and substitutions are not evaluated here. Glob matches are resolved by
-    :func:`._secret_reach.find_secret_reach`; substitution output is not. The
-    standard stream aliases are skipped (see :data:`_DEV_STREAM_LINKS`).
-    """
-    # A quoted operand is opened exactly as written (trailing spaces, a literal
-    # ``$``); an unquoted one is expanded first. Check both spellings.
-    return any(
-        _spelling_links_to_secret(spelling, workspace)
-        for spelling in {operand, _normalize_path_token(operand)}
-        if spelling
-    )
-
-
-def _spelling_links_to_secret(spelling: str, workspace: Path | None) -> bool:
-    from ..util.workspace import current_workspace
-
-    try:
-        # Resolve the workspace first, so a link on the way to it does not make
-        # every word look linked.
-        base = os.path.realpath(workspace or current_workspace())
-        anchored = os.path.join(base, spelling)
-        spelled = os.path.abspath(anchored)
-        if any(_path_has_prefix(spelled, alias) for alias in _DEV_STREAM_LINKS):
-            return False
-        resolved = os.path.realpath(anchored)
-        if resolved == spelled:
-            return False  # no link on the path
-    except (OSError, ValueError):
-        return False
-    return _is_secret_spelling(resolved, exempt_under=str(Path.home()))
-
-
-def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
-    """Yield each word, whether it is an operand, and whether it follows an option.
-
-    A word following ``--`` or a redirect is a file name even if it starts with a
-    dash. Redirects (including their fd and target) do not consume an option's
-    value. Words still wrapped in backticks are also yielded without them.
-    """
-    options_ended = redirected = after_option = False
-    for index, word in enumerate(tokens):
-        is_operand = options_ended or redirected
-        follows_option = after_option
-        if word and set(word) <= set(";&|()<>"):
-            # Still yielded below: a quoted file name looks like this too.
-            redirected = "<" in word or ">" in word
-            options_ended = options_ended and redirected
-            if not redirected:
-                after_option = False
-        else:
-            # shlex splits `2>/dev/null` into `2`, `>`, `/dev/null`.
-            is_fd = (
-                word.isdecimal()
-                and index + 1 < len(tokens)
-                and bool(re.fullmatch(r"[<>][<>&|]*", tokens[index + 1]))
-            )
-            if not redirected and not is_fd:
-                # The unmatched-quote fallback retains surrounding quotes.
-                # Track options using the same spelling as the path scan below.
-                token = word.strip("'\"")
-                after_option = (
-                    token.startswith("-") and "=" not in token and token != "--"
-                )
-            redirected = False
-            options_ended = options_ended or word == "--"
-        for spelling in dict.fromkeys((word, word.strip("`"))):
-            if spelling:
-                yield spelling, is_operand, follows_option
-
-
-# `$(< file)` and `` `< file` `` read a file without a command word. Inside a
-# double-quoted string the whole substitution is one shell word, so the token
-# scan below never sees the path as its own operand.
-_SUBSTITUTION_READ = re.compile(
-    r"(?:\$\(|`)\s*<\s*((?:\"[^\"]*\"|'[^']*'|[^\s)`\"'])+)"
-)
-
-
-def _substitution_read_secret(cmd: str, workspace: Path | None) -> str | None:
-    import shlex
-
-    for match in _SUBSTITUTION_READ.finditer(cmd):
-        operand = match.group(1)
-        try:
-            token = shlex.split(operand)[0]
-        except (ValueError, IndexError):
-            token = operand.strip("'\"")
-        if _is_secret_path(token, workspace) or _links_to_secret(token, workspace):
-            return operand
-    return None
-
-
-_SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
-
-
-def _find_secret_path_in_cmd(cmd: str, workspace: Path | None = None) -> str | None:
-    """Return the first token in ``cmd`` that looks like a secret path, or None."""
-    import shlex
-
-    if read := _substitution_read_secret(cmd, workspace):
-        return read
-
-    try:
-        # punctuation_chars splits shell operators glued to a word, so
-        # `cd ~/.config/gptme;` yields the path rather than `~/.config/gptme;`.
-        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
-        # Match shlex.split's comments=False; a word-internal # is literal in shell.
-        lexer.commenters = ""
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        # Unmatched quotes etc. — check both readings: whitespace words, which
-        # keep a quoted name like 'a;b' whole, then words with operators split
-        # off, as the lexer above does.
-        split = re.findall(r"[;&|<>()]+|[^\s;&|<>()]+", cmd)
-        tokens = [*cmd.split(), ";", *split]
-        # Recover shell quoting on each complete fallback word. Unlike strip,
-        # shlex preserves literal quote characters inside a quoted filename.
-        for index, word in enumerate(tokens):
-            try:
-                words = shlex.split(word)
-            except ValueError:
-                continue
-            if len(words) == 1:
-                tokens[index] = words[0]
-
-    for operand, is_operand, after_option in _shell_words(tokens):
-        token = operand.strip("'\"")
-        # Option flags: check a value carried after '='
-        # (`python script.py --aws_key=~/.aws/credentials`).
-        if token.startswith("-"):
-            if "=" in token:
-                value = token.split("=", 1)[1].strip("'\"")
-                if value and _is_secret_path(value, workspace):
-                    return value
-                linked = operand.split("=", 1)[1]
-                if _links_to_secret(linked, workspace):
-                    return linked
-            # A short option can carry a dash-named value without a separator
-            # (`ssh -F-notes`, `xargs -a-notes`), including after other
-            # switches in a cluster (`xargs -ra-notes`, `tar -xf-notes`).
-            # Each dash after the leading alphanumerics starts a candidate;
-            # `-la` has none, so it never becomes an unrelated file name `a`.
-            # Consecutive switches (`-ab-c`) still check `-c`: fail closed.
-            # Checked even after the '=' split above: the file name itself can
-            # contain '=' (`xargs -ra-notes=backup`).
-            if not is_operand and (cluster := _SHORT_CLUSTER.match(operand)):
-                linked = cluster.group(1)
-                if _links_to_secret(linked, workspace):
-                    return linked
-            # After `--` or a redirect, a leading dash is part of a file name.
-            if not is_operand:
-                # A separate option value can name a file
-                # (`openssl base64 -in -notes`). `ls -notes` is a flag
-                # cluster, so only a word after an option is checked.
-                if after_option and _links_to_secret(operand, workspace):
-                    return operand
-                continue
-        # A bare name can be a link too (`cat notes.txt`), so check links
-        # before the path-shape heuristic below.
-        if _links_to_secret(operand, workspace):
-            return operand
-        # Skip command names (heuristic: no path separators and no home marker)
-        if (
-            "/" not in token
-            and "~" not in token
-            and "$HOME" not in token
-            and "${HOME}" not in token
-            and not token.startswith(".")
-        ):
-            continue
-        if _is_secret_path(token, workspace):
-            return token
-
-    from ..util.workspace import current_workspace
-    from ._secret_reach import find_secret_reach
-
-    try:
-        base = workspace or current_workspace()
-    except OSError:
-        base = None  # the process cwd was removed; keep the lexical scan
-    return find_secret_reach(
-        cmd,
-        _is_secret_path,
-        _normalize_path_token,
-        links_to_secret=lambda path: _spelling_links_to_secret(path, base),
-        workspace=base,
-    )
 
 
 def _read_paths_from_tool_use(tool_use: "ToolUse") -> list[str]:
@@ -769,8 +431,432 @@ def _rag_index_secret_path_reason(
     return None
 
 
+# Cell/line magics whose body is Python, so it gets the literal rules; every
+# other magic (``%cat``, ``%sx``, ``%%bash``, ``%%writefile``, ...) takes
+# shell-style operands and gets the ``shell`` tool's rules.
+_IPYTHON_PYTHON_MAGICS = frozenset(
+    {"time", "timeit", "prun", "capture", "debug", "pdb", "memit", "lprun"}
+)
+# Cell magics whose body is data (written to a file, or only rendered): only the
+# line (a path) is checked.
+_IPYTHON_DATA_MAGICS = frozenset(
+    {"writefile", "file", "markdown", "html", "latex", "svg", "js", "javascript"}
+)
+_IPYTHON_SHELL_CALLS = frozenset({"system", "getoutput", "system_raw", "system_piped"})
+# Cell magics that run their body with a Python interpreter in a subprocess
+# (``%%python3``, ``%%script python3``): the body is Python, so it gets the
+# literal rules rather than the shell's command-name skip.
+_IPYTHON_PYTHON_INTERPRETERS = re.compile(r"^pypy\d*$|^python[\d.]*$")
+# Cell magics (or ``%%script`` interpreters) whose body is shell: it gets only
+# the shell rules. Parsing it as Python too would read ``key="example.key"`` as
+# a string literal naming a secret.
+_IPYTHON_SHELL_INTERPRETERS = frozenset(
+    {"sh", "bash", "dash", "zsh", "ksh", "csh", "tcsh", "fish"}
+)
+# Calls whose first string argument is handed to a shell (or run as a command
+# line): ``os.system("cat ~/.netrc")``. The string is one token to the literal
+# rules, so ``~`` is not expanded and the path is never seen.
+_PYTHON_SHELL_CALLS = {
+    "os": frozenset({"system", "popen"}),
+    "subprocess": frozenset(
+        {
+            "run",
+            "call",
+            "check_call",
+            "check_output",
+            "Popen",
+            "getoutput",
+            "getstatusoutput",
+        }
+    ),
+}
+# Keyword spellings of the command a ``_PYTHON_SHELL_CALLS`` runner executes.
+_PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd"})
+# ``-n 1``, ``-s cumulative``, ``-T out.txt``: a flag and an optional plain value.
+_IPYTHON_MAGIC_OPTIONS = re.compile(
+    r"^(?:\s*-\w+(?:\s+[^\s'\"()\[\]{}=-][^\s'\"()\[\]{}=]*(?=\s))?)+\s*"
+)
+_QUOTED = re.compile(r"""(['\"])(.+?)\1""")
+
+
+def _str_args(call: ast.Call) -> list[str]:
+    return [
+        a.value
+        for a in call.args
+        if isinstance(a, ast.Constant) and isinstance(a.value, str)
+    ]
+
+
+def _is_get_ipython_method(func: ast.expr) -> bool:
+    """Whether ``func`` is ``get_ipython().<attr>``."""
+    return (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Call)
+        and isinstance(func.value.func, ast.Name)
+        and func.value.func.id == "get_ipython"
+    )
+
+
+# IPython's magic runners and their parameter names, in call order.
+_IPYTHON_MAGIC_RUNNERS = {
+    "run_line_magic": ("magic_name", "line"),
+    "run_cell_magic": ("magic_name", "line", "cell"),
+}
+
+
+def _magic_runner_bound(call: ast.Call, func: ast.Attribute) -> dict[str, ast.expr]:
+    """Arguments of ``<x>.run_line_magic``/``run_cell_magic`` by parameter name,
+    whether passed by position or keyword."""
+    params = _IPYTHON_MAGIC_RUNNERS[func.attr]
+    bound: dict[str, ast.expr] = dict(zip(params, call.args))
+    bound.update({k.arg: k.value for k in call.keywords if k.arg in params})
+    return bound
+
+
+def _magic_runner_args(call: ast.Call, func: ast.Attribute) -> list[str]:
+    """Literal arguments of ``<x>.run_line_magic``/``run_cell_magic``, by position
+    or keyword; empty unless every parameter is a string literal."""
+    params = _IPYTHON_MAGIC_RUNNERS[func.attr]
+    bound = _magic_runner_bound(call, func)
+    texts: list[str] = []
+    for name in params:
+        node = bound.get(name)
+        if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+            return []
+        texts.append(node.value)
+    return texts
+
+
+def _python_shell_call_text(call: ast.Call) -> str | None:
+    """The shell text of ``os.system("...")``-style calls, if it is a literal."""
+    func = call.func
+    if not isinstance(func, ast.Attribute):
+        return None
+    module = func.value.id if isinstance(func.value, ast.Name) else None
+    # ``ip = get_ipython(); ip.system(...)``: IPython's shell runners on any
+    # reference to the shell, and the ``os``/``subprocess`` command runners.
+    if not (
+        func.attr in _IPYTHON_SHELL_CALLS
+        or func.attr in _PYTHON_SHELL_CALLS.get(module or "", ())
+    ):
+        return None
+    if call.args:
+        # A positional argument wins, because that is the one the call binds.
+        return _literal_command(call.args[0])
+    # The same command is often spelled as a keyword: ``subprocess.run(
+    # args="cat ~/.netrc", shell=True)``, ``os.system(command=...)``,
+    # ``subprocess.getoutput(cmd=...)``.
+    for keyword in call.keywords:
+        if keyword.arg in _PYTHON_SHELL_CALL_KEYWORDS:
+            return _literal_command(keyword.value)
+    return None
+
+
+def _literal_command(node: ast.expr) -> str | None:
+    """A command given as a string, or as a list/tuple of strings
+    (``subprocess.run(["sh", "-c", "cat ~/.netrc"])``), joined by spaces."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, (ast.List, ast.Tuple)):
+        parts = [
+            e.value
+            for e in node.elts
+            if isinstance(e, ast.Constant) and isinstance(e.value, str)
+        ]
+        return " ".join(parts) if parts else None
+    return None
+
+
+def _ipython_magic_block_reason(
+    call: ast.Call, workspace: Path | None, depth: int
+) -> str | None:
+    """Reason for an IPython-transformed ``get_ipython().<call>(...)`` node,
+    or for a Python call that hands a literal string to a shell."""
+    func = call.func
+    # ``ip = get_ipython(); ip.run_cell_magic(...)``: the magic runners on any
+    # reference to the shell, as for ``ip.system_raw`` below.
+    is_magic_runner = (
+        isinstance(func, ast.Attribute) and func.attr in _IPYTHON_MAGIC_RUNNERS
+    )
+    if not (
+        isinstance(func, ast.Attribute)
+        and (_is_get_ipython_method(func) or is_magic_runner)
+    ):
+        text = _python_shell_call_text(call)
+        if text is None or not text.strip():
+            return None
+        return _shell_text_block_reason(
+            text, "ipython shell command", workspace, workspace
+        )
+    args = _magic_runner_args(call, func) if is_magic_runner else _str_args(call)
+    if not args and func.attr in _IPYTHON_SHELL_CALLS:
+        # ``get_ipython().system(cmd="...")``: the keyword spelling of the command.
+        shell_text = _python_shell_call_text(call)
+        args = [shell_text] if shell_text is not None else []
+    texts: list[str] = []
+    nested: list[str] = []
+    if func.attr in _IPYTHON_SHELL_CALLS and args:
+        texts = args[:1]  # ``!cmd`` and ``x = !cmd``
+    elif func.attr == "run_line_magic" and len(args) == 2:
+        name, line = args
+        if name in _IPYTHON_PYTHON_MAGICS:
+            # Drop magic options (``%timeit -n 1 -r 3 expr``): not Python.
+            nested = [_IPYTHON_MAGIC_OPTIONS.sub("", line)]
+            reason = _quoted_secret_reason(line, workspace)
+            if reason is not None:
+                return reason
+        elif name in ("sx", "system"):
+            texts = [line]
+        else:
+            texts = [f"{name} {line}"]  # ``%cat``-style aliases, ``%run``, ``%load``
+    elif func.attr == "run_cell_magic" and len(args) == 3:
+        name, line, body = args
+        interpreter = line.split()[0] if name == "script" and line.split() else name
+        if name in _IPYTHON_PYTHON_MAGICS or _IPYTHON_PYTHON_INTERPRETERS.match(
+            interpreter.rsplit("/", 1)[-1]
+        ):
+            nested = [body]
+            if name in _IPYTHON_PYTHON_MAGICS:
+                # ``%%timeit -n1 setup``: the line is options plus setup code.
+                nested.append(_IPYTHON_MAGIC_OPTIONS.sub("", line))
+                reason = _quoted_secret_reason(line, workspace)
+                if reason is not None:
+                    return reason
+        else:
+            parts = (line,) if name in _IPYTHON_DATA_MAGICS else (line, body)
+            texts = [t for t in parts if t.strip()]
+            if (
+                name not in _IPYTHON_DATA_MAGICS
+                and interpreter.rsplit("/", 1)[-1] not in _IPYTHON_SHELL_INTERPRETERS
+            ):
+                # ``%%script --bg python3``, ``%%script /usr/bin/env python3``,
+                # ``%%script ipython``: an interpreter we cannot name from the
+                # line still runs a Python body. A known shell is skipped: its
+                # body can parse as Python (``key="example.key"``) and match.
+                nested = [body]
+                # ``%%script ruby``: not Python, so ``nested`` cannot parse it;
+                # its quoted strings are still checked for secret paths.
+                reason = _quoted_secret_reason(body, workspace)
+                if reason is not None:
+                    return reason
+    if is_magic_runner and not args:
+        # A parameter is not a literal (``m = "bash"; ip.run_cell_magic(m, "",
+        # "cat ~/.netrc")``): the magic cannot be named, so every literal passed
+        # to it is checked as shell text.
+        texts = [
+            a.value
+            for a in (*call.args, *(k.value for k in call.keywords))
+            if isinstance(a, ast.Constant)
+            and isinstance(a.value, str)
+            and a.value.strip()
+        ]
+    for text in texts:
+        reason = _shell_text_block_reason(
+            # IPython escapes run in the process's cwd, not the shell tool's.
+            text,
+            "ipython shell escape",
+            workspace,
+            workspace,
+        )
+        if reason is not None:
+            return reason
+    for text in nested:
+        reason = _ipython_secret_path_reason(text, workspace, depth + 1)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _walk_module_scope(tree: ast.AST) -> Generator[ast.AST, None, None]:
+    """``ast.walk`` that yields functions, lambdas and classes but not their bodies."""
+    todo: list[ast.AST] = [tree]
+    while todo:
+        node = todo.pop()
+        yield node
+        if not isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+        ):
+            todo.extend(ast.iter_child_nodes(node))
+
+
+def _ipython_shell_names(tree: ast.AST) -> set[str]:
+    """Names that, at the cell's top level, hold IPython's shell and nothing else.
+
+    ``ip = get_ipython()``. A name assigned more than once, or assigned inside a
+    function, may hold another object at the call, so its ``run_cell_magic`` is
+    ordinary code and gets no data-body exemption.
+    """
+    stores: dict[str, int] = {}
+    shells: set[str] = set()
+    for node in _walk_module_scope(tree):
+        # Every way to bind a name: assignment targets, ``import x as ip``,
+        # ``def ip`` / ``class ip``.
+        bound = (
+            [node.id]
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+            else [(node.asname or node.name).split(".")[0]]
+            if isinstance(node, ast.alias)
+            else [node.name]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            else []
+        )
+        for name in bound:
+            stores[name] = stores.get(name, 0) + 1
+        if (
+            isinstance(node, (ast.Assign, ast.AnnAssign))
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "get_ipython"
+        ):
+            for target in (
+                node.targets if isinstance(node, ast.Assign) else [node.target]
+            ):
+                if isinstance(target, ast.Name):
+                    shells.add(target.id)
+    rebound_in_function = {
+        name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Global, ast.Nonlocal))
+        for name in node.names
+    }
+    return {
+        name
+        for name in shells
+        if stores.get(name) == 1 and name not in rebound_in_function
+    }
+
+
+def _ipython_secret_path_reason(
+    code: str, workspace: Path | None = None, depth: int = 0
+) -> str | None:
+    """Return the block reason if an ``ipython`` cell names a secret path.
+
+    Like the other rules here this is a literal-input policy, not a sandbox:
+    it catches a string literal that is a secret path (``open("~/.ssh/id_rsa")``)
+    and the IPython escapes that run a shell or a magic (``!cmd``, ``x = !cmd``,
+    ``%cat path``, ``%%bash``), which get the ``shell`` tool's rules. A path
+    built at runtime is out of reach, as it is for shell text.
+
+    The cell is first run through IPython's own input transformer, so escapes
+    are recognised by its tokenizer (a ``!`` inside a string is just text) and
+    the result is valid Python for ``ast``.
+    """
+    if depth > 3:
+        # ``%%capture`` nested past the limit: unverifiable, so not allowed.
+        return (
+            "Secret path access blocked: ipython cell magics nested too deeply "
+            "to check. Split the cell."
+        )
+    try:
+        from IPython.core.inputtransformer2 import TransformerManager
+    except ImportError:
+        return None  # the ipython tool cannot run without IPython
+    if workspace is None:
+        from ..util.workspace import current_workspace
+
+        # Where the cell's relative paths resolve; the home-prefix exemption for a
+        # root container (HOME=/root) needs it, as in the rag_index rule.
+        try:
+            workspace = current_workspace()
+        except (OSError, ValueError, RuntimeError):
+            workspace = None
+    try:
+        tree = ast.parse(TransformerManager().transform_cell(code))
+    except (SyntaxError, ValueError):
+        return None  # the cell fails before it can read anything
+    # Bodies of data magics (``%%writefile``) are file content, not paths.
+    data_bodies: set[int] = set()
+    shell_names = _ipython_shell_names(tree)
+    for node in ast.walk(tree):
+        # IPython's own runner, directly or through a name bound to it, by
+        # position or keyword. Another object's method is ordinary code.
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run_cell_magic"
+            and (
+                _is_get_ipython_method(node.func)
+                or (
+                    isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in shell_names
+                )
+            )
+        ):
+            continue
+        bound = _magic_runner_bound(node, node.func)
+        name, cell = bound.get("magic_name"), bound.get("cell")
+        if (
+            cell is not None
+            and isinstance(name, ast.Constant)
+            and name.value in _IPYTHON_DATA_MAGICS
+        ):
+            data_bodies.add(id(cell))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            reason = _ipython_magic_block_reason(node, workspace, depth)
+            if reason is not None:
+                return reason
+        if not (
+            isinstance(node, ast.Constant)
+            and id(node) not in data_bodies
+            and isinstance(node.value, (str, bytes))
+        ):
+            continue
+        # ``open(b".env")``: the file APIs accept bytes paths too.
+        text = (
+            node.value.decode("utf-8", "replace")
+            if isinstance(node.value, bytes)
+            else node.value
+        )
+        if (
+            text.strip()
+            and "\n" not in text
+            # Long prose is not a path; a short name may contain spaces
+            # ("production secrets.env"), and a longer path has a separator.
+            and ("/" in text or len(text.split()) <= 3)
+            and (
+                _is_secret_path(text, workspace)
+                # ``open("notes.txt")`` where notes.txt links to ~/.ssh/id_rsa:
+                # a literal is one concrete path, so its symlinks are followed.
+                or _links_to_secret(text, workspace)
+            )
+        ):
+            return _secret_literal_reason(text)
+    return None
+
+
+def _quoted_secret_reason(line: str, workspace: Path | None) -> str | None:
+    """Check the quoted strings of a magic's line directly.
+
+    Options we cannot strip make the line unparseable; this keeps that from
+    hiding a literal path.
+    """
+    for _, text in _QUOTED.findall(line):
+        if _is_secret_path(text, workspace):
+            return _secret_literal_reason(text)
+    return None
+
+
+def _secret_literal_reason(value: str) -> str:
+    return (
+        f"Secret path access blocked: ipython code references {value!r}. "
+        "Use a dedicated secrets manager or explicit user approval."
+    )
+
+
+def _shell_cwd(workspace: Path | None) -> Path | None:
+    """Where the ``shell`` tool will run: its persistent shell may have moved."""
+    from ..tools.shell import _shell_var
+
+    shell = _shell_var.get(None)
+    return shell.get_cwd() if shell is not None else workspace
+
+
 def _shell_text_block_reason(
-    cmd: str, subject: str, workspace: Path | None = None
+    cmd: str,
+    subject: str,
+    workspace: Path | None = None,
+    cwd: Path | None = None,
 ) -> str | None:
     """Return the block reason for shell text, or None if it is allowed.
 
@@ -778,26 +864,72 @@ def _shell_text_block_reason(
     and the text ``tmux`` hands to one (``new-session`` commands, ``send-keys``).
     ``subject`` names the source in the message.
     """
-    from ..tools.shell_validation import is_denylisted  # local import for speed
+    from ..guards import check
 
-    denied, reason, matched = is_denylisted(cmd)
-    if denied:
-        block_reason = f"Destructive shell command blocked: {reason}"
-        if matched:
-            block_reason += f" (matched: {matched!r})"
-        return block_reason
+    # The directory the command runs in: the caller's ``cwd`` (the persistent
+    # shell may have ``cd``-ed), else the workspace it passed, else the live one.
+    # Every rule, including plugin rules, resolves relative paths against it.
+    explicit_workspace = workspace is not None
+    if workspace is None:
+        from ..util.workspace import current_workspace, get_session_workspace
 
-    from ._credential_output import credential_output_reason
+        try:
+            workspace = get_session_workspace() or current_workspace()
+        except OSError:
+            workspace = None
+    run_cwd = cwd
+    if run_cwd is None and not explicit_workspace:
+        from ..util.workspace import current_workspace
 
-    credential_reason = credential_output_reason(cmd)
-    if credential_reason:
-        return credential_reason
-    secret = _find_secret_path_in_cmd(cmd, workspace)
-    if secret:
-        return (
-            f"Secret path access blocked: {subject} references {secret!r}. "
-            "Use a dedicated secrets manager or explicit user approval."
+        try:
+            run_cwd = current_workspace()
+        except OSError:
+            run_cwd = None
+    # The secret-path rule exempts the fixed workspace, never the live shell cwd,
+    # from broad system prefixes (``/root``, ``/home``): ``workspace=`` carries it.
+    decision = check(cmd, cwd=run_cwd or workspace, workspace=workspace)
+    if decision.action == "allow":
+        return None
+    reason = decision.reason
+    if decision.rule == "secret-path" and subject != "shell command":
+        reason = reason.replace(
+            "Secret path access blocked: shell command references ",
+            f"Secret path access blocked: {subject} references ",
+            1,
         )
+    if decision.action == "ask":
+        # Fail closed: the guardrail can't prompt, and passing ``ask`` on to
+        # gptme's confirmation chain would auto-run under auto-confirm.
+        return (
+            f"{reason} [rule: {decision.rule}; the rule asked for "
+            "confirmation, which gptme's guardrail treats as a block]"
+        )
+    return f"{reason} [rule: {decision.rule}]"
+
+
+def _watch_block_reason(tool_use: "ToolUse", preview: str | None) -> str | None:
+    """Return the block reason if a ``watch`` call runs a disallowed shell text.
+
+    ``watch run/until/stream`` hands its command to a shell, so it gets the same
+    rules as the ``shell`` tool. The other verbs run no caller-supplied command.
+    """
+    from ..tools.watch import _command_from_watch_content
+    from ..util.workspace import current_workspace
+
+    try:
+        # The watched child runs here, not in the hook's workspace (the logdir).
+        directory: Path | None = current_workspace()
+    except OSError:
+        directory = None
+
+    # Check every text that may run, not one preferred source: MCP previews are
+    # all argument values joined, while only ``content`` is executed.
+    content = (tool_use.kwargs or {}).get("content")
+    for text in (preview, tool_use.content, content):
+        command = _command_from_watch_content((text or "").strip())
+        if command is not None:
+            if reason := _shell_text_block_reason(command, "watch command", directory):
+                return reason
     return None
 
 
@@ -908,6 +1040,22 @@ def guardrail_hook(
     return ConfirmationResult.skip(policy_block_message("guardrail", message).content)
 
 
+def _ipython_cell_text(tool_use: "ToolUse", preview: str | None) -> str:
+    """The cell ``execute_python`` will run, selected the way it selects it.
+
+    ``preview_content`` prefers ``command`` because the ``shell`` and ``tmux``
+    tools run that key. A tool-format ``ipython`` call with both ``command``
+    and ``code`` would then be checked as the harmless one while
+    ``execute_python`` runs ``code``.
+    """
+    if tool_use.content is not None and tool_use.args is not None:
+        return tool_use.content.strip()
+    if tool_use.kwargs is not None:
+        code = tool_use.kwargs.get("code")
+        return code.strip() if isinstance(code, str) else ""
+    return (tool_use.content or preview or "").strip()
+
+
 def _tool_block_reason(
     tool_use: "ToolUse", preview: str | None, workspace: Path | None
 ) -> str | None:
@@ -916,7 +1064,9 @@ def _tool_block_reason(
     if tool_use.tool == "shell":
         cmd = (preview or tool_use.preview_content or "").strip()
         if cmd:
-            block_reason = _shell_text_block_reason(cmd, "shell command", workspace)
+            block_reason = _shell_text_block_reason(
+                cmd, "shell command", workspace, _shell_cwd(workspace)
+            )
 
     elif tool_use.tool == "read":
         # Not dead code: reads dispatched by ToolUse.execute() are policed at
@@ -930,6 +1080,15 @@ def _tool_block_reason(
 
     elif tool_use.tool == "tmux":
         block_reason = _tmux_block_reason(tool_use)
+
+    elif tool_use.tool == "watch":
+        block_reason = _watch_block_reason(tool_use, preview)
+
+    elif tool_use.tool == "ipython":
+        code = _ipython_cell_text(tool_use, preview)
+        if code:
+            # Not the hook's workspace (the logdir): the cell runs in the current one.
+            block_reason = _ipython_secret_path_reason(code)
 
     elif tool_use.tool in _FILE_PATH_TOOLS:
         block_reason = _file_tool_secret_path_reason(tool_use)

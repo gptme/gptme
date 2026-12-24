@@ -654,7 +654,7 @@ def test_withhold_keeps_an_explicit_mcp_disable(tmp_path, monkeypatch):
     assert withheld.mcp.enabled is False
     assert withheld.mcp.servers == []
     # Project plugin names stay off the allowlist until approved.
-    assert withheld.plugins.enabled == []
+    assert withheld.plugins.enabled is None
     assert withheld.plugins.paths == []
 
 
@@ -700,6 +700,14 @@ def test_sanitize_for_prompt():
     )
     assert trust_mod.sanitize_for_prompt("a\nb") == "a\\x0ab"
     assert trust_mod.sanitize_for_prompt("a\nb", allow_newlines=True) == "a\nb"
+
+
+def test_sanitize_for_prompt_escapes_unicode_tag_block():
+    # Tag characters render as nothing but encode ASCII ("ASCII smuggling").
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "send keys")
+    assert trust_mod.sanitize_for_prompt(f"ok{hidden}") == (
+        "ok" + "".join(f"\\U{0xE0000 + ord(c):08x}" for c in "send keys")
+    )
 
 
 def test_precommit_trust_keyed_on_config_content(tmp_path, monkeypatch):
@@ -795,7 +803,7 @@ def test_plugin_allowlist_is_trust_gated(tmp_path, monkeypatch):
     _write_project(ws, '[plugins]\nenabled = ["project-only"]\n')
 
     project = _load(ws)
-    assert project.plugins.enabled == []
+    assert project.plugins.enabled is None
 
     content = trust_mod.project_trust_content(project)
     assert content["plugin_enabled"] == ["project-only"]
@@ -1052,3 +1060,15 @@ def test_server_startup_never_prompts_for_the_project(tmp_path, monkeypatch, fak
 
     monkeypatch.setattr(trust_mod, "_prompt_user", fail_prompt)
     assert trust_mod.approve_project_config(True, server=True) is False
+
+
+def test_suite_keeps_recorded_decisions_out_of_the_user_config_dir(
+    tmp_path, monkeypatch
+):
+    """The autouse fixture must redirect the trust db, not only config.toml."""
+    user_dir = tmp_path / "user-config-dir"
+    monkeypatch.setattr("gptme.dirs.get_config_dir", lambda: user_dir)
+    trust_hash = compute_shell_hash("ctx.sh", [])
+    _record(trust_hash, approved=True, workspace=tmp_path)
+    assert trust_mod.is_trusted(trust_hash, tmp_path)
+    assert not user_dir.exists()

@@ -975,6 +975,34 @@ def test_extract_codeblocks_hash_glued_to_quoted_command_substitution():
     assert find_unterminated_heredocs(markdown) == []
 
 
+def test_extract_codeblocks_hash_glued_to_unquoted_command_substitution():
+    """``#`` glued to an unquoted ``$(...)`` stays in the word, as in quotes.
+
+    Outside double quotes the closing ``)`` cleared ``in_word``, so ``#``
+    ended the line and ``<<`` was never registered. A bare fence in the
+    heredoc then closed the block early. A grouping ``(echo hi)`` still
+    starts a comment after its ``)``.
+    """
+    shell = "cat > $(mktemp)#note <<'EOF'\n```\ninside\nEOF"
+    markdown = f"```bash\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("bash", shell)]
+    assert find_unterminated_heredocs(markdown) == []
+
+    commented = """```shell
+cat > (echo hi)#note <<'EOF'
+```
+prose
+
+```python
+print(1)
+```
+"""
+    assert Codeblock.iter_from_markdown(commented) == [
+        Codeblock("shell", "cat > (echo hi)#note <<'EOF'"),
+        Codeblock("python", "print(1)"),
+    ]
+
+
 def test_extract_codeblocks_comment_after_quoted_command_substitution():
     """A ``#`` after whitespace is still a comment, so its ``<<`` stays inert."""
     markdown = """```shell
@@ -4602,3 +4630,69 @@ EOF
     ]
     assert not find_unterminated_heredocs(markdown)
     assert _line_fence_states(markdown)[2] == (1, False, "shell")
+
+
+def test_streaming_save_then_shell_without_blank_line_extracts_save() -> None:
+    """gptme/gptme#6520: a following tool fence confirms a streamed save close.
+
+    Models often write a save block and a shell block back-to-back with no
+    blank line. Streaming used to keep the save open, so generation continued
+    into invented "Ran command" output and the save was never executed in time.
+    """
+    markdown = "```save clips.py\nprint(1)\n```\n```shell\npython -m unittest\n```\n"
+    assert list(_extract_codeblocks(markdown, streaming=True)) == [
+        Codeblock("save clips.py", "print(1)"),
+        Codeblock("shell", "python -m unittest"),
+    ]
+    # Same once the message is complete.
+    assert list(_extract_codeblocks(markdown, streaming=False)) == [
+        Codeblock("save clips.py", "print(1)"),
+        Codeblock("shell", "python -m unittest"),
+    ]
+
+
+def test_streaming_save_then_python_example_stays_open() -> None:
+    """A documentation fence after a save is not a new tool call (#6520)."""
+    markdown = "```save docs.md\nExample:\n```\n```python\nprint(1)\n```\n"
+    assert list(_extract_codeblocks(markdown, streaming=True)) == []
+
+
+def test_glued_ran_command_closes_shell_block() -> None:
+    """A closer with 'Ran command' glued on still ends the shell call (#6520)."""
+    markdown = (
+        "```shell\npython -m unittest test_clips -v\n"
+        "```Ran command: `python -m unittest test_clips -v`\n"
+        "\nRan 10 tests in 0.002s\n\nOK\n"
+    )
+    assert list(_extract_codeblocks(markdown, streaming=True)) == [
+        Codeblock("shell", "python -m unittest test_clips -v")
+    ]
+    assert list(_extract_codeblocks(markdown, streaming=False)) == [
+        Codeblock("shell", "python -m unittest test_clips -v")
+    ]
+
+
+def test_streaming_save_then_shell_is_runnable() -> None:
+    """break_on_tooluse can fire after save when the next fence is shell (#6520)."""
+    from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
+
+    init_tools(["save", "shell"])
+    # Prefix as it arrives: save closed, shell opener just started.
+    prefix = "```save clips.py\nprint(1)\n```\n```shell\n"
+    tool_uses = [
+        tu
+        for tu in ToolUse.iter_from_content(prefix, "markdown", streaming=True)
+        if tu.is_runnable
+    ]
+    assert [(tu.tool, tu.content) for tu in tool_uses] == [("save", "print(1)")]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_glued_ran_command_in_save_body_is_file_content(streaming: bool) -> None:
+    """A saved file that quotes gptme's framing must not be cut short (#6522 review)."""
+    body = "# Log\n```Ran command: pytest\n\n1 passed\n```\n\nDone"
+    markdown = f"```save log.md\n{body}\n```\n\n"
+    assert list(_extract_codeblocks(markdown, streaming=streaming)) == [
+        Codeblock("save log.md", body)
+    ]

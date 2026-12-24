@@ -165,6 +165,12 @@ class CircuitBreaker:
                 raise
             self._record_failure(current_state, exc)
             raise
+        except BaseException:
+            if current_state == CircuitState.HALF_OPEN:
+                with self._lock:
+                    if self._state == CircuitState.HALF_OPEN:
+                        self._probing = False
+            raise
 
         self._record_success(current_state)
         return result

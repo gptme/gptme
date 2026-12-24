@@ -144,7 +144,8 @@ class SystemdManager(ServiceManager):
         if env:
             env_lines = "\n".join(f"Environment={k}={v}" for k, v in env.items())
 
-        # Service file content
+        # Service file content. The template's run script stops a session itself
+        # after 50 minutes and records it; systemd must not kill it before that.
         service_content = f"""[Unit]
 Description=gptme agent: {name}
 After=network.target
@@ -154,14 +155,26 @@ Type=oneshot
 WorkingDirectory={workspace}
 ExecStart={workspace}/scripts/runs/autonomous/autonomous-run.sh
 {env_lines}
-TimeoutStartSec=1800
+TimeoutStartSec=3600
 
 [Install]
 WantedBy=default.target
 """
 
-        # Write service file
+        # What is there now, to put back if systemd refuses the new files
         service_path = self._service_path(name)
+        timer_path = self._timer_path(name)
+        previous = {
+            path: path.read_text() if path.exists() else None
+            for path in (service_path, timer_path)
+        }
+        # Only a clear answer counts: if systemd can't say, leave the timer alone.
+        timer = f"gptme-agent-{name}.timer"
+        was_disabled = previous[timer_path] is None or (
+            self._run_systemctl("is-enabled", timer).stdout.strip() == "disabled"
+        )
+
+        # Write service file
         service_path.write_text(service_content)
         logger.info(f"Created service file: {service_path}")
 
@@ -178,19 +191,43 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """
-            timer_path = self._timer_path(name)
             timer_path.write_text(timer_content)
             logger.info(f"Created timer file: {timer_path}")
 
-        # Reload systemd
-        self._run_systemctl("daemon-reload")
-
-        # Enable and start timer if schedule provided
+        # Reload systemd, then enable and start the timer if there is a schedule.
+        # Without a user session (su, containers, some SSH logins) every one of
+        # these fails, and the agent would never run.
+        commands: list[tuple[str, ...]] = [("daemon-reload",)]
         if schedule:
-            self._run_systemctl("enable", f"gptme-agent-{name}.timer")
-            self._run_systemctl("start", f"gptme-agent-{name}.timer")
+            commands += [
+                ("enable", f"gptme-agent-{name}.timer"),
+                ("start", f"gptme-agent-{name}.timer"),
+            ]
+        for command in commands:
+            result = self._run_systemctl(*command)
+            if result.returncode != 0:
+                logger.error(
+                    "systemctl --user %s failed: %s",
+                    " ".join(command),
+                    (result.stderr or "").strip() or f"exit code {result.returncode}",
+                )
+                self._undo_install(name, previous, was_disabled)
+                return False
 
         return True
+
+    def _undo_install(
+        self, name: str, previous: dict[Path, str | None], was_disabled: bool
+    ) -> None:
+        """Put back the unit files, and a new or paused agent's disabled timer."""
+        if was_disabled:
+            self._run_systemctl("disable", f"gptme-agent-{name}.timer")
+        for path, content in previous.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(content)
+        self._run_systemctl("daemon-reload")
 
     def uninstall(self, name: str) -> bool:
         """Remove systemd service and timer files."""
@@ -231,7 +268,10 @@ WantedBy=timers.target
 
     def run(self, name: str) -> bool:
         """Trigger an immediate one-time run of the agent service."""
-        result = self._run_systemctl("start", f"gptme-agent-{name}.service")
+        # A oneshot service only counts as started when the whole run is over.
+        result = self._run_systemctl(
+            "start", "--no-block", f"gptme-agent-{name}.service"
+        )
         return result.returncode == 0
 
     def status(self, name: str) -> ServiceStatus | None:
@@ -265,7 +305,8 @@ WantedBy=timers.target
                 if "=" in line
             )
 
-        running = props.get("ActiveState") == "active"
+        # A oneshot service is "activating" for as long as it runs.
+        running = props.get("ActiveState") in ("active", "activating")
         enabled = (
             self._run_systemctl("is-enabled", f"gptme-agent-{name}.timer").returncode
             == 0

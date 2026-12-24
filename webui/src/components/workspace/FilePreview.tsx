@@ -4,10 +4,9 @@ import { formatDistanceToNow } from 'date-fns';
 import { useWorkspaceApi } from '@/utils/workspaceApi';
 import type { FileType, FilePreview } from '@/types/workspace';
 import type { WorkspaceRoot } from '@/stores/workspaceExplorer';
-import { CodeDisplay } from '@/components/CodeDisplay';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Button } from '@/components/ui/button';
-import { MarkdownPreviewTabs } from './MarkdownPreviewTabs';
+import { PreviewTabs } from '@/components/PreviewTabs';
 
 // Loaded on demand: @google/model-viewer pulls in three.js, which would
 // otherwise ship in every chat bundle for a preview few users ever open.
@@ -23,12 +22,12 @@ function createModelViewer() {
 }
 let ModelViewer = createModelViewer();
 
-// Helper function to check if a file is a markdown file
-function isMarkdownFileType(file: FileType): boolean {
+// Files that get the rendered Preview tab, by extension or MIME type.
+function previewLanguageFor(file: FileType): 'markdown' | 'html' | null {
   const fileName = file.name.toLowerCase();
-  return (
-    fileName.endsWith('.md') || fileName.endsWith('.markdown') || file.mime_type === 'text/markdown'
-  );
+  if (/\.(md|markdown)$/.test(fileName) || file.mime_type === 'text/markdown') return 'markdown';
+  if (/\.html?$/.test(fileName) || file.mime_type === 'text/html') return 'html';
+  return null;
 }
 
 function FileHeader({
@@ -71,9 +70,16 @@ interface FilePreviewProps {
   file: FileType;
   conversationId: string;
   root?: WorkspaceRoot;
+  /** Server that owns the conversation; defaults to the primary server. */
+  serverId?: string;
 }
 
-export function FilePreview({ file, conversationId, root = 'workspace' }: FilePreviewProps) {
+export function FilePreview({
+  file,
+  conversationId,
+  root = 'workspace',
+  serverId,
+}: FilePreviewProps) {
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -81,7 +87,7 @@ export function FilePreview({ file, conversationId, root = 'workspace' }: FilePr
   const [viewerAttempt, setViewerAttempt] = useState(0);
   const activeControllerRef = useRef<AbortController | null>(null);
 
-  const { previewFile, downloadFile } = useWorkspaceApi();
+  const { previewFile, downloadFile } = useWorkspaceApi(serverId);
 
   const loadPreview = useCallback(async () => {
     // Abort any in-flight fetch to prevent stale blob URLs being created
@@ -167,26 +173,21 @@ export function FilePreview({ file, conversationId, root = 'workspace' }: FilePr
     return null;
   }
 
-  const isMarkdownFile = isMarkdownFileType(file);
+  const previewLanguage = previewLanguageFor(file);
 
   switch (preview.type) {
     case 'text':
       return (
         <div className="flex h-full flex-col">
           <FileHeader file={file} onDownload={handleDownload} downloadError={downloadError} />
-          <div className="flex-1 overflow-auto">
-            {isMarkdownFile ? (
-              <MarkdownPreviewTabs
-                content={preview.content}
-                language={file.mime_type?.split('/')[1] || 'markdown'}
-              />
-            ) : (
-              <CodeDisplay
-                code={preview.content}
-                language={file.mime_type?.split('/')[1] || 'plaintext'}
-                maxHeight="none"
-              />
-            )}
+          <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+            <PreviewTabs
+              variant="panel"
+              content={preview.content}
+              language={previewLanguage ?? (file.mime_type?.split('/')[1] || 'plaintext')}
+              truncated={preview.truncated}
+              totalSize={preview.total_size}
+            />
           </div>
         </div>
       );

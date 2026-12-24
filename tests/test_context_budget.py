@@ -13,9 +13,11 @@ from gptme.config import (
     ProjectConfig,
     UserConfig,
     get_config,
+    get_project_config,
     load_user_config,
     set_config,
 )
+from gptme.config.user import InvalidConfigError
 from gptme.util.context_budget import get_context_budget
 
 
@@ -108,10 +110,28 @@ def test_user_context_budget_is_loaded(tmp_path):
     assert "[context]" in config_path.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("value", [0, -1, 1.5, math.inf, math.nan])
+@pytest.mark.parametrize("value", [0, -1, 1.5, math.inf, math.nan, 10**309])
 def test_context_config_rejects_invalid_budget(value):
     with pytest.raises(ValueError, match="context.budget"):
         ContextConfig.from_dict({"budget": value})
+
+
+@pytest.mark.parametrize("key", ["scout_model", "compact_instructions"])
+@pytest.mark.parametrize("value", [123, True, ["a"], {"a": 1}])
+def test_context_config_rejects_non_string_fields(key, value):
+    with pytest.raises(ValueError, match=f"context.{key} must be a string"):
+        ContextConfig.from_dict({key: value})
+
+
+def test_context_config_keeps_empty_scout_model():
+    # "" lets a project disable a user-level scout_model.
+    assert ContextConfig.from_dict({"scout_model": ""}).scout_model == ""
+
+
+def test_project_config_names_file_for_non_string_scout_model(tmp_path):
+    (tmp_path / "gptme.toml").write_text("[context]\nscout_model = 123\n")
+    with pytest.raises(InvalidConfigError, match="gptme.toml.*context.scout_model"):
+        get_project_config(tmp_path)
 
 
 def test_env_budget_invalid_ignored(monkeypatch):
@@ -273,7 +293,7 @@ def test_anthropic_1m_metadata_opts_out_of_cap():
             model_id=model.full,
             model_context_budget=model.context_budget,
         )
-        == 900_000
+        == 871_000
     )
 
 

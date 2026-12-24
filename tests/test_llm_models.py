@@ -36,6 +36,8 @@ def test_get_static_model():
     [
         ("claude-sonnet-5-5", 2, 10),
         ("claude-opus-5-5", 4, 20),
+        ("claude-opus-5-6", 4, 20),
+        ("claude-sonnet-5-6", 2, 10),
         ("claude-fable-5", 10, 50),
         ("claude-fable-5-1", 10, 50),
     ],
@@ -382,6 +384,12 @@ def test_deepseek_v41_aliases_share_current_capabilities():
     openrouter = get_model("openrouter/deepseek/deepseek-v4-flash")
     assert openrouter.context == 1_048_576
     assert openrouter.max_output == 384_000
+    # OpenRouter's legacy v4-flash id stays text-only (hosts differ from v4.1-flash)
+    assert not openrouter.supports_vision
+
+    flash = get_model("openrouter/deepseek/deepseek-v4.1-flash")
+    assert flash.supports_vision
+    assert flash.max_output == 384_000
 
 
 def test_recommended_models_resolve_via_get_model():
@@ -757,14 +765,16 @@ class TestClosestModelMatch:
         assert "using metadata from" not in caplog.text
         fetch.assert_called_once_with("openrouter", dynamic_fetch=True)
 
-    def test_local_and_gptme_unknown_models_warn(self, caplog):
+    def test_local_model_does_not_warn(self, caplog):
+        """No local model is in the registry, so a warning would greet every start."""
         from gptme.llm.models.resolution import _logged_warnings
 
         _logged_warnings.clear()
         with caplog.at_level(logging.WARNING):
             local = get_model("local/llama-3-not-listed")
         assert local.context == 128_000
-        assert "local/llama-3-not-listed" in caplog.text
+        assert local.default_tool_format == "tool"
+        assert "llama-3-not-listed" not in caplog.text
 
     @patch(
         "gptme.llm.models.listing._get_models_for_provider",
@@ -1101,3 +1111,13 @@ def test_openrouter_haiku_5_5_matches_native_reasoning_metadata():
     assert routed.supports_reasoning is native.supports_reasoning is True
     assert routed.max_output == native.max_output == 128_000
     validate_reasoning_effort(routed, "high")
+
+
+def test_dated_gpt4o_snapshots_keep_vision():
+    """A dated gpt-4o snapshot is still gpt-4o: an image input is not refused on it."""
+    for name in (
+        "gpt-4o-2024-08-06",
+        "gpt-4o-2024-05-13",
+        "gpt-4o-mini-2024-07-18",
+    ):
+        assert get_model(f"openai/{name}").supports_vision is True, name

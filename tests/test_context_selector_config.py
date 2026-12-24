@@ -1,0 +1,64 @@
+"""Value validation for ``[context.selector]``."""
+
+import pytest
+
+from gptme.config import get_project_config
+from gptme.config.user import InvalidConfigError
+from gptme.context.selector.config import ContextSelectorConfig
+from gptme.context.selector.file_config import FileSelectorConfig
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("max_selected", -1),
+        ("max_candidates", -1),
+        ("max_selected", "3"),
+        ("max_candidates", 2.5),
+        ("max_selected", True),
+        ("max_tokens", 0),
+        ("max_input_bytes", -1),
+        ("max_provider_requests", "1"),
+        ("strategy", "rules"),
+        ("llm_model", 4),
+        ("lesson_priority_boost", "bad"),
+        ("lesson_priority_boost", {"high": "2.0"}),
+    ],
+)
+@pytest.mark.parametrize("cls", [ContextSelectorConfig, FileSelectorConfig])
+def test_rejects_bad_value(cls, key, value):
+    with pytest.raises(ValueError, match=rf"context\.selector\.{key} must be"):
+        cls.from_dict({key: value})
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"max_input_bytes": 4096},
+        {"max_provider_requests": 1},
+        {"max_input_bytes": 4096, "max_provider_requests": 1, "max_tokens": None},
+    ],
+)
+def test_rejects_incomplete_request_bounds(config):
+    with pytest.raises(ValueError, match=r"context\.selector\.max_"):
+        ContextSelectorConfig.from_dict(config)
+
+
+def test_accepts_valid_values():
+    config = ContextSelectorConfig.from_dict(
+        {
+            "strategy": "rule",
+            "max_candidates": 0,
+            "max_selected": 0,
+            "max_tokens": None,
+            "lesson_priority_boost": {"high": 2},
+        }
+    )
+    assert config.max_selected == 0
+
+
+def test_project_config_names_the_file(tmp_path):
+    (tmp_path / "gptme.toml").write_text("[context.selector]\nmax_selected = -1\n")
+
+    with pytest.raises(InvalidConfigError, match=r"gptme\.toml.*max_selected"):
+        get_project_config(tmp_path)

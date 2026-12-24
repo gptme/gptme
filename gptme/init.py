@@ -154,6 +154,7 @@ def _register_core_compaction_hook() -> None:
 
 def _init_plugins():
     """Discover and initialize all plugins (folder-based + entry-point)."""
+    from .config._plugins_migration import warn_plugins_kept_out
     from .plugins import discover_all_plugins
     from .tools import (
         _get_available_tools_cache,
@@ -162,6 +163,7 @@ def _init_plugins():
     )
 
     config = get_config()
+    warn_plugins_kept_out(config)
     folder_paths, enabled = config.get_plugin_config()
     discover_all_plugins(folder_paths=folder_paths or None, enabled_plugins=enabled)
     # Refresh a pre-discovery snapshot without reconnecting MCP servers. Their
@@ -414,6 +416,10 @@ def _record_selection_trace(
         # Installed, but does not export lookup_model — a version mismatch.
         # A missing *name* raises plain ImportError, not ModuleNotFoundError.
         log_warn_once(f"model_capability_registry import failed: {e}")
+    except Exception as e:
+        # Installed, but its import raises: the registry is optional, so warn
+        # and degrade instead of failing startup.
+        log_warn_once(f"model_capability_registry import failed: {e}")
     else:
         try:
             ref = lookup_model(model_meta.model)
@@ -589,6 +595,7 @@ def init_logging(verbose, *, stderr: bool = True, compact: bool = True):
     logging.getLogger("openai").setLevel(logging.INFO)
     # set httpx logging to WARNING
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     # Apply deduplication filter for OpenTelemetry connection errors
