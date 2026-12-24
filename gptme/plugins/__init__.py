@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 # Use the global console from gptme.util (redirected to stderr in ACP mode)
 # instead of creating a separate instance that would default to stdout.
 from gptme.util import console
+from gptme.util.install import detect_install_environment, get_plugin_install_command
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -56,6 +57,8 @@ __all__ = [
     "get_plugin_tool_modules",
     "register_plugin_hooks",
     "register_plugin_commands",
+    "detect_install_environment",
+    "get_install_instructions",
 ]
 
 
@@ -616,3 +619,11 @@ def register_plugin_commands(
 
     if commands_registered:
         logger.debug(f"Registered {commands_registered} command modules from plugins")
+
+
+def get_install_instructions(plugin_path: Path, env_type: str | None = None) -> str:
+    """Old name of `gptme.util.install.get_plugin_install_command`, kept for plugins.
+
+    ``env_type`` is ignored: the command is for the environment gptme runs in.
+    """
+    return get_plugin_install_command(plugin_path)

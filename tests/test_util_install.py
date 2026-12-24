@@ -309,4 +309,32 @@ def test_a_plugin_with_uvx_comes_with_the_start_command(run_with_uvx, monkeypatc
     monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["browser"])
     plugin = Path("/src/plug")
     command = f'uvx --with-editable "{plugin}" --from "gptme[browser]" gptme'
-    assert get_plugin_install_command(plugin) == command
+    assert get_plugin_install_command(plugin) == (
+        f"{command}  # start gptme like this from now on"
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need extra rights there")
+def test_a_loop_of_links_in_the_receipt_is_no_obstacle(monkeypatch, tmp_path):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    (tmp_path / "uv-receipt.toml").write_text(
+        '[tool]\nrequirements = [{ name = "gptme" },'
+        f' {{ name = "other", editable = "{loop}" }}]\n'
+    )
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    plugin = Path("/src/plug")
+    assert get_plugin_install_command(plugin) == (
+        f'uv tool install --with-editable "{loop}" --with-editable "{plugin}" "gptme"'
+    )
+
+
+def test_the_old_names_still_work_for_plugins(installed_with):
+    from gptme import plugins
+
+    installed_with("pipx")
+    plugin = Path("/src/plug")
+    command = get_plugin_install_command(plugin)
+    assert plugins.detect_install_environment() == "pipx"
+    assert plugins.get_install_instructions(plugin) == command
+    assert plugins.get_install_instructions(plugin, "venv") == command

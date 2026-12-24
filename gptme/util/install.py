@@ -94,7 +94,8 @@ def _uv_requirement(requirement: dict[str, Any]) -> str:
 def _is_folder(requirement: dict[str, Any], folder: Path) -> bool:
     """Whether a requirement from the receipt was installed from this folder."""
     source = requirement.get("editable") or requirement.get("directory")
-    return source is not None and Path(source).resolve() == folder.resolve()
+    # Unlike Path.resolve(), realpath doesn't raise on a loop of links.
+    return source is not None and os.path.realpath(source) == os.path.realpath(folder)
 
 
 def _uv_install_command(
@@ -159,7 +160,9 @@ def get_plugin_install_command(plugin: Path) -> str:
     env = detect_install_environment()
     if env == "uvx":
         if _runs_from_uv_cache():
-            return f'uvx --with-editable {folder} --from "{_uvx_package()}" gptme'
+            # Nothing to install into: the plugin comes with the command that starts gptme.
+            command = f'uvx --with-editable {folder} --from "{_uvx_package()}" gptme'
+            return f"{command}  # start gptme like this from now on"
         try:
             return _uv_install_command(plugin=plugin)
         except (TypeError, ValueError, AttributeError):  # a receipt we can't read
