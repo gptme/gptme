@@ -91,6 +91,12 @@ def _uv_requirement(requirement: dict[str, Any]) -> str:
     return f"{name}{requirement.get('specifier', '')}"
 
 
+def _is_folder(requirement: dict[str, Any], folder: Path) -> bool:
+    """Whether a requirement from the receipt was installed from this folder."""
+    source = requirement.get("editable") or requirement.get("directory")
+    return source is not None and Path(source).resolve() == folder.resolve()
+
+
 def _uv_install_command(
     extras: tuple[str, ...] = (), upgrade: bool = False, plugin: Path | None = None
 ) -> str:
@@ -100,17 +106,19 @@ def _uv_install_command(
     ``plugin`` is a folder to install next to gptme.
     """
     gptme: dict[str, Any] = {"name": "gptme"}
+    plugin_extras: set[str] = set()
     command = "uv tool install" + (" --upgrade" if upgrade else "")
     for requirement in _uv_tool_requirements():
         if requirement["name"] == "gptme":
             gptme = requirement
-        elif plugin and requirement.get("editable") == str(plugin):
-            continue  # added below
+        elif plugin and _is_folder(requirement, plugin):
+            plugin_extras.update(requirement.get("extras", []))  # added below
         else:
             option = "--with-editable" if "editable" in requirement else "--with"
             command += f" {option} {_quote(_uv_requirement(requirement))}"
     if plugin:
-        command += f" --with-editable {_quote(str(plugin))}"
+        folder = {"editable": plugin, "extras": plugin_extras}
+        command += f" --with-editable {_quote(_uv_requirement(folder))}"
     if "editable" in gptme:
         command += " --editable"
     gptme = {**gptme, "extras": {*extras, *gptme.get("extras", [])}}

@@ -269,30 +269,44 @@ def test_unexpected_types_in_the_uv_receipt(installed_with, wrong):
 @pytest.mark.parametrize(
     ("method", "command"),
     [
-        ("pipx", 'pipx inject --force --editable gptme "/my plugins/plug"'),
-        ("uv", 'uv tool install --with-editable "/my plugins/plug" "gptme[browser]"'),
-        ("venv", '/its/python -m pip install -e "/my plugins/plug"'),
-        ("pip --user", '/its/python -m pip install --user -e "/my plugins/plug"'),
+        ("pipx", 'pipx inject --force --editable gptme "{plugin}"'),
+        ("uv", 'uv tool install --with-editable "{plugin}" "gptme[browser]"'),
+        ("venv", '/its/python -m pip install -e "{plugin}"'),
+        ("pip --user", '/its/python -m pip install --user -e "{plugin}"'),
     ],
 )
 def test_a_plugin_goes_next_to_gptme(installed_with, monkeypatch, method, command):
     installed_with(method, extras='"browser"')
     monkeypatch.setattr(sys, "executable", "/its/python")
     monkeypatch.setattr("importlib.util.find_spec", lambda _: object())
-    assert get_plugin_install_command(Path("/my plugins/plug")) == command
+    plugin = Path("/my plugins/plug")
+    assert get_plugin_install_command(plugin) == command.format(plugin=plugin)
 
 
-def test_a_plugin_that_is_there_is_named_once(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("receipt", "extras"),
+    [
+        ('editable = "/src/plug"', ""),
+        ('directory = "/src/plug"', ""),
+        ('editable = "/src/other/../plug"', ""),
+        # uv replaces everything, so an extra that isn't named is gone.
+        ('extras = ["b", "a"], editable = "/src/plug"', "[a,b]"),
+    ],
+)
+def test_a_plugin_that_is_there_is_named_once(monkeypatch, tmp_path, receipt, extras):
     (tmp_path / "uv-receipt.toml").write_text(
         '[tool]\nrequirements = [{ name = "gptme" }, { name = "tomli" },'
-        ' { name = "plug", editable = "/src/plug" }]\n'
+        f' {{ name = "plug", {receipt} }}]\n'
     )
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
-    command = 'uv tool install --with "tomli" --with-editable "/src/plug" "gptme"'
-    assert get_plugin_install_command(Path("/src/plug")) == command
+    plugin = Path("/src/plug")
+    assert get_plugin_install_command(plugin) == (
+        f'uv tool install --with "tomli" --with-editable "{plugin}{extras}" "gptme"'
+    )
 
 
 def test_a_plugin_with_uvx_comes_with_the_start_command(run_with_uvx, monkeypatch):
     monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["browser"])
-    command = 'uvx --with-editable "/src/plug" --from "gptme[browser]" gptme'
-    assert get_plugin_install_command(Path("/src/plug")) == command
+    plugin = Path("/src/plug")
+    command = f'uvx --with-editable "{plugin}" --from "gptme[browser]" gptme'
+    assert get_plugin_install_command(plugin) == command
