@@ -200,15 +200,22 @@ def _has_gptme_rag() -> bool:
 
 def _run_rag_cmd(cmd: list[str]) -> subprocess.CompletedProcess:
     """Run a gptme-rag command and handle errors."""
+    # Embedding a few hundred files takes minutes on a CPU. A killed run leaves a
+    # partial index.
+    timeout = 60 * 60 if cmd[1:2] == ["index"] else 60
     start = time.monotonic()
     try:
         return subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=60
+            cmd, capture_output=True, text=True, check=True, timeout=timeout
         )
     except subprocess.TimeoutExpired as e:
-        logger.error("gptme-rag command timed out after 60s")
-        raise RuntimeError("gptme-rag command timed out after 60s") from e
+        logger.error(f"gptme-rag command timed out after {timeout}s")
+        raise RuntimeError(f"gptme-rag command timed out after {timeout}s") from e
     except subprocess.CalledProcessError as e:
+        if re.search(r"Collection \[[^\]]*\] does not exist", e.stderr or ""):
+            raise RuntimeError(
+                "nothing is indexed yet: run `gptme-util context index PATH` first"
+            ) from e
         logger.error(f"gptme-rag command failed: {e.stderr}")
         raise RuntimeError(f"gptme-rag command failed: {e.stderr}") from e
     finally:
@@ -434,7 +441,10 @@ def rag_index_conversations(
             shutil.rmtree(export_path, ignore_errors=True)
 
 
-_RAG_CONFIG_HINT = "rag is off for this project: set [rag] enabled = true in gptme.toml"
+_RAG_CONFIG_HINT = (
+    "rag is off for this project: set [rag] enabled = true in gptme.toml, then "
+    "start gptme there and approve the project"
+)
 
 
 def init() -> ToolSpec:

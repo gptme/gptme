@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -822,3 +823,51 @@ def test_rag_init_hint_names_the_real_cause(tmp_path):
         spec = init()
     assert not spec.is_available
     assert "enabled = true" in (spec.available_hint or "")
+    # The setting is withheld until the project is approved.
+    assert "approve the project" in (spec.available_hint or "")
+
+
+def test_indexing_may_take_longer_than_a_search():
+    """200 short notes need minutes on two CPU cores; a search does not."""
+    from gptme.tools.rag import rag_index, rag_search
+
+    with patch("gptme.tools.rag.subprocess.run") as run:
+        rag_search("boiler")
+        search_timeout = run.call_args.kwargs["timeout"]
+        rag_index("notes")
+        assert run.call_args.kwargs["timeout"] >= 30 * 60 > search_timeout
+
+
+def test_search_without_an_index_says_so():
+    """No Python traceback from the gptme-rag command."""
+    from gptme.tools.rag import rag_search
+
+    stderr = (
+        "Traceback (most recent call last):\n  File ...\n"
+        "RuntimeError: Collection 'default' could not be opened and recreation is "
+        "disabled for this command; not creating or deleting it. "
+        "Error: Collection [default] does not exist\n"
+    )
+    error = subprocess.CalledProcessError(1, ["gptme-rag"], stderr=stderr)
+    with (
+        patch("gptme.tools.rag.subprocess.run", side_effect=error),
+        pytest.raises(RuntimeError) as exc,
+    ):
+        rag_search("boiler")
+    assert "gptme-util context index" in str(exc.value)
+    assert "Traceback" not in str(exc.value)
+
+
+def test_context_index_reports_a_failure_without_a_traceback(tmp_path):
+    from click.testing import CliRunner
+
+    from gptme.cli.util import main
+
+    with (
+        patch("gptme.tools.rag._has_gptme_rag", return_value=True),
+        patch("gptme.tools.rag.rag_index", side_effect=RuntimeError("no space left")),
+    ):
+        result = CliRunner().invoke(main, ["context", "index", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "Error: no space left" in result.output
+    assert isinstance(result.exception, SystemExit)
