@@ -144,6 +144,27 @@ def test_wake_waits_while_open_in_a_terminal(conversation, monkeypatch, wake) ->
         generate.assert_called_once()
 
 
+def test_deferred_wake_arrives_once_the_terminal_is_closed(
+    conversation, monkeypatch
+) -> None:
+    import gptme.server.session_models as models
+    from gptme.server.session_step import _run_peer_wake_check
+    from gptme.tools.watch import requeue_watch_event
+
+    _, logdir, _ = conversation
+    monkeypatch.setattr(models, "_resolve_watch_wake_model", lambda _: "local/test")
+    requeue_watch_event(logdir.resolve(), "w1", "build finished")
+    with patch("gptme.server.session_step._start_step_thread") as generate:
+        with other_process(logdir):
+            SessionManager.retry_deferred_watch_wakes("shared")
+            for _ in range(SessionManager._REPAIRED_WAKE_MAX_POLLS + 1):
+                _run_peer_wake_check()
+            generate.assert_not_called()
+        _run_peer_wake_check()
+        generate.assert_called_once()
+    assert "build finished" in (logdir / "conversation.jsonl").read_text()
+
+
 def test_own_lock_and_short_probes_are_not_another_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

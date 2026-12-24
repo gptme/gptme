@@ -406,6 +406,9 @@ class ConversationSession(BaseSession):
 
 
 _ConfigSig = tuple[int, int, int, int, str]
+# Marks a wake that waits for another process to close the conversation. No
+# config.toml has this signature, so the monitor retries on every poll.
+_HELD_ELSEWHERE: _ConfigSig = (0, 0, 0, 0, "held")
 
 
 def _config_toml_stat(logdir: Path) -> _ConfigSig | None:
@@ -456,7 +459,8 @@ class SessionManager:
     _server_default_model_full: str | None = None
     # Conversations whose last event wake deferred because config.toml was
     # degraded/unreadable, mapped to that file's stat signature so the
-    # background monitor retries once config.toml changes on disk.
+    # background monitor retries once config.toml changes on disk. Also holds
+    # _HELD_ELSEWHERE while a terminal has the conversation open.
     _degraded_event_wake_stats: dict[str, _ConfigSig | None] = {}
     # Post-repair retry polls spent per conversation. The marker outlives the
     # first retry for a few polls: the failing caller records it *before* it
@@ -924,8 +928,14 @@ class SessionManager:
                     return False
                 conv_logdir = get_logs_dir() / conversation_id
                 # A terminal that has the conversation open would get a second
-                # reply written into its log. The event stays queued.
+                # reply written into its log. The event stays queued, and the
+                # monitor delivers it once the terminal is closed.
                 if held_by_another_process(conv_logdir):
+                    with cls._lock:
+                        cls._degraded_event_wake_stats[conversation_id] = (
+                            _HELD_ELSEWHERE
+                        )
+                        cls._repaired_wake_polls.pop(conversation_id, None)
                     return False
                 # Stat before loading: a repair that lands between the two
                 # then differs from the recorded signature and is retried.
@@ -1108,7 +1118,7 @@ class SessionManager:
 
     @classmethod
     def retry_repaired_config_wakes(cls) -> None:
-        """Retry deferred event wakes once a degraded config.toml changes on disk."""
+        """Retry event wakes deferred by a bad config.toml or another process."""
         from ..dirs import get_logs_dir
 
         with cls._lock:
