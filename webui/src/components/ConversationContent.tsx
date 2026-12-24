@@ -1670,6 +1670,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         {/* Inline Tool Confirmation */}
         <InlineToolConfirmation
           pendingTool$={conversation$?.pendingTool}
+          executingTool$={conversation$?.executingTool}
           onConfirm={handleConfirmTool}
           onEdit={handleEditTool}
           onSkip={handleSkipTool}
