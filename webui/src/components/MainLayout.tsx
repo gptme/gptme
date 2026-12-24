@@ -1,8 +1,9 @@
-import { type FC, lazy, Suspense, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { type FC, lazy, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import type { ImperativePanelHandle } from 'react-resizable-panels';
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@/components/ui/resizable';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { WelcomeView } from '@/components/WelcomeView';
+import { LazyPane } from '@/components/ErrorBoundary';
 import {
   ExternalSessionDetail,
   externalSessionSource,
@@ -693,22 +694,22 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
   // first message from the welcome screen renders immediately without waiting.
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    // A failed prefetch is not an error: rendering the view retries and reports it.
+    const prefetch = () => {
+      loadConversationContent().catch(() => {});
+    };
     if ('requestIdleCallback' in window) {
-      const id = window.requestIdleCallback(() => {
-        void loadConversationContent();
-      });
+      const id = window.requestIdleCallback(prefetch);
       return () => window.cancelIdleCallback(id);
     }
-    const timer = setTimeout(() => {
-      void loadConversationContent();
-    }, 1500);
+    const timer = setTimeout(prefetch, 1500);
     return () => clearTimeout(timer);
   }, []);
 
   // Render main content based on current section
   const renderMainContent = () => {
     const content = renderMainContentInner();
-    return <Suspense fallback={null}>{content}</Suspense>;
+    return <LazyPane>{content}</LazyPane>;
   };
 
   const renderMainContentInner = () => {
@@ -927,13 +928,13 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                       {() => {
                         const conversation = conversation$.get();
                         return conversation ? (
-                          <Suspense fallback={null}>
+                          <LazyPane>
                             <RightSidebarContent
                               conversationId={conversation.id}
                               serverId={serverParam || conversation.serverId}
                               activeTab="step"
                             />
-                          </Suspense>
+                          </LazyPane>
                         ) : null;
                       }}
                     </Memo>
@@ -968,13 +969,13 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                         const conversation = conversation$.get();
 
                         return activeTab && conversation ? (
-                          <Suspense fallback={null}>
+                          <LazyPane>
                             <RightSidebarContent
                               conversationId={conversation.id}
                               serverId={serverParam || conversation.serverId}
                               activeTab={activeTab}
                             />
-                          </Suspense>
+                          </LazyPane>
                         ) : (
                           <div className="flex h-full items-center justify-center text-muted-foreground">
                             Select a tab to view content
@@ -1010,13 +1011,13 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         <SettingsModal />
 
         {taskDialogUsed.current && (
-          <Suspense fallback={null}>
+          <LazyPane fallback={<></>}>
             <TaskCreationDialog
               open={showCreateTaskDialog}
               onOpenChange={setShowCreateTaskDialog}
               onTaskCreated={handleCreateTask}
             />
-          </Suspense>
+          </LazyPane>
         )}
       </div>
     );
@@ -1115,13 +1116,13 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                     onCollapse={() => rightSidebarVisible$.set(false)}
                     onExpand={() => rightSidebarVisible$.set(true)}
                   >
-                    <Suspense fallback={null}>
+                    <LazyPane>
                       <RightSidebarContent
                         conversationId={conversation.id}
                         serverId={serverParam || conversation.serverId}
                         activeTab={activeTab}
                       />
-                    </Suspense>
+                    </LazyPane>
                   </ResizablePanel>
                 </>
               ) : null;
@@ -1146,13 +1147,13 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
       </ResizablePanelGroup>
 
       {taskDialogUsed.current && (
-        <Suspense fallback={null}>
+        <LazyPane fallback={<></>}>
           <TaskCreationDialog
             open={showCreateTaskDialog}
             onOpenChange={setShowCreateTaskDialog}
             onTaskCreated={handleCreateTask}
           />
-        </Suspense>
+        </LazyPane>
       )}
     </div>
   );

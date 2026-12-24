@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Component, Suspense, type ErrorInfo, type ReactNode } from 'react';
 
 interface Props {
   children: ReactNode;
@@ -92,4 +92,16 @@ export class ErrorBoundary extends Component<Props, State> {
     }
     return this.props.children;
   }
+}
+
+/**
+ * Wrap a lazy-loaded pane, so a chunk that fails to load takes down that pane
+ * and not the whole page. Pass `<></>` as fallback to show nothing instead.
+ */
+export function LazyPane({ children, fallback }: Props) {
+  return (
+    <ErrorBoundary fallback={fallback}>
+      <Suspense fallback={null}>{children}</Suspense>
+    </ErrorBoundary>
+  );
 }

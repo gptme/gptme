@@ -14,6 +14,16 @@ describe('highlightCode', () => {
     expect(result.code).toContain('class');
   });
 
+  it('does not colour an unregistered language as some other one', () => {
+    const result = highlightCode('defmodule A do\n  def b, do: 1\nend', 'elixir');
+    expect(result.language).toBe('elixir');
+    expect(result.code).not.toContain('<span');
+  });
+
+  it('highlights Kotlin with its own grammar', () => {
+    expect(highlightCode('fun main() { val x = 1 }', 'kt').code).toContain('hljs-keyword');
+  });
+
   // gptme tool invocation tag mappings
   it('maps ipython → python', () => {
     const result = highlightCode(code, 'ipython');

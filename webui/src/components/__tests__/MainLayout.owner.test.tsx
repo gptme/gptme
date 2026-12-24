@@ -180,8 +180,14 @@ jest.mock('@/components/ExternalSessionDetail', () => ({
 }));
 jest.mock('@/components/SplitConversationView', () => ({ SplitConversationView: () => null }));
 jest.mock('@/components/TaskDetails', () => ({ TaskDetails: () => null }));
+let mockTasksOverviewFails = false;
 jest.mock('@/components/GptodoTasksView', () => ({
-  GptodoTasksView: () => <div data-testid="gptodo-overview" />,
+  GptodoTasksView: () => {
+    if (mockTasksOverviewFails) {
+      throw new Error('Failed to fetch dynamically imported module');
+    }
+    return <div data-testid="gptodo-overview" />;
+  },
 }));
 jest.mock('@/components/AgentsView', () => ({ AgentsView: () => null }));
 jest.mock('@/components/WorkspacesView', () => ({ WorkspacesView: () => null }));
@@ -292,6 +298,19 @@ describe('MainLayout right sidebar owner threading', () => {
     renderLayout('/tasks', '');
     expect(await screen.findByTestId('gptodo-overview')).toBeVisible();
     expect(screen.queryByText('No task selected')).not.toBeInTheDocument();
+  });
+
+  it('keeps a pane that fails to load from replacing the page', async () => {
+    mockTasksOverviewFails = true;
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    renderLayout('/tasks', '');
+
+    expect(await screen.findByText('Failed to load page')).toBeVisible();
+    // The sidebar outside the pane survives.
+    expect(screen.getAllByRole('button', { name: 'New task' })[0]).toBeInTheDocument();
+
+    error.mockRestore();
+    mockTasksOverviewFails = false;
   });
 
   it('keeps the task draft after the creation dialog is closed', async () => {

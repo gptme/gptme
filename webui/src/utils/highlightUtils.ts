@@ -11,14 +11,21 @@ import ini from 'highlight.js/lib/languages/ini';
 import java from 'highlight.js/lib/languages/java';
 import javascript from 'highlight.js/lib/languages/javascript';
 import json from 'highlight.js/lib/languages/json';
+import kotlin from 'highlight.js/lib/languages/kotlin';
+import lua from 'highlight.js/lib/languages/lua';
+import makefile from 'highlight.js/lib/languages/makefile';
 import markdown from 'highlight.js/lib/languages/markdown';
 import php from 'highlight.js/lib/languages/php';
+import perl from 'highlight.js/lib/languages/perl';
 import plaintext from 'highlight.js/lib/languages/plaintext';
+import powershell from 'highlight.js/lib/languages/powershell';
 import python from 'highlight.js/lib/languages/python';
+import r from 'highlight.js/lib/languages/r';
 import ruby from 'highlight.js/lib/languages/ruby';
 import rust from 'highlight.js/lib/languages/rust';
 import scss from 'highlight.js/lib/languages/scss';
 import sql from 'highlight.js/lib/languages/sql';
+import swift from 'highlight.js/lib/languages/swift';
 import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
@@ -49,6 +56,17 @@ hljs.registerLanguage('sql', sql);
 hljs.registerLanguage('typescript', typescript);
 hljs.registerLanguage('xml', xml);
 hljs.registerLanguage('yaml', yaml);
+
+// Auto-detection guesses among the set above only. The grammars below are for
+// fences that name them; letting them compete changes how unnamed blocks look.
+const AUTO_DETECT_LANGUAGES = hljs.listLanguages();
+hljs.registerLanguage('kotlin', kotlin);
+hljs.registerLanguage('lua', lua);
+hljs.registerLanguage('makefile', makefile);
+hljs.registerLanguage('perl', perl);
+hljs.registerLanguage('powershell', powershell);
+hljs.registerLanguage('r', r);
+hljs.registerLanguage('swift', swift);
 
 export interface HighlightResult {
   // The highlighted code
@@ -101,11 +119,15 @@ export function highlightCode(
       if (hljs.getLanguage(language)) {
         return { code: hljs.highlight(code, { language }).value, language };
       }
+
+      // A named language we don't ship stays uncoloured: auto-detection over the
+      // registered subset would colour it as some other language.
+      return { code: escapeHtml(code), language };
     }
 
     // Auto-detect language for shorter code blocks if requested
     if (autoDetect && code.length < maxDetectionLength) {
-      const result = hljs.highlightAuto(code);
+      const result = hljs.highlightAuto(code, AUTO_DETECT_LANGUAGES);
       return { code: result.value, language: result.language };
     }
 
