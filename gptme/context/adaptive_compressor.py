@@ -112,19 +112,9 @@ def _find_next_fence_start(content: str, pos: int) -> int | None:
     b = content.find("```", pos)
     if b != -1:
         candidates.append(b)
-    t = pos
-    while True:
-        t = content.find("~~~", t)
-        if t == -1:
-            break
-        ls, le = _line_bounds(content, t)
-        if (
-            _TILDE_OPEN_RE.match(content[ls:le].rstrip("\r"))
-            and content[ls:t].strip(" ") == ""
-        ):
-            candidates.append(t)
-            break
-        t += 3
+    t = _TILDE_OPEN_RE.search(content, pos)
+    if t is not None:
+        candidates.append(t.start(1))
     return min(candidates) if candidates else None
 
 
@@ -177,7 +167,7 @@ def _find_block_end(content: str, start: int) -> int | None:
 # as long as the opening fence, and has nothing but whitespace after it, so a
 # longer outer fence can contain shorter inner fences.
 _FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*$")
-_TILDE_OPEN_RE = re.compile(r"^ {0,3}~{3,}.*$")
+_TILDE_OPEN_RE = re.compile(r"^ {0,3}(~{3,})", re.MULTILINE)
 
 
 def _is_fence_close(line: str, fence: str) -> bool:

@@ -650,3 +650,22 @@ class TestDerivedKeywordForms:
         signals = _extract_prompt_signals("start the debugger")
         assert signals["diagnostic_score"] > 0
         assert signals["fix_score"] == 0.0
+
+    @pytest.mark.parametrize(
+        ("prompt", "score"),
+        [
+            ("bugfix for the parser", 0.6),  # both "fix" and "bug", as before
+            ("apply the hotfix to login.py", 0.3),
+            ("quickfix the header", 0.3),
+        ],
+    )
+    def test_fix_compounds_still_match(self, prompt, score):
+        assert _extract_prompt_signals(prompt)["fix_score"] == pytest.approx(score)
+
+
+class TestTildeFenceSearch:
+    def test_only_a_line_starting_run_opens_a_block(self):
+        fence = "~~~python\nx = 1\n~~~"
+        cleaned, blocks = extract_code_blocks(f"a ~~~ b\n    ~~~\n{fence}\nafter")
+        assert [block for _, block in blocks] == [fence]
+        assert cleaned.startswith("a ~~~ b\n    ~~~\n")
