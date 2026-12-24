@@ -592,6 +592,8 @@ for (const viewport of [
       await expect(page.getByRole('dialog')).toBeHidden();
       await commandSummary.click();
       await expect(panel).toBeVisible();
+      // The dismissed Workspace tab is still open, but must not cost the bottom sheet.
+      await expect(page.getByTestId('step-bottom-sheet')).toBeVisible();
       // Exercise dismissing a step group as well as a single tool snapshot.
       await page.evaluate(async (id) => {
         const { openStepInPanel } = await import('/src/stores/sidebar.ts');
@@ -684,7 +686,7 @@ test('native shell panel preserves heredocs and clears selection after an edit',
   }, conversationId);
   await expect(panel).toBeHidden();
   await expect(page.locator('.tool-block-selected')).toHaveCount(0);
-  await expect(page.getByTestId('step-panel')).toContainText('Select a step');
+  await expect(page.getByTestId('step-panel')).toContainText('Select a turn');
 });
 
 test('blocks-open preference keeps plain-click inline collapse and reopening', async ({ page }) => {
@@ -713,7 +715,8 @@ test('step panel follows either split pane and preserves the remaining pane on n
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('/?demo=1&stress-test=1');
   await page.getByText('Introduction to gptme').click();
-  await page.getByRole('button', { name: 'Split', exact: true }).click();
+  await page.getByRole('button', { name: /^Conversation actions for / }).click();
+  await page.getByRole('menuitem', { name: 'Open in split view' }).click();
   const left = page.getByTestId('split-pane-left');
   const right = page.getByTestId('split-pane-right');
   // Demo views reload their fixture on mount. Inject only after both loaded.
@@ -732,7 +735,7 @@ test('step panel follows either split pane and preserves the remaining pane on n
   await expect(right.getByText(/Stress message \d+:/).first()).toBeVisible();
   await left.getByRole('button', { name: /2 steps/ }).click();
   const panel = page.getByTestId('step-panel');
-  await expect(panel).toContainText('Step Details (4 messages)');
+  await expect(panel).toContainText('Turn details (5 messages)');
   await expect(panel).toContainText('Let me look around.');
   await expect(left.locator('[data-message-index]')).toHaveCount(2);
 
@@ -748,7 +751,7 @@ test('step panel follows either split pane and preserves the remaining pane on n
     ]);
   });
   await right.getByRole('button', { name: /1 step/ }).click();
-  await expect(panel).toContainText('Step Details (2 messages)');
+  await expect(panel).toContainText('Turn details (3 messages)');
   await expect(panel).toContainText('Second pane command');
   await expect(panel).toContainText('Second pane result');
   await expect(panel).not.toContainText('Let me look around.');
@@ -1046,7 +1049,7 @@ test('rendered result preview stays inside a bounded pane', async ({ page }, tes
   const opened = await disclosureStep(page, 'output-open', () =>
     summary.click({ modifiers: ['Shift'] })
   );
-  const previewTab = page.locator('[data-message-index="1"]').getByRole('button', {
+  const previewTab = page.locator('[data-message-index="1"]').getByRole('tab', {
     name: /Preview/,
   });
   const preview = await disclosureStep(page, 'preview', () => previewTab.click());
@@ -1196,6 +1199,11 @@ interface NativeFixture {
   json: string;
   /** Argument marker that only the raw transcript would show. */
   argMarker: string;
+  /**
+   * Text the expanded call shows. Shell previews its command and omits Raw
+   * arguments that would only repeat it, so its JSON key is not shown there.
+   */
+  expandedMarker: string;
 }
 
 const NATIVE_FIXTURES: NativeFixture[] = [
@@ -1206,6 +1214,7 @@ const NATIVE_FIXTURES: NativeFixture[] = [
     // Escaped quotes and backslashes inside JSON strings.
     json: '{"command":"printf \'%s\\\\n\' \\"a \\\\\\"quoted\\\\\\" word\\" && echo done"}',
     argMarker: '{"command"',
+    expandedMarker: 'printf \'%s\\n\' "a \\"quoted\\" word" && echo done',
   },
   {
     name: 'mcp',
@@ -1213,6 +1222,9 @@ const NATIVE_FIXTURES: NativeFixture[] = [
     callId: 'toolu_01HzVq8PkW3mN5bR7tY2cX9dLfJ4gA6s',
     json: '{"query":"release notes","limit":5,"filter":{"tag":"a \\"b\\" c"}}',
     argMarker: '{"query"',
+    // The preview is the pretty-printed arguments JSON, so assert the key and
+    // its value rather than a bare `query` that unrelated text could satisfy.
+    expandedMarker: '"query": "release notes"',
   },
 ];
 
@@ -1459,7 +1471,7 @@ for (const viewport of [
       // Expanding the call reveals the payload without displacing the tail.
       const message = page.locator('[data-message-index="1"]');
       await message.locator('details summary').click({ modifiers: ['Shift'] });
-      await expect(message.locator('details')).toContainText(fixture.argMarker.slice(2, -1));
+      await expect(message.locator('details')).toContainText(fixture.expandedMarker);
       await expect(message).toContainText(NATIVE_TAIL);
       await page.screenshot({ path: testInfo.outputPath(`native-${fixture.name}-expanded.png`) });
     });

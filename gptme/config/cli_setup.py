@@ -80,7 +80,10 @@ def _normalize_tool_allowlist(allowlist: list[str] | None) -> list[str] | None:
         if not _is_tool_file_path(item):
             named_entries.append(item)
             continue
-        resolved = Path(item).expanduser().resolve()
+        try:
+            resolved = Path(item).expanduser().resolve()
+        except (OSError, RuntimeError) as err:
+            raise ValueError(f"Invalid tool file path {item!r}: {err}") from err
         if not resolved.exists():
             raise ValueError(f"Tool file does not exist: {item}")
         if not resolved.is_file():

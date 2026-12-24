@@ -103,6 +103,21 @@ function subscribeOnce(): void {
 }
 
 /**
+ * The panel context of the message that contains `el`, or undefined when that
+ * message cannot open blocks in the side panel: it is not a registered chat
+ * message, it already lives in the panel, or no layout hosts the panel.
+ */
+export function panelContextFor(el: Element | null): ToolBlockContext | undefined {
+  if (!el?.closest('[data-tool-panel-host]')) return undefined;
+  for (const [root, getContext] of roots) {
+    if (!root.contains(el)) continue;
+    const ctx = getContext();
+    return ctx.inlineToolBlocks ? undefined : ctx;
+  }
+  return undefined;
+}
+
+/**
  * Plain-click on a collapsed tool block's summary opens its content in the right
  * panel, so reviewing a long output doesn't grow the transcript (gptme/gptme#5740).
  * Modifier-click (and an already-open block) keeps the native inline toggle.

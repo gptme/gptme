@@ -663,12 +663,19 @@ def _new_ipython():
         def finish_displayhook(self) -> None:
             pass
 
+    class Shell(InteractiveShell):
+        def init_virtualenv(self) -> None:
+            # IPython inserts $VIRTUAL_ENV's site-packages at sys.path[0], which
+            # shadows gptme's own dependencies (gptme/gptme#6702).
+            # _setup_venv_paths appends it after them instead.
+            pass
+
     _setup_venv_paths()
 
     # Disable colors in IPython to avoid ANSI escape codes in output
     # Note: We set IPython's colors mode directly rather than using NO_COLOR
     # globally, as that would affect other parts of the application (like Rich)
-    shell = InteractiveShell(displayhook_class=ResultDisplayHook)
+    shell = Shell(displayhook_class=ResultDisplayHook)
     shell.colors = "NoColor"
     shell.push(registered_functions)
     return shell

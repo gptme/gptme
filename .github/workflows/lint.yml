@@ -67,14 +67,42 @@ jobs:
   typecheck:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
+    # typecheck is a required check, so it must report even when there is
+    # nothing to check: on a PR that changes no mypy or OpenAPI input (webui,
+    # docs, site, workflow-only), every step after this no-ops. Fails open: if the
+    # filter errors, its output is empty and the checks run.
+    - uses: dorny/paths-filter@v4
+      id: py
+      if: github.event_name == 'pull_request'
+      continue-on-error: true
+      with:
+        filters: |
+          python:
+            - 'gptme/**'
+            - 'tests/**'
+            - 'scripts/**'
+            - 'pyproject.toml'
+            - 'uv.lock'
+            - 'Makefile'
+            - '.github/workflows/lint.yml'
+    - name: No Python inputs changed
+      if: steps.py.outputs.python == 'false'
+      run: echo "No mypy or OpenAPI inputs changed; skipping typecheck."
     - uses: actions/checkout@v7
+      if: steps.py.outputs.python != 'false'
     - uses: astral-sh/setup-uv@v7
+      if: steps.py.outputs.python != 'false'
       with:
         python-version: '3.11'
     - name: Install dependencies
+      if: steps.py.outputs.python != 'false'
       run: uv sync --extra server --extra browser --extra telemetry --extra dspy --extra tui --frozen
     - name: Cache mypy
+      if: steps.py.outputs.python != 'false'
       uses: actions/cache@v6
       with:
         path: .mypy_cache
@@ -85,6 +113,7 @@ jobs:
     # The OpenAPI check needs the same install (server extra), so it runs here,
     # in parallel with mypy, instead of in its own job.
     - name: Typecheck and check OpenAPI spec
+      if: steps.py.outputs.python != 'false'
       run: |
         make check-openapi > openapi.log 2>&1 &
         openapi_pid=$!
@@ -102,7 +131,7 @@ jobs:
         exit $status
 
     - name: Upload type coverage to Codecov
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && steps.py.outputs.python != 'false' }}
       uses: codecov/codecov-action@v7
       with:
         token: ${{ secrets.CODECOV_TOKEN }}

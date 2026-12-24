@@ -37,6 +37,7 @@ ICONS = {
         0xF002: "magnifying-glass (search button, search page)",
         0xF00D: "xmark (close buttons)",
         0xF010: "magnifying-glass-minus (hide search matches)",
+        0xF015: "house (gptme.org icon link in the sidebar)",
         0xF019: "download (header download menu)",
         0xF03A: "list (secondary sidebar toggle)",
         0xF03B: "outdent (sidebar toggle)",

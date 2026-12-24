@@ -20,6 +20,7 @@ from ..config.user import get_user_config_paths
 from ..llm import get_model_from_api_key, list_available_providers
 from ..llm.models import PROVIDERS, get_default_model, get_recommended_model
 from ..util import console, path_with_tilde
+from ..util.install import get_browser_setup_commands
 
 
 def setup():
@@ -482,7 +483,7 @@ def _check_optional_dependencies():
             "name": "playwright",
             "check_type": "python",
             "purpose": "Advanced web browsing with browser automation",
-            "install": "pip install playwright && playwright install",
+            "install": get_browser_setup_commands(),
         },
         {
             "name": "lynx",
@@ -568,7 +569,7 @@ def _check_optional_dependencies():
             install_table.add_column("Install Command", style="green")
 
             for dep in missing_deps:
-                install_table.add_row(dep["name"], dep["install"])
+                install_table.add_row(dep["name"], escape(dep["install"]))
 
             console.print()
             console.print(install_table)

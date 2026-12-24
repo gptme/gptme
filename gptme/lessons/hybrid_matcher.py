@@ -12,13 +12,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from gptme.util.keyword_matching import PromptKeywordMatcher
+
 from .matcher import (
     LessonMatcher,
     MatchContext,
     MatchResult,
     _match_keyword,
     _RealpathResolver,
-    _skill_name_pattern,
+    _skill_name_mentioned,
 )
 from .parser import Lesson
 
@@ -575,6 +577,9 @@ class HybridLessonMatcher(LessonMatcher):
         realpath = _RealpathResolver()
         results: list[MatchResult] = []
         message_lower = context.message.lower()
+        keyword_matches = PromptKeywordMatcher(
+            message_lower, sum(len(le.metadata.keywords) for le in lessons)
+        )
 
         for i, lesson in enumerate(lessons):
             resolved = realpath(lesson.path)
@@ -586,7 +591,7 @@ class HybridLessonMatcher(LessonMatcher):
             matched_by: list[str] = []
 
             for keyword in lesson.metadata.keywords:
-                if _match_keyword(keyword, message_lower):
+                if keyword_matches(keyword):
                     score += 1.0
                     matched_by.append(f"keyword:{keyword}")
 
@@ -599,9 +604,9 @@ class HybridLessonMatcher(LessonMatcher):
 
             # Skill name matching (Anthropic format) — parity with LessonMatcher.match:
             # word boundaries, never a raw substring ("end" must not fire on "send").
-            if lesson.metadata.name and _skill_name_pattern(
-                lesson.metadata.name
-            ).search(message_lower):
+            if lesson.metadata.name and _skill_name_mentioned(
+                lesson.metadata.name, message_lower
+            ):
                 score += 1.5
                 matched_by.append(f"skill:{lesson.metadata.name}")
 

@@ -21,7 +21,7 @@ from rich.syntax import Syntax
 from rich.text import Text
 from tomlkit._utils import escape_string
 from tomlkit.items import Item
-from typing_extensions import NotRequired, Self
+from typing_extensions import NotRequired, Required, Self
 
 from .codeblock import Codeblock
 from .constants import role_color
@@ -117,6 +117,20 @@ class ArtifactDescriptor(TypedDict, total=False):
     title: str  # optional human-readable title; defaults to basename/url
     mime_type: str  # optional MIME type
     tool: str  # producing tool name (provenance)
+
+
+class SourceDescriptor(TypedDict, total=False):
+    """Where a tool result's external context came from, for UIs.
+
+    Shown in previews, so it must never hold tool arguments or result content.
+    It records that context was retrieved, not that the answer relied on it.
+    """
+
+    provider: Required[str]  # recognizable origin, e.g. the MCP server name
+    label: Required[str]  # what kind of lookup ran, e.g. the tool's title
+    # True only when the tool declares itself read-only. Absent means the tool
+    # did not say, so a UI should not claim the call was purely a retrieval.
+    read_only: bool
 
 
 class PanelHint(TypedDict, total=False):
@@ -257,6 +271,11 @@ class MessageMetadata(TypedDict, total=False):
     startup_agent_instructions: dict[str, str]
     # Provider-visible context, not a conversational turn or retrieval query.
     context_only: bool
+    # Set on a startup prompt message when the conversation was started without
+    # workspace context (``--no-workspace``, subagent ``context_window=0``).
+    no_workspace: bool
+    # Marks a persisted --persist pushback so later turns still see the instruction.
+    persist_pushback: bool
     model: str
     # Parser active when the assistant message was generated. Replay must not
     # infer executable syntax from examples in another tool format.
@@ -365,8 +384,10 @@ class MessageMetadata(TypedDict, total=False):
     voice_call: dict[str, object]  # Voice call metadata (call_sid, source, etc.)
     artifacts: list[ArtifactDescriptor]  # tool/plugin-emitted artifact descriptors
     panel_hints: list[PanelHint]
+    sources: list[SourceDescriptor]  # external context this tool result holds
     tool: str  # tool that produced this result message
-    # "denied": policy blocked execution; "failed": the tool raised.
+    # "denied": the call did not run (policy block, user skip, aborted edit);
+    # "failed": the tool ran and raised or reported failure.
     # Structured signals, never inferred from text.
     tool_status: Literal["denied", "failed"]
     # which tool call produced this message: its index among the tool calls of
@@ -854,6 +875,14 @@ def _strip_think_sig(content: str) -> str:
     return re.sub(r"<!--\s*think-sig:.*?-->\s*", "", content, flags=re.DOTALL)
 
 
+def _escape_code_markup(code: str) -> str:
+    # Rich's escape handles tags like \[red], but its renderer also consumes
+    # one backslash before non-tags like \[0-9] or an unmatched bracket.
+    if r"\[" in code:
+        code = re.sub(r"\\\[(?![a-z#/@][^[]*?])", r"\\\\[", code)
+    return escape_markup(code)
+
+
 def format_msgs(
     msgs: list[Message],
     oneline: bool = False,
@@ -989,11 +1018,13 @@ def format_msgs(
                         # Escape label and newline together: escaping the label
                         # alone doubles a trailing backslash, which then renders.
                         lang_line = escape_markup(lang + "\n")
-                        block = f"[{fmt}]{lang_line}[/{fmt}]" + rich_to_str(
-                            Syntax(
-                                content.rstrip().replace("[", r"\["),
-                                lang,
-                            )
+                        # Escape the rendered code, not the source: markup escapes
+                        # must not affect syntax highlighting or line wrapping.
+                        rendered = rich_to_str(
+                            Syntax(content.rstrip(), lang), force_terminal=False
+                        )
+                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _escape_code_markup(
+                            rendered
                         )
                     output += f"```{block.rstrip()}\n```"
 
@@ -1076,6 +1107,23 @@ def _clip_or_notice(text: str, *, max_chars: int, room: int) -> str:
     return clipped
 
 
+def _print_raw(text: str) -> None:
+    """Print without Rich, after Rich failed. Never raises.
+
+    Callers print while persisting messages, so an unprintable message must not
+    fail the operation that produced it.
+    """
+    try:
+        # Rich keeps text it failed to write and retries it on every later
+        # print, which would then fail too. Capturing discards it.
+        with console.capture():
+            pass
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(text.encode(encoding, "backslashreplace").decode(encoding))
+    except Exception:
+        logger.exception("Could not print message")
+
+
 def print_msg(
     msg: Message | list[Message],
     oneline: bool = False,
@@ -1142,7 +1190,7 @@ def print_msg(
         except Exception:
             # rich can throw errors, if so then print the raw message
             logger.exception("Error printing message")
-            print(s)
+            _print_raw(s)
         shown += 1
     # Only show the skip notice when printing a multi-message log (e.g. /log),
     # not when a single appended message happens to be hidden (spammy mid-reply).

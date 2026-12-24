@@ -52,6 +52,16 @@ _REPO_ROOT = str(Path(__file__).parent.parent)
         ("gptme.mcp.display", "gptme.mcp.registry"),
         ("gptme.mcp.pinning", "gptme.mcp.registry"),
         ("gptme.mcp.launch_code", "gptme.mcp.registry"),
+        # gptme-auth/-onboard/-doctor --help must not pay for the provider layer
+        # (gptme.llm) or requests; they import both inside the commands that use them.
+        ("gptme.cli.auth", "gptme.llm"),
+        ("gptme.cli.auth", "requests"),
+        ("gptme.cli.onboard", "gptme.llm"),
+        ("gptme.cli.onboard", "requests"),
+        ("gptme.cli.doctor", "gptme.llm"),
+        ("gptme.cli.doctor", "requests"),
+        # The managed-service URL constants stay importable without gptme.llm.
+        ("gptme.constants", "gptme.llm"),
     ],
 )
 def test_module_does_not_import(module: str, heavy: str):
@@ -461,3 +471,53 @@ assert export is run_swebench_evaluation
 assert vars(pkg)["run_swebench_evaluation"] is export
 """)
     assert result.returncode == 0, result.stderr
+
+
+def test_bare_package_import_stays_light():
+    """``import gptme`` runs in every process, including per-command guard hooks."""
+    # -S: site-packages .pth files may import some of these modules themselves.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-c",
+            "import sys, gptme;"
+            "heavy = {'gptme.lessons', 'subprocess', 'json', 'logging', 'tempfile',"
+            " 'hashlib', 'selectors'};"
+            "print(*sorted(heavy & set(sys.modules)))",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PYTHONPATH": _REPO_ROOT},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == []
+
+
+def test_selector_env_is_snapshotted_by_bare_import():
+    """A workspace .env loaded after ``import gptme`` must not change the selector."""
+    result = _run_in_checkout(
+        "import os;"
+        "os.environ['GPTME_LESSONS_SELECTOR_COMMAND'] = 'trusted';"
+        "import gptme;"
+        "os.environ['GPTME_LESSONS_SELECTOR_COMMAND'] = 'from-dotenv';"
+        "from gptme.lessons import selector;"
+        "print(selector._selector_env('GPTME_LESSONS_SELECTOR_COMMAND'))"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["trusted"]
+
+
+def test_service_url_constants_reexported_by_llm_gptme():
+    """llm_gptme keeps re-exporting the URL helpers that moved to constants."""
+    from gptme import constants
+    from gptme.llm import llm_gptme
+
+    assert llm_gptme.DEFAULT_SERVICE_URL == constants.DEFAULT_SERVICE_URL
+    assert llm_gptme.is_supabase_service_url is constants.is_supabase_service_url
+    assert llm_gptme._SUPABASE_SERVICE_URLS == constants.SUPABASE_SERVICE_URLS
+    assert llm_gptme._LEGACY_SUPABASE_URL in constants.SUPABASE_SERVICE_URLS
+    assert constants.is_supabase_service_url(constants.DEFAULT_SERVICE_URL + "/")
+    assert constants.is_supabase_service_url(constants.LEGACY_SUPABASE_URL)
+    assert not constants.is_supabase_service_url("https://example.com")

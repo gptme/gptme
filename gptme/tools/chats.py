@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
-from ..logmanager.conversations import _format_duration
+from ..logmanager.conversations import ConversationMeta, _format_duration
 from ..message import Message
 from ..peers import list_peers, send_peer_message
 from .base import ToolFunction, ToolSpec, ToolUse
@@ -41,6 +41,11 @@ def _get_matching_messages(
         if query.lower() in msg.content.lower():
             matching.append((i, msg))
     return matching
+
+
+def _label(conv: ConversationMeta) -> str:
+    """The conversation's name, with the ID that read_chat() needs if it differs."""
+    return conv.name if conv.name == conv.id else conv.format()
 
 
 def list_chats(
@@ -72,7 +77,7 @@ def list_chats(
             for line in rest:
                 print(f"     {line}")
         else:
-            print(f"{i:2}. {conv.name} ({conv.messages} msgs)")
+            print(f"{i:2}. {_label(conv)} ({conv.messages} msgs)")
 
         # Use the LLM to generate a summary if requested
         if include_summary:
@@ -189,7 +194,7 @@ def search_chats(
         conversation = result["conversation"]
         matches = result["matching_messages"][:max_matches]
         print(
-            f"\n{i}. {conversation.name} ({len(result['matching_messages'])} matches):"
+            f"\n{i}. {_label(conversation)} ({len(result['matching_messages'])} matches):"
         )
         for j, (msg_idx, msg) in enumerate(matches, 1):
             print(f"\n  Match {j} (message {msg_idx + 1}, {msg.role}):")

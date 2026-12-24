@@ -105,6 +105,7 @@ describe('ArtifactsPanel', () => {
     expect(mockSetters.workspaceNavigate).toHaveBeenCalledWith({
       path: 'nested',
       root: 'attachments',
+      selectName: 'hero.png',
     });
     expect(mockSetters.rightSidebarVisible).toHaveBeenCalledWith(true);
     expect(mockSetters.rightSidebarActiveTab).toHaveBeenCalledWith('workspace');

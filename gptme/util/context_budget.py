@@ -22,6 +22,10 @@ Why keep it separate from the window:
 import logging
 import math
 import os
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..llm.models.types import ModelMeta
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +44,39 @@ _DEFAULT_LONG_WINDOW_CAP = 256_000
 # headroom leaves nothing: clamp instead of raising so compaction stays
 # available (and env/config overrides still resolve) for small local models.
 _MIN_BUDGET = 1000
+
+
+def get_request_input_limit(model: "ModelMeta") -> int:
+    """Return the most input tokens a request can carry and still get a reply.
+
+    This is the hard limit for ``limit_log``, not the compaction trigger. It
+    reserves the resolved ``max_tokens`` of the request, or a default when there
+    is none. The default reserve is bounded by ``model.max_output`` when it is
+    smaller, so this limit never trims history below the compaction budget.
+    Large metadata output limits are not reserved here, even though Anthropic
+    falls back to them: doing so would drop history at the very size where
+    compaction should start.
+
+    Anything ``_checkpoint_fits`` accepts must fit this limit, or a checkpoint
+    turn would lose its oldest messages before they are summarized.
+    """
+    from ..config import get_config  # fmt: skip
+    from ..llm import _resolve_max_tokens  # fmt: skip
+
+    cfg = get_config()
+    requested = cfg.chat.max_tokens if cfg.chat is not None else None
+    if "/" in model.full:  # unknown providers have no default cap to resolve
+        requested = _resolve_max_tokens(model.full, requested)
+    if requested is not None:
+        limit = model.context - requested - _DEFAULT_HEADROOM
+        if limit > _MIN_BUDGET:
+            return limit
+        # The cap takes (nearly) the whole window, so it cannot be honoured
+        # without discarding the conversation. Use the default reserve.
+    reserve = min(
+        _DEFAULT_MAX_OUTPUT, model.max_output or _DEFAULT_MAX_OUTPUT, model.context // 4
+    )
+    return max(model.context - reserve - _DEFAULT_HEADROOM, model.context // 2)
 
 
 def get_context_budget(

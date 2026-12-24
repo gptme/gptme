@@ -1,9 +1,9 @@
 """The downloads snapshot is rebuilt after a release's assets are uploaded.
 
-gptme.org/downloads/ reads releases.json, written at docs build time. A build
-that ran before a new release (or its installers) existed keeps serving the
-previous complete stable: snapshotIsFresh() cannot see a release that is
-missing from the snapshot entirely (gptme/gptme#6395). Each upload workflow
+gptme.org/downloads/ is prerendered with the releases known at docs build time.
+A build that ran before a new release (or its installers) existed keeps serving
+the previous complete stable: isComplete() cannot see a release that is missing
+from the built page entirely (gptme/gptme#6395). Each upload workflow
 therefore dispatches the docs workflow on master when its release jobs end.
 """
 

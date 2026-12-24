@@ -53,7 +53,9 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
     id: 'workspace',
     label: 'Workspace',
     icon: FolderOpen,
-    render: ({ conversationId }) => <WorkspaceExplorer conversationId={conversationId} />,
+    render: ({ conversationId, serverId }) => (
+      <WorkspaceExplorer conversationId={conversationId} serverId={serverId} />
+    ),
   },
   {
     id: 'artifacts',
@@ -111,7 +113,7 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
   },
   {
     id: 'step',
-    label: 'Step Details',
+    label: 'Turn details',
     icon: ListTree,
     hidden: true,
     render: ({ conversationId, serverId }) => (

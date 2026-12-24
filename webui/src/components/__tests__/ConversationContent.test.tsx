@@ -16,6 +16,7 @@ import {
   rightSidebarVisible$,
   selectedStep$,
   stepGroupMembers$,
+  stepGroupResponses$,
 } from '@/stores/sidebar';
 import { ConversationContent } from '../ConversationContent';
 import { EXECUTING_CARD_DELAY_MS } from '../InlineToolExecution';
@@ -59,10 +60,11 @@ const mockBuildStepRoles = jest.fn((_messages: Message[]) => new Map());
 let mockStepRoles = new Map<
   number,
   {
-    type: 'grouped' | 'group-start' | 'tool-result';
-    groupId: number;
+    type: 'grouped' | 'group-start' | 'tool-result' | 'response';
+    groupId?: number;
     count?: number;
     tools?: string[];
+    responseIndex?: number;
   }
 >();
 
@@ -287,6 +289,7 @@ jest.mock('../ChatMessage', () => ({
     onDelete,
     nextLogMessage$,
     messagesAfterNextLog$,
+    knownCallIdsKey,
   }: {
     message$: { get: () => Message };
     messageIndex?: number;
@@ -294,6 +297,7 @@ jest.mock('../ChatMessage', () => ({
     onDelete?: unknown;
     nextLogMessage$?: { get: () => Message | undefined };
     messagesAfterNextLog$?: { get: () => Array<Message> | undefined };
+    knownCallIdsKey?: string;
   }) => (
     <div
       data-testid="chat-message"
@@ -304,6 +308,9 @@ jest.mock('../ChatMessage', () => ({
         ?.get()
         ?.map((m) => m.content)
         .join('|')}
+      data-known-call-ids={
+        knownCallIdsKey ? (JSON.parse(knownCallIdsKey) as string[]).sort().join(',') : ''
+      }
     >
       {message$.get()?.content}
     </div>
@@ -658,16 +665,19 @@ describe('group turns setting', () => {
 
   it('keeps shared step membership until the last split view unmounts', async () => {
     mockStepRoles = new Map([
-      [0, { type: 'group-start', groupId: 0, count: 1, tools: [] }],
+      [0, { type: 'group-start', groupId: 0, count: 1, tools: [], responseIndex: 2 }],
       [1, { type: 'tool-result', groupId: 0 }],
+      [2, { type: 'response' }],
     ]);
     mockConversation$.data.log.set([
       message('assistant', 'Working'),
       message('system', 'Tool result'),
+      message('assistant', 'Done'),
     ]);
     const first = renderComponent();
     const second = renderComponent();
     expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
+    expect(stepGroupResponses$['demo/test'].get()).toEqual({ 0: 2 });
     first.unmount();
     expect(stepGroupMembers$['demo/test'].get()).toEqual({ 0: [0, 1] });
     second.unmount();
@@ -676,6 +686,7 @@ describe('group turns setting', () => {
       await Promise.resolve();
     });
     expect(stepGroupMembers$['demo/test'].get()).toBeUndefined();
+    expect(stepGroupResponses$['demo/test'].get()).toBeUndefined();
   });
 
   it('only marks the step pressed while its panel is visible', () => {
@@ -1147,6 +1158,28 @@ describe('virtual message list', () => {
     const rendered = document.querySelectorAll('[data-message-index]');
     expect(rendered.length).toBe(8);
     expect(rendered.length).toBeLessThan(50);
+  });
+
+  it('supplies following tool-result call ids for every message, not only error rows', () => {
+    act(() => {
+      mockConversation$.data.log.set([
+        message('user', 'go'),
+        message('assistant', '@feedback-extra(call_plugin_1): {"rating":5}'),
+        { role: 'system', content: 'recorded', call_id: 'call_plugin_1' },
+        message('assistant', 'done'),
+      ]);
+    });
+    renderComponent();
+
+    const rows = document.querySelectorAll('[data-message-index]');
+    const knownCallIdsOf = (rowIndex: number) =>
+      rows[rowIndex]
+        .querySelector('[data-testid="chat-message"]')!
+        .getAttribute('data-known-call-ids');
+    // The assistant row before the tool result sees its call_id, so a bare
+    // plugin name can render even though no hidden-error props exist.
+    expect(knownCallIdsOf(1)).toBe('call_plugin_1');
+    expect(knownCallIdsOf(0)).toBe('');
   });
 
   it('renders all messages when the list is smaller than the virtualizer window', () => {
@@ -1822,6 +1855,59 @@ describe('turn minimap jump vs streaming auto-scroll', () => {
 
     // The queued frame must not have scrolled back to the tail (2200).
     expect(scrollTop).toBe(500);
+    jest.useRealTimers();
+  });
+
+  it.each([false, true])('reply jump wins over streaming (frame in flight: %s)', (inFlight) => {
+    jest.useFakeTimers();
+    const { getByTestId } = renderComponent();
+    const viewport = getByTestId('message-scroll-viewport');
+    let scrollHeight = 3000;
+    let scrollTop = 2200;
+    Object.defineProperties(viewport, {
+      scrollHeight: { configurable: true, get: () => scrollHeight },
+      clientHeight: { configurable: true, get: () => 800 },
+      scrollTop: {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = value;
+        },
+      },
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    act(() => {
+      mockConversation$.data.log[3].content.set('second answer, still streaming');
+    });
+    if (inFlight)
+      act(() => {
+        jest.advanceTimersByTime(16);
+      });
+    scrollHeight = 3400;
+    // Same event and absolute reply index emitted by StepPanel's button.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('gptme:jump-to-message', {
+          detail: { conversationId: 'demo/test', messageIndex: 1 },
+        })
+      );
+    });
+    expect(mockScrollToIndex).toHaveBeenLastCalledWith(1, { align: 'center' });
+    scrollTop = 2400;
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(scrollTop).toBe(2400);
+    // Later tokens must also respect the reader's jump.
+    act(() => {
+      mockConversation$.data.log[3].content.set('another streamed token');
+    });
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    expect(scrollTop).toBe(2400);
     jest.useRealTimers();
   });
 

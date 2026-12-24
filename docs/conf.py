@@ -431,12 +431,16 @@ nitpick_ignore = [
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
 
 html_theme = "sphinx_book_theme"
-html_static_path = ["_static"]
-html_css_files = ["custom.css"]
+# tokens.css is the gptme.org design tokens file, shared so the docs follow the site's colors and
+# fonts (mapped onto the theme in _static/custom.css).
+html_static_path = ["_static", "../site/next/src/styles/tokens.css"]
+html_css_files = ["tokens.css", "custom.css"]
 
 html_title = "gptme"
-html_logo = "../media/logo.png"
-html_favicon = "../media/logo.png"
+# The site header's mark (media/icon.svg) plus a "gptme" wordmark (theme "logo.text" below), instead of
+# the large mascot image.
+html_logo = "../media/icon.svg"
+html_favicon = "../media/icon.svg"
 
 # pydata-sphinx-theme seeds the page's theme mode from this; left unset it is "",
 # which logs "Got invalid theme mode" on every first page load.
@@ -460,6 +464,19 @@ html_theme_options = {
     "show_navbar_depth": 1,
     # Right sidebar: show sections and subsections of the current page.
     "show_toc_level": 2,
+    "logo": {"text": "gptme"},
+    "icon_links": [
+        {
+            "name": "gptme.org",
+            "url": "https://gptme.org/",
+            "icon": "fa-solid fa-house",
+            "type": "fontawesome",
+        },
+    ],
+    # Code blocks are the site's terminal card, dark in both themes (custom.css), so both modes use the
+    # same dark highlighting.
+    "pygments_light_style": "github-dark",
+    "pygments_dark_style": "github-dark",
 }
 
 # Cloudflare Web Analytics: cookieless page views for gptme.org (incl. /docs/).
