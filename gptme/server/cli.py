@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -106,6 +107,8 @@ def _pid_alive(pid: int) -> bool:
     permission to signal the target. Returns False if the process is gone or
     if EPERM means the PID was recycled by a different user.
     """
+    if sys.platform == "win32":
+        return _pid_alive_windows(pid)
     try:
         os.kill(pid, 0)
         return True
@@ -115,6 +118,27 @@ def _pid_alive(pid: int) -> bool:
         # PID exists but we can't signal it — likely recycled to a different
         # user. Treat as dead so we don't keep watching a stale PID.
         return False
+
+
+def _pid_alive_windows(pid: int) -> bool:
+    # os.kill(pid, 0) is no existence check here: signal 0 is CTRL_C_EVENT, so
+    # it fails with WinError 87 or sends Ctrl+C to a console process group.
+    import ctypes
+
+    synchronize = 0x00100000
+    wait_timeout = 0x00000102
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenProcess(synchronize, False, pid)
+    if not handle:
+        return False
+    try:
+        # A process handle is signalled once the process has exited.
+        return bool(kernel32.WaitForSingleObject(handle, 0) == wait_timeout)
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _start_parent_death_watcher(
@@ -151,7 +175,12 @@ def _start_parent_death_watcher(
                 )
                 # Send SIGTERM to ourselves so Flask's signal handlers run and
                 # the `finally: shutdown_telemetry()` block fires.
-                os.kill(os.getpid(), signal.SIGTERM)
+                if sys.platform == "win32":
+                    # os.kill(pid, SIGTERM) is TerminateProcess on Windows: the
+                    # handler never runs and the `finally:` cleanup is skipped.
+                    signal.raise_signal(signal.SIGTERM)
+                else:
+                    os.kill(os.getpid(), signal.SIGTERM)
                 return
 
     thread = threading.Thread(target=_watcher, name="parent-death-watcher", daemon=True)
