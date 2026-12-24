@@ -1759,7 +1759,13 @@ def main(
         # cause is fixed (printed at exit if the log is nonempty).
         # A live lock is the exception: resume is the same failing command
         # (gptme#2607).
-        if not lock_error:
+        # So is a missing provider in a new conversation: it stops before the
+        # prompt is saved, so there is nothing to resume.
+        from ..init import NoProviderError
+
+        if not lock_error and (
+            logdir_preexisting or not isinstance(e, NoProviderError)
+        ):
             show_resume_hint_on_exit = True
         sys.exit(exit_code)
     finally:

@@ -37,6 +37,8 @@ def test_missing_provider_prints_setup_steps_not_a_crash(tmp_path: Path):
     assert "gptme-onboard" in output
     assert "Fatal error occurred" not in output
     assert "init.py" not in output
+    # The prompt was not saved, so there is no conversation to go back to.
+    assert "resume with" not in output
 
 
 def test_missing_provider_keeps_the_traceback_with_verbose(tmp_path: Path):
