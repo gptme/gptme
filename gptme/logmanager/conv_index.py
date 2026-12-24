@@ -352,6 +352,35 @@ def _extract_searchable_text_from_bytes(raw: bytes) -> str:
     return "\n".join(parts)
 
 
+def active_transcript(conv_fn: Path) -> Path:
+    """The transcript ``LogManager.load()`` shows: the active view, else ``conv_fn``.
+
+    Mirrors ``LogManager._restore_current_view()``, so search hits and their
+    message numbers match what ``read_chat()`` opens for a compacted conversation.
+    """
+    views_dir = conv_fn.parent / "views"
+    try:
+        name = (views_dir / ".current").read_text(encoding="utf-8").strip()
+    except OSError:
+        return conv_fn
+    if not name or "/" in name or "\\" in name:
+        return conv_fn
+    view = views_dir / f"{name}.jsonl"
+    try:
+        size = view.stat().st_size
+    except OSError:
+        return conv_fn
+    if size:
+        from .manager import Log  # fmt: skip
+
+        try:
+            if not Log.read_jsonl(view).messages:
+                return conv_fn  # bytes but no readable rows: LogManager stays on main
+        except OSError:
+            return conv_fn
+    return view
+
+
 def _file_matches_query(
     conv_fn: Path,
     *,
@@ -361,7 +390,7 @@ def _file_matches_query(
 ) -> bool:
     """Return True if ``conv_fn`` may contain ``query`` (no false negatives)."""
     try:
-        raw = conv_fn.read_bytes()
+        raw = active_transcript(conv_fn).read_bytes()
     except OSError:
         return False
     if use_raw_prefilter:

@@ -185,7 +185,7 @@ def search_chats(
             progress=progress,
         ):
             try:
-                log = Log.read_jsonl(conv_fn)
+                log = Log.read_jsonl(conv_index.active_transcript(conv_fn))
             except OSError:  # unreadable entry: skip, as the listing does
                 continue
 

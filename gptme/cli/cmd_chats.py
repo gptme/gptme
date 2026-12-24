@@ -219,7 +219,7 @@ def chats_search(
                 query, scanned_files, logs_dir=logs_dir
             ):
                 try:
-                    log = Log.read_jsonl(conv_fn)
+                    log = Log.read_jsonl(conv_index.active_transcript(conv_fn))
                 except OSError:  # unreadable entry: skip, as the listing does
                     continue
                 matching = _get_matching_messages_from_iterable(log, query)

@@ -1197,3 +1197,47 @@ def test_search_candidates_stop_within_a_parallel_batch_at_deadline(
     )
     assert progress["timed_out"] is True
     assert len(hits) < 40 + 16, len(hits)
+
+
+def test_fast_search_reads_the_active_view_like_read_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A compacted conversation is searched in its active view, as LogManager.load shows it."""
+    from gptme.logmanager import conv_index
+    from gptme.tools.chats import search_chats
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+
+    ts = "2026-01-01T00:00:00Z"
+    conv_dir = _make_conversation(
+        logs_dir,
+        "2026-01-01-compacted",
+        [
+            {"role": "user", "content": "first", "timestamp": ts},
+            {"role": "assistant", "content": "compactedawayword", "timestamp": ts},
+        ],
+    )
+    views = conv_dir / "views"
+    views.mkdir()
+    (views / "compacted-1.jsonl").write_text(
+        json.dumps({"role": "user", "content": "summaryonlyword", "timestamp": ts})
+        + "\n"
+    )
+    (views / ".current").write_text("compacted-1")
+
+    search_chats("summaryonlyword", max_results=5)
+    out = capsys.readouterr().out
+    assert "2026-01-01-compacted" in out
+    assert "message 1," in out  # position in the view, which read_chat opens
+
+    search_chats("compactedawayword", max_results=5)
+    assert "No results found" in capsys.readouterr().out
+
+    # A view with bytes but no readable rows is ignored, as LogManager does.
+    (views / "compacted-1.jsonl").write_text("not json\n")
+    search_chats("compactedawayword", max_results=5)
+    assert "2026-01-01-compacted" in capsys.readouterr().out
