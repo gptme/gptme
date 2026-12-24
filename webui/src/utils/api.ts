@@ -2542,7 +2542,7 @@ export class ApiClient {
             ...attachedMessage,
             _status: 'failed',
             // The message row adds what to do: Retry, or check the history first.
-            _error: 'Message could not be saved',
+            _error: rejected ? 'Message could not be saved' : 'Saving the message may have failed',
             _retry: {
               persistence: rejected ? 'rejected' : 'unknown',
               options: {
