@@ -628,6 +628,7 @@ class ShellSession:
     _restart_notice: str | None  # pending note for the model about a restart
     _restarting: bool
     _closed: bool
+    _list_interrupted: bool = False  # killed by interrupt_list, not replaced yet
     _active_output: tuple[list[str], list[str]] | None
     # Every command's (stdout, stderr) chunk lists for the ``run()`` in flight,
     # in order.  A promoted job adopts this capture instead of re-reading it.
@@ -645,7 +646,6 @@ class ShellSession:
         self._restart_notice = None
         self._restarting = False
         self._closed = False
-        self._list_interrupted = False
         self._prior_jobs: dict[int, int] = {}
         self._prior_pgids: set[int] = set()
         # Serialize process replacement with external close, not command execution.
@@ -1321,6 +1321,9 @@ class ShellSession:
         # SESSION_END would leak an unregistered process.
         if getattr(self, "_closed", False):
             raise RuntimeError("Shell session is closed")
+        if self._list_interrupted:
+            # Stopped between two commands of this call: start no more of them.
+            return -signal.SIGKILL, "", ""
         if self.process.poll() is not None or self.process.stdin.closed:
             self._restart_after_death(self.process.returncode, "before this command")
             protected_pids = None
@@ -1427,6 +1430,8 @@ class ShellSession:
             # already have delivered a complete statement (newline inside the
             # first PIPE_BUF), so re-sending would double-execute.
             status = self.process.poll()
+            if self._list_interrupted:
+                return -signal.SIGKILL, "", ""
             if tries == 0 and sent == 0:
                 self._restart_after_death(status, "before this command was received")
                 return self._run_pipe(
@@ -1941,8 +1946,8 @@ class ShellSession:
     def interrupt_list(self) -> None:
         """Kill a running command list without letting Bash reach its next statement.
 
-        A run() still in progress on another thread sees EOF and starts the
-        replacement shell. Otherwise the next command does.
+        A run() still in progress on another thread starts none of its remaining
+        commands. Call ``restart_after_interrupt`` once it has returned.
         """
         with self._lifecycle_lock:
             if self._closed:
@@ -1961,14 +1966,21 @@ class ShellSession:
     def restart_after_interrupt(self) -> None:
         """Replace a shell that ``interrupt_list`` killed, within the same call.
 
+        Does nothing if the interrupted run() saw EOF and already replaced it.
         Without this the next command restarts it, and the note about the lost
         state lands on that unrelated command, which then reports as failed.
         """
         with self._lifecycle_lock:
-            if self._closed or self.process.poll() is None:
+            if self._closed or not self._list_interrupted:
                 return
-            status = self.process.returncode
-        self._restart_after_death(status, "when the command was interrupted")
+            process = self.process
+        try:
+            process.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            logger.warning("Shell did not exit after an interrupt")
+        self._restart_after_death(
+            process.returncode, "when the command was interrupted"
+        )
 
     def _abort_timed_out_list(self, protected: dict[int, int | None] | None) -> None:
         """Discard pending Bash control flow, keeping earlier jobs alive."""
@@ -2427,7 +2439,7 @@ class ShellSession:
         )
         if captured_bytes > max_output_bytes:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
-        interrupted = getattr(self, "_list_interrupted", False)
+        interrupted = self._list_interrupted
         self._restart_after_death(rc, "during this command")
         if not interrupted:
             stderr.append(
@@ -3491,6 +3503,7 @@ def execute_shell_impl(
 ) -> Generator[Message, None, None]:
     """Execute shell command and format output."""
     shell = get_shell()
+    shell.restart_after_interrupt()  # a second Ctrl+C may have cut the first one's short
     allowlisted = is_allowlisted(cmd, cwd=shell.get_cwd())
 
     start_time = time.monotonic()
@@ -3584,6 +3597,8 @@ def execute_shell_impl(
                 _unregister_worker_shell(shell)
                 if _shell_var.get() is shell:
                     _shell_var.set(None)
+            else:
+                shell.restart_after_interrupt()
             if "value" in result:
                 returncode, stdout, stderr = result["value"]
             else:
@@ -3691,11 +3706,7 @@ def execute_shell_impl(
                 # A child may handle SIGINT and exit normally (pytest does),
                 # and Bash then goes on to the next statement.
                 shell.interrupt_list()
-                try:
-                    shell.process.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    logger.warning("Shell did not exit after an interrupt")
-                returncode = shell.process.returncode
+                returncode = -signal.SIGKILL
                 shell.restart_after_interrupt()
             else:
                 _terminate_interrupted_shell(shell)
