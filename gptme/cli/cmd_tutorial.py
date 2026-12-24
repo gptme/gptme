@@ -173,7 +173,16 @@ def _run_task(task: TutorialTask, tmpdir: Path, num: int, total: int) -> TaskRes
 
     while True:
         click.echo("[Enter] Run with gptme  [s] Skip  [q] Quit: ", nl=False)
-        choice = click.getchar()
+        try:
+            choice = click.getchar()
+        except OSError as e:
+            # stdin is not a terminal and /dev/tty cannot be opened (CI, a pipe,
+            # a container without a pty).
+            click.echo()
+            raise click.ClickException(
+                "The tutorial is interactive and needs a terminal. "
+                "Run gptme-tutorial directly in a terminal window."
+            ) from e
         click.echo()
 
         if choice in ("q", "Q"):
