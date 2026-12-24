@@ -3443,8 +3443,8 @@ def _spec2tool(spec: ToolSpec, model: ModelMeta) -> ChatCompletionToolParam:
 # ``lru_cache`` does not remember exceptions, and one run looks up model metadata
 # about a dozen times. Without this, each lookup waits for the same failure again.
 _CATALOG_RETRY_SECONDS = 60.0
-# Holds the last failure only: (url, api_key) -> (retry after, error text).
-_catalog_failure: dict[tuple[str, str], tuple[float, str]] = {}
+# Holds the last failure only: (url, api_key) -> (retry after, error).
+_catalog_failure: dict[tuple[str, str], tuple[float, Exception]] = {}
 
 
 def forget_catalog_failure() -> None:
@@ -3503,9 +3503,10 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         url = "https://openrouter.ai/api/v1/models"
         headers = {"Authorization": f"Bearer {api_key}"}
 
-    retry_after, failure = _catalog_failure.get((url, api_key), (0.0, ""))
-    if time.monotonic() < retry_after:
-        raise requests.RequestException(failure)
+    retry_after, failure = _catalog_failure.get((url, api_key), (0.0, None))
+    if failure and time.monotonic() < retry_after:
+        # The same error, so callers can still tell a 401 from a timeout.
+        raise failure.with_traceback(None)
     forget_catalog_failure()
 
     try:
@@ -3526,7 +3527,7 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         forget_catalog_failure()
         _catalog_failure[url, api_key] = (
             time.monotonic() + _CATALOG_RETRY_SECONDS,
-            str(e),
+            e,
         )
         raise
 

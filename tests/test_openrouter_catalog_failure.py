@@ -14,6 +14,7 @@ class _Network:
         self.calls = 0
         self.down = True
         self.body = b'{"data": []}'
+        self.status = 200
 
     def get(self, url, **kwargs):
         self.calls += 1
@@ -21,7 +22,7 @@ class _Network:
         if self.down:
             raise requests.ConnectTimeout("timed out")
         response = requests.Response()
-        response.status_code = 200
+        response.status_code = self.status
         response._content = self.body
         return response
 
@@ -46,7 +47,7 @@ def _list() -> list:
 
 def test_lookups_after_a_failure_do_not_wait_again(network, caplog) -> None:
     for _ in range(12):
-        with pytest.raises(requests.RequestException, match="timed out"):
+        with pytest.raises(requests.ConnectTimeout, match="timed out"):
             _list()
     assert network.calls == 1
     assert caplog.text.count("Failed to retrieve models from openrouter") == 1
@@ -57,8 +58,18 @@ def test_unreadable_catalog_is_not_downloaded_again(network) -> None:
     network.down = False
     network.body = b'{"data": [{"id": "a/b", "pricing": {"prompt": null}}]}'
     for _ in range(3):
-        with pytest.raises((TypeError, requests.RequestException)):
+        with pytest.raises(TypeError):
             _list()
+    assert network.calls == 1
+
+
+def test_repeated_failure_keeps_its_http_status(network) -> None:
+    network.down = False
+    network.status = 401
+    for _ in range(2):
+        with pytest.raises(requests.HTTPError) as error:
+            _list()
+        assert error.value.response.status_code == 401
     assert network.calls == 1
 
 
