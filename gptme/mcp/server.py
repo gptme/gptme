@@ -214,7 +214,8 @@ class GptmeMCPServer:
         into the thread's ContextVar copy so that subsequent get_shell() calls in
         that thread return the same subprocess instead of spawning a fresh one.
         """
-        if self._shell_session is None:
+        # An interrupted command that does not stop takes its shell down with it.
+        if self._shell_session is None or self._shell_session._closed:
             from ..tools.shell import ShellSession
 
             self._shell_session = ShellSession(cwd=self._workspace)

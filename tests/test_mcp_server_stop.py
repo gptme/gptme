@@ -12,7 +12,6 @@ import pytest
 pytest.importorskip("mcp")
 
 import mcp.types as types
-from click.testing import CliRunner
 
 from gptme.mcp.server import GptmeMCPServer
 from gptme.message import Message
@@ -150,16 +149,37 @@ def test_command_ends_when_the_client_disappears(tmp_path) -> None:
         (["--tools", "shel"], "Tool 'shel' not found"),
     ],
 )
-@pytest.mark.parametrize("command", ["gptme-mcp-server", "gptme-util"])
+@pytest.mark.parametrize(
+    "command", ["cmd_mcp_serve import main", "cmd_mcp import mcp_serve as main"]
+)
 def test_wrong_option_is_one_error_line(command, option, message) -> None:
-    from gptme.cli.cmd_mcp import mcp_serve
-    from gptme.cli.cmd_mcp_serve import main
+    # In a process of its own: starting the server redirects stdout and registers
+    # hooks, which would stay behind for the tests that follow.
+    result = subprocess.run(
+        [sys.executable, "-c", f"from gptme.cli.{command}; main()", *option],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 2
+    assert message in result.stderr
+    assert "Traceback" not in result.stderr
 
-    main_command = main if command == "gptme-mcp-server" else mcp_serve
-    result = CliRunner().invoke(main_command, option)
-    assert result.exit_code == 2
-    assert message in result.output
-    assert "Traceback" not in result.output
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
+def test_closed_shell_is_replaced() -> None:
+    """An interrupt closes a shell whose command does not stop."""
+    server = GptmeMCPServer(tool_names=["shell"])
+    first = server._get_or_create_shell_session()
+    assert server._get_or_create_shell_session() is first
+    first.close()
+    second = server._get_or_create_shell_session()
+    try:
+        assert second.run("echo works", output=False)[1].strip() == "works"
+    finally:
+        second.close()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
