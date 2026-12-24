@@ -122,8 +122,10 @@ Run gptme as a step in your GitHub Actions workflow:
              GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
            run: |
              set -o pipefail
+             # Fetch it first: gptme only waits a second for input
+             diff=$(gh pr diff ${{ github.event.pull_request.number }})
              # No tools: the diff is text from somebody else
-             review=$(gh pr diff ${{ github.event.pull_request.number }} |
+             review=$(printf '%s\n' "$diff" |
                gptme -n -t none --stop-on-answer --output-format json \
                  "Review this PR diff for bugs, code quality issues, and security concerns. Be concise." |
                jq -Rrn '[inputs | fromjson? | select(.role? == "assistant") | .content] | last // empty')
@@ -134,6 +136,9 @@ Run gptme as a step in your GitHub Actions workflow:
 
    Store your API key (e.g. ``ANTHROPIC_API_KEY``) as a GitHub secret.
    Never hard-code keys in workflow files.
+
+   GitHub gives pull requests from forks no secrets and a read-only token, so this
+   workflow only works for branches in your own repository.
 
 Pre-commit Hook
 ~~~~~~~~~~~~~~~
@@ -208,7 +213,8 @@ Run gptme on a schedule using cron:
    # Edit your crontab
    crontab -e
 
-   # cron doesn't read your shell profile, so say where gptme is (see: which gptme)
+   # cron doesn't read your shell profile, so say where gptme is (see: which gptme).
+   # An API key you export there is missing too: put it in gptme's config file.
    PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
 
    # Run a daily summary every day at 8 AM
@@ -309,9 +315,10 @@ For tighter integration, use the gptme Python API directly:
        text=True,
    )
    for line in result.stdout.splitlines():
-       if not line.strip():
-           continue
-       msg = json.loads(line)
+       try:
+           msg = json.loads(line)
+       except json.JSONDecodeError:
+           continue  # startup lines
        if msg.get("role") == "assistant":
            print(msg.get("content", ""))
 

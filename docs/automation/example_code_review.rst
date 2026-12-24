@@ -12,8 +12,11 @@ every pull request, use the GitHub Actions workflow above.
    repo=$1
    pr_number=$2
 
+   # Fetch it first: gptme only waits a second for input
+   diff=$(gh pr diff "$pr_number" --repo "$repo")
+
    # No tools: the diff is text from somebody else
-   review=$(gh pr diff "$pr_number" --repo "$repo" |
+   review=$(printf '%s\n' "$diff" |
        gptme -n -t none --stop-on-answer --output-format json \
            "Review this pull request diff and provide constructive feedback:
            1. Identify potential bugs or issues.
