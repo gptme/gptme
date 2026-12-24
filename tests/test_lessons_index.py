@@ -189,6 +189,24 @@ Content about deployments.
         assert lesson.path == live_dir / "SKILL.md"
         assert lesson.metadata.description == "live"
 
+    def test_manifest_non_utf8_falls_back_to_skill_scan(self, tmp_path: Path):
+        """A non-UTF-8 index.json should log a warning and fall back to SKILL.md scanning."""
+        clear_cache()
+        skills_dir = tmp_path / "skills"
+        skill_dir = skills_dir / "deploy-helper"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: deploy-helper\ndescription: fallback skill\n---\n\nbody\n"
+        )
+        (skills_dir / "index.json").write_bytes(b"\x80\x81\x82")
+
+        index = LessonIndex([skills_dir])
+        assert len(index.lessons) == 1
+        lesson = index.lessons[0]
+        assert lesson.is_stub is False
+        assert lesson.metadata.name == "deploy-helper"
+        assert lesson.metadata.description == "fallback skill"
+
 
 class TestSkillDeduplication:
     """Skills are identified by name, not by file path.

@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 from ..cli.completion import complete_model
 from ..config import setup_config_from_cli
+from ..config.trust import sanitize_for_prompt
 from ..dirs import get_logs_dir
 from ..init import init, init_logging
 from ..logmanager import LogManager
@@ -32,6 +33,7 @@ from ..util.conversation_ids import (
     conversation_id_lookup_error,
 )
 from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
+from ..util.useredit import split_command
 
 logger = logging.getLogger(__name__)
 
@@ -345,6 +347,83 @@ class _TuiCommand(click.Command):
         return super().parse_args(ctx, args)
 
 
+def _run_acp(
+    acp: str, workspace: str | None, resume: str | None, prompts: tuple[str, ...]
+) -> None:
+    # The agent owns model selection, tools, execution and persistence.
+    # Do not initialize a second gptme session in the client.
+    ctx = click.get_current_context()
+    for option in ctx.command.params:
+        if not isinstance(option, click.Option) or option.name in {
+            "acp",
+            "workspace",
+            "resume",
+        }:
+            continue
+        if (
+            option.name
+            and ctx.get_parameter_source(option.name)
+            == click.core.ParameterSource.COMMANDLINE
+        ):
+            raise click.UsageError(f"{option.opts[-1]} is unavailable with --acp")
+    if resume == "":
+        raise click.UsageError("--acp requires a session ID after --resume")
+    try:
+        command = split_command(acp)
+    except ValueError as e:
+        raise click.UsageError(f"Invalid --acp command: {e}") from e
+    if not command or not command[0]:
+        raise click.UsageError("Empty --acp command")
+    # Resolve explicit executables in the caller's directory before changing
+    # workspace. Preserve symlinks (e.g. a virtualenv's Python) and PATH names.
+    if os.path.dirname(command[0]):
+        try:
+            command[0] = str(Path(command[0]).expanduser().absolute())
+        except (OSError, RuntimeError) as e:
+            raise click.ClickException(f"Cannot resolve ACP agent: {e}") from e
+    if (
+        command == ["gptme-acp"]
+        and resume
+        and (error := conversation_id_lookup_error(resume))
+    ):
+        raise click.UsageError(f"Invalid --resume session ID: {error}")
+    try:
+        directory = (
+            Path(workspace).expanduser().resolve() if workspace else _current_dir()
+        )
+    except OSError as e:
+        raise click.ClickException(f"Cannot resolve workspace: {e}") from e
+    if not directory.is_dir():
+        raise click.UsageError(f"Workspace is not a directory: {directory}")
+    try:
+        from .acp import AcpApp
+    except ImportError as e:
+        raise click.ClickException(
+            "ACP mode requires both extras: pipx install 'gptme[tui,acp]'"
+        ) from e
+
+    # ChatInput resolves file completions relative to the process cwd.
+    # The original directory can disappear before startup or during the session.
+    previous = None
+    with suppress(OSError):
+        previous = Path.cwd()
+    try:
+        os.chdir(directory)
+    except OSError as e:
+        raise click.ClickException(f"Cannot enter workspace: {e}") from e
+    try:
+        client_app = AcpApp(command, directory, resume, group_prompt_args(prompts))
+        client_app.run()
+    finally:
+        if previous is not None:
+            with suppress(OSError):
+                os.chdir(previous)
+    if client_app.session_id:
+        click.echo(f"ACP session: {sanitize_for_prompt(client_app.session_id)}")
+    if client_app.error:
+        raise click.ClickException(client_app.error)
+
+
 @click.command(
     "gptme-tui",
     cls=_TuiCommand,
@@ -362,6 +441,15 @@ class _TuiCommand(click.Command):
     default=None,
     metavar="[NAME]",
     help="Resume a conversation: NAME if given, else pick one from a list.",
+)
+@click.option(
+    "--acp",
+    is_flag=False,
+    flag_value="gptme-acp",
+    default=None,
+    metavar="[COMMAND]",
+    help="Run an ACP agent (default: gptme-acp). Quote commands with args. "
+    "Use --acp -- PROMPT for a startup prompt.",
 )
 @click.option(
     "-m",
@@ -407,6 +495,7 @@ def main(
     prompts: tuple[str, ...],
     name: str,
     resume: str | None,
+    acp: str | None,
     model: str | None,
     workspace: str | None,
     tool_allowlist: str | None,
@@ -424,6 +513,10 @@ def main(
     PROMPTS are submitted on start, like with `gptme`; chain several with
     '-' (e.g. `gptme-tui "write a script" - "now test it"`).
     """
+    if acp is not None:
+        _run_acp(acp, workspace, resume, prompts)
+        return
+
     try:
         from .app import GptmeApp
     except ImportError as e:

@@ -1,5 +1,5 @@
 import type { Message } from '@/types/conversation';
-import { nativeToolCalls } from './nativeToolCalls';
+import { followingToolCallIds, nativeToolCalls } from './nativeToolCalls';
 import { isKnownTool, parseToolCalls, getToolSummary } from './toolCallParser';
 import { viewedImages, type ViewedImage } from './viewedImages';
 
@@ -19,6 +19,8 @@ export type StepRole =
       groupId: number;
       count: number;
       tools: string[];
+      /** Final reply in this turn, when present (absolute log index). */
+      responseIndex?: number;
       /** Rich detail for each tool call step (in order). Present when we have assistant
        *  messages with codeblock content to parse. */
       steps?: ToolStepDetail[];
@@ -65,9 +67,9 @@ function detectTool(content: string): string | null {
  *
  * Returns the tool name, a short arg for display, and a content snippet.
  */
-function extractToolSteps(content: string): ToolStepDetail[] {
+function extractToolSteps(content: string, knownCallIds?: ReadonlySet<string>): ToolStepDetail[] {
   const steps: (ToolStepDetail & { position: number })[] = [];
-  const native = nativeToolCalls(content);
+  const native = nativeToolCalls(content, knownCallIds);
   const regex = /```(\w+)(?:\s+([^\n]*))?\n([\s\S]*?)```/g;
 
   let match: RegExpExecArray | null;
@@ -109,7 +111,10 @@ function extractToolSteps(content: string): ToolStepDetail[] {
   }
 
   for (const span of native) {
-    for (const call of parseToolCalls(content.slice(span.start, span.end))) {
+    // Pass knownCallIds so a bare plugin name (e.g. `feedback-extra`) that was
+    // recognized in the first scan is not rejected again here; the second scan
+    // sees only the span and cannot re-derive the following tool result.
+    for (const call of parseToolCalls(content.slice(span.start, span.end), knownCallIds)) {
       const arg = getToolSummary(call);
       let snippet = '';
       if (call.kwargs && Object.keys(call.kwargs).length > 0) {
@@ -217,7 +222,7 @@ export function buildStepRoles(
           if (tool) toolSet.add(tool);
         } else if (msg.role === 'assistant' && msg.content) {
           // Extract rich tool-call detail from assistant messages
-          const extracted = extractToolSteps(msg.content);
+          const extracted = extractToolSteps(msg.content, followingToolCallIds(messages, idx + 1));
           allSteps.push(...extracted);
         }
       }
@@ -234,6 +239,7 @@ export function buildStepRoles(
         groupId: stableGroupId,
         count: toolCallCount || stepIndices.length,
         tools: Array.from(toolSet),
+        ...(responseIdx >= 0 ? { responseIndex: logOffset + responseIdx } : {}),
       };
 
       // Only include steps when we have useful detail (don't bloat the object)

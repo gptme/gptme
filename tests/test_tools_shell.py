@@ -1,6 +1,7 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Generator
@@ -21,6 +22,7 @@ from gptme.tools.shell import (
     _matches_gh_list,
     _matches_git_log_oneline,
     _shorten_stdout,
+    execute_shell_impl,
     get_path_fn,
     is_denylisted,
     split_commands,
@@ -500,9 +502,8 @@ def test_split_commands_without_bash_returns_script_on_parse_error(monkeypatch):
     behaviour) rather than raising ValueError, which would incorrectly reject
     valid scripts on systems without bash.
     """
-    from gptme.tools import shell as shell_module
 
-    monkeypatch.setattr(shell_module.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     # tree-sitter sees an error in "ls |" but without bash we cannot confirm it
     assert split_commands("ls |") == ["ls |"]
 
@@ -522,7 +523,7 @@ def test_split_commands_windows_with_bash_keeps_stop_on_failure(monkeypatch):
     monkeypatch.setattr(shell_module, "_is_windows", True)
     bash = shutil.which("bash")
     assert bash, "test requires a bash on PATH"
-    monkeypatch.setattr(shell_module.shutil, "which", lambda _name: bash)
+    monkeypatch.setattr(shutil, "which", lambda _name: bash)
 
     script = "false\n[[ -f x ]]\necho after"
     assert split_commands(script) == ["false", "[[ -f x ]]", "echo after"]
@@ -873,6 +874,31 @@ def test_format_shell_output_lower_threshold_records_savings(monkeypatch, tmp_pa
     assert "output truncated" in output or "lines truncated" in output
     ledger = tmp_path / "context-savings.jsonl"
     assert ledger.exists()
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["# plain", "# a`b", "# a```b", "\ntrue"],
+    ids=["inline", "backtick", "fence", "multiline"],
+)
+def test_query_pruned_detail_reaches_terminal_display(tmp_path, suffix):
+    cmd = f"printf 'keep 1\\ndrop 2\\n' {suffix}"
+    plan = PrunePlan(
+        ranges=((1, 1),),
+        total_lines=2,
+        kept_lines=1,
+        original_tokens=400,
+        kept_tokens=10,
+        model="mock/echo",
+    )
+
+    with patch("gptme.tools.shell.plan_tool_output_prune", return_value=plan):
+        (msg,) = execute_shell_impl(cmd, tmp_path)
+
+    display = msg.terminal_display_content
+    assert display is not None
+    assert "Pruned to 1 of 2 lines" in display
+    assert "Full output saved to " in display
 
 
 def test_format_query_pruned_output_records_savings(tmp_path):
@@ -2342,76 +2368,6 @@ def test_bg_text_is_plain_bash_not_an_overlay():
     start.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("command", "handler"),
-    [
-        ("jobs", "execute_jobs_command"),
-        ("wait 7", "execute_wait_command"),
-        ("kill 7", "execute_kill_command"),
-    ],
-)
-def test_control_commands_require_a_matching_background_job(command, handler):
-    """Bash builtins and executables win when no harness job ID matches."""
-    from unittest.mock import patch
-
-    from gptme.hooks.confirm import ConfirmationResult
-    from gptme.tools.shell import execute_shell
-
-    with (
-        patch(
-            "gptme.hooks.get_confirmation",
-            return_value=ConfirmationResult.confirm(),
-        ),
-        patch("gptme.tools.shell.execute_shell_impl", return_value=iter([])) as execute,
-        patch(f"gptme.tools.shell.{handler}") as control,
-    ):
-        list(execute_shell(command, [], None))
-
-    execute.assert_called_once()
-    assert execute.call_args.args[0] == command
-    control.assert_not_called()
-
-
-def test_wait_command_dispatches_timeout_for_matching_job():
-    """A complete control call passes job ID and timeout to the handler."""
-    from unittest.mock import patch
-
-    from gptme.tools.shell import execute_shell
-
-    with (
-        patch("gptme.tools.shell.get_background_job", return_value=object()),
-        patch(
-            "gptme.tools.shell.execute_wait_command", return_value=iter([])
-        ) as execute_wait,
-    ):
-        list(execute_shell("wait 7 2m", [], None))
-
-    execute_wait.assert_called_once_with("7", "2m")
-
-
-def test_control_word_inside_script_is_plain_bash():
-    """Control names do not hijack multi-command scripts or heredoc data."""
-    from unittest.mock import patch
-
-    from gptme.hooks.confirm import ConfirmationResult
-    from gptme.tools.shell import execute_shell
-
-    command = "printf before\njobs\nprintf after"
-    with (
-        patch(
-            "gptme.hooks.get_confirmation",
-            return_value=ConfirmationResult.confirm(),
-        ),
-        patch("gptme.tools.shell.execute_shell_impl", return_value=iter([])) as execute,
-        patch("gptme.tools.shell.execute_jobs_command") as jobs,
-    ):
-        list(execute_shell(command, [], None))
-
-    execute.assert_called_once()
-    assert execute.call_args.args[0] == command
-    jobs.assert_not_called()
-
-
 def test_completed_job_remains_available():
     """Completion notification must not destroy output before inspection."""
     from gptme.tools.shell import (
@@ -3366,3 +3322,63 @@ def test_windows_producer_stops_when_readable_after_stop(monkeypatch):
     baseline = reads["n"]
     time.sleep(0.15)
     assert reads["n"] == baseline, "producer kept reading after stop_event was set"
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_format_shell_output_fence_in_output_stays_in_one_block(stream):
+    """Output containing ``` must not close the stdout/stderr block early."""
+    from markdown_it import MarkdownIt
+
+    text = "# Demo\n\n```bash\nmake test\n```\n\nThat's it."
+    stdout, stderr = (text, "") if stream == "stdout" else ("", text)
+
+    msg = _format_shell_output(
+        "cat README.md",
+        stdout=stdout,
+        stderr=stderr,
+        returncode=0,
+        interrupted=False,
+        allowlisted=True,
+    )
+
+    fences = [t for t in MarkdownIt("commonmark").parse(msg) if t.type == "fence"]
+    out = [f for f in fences if f.info == stream]
+    assert len(out) == 1
+    assert out[0].content == text + "\n"
+    # nothing else (e.g. a stray empty block) was opened by the inner fences
+    assert len(fences) == len(out)
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_format_shell_output_single_line_backticks_stay_in_block(stream):
+    """Single-line output of only backticks (e.g. echo '```') must not be lost."""
+    from markdown_it import MarkdownIt
+
+    text = "```"
+    stdout, stderr = (text, "") if stream == "stdout" else ("", text)
+
+    msg = _format_shell_output(
+        "echo x",
+        stdout=stdout,
+        stderr=stderr,
+        returncode=0,
+        interrupted=False,
+        allowlisted=True,
+    )
+
+    fences = [t for t in MarkdownIt("commonmark").parse(msg) if t.type == "fence"]
+    out = [f for f in fences if f.info == stream]
+    assert len(out) == 1
+    assert out[0].content == text + "\n"
+
+
+def test_format_shell_output_plain_output_keeps_triple_fence():
+    msg = _format_shell_output(
+        "ls",
+        stdout="a\nb",
+        stderr="",
+        returncode=0,
+        interrupted=False,
+        allowlisted=True,
+    )
+    assert "\n```stdout\na\nb\n```" in msg

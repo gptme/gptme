@@ -185,7 +185,7 @@ def _fake_bash_n(monkeypatch, *, warning: str, probe):
     """
     from gptme.tools import shell as shell_module
 
-    monkeypatch.setattr(shell_module.shutil, "which", lambda _name: "/fake/bash")
+    monkeypatch.setattr(shutil, "which", lambda _name: "/fake/bash")
     calls: list[str] = []
 
     def fake_run(args, **kwargs):
@@ -305,7 +305,7 @@ def test_split_commands_bash_check_failure_fails_closed(monkeypatch) -> None:
     """
     from gptme.tools import shell as shell_module
 
-    monkeypatch.setattr(shell_module.shutil, "which", lambda _name: "/usr/bin/bash")
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/bash")
 
     def _fail(*args, **kwargs):
         raise subprocess.TimeoutExpired(cmd="bash", timeout=10)
@@ -329,7 +329,6 @@ def test_rejected_fragment_with_invalid_script_fails_closed() -> None:
 
 def test_split_commands_without_bash_still_returns_script(monkeypatch) -> None:
     """bash unavailable stays benign: unparseable scripts run whole."""
-    from gptme.tools import shell as shell_module
 
-    monkeypatch.setattr(shell_module.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     assert split_commands("echo a\ntime { echo b; }") == ["echo a\ntime { echo b; }"]

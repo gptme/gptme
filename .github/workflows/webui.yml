@@ -3,10 +3,17 @@ name: WebUI
 on:
   push:
     branches: [ master ]
+    # No `paths` on master pushes: release.yml judges only the runs on the release
+    # commit itself, and a path-filtered workflow creates no run at all, so an
+    # earlier commit's failure here would go unseen at a later docs-only HEAD.
   pull_request:
     branches: [ master, 'dev/*' ]
     paths:
       - 'webui/**'
+      - 'media/chime.wav'
+      # The e2e exists to test the server code under review (#2943), so server
+      # PRs run it before merge instead of first on master.
+      - 'gptme/server/**'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'Makefile'
@@ -170,6 +177,7 @@ jobs:
         # and exercises the full SSE streaming path without any real LLM call.
         # This lets the generation.spec.ts E2E tests run in CI without secrets.
         MODEL: mock/echo
+        GPTME_LOGS_HOME: ${{ runner.temp }}/gptme-dev-logs
         GPTME_DISABLE_AUTH: "1"
       run: |
         "$GITHUB_WORKSPACE/.venv/bin/gptme-server" --cors-origin="http://127.0.0.1:5701,http://localhost:5701" &
@@ -181,6 +189,8 @@ jobs:
 
     - name: Run e2e tests (dev)
       id: e2e-dev
+      env:
+        E2E_MOCK_LOGS: ${{ runner.temp }}/gptme-dev-logs
       continue-on-error: true
       run: npm run test:e2e
 
@@ -205,20 +215,27 @@ jobs:
       env:
         EVENT_NAME: ${{ github.event_name }}
         HEAD_SHA: ${{ github.sha }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         REPO: ${{ github.repository }}
       run: |
-        # Always run the PyPI stable pass on webui PRs (which are already
-        # path-filtered to webui/**). On master pushes, diff against the last
-        # successful WebUI push run (not github.event.before) so a burst of
-        # merges collapsed by concurrency never skips an intermediate webui/**
-        # change. Fail open to run=true whenever the baseline SHA is unknown.
-        if [ "$EVENT_NAME" != "push" ]; then
+        # The PyPI stable pass checks this web UI against the latest released
+        # server, so it only has something new to say when webui/ changed. On
+        # PRs, diff against the PR base (server-only PRs also run this workflow,
+        # for the dev pass). On master pushes, diff against the last successful
+        # WebUI push run (not github.event.before) so a burst of merges collapsed
+        # by concurrency never skips an intermediate webui/** change. Other
+        # events always run it. Fail open to run=true whenever the baseline SHA
+        # is unknown.
+        if [ "$EVENT_NAME" = "pull_request" ]; then
+          base_sha=$PR_BASE_SHA
+        elif [ "$EVENT_NAME" = "push" ]; then
+          base_sha=$(gh api "repos/${REPO}/actions/workflows/webui.yml/runs?branch=master&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // ""' 2>/dev/null || true)
+        else
           echo "run=true" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        base_sha=$(gh api "repos/${REPO}/actions/workflows/webui.yml/runs?branch=master&event=push&status=success&per_page=1" \
-          --jq '.workflow_runs[0].head_sha // ""' 2>/dev/null || true)
         if [ -z "$base_sha" ] || ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
           echo "run=true" >> "$GITHUB_OUTPUT"
           exit 0
@@ -283,7 +300,8 @@ jobs:
         # Latest PyPI release still has the workspace-containment create
         # regression (#2943, fixed by #3319). Remove after the next release.
         E2E_SKIP_CREATE_CONVERSATION: '1'
-      run: npm run test:e2e
+      # Run mock-only and explicitly tagged browser-only cases once, on dev.
+      run: npm run test:e2e -- --grep-invert '@dev-only'
 
     - name: Upload stable test results
       if: always() && steps.e2e-stable.outcome != 'skipped'

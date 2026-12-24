@@ -61,6 +61,7 @@ NONCE_FILE = ".approval-nonce"
 # Provenance of an automatic approval on a pending tool.
 SOURCE_TURN = "turn"
 SOURCE_SESSION_POLICY = "session_policy"
+SOURCE_RISK_CLASS = "risk_class"
 
 
 def _policy_path(conversation_id: str) -> Path:

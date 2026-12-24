@@ -110,6 +110,12 @@ async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
     return result.model_copy(update={"tools": tools, "nextCursor": None})
 
 
+class MCPErrorText(str):
+    """Text of a result the server marked ``isError``, readable as plain ``str``."""
+
+    __slots__ = ()
+
+
 class MCPInterruptedError(Exception):
     """Raised when an MCP operation is interrupted by the user.
 
@@ -625,6 +631,15 @@ class _StdioServerErrlog:
                 )
             return None
 
+    @staticmethod
+    def _close_log(out: BinaryIO) -> None:
+        # Buffered close can fail while flushing but still close the file.
+        # Reopening and draining the pipe must continue regardless.
+        try:
+            out.close()
+        except OSError:
+            logger.debug("MCP stderr log close failed", exc_info=True)
+
     def _pump(self) -> None:
         out = self._open()
         try:
@@ -655,20 +670,20 @@ class _StdioServerErrlog:
                         continue
                 try:
                     if self._stale(out):
-                        out.close()
+                        self._close_log(out)
                         out = self._open()
                         if out is None:
                             continue
                     out.write(chunk)
                     out.flush()
                     if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
-                        out.close()
+                        self._close_log(out)
                         out = self._open()
                 except OSError:
                     logger.debug("MCP stderr log write failed", exc_info=True)
         finally:
             if out is not None:
-                out.close()
+                self._close_log(out)
             self._reader.close()
 
 
@@ -1414,7 +1429,7 @@ class MCPClient:
                 output = str(result)
             # a server-reported failure is an error message like any other
             if result.isError:
-                return scrub_error(output, self._server_name)
+                return MCPErrorText(scrub_error(output, self._server_name))
             return output
 
         # Wrap the synchronous _run_async call with the circuit breaker so that

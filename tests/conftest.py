@@ -328,6 +328,12 @@ def download_model():
 
 
 @pytest.fixture
+def manual_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the server ask about every tool, including read-only ones."""
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
+
+
+@pytest.fixture
 def auth_headers():
     """Provide authentication headers for HTTP requests to test server."""
     return {"Authorization": "Bearer test-token-for-server-thread"}
@@ -348,6 +354,38 @@ def restore_cwd():
     original_cwd = os.getcwd()
     yield
     os.chdir(original_cwd)
+
+
+def _is_pytest_log_handler(handler: logging.Handler) -> bool:
+    # pytest attaches and detaches its own capture handlers around each phase.
+    return type(handler).__module__ == "_pytest.logging"
+
+
+@pytest.fixture(autouse=True)
+def restore_root_log_handlers() -> Iterator[None]:
+    """Undo root-logger handler changes a test leaves behind.
+
+    CLI tests that run ``gptme.cli.main`` call ``init_logging``, which installs
+    a Rich handler on the root logger with ``basicConfig(force=True)``. In
+    interactive mode that handler writes to the shared Rich console, which
+    resolves ``sys.stdout`` at emit time. Left installed, it sends every later
+    warning on the same xdist worker to whatever stdout is current, so a
+    later ``CliRunner`` test that asserts clean JSONL stdout fails depending on
+    run order. Restore the non-pytest handlers to the pre-test set and the root
+    level that ``basicConfig(level=...)`` changes; pytest's own capture handlers
+    are managed by pytest and left alone.
+    """
+    root = logging.getLogger()
+    before = [h for h in root.handlers if not _is_pytest_log_handler(h)]
+    level = root.level
+    yield
+    root.setLevel(level)
+    for handler in list(root.handlers):
+        if not _is_pytest_log_handler(handler) and handler not in before:
+            root.removeHandler(handler)
+    for handler in before:
+        if handler not in root.handlers:
+            root.addHandler(handler)
 
 
 @pytest.fixture(autouse=True)
@@ -488,6 +526,8 @@ def reduce_anthropic_retries(monkeypatch):
     """
     # Set environment variable to limit retries during tests
     monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "2")
+    # A limit the developer exported for their own gptme must not decide a test.
+    monkeypatch.delenv("GPTME_LLM_MAX_RETRIES", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -496,6 +536,7 @@ def isolate_user_config(
 ) -> Iterator[Path]:
     """Keep default config reads/writes (including OAuth threads) off real HOME."""
     import gptme.config as config_module
+    import gptme.config.trust as trust_module
     import gptme.config.user as user_module
     from gptme.config.core import _config_var
 
@@ -504,6 +545,10 @@ def isolate_user_config(
     config_file = tmp_path_factory.mktemp("user-config") / "config.toml"
     monkeypatch.setattr(user_module, "config_path", str(config_file))
     monkeypatch.setattr(config_module, "config_path", str(config_file))
+    # The trust db is located separately from config_path, so a recorded decision
+    # would otherwise land in the developer's real ~/.config/gptme.
+    trust_db = config_file.with_name("project-trust.toml")
+    monkeypatch.setattr(trust_module, "_trust_db_path", lambda: trust_db)
     # Config is context-local and can have been loaded during collection or by
     # the preceding test. Do not reuse it after changing the on-disk location.
     token = _config_var.set(None)

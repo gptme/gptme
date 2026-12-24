@@ -212,7 +212,11 @@ def cmd_tools(ctx: CommandContext):
     from ..llm.models import get_default_model  # fmt: skip
     from ..tools import get_available_tools, get_tool, get_tools, load_tool  # fmt: skip
     from ..tools.base import get_tool_format  # fmt: skip
-    from ..util.tool_format import format_tool_info, format_tools_list  # fmt: skip
+    from ..util.tool_format import (  # fmt: skip
+        escape_for_display,
+        format_tool_info,
+        format_tools_list,
+    )
 
     show_all = ctx.args and ctx.args[0] == "--all"
     args = [a for a in ctx.args if a != "--all"] if ctx.args else []
@@ -225,17 +229,19 @@ def cmd_tools(ctx: CommandContext):
             loaded_names = {t.name for t in get_tools()}
             for t in sorted(get_available_tools(), key=lambda t: t.name):
                 if t.name not in loaded_names:
-                    print(f"  {t.name}: {t.desc}")
+                    print(
+                        f"  {escape_for_display(t.name)}: {escape_for_display(t.desc)}"
+                    )
             return
 
         tool_name = args[1]
         try:
             new_tool = load_tool(tool_name, allow_required=True)
         except ValueError as e:
-            print(f"Error: {e}")
+            print(f"Error: {escape_for_display(str(e))}")
             return
 
-        print(f"Tool '{new_tool.name}' loaded successfully.")
+        print(f"Tool '{escape_for_display(str(new_tool.name))}' loaded successfully.")
 
         # The tool overview is part of the generated startup prompt. Replace the
         # full generation so the provider sees one authoritative tool set.
@@ -265,9 +271,15 @@ def cmd_tools(ctx: CommandContext):
             if tool_name in available_dict:
                 tool = available_dict[tool_name]
             else:
-                print(f"Tool '{tool_name}' not found.")
-                print("Loaded tools:", ", ".join(t.name for t in get_tools()))
-                print("Available tools:", ", ".join(available_dict.keys()))
+                print(f"Tool '{escape_for_display(tool_name)}' not found.")
+                print(
+                    "Loaded tools:",
+                    ", ".join(escape_for_display(t.name) for t in get_tools()),
+                )
+                print(
+                    "Available tools:",
+                    ", ".join(escape_for_display(n) for n in available_dict),
+                )
                 return
         print(format_tool_info(tool))
     else:
@@ -284,7 +296,9 @@ def cmd_tools(ctx: CommandContext):
             loaded_names = {t.name for t in loaded}
             unloaded = [t for t in available if t.name not in loaded_names]
             if unloaded:
-                unloaded_names = ", ".join(sorted(t.name for t in unloaded))
+                unloaded_names = ", ".join(
+                    escape_for_display(n) for n in sorted(t.name for t in unloaded)
+                )
                 print(
                     f"\nOther available tools (use '/tools load <name>' to add): {unloaded_names}"
                 )

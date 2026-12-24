@@ -274,6 +274,59 @@ describe('streaming a tool turn (gptme/gptme#5736)', () => {
   // tool result arrives. That is the one expected removal; it keeps its row.
   const stepCollapse = expect.stringContaining('Let me look at the workspace');
 
+  it.each(['content growth', 'user scroll'] as const)(
+    'distinguishes %s between bottom-scroll frames across the next agent step',
+    async (change) => {
+      const view = await renderView();
+      const state = conversations$.get(ID)!;
+      act(() =>
+        handlers!.onMessageAdded({
+          role: 'assistant',
+          content: 'world',
+          timestamp: '2026-12-07T10:00:01Z',
+        })
+      );
+      act(() => jest.advanceTimersByTime(50));
+      const viewport = view.getByTestId('message-scroll-viewport');
+      let height = 600;
+      let top = 200;
+      let changed = false;
+      Object.defineProperties(viewport, {
+        scrollHeight: { configurable: true, get: () => height },
+        clientHeight: { configurable: true, get: () => 400 },
+        scrollTop: {
+          configurable: true,
+          get: () => top,
+          set: (value: number) => {
+            top = value;
+            if (!changed) {
+              changed = true;
+              // A token's layout grows the tail after rAF1 pins the viewport,
+              // or the reader moves up while onScroll is locked out.
+              if (change === 'content growth') height = 680;
+              else top = 50;
+            }
+          },
+        },
+      });
+      act(() => {
+        handlers!.onToolPending('scroll-tool', { tool: 'shell', content: 'pwd' }, true);
+        handlers!.onToolExecuting('scroll-tool');
+      });
+      act(() => jest.advanceTimersByTime(50));
+      expect(changed).toBe(true);
+      if (change === 'user scroll')
+        expect(view.getByRole('button', { name: 'Scroll to bottom' })).toBeVisible();
+
+      // The real event handlers toggle generation and append streamed tokens.
+      act(() => handlers!.onMessageStart());
+      act(() => handlers!.onToken('next step'));
+      act(() => jest.advanceTimersByTime(50));
+      expect(state.isGenerating.peek()).toBe(true);
+      expect(top).toBe(change === 'content growth' ? 280 : 50);
+    }
+  );
+
   it('shows no flashing tool UI for a fast auto-confirmed tool', async () => {
     const view = await renderView();
     const { transient, remounted } = await streamToolTurn(view.container, [

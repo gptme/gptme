@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { useApi } from '@/contexts/ApiContext';
 import { useUserSettings } from '@/hooks/useUserSettings';
 import { useSettings } from '@/contexts/SettingsContext';
+import { mountUrl } from '@/utils/basePath';
 
 export type STTState = 'idle' | 'listening' | 'transcribing' | 'error';
 
@@ -98,7 +99,7 @@ async function transcribeViaCloudEndpoint(
   if (options?.language) {
     formData.append('language', options.language);
   }
-  const response = await fetch('/api/v2/audio/transcriptions', {
+  const response = await fetch(mountUrl('/api/v2/audio/transcriptions'), {
     method: 'POST',
     headers: { Authorization: `Bearer ${authToken}` },
     body: formData,

@@ -22,8 +22,10 @@ table.genindextable td a {
 .bd-article table.wide-comparison {
   font-size: 0.9em;
 }
-/* System fonts vary by reader (the docs use system-ui), and with wider fallbacks such as DejaVu Sans the
-   9 header words still need ~38 px more than the column. Tighter cell padding fits every font tested. */
+/* The body font is self-hosted Inter (see the gptme.org look section below); before it loads, or if it
+   fails, readers get the fallback stack, and with wider fallbacks such as DejaVu Sans the 9 header words
+   need ~38 px more than the column. Tighter cell padding fits every font tested, Inter included (the
+   table fits its column at 1024, 1280 and 1440 px). */
 .bd-article table.wide-comparison :is(td, th) {
   padding-left: 0.35rem;
   padding-right: 0.35rem;
@@ -80,4 +82,120 @@ dl.py.attribute + dl.py.method {
    so keep the prev/next arrows at the size they have always rendered at. */
 .prev-next-area i {
   font-size: 1em;
+}
+
+/* gptme.org look: colors and fonts come from the site's design tokens. tokens.css is
+   site/next/src/styles/tokens.css, copied into _static by html_static_path (docs/conf.py). It defines
+   --color-* for light mode and, under :root[data-theme="dark"], for dark mode. pydata-sphinx-theme sets
+   data-theme on <html> from its own toggle, so both follow the same switch. */
+
+/* Fonts: the site's Inter and IBM Plex Mono, self-hosted as the site does (fontsource, latin subset,
+   SIL OFL 1.1, licenses next to the files). */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("fonts/inter-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url("fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+:root {
+  --pst-font-family-base: var(--font-sans);
+  --pst-font-family-heading: var(--font-sans);
+  --pst-font-family-monospace: var(--font-mono);
+}
+/* Page titles in Plex Mono, as the site sets its h1s; section headings stay in Inter. */
+.bd-article h1 {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  letter-spacing: var(--tracking-display);
+}
+
+/* Colors: links and theme accents take the site's accent (blue in light, green in dark) and second
+   accent (copper / amber); the -bg and -highlight shades are mixed from them. Inline literals follow
+   the site's prose: body ink on the chip background, no accent of their own, so links stay the one
+   colored thing in running text. Surfaces and text take the site's ink and backgrounds. */
+html[data-theme] {
+  --pst-color-primary: var(--color-accent);
+  --pst-color-primary-highlight: color-mix(in srgb, var(--color-accent) 80%, var(--color-ink));
+  --pst-color-primary-bg: color-mix(in srgb, var(--color-accent) 15%, var(--color-bg));
+  --pst-color-secondary: var(--color-accent-2-text);
+  --pst-color-secondary-highlight: color-mix(in srgb, var(--color-accent-2-text) 80%, var(--color-ink));
+  --pst-color-secondary-bg: color-mix(in srgb, var(--color-accent-2) 15%, var(--color-bg));
+  --pst-color-accent: var(--color-accent-2);
+  --pst-color-accent-bg: color-mix(in srgb, var(--color-accent-2) 15%, var(--color-bg));
+  --pst-color-inline-code: var(--pst-color-text-base);
+  --pst-color-inline-code-links: var(--pst-color-primary);
+
+  --pst-color-background: var(--color-bg);
+  --pst-color-on-background: var(--color-surface);
+  --pst-color-surface: var(--color-chip);
+  --pst-color-on-surface: var(--color-ink);
+  --pst-color-text-base: var(--color-ink);
+  --pst-color-text-muted: var(--color-muted-text);
+  --pst-color-heading: var(--color-heading);
+  --pst-heading-color: var(--color-heading);
+  --pst-color-border: var(--color-border);
+}
+
+/* Callouts: notes take the site accent, warnings the second accent (copper / amber). */
+html[data-theme] {
+  --pst-color-info: var(--color-accent);
+  --pst-color-info-bg: color-mix(in srgb, var(--color-accent) 12%, var(--color-bg));
+  --pst-color-warning: var(--color-accent-2);
+  --pst-color-warning-bg: color-mix(in srgb, var(--color-accent-2) 12%, var(--color-bg));
+  /* The heading a #fragment link points at (pydata: olive #675c04 in dark mode). */
+  --pst-color-target: color-mix(in srgb, var(--color-accent-2) 25%, var(--color-bg));
+}
+
+/* Code blocks: the site's terminal card (--term-*), identical in both themes. The highlighting is
+   github-dark in both modes (docs/conf.py), so it reads on the dark card. */
+.bd-article div.highlight,
+.bd-article div.highlight pre {
+  background-color: var(--term-bg);
+  color: var(--term-text);
+}
+/* Round the wrapper too: it is filled as well (pygments colors .highlight), and a child's radius does
+   not clip its parent's background, so square dark corners would show in light mode. */
+.bd-article div.highlight {
+  border-radius: var(--radius-md);
+}
+.bd-article div.highlight pre {
+  border: 1px solid var(--term-border);
+  border-radius: var(--radius-md);
+}
+
+/* Header: the site's mark at its header size, with the wordmark in Plex Mono beside it (sphinx-book-theme
+   stacks a centered logo above the title). */
+.bd-sidebar-primary .navbar-brand {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 10px;
+}
+.navbar-brand img.logo__image {
+  height: 34px;
+  width: auto;
+}
+.navbar-brand .logo__title {
+  text-align: left;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 1.25rem;
+  color: var(--color-heading);
 }

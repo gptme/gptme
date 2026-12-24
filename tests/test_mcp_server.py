@@ -532,6 +532,42 @@ class TestMCPServerHandlers:
         assert secret.read_text() == "old\n"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [{}, {"ignored": "list"}])
+    async def test_mcp_watch_enforces_guardrails(
+        self, monkeypatch, tmp_path, extra
+    ) -> None:
+        """MCP previews join all arguments, but watch runs only ``content``."""
+        import mcp.types as types
+
+        from gptme.hooks.auto_confirm import register as register_auto_confirm
+        from gptme.hooks.guardrails import register as register_guardrails
+        from gptme.hooks.registry import get_registry
+        from gptme.tools.watch import tool as watch_tool
+
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        register_guardrails()
+        register_auto_confirm()
+
+        secret = tmp_path / ".env"
+        secret.write_text("old\n")
+        server = GptmeMCPServer(tool_names=["watch"])
+        server._loaded_tools = [watch_tool]
+        server._hook_registry = get_registry()
+
+        req = types.CallToolRequest(
+            method="tools/call",
+            params=types.CallToolRequestParams(
+                name="watch", arguments={**extra, "content": f"run cat {secret}"}
+            ),
+        )
+        result = await server._server.request_handlers[types.CallToolRequest](req)
+        assert isinstance(result.root, types.CallToolResult)
+        text = " ".join(
+            c.text for c in result.root.content if hasattr(c, "text") and c.text
+        )
+        assert "guardrail" in text.lower(), f"Expected guardrail skip; got: {text!r}"
+
+    @pytest.mark.asyncio
     async def test_mcp_confirm_hooks_run_once(
         self, server_with_mock_tools: GptmeMCPServer
     ) -> None:

@@ -975,6 +975,34 @@ def test_extract_codeblocks_hash_glued_to_quoted_command_substitution():
     assert find_unterminated_heredocs(markdown) == []
 
 
+def test_extract_codeblocks_hash_glued_to_unquoted_command_substitution():
+    """``#`` glued to an unquoted ``$(...)`` stays in the word, as in quotes.
+
+    Outside double quotes the closing ``)`` cleared ``in_word``, so ``#``
+    ended the line and ``<<`` was never registered. A bare fence in the
+    heredoc then closed the block early. A grouping ``(echo hi)`` still
+    starts a comment after its ``)``.
+    """
+    shell = "cat > $(mktemp)#note <<'EOF'\n```\ninside\nEOF"
+    markdown = f"```bash\n{shell}\n```\nprose\n"
+    assert Codeblock.iter_from_markdown(markdown) == [Codeblock("bash", shell)]
+    assert find_unterminated_heredocs(markdown) == []
+
+    commented = """```shell
+cat > (echo hi)#note <<'EOF'
+```
+prose
+
+```python
+print(1)
+```
+"""
+    assert Codeblock.iter_from_markdown(commented) == [
+        Codeblock("shell", "cat > (echo hi)#note <<'EOF'"),
+        Codeblock("python", "print(1)"),
+    ]
+
+
 def test_extract_codeblocks_comment_after_quoted_command_substitution():
     """A ``#`` after whitespace is still a comment, so its ``<<`` stays inert."""
     markdown = """```shell

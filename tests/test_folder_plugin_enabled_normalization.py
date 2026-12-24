@@ -113,11 +113,11 @@ def test_tool_modules_match_normalized_allowlist(tmp_path, folder, enabled):
     assert mods == [want]
 
 
-def test_tool_modules_empty_allowlist_enables_all(tmp_path):
+def test_tool_modules_empty_allowlist_enables_none(tmp_path):
     plugins = tmp_path / "plugins"
     _flat(plugins, "a_one")
     _flat(plugins, "b_two")
-    assert len(get_plugin_tool_modules([plugins], enabled_plugins=[])) == 2
+    assert get_plugin_tool_modules([plugins], enabled_plugins=[]) == []
     assert len(get_plugin_tool_modules([plugins], enabled_plugins=None)) == 2
 
 

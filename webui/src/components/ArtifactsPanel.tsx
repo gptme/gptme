@@ -199,6 +199,7 @@ export function ArtifactsPanel({ conversationId, serverId }: ArtifactsPanelProps
     workspaceNavigateTo$.set({
       path: directory,
       root: openInWorkspaceRoot,
+      selectName: relativePath.slice(relativePath.lastIndexOf('/') + 1),
     });
     rightSidebarVisible$.set(true);
     rightSidebarActiveTab$.set('workspace');

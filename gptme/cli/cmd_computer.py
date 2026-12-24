@@ -1645,7 +1645,7 @@ def _demo_tweet_url() -> str:
     help=(
         "Which issue #216 milestone to demonstrate: "
         "'tweet' (fill+submit form), "
-        "'factorio' (gather ore → craft iron plate), "
+        "'factorio' (gather ore -> craft iron plate), "
         "'doom' (keyboard-driven game loop). "
         "Defaults to 'tweet'. Mutually exclusive with --all."
     ),
@@ -1681,7 +1681,7 @@ def demo_cmd(text: str, milestone: str | None, run_all: bool, as_json: bool):
     "Can it play Doom?" milestone): sends an arrow-key sequence and the Space bar
     to defeat an enemy in a 1-D shooter fixture, then reads the success marker.
 
-    Use ``--all`` to run tweet → factorio → doom in sequence and report a combined
+    Use ``--all`` to run tweet -> factorio -> doom in sequence and report a combined
     pass/fail.  Exit code is 0 only when all milestones pass.
 
     If any demo passes, the corresponding browser-automation pipeline is working

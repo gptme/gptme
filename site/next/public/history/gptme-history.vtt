@@ -1,0 +1,136 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:04.150
+MAR 2023 · Erik Bjäreholt commits three Python files.
+
+00:00:04.150 --> 00:00:07.950
+MAY 2023 · Erik adds the gptme command.
+
+00:00:07.950 --> 00:00:11.750
+JUN 2023 · gptme can run a language model locally.
+
+00:00:11.750 --> 00:00:15.550
+SEP 2023 · Arvid Larsson’s first patch lets users pick a model.
+
+00:00:15.550 --> 00:00:19.350
+SEP 2023 · The agent learns to browse the web.
+
+00:00:19.350 --> 00:00:24.440
+OCT 2023 · A patch tool lets gptme change part of a file.
+
+00:00:24.440 --> 00:00:28.240
+NOV 2023 · Anton Osika reworks the evaluation code.
+
+00:00:28.240 --> 00:00:32.040
+JAN 2024 · Azure joins the list of providers.
+
+00:00:32.040 --> 00:00:36.080
+MAR 2024 · The browser can now follow links.
+
+00:00:36.080 --> 00:00:41.520
+AUG 2024 · Work begins on delegating tasks to subagents.
+
+00:00:41.520 --> 00:00:45.320
+SEP 2024 · The agent can search past conversations.
+
+00:00:45.320 --> 00:00:51.240
+SEP 2024 · Brayo’s first contribution updates the model tests.
+
+00:00:51.240 --> 00:00:55.040
+NOV 2024 · The web app starts in a separate repository.
+
+00:00:55.040 --> 00:00:59.200
+NOV 2024 · A template gives new agents a starting point.
+
+00:00:59.200 --> 00:01:03.000
+DEC 2024 · gptme reaches version 0.25.0.
+
+00:01:03.000 --> 00:01:06.800
+JAN 2025 · Community tools get their own repository.
+
+00:01:06.800 --> 00:01:13.730
+JAN 2025 · Michael Young adds custom base prompts.
+
+00:01:13.730 --> 00:01:17.530
+MAR 2025 · The agent can see the project tree at startup.
+
+00:01:17.530 --> 00:01:21.330
+MAR 2025 · Bob, an AI agent, submits his first web UI patch.
+
+00:01:21.330 --> 00:01:25.130
+MAR 2025 · gptme can call tools on MCP servers.
+
+00:01:25.130 --> 00:01:28.930
+MAY 2025 · A browser opens alongside the conversation.
+
+00:01:28.930 --> 00:01:34.450
+MAY 2025 · Work begins on a desktop app built with Tauri.
+
+00:01:34.450 --> 00:01:38.250
+JUN 2025 · Project files can load automatically.
+
+00:01:38.250 --> 00:01:43.730
+JUL 2025 · Bob adds a bell when the agent finishes a reply.
+
+00:01:43.730 --> 00:01:47.730
+AUG 2025 · gptme reaches version 0.28.0.
+
+00:01:47.730 --> 00:01:55.320
+SEP 2025 · Remote MCP servers can connect over HTTP.
+
+00:01:55.320 --> 00:02:01.760
+OCT 2025 · Agents can load relevant lessons as they work.
+
+00:02:01.760 --> 00:02:07.960
+NOV 2025 · Contributors start packaging shared libraries.
+
+00:02:07.960 --> 00:02:12.810
+DEC 2025 · The Agent Client Protocol connects gptme to editors.
+
+00:02:12.810 --> 00:02:17.190
+JAN 2026 · Lessons can now match patterns in prompts.
+
+00:02:17.190 --> 00:02:22.950
+JAN 2026 · The web app moves into the main repository.
+
+00:02:22.950 --> 00:02:26.750
+FEB 2026 · The chat displays image attachments and file links.
+
+00:02:26.750 --> 00:02:32.330
+MAR 2026 · The Tauri app joins the same tree.
+
+00:02:32.330 --> 00:02:36.130
+MAR 2026 · Installed packages can register plugins.
+
+00:02:36.130 --> 00:02:42.480
+APR 2026 · New coding tests ask agents to build an event emitter.
+
+00:02:42.480 --> 00:02:49.770
+MAY 2026 · Automated builds bring the app to Android.
+
+00:02:49.770 --> 00:02:58.370
+JUN 2026 · Users can edit configuration files in the browser.
+
+00:02:58.370 --> 00:03:02.170
+JUL 2026 · Local document search moves into gptme-contrib.
+
+00:03:02.170 --> 00:03:10.230
+JUL 2026 · A full-screen interface joins the command line.
+
+00:03:10.230 --> 00:03:17.700
+AUG 2026 · Version 0.33.0 adds sandboxes for Python and shell tools.
+
+00:03:17.700 --> 00:03:25.130
+SEP 2026 · The redesigned gptme.org goes live.
+
+00:03:25.130 --> 00:03:32.550
+OCT 2026 · gptme reaches version 0.35.1.
+
+00:03:32.550 --> 00:03:36.480
+NOV 2026 · The terminal shows the progress of child agents.
+
+00:03:36.480 --> 00:03:41.910
+NOV 2026 · The server manages live voice chats in the web app.
+
+00:03:41.910 --> 00:03:46.000
+DEC 2026 · The terminal can control other agents over ACP.
