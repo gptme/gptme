@@ -7,7 +7,6 @@ Usage:
     gptme-auth logout              # Remove stored gptme credentials
     gptme-auth status              # Show current login status
     gptme-auth openai-subscription # Authenticate for OpenAI subscription
-    gptme-auth openai-subscription --device-auth  # ...with a one-time code (SSH/headless)
     gptme-auth grok-subscription   # Authenticate for SuperGrok subscription
 """
 
@@ -402,27 +401,15 @@ def auth_status(url: str):
 
 
 @main.command("openai-subscription")
-@click.option(
-    "--device-auth",
-    is_flag=True,
-    default=False,
-    help=(
-        "Sign in with a one-time code entered on any device (like "
-        "`codex login --device-auth`). Default when no display is detected."
-    ),
-)
-@click.option(
-    "--no-browser",
-    is_flag=True,
-    default=False,
-    help="Don't open the browser automatically; print the sign-in URL instead.",
-)
-def auth_openai_subscription(device_auth: bool, no_browser: bool):
+@click.option("--no-browser", is_flag=True, default=False, help=_NO_BROWSER_HELP)
+def auth_openai_subscription(no_browser: bool):
     """Authenticate with OpenAI using your ChatGPT Plus/Pro subscription.
 
     By default this opens a browser for you to log in with your OpenAI
     account. On SSH/headless hosts (no DISPLAY), it uses device code login
-    instead: open the printed URL on any device and enter the code.
+    instead: open the printed URL on any device and enter the code
+    (set GPTME_HEADLESS=1 to use it on a desktop too). If device code login
+    is not enabled for the account, it falls back to the browser login.
     After successful login, tokens are stored locally for future use.
 
     With --no-browser (browser login), if the browser can't reach this
@@ -430,19 +417,28 @@ def auth_openai_subscription(device_auth: bool, no_browser: bool):
     """
     console.print("\n[bold]OpenAI Subscription Authentication[/bold]\n")
 
-    if not device_auth and not no_browser and _is_headless():
+    device_auth = not no_browser and _is_headless()
+    if device_auth:
         console.print(
             "No display detected (SSH/headless session); using device code login."
         )
         console.print(
             "  [dim](Pass --no-browser to use the localhost-callback login instead.)[/dim]\n"
         )
-        device_auth = True
 
     try:
+        auth = None
         if device_auth:
-            auth = _openai_subscription_device_login(no_browser)
-        else:
+            from ..llm.llm_openai_subscription import DeviceAuthNotEnabled
+
+            try:
+                auth = _openai_subscription_device_login(no_browser)
+            except DeviceAuthNotEnabled:
+                console.print(
+                    "Device code login is not enabled for this account; "
+                    "using the browser login instead.\n"
+                )
+        if auth is None:
             auth = _openai_subscription_browser_login(no_browser)
     except Exception as e:
         console.print("\n[red bold]✗ Authentication failed[/red bold]")

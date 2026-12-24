@@ -406,8 +406,9 @@ Authenticate using the OAuth command (opens browser for login):
 
 On an SSH or headless host (no ``DISPLAY``), this uses device code login instead:
 open the printed URL on any device (phone, laptop) and enter the one-time code.
-You can force it with ``--device-auth``, or use ``--no-browser`` to print the
-browser-login URL without opening a browser.
+Set ``GPTME_HEADLESS=1`` to use it on a desktop too, or pass ``--no-browser`` to
+use the browser login with its localhost callback instead. If device code login
+is not enabled for your account, the command falls back to the browser login.
 
 This stores credentials locally at ``~/.config/gptme/oauth/openai_subscription.json``.
 Access tokens are automatically refreshed before expiry, so you only need to authenticate once.

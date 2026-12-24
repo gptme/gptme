@@ -379,9 +379,7 @@ def test_openai_device_auth_matches_codex_flow():
     from gptme.llm import llm_openai_subscription as sub
 
     post, calls = _openai_device_server([404, 403, 200])
-    result, sleep, browser, save = _openai_login(
-        ["--device-auth", "--no-browser"], post
-    )
+    result, sleep, browser, save = _openai_login([], post, headless=True)
     assert result.exit_code == 0, (result.output, result.exception)
     assert "https://auth.openai.com/codex/device" in result.output
     assert "CODE-12345" in result.output
@@ -418,24 +416,20 @@ def test_openai_device_auth_matches_codex_flow():
     assert saved.expires_at == 4102444800
 
 
-def test_openai_device_auth_opens_browser_on_desktop():
-    post, _ = _openai_device_server([200])
-    result, _, browser, _ = _openai_login(["--device-auth"], post)
-    assert result.exit_code == 0, result.output
-    browser.assert_called_once_with("https://auth.openai.com/codex/device")
-
-
-def test_openai_device_auth_not_enabled_fails_cleanly():
+def test_openai_device_auth_not_enabled_falls_back_to_browser_login():
     post, _ = _openai_device_server([], usercode_status=404)
-    result, _, _, save = _openai_login(["--device-auth"], post)
-    assert result.exit_code == 1
+    with patch("gptme.cli.auth._openai_subscription_browser_login") as browser_login:
+        browser_login.return_value.account_id = "acct"
+        result, _, _, save = _openai_login([], post, headless=True)
+    assert result.exit_code == 0, (result.output, result.exception)
     assert "not enabled" in result.output
+    browser_login.assert_called_once_with(False)
     save.assert_not_called()
 
 
 def test_openai_device_auth_unexpected_poll_status_fails():
     post, _ = _openai_device_server([404, 500])
-    result, _, _, save = _openai_login(["--device-auth"], post)
+    result, _, _, save = _openai_login([], post, headless=True)
     assert result.exit_code == 1
     assert "status 500" in result.output
     save.assert_not_called()
@@ -453,7 +447,7 @@ def test_openai_device_auth_retries_network_blips():
             raise requests.exceptions.ConnectionError("blip")
         return post(url, **kwargs)
 
-    result, _, _, save = _openai_login(["--device-auth"], flaky)
+    result, _, _, save = _openai_login([], flaky, headless=True)
     assert result.exit_code == 0, result.output
     save.assert_called_once()
 

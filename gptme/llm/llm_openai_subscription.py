@@ -520,6 +520,10 @@ def _exchange_code_for_tokens(
     return auth
 
 
+class DeviceAuthNotEnabled(ValueError):
+    """The server does not offer device code login for this account."""
+
+
 @dataclass
 class DeviceCode:
     """A pending device code login (see ``request_device_code``)."""
@@ -555,7 +559,7 @@ def request_device_code(timeout: float = 15) -> DeviceCode:
         timeout=timeout,
     )
     if resp.status_code == 404:
-        raise ValueError(
+        raise DeviceAuthNotEnabled(
             "Device code login is not enabled for this account/server. "
             "Use the browser login instead (gptme-auth openai-subscription --no-browser)."
         )
