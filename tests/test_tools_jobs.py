@@ -410,6 +410,11 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         # read with both parsers: bash stops at `-9` and signals PID 2
         # (bob-ai-review on gptme/gptme#6899).
         "${X}kill -9 --signal 2",
+        # A slash that sits only inside an expansion is not a path when it is
+        # unset: bash then runs the bare `kill` builtin (bob-ai-review on
+        # gptme/gptme#6899).
+        "${X:+/bin/}kill -9 --signal 2",
+        "${X-/bin/}kill -9 -q 2",
         # An unresolved value slot may split into more words, so the literal
         # options behind it cannot be skipped as values (bob-ai-review and
         # greptile on gptme/gptme#6899).
