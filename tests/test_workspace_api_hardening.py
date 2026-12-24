@@ -383,3 +383,140 @@ def test_message_attachment_does_not_follow_escaping_attachments(
         ["attachments/note.txt"], ws, logdir=link_logs / "ok"
     )
     assert kept == [upload.resolve()]
+
+
+@pytest.mark.usefixtures("requires_symlinks")
+@pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd,
+    reason="needs O_NOFOLLOW and dir_fd",
+)
+class TestAttachmentsSwappedAfterCheck:
+    """``attachments`` replaced by an outside symlink between check and open."""
+
+    def _setup(self, tmp_path: Path) -> tuple[Path, Path, _FakeManager]:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "note.txt").write_text("TOP_SECRET")
+        logdir = tmp_path / "conv"
+        (logdir / "attachments").mkdir(parents=True)
+        (logdir / "attachments" / "note.txt").write_text("attached")
+        return outside, logdir, _FakeManager(logdir, tmp_path / "ws")
+
+    def _swap(self, logdir: Path, outside: Path) -> None:
+        (logdir / "attachments").rename(logdir / "moved")
+        (logdir / "attachments").symlink_to(outside)
+
+    @pytest.mark.parametrize("action", ["preview", "download"])
+    def test_read_does_not_follow(self, tmp_path: Path, ws_client, action: str) -> None:
+        outside, logdir, mgr = self._setup(tmp_path)
+        resolve = ws_api._resolve_in_root
+
+        def resolve_then_swap(*args):
+            result = resolve(*args)
+            self._swap(logdir, outside)
+            return result
+
+        with (
+            patch.object(ws_api.LogManager, "load", return_value=mgr),
+            patch.object(ws_api, "_resolve_in_root", side_effect=resolve_then_swap),
+        ):
+            resp = ws_client.get(
+                f"/api/v2/conversations/conv/workspace/note.txt/{action}"
+                "?root=attachments"
+            )
+        assert resp.status_code == 404
+        assert b"TOP_SECRET" not in resp.data
+
+    def test_upload_does_not_follow(self, tmp_path: Path, ws_client) -> None:
+        outside, logdir, mgr = self._setup(tmp_path)
+        ensure = ws_api._ensure_attachments_dir
+
+        def ensure_then_swap(attachments):
+            result = ensure(attachments)
+            self._swap(logdir, outside)
+            return result
+
+        with (
+            patch.object(ws_api.LogManager, "load", return_value=mgr),
+            patch.object(
+                ws_api, "_ensure_attachments_dir", side_effect=ensure_then_swap
+            ),
+        ):
+            resp = ws_client.post(
+                "/api/v2/conversations/conv/workspace/upload",
+                data={"file": (io.BytesIO(b"x"), "up.txt")},
+            )
+        assert resp.status_code == 404
+        assert [p.name for p in outside.iterdir()] == ["note.txt"]
+
+
+@pytest.mark.usefixtures("requires_symlinks")
+def test_attachments_symlink_inside_logdir_is_refused_everywhere(
+    tmp_path: Path, ws_client
+) -> None:
+    """Upload must not return a path that a message cannot then attach."""
+    logdir = tmp_path / "conv"
+    (logdir / "store").mkdir(parents=True)
+    (logdir / "attachments").symlink_to(logdir / "store")
+    mgr = _FakeManager(logdir, tmp_path / "ws")
+    url = "/api/v2/conversations/conv/workspace"
+    with patch.object(ws_api.LogManager, "load", return_value=mgr):
+        assert ws_client.get(f"{url}?root=attachments").status_code == 404
+        resp = ws_client.post(
+            f"{url}/upload", data={"file": (io.BytesIO(b"x"), "up.txt")}
+        )
+    assert resp.status_code == 409
+
+
+def test_attachments_path_cannot_reach_the_rest_of_the_conversation(
+    tmp_path: Path, ws_client
+) -> None:
+    logdir = tmp_path / "conv"
+    (logdir / "attachments").mkdir(parents=True)
+    (logdir / "conversation.jsonl").write_text("TOP_SECRET")
+    mgr = _FakeManager(logdir, tmp_path / "ws")
+    with patch.object(ws_api.LogManager, "load", return_value=mgr):
+        resp = ws_client.get(
+            "/api/v2/conversations/conv/workspace/..%2Fconversation.jsonl/download"
+            "?root=attachments"
+        )
+    assert resp.status_code == 400
+    assert b"TOP_SECRET" not in resp.data
+
+
+@pytest.mark.usefixtures("requires_symlinks")
+def test_looping_workspace_link_of_a_real_conversation(
+    tmp_path: Path, ws_client
+) -> None:
+    """``LogManager.workspace`` must not raise RuntimeError before the route runs."""
+    logdir = tmp_path / "conv"
+    logdir.mkdir()
+    (logdir / "conversation.jsonl").write_text("")
+    (logdir / "workspace").symlink_to(logdir / "back")
+    (logdir / "back").symlink_to(logdir / "workspace")
+    mgr = ws_api.LogManager.load(logdir, lock=False)
+    url = "/api/v2/conversations/conv"
+    with patch.object(ws_api.LogManager, "load", return_value=mgr):
+        assert ws_client.get(f"{url}/workspace").status_code == 404
+        assert ws_client.get(f"{url}/files/missing.txt").status_code == 404
+
+
+@pytest.mark.parametrize("dir_fd", [True, False])
+def test_create_exclusive_never_reuses_a_name(
+    tmp_path: Path, monkeypatch, dir_fd: bool
+):
+    from gptme.server import workspace_api
+
+    if not dir_fd:
+        monkeypatch.setattr(workspace_api, "_open_beneath", lambda *args: None)
+    root = tmp_path.resolve()
+    with workspace_api._create_exclusive(root, root / "new.txt") as fh:
+        fh.write(b"content")
+    assert (root / "new.txt").read_bytes() == b"content"
+
+    (root / "link.txt").symlink_to(root / "target.txt")
+    for name in ("new.txt", "link.txt"):
+        with pytest.raises(FileExistsError):
+            workspace_api._create_exclusive(root, root / name)
+    assert (root / "new.txt").read_bytes() == b"content"
+    assert not (root / "target.txt").exists()

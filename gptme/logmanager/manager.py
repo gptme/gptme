@@ -1909,7 +1909,10 @@ class LogManager:
         """Path to workspace directory (resolves symlink if exists)."""
         ws = self.logdir / "workspace"
         if ws.is_symlink() or ws.exists():
-            return ws.resolve()
+            try:
+                return ws.resolve()
+            except RuntimeError:
+                return ws  # symlink loop: Python 3.13+ returns a path here too
         # Fallback: if symlink creation failed (e.g. Windows without symlink privileges),
         # retrieve the canonical workspace from the saved chat config.
         try:

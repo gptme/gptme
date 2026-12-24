@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
-from typing import TYPE_CHECKING, BinaryIO, Literal, NoReturn, TypedDict
+from typing import TYPE_CHECKING, BinaryIO, Literal, NoReturn, TypedDict, cast
 
 import flask
 from flask import request
@@ -211,7 +211,9 @@ def _raise_swapped(path: Path, e: OSError) -> NoReturn:
     raise FileNotFoundError(path) from e
 
 
-def _open_beneath(root: Path, path: Path) -> BinaryIO | None:
+def _open_beneath(
+    root: Path, path: Path, flags: int = os.O_RDONLY, mode: str = "rb"
+) -> BinaryIO | None:
     """Open ``path`` (already resolved inside ``root``) without following symlinks.
 
     ``safe_workspace_path`` resolves symlinks and checks containment, but the
@@ -223,6 +225,9 @@ def _open_beneath(root: Path, path: Path) -> BinaryIO | None:
     anything that is not a regular file (a FIFO swapped in would block the
     worker), or a ``path`` outside ``root``. Returns None only where the
     platform lacks ``dir_fd``/``O_NOFOLLOW``; the caller then opens by path.
+
+    ``flags`` and ``mode`` open the file for something other than reading, e.g.
+    exclusive creation for an upload.
     """
     if not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd:
         return None
@@ -252,7 +257,8 @@ def _open_beneath(root: Path, path: Path) -> BinaryIO | None:
         try:
             fd = os.open(
                 parts[-1],
-                os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0),
+                flags | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0),
+                mode=0o666,
                 dir_fd=dir_fd,
             )
         except OSError as e:
@@ -262,7 +268,13 @@ def _open_beneath(root: Path, path: Path) -> BinaryIO | None:
     if not S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise FileNotFoundError(path)
-    return os.fdopen(fd, "rb")
+    return cast(BinaryIO, os.fdopen(fd, mode))
+
+
+def _create_exclusive(root: Path, path: Path) -> BinaryIO:
+    """Create ``path`` beneath ``root``; FileExistsError if the name is taken."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    return _open_beneath(root, path, flags, "wb") or path.open("xb")
 
 
 def _open_preview(root: Path, path: Path) -> BinaryIO:
@@ -360,23 +372,6 @@ def _resolve_strict_or_lax(target: Path, label: str) -> Path:
         raise ValueError(f"Path cannot be resolved: '{label}' ({e})") from e
 
 
-def _ensure_attachments_dir(logdir: Path) -> Path | None:
-    """Return ``<logdir>/attachments``, creating it if nothing exists there.
-
-    None if it is not a directory inside ``logdir``: a regular file, a dangling
-    symlink, or a symlink out of the conversation, which would otherwise become
-    the containment root and expose whatever it points at.
-    """
-    attachments = logdir / "attachments"
-    if not os.path.lexists(attachments):
-        attachments.mkdir(parents=True, exist_ok=True)
-    try:
-        safe_workspace_path(logdir, "attachments")
-    except ValueError:
-        return None
-    return attachments if attachments.is_dir() else None
-
-
 def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
     """
     Safely resolve a path within a workspace.
@@ -415,6 +410,43 @@ def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
         )
 
     return full_path
+
+
+def _ensure_attachments_dir(attachments: Path) -> bool:
+    """Create the attachments directory if nothing is there; whether it is usable.
+
+    A symlink is not: uploads belong to the conversation, and one leading out of
+    it would expose whatever it points at.
+    """
+    if not os.path.lexists(attachments):
+        attachments.mkdir(parents=True, exist_ok=True)
+    return attachments.is_dir() and not attachments.is_symlink()
+
+
+def _resolve_in_root(
+    manager: LogManager, root: str, subpath: str | None
+) -> tuple[Path, Path, Path] | None:
+    """Resolve ``subpath`` in the conversation's workspace or attachments.
+
+    Returns ``(path, base, anchor)``, or None if that root is not a directory.
+    Reported paths are relative to ``base``; files must be opened beneath
+    ``anchor``. For attachments the anchor is the conversation directory, so an
+    ``attachments`` swapped for a symlink after this check is not followed.
+    """
+    if root == "attachments":
+        anchor = safe_workspace_path(manager.logdir)
+        base = anchor / "attachments"
+        if not _ensure_attachments_dir(base):
+            return None
+        path = safe_workspace_path(anchor, f"attachments/{subpath or ''}")
+    else:
+        if not manager.workspace.is_dir():
+            return None
+        anchor = base = safe_workspace_path(manager.workspace)
+        path = safe_workspace_path(base, subpath)
+    if not path.is_relative_to(base):
+        raise ValueError(f"Path escapes {root}: '{subpath}'")
+    return path, base, anchor
 
 
 _NAME_MAX = 255  # Maximum encoded attachment basename length.
@@ -562,16 +594,10 @@ def browse_workspace(
             return flask.jsonify(
                 {"error": "root must be 'workspace' or 'attachments'"}
             ), 400
-        if root_param == "attachments":
-            workspace = _ensure_attachments_dir(manager.logdir)
-        else:
-            workspace = manager.workspace
-
-        if workspace is None or not workspace.is_dir():
+        resolved = _resolve_in_root(manager, root_param, subpath)
+        if resolved is None:
             return flask.jsonify({"error": "Workspace not found"}), 404
-
-        workspace = safe_workspace_path(workspace)
-        path = safe_workspace_path(workspace, subpath)
+        path, base, anchor = resolved
         show_hidden = request.args.get("show_hidden", "").lower() == "true"
 
         if path.is_file():
@@ -580,22 +606,22 @@ def browse_workspace(
             # (e.g. sibling buffers and textures referenced by .gltf files).
             ext = path.suffix.lower()
             if ext in _MODEL3D_MIME:
-                return _send_raw(path, workspace, mimetype=_MODEL3D_MIME[ext])
+                return _send_raw(path, anchor, mimetype=_MODEL3D_MIME[ext])
             # Also serve images and binary buffers (.bin) as raw bytes.
             # model-viewer resolves glTF sibling assets (textures, geometry
             # buffers) via relative URIs against the model's workspace URL,
             # so they must return bytes here, not JSON metadata.
             mime = mimetypes.guess_type(path.name)[0]
             if mime and mime.startswith("image/"):
-                return _send_raw(path, workspace, mimetype=mime)
+                return _send_raw(path, anchor, mimetype=mime)
             if ext == ".bin":
-                return _send_raw(path, workspace, mimetype="application/octet-stream")
+                return _send_raw(path, anchor, mimetype="application/octet-stream")
             # Return single file metadata for other files
-            return flask.jsonify(WorkspaceFile(path, workspace).to_dict())
+            return flask.jsonify(WorkspaceFile(path, base).to_dict())
         if not path.is_dir():
             return flask.jsonify({"error": "File or directory not found"}), 404
         # Return directory listing
-        return flask.jsonify(list_directory(path, workspace, show_hidden))
+        return flask.jsonify(list_directory(path, base, show_hidden))
 
     except ValueError as e:
         return flask.jsonify({"error": str(e)}), 400
@@ -645,7 +671,8 @@ def upload_files(conversation_id: str):
             manager = LogManager.load(conversation_id, lock=False)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
-        attachments_dir = manager.logdir / "attachments"
+        logdir = safe_workspace_path(manager.logdir)
+        attachments_dir = logdir / "attachments"
 
         if not request.files:
             return flask.jsonify({"error": "No files provided"}), 400
@@ -707,7 +734,7 @@ def upload_files(conversation_id: str):
             return flask.jsonify({"error": "No valid files uploaded"}), 400
 
         # Second pass: write all files (only reached if all files passed validation)
-        if _ensure_attachments_dir(manager.logdir) is None:
+        if not _ensure_attachments_dir(attachments_dir):
             return flask.jsonify({"error": "Attachments directory unavailable"}), 409
         uploaded: list[FileType] = []
         created: list[Path] = []
@@ -719,7 +746,7 @@ def upload_files(conversation_id: str):
                 # re-allocate against the names this batch already reserved.
                 while True:
                     try:
-                        with file_path.open("xb") as fh:
+                        with _create_exclusive(logdir, file_path) as fh:
                             created.append(file_path)
                             upload.stream.seek(0)
                             shutil.copyfileobj(upload.stream, fh, 1024 * 1024)
@@ -739,7 +766,7 @@ def upload_files(conversation_id: str):
                     {
                         "name": file_path.name,
                         "path": str(
-                            file_path.relative_to(manager.logdir)
+                            file_path.relative_to(logdir)
                         ),  # logdir-relative: "attachments/filename"
                         "type": "file",
                         "size": stat.st_size,
@@ -912,18 +939,12 @@ def preview_file(conversation_id: str, filepath: str):
             return flask.jsonify(
                 {"error": "root must be 'workspace' or 'attachments'"}
             ), 400
-        if root_param == "attachments":
-            workspace = _ensure_attachments_dir(manager.logdir)
-        else:
-            workspace = manager.workspace
-
-        if workspace is None or not workspace.is_dir():
+        resolved = _resolve_in_root(manager, root_param, filepath)
+        if resolved is None:
             return flask.jsonify({"error": "Workspace not found"}), 404
+        path, base, anchor = resolved
 
-        workspace = safe_workspace_path(workspace)
-        path = safe_workspace_path(workspace, filepath)
-
-        wfile = WorkspaceFile(path, workspace)
+        wfile = WorkspaceFile(path, base)
         mime_type = wfile.mime_type
 
         # glTF is JSON text, so model dispatch must precede text sniffing.
@@ -934,15 +955,15 @@ def preview_file(conversation_id: str, filepath: str):
         if ext in _MODEL3D_MIME:
             return _send_raw(
                 path,
-                workspace,
-                fobj=_open_preview(workspace, path),
+                anchor,
+                fobj=_open_preview(anchor, path),
                 mimetype=_MODEL3D_MIME[ext],
             )
 
         # Open once, without following symlinks: the text/binary decision and
         # the bytes returned then come from the file that passed containment.
         # A swapped symlink or a FIFO is a 404 instead of an escape or a hang.
-        with _open_preview(workspace, path) as fb:
+        with _open_preview(anchor, path) as fb:
             st = os.fstat(fb.fileno())
             if _is_text_stream(fb, mime_type):
                 # Text files — cap preview to avoid OOM on huge files.
@@ -958,7 +979,7 @@ def preview_file(conversation_id: str, filepath: str):
 
         if mime_type and mime_type.startswith("image/"):
             # Images
-            return _send_raw(path, workspace, mimetype=mime_type)
+            return _send_raw(path, anchor, mimetype=mime_type)
         # Binary files - return only metadata
         return flask.jsonify({"type": "binary", "metadata": wfile.to_dict(st)})
 
@@ -1008,24 +1029,17 @@ def download_file(conversation_id: str, filepath: str):
             return flask.jsonify(
                 {"error": "root must be 'workspace' or 'attachments'"}
             ), 400
-        if root_param == "attachments":
-            workspace = _ensure_attachments_dir(manager.logdir)
-        else:
-            workspace = manager.workspace
-
-        if workspace is None or not workspace.is_dir():
+        resolved = _resolve_in_root(manager, root_param, filepath)
+        if resolved is None:
             return flask.jsonify({"error": "Workspace not found"}), 404
-
-        workspace = safe_workspace_path(workspace)
-        path = safe_workspace_path(workspace, filepath)
+        path, base, anchor = resolved
         if not path.is_file():
             return flask.jsonify({"error": "File not found"}), 404
 
         return _send_raw(
             path,
-            workspace,
-            mimetype=WorkspaceFile(path, workspace).mime_type
-            or "application/octet-stream",
+            anchor,
+            mimetype=WorkspaceFile(path, base).mime_type or "application/octet-stream",
             as_attachment=True,
             download_name=path.name,
         )

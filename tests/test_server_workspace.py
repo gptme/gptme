@@ -1047,25 +1047,6 @@ class TestUploadFilesEndpoint:
         assert len(names[1].encode()) <= 255
         assert names[1].endswith("-1.txt")
 
-    def test_upload_creates_file_exclusively(self, client: FlaskClient, monkeypatch):
-        conv_id = self._create_conv(client)
-        original_open = Path.open
-        modes = []
-
-        def record_open(path, mode="r", *args, **kwargs):
-            if path.name == "exclusive.txt":
-                modes.append(mode)
-            return original_open(path, mode, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "open", record_open)
-        resp = client.post(
-            f"/api/v2/conversations/{conv_id}/workspace/upload",
-            data={"file": (io.BytesIO(b"content"), "exclusive.txt")},
-            content_type="multipart/form-data",
-        )
-        assert resp.status_code == 200
-        assert modes == ["xb"]
-
     def test_upload_long_suffix_block_gets_collision_name(self, client: FlaskClient):
         """A 255-byte name whose suffix block fills the limit still collides.
 
@@ -1092,19 +1073,20 @@ class TestUploadFilesEndpoint:
     ):
         """Losing the exclusive-create race renames instead of failing."""
         from gptme.logmanager import LogManager
+        from gptme.server import workspace_api
 
         conv_id = self._create_conv(client)
         attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
-        original_open = Path.open
+        real_create = workspace_api._create_exclusive
 
-        def conflict_open(path, mode="r", *args, **kwargs):
-            if mode == "xb" and path.name == "conflict.txt":
+        def conflict_open(root, path):
+            if path.name == "conflict.txt":
                 # A concurrent upload won the name between allocation and write.
                 path.write_bytes(b"RACER")
                 raise FileExistsError("Concurrent creation")
-            return original_open(path, mode, *args, **kwargs)
+            return real_create(root, path)
 
-        monkeypatch.setattr(Path, "open", conflict_open)
+        monkeypatch.setattr(workspace_api, "_create_exclusive", conflict_open)
         resp = client.post(
             f"/api/v2/conversations/{conv_id}/workspace/upload",
             data={"file": (io.BytesIO(b"content"), "conflict.txt")},
@@ -1120,17 +1102,18 @@ class TestUploadFilesEndpoint:
     ):
         """A name taken after allocation is renamed; earlier files are kept."""
         from gptme.logmanager import LogManager
+        from gptme.server import workspace_api
 
         conv_id = self._create_conv(client)
         attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
-        original_open = Path.open
+        real_create = workspace_api._create_exclusive
 
-        def racing_open(path, mode="r", *args, **kwargs):
-            if mode == "xb" and path.name == "a.txt":
+        def racing_open(root, path):
+            if path.name == "a.txt":
                 (path.parent / "b.txt").write_bytes(b"RACER")
-            return original_open(path, mode, *args, **kwargs)
+            return real_create(root, path)
 
-        monkeypatch.setattr(Path, "open", racing_open)
+        monkeypatch.setattr(workspace_api, "_create_exclusive", racing_open)
         resp = client.post(
             f"/api/v2/conversations/{conv_id}/workspace/upload",
             data={
@@ -1153,17 +1136,18 @@ class TestUploadFilesEndpoint:
     ):
         """A non-race write failure still rolls back files this request created."""
         from gptme.logmanager import LogManager
+        from gptme.server import workspace_api
 
         conv_id = self._create_conv(client)
         attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
-        original_open = Path.open
+        real_create = workspace_api._create_exclusive
 
-        def failing_open(path, mode="r", *args, **kwargs):
-            if mode == "xb" and path.name == "b.txt":
+        def failing_open(root, path):
+            if path.name == "b.txt":
                 raise OSError("disk full")
-            return original_open(path, mode, *args, **kwargs)
+            return real_create(root, path)
 
-        monkeypatch.setattr(Path, "open", failing_open)
+        monkeypatch.setattr(workspace_api, "_create_exclusive", failing_open)
         resp = client.post(
             f"/api/v2/conversations/{conv_id}/workspace/upload",
             data={
@@ -1295,14 +1279,14 @@ class TestUploadFilesEndpoint:
 
         conv_id = self._create_conv(client)
         attachments = LogManager.load(conv_id, lock=False).logdir / "attachments"
-        original_open = Path.open
+        real_create = workspace_api._create_exclusive
         real_allocate = workspace_api.allocate_attachment_path
         retries = 0
 
-        def conflict_open(path, mode="r", *args, **kwargs):
-            if mode == "xb" and path.name == "b.txt":
+        def conflict_open(root, path):
+            if path.name == "b.txt":
                 raise FileExistsError("Concurrent creation")
-            return original_open(path, mode, *args, **kwargs)
+            return real_create(root, path)
 
         def exhausted_allocate(attachments_dir, filename, reserved_names=None):
             nonlocal retries
@@ -1312,7 +1296,7 @@ class TestUploadFilesEndpoint:
                     raise ValueError(f"Could not allocate unique name for {filename}")
             return real_allocate(attachments_dir, filename, reserved_names)
 
-        monkeypatch.setattr(Path, "open", conflict_open)
+        monkeypatch.setattr(workspace_api, "_create_exclusive", conflict_open)
         monkeypatch.setattr(
             workspace_api, "allocate_attachment_path", exhausted_allocate
         )
