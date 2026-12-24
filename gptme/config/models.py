@@ -109,11 +109,11 @@ def _stringify_env(env: dict) -> dict[str, str]:
     return result
 
 
-def _require_str_list(key: str, value):
-    """Require a config value to be a list of strings (None passes through)."""
-    if value is not None and (
-        not isinstance(value, list) or not all(isinstance(v, str) for v in value)
-    ):
+def _require_str_list(key: str, value, *, allow_none: bool = True):
+    """Require a config value to be a list of strings (None passes when allow_none)."""
+    if value is None and allow_none:
+        return None
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise ValueError(f"{key} must be a list of strings")
     return value
 
@@ -125,12 +125,14 @@ def _require_str(key: str, value):
     return value
 
 
-def _require_bool(key: str, value):
-    """Require a config value to be a TOML boolean (None passes through).
+def _require_bool(key: str, value, *, allow_none: bool = True):
+    """Require a config value to be a TOML boolean (None passes when allow_none).
 
     A quoted ``"false"`` is a non-empty string, so it would read as true.
     """
-    if value is not None and not isinstance(value, bool):
+    if value is None and allow_none:
+        return None
+    if not isinstance(value, bool):
         raise ValueError(f"{key} must be true or false, got {type(value).__name__}")
     return value
 
@@ -191,6 +193,10 @@ class PluginsConfig:
     # Optional: plugin allowlist. None (key omitted) = all discovered plugins,
     # [] = no plugins.
     enabled: list[str] | None = None
+
+    def __post_init__(self) -> None:
+        _require_str_list("plugins.paths", self.paths, allow_none=False)
+        _require_str_list("plugins.enabled", self.enabled)
 
 
 @dataclass
@@ -779,7 +785,7 @@ class RagConfig:
         # truthy (it would enable RAG), and paths = "src" would reach
         # gptme-rag one character per argument.
         for key in ("enabled", "post_process", "workspace_only"):
-            _require_bool(f"rag.{key}", getattr(self, key))
+            _require_bool(f"rag.{key}", getattr(self, key), allow_none=False)
         for key, types in (("max_tokens", int), ("min_relevance", (int, float))):
             value = getattr(self, key)
             if value is not None and (
@@ -804,7 +810,7 @@ class RagConfig:
                 )
         for key in ("post_process_model", "post_process_prompt"):
             _require_str(f"rag.{key}", getattr(self, key))
-        _require_str_list("rag.paths", self.paths)
+        _require_str_list("rag.paths", self.paths, allow_none=False)
 
 
 @dataclass
@@ -849,6 +855,9 @@ class LessonsConfig:
 
     dirs: list[str] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        _require_str_list("lessons.dirs", self.dirs, allow_none=False)
+
 
 @dataclass
 class ShellConfig:
@@ -862,6 +871,17 @@ class ShellConfig:
     ``[env] SHELL_MAX_OUTPUT_BYTES`` key still take precedence, so existing
     overrides continue to work unchanged.
     """
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.spool_quota_mb, bool)
+            or not isinstance(self.spool_quota_mb, int)
+            or self.spool_quota_mb <= 0
+        ):
+            raise ValueError(
+                "shell.spool_quota_mb must be a positive integer, "
+                f"got {self.spool_quota_mb!r}"
+            )
 
 
 @dataclass
@@ -891,6 +911,34 @@ class SubagentConfig:
     warning. Explicit ``complete`` never waits. Resolution order:
     ``GPTME_SUBAGENT_DRAIN_TIMEOUT`` env var > this field > ``0``.
     """
+
+    def __post_init__(self) -> None:
+        if self.max_concurrent is not None and (
+            isinstance(self.max_concurrent, bool)
+            or not isinstance(self.max_concurrent, int)
+            or self.max_concurrent < 1
+        ):
+            raise ValueError(
+                "subagent.max_concurrent must be a positive integer, "
+                f"got {self.max_concurrent!r}"
+            )
+        if self.drain_timeout is not None:
+            if isinstance(self.drain_timeout, bool) or not isinstance(
+                self.drain_timeout, (int, float)
+            ):
+                raise ValueError(
+                    "subagent.drain_timeout must be a non-negative finite number, "
+                    f"got {type(self.drain_timeout).__name__}"
+                )
+            try:
+                finite = math.isfinite(self.drain_timeout)
+            except OverflowError:
+                finite = False
+            if not finite or self.drain_timeout < 0:
+                raise ValueError(
+                    "subagent.drain_timeout must be a non-negative finite number, "
+                    f"got {self.drain_timeout!r}"
+                )
 
 
 # Raw project-config keys (top level, or inside a [prompt] table) and the
@@ -1060,7 +1108,7 @@ class ProjectConfig:
             )
             files = _require_str_list("prompt.files", prompt_data.pop("files", None))
             exclude = _require_str_list(
-                "prompt.exclude", prompt_data.pop("exclude", [])
+                "prompt.exclude", prompt_data.pop("exclude", []), allow_none=False
             )
             context_cmd = _require_str(
                 "prompt.context_cmd", prompt_data.pop("context_cmd", None)
@@ -1073,7 +1121,9 @@ class ProjectConfig:
             )
             files = _require_str_list("files", config_data.pop("files", None))
             # to_dict() writes exclude at the top level, so read it back here
-            exclude = _require_str_list("exclude", config_data.pop("exclude", []))
+            exclude = _require_str_list(
+                "exclude", config_data.pop("exclude", []), allow_none=False
+            )
             context_cmd = _require_str(
                 "context_cmd", config_data.pop("context_cmd", None)
             )
@@ -1107,9 +1157,7 @@ class ProjectConfig:
         )
 
         lessons_data = _pop_object_section(config_data, "lessons")
-        lessons = LessonsConfig(
-            dirs=_require_str_list("lessons.dirs", lessons_data.get("dirs", []))
-        )
+        lessons = LessonsConfig(dirs=lessons_data.get("dirs", []))
 
         # Handle unified context config (replaces GPTME_FRESH + context_selector)
         # Support both old and new config formats for backward compatibility
@@ -1130,12 +1178,8 @@ class ProjectConfig:
 
         plugins_data = _pop_object_section(config_data, "plugins")
         plugins = PluginsConfig(
-            paths=_require_str_list("plugins.paths", plugins_data.get("paths", [])),
-            enabled=(
-                _require_str_list("plugins.enabled", plugins_data["enabled"])
-                if "enabled" in plugins_data
-                else None
-            ),
+            paths=plugins_data.get("paths", []),
+            enabled=plugins_data.get("enabled", None),
         )
         env_source = (
             path_with_tilde(workspace / "gptme.toml")
@@ -1274,9 +1318,11 @@ class ProjectConfig:
 
         # Convert to dict and remove None values (including in nested dicts), using custom dict factory to handle Path objects
         def remove_none_values(d):
-            if not isinstance(d, dict):
-                return d
-            return {k: remove_none_values(v) for k, v in d.items() if v is not None}
+            if isinstance(d, dict):
+                return {k: remove_none_values(v) for k, v in d.items() if v is not None}
+            if isinstance(d, list):
+                return [remove_none_values(v) for v in d if v is not None]
+            return d
 
         config_dict = remove_none_values(
             {

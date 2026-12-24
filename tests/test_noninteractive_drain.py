@@ -426,10 +426,17 @@ def test_drain_timeout_resolution(monkeypatch, env, config, expected):
     if env is not None:
         monkeypatch.setenv(DRAIN_TIMEOUT_ENV, env)
     cfg = get_config()
+    from types import SimpleNamespace
+
+    subagent = (
+        SimpleNamespace(drain_timeout=config)
+        if isinstance(config, bool)
+        else SubagentConfig(drain_timeout=config)
+    )
     monkeypatch.setattr(
         cfg,
         "project",
-        ProjectConfig(subagent=SubagentConfig(drain_timeout=config)),
+        ProjectConfig(subagent=subagent),  # type: ignore[arg-type]
     )
     assert drain_timeout() == expected
 
