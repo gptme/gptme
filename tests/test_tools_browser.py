@@ -195,6 +195,19 @@ def test_perplexity_ignores_indexing_in_fences_inside_quotes_and_lists(
     assert result.endswith("[1] https://a.example\n[2] https://b.example")
 
 
+def test_perplexity_unclosed_fence_in_a_quote_ends_with_the_quote(monkeypatch):
+    """The quote ends before ``Second``, so ``[2]`` there is still a citation."""
+    content = "First.[1]\n\n> ~~~python\n> arr[1]\n\nSecond.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
 def test_perplexity_deleting_code_does_not_join_a_marker(monkeypatch):
     """``[`x`2]`` is not the citation ``[2]`` once the span is removed."""
     result = _perplexity_answer(

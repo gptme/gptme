@@ -47,14 +47,20 @@ def _sources(data: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 # Fenced blocks (opened at the start of a line, optionally behind blockquote
-# markers or a list bullet, and closed the same way or by the end of the
-# answer) and inline code spans (a backtick run closed by one of the same
-# length): indexing such as ``xs[3]`` there is not a citation marker. A triple
-# backtick mentioned mid-sentence opens nothing.
-_LINE_START = r"^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?"
+# markers or a list bullet) and inline code spans (a backtick run closed by one
+# of the same length): indexing such as ``xs[3]`` there is not a citation
+# marker. A triple backtick mentioned mid-sentence opens nothing. A fence
+# inside a blockquote ends where the quote ends, even unclosed; any other
+# fence runs to its closing line or the end of the answer.
+_LIST = r"(?:(?:[-*+]|\d+[.)])[ \t]+)?"
+_QUOTE = r"[ \t]*>[ \t>]*"
+_LINE_START = rf"^[ \t>]*{_LIST}"
 _CODE = re.compile(
-    rf"{_LINE_START}(```|~~~)(?s:.*?)(?:{_LINE_START}\1|\Z)"
-    r"|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\2(?!`)",
+    rf"^{_QUOTE}{_LIST}(```|~~~)[^\n]*"
+    rf"(?:\n(?!{_QUOTE}{_LIST}\1)[ \t]*>[^\n]*)*"
+    rf"(?:\n{_QUOTE}{_LIST}\1[^\n]*)?"
+    rf"|^[ \t]*{_LIST}(```|~~~)(?s:.*?)(?:{_LINE_START}\2|\Z)"
+    r"|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\3(?!`)",
     re.MULTILINE,
 )
 
