@@ -13,7 +13,9 @@ RUN npm ci
 COPY webui/ ./
 # audio.ts bundles the canonical chime from the repo's media/ dir (../media from webui/).
 COPY media/chime.wav /app/media/chime.wav
-RUN npm run build
+# Node sizes its heap from the machine's memory. On a 1 GB server that is too
+# little for this build, which then aborts with "heap out of memory".
+RUN NODE_OPTIONS=--max-old-space-size=1024 npm run build
 
 FROM python:3.12-slim
 
