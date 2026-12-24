@@ -240,6 +240,10 @@ def _read_text_capped(f: Path) -> str:
     truncates it, so a multi-GB log named in a prompt costs GBs of memory to
     produce ~100KB of context. Read one char past the cap instead, to tell
     "exactly at the cap" from "truncated".
+
+    Raises ``UnicodeDecodeError`` for binary content (definitively binary MIME
+    types or a NUL byte), including files under the cap, so every caller leaves
+    such content to provider binary handling rather than embedding it as text.
     """
     head, size, truncated = read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
     if not truncated:
@@ -576,9 +580,17 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
             if isinstance(f, URI):
                 continue
             # If path is relative and we have a workspace, make it absolute relative to workspace
-            candidate = (
-                workspace_abs / f if workspace_abs and not f.is_absolute() else f
-            )
+            if f.is_absolute():
+                candidate = f
+            elif workspace_abs is not None:
+                candidate = workspace_abs / f
+            elif workspace is not None:
+                # The workspace exists but could not be resolved (e.g. a looping
+                # symlink). Resolving a relative mention against the process cwd
+                # would pick a different, unrelated file, so skip it instead.
+                continue
+            else:
+                candidate = f
             try:
                 resolved = resolve_path(candidate)
             except (OSError, ValueError, RuntimeError):

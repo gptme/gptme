@@ -75,6 +75,21 @@ class TestGetMentionedFilesHardening:
         assert good.resolve() in res
 
     @requires_symlinks
+    def test_unresolvable_workspace_skips_relative_mention(self, tmp_path: Path):
+        # A looping workspace symlink cannot be resolved. A relative mention must
+        # not fall back to the process cwd and pick an unrelated file there.
+        loop_a = tmp_path / "ws_a"
+        loop_b = tmp_path / "ws_b"
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+        (tmp_path / "good.py").write_text("x = 1\n")
+
+        res = get_mentioned_files(
+            [Message("user", "hi", files=[Path("good.py")])], loop_a
+        )
+        assert res == {}
+
+    @requires_symlinks
     def test_permission_error_in_file_score_does_not_crash(self, tmp_path: Path):
         if os.geteuid() == 0:
             pytest.skip("root bypasses chmod 000")
