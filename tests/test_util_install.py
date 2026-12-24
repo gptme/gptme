@@ -11,6 +11,7 @@ from gptme.util.install import (
     get_browser_install_command,
     get_browser_setup_commands,
     get_extras_install_command,
+    get_plugin_install_command,
     get_upgrade_command,
 )
 
@@ -228,11 +229,13 @@ def test_commands_when_run_with_uvx(run_with_uvx, monkeypatch):
     assert get_upgrade_command() == "uvx gptme@latest"
     assert get_extras_install_command("server") == 'uvx --from "gptme[server]" gptme'
     # The download must not go through this Python: it never gets Playwright.
-    download, start = get_browser_setup_commands().split("\n")
+    download, note, start = get_browser_setup_commands().split("\n")
     assert download == (
         'uvx --from "gptme[browser]" python -m playwright install chromium-headless-shell'
     )
-    assert start.startswith('uvx --from "gptme[browser]" gptme  #')
+    # zsh would hand a comment after the command to gptme, as a message.
+    assert note.startswith("#")
+    assert start == 'uvx --from "gptme[browser]" gptme'
 
 
 def test_uvx_commands_keep_the_extras_in_use(run_with_uvx, monkeypatch):
@@ -263,3 +266,77 @@ def test_unexpected_types_in_the_uv_receipt(installed_with, wrong):
     )
     assert get_extras_install_command("server") == 'uv tool install "gptme[server]"'
     assert get_upgrade_command() == "uv tool upgrade gptme"
+
+
+@pytest.mark.parametrize(
+    ("method", "command"),
+    [
+        ("pipx", 'pipx inject --force --editable gptme "{plugin}"'),
+        ("uv", 'uv tool install --with-editable "{plugin}" "gptme[browser]"'),
+        ("venv", '/its/python -m pip install -e "{plugin}"'),
+        ("pip --user", '/its/python -m pip install --user -e "{plugin}"'),
+    ],
+)
+def test_a_plugin_goes_next_to_gptme(installed_with, monkeypatch, method, command):
+    installed_with(method, extras='"browser"')
+    monkeypatch.setattr(sys, "executable", "/its/python")
+    monkeypatch.setattr("importlib.util.find_spec", lambda _: object())
+    plugin = Path("/my plugins/plug")
+    assert get_plugin_install_command(plugin) == command.format(plugin=plugin)
+
+
+@pytest.mark.parametrize(
+    ("receipt", "extras"),
+    [
+        ('editable = "/src/plug"', ""),
+        ('directory = "/src/plug"', ""),
+        ('editable = "/src/other/../plug"', ""),
+        # uv replaces everything, so an extra that isn't named is gone.
+        ('extras = ["b", "a"], editable = "/src/plug"', "[a,b]"),
+    ],
+)
+def test_a_plugin_that_is_there_is_named_once(monkeypatch, tmp_path, receipt, extras):
+    (tmp_path / "uv-receipt.toml").write_text(
+        '[tool]\nrequirements = [{ name = "gptme" }, { name = "tomli" },'
+        f' {{ name = "plug", {receipt} }}]\n'
+    )
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    plugin = Path("/src/plug")
+    assert get_plugin_install_command(plugin) == (
+        f'uv tool install --with "tomli" --with-editable "{plugin}{extras}" "gptme"'
+    )
+
+
+def test_a_plugin_with_uvx_comes_with_the_start_command(run_with_uvx, monkeypatch):
+    monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["browser"])
+    plugin = Path("/src/plug")
+    command = f'uvx --with-editable "{plugin}" --from "gptme[browser]" gptme'
+    note, start = get_plugin_install_command(plugin).split("\n")
+    assert note.startswith("#")
+    assert start == command
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need extra rights there")
+def test_a_loop_of_links_in_the_receipt_is_no_obstacle(monkeypatch, tmp_path):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    (tmp_path / "uv-receipt.toml").write_text(
+        '[tool]\nrequirements = [{ name = "gptme" },'
+        f' {{ name = "other", editable = "{loop}" }}]\n'
+    )
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    plugin = Path("/src/plug")
+    assert get_plugin_install_command(plugin) == (
+        f'uv tool install --with-editable "{loop}" --with-editable "{plugin}" "gptme"'
+    )
+
+
+def test_the_old_names_still_work_for_plugins(installed_with):
+    from gptme import plugins
+
+    installed_with("pipx")
+    plugin = Path("/src/plug")
+    command = get_plugin_install_command(plugin)
+    assert plugins.detect_install_environment() == "pipx"
+    assert plugins.get_install_instructions(plugin) == command
+    assert plugins.get_install_instructions(plugin, "venv") == command
