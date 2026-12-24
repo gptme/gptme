@@ -17,8 +17,6 @@ const mockIsDemoMode = jest.fn(() => false);
 // useEffect in CommandPalette has [search, api] as deps — if useApi() returns a
 // new object on every render, api identity changes every render → effect fires
 // every render → setIsSearching(true) triggers re-render → infinite loop / OOM.
-import { commandPaletteOpen$ } from '@/stores/commandPalette';
-
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({ api: mockApi, getClient: mockGetClient }),
 }));
@@ -130,12 +128,6 @@ describe('CommandPalette', () => {
       </BrowserRouter>
     );
   };
-
-  it('opens on mount when the request predates it (lazy-loaded)', () => {
-    (commandPaletteOpen$.get as jest.Mock).mockReturnValueOnce(true);
-    renderCommandPalette();
-    expect(screen.getByTestId('command-dialog')).toBeInTheDocument();
-  });
 
   const selectCopyCommand = async (label: string) => {
     fireEvent.keyDown(document, { key: 'k', metaKey: true });

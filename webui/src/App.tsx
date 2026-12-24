@@ -9,23 +9,18 @@ import { VoiceCallProvider } from './contexts/VoiceCallContext';
 import { EmbeddedContextProvider } from './contexts/EmbeddedContext';
 import { SettingsProvider } from './contexts/SettingsContext';
 import { lazy, Suspense, type FC } from 'react';
+import { CommandPalette } from './components/CommandPalette';
 import { ErrorBoundary, LazyPane } from './components/ErrorBoundary';
+import { ShortcutsDialog } from './components/ShortcutsDialog';
+import { ActiveVoiceCallBar } from './components/ActiveVoiceCallBar';
 import { appRoutes } from './appRoutes';
 import { ChatNavigationProvider } from './contexts/ChatNavigationContext';
 import Index from './pages/Index';
 
-// Defer non-critical overlays until after initial render
-const CommandPalette = lazy(() =>
-  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
-);
-const ShortcutsDialog = lazy(() =>
-  import('./components/ShortcutsDialog').then((m) => ({ default: m.ShortcutsDialog }))
-);
+// Most visits never show the wizard. The other overlays stay in the entry bundle:
+// they own keyboard shortcuts, and lazy-loading them saves only a few kB.
 const SetupWizard = lazy(() =>
   import('./components/SetupWizard').then((m) => ({ default: m.SetupWizard }))
-);
-const ActiveVoiceCallBar = lazy(() =>
-  import('./components/ActiveVoiceCallBar').then((m) => ({ default: m.ActiveVoiceCallBar }))
 );
 
 // Lazy-loaded route pages — code-split at route boundaries for smaller initial bundle
@@ -113,20 +108,13 @@ const App: FC = () => {
                           </Routes>
                         </Suspense>
                       </ErrorBoundary>
-                      {/* One boundary each, so a failed overlay takes only itself down. The
-                          fragment is deliberate: a `null` fallback is ignored. */}
+                      {/* The fragment is deliberate: a `null` fallback is ignored. */}
                       <LazyPane fallback={<></>}>
                         <SetupWizard />
                       </LazyPane>
-                      <LazyPane fallback={<></>}>
-                        <ActiveVoiceCallBar />
-                      </LazyPane>
-                      <LazyPane fallback={<></>}>
-                        <CommandPalette />
-                      </LazyPane>
-                      <LazyPane fallback={<></>}>
-                        <ShortcutsDialog />
-                      </LazyPane>
+                      <ActiveVoiceCallBar />
+                      <CommandPalette />
+                      <ShortcutsDialog />
                       <Toaster />
                       <Sonner />
                     </ChatNavigationProvider>

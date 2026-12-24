@@ -76,8 +76,6 @@ export function ShortcutsDialog() {
 
   // Sync with external opens (e.g. MenuBar help button).
   useEffect(() => {
-    // This component is lazy-loaded, so an open request can predate the mount.
-    setOpen(shortcutsDialogOpen$.get());
     return shortcutsDialogOpen$.onChange(({ value }) => {
       setOpen(value);
     });

@@ -12,6 +12,7 @@ import {
 import { useConversationName } from '@/components/ConversationItem';
 import { ConversationTitleBar } from '@/components/ConversationTitleBar';
 import { RightSidebar } from '@/components/RightSidebar';
+import { TaskCreationDialog } from '@/components/TaskCreationDialog';
 import { SidebarIcons } from '@/components/SidebarIcons';
 import { SettingsModal } from '@/components/SettingsModal';
 import { MobileBottomNav } from '@/components/MobileBottomNav';
@@ -34,9 +35,6 @@ const TaskDetails = lazy(() =>
 );
 const GptodoTasksView = lazy(() =>
   import('@/components/GptodoTasksView').then((m) => ({ default: m.GptodoTasksView }))
-);
-const TaskCreationDialog = lazy(() =>
-  import('@/components/TaskCreationDialog').then((m) => ({ default: m.TaskCreationDialog }))
 );
 const AgentsView = lazy(() =>
   import('@/components/AgentsView').then((m) => ({ default: m.AgentsView }))
@@ -137,9 +135,6 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   // Task dialog state
   const [showCreateTaskDialog, setShowCreateTaskDialog] = useState(false);
-  // Load the dialog on first use, then keep it mounted so a closed draft survives.
-  const taskDialogUsed = useRef(false);
-  if (showCreateTaskDialog) taskDialogUsed.current = true;
 
   // Initialize demo conversations and handle selection on mount
   useEffect(() => {
@@ -1010,15 +1005,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         {/* Headless SettingsModal mount — desktop has it inside SidebarIcons, mobile needs it here */}
         <SettingsModal />
 
-        {taskDialogUsed.current && (
-          <LazyPane fallback={<></>}>
-            <TaskCreationDialog
-              open={showCreateTaskDialog}
-              onOpenChange={setShowCreateTaskDialog}
-              onTaskCreated={handleCreateTask}
-            />
-          </LazyPane>
-        )}
+        <TaskCreationDialog
+          open={showCreateTaskDialog}
+          onOpenChange={setShowCreateTaskDialog}
+          onTaskCreated={handleCreateTask}
+        />
       </div>
     );
   }
@@ -1146,15 +1137,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         </Memo>
       </ResizablePanelGroup>
 
-      {taskDialogUsed.current && (
-        <LazyPane fallback={<></>}>
-          <TaskCreationDialog
-            open={showCreateTaskDialog}
-            onOpenChange={setShowCreateTaskDialog}
-            onTaskCreated={handleCreateTask}
-          />
-        </LazyPane>
-      )}
+      <TaskCreationDialog
+        open={showCreateTaskDialog}
+        onOpenChange={setShowCreateTaskDialog}
+        onTaskCreated={handleCreateTask}
+      />
     </div>
   );
 };

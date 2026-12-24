@@ -3,7 +3,10 @@ import { Component, Suspense, type ErrorInfo, type ReactNode } from 'react';
 interface Props {
   children: ReactNode;
   fallback?: ReactNode;
-  /** A caught error is cleared when this changes, e.g. on navigation. */
+  /**
+   * A caught error is cleared when this changes, e.g. on navigation. A chunk that
+   * failed to load stays failed (React.lazy caches it) until the page is reloaded.
+   */
   resetKey?: string;
 }
 

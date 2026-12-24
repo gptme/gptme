@@ -44,12 +44,6 @@ describe('ShortcutsDialog', () => {
     expect(screen.queryByTestId('shortcuts-dialog')).not.toBeInTheDocument();
   });
 
-  it('opens on mount when the request predates it (lazy-loaded)', () => {
-    shortcutsDialogOpen$.set(true);
-    render(<ShortcutsDialog />);
-    expect(screen.getByTestId('shortcuts-dialog')).toBeInTheDocument();
-  });
-
   it('opens when the "?" key is pressed', () => {
     render(<ShortcutsDialog />);
     fireEvent.keyDown(document, { key: '?' });
