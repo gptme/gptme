@@ -1177,8 +1177,8 @@ class ProjectConfig:
         _drop_null_keys(config_data.get("mcp"), _MCP_NULLABLE_KEYS)
         # ``scripts`` is the only recognised ``hooks`` key, so a null there
         # declares nothing and keeps the inherited hooks, whatever unknown keys
-        # sit beside it. A bare ``[hooks]`` (empty from the start) stays
-        # explicit and still clears them.
+        # sit beside it. A bare ``[hooks]`` (empty from the start) stays an
+        # explicit field, but sections layer per key, so it keeps them too.
         hooks_scripts_null = _drop_null_keys(config_data.get("hooks"), ("scripts",))
         explicit_fields = _explicit_project_fields(config_data)
         if hooks_scripts_null:
