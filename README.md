@@ -458,6 +458,8 @@ pipx install 'gptme[all]'      # Everything
 uv tool install 'git+https://github.com/gptme/gptme.git[all]'
 ```
 
+To keep gptme away from the rest of your machine, [run it in Docker](https://gptme.org/docs/docker.html).
+
 ### Quick Start
 
 ```sh

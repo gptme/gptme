@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 # Resolve static/media paths from the gptme package
 _gptme_path_ctx = resources.as_file(resources.files("gptme"))
 _root_path = _gptme_path_ctx.__enter__()
-# The computer-use VNC view, served when no modern web UI provides its own.
+# The computer-use page: the chat next to the live desktop.
 _computer_view_path = _root_path / "server" / "computer_view"
 # Bundled modern webui (populated by `make bundle-webui` or the release workflow)
 _bundled_webui_path = _root_path / "server" / "webui-dist"
@@ -391,11 +391,8 @@ def create_app(
 
     @app.route("/computer")
     def computer():
-        # A modern build ships its own computer-use view behind client-side
-        # routing; without one, serve the standalone VNC page directly so the
-        # computer-use container keeps working.
-        if webui_available:
-            return app.send_static_file("index.html")
+        # The web UI has no route for this: the page is standalone and shows the
+        # chat (/chat) next to the desktop.
         return flask.send_from_directory(_computer_view_path, "computer.html")
 
     @app.route("/favicon.png")
