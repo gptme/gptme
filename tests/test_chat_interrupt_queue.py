@@ -311,6 +311,58 @@ def test_run_chat_loop_reports_a_headless_interrupt_during_a_tool(
     assert result is True
 
 
+def test_run_chat_loop_reports_an_interrupted_subagent_continuation(
+    tmp_path, monkeypatch
+):
+    """Ctrl-C in the reply to a finished subagent also ends the run as interrupted."""
+    clear_hooks()
+    manager = LogManager([], logdir=tmp_path / "log", lock=False)
+    turns = 0
+
+    def turn(mgr, *_a, subagent_drain=False, **_kw):
+        nonlocal turns
+        turns += 1
+        if not subagent_drain:
+            return False
+        mgr.append(Message("system", INTERRUPT_CONTENT))
+        return True
+
+    # One child finishes inside the closing window.
+    finished = iter([True])
+    monkeypatch.setattr(chat, "_process_message_conversation", turn)
+    monkeypatch.setattr(
+        chat, "_await_owned_subagents", lambda *_a, **_kw: next(finished, False)
+    )
+    monkeypatch.setattr(chat, "_deliver_idle_notifications", lambda *_a, **_kw: True)
+    result = chat._run_chat_loop(
+        manager, [Message("user", "first")], False, interactive=False
+    )
+    assert result is True
+    assert turns == 2
+
+
+def test_run_chat_loop_ctrl_d_after_a_cancelled_turn_is_not_an_interrupt(
+    tmp_path, monkeypatch
+):
+    """Cancelling an interactive turn and then leaving with Ctrl-D exits 0."""
+    clear_hooks()
+    manager = LogManager([], logdir=tmp_path / "log", lock=False)
+    inputs = iter([Message("user", "typed"), None])
+    turns = []
+
+    def cancelled_turn(mgr, *_a, **_kw):
+        turns.append(mgr.log.messages[-1].content)
+        mgr.append(Message("system", INTERRUPT_CONTENT))
+        return True
+
+    monkeypatch.setattr(chat, "_get_user_input", lambda *_a, **_kw: next(inputs))
+    monkeypatch.setattr(chat, "_should_prompt_for_input", lambda *_a: True)
+    monkeypatch.setattr(chat, "_process_message_conversation", cancelled_turn)
+    result = chat._run_chat_loop(manager, [], False, interactive=True)
+    assert turns == ["typed"]
+    assert result is False
+
+
 def test_run_chat_loop_reports_no_interrupt_for_a_finished_run(tmp_path, monkeypatch):
     clear_hooks()
     manager = LogManager([], logdir=tmp_path / "log", lock=False)

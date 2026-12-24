@@ -560,7 +560,7 @@ def _run_chat_loop_inner(
     # the user submits a normal (non-command) message. Slash commands must not
     # immediately retry parked work under a fresh budget.
     hold_queued_prompts = False
-    interrupted = False  # a headless run stopped by Ctrl-C exits 130 (main)
+    headless_interrupt = False  # stopped by Ctrl-C with no user: main exits 130
     parked_waiting = False
     # One bounded closing window per session for owned subagents still
     # running when a non-interactive prompt queue is exhausted.
@@ -601,14 +601,12 @@ def _run_chat_loop_inner(
                     # A stopped response is not permission to keep waiting.
                     drain_window.closed = True
                     if _ended_on_user_interrupt(manager.log):
-                        # Ctrl-C stops the whole chain, as in the
-                        # KeyboardInterrupt handler below: queued prompts are
-                        # delivered, not dropped, and nothing generates until
-                        # the user's next message.
+                        # As in the KeyboardInterrupt handler below: deliver
+                        # queued prompts, then generate nothing more.
                         _flush_queued_prompts(manager, prompt_queue)
                         if not interactive:
                             # No user will speak again: stop before the exit drain.
-                            interrupted = True
+                            headless_interrupt = True
                             break
                         hold_queued_prompts = True
                         parked_waiting = True
@@ -617,9 +615,8 @@ def _run_chat_loop_inner(
                 if not interactive:
                     logger.debug("Non-interactive and exhausted prompts")
                     if _await_owned_subagents(manager, drain_window, prompt_queue):
-                        # A child finished inside the closing window: deliver
-                        # it and permit one budgeted continuation, then fall
-                        # through to LOOP_CONTINUE like any other turn.
+                        # A child finished in the closing window: deliver it, permit
+                        # one budgeted continuation, then go on to LOOP_CONTINUE.
                         if _deliver_idle_notifications(manager) and (
                             _process_message_conversation(
                                 manager,
@@ -631,6 +628,10 @@ def _run_chat_loop_inner(
                             )
                         ):
                             drain_window.closed = True
+                            if _ended_on_user_interrupt(manager.log):
+                                _flush_queued_prompts(manager, prompt_queue)
+                                headless_interrupt = True
+                                break
                     else:
                         if prompt_queue:
                             # Accepted steering interrupts the wait without
@@ -838,9 +839,8 @@ def _run_chat_loop_inner(
             # Signals end the closing window; teardown stays bounded.
             drain_window.closed = True
             if not interactive:
-                # A headless run has no next user message: stop now, or the
-                # exit drain generates again for a late prompt.
-                interrupted = True
+                # No next user message: stop before the exit drain, as above.
+                headless_interrupt = True
                 break
             hold_queued_prompts = True
             parked_waiting = True
@@ -891,7 +891,7 @@ def _run_chat_loop_inner(
     ):
         for msg in session_end_msgs:
             manager.append(msg)
-    return interrupted
+    return headless_interrupt
 
 
 def _park_remaining_prompts(
