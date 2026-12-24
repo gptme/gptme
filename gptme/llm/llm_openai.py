@@ -3530,10 +3530,18 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
 
         # Convert raw models to ModelMeta objects
         raw_models = data.get("data", [])
-        return [
-            openrouter_model_to_modelmeta(model, proxied=proxied)
-            for model in raw_models
-        ]
+        models = []
+        entry_error: Exception | None = None
+        for model in raw_models:
+            try:
+                models.append(openrouter_model_to_modelmeta(model, proxied=proxied))
+            except (AttributeError, KeyError, TypeError, ValueError) as e:
+                # One entry we cannot read must not hide all the other models.
+                logger.debug(f"Skipping unreadable {provider} model {model!r}: {e}")
+                entry_error = e
+        if entry_error and not models:
+            raise entry_error
+        return models
     except Exception as e:
         # Also a catalog entry we cannot read: fetching it again will not help.
         logger.error(f"Failed to retrieve models from {provider}: {e}")
@@ -3710,7 +3718,7 @@ def openrouter_model_to_modelmeta(
     return ModelMeta(
         provider="openrouter",
         model=model_id,
-        context=model_data.get("context_length", 128_000),
+        context=model_data.get("context_length") or 128_000,
         max_output=model_data.get("max_completion_tokens")
         or (model_data.get("top_provider") or {}).get("max_completion_tokens"),
         supports_streaming=True,  # Most OpenRouter models support streaming
