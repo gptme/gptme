@@ -17,7 +17,6 @@ from gptme.util.context import (
     _resource_to_codeblock,
     embed_attached_file_content,
     file_to_display_path,
-    get_mentioned_files,
     include_paths,
 )
 
@@ -67,13 +66,7 @@ class TestNonRegularFileGuard:
 
 
 class TestPathResolution:
-    """``~`` in mentions, and symlink loops, which raise RuntimeError before Python 3.13."""
-
-    def test_get_mentioned_files_expands_tilde(self, tmp_path: Path):
-        msgs = [Message("user", "see home", files=[Path("~/example.txt")])]
-        result = get_mentioned_files(msgs, tmp_path)
-        expected = Path("~/example.txt").expanduser().resolve()
-        assert expected in result
+    """Symlink loops raise RuntimeError before Python 3.13."""
 
     @requires_symlinks
     def test_resolved_or_none_and_broad_dir_handle_symlink_loop(self, tmp_path: Path):

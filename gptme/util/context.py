@@ -609,7 +609,6 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
             # Skip URIs - they're not local files
             if isinstance(f, URI):
                 continue
-            f = f.expanduser()
             # If path is relative and we have a workspace, make it absolute relative to workspace
             if f.is_absolute():
                 candidate = f
