@@ -5,6 +5,7 @@ This module contains the main conversation CRUD endpoints for the V2 API.
 Session management, tool execution, and agent creation are handled by separate modules.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -3253,7 +3254,12 @@ def api_conversation_post(conversation_id: str):
             404,
         )
 
-    with SessionManager.conversation_lock(conversation_id):
+    # Releases the log's lock on every return, or once a command has run. Kept
+    # longer, it would shut a terminal out of an idle conversation.
+    with (
+        contextlib.ExitStack() as log_lock,
+        SessionManager.conversation_lock(conversation_id),
+    ):
         # Another serialized DELETE may have removed it while we waited.
         if not logdir.exists():
             return (
@@ -3276,7 +3282,7 @@ def api_conversation_post(conversation_id: str):
             )
 
         try:
-            log = LogManager.load(logdir, branch=branch)
+            log = log_lock.enter_context(LogManager.load(logdir, branch=branch))
         except FileNotFoundError:
             return (
                 flask.jsonify({"error": f"Branch not found: {branch}"}),
@@ -3323,6 +3329,7 @@ def api_conversation_post(conversation_id: str):
             # may call an LLM or tools, so keeping the lock held would block rather
             # than promptly reject concurrent mutations and /step requests.
             SessionManager.start_command(conversation_id)
+            command_log_lock = log_lock.pop_all()
         else:
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
@@ -3358,10 +3365,9 @@ def api_conversation_post(conversation_id: str):
     from ..lessons.skill_commands import is_skill_command  # fmt: skip
     from ..util.cost_tracker import CostTracker, session_id_for_logdir  # fmt: skip
 
-    CostTracker.ensure_session(session_id_for_logdir(log.logdir))
-
     responses: list[Message] = []
     try:
+        CostTracker.ensure_session(session_id_for_logdir(log.logdir))
         msg = log.append(msg)
         _len_after_cmd_append = len(log.log.messages)
 
@@ -3435,6 +3441,7 @@ def api_conversation_post(conversation_id: str):
             {"status": "ok", "command": True, "responses": len(responses)}
         )
     finally:
+        command_log_lock.close()
         SessionManager.finish_command(conversation_id)
 
 

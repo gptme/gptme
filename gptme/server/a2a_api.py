@@ -298,8 +298,8 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
     )
     msgs.append(Message("user", user_text))
 
-    manager = LogManager.load(logdir=logdir, initial_msgs=msgs, create=True)
-    manager.write()
+    with LogManager.load(logdir=logdir, initial_msgs=msgs, create=True) as manager:
+        manager.write()
 
     # Omit chat.mcp unless the request set it; do not copy global MCP secrets
     # into the per-task config.toml (#5467).

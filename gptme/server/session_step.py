@@ -9,6 +9,7 @@ handlers in api_v2_sessions.py.
 
 import asyncio
 import atexit
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -34,6 +35,7 @@ from ..hooks import HookType, get_hooks, trigger_hook
 from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
+from ..logmanager.locking import hold_conversation
 from ..message import Message, MessageMetadata
 from ..prompt_queue import (
     append_steer_prompts,
@@ -1976,10 +1978,20 @@ def _start_acp_step_thread(
     # Propagate request-scoped ContextVars (model, config, tools) into the ACP
     # worker thread; hook/session vars are then set explicitly in that thread.
     ctx = contextvars.copy_context()
-    t = threading.Thread(
-        target=ctx.run, args=(_run_with_fresh_loaded_files, _run), daemon=True
-    )
-    t.start()
+    release_writer: Callable[[], None] = lambda: None  # noqa: E731
+    try:
+        worker, release_writer = _pin_writer_worker(session, _run)
+        t = threading.Thread(
+            target=ctx.run, args=(_run_with_fresh_loaded_files, worker), daemon=True
+        )
+        t.start()
+    except Exception:
+        release_writer()
+        with session.step_lock:
+            if step_seq is None or session.step_seq == step_seq:
+                session.generating = False
+                session.generating_since = None
+        raise
     return True
 
 
@@ -3834,8 +3846,9 @@ def start_tool_execution(
         with independent_shell_context():
             execute_tool_thread()
 
-    worker, release_writer = _pin_writer_worker(session, execute_with_private_shell)
+    release_writer: Callable[[], None] = lambda: None  # noqa: E731
     try:
+        worker, release_writer = _pin_writer_worker(session, execute_with_private_shell)
         thread = threading.Thread(
             target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
         )
@@ -3851,6 +3864,19 @@ def start_tool_execution(
                 if session.step_seq == my_seq:
                     session.generating = False
                     session.generating_since = None
+        with SessionManager.conversation_lock(conversation_id):
+            queued = session.pending_tools.get(tool_id)
+            if queued and queued.auto_confirm:
+                # No worker will run these, so take them back: left queued, they
+                # would refuse every later /step and /rerun. Approvals they used
+                # up are not given back: a step with auto_confirm=True marks its
+                # tools the same way without using any.
+                for queued_id, tool in list(session.pending_tools.items()):
+                    if tool.auto_confirm and tool.step_seq == my_seq:
+                        del session.pending_tools[queued_id]
+                from .api_v2_sessions import _publish_tool_state  # fmt: skip
+
+                _publish_tool_state(conversation_id)
         raise
     return thread
 
@@ -3870,7 +3896,25 @@ def _run_with_fresh_loaded_files(worker: "Callable[[], None]") -> None:
 def _pin_writer_worker(
     session: ConversationSession, target: "Callable[[], None]"
 ) -> tuple["Callable[[], None]", "Callable[[], None]"]:
-    """Pin a peer writer before thread dispatch, with an idempotent rollback."""
+    """Own the conversation for one worker, with an idempotent rollback.
+
+    Pins a peer writer and holds the conversation lock before thread dispatch,
+    so a terminal cannot open the conversation while the server works on it.
+    """
+    lock = contextlib.ExitStack()
+    if session.conversation_id:
+        try:
+            lock.enter_context(
+                hold_conversation(get_logs_dir() / session.conversation_id)
+            )
+        except (OSError, RuntimeError) as e:
+            # A terminal opened the conversation between admission and now.
+            # Working on without the lock would let both answer the same turn
+            # and run its tools twice, so refuse; callers roll their
+            # reservation back.
+            raise RuntimeError(
+                f"Conversation {session.conversation_id} was opened elsewhere"
+            ) from e
     pinned = session.retain_writer_worker()
 
     def release() -> None:
@@ -3878,6 +3922,7 @@ def _pin_writer_worker(
         if pinned:
             pinned = False
             session.release_writer_worker()
+        lock.close()
 
     def run() -> None:
         try:
@@ -4052,8 +4097,9 @@ def _start_step_thread(
     # Watch-wake must NOT inherit: it is invoked from the completing subagent
     # thread, whose tools/hooks/config would otherwise leak into the parent step.
     ctx = contextvars.copy_context() if inherit_context else contextvars.Context()
-    worker, release_writer = _pin_writer_worker(session, step_thread)
+    release_writer: Callable[[], None] = lambda: None  # noqa: E731
     try:
+        worker, release_writer = _pin_writer_worker(session, step_thread)
         thread = threading.Thread(
             target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
         )

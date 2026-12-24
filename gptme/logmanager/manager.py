@@ -4,6 +4,7 @@ Log is an immutable wrapper around a list of Messages with JSON serialization.
 LogManager handles conversation persistence, branching, views, and file locking.
 """
 
+import atexit
 import errno
 import hashlib
 import importlib
@@ -15,6 +16,7 @@ import stat
 import textwrap
 import threading
 import time
+import weakref
 from typing import Any
 
 try:
@@ -119,6 +121,17 @@ def _reset_lock_owners_after_fork() -> None:
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_lock_owners_after_fork)
+
+# Managers to unlock at exit. Weak on purpose: an exit callback per manager
+# would keep each one, its whole log and its lock alive until the process ends.
+_lock_holders: "weakref.WeakSet[LogManager]" = weakref.WeakSet()
+
+
+@atexit.register
+def _release_locks_at_exit() -> None:
+    for manager in list(_lock_holders):
+        manager._release_lock()
+
 
 # Field names accepted by Message.__init__, used to drop unknown keys when
 # reading stored logs (forward-compatibility with logs from newer versions).
@@ -1619,10 +1632,7 @@ class LogManager:
             )
             with gate:
                 self.logdir.mkdir(parents=True, exist_ok=True)
-                self._lockfile = self.logdir / ".lock"
-                self._lockfile.touch(exist_ok=True)
-                self._lock_fd = FileIO(self._lockfile, "r+")
-                self._acquire_lock()
+                self._open_lock()
         else:
             self.logdir.mkdir(parents=True, exist_ok=True)
 
@@ -1705,6 +1715,13 @@ class LogManager:
         # lock acquisition must leave the caller's current log untouched.
         _current_log_var.set(self)
 
+    def _open_lock(self) -> None:
+        """Take the lifetime lock. Caller holds the lifecycle gate."""
+        self._lockfile = self.logdir / ".lock"
+        self._lockfile.touch(exist_ok=True)
+        self._lock_fd = FileIO(self._lockfile, "r+")
+        self._acquire_lock()
+
     def _acquire_lock_fd(self) -> bool:
         """Acquire the OS lock and record ownership; false means same-process reuse."""
         assert self._lock_fd is not None, "_acquire_lock_fd called without open fd"
@@ -1747,13 +1764,11 @@ class LogManager:
 
         Uses fcntl on Unix, msvcrt on Windows.
         """
-        import atexit
-
         assert self._lock_fd is not None, "_acquire_lock called without open fd"
 
         try:
             reused = not self._acquire_lock_fd()
-            atexit.register(self._release_lock)
+            _lock_holders.add(self)
             if reused:
                 return
         except (BlockingIOError, OSError, PermissionError):
@@ -1773,7 +1788,7 @@ class LogManager:
                         self._acquire_lock_fd()
                     except (BlockingIOError, OSError, PermissionError):
                         continue
-                    atexit.register(self._release_lock)
+                    _lock_holders.add(self)
                     return
                 self._lock_fd.close()
                 self._lock_fd = None
@@ -1802,7 +1817,7 @@ class LogManager:
                     self._lock_fd = FileIO(self._lockfile, "r+")
                     # Retry lock acquisition
                     reused = not self._acquire_lock_fd()
-                    atexit.register(self._release_lock)
+                    _lock_holders.add(self)
                     if reused:
                         return
                     return
