@@ -652,3 +652,59 @@ it('preserves a legacy shell command trailing newline in history', async () => {
   });
   expect(div.querySelector('[data-tool-preview] pre')?.textContent).toBe(command);
 });
+
+describe('brackets that are not links', () => {
+  const literal = [
+    'x[1] [done] list[int] arr[i] x[a[0]] y',
+    "d['k'][0] and ref [1] and [a][b]",
+    '[ ] and [x] in a sentence',
+    'vec![1, 2] and println![x]',
+    'open [abc',
+    'open [a](b',
+    'open ![a](b',
+  ];
+
+  for (const streaming of [false, true]) {
+    const how = streaming ? 'streamed' : 'whole';
+
+    it.each(literal)(`keeps %s as written (${how})`, (markdown) => {
+      const div = parse(markdown, streaming);
+      expect(div.textContent).toBe(markdown);
+      expect(div.querySelector('a, img')).toBeNull();
+    });
+
+    it(`keeps text before an escaped bracket (${how})`, () => {
+      expect(parse('escaped \\[x] and \\[ y', streaming).textContent).toBe('escaped [x] and [ y');
+    });
+
+    it(`does not let an unfinished URL swallow the next paragraph (${how})`, () => {
+      const div = parse('see [a](b\n\nnext para', streaming);
+      const paragraphs = [...div.querySelectorAll('p')].map((p) => p.textContent);
+      expect(paragraphs).toEqual(['see [a](b', 'next para']);
+    });
+
+    it(`ends link text at a table cell (${how})`, () => {
+      const div = parse('| [a | b |\n|---|---|\n| c[0] | d |\n', streaming);
+      const cells = [...div.querySelectorAll('th, td')].map((c) => c.textContent?.trim());
+      expect(cells).toEqual(['[a', 'b', 'c[0]', 'd']);
+    });
+
+    it(`still renders links and task lists (${how})`, () => {
+      const div = parse('- [ ] todo\n- [x] [done](http://example.com)\n', streaming);
+      expect(div.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+      expect(div.querySelector('a')).toHaveAttribute('href', 'http://example.com');
+      expect(div.textContent).toBe(' todo done');
+    });
+  }
+
+  it('shows a link as a link while its URL is still streaming', () => {
+    const div = document.createElement('div');
+    const parser = smd.parser(customRenderer(div, false));
+    smd.parser_write(parser, 'see [docs](http');
+    expect(div.querySelector('a')?.textContent).toBe('docs');
+    smd.parser_write(parser, '://example.com) now');
+    smd.parser_end(parser);
+    expect(div.querySelector('a')).toHaveAttribute('href', 'http://example.com');
+    expect(div.textContent).toBe('see docs now');
+  });
+});

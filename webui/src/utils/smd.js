@@ -272,7 +272,7 @@ export function parser_end(p) {
     parser_write(p, '\n');
   }
   for (let i = 1; i <= p.len; i += 1) {
-    if (underscore_literal(p.tokens[i])) {
+    if (opening_literal(p.tokens[i])) {
       end_tokens_to_len(p, i - 1);
       break;
     }
@@ -350,6 +350,14 @@ function underscore_literal(token) {
 }
 
 /**
+ * The source text that opened a token which is only real once its closer arrives.
+ * @param   {number} token
+ * @returns {string} */
+function opening_literal(token) {
+  return token === LINK ? '[' : token === IMAGE ? '![' : underscore_literal(token);
+}
+
+/**
  * End tokens until the parser has the given length. Only block boundaries and
  * the end of input come through here (closers call end_token), so underscore
  * emphasis ended this way was never closed and goes back to literal text.
@@ -358,7 +366,7 @@ function underscore_literal(token) {
  * @returns {void  } */
 function end_tokens_to_len(p, len) {
   while (p.len > len) {
-    const literal = underscore_literal(p.tokens[p.len]);
+    const literal = opening_literal(p.tokens[p.len]);
     if (literal && p.renderer.unwrap_token) {
       p.len -= 1;
       p.token = /** @type {Token} */ (p.tokens[p.len]);
@@ -513,8 +521,12 @@ export function parser_write(p, chunk) {
     }
     p.previous_char = last_char;
 
-    // Emphasis cannot cross the end of a table cell or of link text.
-    if ((p.pending === '|' || p.pending === ']') && underscore_literal(p.token)) {
+    // Emphasis cannot cross the end of a table cell or of link text, and link
+    // text cannot cross the end of a table cell.
+    if (
+      ((p.pending === '|' || p.pending === ']') && underscore_literal(p.token)) ||
+      (p.pending === '|' && p.token === LINK)
+    ) {
       const container = idx_of_token(p, p.pending === '|' ? TABLE_CELL : LINK, 1);
       if (container !== -1) {
         add_text(p);
@@ -1226,7 +1238,8 @@ export function parser_write(p, chunk) {
             p.pending = pending_with_char;
             p.url = '';
           } else {
-            end_token(p);
+            end_tokens_to_len(p, p.len - 1);
+            p.text = ']';
             p.pending = char;
           }
           continue;
@@ -1236,7 +1249,13 @@ export function parser_write(p, chunk) {
 				[Link](url)
 				          ^
 				*/
-          if (')' === char) {
+          if ('\n' === char) {
+            const url = p.url;
+            p.url = '';
+            end_tokens_to_len(p, p.len - 1);
+            p.text = '](' + url;
+            p.pending = char;
+          } else if (')' === char) {
             const type = p.token === LINK ? HREF : SRC;
             p.renderer.set_attr(p.renderer.data, type, p.url);
             p.url = '';
@@ -1410,7 +1429,7 @@ export function parser_write(p, chunk) {
             p.pending = char;
             continue;
           } else {
-            p.text = pending_with_char.slice(-2);
+            p.text += pending_with_char.slice(-2);
             p.pending = '';
           }
           continue;
