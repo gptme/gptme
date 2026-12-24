@@ -825,7 +825,12 @@ def _program_text(
     else:
         # after ``*a`` only a keyword argv is known: had ``*a`` supplied it too,
         # the call would raise
-        argv = None if shifted or len(args) <= start else args[start]
+        # a ``*a`` in the argv slot is empty when the keyword supplies the argv
+        argv = (
+            None
+            if shifted or len(args) <= start or isinstance(args[start], ast.Starred)
+            else args[start]
+        )
         if argv is None:
             argv = next(
                 (
