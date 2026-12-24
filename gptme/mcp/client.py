@@ -546,6 +546,9 @@ _STDERR_READ_CHUNK_BYTES = 64 * 1024
 # How long close() or a failed connect waits for the pump to log a stopped
 # server's last output (often the error worth reading) before moving on.
 MCP_STDERR_DRAIN_TIMEOUT_S = 1.0
+# How much of a server's last output is kept to explain a failed start.
+_STDERR_TAIL_BYTES = 8 * 1024
+_STDERR_TAIL_LINES = 12
 # After the log could not be opened, how often the pump tries again.
 _STDERR_REOPEN_INTERVAL_S = 5.0
 
@@ -575,6 +578,7 @@ class _StdioServerErrlog:
     def __init__(self, server_name: str) -> None:
         self.server_name = server_name
         self.path = get_stdio_server_errlog_path(server_name)
+        self._tail = b""
         self._warned = False
         self._last_open_attempt = 0.0
         read_fd, write_fd = os.pipe()
@@ -595,6 +599,12 @@ class _StdioServerErrlog:
     def wait(self, timeout: float = MCP_STDERR_DRAIN_TIMEOUT_S) -> None:
         """Wait (bounded) for the pump to log everything the server wrote."""
         self._thread.join(timeout)
+
+    def tail(self) -> str:
+        """The last lines this server wrote (not those of an earlier start)."""
+        lines = self._tail.decode("utf-8", errors="replace").splitlines()
+        lines = [line.rstrip() for line in lines if line.strip()]
+        return "\n".join(lines[-_STDERR_TAIL_LINES:])
 
     def _stale(self, out: BinaryIO) -> bool:
         """True if ``out`` is no longer the file at ``self.path``.
@@ -657,6 +667,7 @@ class _StdioServerErrlog:
             for chunk in iter(
                 lambda: self._reader.read1(_STDERR_READ_CHUNK_BYTES), b""
             ):
+                self._tail = (self._tail + chunk)[-_STDERR_TAIL_BYTES:]
                 if out is None:
                     # Keep draining so the server never blocks, and retry the
                     # log now and then in case the problem was transient.
@@ -751,6 +762,9 @@ class MCPClient:
         self._oauth_provider: OAuthHandler | None = None
         # Where a stdio server's stderr goes; released in close().
         self._errlog: _StdioServerErrlog | None = None
+        # What a stdio server printed before connect() failed. Written by the
+        # server: for the person at the terminal, not for the model.
+        self.failed_server_output = ""
 
     def _cancel_operation(self) -> None:
         """Cancel the active request without interrupting transport teardown."""
@@ -1260,6 +1274,7 @@ class MCPClient:
                 # error) reach the log before pointing the user at it.
                 errlog.close_writer()
                 errlog.wait()
+                self.failed_server_output = errlog.tail()
                 logger.info(f"{server_name}: server stderr is in {errlog.path}")
                 raise
             # The server holds its own copy of the writer now; once it exits,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import shlex
 from logging import getLogger
 from threading import RLock
 from typing import TYPE_CHECKING, Literal, cast
@@ -569,16 +570,17 @@ def create_mcp_tools(
                     f"Failed to connect to MCP server {server_config.name!r}: "
                     f"{_scrub_error(e, server_config.name)}"
                 ) from (None if _needs_scrub(server_config.name) else e)
-            if _needs_scrub(server_config.name):
-                logger.error(
-                    "Failed to connect to MCP server %s: %s",
-                    server_config.name,
-                    _scrub_error(e, server_config.name),
-                )
-            else:
-                logger.exception(
-                    "Failed to connect to MCP server %s", server_config.name
-                )
+            logger.error(
+                "Failed to connect to MCP server %s: %s. "
+                "To see why, run: gptme-util mcp test %s",
+                server_config.name,
+                _scrub_error(e, server_config.name) or type(e).__name__,
+                shlex.quote(server_config.name),
+            )
+            logger.debug(
+                "MCP connection failure",
+                exc_info=not _needs_scrub(server_config.name),
+            )
 
     return tool_specs
 

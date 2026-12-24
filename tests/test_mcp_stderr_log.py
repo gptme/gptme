@@ -1,6 +1,7 @@
 """A stdio MCP server's stderr goes to a bounded log file, never the terminal."""
 
 import io
+import logging
 import sys
 import textwrap
 import threading
@@ -10,14 +11,17 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from click.testing import CliRunner
 
-from gptme.config import MCPServerConfig
+from gptme.cli import cmd_mcp
+from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.mcp import client as mcp_client
 from gptme.mcp.client import (
     MCPClient,
     _StdioServerErrlog,
     get_stdio_server_errlog_path,
 )
+from gptme.tools.mcp_adapter import create_mcp_tools
 
 SERVER = textwrap.dedent(
     """
@@ -277,3 +281,54 @@ def test_log_reopened_after_transient_failure(
     errlog.writer.write("recovered\n")
     _drain(errlog)
     assert "recovered" in (state_dir / "flaky.log").read_text()
+
+
+@pytest.fixture
+def crashing_server(
+    tmp_path: Path, state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> Config:
+    """A server that dies at startup, as one with a missing dependency does."""
+    script = tmp_path / "crash.py"
+    script.write_text(
+        "import sys\n"
+        "print('starting', '\\x1b[2J', file=sys.stderr)\n"
+        "raise AttributeError('no attribute list_resources')\n"
+    )
+    server = MCPServerConfig(name="crash", command=sys.executable, args=[str(script)])
+    config = Config()
+    monkeypatch.setattr(
+        Config, "mcp", MCPConfig(enabled=True, auto_start=True, servers=[server])
+    )
+    monkeypatch.setattr(cmd_mcp, "_confirm_project_connection", lambda *_: True)
+    return config
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("command", [["list"], ["test", "crash"], ["info", "crash"]])
+def test_commands_say_why_a_server_did_not_start(
+    crashing_server: Config, state_dir: Path, command: list[str]
+) -> None:
+    result = CliRunner().invoke(cmd_mcp.mcp, command)
+    assert "Connection failed" in result.output
+    assert "AttributeError: no attribute list_resources" in result.output
+    assert "crash.log" in result.output.replace("\n", "")
+    assert "\x1b" not in result.output
+
+
+@pytest.mark.timeout(60)
+def test_startup_names_the_command_instead_of_a_traceback(
+    crashing_server: Config, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="gptme"):
+        assert create_mcp_tools(crashing_server) == []
+    (record,) = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert "gptme-util mcp test crash" in record.getMessage()
+    assert record.exc_info is None
+
+
+def test_tail_keeps_only_the_last_lines(state_dir: Path) -> None:
+    errlog = _StdioServerErrlog("noisy")
+    for i in range(5000):
+        errlog.writer.write(f"line {i}\n\n")
+    _drain(errlog)
+    assert errlog.tail().splitlines() == [f"line {i}" for i in range(4988, 5000)]

@@ -245,7 +245,7 @@ def mcp_list(as_json: bool) -> None:
                 )
                 click.echo(f"   Tools: {', '.join(tool_names)}{more}")
         except Exception as e:
-            click.echo(f"   Status: ❌ Connection failed: {e}")
+            _echo_connection_failed(client, server.name, e, "   Status: ")
         finally:
             if client is not None:
                 client.close()
@@ -360,11 +360,35 @@ def _connection_test(
         _echo_description_lint(tools.tools)
         return True
     except Exception as e:
-        click.echo(f"❌ Connection failed: {scrub_error(e, server_name)}")
+        _echo_connection_failed(client, server_name, e)
         return False
     finally:
         if client is not None:
             client.close()
+
+
+def _echo_connection_failed(
+    client: "MCPClient | None", server_name: str, error: Exception, label: str = ""
+) -> None:
+    """Say that a connection failed and, for a stdio server, what it printed.
+
+    A server that crashes at startup only leaves "Connection closed" as the
+    error; the reason is in its own output.
+    """
+    from ..config.trust import sanitize_for_prompt
+    from ..mcp.client import get_stdio_server_errlog_path
+    from ..mcp.description_lint import visible
+
+    reason = scrub_error(error, server_name) or type(error).__name__
+    click.echo(f"{label}❌ Connection failed: {reason}")
+    output = client.failed_server_output if client is not None else ""
+    if not output:
+        return
+    click.echo("   The server's last output:")
+    for line in scrub_error(output, server_name).splitlines():
+        click.echo(f"     {visible(sanitize_for_prompt(line))}")
+    log = path_with_tilde(get_stdio_server_errlog_path(server_name))
+    click.echo(f"   Full log: {log}")
 
 
 def _echo_description_lint(tools) -> None:
@@ -669,7 +693,7 @@ def mcp_info(server_name: str):
                 tools, session = client.connect(server_name)
                 click.echo(f"✅ Connected ({len(tools.tools)} tools available)")
             except Exception as e:
-                click.echo(f"❌ Connection failed: {e}")
+                _echo_connection_failed(client, server_name, e)
             finally:
                 if client is not None:
                     client.close()
