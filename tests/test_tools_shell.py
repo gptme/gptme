@@ -1973,6 +1973,7 @@ for item in json.load(sys.stdin):  # it's one per line
         # What follows the program doesn't matter to python.
         "cat data.json | python3 -c 'print(1)' $(date) `id` 2> >(tee log)",
         "cat data.json | node -e '\nconsole.log(1)\n' ${FILE}",
+        "cat data.json | node -e '\nconsole.log(1)\n' '<b>' --pretty",
     ],
 )
 def test_inline_program_may_span_lines(cmd: str):

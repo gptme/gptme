@@ -208,8 +208,8 @@ def _interpreter_args(rest: str) -> list[str | None] | None:
     redirects; None if they can't be read, as with a quote that is not closed.
 
     Reads up to the first comment, operator or newline outside quotes, so a
-    quoted inline program may span several lines. A last item None stands for
-    whatever follows the start of a `$(...)`, `<(...)` or the like."""
+    quoted inline program may span several lines. Nothing is read past the
+    start of a `$(...)`, `<(...)` or the like: "$(" and None stand for the rest."""
     text = rest + "\n"
     contexts = _shell_context(text)
     args: list[str | None] = []
@@ -221,13 +221,9 @@ def _interpreter_args(rest: str) -> list[str | None] | None:
         char, context = text[i], contexts[i]
         if context == _COMMENT:
             return args
-        if context == _UNQUOTED and (nested := _NESTED_RE.match(text, i)):
+        if context == _UNQUOTED and _NESTED_RE.match(text, i):
             # Its end isn't looked for, and it may leave nothing or an option.
-            return [
-                *args,
-                *([] if redirect_target else [(word or "") + nested[0]]),
-                None,
-            ]
+            return [*args, *([] if redirect_target else [(word or "") + "$("]), None]
         if context == _UNQUOTED and char in _OPERATOR_CHARS + " \t\n":
             end = i
             while text[end] in _OPERATOR_CHARS:
@@ -276,9 +272,8 @@ def _interpreter_args(rest: str) -> list[str | None] | None:
 
 def _is_plain_path(arg: str) -> bool:
     """Not stdin and not something the shell expands (an empty variable or a
-    glob matching nothing would leave the interpreter reading stdin, and a
-    command in `<(...)` can read it)."""
-    return arg != "-" and not set(arg) & set("$`*?[{<>")
+    glob matching nothing would leave the interpreter reading stdin)."""
+    return arg != "-" and not set(arg) & set("$`*?[{")
 
 
 def _interpreter_pipe_problem(interp: str, rest: str) -> str | None:
