@@ -3760,7 +3760,8 @@ def execute_shell_impl(
             terminal_parts.extend(compact_detail_lines)
         # Only long output is saved, and the terminal may have shown just part of it.
         if capture is not None and capture._spool_from_reader:
-            label = "Partial output" if capture._capture_partial else "Full output"
+            whole = capture._capture_finished.is_set() and not capture._capture_partial
+            label = "Full output" if whole else "Partial output"
             if stdout and capture.log_path:
                 terminal_parts.append(f"{label}: `{capture.log_path}`")
             if stderr and capture.stderr_log_path:

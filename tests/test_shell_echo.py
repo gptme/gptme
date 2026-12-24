@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from gptme.tools.shell import ShellSession, execute_shell_impl
+from gptme.tools.shell_background import complete_adopted_job
 from gptme.tools.shell_echo import (
     MAX_ECHO_CHARS,
     MAX_ECHO_LINE_CHARS,
@@ -103,6 +104,45 @@ def test_each_stream_has_its_own_lines_and_notices() -> None:
     echo.finish()
     assert piped.getvalue() == "result\n"
     assert err.getvalue().count("[gptme]") == 2
+
+
+def test_a_long_stdout_does_not_hide_a_short_stderr() -> None:
+    out, err = Tty(), Tty()
+    echo = TerminalEcho()
+    echo.write("result\n" * 100_000, out)
+    error = "".join(f"error {i}\n" for i in range(40))
+    echo.write(error, err)
+    echo.finish()
+    assert err.getvalue() == error
+    assert out.getvalue().count("[gptme]") == 2
+
+
+@pytest.mark.parametrize("size", [1_000, 10_000_000])
+def test_the_end_of_a_long_last_line_is_shown(size: int) -> None:
+    """Whether the output comes in chunks or in one piece."""
+    tty = Tty()
+    echo = TerminalEcho()
+    text = "line\n" * 100_000 + "x" * 20_000 + " THE END\n"
+    for i in range(0, len(text), size):
+        echo.write(text[i : i + size], tty)
+    echo.finish()
+    assert "x THE END\n\033[0m[gptme] End of long output" in tty.getvalue()
+
+
+def test_an_unfinished_capture_is_not_called_full(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    held = []
+    monkeypatch.setattr(
+        "gptme.tools.shell.complete_adopted_job",
+        lambda *args, **kwargs: held.append((args, kwargs)),
+    )
+    messages = list(execute_shell_impl("seq 1 20000", tmp_path))
+    for args, kwargs in held:
+        complete_adopted_job(*args, **kwargs)
+    summary = messages[0].terminal_display_content
+    assert isinstance(summary, str)
+    assert "Partial output: `" in summary and "Full output" not in summary
 
 
 def test_the_summary_names_the_saved_stderr(tmp_path: Path) -> None:
