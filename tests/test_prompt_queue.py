@@ -285,9 +285,9 @@ def test_requeue_prompts_parks_encodable_siblings_of_a_rejected_record(tmp_path)
     assert [m.content for m in drain_prompt_queue(tmp_path)] == ["ok-1", "ok-2"]
 
 
-def test_park_prompts_parks_encodable_and_reports_all_handled(tmp_path):
+def test_park_prompts_counts_only_what_it_parked(tmp_path):
     """The chat loop must not die on, or re-run, a batch with one bad prompt."""
     bad = b"filename-\xff".decode("utf-8", errors="surrogateescape")
     batch = [Message("user", "ok-1"), Message("user", bad), Message("user", "/ok-2")]
-    assert park_prompts(tmp_path, batch) == 3
+    assert park_prompts(tmp_path, batch) == 2
     assert [m.content for m in drain_prompt_queue(tmp_path)] == ["ok-1", "/ok-2"]

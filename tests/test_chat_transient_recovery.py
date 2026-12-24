@@ -745,3 +745,16 @@ def test_ctrl_c_flush_survives_unencodable_held_command(offline, tmp_path):
     assert chat._flush_queued_prompts(manager, queue) == 0
     assert queue == []
     assert [m.content for m in drain_prompt_queue(tmp_path)] == ["/commit"]
+
+
+def test_provider_failure_park_drops_only_the_unencodable_prompt(offline, tmp_path):
+    """The rejected prompt must not keep its parked sibling queued in memory."""
+    from gptme.prompt_queue import drain_prompt_queue
+
+    manager = Mock(logdir=tmp_path)
+    bad = b"file-\xff".decode("utf-8", errors="surrogateescape")
+    queue = [Message("user", "ok"), Message("user", bad)]
+
+    assert offline._park_remaining_prompts(manager, queue, tmp_path) == 1
+    assert queue == []
+    assert [m.content for m in drain_prompt_queue(tmp_path)] == ["ok"]

@@ -864,8 +864,6 @@ def _run_chat_loop_inner(
             except OSError:
                 logger.exception("Failed to park queued prompts after provider failure")
                 parked = 0
-            if parked:
-                prompt_queue.clear()
             if not interactive:
                 raise
             logger.error("%s %s", LLM_REQUEST_FAILED_PREFIX, e)
@@ -914,6 +912,7 @@ def _park_remaining_prompts(
         )
         return 0
     parked = park_prompts(target, remaining)
+    prompt_queue.clear()
     if parked:
         logger.info(
             "Parked %d queued prompt(s) after LLM request failure in %s",

@@ -31,7 +31,14 @@ LOCK_FILENAME = ".prompt-queue.lock"
 
 
 class PromptQueueError(ValueError):
-    """A prompt cannot be queued as written (e.g. it is not valid UTF-8)."""
+    """A prompt cannot be queued as written (e.g. it is not valid UTF-8).
+
+    ``parked`` counts the valid prompts of a rejected batch that were saved.
+    """
+
+    def __init__(self, message: str, *, parked: int = 0) -> None:
+        super().__init__(message)
+        self.parked = parked
 
 
 def get_prompt_queue_path(logdir: Path) -> Path:
@@ -164,7 +171,8 @@ def requeue_prompts(
         # Same typed rejection as queue_prompt so HTTP callers get 400, not 500.
         raise PromptQueueError(
             f"Prompt content is not encodable as UTF-8 ({rejected} of "
-            f"{len(records)} rejected, {len(deliverable)} parked): {first_error}"
+            f"{len(records)} rejected, {len(deliverable)} parked): {first_error}",
+            parked=len(deliverable),
         ) from first_error
     return len(records)
 
@@ -172,16 +180,16 @@ def requeue_prompts(
 def park_prompts(logdir: Path, messages: list[Message], *, prepend: bool = True) -> int:
     """``requeue_prompts`` for the chat loop, which has no caller to reject to.
 
-    Encodable prompts are parked as usual; unencodable ones are logged and
+    Encodable prompts are parked as usual; unencodable ones are reported and
     dropped, since no later write could encode them either. Returns the number
-    handled so the caller clears its in-memory copies: keeping them would run
-    the already-parked prompts again when the disk queue is drained.
+    parked. The caller must clear its in-memory copies whenever this returns:
+    keeping them would run the parked prompts again once the queue is drained.
     """
     try:
         return requeue_prompts(logdir, messages, prepend=prepend)
-    except PromptQueueError:
-        logger.exception("Dropped unencodable queued prompt(s) while parking")
-        return len(messages)
+    except PromptQueueError as error:
+        logger.error("Dropped queued prompt(s): %s", error)
+        return error.parked
 
 
 def _write_parked_lines(
