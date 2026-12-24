@@ -1794,11 +1794,15 @@ export const ChatInput: FC<Props> = ({
                   </div>
                 ) : (
                   /* Normal mode: full toolbar. It lies over the textarea: opaque, so long
-                     text does not show behind the controls, and only the controls take
-                     clicks, so a tap between them still focuses the textarea. */
+                     text does not show behind the controls, and a tap between them
+                     focuses the textarea. Its popovers bubble clicks here too. */
                   <div
-                    className="pointer-events-none absolute bottom-px left-px right-px flex items-center gap-2 rounded-b-[1.2rem] bg-background pb-[3px] pl-[5px] pr-[3px] [&_button:enabled]:pointer-events-auto"
+                    className="absolute bottom-px left-px right-px flex items-center gap-2 rounded-b-[1.2rem] bg-background pb-[3px] pl-[5px] pr-[3px]"
                     data-testid="composer-toolbar"
+                    onClick={({ target, currentTarget }) => {
+                      if (!(target instanceof Element) || !currentTarget.contains(target)) return;
+                      if (!target.closest('button')) textareaRef.current?.focus();
+                    }}
                   >
                     <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden pr-1 coarse:gap-0.5 sm:gap-2">
                       {(!hideLocalConnectionHelp ||

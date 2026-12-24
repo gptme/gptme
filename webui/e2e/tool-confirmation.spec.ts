@@ -679,6 +679,14 @@ test.describe('on a phone', () => {
     // The card asks for a decision, so its buttons must be on screen without scrolling.
     const execute = page.getByRole('button', { name: 'Execute' });
     await expect(execute).toBeInViewport({ ratio: 1, timeout: TOOL_CONFIRM_TIMEOUT });
+    // Nor behind the composer, which floats over the end of the chat.
+    await expect
+      .poll(async () => {
+        const card = (await execute.boundingBox())!;
+        const composer = (await page.getByTestId('floating-composer').boundingBox())!;
+        return card.y + card.height - composer.y;
+      })
+      .toBeLessThanOrEqual(0);
 
     // 44px is the common minimum for a touch target; the icon buttons are 40px wide.
     for (const [name, minWidth] of [
@@ -723,4 +731,27 @@ test.describe('on a phone', () => {
     await page.touchscreen.tap(options.x + options.width + 20, options.y + options.height / 2);
     await expect(input).toBeFocused();
   });
+});
+
+test('a mouse can use the whole composer toolbar', async ({ page }) => {
+  await setupMocks(page, CONV_ID);
+  await page.goto(`/chat/${CONV_ID}`);
+  const input = page.getByTestId('chat-input');
+  await expect(input).toBeVisible();
+  const toolbar = page.getByTestId('composer-toolbar');
+  const hit = (el: Element) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  };
+  // The row scrolls when it is narrow, and a disabled control still shows its title.
+  expect(await toolbar.locator(':scope > div').first().evaluate(hit)).toBe(true);
+  for (const button of await toolbar.getByRole('button').all()) {
+    expect(await button.evaluate(hit), (await button.getAttribute('aria-label')) ?? '').toBe(true);
+  }
+
+  // Typing in a popover opened from the toolbar must not move focus to the composer.
+  await page.getByTestId('model-selector').click();
+  const field = page.getByRole('dialog').locator('input').first();
+  await field.click();
+  await expect(field).toBeFocused();
 });

@@ -521,13 +521,13 @@ export function InlineToolConfirmation({
                                         onChange={(e) =>
                                           setCustomCount(parseInt(e.target.value, 10) || 1)
                                         }
-                                        className="h-6 w-14 px-1 text-xs"
+                                        className="h-6 w-14 px-1 text-xs coarse:h-11 coarse:w-16"
                                         autoFocus
                                       />
                                       <Button
                                         size="sm"
                                         variant="ghost"
-                                        className="h-6 px-2 text-xs"
+                                        className="h-6 px-2 text-xs coarse:h-11"
                                         onClick={() => {
                                           handleAuto(customCount);
                                           setShowCustomInput(false);
