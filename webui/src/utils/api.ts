@@ -44,6 +44,7 @@ import {
   addMessage,
   updateBranches,
   updateConversation,
+  setConnected,
   conversations$,
 } from '@/stores/conversations';
 
@@ -790,6 +791,11 @@ interface ProbeAttempt {
   adopt: Promise<boolean>;
 }
 
+// Chats whose creation failed: the function that repeats it on a client (the
+// failed one may have been replaced since), and whether the server can't have
+// the chat. After a lost answer or a proxy's error, it may.
+const failedCreations = new Map<string, { retry: (client: ApiClient) => void; refused: boolean }>();
+
 export class ApiClient {
   public baseUrl: string;
   public authHeader: string | null = null;
@@ -852,20 +858,16 @@ export class ApiClient {
     }
   }
 
-  // Chats whose creation failed: the function that repeats it, and whether the
-  // server itself refused. If not (no answer, a proxy's error), it may exist.
-  private failedCreations = new Map<string, { retry: () => void; refused: boolean }>();
-
   /**
    * Create a chat again after its creation failed, with the same id and first
    * message. False if that isn't what `message` failed on, or if this client
    * knows of no failed creation for the chat.
    */
   retryConversationCreation(conversationId: string, message: Message): boolean {
-    const failed = this.failedCreations.get(conversationId);
+    const failed = failedCreations.get(conversationId);
     if (!failed || message._retry?.persistence !== 'uncreated') return false;
-    this.failedCreations.delete(conversationId);
-    failed.retry();
+    failedCreations.delete(conversationId);
+    failed.retry(this);
     return true;
   }
 
@@ -1545,7 +1547,7 @@ export class ApiClient {
 
     // Nothing to listen to: the server refused to create the chat. Its message
     // says why and offers Retry, which subscribes again.
-    if (this.failedCreations.get(conversationId)?.refused) return;
+    if (failedCreations.get(conversationId)?.refused) return;
 
     // Close any existing event stream for this conversation (keeping its
     // callbacks: this is a (re)subscription, not the app giving up on it).
@@ -2512,7 +2514,7 @@ export class ApiClient {
     // awaits this promise before opening the SSE stream, preserving the
     // invariant that the conversation exists on the server before any event
     // subscription is attempted.
-    const create = async (isRetry = false) => {
+    const create = async (client: ApiClient, isRetry: boolean) => {
       if (options?.pendingFiles?.length) {
         // When files are attached: create an empty conversation first (no message yet),
         // upload files, then send ONE complete message with file paths.
@@ -2604,7 +2606,7 @@ export class ApiClient {
         // No files: create conversation with the initial message.
         // useConversation will call step() after subscribing (needsInitialStep: true above).
         try {
-          await this.createConversation(conversationId, [message], {
+          await client.createConversation(conversationId, [message], {
             chat: {
               model: options?.model,
               reasoning_effort: options?.reasoningEffort,
@@ -2638,8 +2640,10 @@ export class ApiClient {
       }
     };
 
-    const start = (isRetry = false): Promise<void> => {
-      const serverCreation = create(isRetry);
+    const start = (client: ApiClient, isRetry = false): Promise<void> => {
+      // Without a connection, createConversation throws before it sends anything.
+      const sent = client.isConnected;
+      const serverCreation = create(client, isRetry);
       // Attach a catch handler so that if no subscriber ever calls
       // subscribeToEvents, an abandoned rejection doesn't become an
       // UnhandledPromiseRejection and the map entry is cleaned up.
@@ -2665,9 +2669,13 @@ export class ApiClient {
             },
           });
           const status = ApiClientError.isApiError(error) ? error.status : undefined;
-          this.failedCreations.set(conversationId, {
-            refused: status !== undefined && ![499, 502, 503, 504].includes(status),
-            retry: () => {
+          failedCreations.set(conversationId, {
+            refused: !sent || (status !== undefined && ![499, 502, 503, 504].includes(status)),
+            retry: (retryClient) => {
+              // A stream may have connected if the chat was saved after all. The
+              // hook sends the first step when it connects, so connect again.
+              retryClient.closeEventStream(conversationId);
+              setConnected(conversationId, false);
               replaceMessageByTimestamp(conversationId, message.timestamp!, message);
               updateConversation(conversationId, {
                 needsInitialStep: true,
@@ -2675,16 +2683,16 @@ export class ApiClient {
                 chatConfig: undefined,
               });
               setGenerating(conversationId, true);
-              void start(true);
+              void start(retryClient, true);
             },
           });
         }
-        this.pendingServerCreations.delete(conversationId);
+        client.pendingServerCreations.delete(conversationId);
       });
-      this.pendingServerCreations.set(conversationId, serverCreation);
+      client.pendingServerCreations.set(conversationId, serverCreation);
       return serverCreation;
     };
-    const serverCreation = start();
+    const serverCreation = start(this);
 
     // NOTE: step() is NOT called here — useConversation calls it after subscribing to SSE.
 

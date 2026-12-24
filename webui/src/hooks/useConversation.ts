@@ -264,10 +264,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     const stillConnectedOnThisClient =
       conversation$?.isConnected.get() === true &&
       conversation$?.streamClientGeneration?.get() === clientGeneration;
-    if (!isConnected || stillConnectedOnThisClient) {
-      return;
-    }
-
+    if (!isConnected || stillConnectedOnThisClient) return;
     let cancelled = false;
     const loadAndConnect = async () => {
       try {
@@ -1676,7 +1673,10 @@ export function useConversation(conversationId: string, serverId?: string) {
 
   const retryMessage = async (failedMessage: Message) => {
     if (!conversation$) return;
-    if (api.retryConversationCreation(conversationId, failedMessage)) return retryLoad();
+    if (api.retryConversationCreation(conversationId, failedMessage)) {
+      stopRequestedRef.current = false; // An earlier Stop doesn't apply to this attempt.
+      return retryLoad();
+    }
     if (!['saved', 'rejected'].includes(failedMessage._retry?.persistence ?? '')) {
       toast({
         variant: 'destructive',

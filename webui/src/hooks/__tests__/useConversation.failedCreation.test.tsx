@@ -23,6 +23,14 @@ jest.mock('@/utils/notifications', () => ({
   notifyToolConfirmation: jest.fn(),
 }));
 
+function connect() {
+  mockClient = new ApiClient('http://localhost:5700');
+  mockClient.setConnected(true);
+  jest.spyOn(mockClient, 'getChatConfig').mockResolvedValue(null as any);
+  jest.spyOn(mockClient, 'step').mockResolvedValue(undefined);
+  jest.spyOn(mockClient, 'interruptGeneration').mockResolvedValue(undefined);
+}
+
 const originalEventSource = global.EventSource;
 const eventSource = jest.fn(() => ({ close: jest.fn() }));
 beforeEach(() => {
@@ -31,10 +39,7 @@ beforeEach(() => {
   eventSource.mockClear();
   global.EventSource = eventSource as unknown as typeof EventSource;
   jest.spyOn(console, 'warn').mockImplementation(() => {});
-  mockClient = new ApiClient('http://localhost:5700');
-  mockClient.setConnected(true);
-  jest.spyOn(mockClient, 'getChatConfig').mockResolvedValue(null as any);
-  jest.spyOn(mockClient, 'step').mockResolvedValue(undefined);
+  connect();
 });
 afterEach(() => {
   global.EventSource = originalEventSource;
@@ -83,10 +88,12 @@ it.each([
   ['the server refused', new ApiClientError('The disk is full.', 507), 0],
   ['the answer was lost', new TypeError('Failed to fetch'), 1],
   ['a proxy gave up', new ApiClientError('Bad gateway', 502), 1],
+  ['it was never sent', null, 0],
 ])(
   'opens a stream after a failed creation only if the chat may exist (%s)',
   async (_, error, streams) => {
-    jest.spyOn(mockClient, 'createConversation').mockRejectedValue(error);
+    if (error) jest.spyOn(mockClient, 'createConversation').mockRejectedValue(error);
+    else mockClient.setConnected(false);
     const id = await mockClient.createConversationWithPlaceholder('First');
     await mockClient.waitForConversationCreation(id).catch(() => {});
     await waitFor(() => expect(conversations$.get(id)!.data.log[0]._status.get()).toBe('failed'));
@@ -97,3 +104,40 @@ it.each([
     mockClient.closeEventStream(id);
   }
 );
+
+it.each([
+  ['the stream has connected since', async () => {}],
+  ['the client was replaced', async () => connect()],
+  [
+    'Stop was pressed before',
+    async (hook: ReturnType<typeof useConversation>) => hook.interruptGeneration(),
+  ],
+])('Retry still gets an answer when %s', async (_, before) => {
+  jest
+    .spyOn(mockClient, 'createConversation')
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  jest.spyOn(ApiClient.prototype, 'subscribeToEvents').mockImplementation(async function (
+    this: ApiClient,
+    id,
+    callbacks
+  ) {
+    await this.waitForConversationCreation(id).catch(() => {});
+    callbacks.onConnectionState?.({ status: 'connected' });
+    callbacks.onConnected?.();
+  });
+  const id = await mockClient.createConversationWithPlaceholder('First');
+  const first = () => conversations$.get(id)!.data.log.get()[0];
+  const { result, rerender } = renderHook(() => useConversation(id));
+  await waitFor(() => expect(first()._status).toBe('failed'));
+  await waitFor(() => expect(conversations$.get(id)!.isConnected.get()).toBe(true));
+  await act(async () => before(result.current));
+  rerender();
+
+  const create = jest
+    .spyOn(mockClient, 'createConversation')
+    .mockRejectedValueOnce(new ApiClientError('Conversation already exists', 409));
+  await act(async () => result.current.retryMessage(first()));
+  await waitFor(() => expect(mockClient.step).toHaveBeenCalledTimes(1));
+  expect(create.mock.lastCall![0]).toBe(id);
+  expect(first()).toMatchObject({ content: 'First', _status: 'sent' });
+});
