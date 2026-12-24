@@ -2176,9 +2176,15 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
     try {
+      // '.' is the selector's unset choice: send no workspace so the server
+      // applies its default (--default-workspace, else @log), as text sends do.
+      const chat = config?.chat && {
+        ...config.chat,
+        workspace: requestWorkspace(config.chat.workspace),
+      };
       const request: CreateConversationRequest = {
         messages,
-        ...(config && { config }),
+        ...(config && { config: { ...config, ...(chat && { chat }) } }),
       };
       const response = await this.fetchJson<{
         status: string;
