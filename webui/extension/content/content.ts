@@ -4,6 +4,9 @@ let lastSelection = '';
 let settle: ReturnType<typeof setTimeout>;
 
 function relaySelection() {
+  // Only what the user selects: a background tab, or a page script changing the
+  // selection while the user is in the panel, must not choose what is sent.
+  if (!document.hasFocus()) return;
   const sel = window.getSelection()?.toString().trim() ?? '';
   // An empty selection is sent once: it withdraws the text offered before.
   if (!sel && !lastSelection) return;

@@ -773,10 +773,13 @@ export default function ExtensionChat() {
       if (stale()) return;
       if (!createResp.ok) {
         const error = String(createResp.error ?? 'failed');
+        const needsToken = error.endsWith(': 401');
         dispatch({
           type: 'DISCONNECTED',
-          reason: error.endsWith(': 401') ? NEEDS_TOKEN : `● Server error — ${error}`,
+          reason: needsToken ? NEEDS_TOKEN : `● Server error — ${error}`,
         });
+        // A token arrives through the settings; anything else may pass by itself.
+        if (!needsToken) retryTimerRef.current = setTimeout(() => void connect(), RETRY_MS);
         return;
       }
       dropStream();
@@ -784,6 +787,7 @@ export default function ExtensionChat() {
     } catch (e) {
       if (stale()) return;
       dispatch({ type: 'DISCONNECTED', reason: e instanceof Error ? e.message : OFFLINE });
+      retryTimerRef.current = setTimeout(() => void connect(), RETRY_MS);
     }
   }, [refreshHistory, openStream, dropStream]);
 

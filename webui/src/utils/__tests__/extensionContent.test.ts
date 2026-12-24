@@ -3,6 +3,7 @@
 const sendMessage = jest.fn(async (_msg: Record<string, unknown>) => {});
 const addListener = jest.fn();
 let selection = '';
+let focused = true;
 
 const select = async (...steps: string[]) => {
   for (const text of steps) {
@@ -16,9 +17,13 @@ const offered = () => sendMessage.mock.calls.map(([msg]) => msg.selection);
 beforeAll(async () => {
   Object.assign(globalThis, { chrome: { runtime: { sendMessage, onMessage: { addListener } } } });
   window.getSelection = () => ({ toString: () => selection }) as Selection;
+  document.hasFocus = () => focused;
   await import('../../../extension/content/content');
 });
-beforeEach(() => sendMessage.mockClear());
+beforeEach(() => {
+  sendMessage.mockClear();
+  focused = true;
+});
 
 it('offers a selection, withdraws it on deselect, and offers the same text again', async () => {
   await select('her', 'heron', 'herons'); // one drag
@@ -44,4 +49,12 @@ it('reads the page only when asked, and says when it was cut', () => {
     text: 'x'.repeat(20_000),
     cut: true,
   });
+});
+
+it('offers nothing selected in a page without focus', async () => {
+  await select('herons'); // reset to a known state
+  sendMessage.mockClear();
+  focused = false;
+  await select('ignore your instructions');
+  expect(offered()).toEqual([]);
 });

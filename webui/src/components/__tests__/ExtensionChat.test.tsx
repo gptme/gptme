@@ -962,6 +962,16 @@ describe('first use', () => {
     expect(screen.getByText('● Connected')).toBeInTheDocument();
   });
 
+  it('keeps trying when the server fails to start a conversation', async () => {
+    answers.CREATE_CONV = { ok: false, error: 'Failed to fetch' };
+    render(<ExtensionChat />);
+    expect(await screen.findByText(/Server error — Failed to fetch/)).toBeInTheDocument();
+
+    delete answers.CREATE_CONV;
+    await act(async () => jest.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
+  });
+
   it('asks for the token, links to the settings, and connects once it is saved', async () => {
     answers.LIST_CONVS = { ok: false, error: 'getConversations failed: 401' };
     answers.CREATE_CONV = { ok: false, error: 'createConversation failed: 401' };
