@@ -211,9 +211,9 @@ if [ -z "$USER_GPTME" ]; then
   fi
 # Compare resolved files: a symlink to $BIN_DIR/gptme elsewhere on PATH is fine.
 elif [ "$(resolve "$USER_GPTME")" != "$(resolve "$BIN_DIR/gptme")" ]; then
-  warn "Another gptme comes first on your PATH: $USER_GPTME"
-  warn "Typing gptme runs that one, not $BIN_DIR/gptme."
-  warn "Uninstall it, or put $BIN_DIR first on your PATH:"
+  # Not `uv tool update-shell`: it does nothing when $BIN_DIR is on PATH, only later.
+  warn "Typing gptme runs another copy: $USER_GPTME, not $BIN_DIR/gptme."
+  warn "Uninstall that copy, or add this line to the end of your shell profile:"
   warn "  export PATH=\"$BIN_DIR:\$PATH\""
 fi
 
