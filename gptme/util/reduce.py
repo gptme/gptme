@@ -456,7 +456,8 @@ def limit_log(log: list[Message]) -> list[Message]:
     # Pick the non-pinned messages in latest-first order within the remaining budget.
     msgs: list[Message] = []
     msgs_bytes = 0
-    msgs_tokens = 0  # exact, once msgs_bytes no longer proves a fit
+    msgs_tokens = 0  # kept once msgs_bytes no longer proves a fit
+    exact = False  # whether msgs_tokens is free of estimates
     for msg in reversed(log_tail):
         if id(msg) in extra_pinned_ids:
             continue  # already included
@@ -464,15 +465,17 @@ def limit_log(log: list[Message]) -> list[Message]:
         msgs_bytes += _utf8_bound([msg])
         if msgs_bytes <= tail_budget_lb:
             continue  # tokens <= bytes <= lower bound of the budget
-        was_loaded = tokenizer_loaded(model.model)
         if tail_budget is None:
+            exact = tokenizer_loaded(model.model)
             tail_budget = _tail_budget(len_tokens(always_msgs, model.model))
             msgs_tokens = len_tokens(msgs, model.model)
         else:
             msgs_tokens += len_tokens(msg, model.model)
-        if not was_loaded and tokenizer_loaded(model.model):
-            # The tokenizer arrived just now, so earlier counts may be estimates
-            # (a slow or failed download). Those can be far too low; count again.
+        if not exact and tokenizer_loaded(model.model):
+            # The tokenizer arrived after counting began, maybe loaded by another
+            # thread, so earlier counts may be estimates. Those can be far too
+            # low; count again.
+            exact = True
             tail_budget = _tail_budget(len_tokens(always_msgs, model.model))
             msgs_tokens = len_tokens(msgs, model.model)
         if msgs_tokens > tail_budget:

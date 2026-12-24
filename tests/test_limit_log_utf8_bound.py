@@ -239,3 +239,43 @@ def test_limit_log_recounts_when_tokenizer_arrives_midway(failed_loads):
         kept_tokens = tokens_mod.len_tokens(kept, model.model)
         assert kept_tokens <= get_request_input_limit(model)
         assert [id(m) for m in kept] == [id(m) for m in reduce_mod.limit_log(log)]
+
+
+def test_limit_log_recounts_when_another_thread_loads_the_tokenizer():
+    """The tokenizer may appear between two counts, not only during one."""
+    from gptme.util import tokens as tokens_mod
+    from gptme.util.context_budget import get_request_input_limit
+
+    model = dataclasses.replace(get_model("openai/gpt-4"), context=20_000)
+    log = [Message("system", "System prompt")] + [
+        Message(_ROLES[i % 2], f"{i} " + "日本語のテキスト" * 60) for i in range(80)
+    ]
+    tokenizer = tokens_mod.get_tokenizer(model.model)
+    assert tokenizer is not None
+
+    real_bound = reduce_mod._utf8_bound
+    bounds = 0
+
+    def bound_then_load(msgs):
+        # Called once per message, before its count: load just ahead of one.
+        nonlocal bounds
+        bounds += 1
+        if bounds == 40:
+            tokens_mod._tokenizer_cache[model.model] = tokenizer
+        return real_bound(msgs)
+
+    def cached_only(name):
+        return tokens_mod._tokenizer_cache.get(name)
+
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=model),
+        patch.dict(tokens_mod._tokenizer_cache, clear=True),
+        patch.dict(tokens_mod._token_cache, clear=True),
+        patch.object(tokens_mod, "get_tokenizer", cached_only),
+        patch.object(reduce_mod, "_utf8_bound", bound_then_load),
+    ):
+        kept = reduce_mod.limit_log(log)
+        assert bounds >= 40, "the tokenizer was never loaded"
+        assert tokens_mod.len_tokens(kept, model.model) <= get_request_input_limit(
+            model
+        )
