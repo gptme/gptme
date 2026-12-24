@@ -3099,7 +3099,7 @@ def test_windows_byte_cap_kill_drains_without_select_poll(monkeypatch):
     rc, stdout, stderr = shell._kill_for_byte_cap([], [], False, 1024 * 1024)
 
     assert rc == -125
-    kill_tree.assert_called_once_with(shell.process)
+    kill_tree.assert_called_once_with(shell.process, after_exit=True)
     assert "[output truncated at 1 MiB, process killed]" in stdout
     assert stdout.endswith("tail")  # drained after the kill, not left for later
     assert stderr == ""

@@ -233,3 +233,21 @@ def test_kill_process_tree_runs_the_system_taskkill_not_one_from_the_cwd(
     exe = seen[0][0].replace("\\", "/")
     assert exe == "C:/Windows/System32/taskkill.exe"
     assert seen[0][1:] == ["/F", "/T", "/PID", "1234"]
+
+
+@pytest.mark.parametrize("after_exit", [False, True])
+def test_kill_process_tree_reaches_an_exited_shells_job_only_when_asked(
+    monkeypatch, after_exit
+):
+    """``yes & exit``: the shell is gone, but its job still holds the flood."""
+    from gptme.util import win_pipe
+
+    killed: list[int] = []
+    monkeypatch.setattr(win_pipe, "_terminate_job", killed.append)
+    process = Mock()
+    process.poll.return_value = 0
+    monkeypatch.setitem(win_pipe._jobs, process, 7)
+    win_pipe.kill_process_tree(process, after_exit=after_exit)
+
+    assert killed == ([7] if after_exit else [])
+    process.kill.assert_not_called()
