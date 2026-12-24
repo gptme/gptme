@@ -87,6 +87,9 @@ def _bash_syntax_error(
             input=script,
             capture_output=True,
             text=True,
+            # not the locale default: cp1252 on Windows rejects most of Unicode
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
             env=check_env,
