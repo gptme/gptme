@@ -3106,6 +3106,33 @@ def test_shell_exit_returns_promptly_and_restarts(cmd, code):
         shell.close()
 
 
+@pytest.mark.parametrize("frames", [50, 3000])
+def test_progress_bar_reaches_the_model_as_one_line(tmp_path, frames):
+    """Every repaint of a bar used to be sent (8,000 characters of `tqdm`)."""
+    script = tmp_path / "bar.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stderr.write('loading data\\n')\n"
+        f"for i in range({frames} + 1):\n"
+        f"    sys.stderr.write(f'\\r{{i:5}}/{frames} [{{\"#\" * 20}}] 512.3it/s')\n"
+    )
+    (msg,) = execute_shell_impl(f"python3 {script}", tmp_path)
+    assert f"{frames}/{frames} [" in msg.content
+    assert "loading data" in msg.content or frames > 1000  # evicted from memory
+    assert msg.content.count("it/s") <= 2
+    assert "progress updates omitted" in msg.content
+
+
+@pytest.mark.parametrize("cmd", ["set -e; false", "exec false"])
+def test_shell_exit_note_names_what_ended_the_shell(cmd):
+    shell = ShellSession()
+    try:
+        _, _, err = shell.run(cmd, output=False)
+    finally:
+        shell.close()
+    assert "`set -e`" in err and "`exec`" in err
+
+
 @pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_shell_exit_drains_both_output_pipes():

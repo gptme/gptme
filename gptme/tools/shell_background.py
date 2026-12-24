@@ -39,6 +39,7 @@ from ..util.output_storage import (
     _write_private_output,
     open_private_output_file,
 )
+from ..util.terminal import collapse_progress
 from ..util.workspace import get_workspace_cwd
 
 _is_windows = os.name == "nt"
@@ -1568,6 +1569,8 @@ def format_job_output(
     stdout, stderr, redacted_lines = _sanitize_job_output(
         stdout, stderr, complete=complete
     )
+    # Before the cut below, or old frames push out the text ahead of them.
+    stdout, stderr = collapse_progress(stdout), collapse_progress(stderr)
     blocks: list[str] = []
     truncated = bool(job._stdout_buffer_start or job._stderr_buffer_start)
     for name, text, limit in (

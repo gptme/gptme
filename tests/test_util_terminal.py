@@ -252,3 +252,38 @@ class TestFlushStdin:
     def test_flush_stdin_no_exception(self):
         """flush_stdin completes without exception."""
         flush_stdin()  # Should not raise
+
+
+def _bar(n: int) -> str:
+    return "".join(f"\r{i}%|{'#' * i}| {i}/{n} [512.3it/s]" for i in range(n + 1))
+
+
+def test_collapse_progress_keeps_the_last_repaint():
+    from gptme.util.terminal import collapse_progress
+
+    assert collapse_progress(f"start\n{_bar(9)}\ndone\n") == (
+        "start\n[9 progress updates omitted] 9%|#########| 9/9 [512.3it/s]\ndone\n"
+    )
+
+
+def test_collapse_progress_keeps_a_message_between_repaints():
+    from gptme.util.terminal import collapse_progress
+
+    out = collapse_progress(_bar(9) + "\rerror: disk full" + _bar(9))
+    assert "error: disk full" in out
+    assert out.count("it/s") == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n",  # CRLF file
+        "one\rtwo\rthree\rfour\rfive\rsix\rseven\n",  # CR-only file
+        "Rebasing (1/2)\rRebasing (2/2)\rdone\n",  # a few repaints
+        "",
+    ],
+)
+def test_collapse_progress_leaves_other_carriage_returns(text):
+    from gptme.util.terminal import collapse_progress
+
+    assert collapse_progress(text) == text

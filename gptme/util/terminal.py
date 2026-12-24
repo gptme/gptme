@@ -1,6 +1,7 @@
 """Utilities for terminal manipulation."""
 
 import importlib
+import itertools
 import os
 import re
 import sys
@@ -45,6 +46,37 @@ def strip_csi_sequences(text: str) -> str:
     its own.
     """
     return _CSI_SEQUENCE.sub("", text)
+
+
+# Fewer repaints than this are left alone.
+_PROGRESS_MIN_FRAMES = 5
+
+
+def collapse_progress(text: str) -> str:
+    """Keep the last repaint of a progress line (``\\r 41%\\r 42%...``).
+
+    A terminal shows only that one, but captured output holds all of them: a
+    minute of `tqdm` is thousands. Frames are only dropped in a run that has the
+    same letters throughout, so a message printed between two repaints stays.
+    """
+    if text.count("\r") < _PROGRESS_MIN_FRAMES:
+        return text
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if line.count("\r") < _PROGRESS_MIN_FRAMES:
+            continue
+        end = "\r" if line.endswith("\r") else ""
+        frames = [f for f in line.split("\r") if f.strip()]
+        kept: list[str] = []
+        for _, group in itertools.groupby(
+            frames, key=lambda f: "".join(filter(str.isalpha, f))
+        ):
+            run = list(group)
+            if len(run) >= _PROGRESS_MIN_FRAMES:
+                run = [f"[{len(run) - 1} progress updates omitted] {run[-1].strip()}"]
+            kept.extend(run)
+        lines[i] = "\r".join(kept) + end
+    return "\n".join(lines)
 
 
 def strip_terminal_controls(text: str) -> str:
