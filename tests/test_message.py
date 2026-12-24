@@ -442,6 +442,19 @@ def test_native_save_keeps_path_argument_and_projects_content():
     assert msg.content == raw
 
 
+@pytest.mark.parametrize(("tool", "key"), [("patch", "patch"), ("morph", "edit")])
+def test_native_edit_is_shown_as_lines_of_code(tool, key):
+    """An edit reads as code, not as one JSON string with escaped newlines."""
+    from gptme.message import format_msgs
+
+    edit = "\n".join(f'step_{i} = "{i}"' for i in range(400))
+    raw = f"@{tool}(call_edit): " + json.dumps({"path": "steps.py", key: edit})
+    rendered = format_msgs([Message("assistant", raw)], echo_limits=True)[0]
+
+    assert 'arguments: {"path": "steps.py"}' in rendered
+    assert edit in rendered
+
+
 def test_native_read_without_body_uses_json_fallback():
     from gptme.message import format_msgs
 
