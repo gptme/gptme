@@ -71,6 +71,8 @@ export function CommandPalette() {
   }, []);
 
   useEffect(() => {
+    // This component is lazy-loaded, so an open request can predate the mount.
+    setOpenState(commandPaletteOpen$.get());
     return commandPaletteOpen$.onChange(({ value }) => {
       setOpenState(value);
     });

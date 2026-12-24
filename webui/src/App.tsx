@@ -113,12 +113,16 @@ const App: FC = () => {
                           </Routes>
                         </Suspense>
                       </ErrorBoundary>
-                      <Suspense fallback={null}>
-                        <SetupWizard />
-                        <ActiveVoiceCallBar />
-                        <CommandPalette />
-                        <ShortcutsDialog />
-                      </Suspense>
+                      {/* A failed overlay chunk must not blank the app. The fragment is
+                          deliberate: ErrorBoundary ignores a `null` fallback. */}
+                      <ErrorBoundary fallback={<></>}>
+                        <Suspense fallback={null}>
+                          <SetupWizard />
+                          <ActiveVoiceCallBar />
+                          <CommandPalette />
+                          <ShortcutsDialog />
+                        </Suspense>
+                      </ErrorBoundary>
                       <Toaster />
                       <Sonner />
                     </ChatNavigationProvider>

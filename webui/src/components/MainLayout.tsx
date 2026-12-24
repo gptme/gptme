@@ -136,6 +136,9 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   // Task dialog state
   const [showCreateTaskDialog, setShowCreateTaskDialog] = useState(false);
+  // Load the dialog on first use, then keep it mounted so a closed draft survives.
+  const taskDialogUsed = useRef(false);
+  if (showCreateTaskDialog) taskDialogUsed.current = true;
 
   // Initialize demo conversations and handle selection on mount
   useEffect(() => {
@@ -1006,7 +1009,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         {/* Headless SettingsModal mount — desktop has it inside SidebarIcons, mobile needs it here */}
         <SettingsModal />
 
-        {showCreateTaskDialog && (
+        {taskDialogUsed.current && (
           <Suspense fallback={null}>
             <TaskCreationDialog
               open={showCreateTaskDialog}
@@ -1142,7 +1145,7 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         </Memo>
       </ResizablePanelGroup>
 
-      {showCreateTaskDialog && (
+      {taskDialogUsed.current && (
         <Suspense fallback={null}>
           <TaskCreationDialog
             open={showCreateTaskDialog}

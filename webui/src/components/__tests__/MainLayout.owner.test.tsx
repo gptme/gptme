@@ -124,12 +124,41 @@ jest.mock('@/components/ui/sheet', () => ({
 jest.mock('@/components/ConversationContent', () => ({
   ConversationContent: () => <div data-testid="conversation-content" />,
 }));
-jest.mock('@/components/UnifiedSidebar', () => ({ UnifiedSidebar: () => null }));
+jest.mock('@/components/UnifiedSidebar', () => ({
+  UnifiedSidebar: ({ onCreateTask }: { onCreateTask: () => void }) => (
+    <button onClick={onCreateTask}>New task</button>
+  ),
+}));
 jest.mock('@/components/SidebarIcons', () => ({ SidebarIcons: () => null }));
 jest.mock('@/components/RightSidebar', () => ({ RightSidebar: () => null }));
 jest.mock('@/components/SettingsModal', () => ({ SettingsModal: () => null }));
 jest.mock('@/components/MobileBottomNav', () => ({ MobileBottomNav: () => null }));
-jest.mock('@/components/TaskCreationDialog', () => ({ TaskCreationDialog: () => null }));
+// Holds its draft in local state, like the real dialog.
+jest.mock('@/components/TaskCreationDialog', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const React = require('react');
+  return {
+    TaskCreationDialog: ({
+      open,
+      onOpenChange,
+    }: {
+      open: boolean;
+      onOpenChange: (open: boolean) => void;
+    }) => {
+      const [draft, setDraft] = React.useState('');
+      return open ? (
+        <>
+          <input
+            aria-label="Task draft"
+            value={draft}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDraft(e.target.value)}
+          />
+          <button onClick={() => onOpenChange(false)}>Close draft</button>
+        </>
+      ) : null;
+    },
+  };
+});
 jest.mock('@/components/WelcomeView', () => ({
   WelcomeView: () => <div data-testid="new-chat-composer" />,
 }));
@@ -263,6 +292,19 @@ describe('MainLayout right sidebar owner threading', () => {
     renderLayout('/tasks', '');
     expect(await screen.findByTestId('gptodo-overview')).toBeVisible();
     expect(screen.queryByText('No task selected')).not.toBeInTheDocument();
+  });
+
+  it('keeps the task draft after the creation dialog is closed', async () => {
+    renderLayout('/tasks', '');
+    const newTask = () => fireEvent.click(screen.getAllByRole('button', { name: 'New task' })[0]);
+
+    newTask();
+    fireEvent.change(await screen.findByLabelText('Task draft'), { target: { value: 'ship it' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Close draft' }));
+    expect(screen.queryByLabelText('Task draft')).not.toBeInTheDocument();
+    newTask();
+
+    expect(screen.getByLabelText('Task draft')).toHaveValue('ship it');
   });
 
   it('retains the ordinary new-chat composer without an agent history filter', () => {
