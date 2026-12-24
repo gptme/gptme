@@ -4821,36 +4821,6 @@ def test_project_null_scripts_with_unknown_sibling_key_keeps_inherited_hooks():
     assert [h.command for h in merged.hooks.scripts] == ["echo hi"]
 
 
-def test_project_null_scripts_is_not_persisted_as_an_explicit_clear():
-    """A null ``hooks.scripts`` serializes to nothing, so the written file does
-    not wipe inherited hooks when it is layered later (review finding)."""
-    base = _project_base_with_mcp_and_hooks()
-    parsed = ProjectConfig.from_dict({"hooks": {"scripts": None}})
-    assert "hooks" not in parsed.to_dict()
-    reparsed = ProjectConfig.from_dict(parsed.to_dict())
-    merged = base.merge(reparsed)
-    assert [h.command for h in merged.hooks.scripts] == ["echo hi"]
-
-
-def test_project_invalid_top_level_system_is_ignored_not_fatal(caplog):
-    """A top-level ``system`` was an ignored key before to_dict() wrote it; a bad
-    hand-edited value must not fail the whole load (review finding)."""
-    with caplog.at_level(logging.WARNING):
-        config = ProjectConfig.from_dict({"system": "compact", "files": ["README.md"]})
-    assert config.system is None
-    assert config.files == ["README.md"]
-    assert "Invalid top-level system" in caplog.text
-
-
-def test_project_invalid_top_level_system_keeps_inherited_system_on_merge():
-    """An ignored bad ``system`` in the override layer must not reset the base's
-    valid ``system`` (review finding on the "ignored" warning)."""
-    base = ProjectConfig.from_dict({"system": "short"})
-    override = ProjectConfig.from_dict({"system": "compact"})
-    assert base.system == "short"
-    assert base.merge(override).system == "short"
-
-
 def test_project_from_dict_leaves_callers_nested_tables_untouched():
     """The nulls are dropped from a copy: a caller that kept a reference to the
     ``mcp``/``hooks`` tables it passed still sees what it wrote."""

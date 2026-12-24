@@ -7,17 +7,9 @@ including their serialization helpers (from_dict, to_dict, merge).
 import logging
 import math
 import re
-from dataclasses import (
-    MISSING,
-    asdict,
-    dataclass,
-    field,
-    fields,
-    is_dataclass,
-    replace,
-)
+from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from typing_extensions import Self
@@ -904,7 +896,6 @@ class SubagentConfig:
 # Raw project-config keys (top level, or inside a [prompt] table) and the
 # ProjectConfig field each one sets.
 _PROJECT_KEY_FIELDS = {
-    "system": "system",
     "base_prompt": "base_prompt",
     "files": "files",
     "exclude": "exclude",
@@ -923,21 +914,6 @@ _PROJECT_KEY_FIELDS = {
     "shell": "shell",
     "settings": "settings",
 }
-# Fields that hold a table of keys of their own, as opposed to a plain value.
-_SECTION_FIELDS = (
-    "hooks",
-    "rag",
-    "agent",
-    "lessons",
-    "context",
-    "plugins",
-    "plugin",
-    "env",
-    "mcp",
-    "subagent",
-    "shell",
-    "settings",
-)
 _PROMPT_SECTION_FIELDS = (
     "prompt",
     "system",
@@ -967,20 +943,10 @@ def _explicit_project_fields(config_data: dict) -> frozenset[str]:
         for key, name in _PROJECT_KEY_FIELDS.items()
         if config_data.get(key) is not None and key not in flat_prompt_keys
     )
-    # An empty section table (``mcp = {}``, ``hooks = {}``) declares no key:
-    # from_dict builds plain defaults for it, which must not clear the
-    # inherited section.
-    for section in _SECTION_FIELDS:
-        if section == "hooks":
-            # A bare ``[hooks]`` stays an explicit clear (gptme/gptme#6827); a null
-            # ``scripts`` is dropped from the record by ``from_dict``.
-            continue
-        if not any(
-            config_data.get(key)
-            for key, name in _PROJECT_KEY_FIELDS.items()
-            if name == section
-        ):
-            explicit.discard(section)
+    # from_dict only builds an MCPConfig for a non-empty table, so an empty
+    # ``mcp = {}`` declares nothing and must not clear inherited servers.
+    if not config_data.get("mcp"):
+        explicit.discard("mcp")
     return frozenset(explicit)
 
 
@@ -1005,121 +971,6 @@ def _merge_mcp(base: MCPConfig | None, override: MCPConfig | None) -> MCPConfig 
         auto_start_declared=base.auto_start_declared or override.auto_start_declared,
         servers_declared=base.servers_declared or override.servers_declared,
     )
-
-
-# Project-config sections that layer per key when merged (see ``_layer``).
-_SECTION_KEYS = (
-    "hooks",
-    "rag",
-    "agent",
-    "lessons",
-    "plugins",
-    "subagent",
-    "shell",
-    "settings",
-)
-
-
-def _declared_keys(table: dict) -> frozenset[str]:
-    """Keys a raw config table sets; null values count as omitted."""
-    return frozenset(k for k, v in table.items() if v is not None)
-
-
-def _explicit_project_keys(config_data: dict) -> dict[str, frozenset[str]]:
-    """Per-section keys that ``config_data`` sets, keyed by dotted section path.
-
-    Mirrors ``from_dict``: only sections it builds from a table are recorded, and
-    ``[context.selector]`` gets its own entry. A partial table therefore layers
-    over the base per key instead of replacing the whole section.
-    """
-    explicit: dict[str, frozenset[str]] = {}
-    for key in _SECTION_KEYS:
-        table = config_data.get(key)
-        if isinstance(table, dict):
-            explicit[key] = _declared_keys(table)
-            if key == "hooks" and not table:
-                # ``scripts`` is hooks' only key: a bare ``[hooks]`` clears it.
-                explicit[key] = frozenset({"scripts"})
-    context = config_data.get("context")
-    legacy_selector = config_data.get("context_selector")
-    if isinstance(context, dict) and context:
-        explicit["context"] = _declared_keys(context)
-        selector = context.get("selector")
-        if isinstance(selector, dict):
-            explicit["context.selector"] = _declared_keys(selector)
-    elif isinstance(legacy_selector, dict) and legacy_selector:
-        # from_dict migrates the old [context_selector] table into [context].
-        explicit["context"] = frozenset({"selector"})
-        explicit["context.selector"] = _declared_keys(legacy_selector)
-    return explicit
-
-
-def _layer_dict(base: dict, override: dict) -> dict:
-    """Layer ``override`` over ``base`` per key; nested tables layer recursively."""
-    merged = dict(base)
-    for key, value in override.items():
-        if value is None:
-            continue
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = _layer_dict(merged[key], value)
-        else:
-            merged[key] = value
-    return merged
-
-
-def _layer(
-    base: Any,
-    override: Any,
-    path: str,
-    declared: dict[str, frozenset[str]] | None,
-    touched: dict[str, set[str]],
-) -> Any:
-    """Layer a config section over its base value.
-
-    Tables (dataclass sections, ``env``, ``plugin`` namespaces) layer per key;
-    scalars and arrays replace, so ``rag.paths = []`` still clears the base's
-    paths. ``declared`` is the override's presence record: a key it does not
-    list keeps the base value, which ``from_dict`` would otherwise fill with a
-    default. Without a record (a config built in code) a key counts as set when
-    it differs from its default. ``touched`` collects the keys that applied.
-    """
-    if override is None:
-        return override
-    if base is None:
-        # Still walk an optional section to record its declared/non-default
-        # keys; a later merge needs their presence even without a base object.
-        base = override
-    if isinstance(base, dict) and isinstance(override, dict):
-        return _layer_dict(base, override)
-    if not (
-        is_dataclass(base)
-        and is_dataclass(override)
-        and not isinstance(override, type)
-        and type(base) is type(override)
-    ):
-        return override
-    keys = declared.get(path) if declared is not None else None
-    overrides: dict[str, Any] = {}
-    for f in fields(override):
-        if not f.init or f.name.startswith("_"):
-            continue
-        value = getattr(override, f.name)
-        if keys is not None:
-            if f.name not in keys:
-                continue
-        else:
-            default = (
-                f.default_factory() if f.default_factory is not MISSING else f.default
-            )
-            if value == default:
-                continue
-        overrides[f.name] = _layer(
-            getattr(base, f.name), value, f"{path}.{f.name}", declared, touched
-        )
-    touched.setdefault(path, set()).update(overrides)
-    if path == "context" and "enabled" in overrides:
-        overrides["_enabled_declared"] = True
-    return replace(cast(Any, base), **overrides)
 
 
 @dataclass
@@ -1172,11 +1023,6 @@ class ProjectConfig:
     _explicit_fields: frozenset[str] | None = field(
         default=None, repr=False, compare=False
     )
-    # Per-section keys the source dict set (from_dict only), by dotted section
-    # path. merge() layers a partial table over the base per key with it.
-    _explicit_keys: dict[str, frozenset[str]] | None = field(
-        default=None, repr=False, compare=False
-    )
 
     @classmethod
     def from_dict(cls, config_data: dict, workspace: Path | None = None) -> Self:
@@ -1193,12 +1039,8 @@ class ProjectConfig:
         # explicit and still clears them.
         hooks_scripts_null = _drop_null_keys(config_data.get("hooks"), ("scripts",))
         explicit_fields = _explicit_project_fields(config_data)
-        explicit_keys = _explicit_project_keys(config_data)
         if hooks_scripts_null:
             explicit_fields = explicit_fields - {"hooks"}
-            # The null was dropped above, so ``hooks`` looks like a bare
-            # ``[hooks]`` clear to ``_explicit_project_keys``; it is not one.
-            explicit_keys.pop("hooks", None)
         # Support new "prompt" section or old-style base_prompt + files + context_cmd
         prompt_data = config_data.pop("prompt", None)
         system: str | None = None
@@ -1207,6 +1049,12 @@ class ProjectConfig:
             prompt_data = dict(prompt_data)
             prompt = _require_str("prompt.prompt", prompt_data.pop("prompt", None))
             system = prompt_data.pop("system", None)
+            if system is not None and (
+                not isinstance(system, str)
+                or system not in VALID_PROJECT_SYSTEM_PROMPTS
+            ):
+                valid = ", ".join(sorted(VALID_PROJECT_SYSTEM_PROMPTS))
+                raise ValueError(f"prompt.system must be one of: {valid}")
             base_prompt = _require_str(
                 "prompt.base_prompt", prompt_data.pop("base_prompt", None)
             )
@@ -1217,42 +1065,18 @@ class ProjectConfig:
             context_cmd = _require_str(
                 "prompt.context_cmd", prompt_data.pop("context_cmd", None)
             )
-            if prompt_data:
-                logger.warning(
-                    f"Unknown keys in prompt config: {list(prompt_data)} (ignored)"
-                )
         else:
             # Old format: flat structure, prompt_data contains the prompt string
             prompt = _require_str("prompt", prompt_data)
-            # to_dict() writes system and exclude at the top level, so read them back here
-            system = config_data.pop("system", None)
-            if system is not None and (
-                not isinstance(system, str)
-                or system not in VALID_PROJECT_SYSTEM_PROMPTS
-            ):
-                # A top-level ``system`` was an ignored unknown key before
-                # to_dict() wrote it, so a bad value must not fail the load.
-                logger.warning(
-                    f"Invalid top-level system {system!r} in project config (ignored)"
-                )
-                system = None
-                # An ignored value declares nothing, so it must not clear the
-                # ``system`` inherited from a lower layer on merge.
-                explicit_fields = explicit_fields - {"system"}
             base_prompt = _require_str(
                 "base_prompt", config_data.pop("base_prompt", None)
             )
             files = _require_str_list("files", config_data.pop("files", None))
+            # to_dict() writes exclude at the top level, so read it back here
             exclude = _require_str_list("exclude", config_data.pop("exclude", []))
             context_cmd = _require_str(
                 "context_cmd", config_data.pop("context_cmd", None)
             )
-
-        if system is not None and (
-            not isinstance(system, str) or system not in VALID_PROJECT_SYSTEM_PROMPTS
-        ):
-            valid = ", ".join(sorted(VALID_PROJECT_SYSTEM_PROMPTS))
-            raise ValueError(f"prompt.system must be one of: {valid}")
 
         hooks_data = _pop_object_section(config_data, "hooks")
         script_hooks_data = hooks_data.pop("scripts", [])
@@ -1284,12 +1108,8 @@ class ProjectConfig:
 
         lessons_data = _pop_object_section(config_data, "lessons")
         lessons = LessonsConfig(
-            dirs=_require_str_list("lessons.dirs", lessons_data.pop("dirs", []))
+            dirs=_require_str_list("lessons.dirs", lessons_data.get("dirs", []))
         )
-        if lessons_data:
-            logger.warning(
-                f"Unknown keys in lessons config: {list(lessons_data)} (ignored)"
-            )
 
         # Handle unified context config (replaces GPTME_FRESH + context_selector)
         # Support both old and new config formats for backward compatibility
@@ -1303,24 +1123,20 @@ class ProjectConfig:
         elif context_selector_data:
             # Create ContextConfig with selector from old config
             selector = ContextSelectorConfig.from_dict(context_selector_data)
-            context = ContextConfig(enabled=False, selector=selector)
+            context = ContextConfig(selector=selector)
         else:
             # No config, use defaults
             context = ContextConfig()
 
         plugins_data = _pop_object_section(config_data, "plugins")
         plugins = PluginsConfig(
-            paths=_require_str_list("plugins.paths", plugins_data.pop("paths", [])),
+            paths=_require_str_list("plugins.paths", plugins_data.get("paths", [])),
             enabled=(
-                _require_str_list("plugins.enabled", plugins_data.pop("enabled"))
+                _require_str_list("plugins.enabled", plugins_data["enabled"])
                 if "enabled" in plugins_data
                 else None
             ),
         )
-        if plugins_data:
-            logger.warning(
-                f"Unknown keys in plugins config: {list(plugins_data)} (ignored)"
-            )
         env_source = (
             path_with_tilde(workspace / "gptme.toml")
             if workspace is not None
@@ -1336,9 +1152,6 @@ class ProjectConfig:
         if mcp_data is not None and not isinstance(mcp_data, dict):
             raise ValueError("mcp must be an object")
         if mcp_data:
-            # JSON null in an agent-creation payload means omitted, as for the other
-            # project section keys: inherit it, don't treat it as a malformed flag.
-            mcp_data = {k: v for k, v in mcp_data.items() if v is not None}
             _disable_malformed_mcp_flags(mcp_data, "the project config")
             mcp = MCPConfig.from_dict(mcp_data)
 
@@ -1392,7 +1205,6 @@ class ProjectConfig:
             shell=shell,
             settings=settings,
             _explicit_fields=explicit_fields,
-            _explicit_keys=explicit_keys,
         )
 
     def merge(self, other: Self) -> Self:
@@ -1401,84 +1213,40 @@ class ProjectConfig:
         Fields ``other`` sets override this config's value; the rest are kept.
         For a config parsed by ``from_dict`` "sets" means the source dict named
         the field with a non-null value. An explicit empty or default value
-        (``exclude = []``) clears the inherited one. For a config built in code,
-        which carries no presence record, it means the value differs from the
-        default.
-
-        Section tables (``rag``, ``hooks``, ``agent``, ``lessons``, ``plugins``,
-        ``context`` and ``context.selector``, ``subagent``, ``shell``,
-        ``settings``, ``mcp``, ``env`` and the ``plugin`` namespaces) layer per
-        key: a partial table keeps the base's other keys, and an empty table
-        changes nothing. Scalars and arrays replace as a unit, so
-        ``rag.paths = []`` or ``hooks.scripts = []`` still clears the inherited
-        list. Values stay typed: merging through ``to_dict()`` turned nested
-        configs such as ``agent`` into plain dicts and replaced every field of
-        ``self`` with ``other``'s defaults.
+        (``hooks.scripts = []``) clears the inherited one. For a config built
+        in code, which carries no
+        presence record, it means the value differs from the default. Values stay
+        typed: merging through ``to_dict()`` turned nested configs such as
+        ``agent`` into plain dicts and replaced every field of ``self`` with
+        ``other``'s defaults.
         """
         explicit = other._explicit_fields
-        declared = other._explicit_keys if explicit is not None else None
-        touched: dict[str, set[str]] = {}
         overrides: dict[str, Any] = {}
         for f in fields(other):
             if not f.init or f.name.startswith("_"):
                 continue
             value = getattr(other, f.name)
             if explicit is not None:
-                if f.name not in explicit:
-                    continue
-            else:
-                default = (
-                    f.default_factory()
-                    if f.default_factory is not MISSING
-                    else f.default
-                )
-                if value == default:
-                    continue
-            base_value = getattr(self, f.name)
-            overrides[f.name] = (
-                _merge_mcp(base_value, value)
-                if f.name == "mcp"
-                else _layer(base_value, value, f.name, declared, touched)
+                if f.name in explicit:
+                    overrides[f.name] = (
+                        _merge_mcp(self.mcp, value) if f.name == "mcp" else value
+                    )
+                continue
+            default = (
+                f.default_factory() if f.default_factory is not MISSING else f.default
             )
+            if value != default:
+                overrides[f.name] = value
         merged = replace(self, **overrides)
         # Keep the base's presence record through a merge with a code-built
         # config, adding the fields that merge overrode, so a later merge still
         # sees an explicit clear (``exclude = []``) as an override.
-        base_fields = self._explicit_fields
-        base_keys = self._explicit_keys
-        if base_fields is None and explicit is not None:
-            # Materialize the code-built base's non-default presence before
-            # combining it with a parsed override (including explicit clears).
-            inferred: dict[str, set[str]] = {}
-            present = set()
-            for f in fields(self):
-                if not f.init or f.name.startswith("_"):
-                    continue
-                default = (
-                    f.default_factory()
-                    if f.default_factory is not MISSING
-                    else f.default
-                )
-                value = getattr(self, f.name)
-                if value != default:
-                    present.add(f.name)
-                    _layer(default, value, f.name, None, inferred)
-            base_fields = frozenset(present)
-            base_keys = {path: frozenset(keys) for path, keys in inferred.items()}
         merged._explicit_fields = (
-            base_fields | (explicit if explicit is not None else overrides.keys())
-            if base_fields is not None
+            self._explicit_fields
+            | (explicit if explicit is not None else overrides.keys())
+            if self._explicit_fields is not None
             else None
         )
-        if base_keys is not None:
-            keys = dict(base_keys)
-            for path, applied in (
-                declared if declared is not None else touched
-            ).items():
-                keys[path] = keys.get(path, frozenset()) | frozenset(applied)
-            merged._explicit_keys = keys
-        else:
-            merged._explicit_keys = None
         # ``to_dict`` skips private fields, so the withheld source pointer would
         # be dropped and a withheld config would look like its own full config
         # (the trust prompt would then disclose only the shell surfaces).
@@ -1492,73 +1260,32 @@ class ProjectConfig:
         return merged
 
     def to_dict(self) -> dict:
-        """Convert to a sparse dictionary, retaining explicitly declared defaults."""
+        """Convert ProjectConfig to a dictionary. Returns a dict with non-'mcp' and non-'env' keys nested under a 'project' key, and 'env' and 'mcp' as top-level keys."""
 
-        # Custom function to handle Path objects and skip private fields during serialization
+        # Custom function to handle Path objects during serialization
         def _dict_factory(items):
             result = {}
             for key, value in items:
-                if key.startswith("_"):
-                    continue
                 if isinstance(value, Path):
                     result[key] = str(path_with_tilde(value))
                 else:
                     result[key] = value
             return result
 
-        # Remove None values (including in nested dicts)
+        # Convert to dict and remove None values (including in nested dicts), using custom dict factory to handle Path objects
         def remove_none_values(d):
             if not isinstance(d, dict):
                 return d
             return {k: remove_none_values(v) for k, v in d.items() if v is not None}
 
-        def sparse_section(value: Any, raw_value: Any, path: str) -> Any:
-            """Keep declared keys and non-default values without emitting siblings."""
-            if not is_dataclass(value) or isinstance(value, type):
-                return remove_none_values(raw_value)
-            result = {}
-            declared = (self._explicit_keys or {}).get(path, frozenset())
-            for f in fields(value):
-                if f.name.startswith("_"):
-                    continue
-                item = getattr(value, f.name)
-                default = (
-                    f.default_factory()
-                    if f.default_factory is not MISSING
-                    else f.default
-                )
-                explicit = f.name in declared
-                if isinstance(value, ContextConfig) and f.name == "enabled":
-                    explicit = value._enabled_declared
-                if item is None or (item == default and not explicit):
-                    continue
-                result[f.name] = sparse_section(
-                    item, raw_value[f.name], f"{path}.{f.name}"
-                )
-            return result
-
-        defaults = type(self)()
-        raw = asdict(self, dict_factory=_dict_factory)
-        config_dict: dict = {}
-        for f in fields(self):
-            name = f.name
-            if name.startswith("_") or name == "mcp":
-                continue
-            val = getattr(self, name)
-            default_val = getattr(defaults, name)
-            if is_dataclass(val) and not isinstance(val, type):
-                section = sparse_section(val, raw[name], name)
-                if section:
-                    config_dict[name] = section
-                continue
-            explicit = name in (self._explicit_fields or ())
-            if val is None or (val == default_val and not explicit):
-                continue
-            config_dict[name] = remove_none_values(raw[name])
-
+        config_dict = remove_none_values(
+            {
+                k: v
+                for k, v in asdict(self, dict_factory=_dict_factory).items()
+                if not k.startswith("_")
+            }
+        )
         if self.mcp is not None:
             config_dict["mcp"] = self.mcp.to_dict()
-            if not self.mcp.servers_declared and not self.mcp.servers:
-                config_dict["mcp"].pop("servers", None)
 
         return config_dict

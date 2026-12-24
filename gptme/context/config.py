@@ -50,7 +50,7 @@ class ContextConfig:
     """
 
     # Master switch - replaces GPTME_FRESH env var
-    enabled: bool = False  # Default: opt-in
+    enabled: bool | None = None  # Unset: GPTME_FRESH decides (default off)
 
     # Nested selector configuration
     selector: ContextSelectorConfig = field(default_factory=ContextSelectorConfig)
@@ -79,10 +79,6 @@ class ContextConfig:
     # Default 20000 ≈ Claude Code / OpenCode's keep-recent window.
     # Set 0 to disable (checkpoint only, no recent tail).
     keep_recent_tokens: int = 20_000
-
-    # Tracks whether ``enabled`` was explicitly declared in TOML so an absent
-    # [context] section in gptme.toml does not shadow GPTME_FRESH.
-    _enabled_declared: bool = field(default=False, repr=False, compare=False)
 
     @classmethod
     def from_dict(cls, config_dict: dict[str, Any]) -> "ContextConfig":
@@ -134,15 +130,10 @@ class ContextConfig:
                 )
 
         return cls(
-            enabled=(
-                config_dict["enabled"]
-                if config_dict.get("enabled") is not None
-                else False
-            ),
+            enabled=config_dict.get("enabled"),
             scout_model=config_dict.get("scout_model"),
             selector=selector,
             budget=budget,
             compact_instructions=config_dict.get("compact_instructions"),
             keep_recent_tokens=keep_recent,
-            _enabled_declared=config_dict.get("enabled") is not None,
         )

@@ -145,6 +145,33 @@ def test_use_fresh_context(monkeypatch):
         assert not use_fresh_context()
 
 
+@pytest.mark.parametrize(
+    ("project", "env", "expected"),
+    [
+        ({}, "1", True),
+        ({}, None, False),
+        ({"context": {"budget": 0.8}}, "1", True),
+        ({"context_selector": {"strategy": "rule"}}, "1", True),
+        ({"context": {"enabled": False}}, "1", False),
+        ({"context": {"enabled": True}}, "0", True),
+    ],
+)
+def test_project_config_only_overrides_gptme_fresh_when_set(
+    monkeypatch, project, env, expected
+):
+    """A gptme.toml that does not set context.enabled leaves GPTME_FRESH in effect."""
+    from gptme.config import Config, ProjectConfig
+    from gptme.util.context import use_fresh_context
+
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
+    if env is not None:
+        monkeypatch.setenv("GPTME_FRESH", env)
+    config = Config(project=ProjectConfig.from_dict(project))
+    monkeypatch.setattr("gptme.util.context.get_config", lambda: config)
+
+    assert use_fresh_context() is expected
+
+
 def test_use_checks_explicit(monkeypatch, tmp_path):
     """Test use_checks with explicit environment variable settings."""
     from gptme.tools.precommit import use_checks

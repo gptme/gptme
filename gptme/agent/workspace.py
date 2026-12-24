@@ -356,11 +356,9 @@ def write_agent_config(
     # guessed a legacy codec; keep the original bytes before rewriting as UTF-8.
     _back_up_before_reencoding(config_path)
 
-    # Serialize first: opening with "w" truncates, so a failing to_dict() must
-    # not be able to empty the user's existing file.
-    text = tomlkit.dumps(final_config.to_dict())
+    # Write using tomlkit for proper formatting
     with open(config_path, "w", encoding="utf-8") as f:
-        f.write(text)
+        f.write(tomlkit.dumps(final_config.to_dict()))
 
     return config_path
 
@@ -635,10 +633,9 @@ def _merge_project_config(
     # a legacy codec; keep the original bytes before rewriting as UTF-8.
     _back_up_before_reencoding(path / "gptme.toml")
 
-    # Serialize before truncating the file (see write_agent_config).
-    text = tomlkit.dumps(final_config.to_dict())
+    # Write the config
     with open(path / "gptme.toml", "w", encoding="utf-8") as f:
-        f.write(text)
+        f.write(tomlkit.dumps(final_config.to_dict()))
 
 
 @dataclass
