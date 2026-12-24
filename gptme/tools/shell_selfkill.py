@@ -842,7 +842,8 @@ def _skip_quoted(cmd: str, i: int, in_double: bool = False) -> int:
     """Index just past the escape, quoted span, ``$(...)``, ``${...}`` or
     backtick span at ``cmd[i]``, or ``i``. Bash reads each as one unit when it
     looks for the end of a brace expression. ``in_double``: ``cmd[i]`` is inside
-    a ``"..."``, where ``$'`` is two plain characters, not an ANSI-C string."""
+    a ``"..."``, where ``$'`` is two plain characters (not an ANSI-C string)
+    and a ``'`` is a literal (not a quoted span)."""
     ch = cmd[i]
     if ch == "\\":
         return i + 2
@@ -862,6 +863,8 @@ def _skip_quoted(cmd: str, i: int, in_double: bool = False) -> int:
             depth += (cmd[j] == opener) - (cmd[j] == close)
             j += 1
         return j + 1
+    if in_double and ch == "'":
+        return i
     ansi = ch == "$" and cmd[i + 1 : i + 2] == "'" and not in_double
     if ch in "'\"" or ansi:
         quote = "'" if ansi else ch
@@ -1087,46 +1090,78 @@ _SUBSTITUTION_NODE_TYPES = frozenset({"command_substitution", "process_substitut
 def _error_substitution_body(span: str) -> str | None:
     """Script inside one ``$(...)`` or backtick span, or ``None``.
 
-    ``$((`` is arithmetic, not a command substitution.
+    ``$((`` is arithmetic, not a command substitution. An unterminated span
+    still yields the remainder: tree-sitter recovery can drop the closer
+    (``"$(echo $({kill,2}))"`` may leave an ERROR ``$({kill,2}``).
     """
     n = len(span)
     if n < 2:
         return None
     if span[0] == "`":
         end = _skip_quoted(span, 0)
-        if end < 2 or end > n or span[end - 1] != "`":
-            return None
-        body = span[1 : end - 1]
+        if end >= 2 and end <= n and span[end - 1] == "`":
+            body = span[1 : end - 1]
+        else:
+            body = span[1:]
     elif span.startswith("$(") and not span.startswith("$(("):
         end = _skip_quoted(span, 0)
-        if end < 3 or end > n or span[end - 1] != ")":
-            return None
-        body = span[2 : end - 1]
+        if end >= 3 and end <= n and span[end - 1] == ")":
+            body = span[2 : end - 1]
+        else:
+            body = span[2:]
     else:
         return None
     return body or None
 
 
-def _error_substitution_bodies(text: str) -> list[str]:
+def _expanding_span_inner(span: str) -> str | None:
+    """Inner text of a ``"..."`` or ``${...}`` span, else ``None``.
+
+    Command substitutions still run in these; not in ``'...'`` or ``$'...'``.
+    """
+    n = len(span)
+    if n >= 2 and span[0] == '"' and span[-1] == '"':
+        return span[1:-1]
+    if n >= 3 and span.startswith("${") and span.endswith("}"):
+        return span[2:-1]
+    return None
+
+
+def _error_substitution_bodies(text: str, in_double: bool = False) -> list[str]:
     """``$(...)`` / backtick bodies in an ERROR node's text.
 
     tree-sitter-bash recovers a brace command word as the first word of a
     substitution as ERROR. The node may be the substitution (``$({kill,2})``)
     or a larger recovered span (``echo $($({kill,2}))`` at deep nesting).
-    Each body is strictly shorter than ``text``.
+    Double-quoted strings and ``${...}`` still expand substitutions, so those
+    are scanned too (``"$({kill,2})"``, ``${x:-$({kill,2})}``). Each body is
+    strictly shorter than ``text``.
     """
     bodies: list[str] = []
     i, n, word_start = 0, len(text), 0
     while i < n:
-        if i == word_start and text[i] == "#":
+        if not in_double and i == word_start and text[i] == "#":
             j = text.find("\n", i)
             i = word_start = n if j < 0 else j
             continue
-        j = _skip_quoted(text, i)
+        j = _skip_quoted(text, i, in_double=in_double)
         if j != i:
-            body = _error_substitution_body(text[i:j])
+            span = text[i:j]
+            body = _error_substitution_body(span)
             if body is not None and len(body) < len(text):
                 bodies.append(body)
+            elif (inner := _expanding_span_inner(span)) is not None and len(
+                inner
+            ) < len(text):
+                # ``"..."`` puts the inner text in a double-quoted context
+                # (single quotes are literal); ``${...}`` keeps the caller's.
+                bodies.extend(
+                    b
+                    for b in _error_substitution_bodies(
+                        inner, in_double=in_double or span[0] == '"'
+                    )
+                    if len(b) < len(text)
+                )
             i = j
             continue
         if text[i] in _BRACE_BREAK:
@@ -1207,6 +1242,20 @@ def _find_self_kill_in(
                                 f"this script was run.\n\n{_job_stop_hint()}"
                             )
         if skip_substitutions and node.type in _SUBSTITUTION_NODE_TYPES:
+            continue
+        # A well-parsed ``"..."`` / ``${...}`` can hide a brace command word
+        # that tree-sitter recovered as a raw_string or a truncated ERROR
+        # (``"${x:-'$({kill,2})'}"``, ``"$(echo $({kill,2}))"``). Scan the
+        # node text; children are covered by the extracted bodies.
+        if node.type in ("string", "expansion") and not skip_substitutions:
+            text = (node.text or b"").decode(errors="surrogateescape")
+            for body in _error_substitution_bodies(
+                text, in_double=node.type == "string"
+            ):
+                if len(body) < len(cmd) and (
+                    found := _find_self_kill_in(body, protected, depth)
+                ):
+                    return found
             continue
         stack.extend(reversed(node.children))
     return None
