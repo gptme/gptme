@@ -30,6 +30,7 @@ from ..constants import MULTIPROMPT_SEPARATOR
 from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
+from .allow_hosts_option import allow_hosts_option
 from .completion import complete_model, complete_prompt, complete_tools
 from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
 from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
@@ -969,13 +970,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     hidden=True,
     help="Schema for structured output in format 'module:ClassName'. The class should be a Pydantic BaseModel.",
 )
-@click.option(
-    "--allow-hosts",
-    "allow_hosts",
-    default=None,
-    envvar="GPTME_ALLOW_HOSTS",
-    help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. An empty value blocks every host. Wildcard subdomains supported.",
-)
+@allow_hosts_option
 @persist_option
 def main(
     ctx: click.Context,
@@ -1511,15 +1506,15 @@ def main(
     # Imported lazily: a module-level import of gptme.tools initializes the
     # whole tools package even for --help/--version/external dispatch, which
     # is startup-benchmarked.
-    from ..tools._url_safety import allow_hosts_from_cli
+    from ..tools._url_safety import parse_allow_hosts
 
     # Parse allow_hosts: comma-separated string → list[str] or None.
     # Empty string is a deliberate empty allowlist (block all hosts), not
-    # "unrestricted" -- allow_hosts_from_cli preserves that distinction.
+    # "unrestricted" -- parse_allow_hosts preserves that distinction.
     # Invalid entries (e.g. a bare '*') surface as a click usage error,
     # not a traceback.
     try:
-        allow_hosts_list = allow_hosts_from_cli(allow_hosts)
+        allow_hosts_list = parse_allow_hosts(allow_hosts)
     except ValueError as e:
         raise click.UsageError(str(e)) from e
 
