@@ -2394,11 +2394,17 @@ class ShellSession:
         if captured_bytes > max_output_bytes:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
         self._restart_after_death(rc, "during this command")
+        # A signal came from somewhere else (memory guard, `kill`), so don't
+        # blame what the command itself can do.
+        hint = (
+            ""
+            if rc is not None and rc < 0
+            else " `exit`, `exec` and a failure under `set -e` or `set -u` end "
+            "the tool shell: run those in a subshell, `( ... )`."
+        )
         stderr.append(
             f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
-            "fresh shell was started (see note below). `exit`, `exec` and a "
-            "failing command after `set -e` end the tool shell: run those in "
-            "a subshell, `( ... )`.\n"
+            f"fresh shell was started (see note below).{hint}\n"
         )
         return (
             rc if rc is not None else -1,

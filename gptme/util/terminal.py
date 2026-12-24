@@ -50,10 +50,16 @@ def strip_csi_sequences(text: str) -> str:
 
 # Fewer repaints than this are left alone.
 _PROGRESS_MIN_FRAMES = 5
-# What a repaint shows and a data row rarely does: a percentage, or two of curl's
-# time columns (`0:00:41  0:00:08`, `--:--:--` while unknown).
-_CURL_TIME = r"[\d-]+:[\d-]{2}:[\d-]{2}"
-_PROGRESS_MARK = re.compile(rf"\d ?%|{_CURL_TIME} +{_CURL_TIME}")
+# What a repaint shows and a data row rarely does. A bare percentage or two
+# timestamps are not enough: CSV rows and log lines have those too. Each repeat
+# that could rescan a long run is bounded or anchored.
+_CURL_TIME = r"[\d-]{1,3}:[\d-]{2}:[\d-]{2}"  # `--:--:--` while unknown
+_PROGRESS_MARK = re.compile(
+    r"\d ?%(?:\|| *\[| \(\d{1,12}/\d{1,12}\))"  # tqdm `41%|`, wget `41% [`, git
+    r"|[\]━╸╺] +\d{1,3}(?:\.\d)?%"  # `[=>  ] 41%`, rich
+    r"|\A[#=O -]*\d{1,3}\.\d%\s*\Z"  # curl -#
+    rf"|(?:{_CURL_TIME} +){{2}}{_CURL_TIME}"  # curl's three time columns
+)
 
 
 def collapse_progress(text: str) -> str:

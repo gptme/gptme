@@ -3114,7 +3114,7 @@ def test_progress_bar_reaches_the_model_as_one_line(tmp_path, frames):
         "import sys\n"
         "sys.stderr.write('loading data\\n')\n"
         f"for i in range({frames} + 1):\n"
-        f"    sys.stderr.write(f'\\r100% {{i:5}}/{frames} [{{\"#\" * 20}}] 512.3it/s')\n"
+        f"    sys.stderr.write(f'\\r100%|{{\"#\" * 20}}| {{i:5}}/{frames} [512.3it/s]')\n"
     )
     (msg,) = execute_shell_impl(f"python3 {script}", tmp_path)
     assert f"{frames}/{frames} [" in msg.content
@@ -3131,6 +3131,16 @@ def test_shell_exit_note_names_what_ended_the_shell(cmd):
     finally:
         shell.close()
     assert "`set -e`" in err and "`exec`" in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_shell_killed_by_a_signal_blames_no_command():
+    shell = ShellSession()
+    try:
+        _, _, err = shell.run("kill -9 $$", output=False)
+    finally:
+        shell.close()
+    assert "SIGKILL" in err and "`exec`" not in err
 
 
 @pytest.mark.slow

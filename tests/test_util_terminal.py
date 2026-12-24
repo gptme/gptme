@@ -281,6 +281,8 @@ def test_collapse_progress_keeps_a_message_between_repaints():
         "one\rtwo\rthree\rfour\rfive\rsix\rseven\n",  # CR-only file
         "x,y\r" + "".join(f"{i},{i * 2}\r" for i in range(50)),  # its number rows
         "Rebasing (1/2)\rRebasing (2/2)\rdone\n",  # a few repaints
+        "a,b\r" + "".join(f"{i},{i}%\r" for i in range(10)),  # percent column
+        "".join(f"12:00:{i:02} 12:01:{i:02}\r" for i in range(10)),  # two stamps
         "",
     ],
 )
@@ -288,6 +290,24 @@ def test_collapse_progress_leaves_other_carriage_returns(text):
     from gptme.util.terminal import collapse_progress
 
     assert collapse_progress(text) == text
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "{i:3}% [=====>      ] {i}K",  # wget
+        "{i}%[=====>      ]",  # wget, narrow
+        "Receiving objects: {i:3}% ({i}/100)",  # git --progress
+        "[=====>      ] {i}%",
+        "Working... ━━╸ {i}% 0:00:12",  # rich
+        "#####            {i}.0%",  # curl -#
+    ],
+)
+def test_collapse_progress_reads_common_bars(frame):
+    from gptme.util.terminal import collapse_progress
+
+    out = collapse_progress("".join(f"\r{frame.format(i=i)}" for i in range(10)))
+    assert out.startswith("[9 progress updates omitted]")
 
 
 def test_collapse_progress_reads_the_curl_meter():
