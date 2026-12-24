@@ -1,3 +1,4 @@
+import { ApiClientError, NO_PROVIDER_ERROR_DESCRIPTION } from '../api';
 import { getStepStartErrorMessage, toastStepStartError } from '../stepErrorHandling';
 
 describe('getStepStartErrorMessage', () => {
@@ -25,6 +26,21 @@ describe('toastStepStartError', () => {
       variant: 'destructive',
       title: 'Generation failed',
       description: 'rate limit exceeded',
+    });
+  });
+
+  it('names a provider refusal like the message it is kept on', () => {
+    const toast = jest.fn();
+
+    toastStepStartError(
+      toast,
+      new ApiClientError('No model specified and no default model set', 400)
+    );
+
+    expect(toast).toHaveBeenCalledWith({
+      variant: 'destructive',
+      title: 'Provider not configured',
+      description: NO_PROVIDER_ERROR_DESCRIPTION,
     });
   });
 });
