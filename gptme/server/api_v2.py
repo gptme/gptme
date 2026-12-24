@@ -4185,7 +4185,9 @@ def _probe_provider(provider_name: str) -> dict:
         ):
             # These support dynamic model listing via an HTTP call
             from ..llm import get_available_models  # fmt: skip
+            from ..llm.llm_openai import forget_catalog_failures  # fmt: skip
 
+            forget_catalog_failures()  # the user asked to try again now
             models = get_available_models(provider)
             if not models:
                 raise RuntimeError(f"No models returned from {provider_name}")

@@ -3440,6 +3440,17 @@ def _spec2tool(spec: ToolSpec, model: ModelMeta) -> ChatCompletionToolParam:
     raise ValueError("Provider doesn't support tools API")
 
 
+# ``lru_cache`` does not remember exceptions, and one run looks up model metadata
+# about a dozen times. Without this, each lookup waits for the same failure again.
+_CATALOG_RETRY_SECONDS = 60.0
+_catalog_failures: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+def forget_catalog_failures() -> None:
+    """Let the next model listing try the network again, whatever failed before."""
+    _catalog_failures.clear()
+
+
 @lru_cache(maxsize=1)
 def get_available_models(provider: Provider) -> list[ModelMeta]:
     """Get available models from a provider."""
@@ -3491,8 +3502,13 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         url = "https://openrouter.ai/api/v1/models"
         headers = {"Authorization": f"Bearer {api_key}"}
 
+    retry_after, failure = _catalog_failures.get((url, api_key), (0.0, ""))
+    if time.monotonic() < retry_after:
+        raise requests.RequestException(failure)
+
     try:
-        response = requests.get(url, headers=headers, timeout=30)
+        # Short connect timeout: an unreachable host should not stall listing.
+        response = requests.get(url, headers=headers, timeout=(3, 30))
         response.raise_for_status()
         data = response.json()
 
@@ -3504,6 +3520,10 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         ]
     except requests.RequestException as e:
         logger.error(f"Failed to retrieve models from {provider}: {e}")
+        _catalog_failures[url, api_key] = (
+            time.monotonic() + _CATALOG_RETRY_SECONDS,
+            str(e),
+        )
         raise
     except Exception as e:
         logger.error(f"Unexpected error retrieving models from {provider}: {e}")
