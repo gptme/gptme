@@ -719,6 +719,7 @@ def mcp_info(server_name: str):
                     client.close()
     elif server_name in (withheld := _withheld_servers(config)):
         _echo_withheld(withheld)
+        sys.exit(1)
     else:
         # Not found locally, search registries
         click.echo(f"Server '{server_name}' not configured locally.")

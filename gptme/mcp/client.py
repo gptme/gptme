@@ -1284,12 +1284,16 @@ class MCPClient:
             errlog = self._errlog = _open_stdio_server_errlog(server_name)
             # gptme starts its servers before the first prompt, so without this a
             # server that hangs looks like gptme hanging.
-            notice = self.loop.call_later(
-                MCP_SLOW_START_NOTICE_S,
-                logger.warning,
-                "Still waiting for MCP server %s to start (Ctrl+C to go on without it)",
-                server_name,
-            )
+            notice = None
+            # call_later raises on a closed loop; leave that to _run_async.
+            if not self.loop.is_closed():
+                notice = self.loop.call_later(
+                    MCP_SLOW_START_NOTICE_S,
+                    logger.warning,
+                    "Still waiting for MCP server %s to start "
+                    "(Ctrl+C to go on without it)",
+                    server_name,
+                )
             try:
                 tools, session = self._run_async(
                     self._setup_stdio_connection(params, errlog=errlog.writer)
@@ -1302,7 +1306,8 @@ class MCPClient:
                 logger.info(f"{server_name}: server stderr is in {errlog.path}")
                 raise
             finally:
-                notice.cancel()
+                if notice is not None:
+                    notice.cancel()
             # The server holds its own copy of the writer now; once it exits,
             # the pump sees EOF and stops.
             errlog.close_writer()

@@ -53,6 +53,13 @@ def test_hanging_server_is_named_while_waiting(monkeypatch, caplog):
     assert "Still waiting for MCP server sleepy to start" in caplog.text
 
 
+def test_connect_on_a_closed_client_still_says_not_connected():
+    client = _client("chatty", GREETING_SERVER)
+    client.loop.close()
+    with pytest.raises(mcp_client.MCPNotConnectedError):
+        client.connect("chatty")
+
+
 def test_greeting_on_stdout_is_one_warning(caplog):
     client = _client("chatty", GREETING_SERVER)
     try:
@@ -71,7 +78,7 @@ def test_greeting_on_stdout_is_one_warning(caplog):
 @pytest.mark.parametrize("project_enabled", [False, True])
 @pytest.mark.parametrize("globally_enabled", [False, True])
 @pytest.mark.parametrize(
-    ("command", "exit_code"), [("list", 0), ("test", 1), ("info", 0)]
+    ("command", "exit_code"), [("list", 0), ("test", 1), ("info", 1)]
 )
 def test_unapproved_project_server_is_not_called_missing(
     tmp_path, monkeypatch, project_enabled, globally_enabled, command, exit_code
