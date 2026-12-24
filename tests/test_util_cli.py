@@ -880,6 +880,28 @@ def test_tools_info():
     assert isinstance(data["is_mcp"], bool)
 
 
+def test_tools_commands_survive_a_broken_plugin(monkeypatch: pytest.MonkeyPatch):
+    """A plugin that crashes on load is reported, and the built-in tools still show."""
+
+    def boom() -> None:
+        print("plugin noise")
+        raise RuntimeError("plugin startup exploded")
+
+    monkeypatch.setattr("gptme.init._init_plugins", boom)
+    runner_cls: Any = CliRunner
+    try:
+        runner = runner_cls(mix_stderr=False)
+    except TypeError:  # click >= 8.2 always keeps them apart
+        runner = runner_cls()
+
+    for args in (["list", "--langtags"], ["info", "shell"]):
+        result = runner.invoke(main, ["tools", *args])
+        assert result.exit_code == 0, result.output
+        assert "shell" in result.stdout
+        assert "plugin noise" not in result.stdout
+        assert "plugin startup exploded" in result.stderr
+
+
 def test_tools_info_json_invalid_tool_stays_machine_readable():
     """tools info --json should return a JSON error payload for missing tools."""
     import json

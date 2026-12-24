@@ -1469,7 +1469,13 @@ def _init_tools_with_plugins() -> None:
     from ..init import _init_plugins  # fmt: skip
     from ..tools import init_tools  # fmt: skip
 
-    _init_plugins()
+    # A broken plugin must not take the built-in tools down with it, and what a
+    # plugin prints while loading must not mix with output that scripts parse.
+    try:
+        with redirect_stdout(sys.stderr):
+            _init_plugins()
+    except Exception as exc:
+        click.echo(f"Warning: could not load plugins: {exc}", err=True)
     init_tools()
 
 
