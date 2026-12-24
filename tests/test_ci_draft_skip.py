@@ -143,6 +143,27 @@ def test_build_yml_retriggers_when_draft_is_marked_ready() -> None:
     assert "types: [opened, synchronize, reopened, ready_for_review]" in text
 
 
+@pytest.mark.parametrize(
+    ("name", "job_id", "only_if"),
+    [
+        ("test.yml", "changes", DRAFT_GUARD[1:-1]),
+        ("benchmark.yml", "benchmark", DRAFT_GUARD[1:-1]),
+        ("docs.yml", "build", DRAFT_GUARD[1:-1]),
+        ("docs-linkcheck.yml", "linkcheck", DRAFT_GUARD[1:-1]),
+        (
+            "build.yml",
+            "changes",
+            "github.event_name == 'pull_request' && github.event.pull_request.draft == false",
+        ),
+    ],
+)
+def test_small_jobs_skip_drafts_too(name: str, job_id: str, only_if: str) -> None:
+    """A job of one minute waits as long for a runner as one of ten."""
+    text = (ROOT / ".github/workflows" / name).read_text()
+    assert _job_if(text, job_id) == only_if
+    assert "types: [opened, synchronize, reopened, ready_for_review]" in text
+
+
 def test_heavy_test_jobs_skip_draft_pull_requests() -> None:
     text = (ROOT / ".github/workflows/test.yml").read_text()
     for job_id in HEAVY_TEST_JOBS:

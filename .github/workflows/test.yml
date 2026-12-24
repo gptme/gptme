@@ -40,6 +40,8 @@ jobs:
     # required check for the merge queue (a failed changes job would otherwise
     # skip the test jobs, and skipped satisfies a required check).
     name: Test / detect changes
+    # On a draft every job below skips anyway.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
