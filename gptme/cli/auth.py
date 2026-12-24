@@ -441,10 +441,10 @@ def openai_subscription_login(no_browser: bool = False) -> "SubscriptionAuth":
     """Sign in to a ChatGPT subscription the way that works on this host.
 
     Headless/SSH hosts use device code login, falling back to the browser
-    login when the account doesn't have it enabled. Shared by
+    login when the server gives out no code. Shared by
     ``gptme-auth openai-subscription`` and first-run setup.
     """
-    from ..llm.llm_openai_subscription import DeviceAuthNotEnabled
+    from ..llm.llm_openai_subscription import DeviceCodeUnavailable
 
     if not no_browser and _is_headless():
         console.print(
@@ -452,9 +452,9 @@ def openai_subscription_login(no_browser: bool = False) -> "SubscriptionAuth":
         )
         try:
             return _openai_subscription_device_login(no_browser)
-        except DeviceAuthNotEnabled:
+        except DeviceCodeUnavailable as e:
             console.print(
-                "Device code login is not enabled for this account; "
+                f"Device code login is not available ({e}); "
                 "using the browser login instead.\n"
             )
     return _openai_subscription_browser_login(no_browser)

@@ -429,17 +429,19 @@ def oauth_authenticate(
         flush=True,
     )
     paste_stop = threading.Event()
+    paste_thread: threading.Thread | None = None
     if read_callback_url is not None:
         print(
             f"   If the browser ends on an unreachable {OAUTH_REDIRECT_URI}?... page,\n"
             "   copy that full URL from its address bar and paste it here:",
             flush=True,
         )
-        threading.Thread(
+        paste_thread = threading.Thread(
             target=_read_pasted_callback,
             args=(read_callback_url, state, paste_stop),
             daemon=True,
-        ).start()
+        )
+        paste_thread.start()
     # Monotonic deadline: wall-clock jumps must not extend or shrink the wait.
     # HTTPServer.timeout only bounds accept(); handler.timeout bounds reads on
     # an already-accepted socket so a stalled preconnect cannot hang the worker.
@@ -461,6 +463,9 @@ def oauth_authenticate(
             server.handle_request()
     finally:
         paste_stop.set()
+        if paste_thread is not None:
+            # Otherwise it can take the answer to setup's next question.
+            paste_thread.join(timeout=2)
         _OAuthCallbackHandler.timeout = None
         server.server_close()
 
@@ -520,8 +525,8 @@ def _exchange_code_for_tokens(
     return auth
 
 
-class DeviceAuthNotEnabled(ValueError):
-    """The server does not offer device code login for this account."""
+class DeviceCodeUnavailable(ValueError):
+    """The server gave out no device code, so use another login."""
 
 
 @dataclass
@@ -559,17 +564,17 @@ def request_device_code(timeout: float = 15) -> DeviceCode:
         timeout=timeout,
     )
     if resp.status_code == 404:
-        raise DeviceAuthNotEnabled(
-            "Device code login is not enabled for this account/server. "
-            "Use the browser login instead (gptme-auth openai-subscription --no-browser)."
-        )
+        raise DeviceCodeUnavailable("not enabled for this account")
     if not 200 <= resp.status_code < 300:
-        raise ValueError(f"Device code request failed with status {resp.status_code}")
-    data = resp.json()
+        raise DeviceCodeUnavailable(f"status {resp.status_code}")
+    try:
+        data = resp.json()
+    except ValueError as e:
+        raise DeviceCodeUnavailable("unexpected response") from e
     user_code = data.get("user_code") or data.get("usercode")
     device_auth_id = data.get("device_auth_id")
     if not user_code or not device_auth_id:
-        raise ValueError("Unexpected device code response (missing user code)")
+        raise DeviceCodeUnavailable("unexpected response")
     return DeviceCode(
         verification_url=DEVICE_AUTH_VERIFICATION_URL,
         user_code=user_code,
@@ -595,6 +600,8 @@ def poll_device_code(
     )
     if resp.status_code in (403, 404):
         return None  # authorization pending
+    if resp.status_code == 429 or resp.status_code >= 500:
+        return None  # server trouble; the code stays valid, so keep polling
     if not 200 <= resp.status_code < 300:
         raise ValueError(f"Device auth failed with status {resp.status_code}")
     data = resp.json()

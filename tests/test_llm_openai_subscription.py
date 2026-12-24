@@ -1612,6 +1612,54 @@ def test_oauth_authenticate_accepts_pasted_callback_url(monkeypatch):
     save.assert_called_once()
 
 
+def test_paste_reader_is_gone_when_the_browser_callback_ends_the_login(monkeypatch):
+    """A reader left behind would take the answer to setup's next question."""
+    import threading
+    import time
+    from urllib.parse import parse_qs, urlparse
+    from urllib.request import urlopen
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+    monkeypatch.setattr(llm_openai_subscription, "OAUTH_CALLBACK_PORT", free_port)
+    reading = threading.Event()
+    in_read = []
+
+    def read_line() -> str:
+        in_read.append(True)
+        reading.set()
+        time.sleep(0.3)
+        in_read.pop()
+        return ""
+
+    def on_url_ready(url: str) -> bool:
+        state = parse_qs(urlparse(url).query)["state"][0]
+
+        def callback():
+            reading.wait(5)
+            urlopen(
+                f"http://localhost:{free_port}/auth/callback?code=c0de&state={state}",
+                timeout=5,
+            ).read()
+
+        threading.Thread(target=callback, daemon=True).start()
+        return False
+
+    token_resp = MagicMock(status_code=200)
+    token_resp.json.return_value = {"access_token": "a.eyJzdWIiOiJ1In0.s"}
+    with (
+        patch(
+            "gptme.llm.llm_openai_subscription.requests.post", return_value=token_resp
+        ),
+        patch("gptme.llm.llm_openai_subscription._save_tokens"),
+    ):
+        llm_openai_subscription.oauth_authenticate(
+            timeout=5.0, on_url_ready=on_url_ready, read_callback_url=read_line
+        )
+    assert not in_read
+
+
 def test_pasted_callback_reader_stops_when_login_ends_elsewhere():
     """The paste thread must exit once the flow ends (callback, timeout, error)."""
     _reset_callback_state("s")

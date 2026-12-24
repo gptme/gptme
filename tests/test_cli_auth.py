@@ -416,23 +416,35 @@ def test_openai_device_auth_matches_codex_flow():
     assert saved.expires_at == 4102444800
 
 
-def test_openai_device_auth_not_enabled_falls_back_to_browser_login():
-    post, _ = _openai_device_server([], usercode_status=404)
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [(404, "not enabled"), (403, "status 403"), (429, "status 429"), (503, "503")],
+)
+def test_openai_device_auth_without_a_code_falls_back_to_browser_login(status, reason):
+    post, _ = _openai_device_server([], usercode_status=status)
     with patch("gptme.cli.auth._openai_subscription_browser_login") as browser_login:
         browser_login.return_value.account_id = "acct"
         result, _, _, save = _openai_login([], post, headless=True)
     assert result.exit_code == 0, (result.output, result.exception)
-    assert "not enabled" in result.output
+    assert reason in result.output
     browser_login.assert_called_once_with(False)
     save.assert_not_called()
 
 
 def test_openai_device_auth_unexpected_poll_status_fails():
-    post, _ = _openai_device_server([404, 500])
+    post, _ = _openai_device_server([404, 400])
     result, _, _, save = _openai_login([], post, headless=True)
     assert result.exit_code == 1
-    assert "status 500" in result.output
+    assert "status 400" in result.output
     save.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_openai_device_auth_keeps_polling_through_server_errors(status):
+    post, _ = _openai_device_server([status, 200])
+    result, _, _, save = _openai_login([], post, headless=True)
+    assert result.exit_code == 0, result.output
+    save.assert_called_once()
 
 
 def test_openai_device_auth_retries_network_blips():
