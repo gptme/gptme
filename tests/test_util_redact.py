@@ -288,3 +288,74 @@ def test_redaction_preserves_the_original_line_ending(line, expected, ending):
         redact_secrets_from_text(f"{line}{ending or chr(10)}plain\r\n")
         == f"{expected}{ending or chr(10)}plain\r\n"
     )
+
+
+def test_output_line_shortcut_matches_full_scan(monkeypatch):
+    """Skipping marker-free lines never changes what the output redactor does.
+
+    ``redact_secret_values_from_output`` returns ASCII lines that contain no
+    secret keyword, vendor prefix or ``://`` without running its per-line
+    regexes. A randomised corpus of secret, near-secret and plain fragments
+    must redact identically with that shortcut disabled.
+    """
+    import random
+
+    import gptme.util.redact as redact_module
+
+    jwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxIn0" + ".c2lnbmF0dXJlLXZhbHVl"
+    fragments = [
+        "API_KEY", "Api-Key", "x-auth-token", "PaSsWoRd", "passwd", "Credentials",
+        "github_token", "AuthKey", "access_key", "private-key", "SECRET",
+        # Non-ASCII characters that IGNORECASE folds onto ASCII letters.
+        "PAſſWORD", "\u212aEY", "tōken",
+        "=", ": ", '": "', "='", "' ", '"', ",", "{", "}", "(", "[", "&", "?", "#",
+        VENDOR_KEY, OPAQUE, jwt, "-" + jwt,
+        "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2", "GHP_" + "A1b2C3d4E5f6G7h8I9j0K1l2",
+        "AKIA" + "ABCDEFGHIJKLMNOP", "akia" + "abcdefghijklmnop",
+        "xoxb-" + "1234567890-abcdef", "glpat-" + "abcdefABCDEF123456",
+        "AIza" + "SyA1234567890abcdefghijklmnopqrstu", "ya29." + "a0AfH6SMBx1234567890ab",
+        "npm_" + "abcdefghijklmnopqrstuvwxyz0123", "dckr_pat_" + "abcdefABCDEF1234",
+        "sk_live_" + "abcdefABCDEF1234", "pk_test_" + "abcdefABCDEF1234",
+        "pplx-" + "abcdefABCDEF1234",
+        "https://", "http://user:" + URL_PASSWORD + "@host/x", "git@github.com:o/r",
+        "@", "://", "user", "host", "abc123", "4096", "max_tokens", "tokenizer",
+        "PASSED", "tests/test_x.py::test_y", "Compiling crate v0.1.0", "INFO", "é",
+        "Asia/Tokyo", "risk_level", "desk-top", "eyjafjallajokull", "",
+    ]  # fmt: skip
+    keywords = fragments[:14]
+    # Each keyword alone with an unprefixed value, so a keyword missing from
+    # the shortcut's marker list cannot hide behind another marker.
+    lines = [
+        f"{prefix}{keyword}{sep}{OPAQUE}{close}\n"
+        for keyword in keywords
+        for prefix in ("", "[debug] ", '{"')
+        for sep, close in (("=", ""), (": ", ""), ('": "', '"}'), ("='", "'"))
+    ]
+    rng = random.Random(20261224)
+    for _ in range(4000):
+        parts = rng.choices(fragments, k=rng.randint(1, 6))
+        joiner = rng.choice(["", " ", "", "  "])
+        lines.append(joiner.join(parts) + rng.choice(["\n", "\r\n", "\n", "\x0b", ""]))
+    corpus = "".join(lines)
+
+    shortcut = redact_secret_values_from_output(corpus, live_literals=[])
+    taken = sum(
+        not redact_module._output_line_may_change(line.rstrip("\r\n"))
+        for line in corpus.splitlines(keepends=True)
+    )
+    monkeypatch.setattr(redact_module, "_output_line_may_change", lambda _body: True)
+    full = redact_secret_values_from_output(corpus, live_literals=[])
+
+    assert shortcut == full
+    # The corpus exercises both paths: real redactions and skipped lines.
+    assert full[1] > 100
+    assert taken > 100
+
+
+def test_output_redactor_folds_non_ascii_keyword_case():
+    """A keyword spelled with U+017F (ſ) still names a secret assignment."""
+    redacted, count = redact_secret_values_from_output(
+        f"PAſſWORD={OPAQUE}\n", live_literals=[]
+    )
+    assert count == 1
+    assert OPAQUE not in redacted

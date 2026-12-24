@@ -3382,3 +3382,44 @@ def test_format_shell_output_plain_output_keeps_triple_fence():
         allowlisted=True,
     )
     assert "\n```stdout\na\nb\n```" in msg
+
+
+def test_shorten_stdout_encodes_large_output_once(
+    tmp_path, monkeypatch, real_tokenizer
+):
+    """The savings ledger reuses the truncation encode: same count, one pass.
+
+    ``_shorten_stdout`` used to encode a truncated output a second time (via
+    ``len_tokens``) just to record ``original_tokens``, doubling its cost on
+    multi-MiB build and test logs.
+    """
+    import gptme.util.tokens as tokens_module
+
+    stdout = "\n".join(f"build step {i}: compiled module_{i}.o" for i in range(4000))
+    expected = len(real_tokenizer.encode(stdout, disallowed_special=[]))
+    full_encodes = 0
+
+    class CountingTokenizer:
+        def encode(self, text, **kwargs):
+            nonlocal full_encodes
+            full_encodes += text == stdout
+            return real_tokenizer.encode(text, **kwargs)
+
+        def decode(self, tokens):
+            return real_tokenizer.decode(tokens)
+
+    counting = CountingTokenizer()
+    monkeypatch.setattr(shell_module, "get_tokenizer", lambda _model: counting)
+    monkeypatch.setattr(tokens_module, "get_tokenizer", lambda _model: counting)
+    monkeypatch.setattr(tokens_module, "_token_cache", {})
+
+    shortened = _shorten_stdout(
+        stdout, pre_tokens=200, post_tokens=200, logdir=tmp_path, cmd="make"
+    )
+
+    ledger = tmp_path / "context-savings.jsonl"
+    rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+    assert "output truncated" in shortened
+    assert full_encodes == 1
+    assert len(rows) == 1
+    assert rows[0]["original_tokens"] == expected
