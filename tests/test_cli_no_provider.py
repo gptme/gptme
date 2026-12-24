@@ -5,9 +5,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import click
 import pytest
+from click.testing import CliRunner
 
 import gptme.chat  # noqa: F401  # loaded so tests can patch it
+from gptme.cli.main import main
 
 
 def run_without_provider(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
@@ -139,25 +142,46 @@ def test_ctrl_d_at_setup_is_a_missing_provider(monkeypatch):
         init.init_model(interactive=True)
 
 
-def test_interrupted_setup_leaves_no_conversation(tmp_path, monkeypatch):
-    """Ctrl-C at the provider prompt, before anything was saved."""
-    from click.testing import CliRunner
-
-    from gptme.cli.main import main
-
-    logs = tmp_path / "logs"
-    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs))
-    interrupted: list[Path] = []
+@pytest.fixture
+def interrupted_setup(tmp_path, monkeypatch) -> list[Path]:
+    """Make setup end with Ctrl-C. Returns the logdirs it was started with."""
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    monkeypatch.chdir(tmp_path)
+    logdirs: list[Path] = []
 
     def chat(prompt_msgs, initial_msgs, logdir, *args, **kwargs):
-        interrupted.append(logdir)
+        logdirs.append(logdir)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(sys.modules["gptme.chat"], "chat", chat)
-    monkeypatch.chdir(tmp_path)
+    return logdirs
 
+
+def test_interrupted_setup_leaves_no_conversation(interrupted_setup):
+    """Ctrl-C at the provider prompt, before anything was saved."""
     result = CliRunner().invoke(main, ["--non-interactive", "hello"])
 
     assert result.exit_code == 1
-    assert interrupted, result.output
-    assert not interrupted[0].exists()
+    assert interrupted_setup, result.output
+    assert not interrupted_setup[0].exists()
+
+
+@pytest.mark.parametrize("picked_existing", [True, False])
+def test_interrupted_setup_keeps_a_picked_conversation(
+    interrupted_setup, tmp_path, monkeypatch, picked_existing
+):
+    """The menu also lists conversations whose file is empty. They are not ours to delete."""
+    picked = tmp_path / "logs" / "old"
+    picked.mkdir(parents=True)
+    (picked / "notes.txt").write_text("keep me")
+    if picked_existing:
+        (picked / "conversation.jsonl").touch()
+    monkeypatch.setattr("gptme.cli.main.pick_log", lambda: picked)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the menu off
+
+    with pytest.raises(click.Abort):
+        main.main(args=[], standalone_mode=False)
+
+    assert interrupted_setup == [picked]
+    assert picked.exists() is picked_existing

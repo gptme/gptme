@@ -1473,6 +1473,8 @@ def main(
         and sys.stdin.isatty()
     ):
         logdir = pick_log()
+        # the menu lists only conversations that have a file, even an empty one
+        logdir_preexisting = (logdir / "conversation.jsonl").exists()
     else:
         logdir_preexisting = ensure_new_conversation(get_logs_dir() / name, new=new)
         logdir = get_logdir(name)
@@ -1745,8 +1747,8 @@ def main(
         raise click.ClickException(str(e)) from e
     except KeyboardInterrupt:
         # e.g. Ctrl-C at the first-run setup prompt, before anything was saved
-        if name == "random" and not resume:
-            _cleanup_aborted_new_logdir(logdir, preexisting=False)
+        if name == "random":
+            _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting)
         raise
     except (RuntimeError, Exception) as e:
         _log_fatal_error(e, verbose=verbose)
@@ -1755,8 +1757,8 @@ def main(
 
         # A missing provider stops a new conversation before the prompt is
         # saved. Unless the caller named it, leave nothing behind.
-        if isinstance(e, NoProviderError) and name == "random" and not resume:
-            _cleanup_aborted_new_logdir(logdir, preexisting=False)
+        if isinstance(e, NoProviderError) and name == "random":
+            _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting)
         if not config.chat.interactive:
             error_class, exit_code = _classify_fatal_error(e)
             if not lock_error:
