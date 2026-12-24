@@ -1958,6 +1958,18 @@ class ShellSession:
             except ProcessLookupError:
                 pass
 
+    def restart_after_interrupt(self) -> None:
+        """Replace a shell that ``interrupt_list`` killed, within the same call.
+
+        Without this the next command restarts it, and the note about the lost
+        state lands on that unrelated command, which then reports as failed.
+        """
+        with self._lifecycle_lock:
+            if self._closed or self.process.poll() is None:
+                return
+            status = self.process.returncode
+        self._restart_after_death(status, "when the command was interrupted")
+
     def _abort_timed_out_list(self, protected: dict[int, int | None] | None) -> None:
         """Discard pending Bash control flow, keeping earlier jobs alive."""
         with self._lifecycle_lock:
@@ -2415,7 +2427,7 @@ class ShellSession:
         )
         if captured_bytes > max_output_bytes:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
-        interrupted = self._list_interrupted
+        interrupted = getattr(self, "_list_interrupted", False)
         self._restart_after_death(rc, "during this command")
         if not interrupted:
             stderr.append(
@@ -3683,10 +3695,12 @@ def execute_shell_impl(
                     shell.process.wait(timeout=2.0)
                 except subprocess.TimeoutExpired:
                     logger.warning("Shell did not exit after an interrupt")
+                returncode = shell.process.returncode
+                shell.restart_after_interrupt()
             else:
                 _terminate_interrupted_shell(shell)
+                returncode = shell.process.returncode
 
-            returncode = shell.process.returncode
             interrupted = True
             timed_out = False
             byte_cap_exceeded = False

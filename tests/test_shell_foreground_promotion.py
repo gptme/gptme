@@ -1,5 +1,6 @@
 """Foreground shell commands promote to conversation-owned jobs at a soft timeout."""
 
+import _thread
 import os
 import shlex
 import threading
@@ -280,6 +281,33 @@ def test_interrupt_without_promotion_does_not_run_rest_of_list(
     monkeypatch.undo()
     assert get_shell().run("printf ok", output=False)[:2] == (0, "ok")
     assert not shell._list_interrupted
+
+
+def test_interrupt_without_promotion_replaces_shell_in_the_same_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The restart note belongs to the interrupted call, not to the next command."""
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0")
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+
+    def interrupt_once_started() -> None:
+        while not (tmp_path / "started").exists():
+            time.sleep(0.02)
+        _thread.interrupt_main()  # what Ctrl+C does: raise in the calling thread
+
+    threading.Thread(target=interrupt_once_started, daemon=True).start()
+    messages = []
+    with pytest.raises(KeyboardInterrupt):
+        for message in execute_shell_impl(
+            "touch started; sleep 30; touch finished", logdir=None, timeout=60
+        ):
+            messages.append(message)  # noqa: PERF402
+
+    assert "the shell exited" in messages[-1].content
+    assert get_shell().run("printf ok", output=False)[:2] == (0, "ok")
+    assert shell.consume_restart_notice() is None
+    assert not (tmp_path / "finished").exists()
 
 
 def test_fast_command_is_not_promoted(
