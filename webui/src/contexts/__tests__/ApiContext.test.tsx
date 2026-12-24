@@ -238,6 +238,7 @@ describe('ApiProvider mobile auto-connect', () => {
     await waitFor(() => {
       expect(mockUpdateServer).toHaveBeenCalledWith('server-1', {
         baseUrl: 'http://127.0.0.1:5712',
+        sidecarManaged: true,
       });
     });
 
@@ -293,6 +294,76 @@ describe('ApiProvider mobile auto-connect', () => {
     });
   });
 
+  it('follows the sidecar to a new port when the last launch had to use another one', async () => {
+    // Last launch the default port was taken, so the app pointed this entry at 5703.
+    // This launch the sidecar got 5712, and the old URL must not be left behind.
+    const { serverRegistry$ } = jest.requireMock('@/stores/servers') as {
+      serverRegistry$: { set: (value: unknown) => void };
+    };
+    serverRegistry$.set({
+      activeServerId: 'server-1',
+      connectedServerIds: [],
+      servers: [
+        {
+          id: 'server-1',
+          name: 'Local',
+          baseUrl: 'http://127.0.0.1:5703',
+          authToken: 'previous-launch-token',
+          useAuthToken: true,
+          sidecarManaged: true,
+          createdAt: 0,
+          lastUsedAt: 0,
+        },
+      ],
+    });
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: true,
+      serverStatus: {
+        running: true,
+        port: 5712,
+        port_available: false,
+        manages_local_server: true,
+        existing_server_detected: false,
+        auth_token: 'sidecar-token',
+      },
+    });
+
+    renderProvider();
+
+    await waitFor(() => {
+      expect(mockUpdateServer).toHaveBeenCalledWith('server-1', {
+        baseUrl: 'http://127.0.0.1:5712',
+        sidecarManaged: true,
+        authToken: 'sidecar-token',
+        useAuthToken: true,
+      });
+    });
+  });
+
+  it('leaves a loopback server alone that the app did not point at its sidecar', async () => {
+    setActiveServerBaseUrl('http://127.0.0.1:5703');
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: true,
+      serverStatus: {
+        running: true,
+        port: 5712,
+        port_available: false,
+        manages_local_server: true,
+        existing_server_detected: false,
+        auth_token: 'sidecar-token',
+      },
+    });
+
+    renderProvider();
+
+    await waitFor(() => {
+      expect(mockCheckConnection).toHaveBeenCalled();
+    });
+    expect(mockUpdateServer).not.toHaveBeenCalled();
+  });
+
   it('connects with the Tauri-managed URL and token even before the sync effect settles', async () => {
     mockUseTauriServerStatus.mockReturnValue({
       isLoading: true,
@@ -323,6 +394,7 @@ describe('ApiProvider mobile auto-connect', () => {
 
     expect(mockUpdateServer).toHaveBeenCalledWith('server-1', {
       baseUrl: 'http://127.0.0.1:5712',
+      sidecarManaged: true,
       authToken: 'sidecar-token',
       useAuthToken: true,
     });

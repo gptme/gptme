@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 #[cfg(desktop)]
 use std::net::TcpListener;
 #[cfg(desktop)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 #[cfg(desktop)]
 use std::sync::{Arc, Mutex};
 
@@ -29,14 +29,27 @@ use lan_access::{disable_lan_access, enable_lan_access, get_lan_access_status, L
 const GPTME_SERVER_PORT: u16 = 5700;
 const SERVER_TOKEN_ENV: &str = "GPTME_SERVER_TOKEN";
 
-/// Returns the port gptme-server should bind to.
-/// Override at run time with `GPTME_SERVER_PORT=<port>` for development or
-/// testing in environments where the default port is already occupied.
-pub(crate) fn server_port() -> u16 {
+/// Port picked at startup when the configured one is held by something we
+/// cannot reuse (see `resolve_server_port`). 0 means "none chosen".
+static CHOSEN_SERVER_PORT: AtomicU16 = AtomicU16::new(0);
+
+/// The port from `GPTME_SERVER_PORT`, if it is set to a valid port.
+fn explicit_server_port() -> Option<u16> {
     std::env::var("GPTME_SERVER_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(GPTME_SERVER_PORT)
+}
+
+/// Returns the port gptme-server should bind to.
+/// Override at run time with `GPTME_SERVER_PORT=<port>` for development or
+/// testing in environments where the default port is already occupied. Without
+/// an override, this is 5700 unless startup found it taken by something else
+/// and chose a free port instead.
+pub(crate) fn server_port() -> u16 {
+    match CHOSEN_SERVER_PORT.load(Ordering::Relaxed) {
+        0 => explicit_server_port().unwrap_or(GPTME_SERVER_PORT),
+        port => port,
+    }
 }
 
 #[cfg(desktop)]
@@ -52,6 +65,40 @@ const LOCAL_SERVER_UNSUPPORTED: &str =
 #[cfg(desktop)]
 pub(crate) fn is_port_available(port: u16) -> bool {
     TcpListener::bind(format!("127.0.0.1:{}", port)).is_ok()
+}
+
+/// Ask the OS for a free loopback port.
+#[cfg(desktop)]
+fn free_local_port() -> Option<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0").ok()?;
+    listener.local_addr().ok().map(|addr| addr.port())
+}
+
+/// Decide which port the bundled server should use, given `preferred`.
+///
+/// The port is kept when it is free, or when a server we can use already answers
+/// there. When something else holds it (another user's gptme-server, which needs
+/// a token we do not have, or any other program), a free port is chosen, so the
+/// app works next to it. An explicit `GPTME_SERVER_PORT` is always kept, and a
+/// conflict there is reported as before.
+#[cfg(desktop)]
+async fn resolve_server_port(preferred: u16, explicit: bool) -> u16 {
+    if explicit || is_port_available(preferred) {
+        return preferred;
+    }
+    if matches!(probe_server(preferred).await, ServerProbe::Usable) {
+        return preferred;
+    }
+    match free_local_port() {
+        Some(port) => {
+            log::warn!(
+                "Port {preferred} is held by something this app cannot use; \
+                 starting gptme-server on port {port} instead"
+            );
+            port
+        }
+        None => preferred,
+    }
 }
 
 /// Returns the PID listening on `port` (LISTEN state), excluding our own.
@@ -951,6 +998,17 @@ pub fn run() {
 
             // LAN state must be managed on all platforms so commands can extract it
             // (even though enable_lan_access returns an error on non-desktop).
+            // Pick the port before anything reads it, so the web UI is told the
+            // right one. Blocks for at most the probe timeout, and only when the
+            // default port is taken.
+            #[cfg(desktop)]
+            {
+                let port = tauri::async_runtime::block_on(resolve_server_port(
+                    server_port(),
+                    explicit_server_port().is_some(),
+                ));
+                CHOSEN_SERVER_PORT.store(port, Ordering::Relaxed);
+            }
             app.manage(LanAccess::new(server_port()));
             #[cfg(not(desktop))]
             app.manage(ServerProcess);
@@ -1662,6 +1720,32 @@ mod tests {
         assert!(origins.contains(&"tauri://localhost"));
         assert!(origins.contains(&"http://tauri.localhost"));
         assert!(origins.contains(&"https://tauri.localhost"));
+    }
+
+    #[tokio::test]
+    #[cfg(desktop)]
+    async fn test_resolve_server_port_keeps_a_free_port() {
+        let port = free_local_port().unwrap();
+        assert_eq!(resolve_server_port(port, false).await, port);
+    }
+
+    #[tokio::test]
+    #[cfg(desktop)]
+    async fn test_resolve_server_port_moves_off_a_port_held_by_another_program() {
+        // A listener that accepts and never answers: not a usable gptme-server.
+        let holder = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = holder.local_addr().unwrap().port();
+        let chosen = resolve_server_port(taken, false).await;
+        assert_ne!(chosen, taken);
+        assert!(is_port_available(chosen));
+    }
+
+    #[tokio::test]
+    #[cfg(desktop)]
+    async fn test_resolve_server_port_keeps_an_explicit_port_even_when_taken() {
+        let holder = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = holder.local_addr().unwrap().port();
+        assert_eq!(resolve_server_port(taken, true).await, taken);
     }
 
     #[test]

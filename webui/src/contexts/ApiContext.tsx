@@ -125,10 +125,16 @@ function isDefaultLoopbackTarget(baseUrl: string): boolean {
 
 // The Tauri sidecar target: the default loopback URL (first launch), or the
 // sidecar URL a previous launch already synced into the registry. The token
-// rotates every launch, so both must receive the fresh sidecar token.
-function isTauriSidecarTarget(baseUrl: string, port: number): boolean {
+// rotates every launch, so both must receive the fresh sidecar token. When the
+// default port was taken, the sidecar runs on another one that changes between
+// launches, so an entry the app pointed at its sidecar (`sidecarManaged`) follows
+// it to whichever loopback port it has now.
+function isTauriSidecarTarget(baseUrl: string, port: number, sidecarManaged = false): boolean {
+  const trimmed = baseUrl.replace(/\/+$/, '');
   return (
-    isDefaultLoopbackTarget(baseUrl) || baseUrl.replace(/\/+$/, '') === `http://127.0.0.1:${port}`
+    isDefaultLoopbackTarget(baseUrl) ||
+    trimmed === `http://127.0.0.1:${port}` ||
+    (sidecarManaged && /^http:\/\/127\.0\.0\.1:\d+$/.test(trimmed))
   );
 }
 
@@ -251,12 +257,17 @@ export function ApiProvider({
           managesLocalServer &&
           tauriServerStatus &&
           !tauriServerStatus.existing_server_detected &&
-          isTauriSidecarTarget(activeServer.baseUrl, tauriServerStatus.port) &&
+          isTauriSidecarTarget(
+            activeServer.baseUrl,
+            tauriServerStatus.port,
+            activeServer.sidecarManaged
+          ) &&
           (config?.baseUrl === undefined ||
             isTauriSidecarTarget(config.baseUrl, tauriServerStatus.port))
         ) {
           if (config?.baseUrl === undefined) {
             updates.baseUrl = `http://127.0.0.1:${tauriServerStatus.port}`;
+            updates.sidecarManaged = true;
           }
           if (config?.authToken === undefined && tauriServerStatus.auth_token) {
             updates.authToken = tauriServerStatus.auth_token;
@@ -271,7 +282,11 @@ export function ApiProvider({
           managesLocalServer &&
           tauriServerStatus &&
           !tauriServerStatus.existing_server_detected &&
-          isTauriSidecarTarget(activeServer.baseUrl, tauriServerStatus.port) &&
+          isTauriSidecarTarget(
+            activeServer.baseUrl,
+            tauriServerStatus.port,
+            activeServer.sidecarManaged
+          ) &&
           config?.baseUrl !== undefined &&
           !isTauriSidecarTarget(config.baseUrl, tauriServerStatus.port) &&
           config.authToken === undefined &&
@@ -663,18 +678,30 @@ export function ApiProvider({
     isTauri &&
     tauriServerBaseUrl &&
     activeServer &&
-    isDefaultLoopbackTarget(connectionConfig.baseUrl) &&
+    isTauriSidecarTarget(
+      connectionConfig.baseUrl,
+      tauriServerStatus?.port ?? 0,
+      activeServer.sidecarManaged
+    ) &&
     connectionConfig.baseUrl.replace(/\/+$/, '') !== tauriServerBaseUrl
   );
 
   useEffect(() => {
     if (!activeServer || !tauriServerStatus || !tauriServerBaseUrl) return;
-    if (!isTauriSidecarTarget(connectionConfig.baseUrl, tauriServerStatus.port)) return;
+    if (
+      !isTauriSidecarTarget(
+        connectionConfig.baseUrl,
+        tauriServerStatus.port,
+        activeServer.sidecarManaged
+      )
+    )
+      return;
     if (!needsTauriServerUrlSync && !tauriServerStatus?.auth_token) return;
 
     const updates: Partial<ServerConfig> = {};
     if (needsTauriServerUrlSync) {
       updates.baseUrl = tauriServerBaseUrl;
+      updates.sidecarManaged = true;
     }
     if (tauriServerStatus?.auth_token) {
       // Only inject the sidecar token when Tauri manages the server.  If an
