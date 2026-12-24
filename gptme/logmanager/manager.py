@@ -129,6 +129,21 @@ _MESSAGE_FIELD_NAMES = frozenset(
 )
 
 
+def workspace_for_logdir(logdir: Path) -> Path:
+    """Workspace of the conversation in *logdir*, read without loading its log."""
+    ws = logdir / "workspace"
+    if ws.is_symlink() or ws.exists():
+        return ws.resolve()
+    # Fallback: if symlink creation failed (e.g. Windows without symlink privileges),
+    # retrieve the canonical workspace from the saved chat config.
+    try:
+        from ..config.chat import ChatConfig
+
+        return ChatConfig.from_logdir(logdir).workspace
+    except Exception:
+        return ws.resolve()
+
+
 def conversation_name_error(value: str) -> str | None:
     """Return a validation error for unsafe conversation names, if any."""
     return conversation_id_error(value)
@@ -1907,17 +1922,7 @@ class LogManager:
     @property
     def workspace(self) -> Path:
         """Path to workspace directory (resolves symlink if exists)."""
-        ws = self.logdir / "workspace"
-        if ws.is_symlink() or ws.exists():
-            return ws.resolve()
-        # Fallback: if symlink creation failed (e.g. Windows without symlink privileges),
-        # retrieve the canonical workspace from the saved chat config.
-        try:
-            from ..config.chat import ChatConfig
-
-            return ChatConfig.from_logdir(self.logdir).workspace
-        except Exception:
-            return ws.resolve()
+        return workspace_for_logdir(self.logdir)
 
     @property
     def log(self) -> Log:
