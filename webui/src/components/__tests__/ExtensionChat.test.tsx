@@ -1001,6 +1001,57 @@ describe('first use', () => {
     expect(await ask('third')).toBe('third');
   });
 
+  it('sends the open page once, when asked to, and hides it on reopening', async () => {
+    const page = {
+      title: 'Heron\nfacts',
+      url: 'http://x/a',
+      text: 'Herons\n\neat fish',
+      cut: true,
+    };
+    const sendMessage = jest.fn(async () => page);
+    Object.assign(chrome, { tabs: { query: async () => [{ id: 7 }], sendMessage } });
+    const { unmount } = render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    const ask = async (value: string) => {
+      fireEvent.change(screen.getByRole('textbox'), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await worker({ type: 'REPLY', content: 'ok' });
+      await worker({ type: 'STEP_COMPLETE' });
+      return portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content;
+    };
+    const add = () =>
+      act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add this page' })));
+
+    expect(await ask('hi')).toBe('hi');
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    await add();
+    expect(sendMessage).toHaveBeenCalledWith(7, { type: 'GET_PAGE' });
+    expect(screen.getByText(/^Page: Heron/)).toBeInTheDocument();
+    expect(screen.getByText('(only the beginning)')).toBeInTheDocument();
+    const content = await ask('what is it about?');
+    expect(content).toBe(
+      '[Page context]\nPage: Heron facts\nURL: http://x/a\nPage text (only the beginning):\n' +
+        '> Herons\n> \n> eat fish\n\nwhat is it about?'
+    );
+    expect(await ask('more')).toBe('more');
+
+    await add();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask without the page' }));
+    expect(await ask('without')).toBe('without');
+
+    sendMessage.mockRejectedValue(new Error('Receiving end does not exist'));
+    await add();
+    expect(screen.getByRole('alert')).toHaveTextContent("Can't read this page");
+    unmount();
+
+    answers.GET_SELECTION = { lastConversationId: 'c1' };
+    const log = [{ role: 'user', content }];
+    answers.LOAD_CONV = { ok: true, conversation: { id: 'c1', log } };
+    render(<ExtensionChat />);
+    expect(await screen.findByText('what is it about?')).toBeInTheDocument();
+  });
+
   it('reopens a conversation without its prompt and quoted selection', async () => {
     answers.GET_SELECTION = { lastConversationId: 'c1' };
     const log = [

@@ -1,7 +1,7 @@
 # gptme Chrome Extension
 
-Chat with your own gptme server in the browser's side panel, and ask about text
-you select on a page.
+Chat with your own gptme server in the browser's side panel, and ask about the open
+page or text you select on it.
 
 It works in Chrome and other Chromium browsers with a side panel. Firefox refuses
 it: it has neither the side panel API nor background service workers. The
@@ -36,22 +36,24 @@ token at each start; set the variable to keep one token.
 
 - Select text on a page. The panel shows it above the chat and sends it with your
   next question, once. The ✕ drops it.
-- Nothing else of the page is sent: not its text, title or address. Paste a link if
-  gptme should read the whole page.
+- **Add this page** reads the open page. Its title, address and text (up to 20,000
+  characters) go with your next question, once. Without the button, nothing but
+  selected text leaves the page.
 - A tool call waits for your **Run** or **Skip**.
 - Closing the panel doesn't stop an answer. Open it again to see the rest.
 
-Selecting text doesn't work on the browser's own pages, in the Chrome Web Store and
-in PDFs, because extensions can't read those. The chat still works there.
+Neither works on the browser's own pages, in the Chrome Web Store and in PDFs, because
+extensions can't read those. The chat still works there. Reload tabs that were open
+before you installed the extension.
 
 ## Permissions
 
-| Permission | Why |
-|---|---|
-| Read data on all websites (content script) | Sees the text you select. It goes to the panel, and to your server when you ask. |
-| `storage` | Keeps the server address and token. |
-| `sidePanel` | Opens the panel. |
-| `localhost` | Talks to the server. |
+| Permission                                 | Why                                                                                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| Read data on all websites (content script) | Sees the text you select, and reads the page when you press the button. It goes to the panel, and to your server when you ask. |
+| `storage`                                  | Keeps the server address and token.                                                                                            |
+| `sidePanel`                                | Opens the panel.                                                                                                               |
+| `localhost`                                | Talks to the server.                                                                                                           |
 
 ## Architecture
 

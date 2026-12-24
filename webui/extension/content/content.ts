@@ -1,4 +1,4 @@
-// content.ts — capture text selection and page context, relay to background
+// content.ts — relay the text selection to the background, and read the page when asked
 
 let lastSelection = '';
 let settle: ReturnType<typeof setTimeout>;
@@ -26,4 +26,19 @@ function relaySelection() {
 document.addEventListener('selectionchange', () => {
   clearTimeout(settle);
   settle = setTimeout(relaySelection, 150);
+});
+
+/** Longer pages are cut, to stay within a model's context. */
+const PAGE_LIMIT = 20_000;
+
+// Only the panel's "Add this page" button asks for this.
+chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sendResponse) => {
+  if (msg.type !== 'GET_PAGE') return;
+  const text = document.body?.innerText.trim() ?? '';
+  sendResponse({
+    title: document.title || location.href,
+    url: location.href,
+    text: text.slice(0, PAGE_LIMIT),
+    cut: text.length > PAGE_LIMIT,
+  });
 });

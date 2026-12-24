@@ -1,6 +1,7 @@
 // The extension's content script: which selections it offers to the side panel.
 
 const sendMessage = jest.fn(async (_msg: Record<string, unknown>) => {});
+const addListener = jest.fn();
 let selection = '';
 
 const select = async (...steps: string[]) => {
@@ -13,7 +14,7 @@ const select = async (...steps: string[]) => {
 const offered = () => sendMessage.mock.calls.map(([msg]) => msg.selection);
 
 beforeAll(async () => {
-  Object.assign(globalThis, { chrome: { runtime: { sendMessage } } });
+  Object.assign(globalThis, { chrome: { runtime: { sendMessage, onMessage: { addListener } } } });
   window.getSelection = () => ({ toString: () => selection }) as Selection;
   await import('../../../extension/content/content');
 });
@@ -26,4 +27,21 @@ it('offers a selection, withdraws it on deselect, and offers the same text again
   await select('herons');
   await select('', 'herons'); // a triple click on the same line
   expect(offered()).toEqual(['herons', '', 'herons', 'herons']);
+});
+
+it('reads the page only when asked, and says when it was cut', () => {
+  const [listener] = addListener.mock.calls[0];
+  // jsdom has no innerText.
+  Object.defineProperty(document.body, 'innerText', { value: ' ' + 'x'.repeat(20_001) });
+  document.title = 'Long';
+  const respond = jest.fn();
+  listener({ type: 'SELECTION_UPDATE' }, {}, respond);
+  expect(respond).not.toHaveBeenCalled();
+  listener({ type: 'GET_PAGE' }, {}, respond);
+  expect(respond).toHaveBeenCalledWith({
+    title: 'Long',
+    url: location.href,
+    text: 'x'.repeat(20_000),
+    cut: true,
+  });
 });
