@@ -9,6 +9,7 @@ field is additive and optional.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -39,8 +40,18 @@ class MemoryFrontmatterError(MemoryParseError):
 
 
 def slugify(name: str) -> str:
-    """Convert a name to a safe filename slug (``My Fact!`` → ``my-fact``)."""
-    slug = re.sub(r"[^a-z0-9]+", "-", name.lower().strip()).strip("-")
+    """Convert a name to a safe filename slug (``My Fact!`` → ``my-fact``).
+
+    Letters of every script are kept (``Kaffe på morgonen`` →
+    ``kaffe-på-morgonen``).
+    """
+    # Combining marks belong to their letter (Hindi, Thai), so keep them too.
+    slug = "-".join(
+        "".join(
+            c if unicodedata.category(c)[0] in "LNM" else " "
+            for c in unicodedata.normalize("NFC", name.lower())
+        ).split()
+    )
     return slug or "memory"
 
 
@@ -80,6 +91,25 @@ class MemoryEntry:
     @property
     def is_living(self) -> bool:
         return self.status == DEFAULT_STATUS
+
+    @property
+    def text(self) -> str:
+        """Description followed by body, without a repeated description."""
+        body = self.body.strip()
+        if self.description_in_body:
+            return body
+        return f"{self.description.strip()}\n\n{body}".strip()
+
+    @property
+    def description_in_body(self) -> bool:
+        return self.description_in(self.body)
+
+    def description_in(self, text: str) -> bool:
+        """Whether ``text`` says the description, as whole words."""
+        description = re.escape(" ".join(self.description.split()).casefold())
+        text = " ".join(text.split()).casefold()
+        # Whole words: "Use uv" is not in "Use uvloop".
+        return re.search(rf"(?<!\w){description}(?!\w)", text) is not None
 
     def index_line(self) -> str:
         return f"- [{self.index_title}]({self.filename}) — {self.description}"

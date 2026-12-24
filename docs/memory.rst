@@ -287,8 +287,9 @@ worktree's project ``memory/``. No automatic migration or merging is performed.
 Saving is not the same as startup delivery: gptme loads the layered indexes
 within its shared prompt budget, not every full entry. Claude Code's native
 auto-load covers its project CC index, not an arbitrary user root; configure
-the recall hook below to search the other layers. Codex requires explicit
-recall instructions or an exported index in ``AGENTS.md`` as described below.
+the recall hook below to search the other layers. Codex loads no index: give it
+the hook, recall instructions, or an exported index in ``AGENTS.md`` as
+described below.
 A policy-managed entry may remain recall-only until selected for the index.
 
 Persistent index selection and budget
@@ -392,6 +393,11 @@ With ``gptme-rag`` and its ``lexical`` extra installed, ``--backend auto`` uses
 its TF-IDF index. A minimal gptme installation falls back to a stdlib
 token-overlap scorer. Output always reports the backend that actually ran; use
 ``--backend tfidf`` when fallback would be unacceptable.
+
+The overlap scorer returns entries that share at least two words with the query,
+or one word when no entry shares two. A plural "s" makes no difference. With
+``--prompt``, as in a hook, two words are always required, so that a common word
+in a prompt does not inject a memory.
 
 Text search
 ~~~~~~~~~~~
@@ -590,7 +596,29 @@ second ``UserPromptSubmit`` hook next to ``memory recall``; with
 Codex / AGENTS.md integration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Codex has no hook mechanism, so memory access is driven by instructions in
+**Hook.** Codex runs the same hook as Claude Code: it sends the same JSON on
+stdin and reads the same ``additionalContext`` answer. ``gptme-util hooks
+install`` does not write Codex's configuration yet, so put this in
+``~/.codex/hooks.json``, then review and approve it with ``/hooks`` in Codex:
+
+.. code-block:: json
+
+   {
+     "hooks": {
+       "UserPromptSubmit": [
+         {
+           "hooks": [
+             {"type": "command", "command": "gptme-util hooks run", "timeout": 10}
+           ]
+         }
+       ]
+     }
+   }
+
+The hook delivers memories that have keywords (and lessons) when a prompt matches
+them. ``codex exec`` skips hooks you have not approved.
+
+**Instructions.** Everything else, saving included, is driven by instructions in
 ``AGENTS.md``. The gptme repository's own ``AGENTS.md`` already contains a
 ``## Memory`` section; copy or adapt it for any workspace that runs Codex
 sessions.
@@ -613,6 +641,16 @@ The two key patterns for Codex agents:
 
 Valid ``--type`` values match Claude Code's memory taxonomy: ``user``,
 ``feedback``, ``project``, ``reference``.
+
+Codex's sandbox lets commands write only inside the workspace, so this save fails
+with "Read-only file system" unless the project has a ``memory/`` directory. To
+save to the directory Claude Code reads, add the ``cc`` path that ``gptme-util
+memory roots`` prints to ``~/.codex/config.toml``, and create that directory:
+
+.. code-block:: toml
+
+   [sandbox_workspace_write]
+   writable_roots = ["~/.claude/projects/<workspace-hash>/memory"]
 
 The entry is written to project ``memory/`` when that directory exists,
 otherwise to ``~/.claude/projects/<workspace-hash>/memory/``. A registered

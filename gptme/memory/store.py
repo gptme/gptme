@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import sys
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -18,7 +19,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 from .policy import POLICY_FILENAME, IndexPolicy
-from .roots import MemoryRoot, default_write_root, resolve_roots
+from .roots import (
+    MemoryLookupError,
+    MemoryRoot,
+    default_write_root,
+    resolve_roots,
+)
 from .schema import (
     TYPE_ORDER,
     MemoryEntry,
@@ -157,6 +163,11 @@ try:
     _msvcrt: Any = importlib.import_module("msvcrt")
 except ImportError:  # pragma: no cover - POSIX
     _msvcrt = None
+
+
+def _fold(name: str) -> str:
+    """A name in comparison form: the same text in composed or decomposed spelling matches."""
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 @contextmanager
@@ -373,7 +384,9 @@ class MemoryStore:
             if r.scope == scope:
                 return r
         available = ", ".join(r.scope for r in self.roots) or "none"
-        raise KeyError(f"no memory root for scope {scope!r} (available: {available})")
+        raise MemoryLookupError(
+            f"no memory root for scope {scope!r} (available: {available})"
+        )
 
     def _entries_from_roots(
         self, roots: Iterable[MemoryRoot], *, deduplicate: bool = True
@@ -436,6 +449,11 @@ class MemoryStore:
         for e in self.entries(scope=scope):
             if e.name in wanted or e.path is not None and e.path.stem in wanted:
                 return e
+        # The name as typed: an older gptme kept only its ASCII letters.
+        typed = _fold(name.strip())
+        for e in self.entries(scope=scope):
+            if _fold(str(e.metadata.get("source_name") or "")) == typed != "":
+                return e
         return None
 
     # -- writes ------------------------------------------------------------
@@ -465,6 +483,10 @@ class MemoryStore:
         """
         requested_name = name.strip()
         slug = slugify(name)
+        if not any(c.isalnum() for c in name):
+            raise ValueError(
+                f"memory name {name!r} has no letters or digits; choose another name"
+            )
         if slug.upper().startswith("MEMORY"):
             raise ValueError(
                 f"memory name {name!r} is reserved for memory indexes; "
@@ -483,9 +505,8 @@ class MemoryStore:
                 # 2. the same original name (case-insensitively, so case-only updates work).
                 # Entries without a recorded source_name default to their canonical slug.
                 effective_source = str(existing_source or slug)
-                if (
-                    requested_name != slug
-                    and requested_name.casefold() != effective_source.casefold()
+                if requested_name != slug and _fold(requested_name) != _fold(
+                    effective_source
                 ):
                     raise ValueError(
                         f"memory slug {slug!r} already exists for {effective_source!r}; "
@@ -542,17 +563,21 @@ class MemoryStore:
             old = self.get(old_name, scope=root.scope)
             new = self.get(new_name, scope=root.scope)
             if old is None:
-                raise KeyError(f"no memory entry named {old_name!r} in {root.scope}")
+                raise MemoryLookupError(
+                    f"no memory entry named {old_name!r} in {root.scope}"
+                )
             if new is None:
-                raise KeyError(f"no memory entry named {new_name!r} in {root.scope}")
+                raise MemoryLookupError(
+                    f"no memory entry named {new_name!r} in {root.scope}"
+                )
             # Reject cross-root supersession: both entries must live in the locked root.
             assert old.path is not None and new.path is not None
             if old.path.parent != root.path:
-                raise KeyError(
+                raise MemoryLookupError(
                     f"entry {old_name!r} lives in {old.path.parent}, not the locked root {root.path}"
                 )
             if new.path.parent != root.path:
-                raise KeyError(
+                raise MemoryLookupError(
                     f"entry {new_name!r} lives in {new.path.parent}, not the locked root {root.path}"
                 )
             if old.path == new.path:
