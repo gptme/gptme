@@ -173,9 +173,12 @@ def test_kill_process_tree_runs_the_system_taskkill_not_one_from_the_cwd(
 
     monkeypatch.setenv("SystemRoot", r"C:\Windows")
     seen: list[list[str]] = []
-    monkeypatch.setattr(
-        win_pipe.subprocess, "run", lambda cmd, **kw: seen.append(cmd) or Mock()
-    )
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        return Mock()
+
+    monkeypatch.setattr(win_pipe.subprocess, "run", fake_run)
     process = Mock(pid=1234)
     process.poll.return_value = None
     win_pipe.kill_process_tree(process)
