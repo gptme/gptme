@@ -115,8 +115,9 @@ say "Detecting package manager..."
 if has uv; then
   INSTALLER="uv"
   ok "Found uv"
-elif has pipx && python3 -c 'import sys; sys.exit(sys.version_info < (3, 11, 5))' 2>/dev/null; then
-  # With an older Python, pipx would install an old gptme release without saying so.
+elif has pipx && python3 -c 'import sys; sys.exit(not ((3, 11, 5) <= sys.version_info[:3] < (3, 15)))' 2>/dev/null; then
+  # Same range as UV_PYTHON_RANGE. An older Python makes pipx install an old gptme
+  # release without saying so; 3.15 has no tree-sitter wheel.
   INSTALLER="pipx"
   ok "Found pipx"
 else
