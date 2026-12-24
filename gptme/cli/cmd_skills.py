@@ -389,7 +389,9 @@ def skills_init(path: str, name: str | None, description: str, author: str, tags
         click.echo(f"    2. Add supporting scripts/files to {target}/")
         click.echo(f"    3. Validate: gptme-util skills validate {arg}")
         if target.is_relative_to(get_skills_dir().resolve()):
-            click.echo("    4. It is already available in every project")
+            click.echo(
+                "    4. In your user skills directory, check: gptme-util skills list"
+            )
         else:
             click.echo(
                 f"    4. Use it in every project: gptme-util skills install {arg}"

@@ -537,7 +537,7 @@ def test_skills_init_next_steps(tmp_path, monkeypatch, in_user_dir):
 
     assert result.exit_code == 0, result.output
     if in_user_dir:
-        assert "already available in every project" in result.output
+        assert "gptme-util skills list" in result.output
         assert "skills install" not in result.output
     else:
         line = next(x for x in result.output.splitlines() if "skills install" in x)
