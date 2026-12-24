@@ -527,6 +527,7 @@ out of it.
 .. code-block:: console
 
    $ gptme-util hooks install --global
+   $ gptme-util hooks install --codex     # Codex: ~/.codex/hooks.json; then approve with /hooks
    $ gptme-util hooks status
 
 Do not add a ``memory match`` hook on top of it: both would inject the same
@@ -590,7 +591,8 @@ second ``UserPromptSubmit`` hook next to ``memory recall``; with
 Codex / AGENTS.md integration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Codex has no hook mechanism, so memory access is driven by instructions in
+``gptme-util hooks install --codex`` installs the same hooks for Codex; approve them
+with ``/hooks`` in Codex. Everything else, saving included, is driven by instructions in
 ``AGENTS.md``. The gptme repository's own ``AGENTS.md`` already contains a
 ``## Memory`` section; copy or adapt it for any workspace that runs Codex
 sessions.

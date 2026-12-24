@@ -242,6 +242,70 @@ def test_status_shows_installed(runner: CliRunner, workspace: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# --codex
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def codex_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    return home
+
+
+def test_codex_lifecycle_keeps_other_hooks(
+    runner: CliRunner, tmp_path: Path, codex_home: Path
+) -> None:
+    """Install, status and uninstall edit only gptme's entries in hooks.json."""
+    codex_home.mkdir()
+    hooks_file = codex_home / "hooks.json"
+    other = {"hooks": [{"type": "command", "command": "other_hook.py"}]}
+    hooks_file.write_text(json.dumps({"hooks": {"UserPromptSubmit": [other]}}))
+    # User-level, like --global: a directory without gptme.toml is fine.
+    where = ["--workspace", str(tmp_path)]
+
+    result = runner.invoke(main, ["hooks", "install", "--codex", *where])
+    assert result.exit_code == 0, result.output
+    assert "/hooks" in result.output  # Codex skips hooks that are not approved
+    cfg = json.loads(hooks_file.read_text())["hooks"]
+    assert cfg["UserPromptSubmit"][0] == other
+    assert _is_hook_installed(cfg, "UserPromptSubmit")
+    assert _is_hook_installed(cfg, "PreToolUse")
+    assert not (tmp_path / ".claude").exists()
+
+    result = runner.invoke(main, ["hooks", "status", *where])
+    codex_status = result.output.split("[codex]")[1]
+    assert str(hooks_file) in codex_status
+    assert codex_status.count("✅") == 2
+
+    result = runner.invoke(main, ["hooks", "uninstall", "--codex", *where])
+    assert result.exit_code == 0, result.output
+    cfg = json.loads(hooks_file.read_text())["hooks"]
+    assert cfg == {"UserPromptSubmit": [other], "PreToolUse": []}
+
+
+@pytest.mark.parametrize("command", ["install", "uninstall"])
+def test_codex_with_global_is_refused(
+    runner: CliRunner, codex_home: Path, command: str
+) -> None:
+    """Not silently one of the two."""
+    result = runner.invoke(main, ["hooks", command, "--codex", "--global"])
+    assert result.exit_code == 2
+    assert "one at a time" in result.output
+    assert not codex_home.exists()
+
+
+def test_codex_defaults_to_home(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    result = runner.invoke(main, ["hooks", "install", "--codex"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / ".codex" / "hooks.json").exists()
+
+
+# ---------------------------------------------------------------------------
 # hooks run
 # ---------------------------------------------------------------------------
 
