@@ -94,7 +94,8 @@ def test_main_forwarded_subcommand_help_still_works(locked_cwd: Path):
     from gptme.cli.main import main
 
     result = CliRunner().invoke(main, ["chats", "--help"])
-    assert "Cannot access the current directory" not in result.output
+    # The child's output bypasses CliRunner; its exit code is the signal.
+    assert result.exit_code == 0, result.output
 
 
 def test_util_help_still_works(locked_cwd: Path):
