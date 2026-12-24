@@ -200,7 +200,7 @@ def test_session_deletion_then_new_session_repairs_pending_approval(client):
 
 @pytest.mark.parametrize("earlier_run", [False, True])
 def test_result_names_a_restart_only_for_an_earlier_run(client, earlier_run):
-    """The model must not blame the user for a call that a restart cut off."""
+    """The model is told when the process that made an unanswered call is gone."""
     conversation_id, _, manager, request = _conversation(client)
     if earlier_run:
         old = replace(request, timestamp=datetime(2020, 1, 1, tzinfo=timezone.utc))
@@ -213,7 +213,7 @@ def test_result_names_a_restart_only_for_an_earlier_run(client, earlier_run):
     _assert_adjacent(sent[0], request)
     result = next(m for m in sent[0] if m.call_id == "call_b")
     assert ("gptme server restarted" in result.content) is earlier_run
-    assert ("did not interrupt" in result.content) is earlier_run
+    assert ("outcome is unknown" in result.content) is earlier_run
 
 
 @pytest.mark.parametrize("fails", [False, True])

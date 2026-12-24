@@ -741,17 +741,18 @@ def _interrupted_text(reply: Message) -> str:
     """Say what is known about a call that no live state can answer.
 
     A reply older than this process was run by one that is gone. Without that
-    fact the model tends to blame the user, or to run the call again.
+    fact the model tends to blame the user, or to run the call again. Why the
+    call was left unanswered is not recorded, so claim no more than that.
     """
     # astimezone() reads a naive timestamp as local time.
     if reply.timestamp.astimezone() >= _PROCESS_STARTED:
         return "Tool call interrupted before it returned a result."
     return (
         "Tool call interrupted before it returned a result: the process that "
-        "made it has ended (for example, the gptme server restarted). The user "
-        "did not interrupt it. It may have partly run, so check its effects "
-        "before running it again. Background jobs started before the restart "
-        "are gone."
+        "made it has ended (for example, the gptme server restarted), so the "
+        "outcome is unknown. It may have partly run; check its effects before "
+        "running it again. Background jobs started by that process are no "
+        "longer tracked and may or may not still be running."
     )
 
 
