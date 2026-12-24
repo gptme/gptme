@@ -1164,6 +1164,7 @@ def _tmux_block_reason(tool_use: "ToolUse") -> str | None:
 
     for verb, arguments in get_tmux_operations(tool_use) or []:
         directory: Path | None
+        cwd: Path | None = None
         if verb == "new-session":
             # new_session passes this workspace explicitly via tmux's -c option;
             # the server process cwd may belong to a different conversation.
@@ -1177,12 +1178,15 @@ def _tmux_block_reason(tool_use: "ToolUse") -> str | None:
         elif verb == "send-keys":
             parts = arguments.split(maxsplit=1)
             text = get_tmux_key_text(parts[1]) if len(parts) > 1 else ""
-            directory = get_tmux_pane_cwd(parts[0]) if parts else None
+            # The pane cwd is where the keys run, never the workspace: the agent
+            # can ``cd`` the pane, and the workspace exempts broad prefixes.
+            directory = None
+            cwd = get_tmux_pane_cwd(parts[0]) if parts else None
         else:
             continue
         # This is a snapshot, not shell emulation: a preceding cd or dynamic
         # shell code can still change how later input resolves paths.
-        reason = _shell_text_block_reason(text.strip(), f"tmux {verb}", directory)
+        reason = _shell_text_block_reason(text.strip(), f"tmux {verb}", directory, cwd)
         if reason:
             return reason
     return None

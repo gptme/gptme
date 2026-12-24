@@ -59,6 +59,42 @@ def test_hook_without_workspace_does_not_exempt_shell_cwd(
             var.reset(token)
 
 
+@pytest.mark.parametrize("session", [False, True])
+def test_tmux_pane_cwd_does_not_exempt_workspace_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: bool
+) -> None:
+    """tmux twin of the shell test above: the pane cwd is where keys run, not
+    the workspace, so ``cd`` in the pane cannot exempt a broad prefix."""
+    from gptme.tools import tmux
+    from gptme.util import workspace as ws
+
+    home = tmp_path / "home"
+    project = home / "proj"
+    project.mkdir(parents=True)
+    private = home / "private" / "token"
+    private.parent.mkdir()
+    private.write_text("synthetic\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    monkeypatch.setattr(secret_path, "_SECRET_ABS_PREFIXES", (str(home) + "/",))
+    monkeypatch.setattr(tmux, "get_tmux_pane_cwd", lambda _pane: home)
+    monkeypatch.chdir(project)
+    tokens: list[tuple[Any, Any]] = [
+        (ws._workspace_cwd, ws._workspace_cwd.set(str(project) if session else None)),
+        (ws._sandbox_root, ws._sandbox_root.set(str(project) if session else None)),
+        (ws._workspace_override, ws._workspace_override.set(None)),
+    ]
+    try:
+        use = ToolUse("tmux", [], f"send-keys 1 'cat {private}' Enter")
+        result = guardrail_hook(use)
+        assert result is not None
+        assert result.action.value == "skip"
+        assert "Secret path access blocked" in (result.message or "")
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+
+
 def _hook_in_shell(
     monkeypatch: pytest.MonkeyPatch, workspace: Path, shell_cwd: Path, command: str
 ) -> Any:
