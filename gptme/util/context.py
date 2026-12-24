@@ -1490,7 +1490,7 @@ def _resource_to_codeblock(
             continue
         try:
             p = urllib.parse.urlparse(word)
-            if p.scheme and p.netloc:
+            if p.scheme.lower() in ("http", "https") and p.netloc:
                 urls.append(word)
         except ValueError:
             pass
