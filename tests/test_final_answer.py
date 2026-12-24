@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from gptme.logmanager import LogManager
-from gptme.message import Message
+from gptme.message import Message, MessageMetadata
 from gptme.tools import init_tools
 from gptme.tools.complete import (
     _TASK_COMPLETE_MSG,
@@ -36,7 +36,12 @@ def run(monkeypatch, tmp_path):
         chat.interactive = interactive
         manager = manager or LogManager(logdir=tmp_path / "log", lock=False)
         for role, content in turns:
-            manager.append(Message(role, content, quiet=True))
+            # The harness marks its own reminders.
+            nudge = role == "user" and content.startswith("<system>")
+            metadata: MessageMetadata | None = (
+                {"harness_nudge": True} if nudge else None
+            )
+            manager.append(Message(role, content, quiet=True, metadata=metadata))
         try:
             list(complete_hook(manager.log.messages, tmp_path, manager=manager))
         except SessionCompleteException:
@@ -54,7 +59,7 @@ END = [("assistant", COMPLETE), ("system", _TASK_COMPLETE_MSG)]
 def test_silent_complete_is_asked_for_the_answer_once(run):
     manager, ended = run([ASK, *WORKED, *END])
     assert not ended
-    assert "written nothing to the user" in manager.log.messages[-1].content
+    assert "not written your result" in manager.log.messages[-1].content
 
     # The same call again (a retried request) gets the same reply, not a second one.
     _, ended = run([], manager)
@@ -62,6 +67,14 @@ def test_silent_complete_is_asked_for_the_answer_once(run):
     assert count_answer_pushbacks(manager.log.messages) == 1
 
     # A model that stays silent still gets to end.
+    _, ended = run(END, manager)
+    assert ended
+
+
+def test_silent_complete_without_any_work_is_asked_too(run):
+    """A question about an attached picture needs no tool, but it needs an answer."""
+    manager, ended = run([ASK, *END])
+    assert not ended
     _, ended = run(END, manager)
     assert ended
 
@@ -81,8 +94,12 @@ def test_answer_after_the_pushback_ends_the_run(run):
         [*WORKED, ("assistant", "You have to pay 1540.37."), *END],
         # The answer is a code block, which is no tool call.
         [*WORKED, ("assistant", f"```text\n1540.37\n```\n{COMPLETE}"), END[1]],
-        # Nothing was done, so there is nothing to report.
-        END,
+        # The answer, then the reminder to call complete.
+        [
+            ("assistant", "You have to pay 1540.37."),
+            ("user", "<system>No tool call detected in last message.</system>"),
+            *END,
+        ],
         [*WORKED, ("assistant", '@complete(call_2): {"result": "1540.37"}'), END[1]],
     ],
 )

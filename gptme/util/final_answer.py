@@ -14,8 +14,8 @@ if TYPE_CHECKING:
     from ..message import Message
 
 _INSTRUCTION = (
-    "<system>The session is not ending yet: you have written nothing to the user "
-    "since your last tool call, so they see no answer. Do not call a tool now. "
+    "<system>The session is not ending yet: you have not written your result to the "
+    "user, so they see no answer. Do not call a tool now. "
     "Write the result as plain text: answer what they asked, or say in a sentence "
     "or two what you did, which files hold it and what did not work.</system>"
 )
@@ -46,7 +46,7 @@ def _has_answer(episode: list[Message]) -> bool:
     """Whether the user was told something after the last working tool call.
 
     Text beside an earlier call ("Let me look at the files") announces work; it
-    is not the result. Without any working tool call there is nothing to report.
+    is not the result.
     """
     from ..tools.base import ToolUse
 
@@ -61,8 +61,8 @@ def _has_answer(episode: list[Message]) -> bool:
         if (completes or not works) and _prose(m.content):
             return True
         if works:
-            return False
-    return True
+            break
+    return False
 
 
 def _is_marker(m: Message) -> bool:
