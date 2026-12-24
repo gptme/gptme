@@ -22,6 +22,7 @@ import type {
 import type { ConversationSummary, Message, ToolUse } from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
+import { isTauriAndroid } from '@/utils/tauri';
 import { getTargetAddressSpace, isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
 import {
   displayNameFromId,
@@ -1432,6 +1433,14 @@ export class ApiClient {
       if (isAbort) {
         reason = 'timeout';
         message = 'Request timed out after 3s — server may be slow or unreachable';
+      } else if (error instanceof TypeError && isTauriAndroid() && url.startsWith('http:')) {
+        // The release APK sets usesCleartextTraffic=false: the request never leaves the phone.
+        reason = 'cors'; // retrying will not help
+        blocker = 'insecure_content';
+        message =
+          `The Android app only connects over https, so it cannot open ${this.baseUrl}. ` +
+          'Put the server behind an https address and start it with ' +
+          `--cors-origin='${window.location.origin}'.`;
       } else if (error instanceof TypeError && isLikelyInsecureContentBlock(url)) {
         reason = 'cors'; // retrying will not help
         blocker = 'insecure_content';
@@ -1442,8 +1451,8 @@ export class ApiClient {
       } else if (
         error instanceof TypeError &&
         error.message.includes('Failed to fetch') &&
-        isLikelyChromeCorsPna(url) &&
-        (await isLocalNetworkAccessGranted(url))
+        (isTauriAndroid() ||
+          (isLikelyChromeCorsPna(url) && (await isLocalNetworkAccessGranted(url))))
       ) {
         // Chrome is not blocking, so either nothing answers or it is CORS.
         if (await isAnswering(url)) {
