@@ -202,10 +202,21 @@ describe('backgroundStreams', () => {
       hide();
       leave.pop();
     }
-    makeRoomForStream();
+    makeRoomForStream('next');
     expect(closeEventStream.mock.calls).toEqual([['old']]);
     expect(connected('shown')).toBe(true);
     expect(connected('new')).toBe(true);
+  });
+
+  it('does not count a chat twice whose stream is replaced', () => {
+    for (const id of ['old', 'new', 'shown']) {
+      const hide = show(id);
+      if (id === 'shown') continue;
+      hide();
+      leave.pop();
+    }
+    makeRoomForStream('shown');
+    expect(closeEventStream).not.toHaveBeenCalled();
   });
 
   it('does not count closing a disconnected chat as making room', () => {
@@ -217,7 +228,7 @@ describe('backgroundStreams', () => {
       leave.pop();
     }
     setConnectionStatus('dropped', 'disconnected');
-    makeRoomForStream();
+    makeRoomForStream('next');
     expect(closeEventStream.mock.calls).toEqual([['old']]);
   });
 });

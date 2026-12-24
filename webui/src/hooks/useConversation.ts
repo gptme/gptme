@@ -373,7 +373,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         // reconnect the old owner's stream after the ownership reset closed it.
         if (cancelled) return;
 
-        makeRoomForStream();
+        makeRoomForStream(conversationId);
 
         // The first handshake follows the load above; later ones are reconnects
         // (the callbacks survive api.ts retries) and must re-sync the log.

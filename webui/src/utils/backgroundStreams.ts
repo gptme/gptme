@@ -163,10 +163,12 @@ export function showOnScreen(id: string, client: StreamClient): () => void {
   };
 }
 
-/** Before a chat opens its stream: close the oldest background ones over the limit. */
-export function makeRoomForStream() {
+/** Before chat `opening` opens its stream: close the oldest background ones over the limit. */
+export function makeRoomForStream(opening: string) {
   const isConnected = (id: string) => !!conversations$.get(id)?.peek()?.isConnected;
-  const connected = [...conversations$.peek().keys()].filter(isConnected).length;
+  // It may still count as connected, when a new client replaces its stream.
+  const others = [...conversations$.peek().keys()].filter((id) => id !== opening);
+  const connected = others.filter(isConnected).length;
   const excess = connected - MAX_CONNECTED + 1;
   if (excess <= 0) return;
   const background = [...chats].filter(([id, chat]) => chat.panes === 0 && isConnected(id));
