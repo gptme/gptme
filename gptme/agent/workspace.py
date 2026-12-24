@@ -178,6 +178,7 @@ def create_workspace_from_template(
     temp_dir.mkdir(parents=True, exist_ok=True)
 
     _success = False
+    writes_path = False
     try:
         # Clone template repository
         clone_cmd = [GIT_CMD, "clone"]
@@ -205,6 +206,12 @@ def create_workspace_from_template(
             raise WorkspaceError(
                 f"Failed to update submodules: {result.stderr.decode()}"
             )
+
+        # The clone can take minutes, and somebody else may have created the
+        # destination meanwhile. Theirs is not ours to write to or clean up.
+        if path.exists():
+            raise WorkspaceError(f"Destination path already exists: {path}")
+        writes_path = True
 
         # Run the allowlisted template fork script if provided
         if fork_script:
@@ -250,7 +257,7 @@ def create_workspace_from_template(
             # The fork script copies out of the clone, so the clone is left over
             # after a successful run too.
             shutil.rmtree(temp_dir, ignore_errors=True)
-        if not _success and path.exists():
+        if writes_path and not _success and path.exists():
             # If a step failed after something was written to the destination,
             # clean up the partially-created workspace so callers can retry
             # without hitting "Destination path already exists".

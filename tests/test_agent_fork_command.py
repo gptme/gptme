@@ -8,6 +8,7 @@ run, as argv [script, dest_path, agent_name].
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -118,6 +119,34 @@ def test_create_workspace_runs_default_fork_script_as_argv(tmp_path: Path):
     assert argv[2] == "test-agent"
 
 
+@pytest.mark.parametrize("fork_command", [DEFAULT_FORK_SCRIPT, None])
+def test_create_workspace_keeps_a_destination_made_during_the_clone(
+    tmp_path: Path, fork_command: str | None
+):
+    """Another create for the same path can finish while this one still clones."""
+    dest = tmp_path / "new-agent"
+
+    def fake_run(cmd, **kwargs):
+        if cmd[1] == "clone":
+            script = Path(cmd[-1]) / "scripts" / "fork.sh"
+            script.parent.mkdir(parents=True)
+            script.touch()
+            dest.mkdir()
+            (dest / "NAME").write_text("theirs")
+        failed = str(cmd[0]).endswith("fork.sh")
+        return subprocess.CompletedProcess(cmd, int(failed), b"", b"")
+
+    with (
+        patch("gptme.agent.workspace.subprocess.run", side_effect=fake_run),
+        pytest.raises(WorkspaceError, match="Destination path already exists"),
+    ):
+        create_workspace_from_template(dest, "test-agent", fork_command=fork_command)
+
+    assert [p.name for p in dest.iterdir()] == ["NAME"]
+    assert (dest / "NAME").read_text() == "theirs"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a #!/bin/sh script")
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_create_workspace_leaves_no_clone_behind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
@@ -132,7 +161,12 @@ def test_create_workspace_leaves_no_clone_behind(
     script.chmod(0o755)
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
     git += ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"]
-    for args in (["init", "-q", "-b", "master"], ["add", "."], ["commit", "-qm", "t"]):
+    for args in (
+        ["init", "-q"],
+        ["checkout", "-q", "-B", "master"],
+        ["add", "."],
+        ["commit", "-qm", "t"],
+    ):
         subprocess.run([*git, *args], cwd=template, check=True)
 
     temp_root = tmp_path / "tmp"
