@@ -80,7 +80,8 @@ def test_log_fatal_error_names_the_last_gptme_frame(caplog):
     from gptme.cli.fatal_error import _log_fatal_error
 
     # Raise from a frame whose file lives in the gptme package, as a real fatal error would.
-    gptme_file = Path(gptme.__file__).parent / "cli" / "frame_under_test.py"
+    # It must be a file that exists, or `coverage xml` fails with "No source for code".
+    gptme_file = Path(gptme.__file__)
     try:
         exec(compile("raise RuntimeError('boom')", str(gptme_file), "exec"))
     except RuntimeError as e:
