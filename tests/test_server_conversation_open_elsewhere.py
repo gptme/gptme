@@ -265,6 +265,33 @@ def test_step_dispatch_is_refused_when_a_terminal_opens_after_admission(
     assert session._writer_workers == 0
 
 
+def test_refused_rerun_leaves_no_tools_waiting(
+    client, conversation, monkeypatch
+) -> None:
+    """The terminal wins the lock after admission: the batch is taken back."""
+    url, logdir, session_id = conversation
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setitem(client.application.config, "PROPAGATE_EXCEPTIONS", False)
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    session.auto_confirm_count = 1
+    body = {"session_id": session_id}
+    with (
+        other_process(logdir),
+        patch("gptme.server.api_v2_common.held_by_another_process", return_value=False),
+    ):
+        assert client.post(f"{url}/rerun", json=body).status_code == 500
+    assert not session.pending_tools
+    assert not session.generating
+    assert session.auto_confirm_count == 1
+
+    # The terminal is closed: the same request goes through.
+    with patch("gptme.server.api_v2_sessions.start_tool_execution") as execute:
+        response = client.post(f"{url}/rerun", json=body)
+    assert response.status_code == 200, response.get_json()
+    execute.assert_called_once()
+
+
 def test_unlocking_at_exit_does_not_keep_managers_alive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -3863,6 +3863,17 @@ def start_tool_execution(
                 if session.step_seq == my_seq:
                     session.generating = False
                     session.generating_since = None
+            # A rerun. No worker will run its batch, so take it back: left
+            # queued, it would refuse every later /step and /rerun.
+            with SessionManager.conversation_lock(conversation_id):
+                for queued_id, tool in list(session.pending_tools.items()):
+                    if tool.step_seq == my_seq:
+                        del session.pending_tools[queued_id]
+                        if tool.approval_source == SOURCE_TURN:
+                            session.auto_confirm_count += 1
+            from .api_v2_sessions import _publish_tool_state  # fmt: skip
+
+            _publish_tool_state(conversation_id)
         raise
     return thread
 
