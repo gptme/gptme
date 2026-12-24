@@ -379,7 +379,73 @@ describe('ApiProvider mobile auto-connect', () => {
     await waitFor(() => {
       expect(mockSetActiveServer).toHaveBeenCalledWith('server-2');
     });
-    expect(mockUpdateServer).not.toHaveBeenCalledWith('server-1', expect.anything());
+    expect(mockConnectServer).toHaveBeenCalledWith('server-2');
+    expect(mockUpdateServer).toHaveBeenCalledWith('server-1', { sidecarManaged: false });
+    expect(mockUpdateServer).toHaveBeenCalledWith('server-2', { sidecarManaged: true });
+    expect(mockUpdateServer).not.toHaveBeenCalledWith(
+      'server-1',
+      expect.objectContaining({ baseUrl: expect.anything() })
+    );
+  });
+
+  it('switches to its sidecar entry with the port and token of this launch', async () => {
+    // `switchServer` hands `connect` the stored values from the last launch.
+    const { serverRegistry$ } = jest.requireMock('@/stores/servers') as {
+      serverRegistry$: { set: (value: unknown) => void };
+    };
+    const entry = { createdAt: 0, lastUsedAt: 0, useAuthToken: true };
+    serverRegistry$.set({
+      activeServerId: 'server-2',
+      connectedServerIds: ['server-2'],
+      servers: [
+        {
+          ...entry,
+          id: 'server-1',
+          name: 'Local',
+          baseUrl: 'http://127.0.0.1:5703',
+          authToken: 'previous-launch-token',
+          sidecarManaged: true,
+        },
+        {
+          ...entry,
+          id: 'server-2',
+          name: 'Remote',
+          baseUrl: 'https://bob.example.com',
+          authToken: 'remote-token',
+        },
+      ],
+    });
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: true,
+      managesLocalServer: true,
+      serverStatus: {
+        running: true,
+        port: 5712,
+        port_available: false,
+        manages_local_server: true,
+        existing_server_detected: false,
+        auth_token: 'sidecar-token',
+      },
+    });
+
+    let switchFromProbe!: (serverId: string) => Promise<void>;
+    function SwitchProbe() {
+      switchFromProbe = useApi().switchServer;
+      return null;
+    }
+    render(
+      <ApiProvider queryClient={new QueryClient()}>
+        <SwitchProbe />
+      </ApiProvider>
+    );
+
+    await switchFromProbe('server-1');
+
+    expect(mockGetClientForServerConfig).toHaveBeenCalledWith('server-1', {
+      baseUrl: 'http://127.0.0.1:5712',
+      authToken: 'sidecar-token',
+      useAuthToken: true,
+    });
   });
 
   it('leaves a loopback server alone that the app did not point at its sidecar', async () => {

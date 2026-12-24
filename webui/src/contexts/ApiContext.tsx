@@ -239,6 +239,16 @@ export function ApiProvider({
         : activeServerRef.current;
       let client: IApiClient;
       if (activeServer) {
+        // `switchServer` passes the entry's stored URL and token back in. For the
+        // app's own sidecar both may date from an earlier launch, so they are not
+        // a choice by the caller and must not win over the running sidecar.
+        const passedStoredSidecarValues =
+          Boolean(activeServer.sidecarManaged) &&
+          config?.baseUrl === activeServer.baseUrl &&
+          config?.authToken === activeServer.authToken;
+        const callerBaseUrl = passedStoredSidecarValues ? undefined : config?.baseUrl;
+        const callerAuthToken = passedStoredSidecarValues ? undefined : config?.authToken;
+
         const updates: Partial<ServerConfig> = {
           ...(config?.baseUrl !== undefined && { baseUrl: config.baseUrl }),
           ...(config?.authToken !== undefined && { authToken: config.authToken }),
@@ -262,14 +272,14 @@ export function ApiProvider({
             tauriServerStatus.port,
             activeServer.sidecarManaged
           ) &&
-          (config?.baseUrl === undefined ||
-            isTauriSidecarTarget(config.baseUrl, tauriServerStatus.port))
+          (callerBaseUrl === undefined ||
+            isTauriSidecarTarget(callerBaseUrl, tauriServerStatus.port))
         ) {
-          if (config?.baseUrl === undefined) {
+          if (callerBaseUrl === undefined) {
             updates.baseUrl = `http://127.0.0.1:${tauriServerStatus.port}`;
             updates.sidecarManaged = true;
           }
-          if (config?.authToken === undefined && tauriServerStatus.auth_token) {
+          if (callerAuthToken === undefined && tauriServerStatus.auth_token) {
             updates.authToken = tauriServerStatus.auth_token;
             updates.useAuthToken = true;
           }
@@ -287,9 +297,9 @@ export function ApiProvider({
             tauriServerStatus.port,
             activeServer.sidecarManaged
           ) &&
-          config?.baseUrl !== undefined &&
-          !isTauriSidecarTarget(config.baseUrl, tauriServerStatus.port) &&
-          config.authToken === undefined &&
+          callerBaseUrl !== undefined &&
+          !isTauriSidecarTarget(callerBaseUrl, tauriServerStatus.port) &&
+          callerAuthToken === undefined &&
           activeServer.authToken
         ) {
           updates.authToken = null;
@@ -705,6 +715,11 @@ export function ApiProvider({
         (s) => s.id !== activeServer.id && s.baseUrl.replace(/\/+$/, '') === tauriServerBaseUrl
       );
       if (sameUrl) {
+        // That entry is the sidecar now, so it takes over following its port. The
+        // old one stops, or it would hand the selection back here every time.
+        updateServer(activeServer.id, { sidecarManaged: false });
+        updateServer(sameUrl.id, { sidecarManaged: true });
+        connectServer(sameUrl.id);
         setActiveServer(sameUrl.id);
         return;
       }
