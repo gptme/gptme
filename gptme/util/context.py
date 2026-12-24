@@ -402,7 +402,8 @@ def embed_attached_file_content(
     content. It runs in prepare_messages() before messages reach LLM providers.
     Text files are embedded as codeblocks and removed from msg.files.
     Non-text files (images, binaries) remain in msg.files for provider-specific
-    handling in _process_file().
+    handling in _process_file(). Non-regular files (FIFOs, devices, directories)
+    are replaced by a placeholder codeblock and never stay in msg.files.
 
     If the message has file_hashes, attempts to read from content-addressed
     storage first (preserving the file version at message creation time).
@@ -420,7 +421,6 @@ def embed_attached_file_content(
     # Keyed by the original path: with the cwd inside a workspace subdirectory two
     # different files can share one display label.
     files_text: dict[Path, str] = {}
-    non_regular: set[Path] = set()
 
     # Get logdir for content-addressed storage lookup
     manager = LogManager.get_current_log()
@@ -466,9 +466,12 @@ def embed_attached_file_content(
             except OSError:  # missing, or a symlink loop
                 file_stat = None
             if file_stat is not None and not stat.S_ISREG(file_stat.st_mode):
-                # Non-regular file (FIFO, socket, device, directory): skip, and
-                # keep it out of msg.files so a provider reader never blocks on it
-                non_regular.add(orig_f)
+                # Non-regular file (FIFO, socket, device, directory): never leave
+                # it in msg.files (a provider reader would block on it), but say
+                # so, so the model knows the attachment was referenced.
+                files_text[orig_f] = md_codeblock(
+                    f, "<not a regular file, contents not read>"
+                )
                 continue
             if not check_modified or (
                 file_stat and file_stat.st_mtime <= datetime.timestamp(msg.timestamp)
@@ -495,7 +498,7 @@ def embed_attached_file_content(
         files=[
             read_paths[orig_f]
             for orig_f, _ in files_with_originals
-            if orig_f not in files_text and orig_f not in non_regular
+            if orig_f not in files_text
         ],
     )
 

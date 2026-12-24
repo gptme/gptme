@@ -129,6 +129,18 @@ class TestNonRegularFileGuard:
         assert "<file was modified after message>" not in result.content
         # Provider readers call read_bytes(); a FIFO left in files would stall them
         assert fifo not in result.files
+        assert "<not a regular file, contents not read>" in result.content
+
+    def test_embed_leaves_placeholder_for_directory(self, tmp_path: Path):
+        d = tmp_path / "somedir"
+        d.mkdir()
+        for check_modified in (False, True):
+            msg = Message("user", "see dir", files=[d])
+            result = embed_attached_file_content(
+                msg, workspace=tmp_path, check_modified=check_modified
+            )
+            assert d not in result.files
+            assert "<not a regular file, contents not read>" in result.content
 
 
 class TestSymlinkLoopAndMentionedFiles:
