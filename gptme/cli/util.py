@@ -12,6 +12,7 @@ Command groups are split into separate modules for maintainability:
 - cmd_skills.py: Skills and lessons (list, show, search, install, validate, etc.)
 - cmd_snapshot.py: Workspace snapshot management (list snapshots outside a session)
 - cmd_sound.py: Play notification sounds (e.g. the ding from Claude Code hooks)
+- cmd_trust.py: Approvals of project gptme.toml files (list, revoke)
 
 Inline command groups (smaller, live in this file):
 - context: RAG index/retrieve plus workspace/git/journal context generation
@@ -78,6 +79,7 @@ _LAZY_COMMANDS: dict[str, tuple[str, str]] = {
     "stats": (".cmd_stats", "stats"),
     "status": (".cmd_status", "status"),
     "dataset": (".cmd_dataset", "dataset"),
+    "trust": (".cmd_trust", "trust"),
 }
 
 # Short help for lazy commands, so --help and shell completion do not import every
@@ -104,6 +106,7 @@ _LAZY_HELP: dict[str, str] = {
     "sound": "Play gptme notification sounds from other harnesses' hooks.",
     "stats": "Show global LLM usage and cost statistics across all conversation logs.",
     "status": "Generate a portable operator handoff / session-status document.",
+    "trust": "Show and take back approvals of project gptme.toml files.",
 }
 
 # Inline groups defined via @main.group() in this file

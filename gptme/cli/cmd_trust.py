@@ -1,0 +1,50 @@
+"""List the projects whose ``gptme.toml`` was approved, and take an approval back."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import click
+
+from ..util import path_with_tilde
+
+
+@click.group()
+def trust() -> None:
+    """Show and take back approvals of project gptme.toml files."""
+
+
+@trust.command("list")
+def trust_list() -> None:
+    """List the directories with an approval."""
+    from ..config.trust import approved_workspaces, sanitize_for_prompt
+
+    workspaces = approved_workspaces()
+    if not workspaces:
+        click.echo("No approved projects")
+        return
+    for workspace in workspaces:
+        click.echo(sanitize_for_prompt(str(path_with_tilde(Path(workspace)))))
+
+
+@trust.command("revoke")
+@click.argument("directory", type=click.Path(path_type=Path), default=".")
+def trust_revoke(directory: Path) -> None:
+    """Take back every approval for DIRECTORY (default: the current one).
+
+    gptme asks again the next time you start it there. Sessions that are already
+    running keep the MCP servers they started.
+    """
+    from ..config.trust import revoke_approvals, sanitize_for_prompt
+
+    shown = sanitize_for_prompt(str(path_with_tilde(directory.resolve())))
+    revoked, saved = revoke_approvals(directory)
+    if not revoked:
+        click.echo(f"Nothing is approved for {shown}")
+        click.echo("See `gptme-util trust list` for the directories with an approval")
+        sys.exit(1)
+    if not saved:
+        click.echo(f"❌ Could not save this; {shown} may still be approved", err=True)
+        sys.exit(1)
+    click.echo(f"✅ {shown} is no longer approved; gptme will ask again")
