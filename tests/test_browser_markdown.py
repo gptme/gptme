@@ -35,6 +35,21 @@ def test_code_that_contains_a_fence_gets_a_longer_one():
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "language"),
+    [
+        ("c++", "c++"),
+        ("c#", "c#"),
+        ("objective-c", "objective-c"),
+        ("`", ""),
+        ("a`b", ""),
+    ],
+)
+def test_only_a_plain_language_name_goes_on_the_fence(name, language):
+    html = f'<pre class="language-{name}">x</pre><p>after</p>'
+    assert html_to_markdown(html) == f"```{language}\nx\n```\n\nafter"
+
+
 def test_text_is_not_escaped():
     html = "<p>Use <code>&lt;div&gt;{.example} :::</code>, my_file_name, 2*3*4.</p>"
     assert html_to_markdown(html) == "Use `<div>{.example} :::`, my_file_name, 2*3*4."

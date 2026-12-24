@@ -38,8 +38,9 @@ def _inline_code(code: str) -> str:
 def _code_language(pre: Any) -> str:
     for tag in (pre, *pre.select("code")):
         for name in tag.get("class", []):
-            if name.startswith("language-"):
-                return name.removeprefix("language-")
+            # Anything but a plain name, like a backtick, could break the fence.
+            if match := re.fullmatch(r"language-([\w+#.-]+)", name):
+                return match[1]
     return ""
 
 
