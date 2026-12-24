@@ -1,4 +1,4 @@
-import { useState, forwardRef, useEffect } from 'react';
+import { useState, forwardRef, useEffect, lazy, Suspense } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -10,9 +10,12 @@ import {
 import { Settings } from 'lucide-react';
 import { use$ } from '@legendapp/state/react';
 import { settingsModal$, type SettingsCategory } from '@/stores/settingsModal';
-import { SettingsContent } from './SettingsContent';
 export type { SettingsCategory } from '@/stores/settingsModal';
 export { settingsModal$ } from '@/stores/settingsModal';
+
+const SettingsContent = lazy(() =>
+  import('./SettingsContent').then((m) => ({ default: m.SettingsContent }))
+);
 
 interface SettingsModalProps {
   children?: React.ReactNode;
@@ -66,11 +69,15 @@ export const SettingsModal = forwardRef<HTMLButtonElement, SettingsModalProps>(
             <DialogDescription>Customize your gptme experience</DialogDescription>
           </DialogHeader>
 
-          <SettingsContent
-            activeCategory={activeCategory}
-            onCategoryChange={setActiveCategory}
-            onClose={() => handleOpenChange(false)}
-          />
+          {open && (
+            <Suspense fallback={null}>
+              <SettingsContent
+                activeCategory={activeCategory}
+                onCategoryChange={setActiveCategory}
+                onClose={() => handleOpenChange(false)}
+              />
+            </Suspense>
+          )}
         </DialogContent>
       </Dialog>
     );

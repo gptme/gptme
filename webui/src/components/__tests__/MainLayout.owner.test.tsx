@@ -259,9 +259,9 @@ describe('MainLayout right sidebar owner threading', () => {
     }
   );
 
-  it('shows the read-only workspace task overview on the Tasks landing page', () => {
+  it('shows the read-only workspace task overview on the Tasks landing page', async () => {
     renderLayout('/tasks', '');
-    expect(screen.getByTestId('gptodo-overview')).toBeVisible();
+    expect(await screen.findByTestId('gptodo-overview')).toBeVisible();
     expect(screen.queryByText('No task selected')).not.toBeInTheDocument();
   });
 
@@ -272,7 +272,9 @@ describe('MainLayout right sidebar owner threading', () => {
 
   it('opens an existing conversation instead of the history landing page', async () => {
     renderLayout(`/chat/conv-1?agentPath=%2Fagents%2Fbuilder&server=${SECONDARY_SERVER_ID}`);
-    await waitFor(() => expect(screen.getByTestId('conversation-content')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('conversation-content')).toBeInTheDocument(), {
+      timeout: 5000,
+    });
     expect(screen.queryByRole('heading', { name: 'Agent conversation history' })).toBeNull();
     expect(screen.queryByTestId('new-chat-composer')).toBeNull();
   });
@@ -611,7 +613,9 @@ describe('MainLayout mobile right sheet choice', () => {
 
   async function renderChat() {
     renderLayout('/chat/conv-1');
-    await waitFor(() => expect(screen.getByTestId('conversation-content')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('conversation-content')).toBeInTheDocument(), {
+      timeout: 5000,
+    });
   }
 
   it('opens tool output in the bottom sheet after another tab was dismissed', async () => {

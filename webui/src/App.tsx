@@ -9,16 +9,26 @@ import { VoiceCallProvider } from './contexts/VoiceCallContext';
 import { EmbeddedContextProvider } from './contexts/EmbeddedContext';
 import { SettingsProvider } from './contexts/SettingsContext';
 import { lazy, Suspense, type FC } from 'react';
-import { CommandPalette } from './components/CommandPalette';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ShortcutsDialog } from './components/ShortcutsDialog';
-import { SetupWizard } from './components/SetupWizard';
-import { ActiveVoiceCallBar } from './components/ActiveVoiceCallBar';
 import { appRoutes } from './appRoutes';
 import { ChatNavigationProvider } from './contexts/ChatNavigationContext';
+import Index from './pages/Index';
+
+// Defer non-critical overlays until after initial render
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const ShortcutsDialog = lazy(() =>
+  import('./components/ShortcutsDialog').then((m) => ({ default: m.ShortcutsDialog }))
+);
+const SetupWizard = lazy(() =>
+  import('./components/SetupWizard').then((m) => ({ default: m.SetupWizard }))
+);
+const ActiveVoiceCallBar = lazy(() =>
+  import('./components/ActiveVoiceCallBar').then((m) => ({ default: m.ActiveVoiceCallBar }))
+);
 
 // Lazy-loaded route pages — code-split at route boundaries for smaller initial bundle
-const Index = lazy(() => import('./pages/Index'));
 const Tasks = lazy(() => import('./pages/Tasks'));
 const Skills = lazy(() => import('./pages/Skills'));
 const Workspace = lazy(() => import('./pages/Workspace'));
@@ -103,10 +113,12 @@ const App: FC = () => {
                           </Routes>
                         </Suspense>
                       </ErrorBoundary>
-                      <SetupWizard />
-                      <ActiveVoiceCallBar />
-                      <CommandPalette />
-                      <ShortcutsDialog />
+                      <Suspense fallback={null}>
+                        <SetupWizard />
+                        <ActiveVoiceCallBar />
+                        <CommandPalette />
+                        <ShortcutsDialog />
+                      </Suspense>
                       <Toaster />
                       <Sonner />
                     </ChatNavigationProvider>
