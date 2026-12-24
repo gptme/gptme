@@ -7,7 +7,7 @@ import '@testing-library/jest-dom';
 import { act, render, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
-import { conversations$, initConversation } from '@/stores/conversations';
+import { conversations$, initConversation, removeMessage } from '@/stores/conversations';
 import { ConversationContent } from '../ConversationContent';
 
 jest.mock('@tanstack/react-virtual', () => ({
@@ -379,5 +379,38 @@ describe('streaming a tool turn (gptme/gptme#5736)', () => {
     expect(card?.frames).toBeGreaterThanOrEqual(2);
     expect(remounted).toEqual([]);
     expect(staleToolWarnings()).toEqual([]);
+  });
+
+  it('survives removing a queued send above a reply that still shows Thinking', async () => {
+    // Another tab's reply starts while this tab's send is in flight; the send
+    // then gets a 409, which takes the optimistic message out again.
+    const view = await renderView();
+    const queued = '2026-12-07T10:05:00Z';
+    act(() =>
+      handlers!.onMessageAdded({
+        role: 'assistant',
+        content: 'Here they are.',
+        timestamp: '2026-12-07T10:00:01Z',
+      })
+    );
+    act(() => {
+      conversations$.get(ID)!.data.log.push({
+        role: 'user',
+        content: 'my racing message',
+        timestamp: queued,
+      });
+    });
+    act(() => handlers!.onMessageStart());
+    expect(view.container).toHaveTextContent('Thinking...');
+
+    act(() => removeMessage(ID, queued));
+    // The reply takes over the removed message's row, without its text.
+    expect(view.container).toHaveTextContent('Thinking...');
+    expect(view.container).not.toHaveTextContent('my racing message');
+
+    act(() => handlers!.onToken('Reply from the '));
+    act(() => handlers!.onToken('other tab.\n\n'));
+    expect(view.container).toHaveTextContent('Reply from the other tab.');
+    expect(view.container).not.toHaveTextContent('Thinking...');
   });
 });

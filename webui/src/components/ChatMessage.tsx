@@ -1088,15 +1088,21 @@ const ChatMessageComponent: FC<Props> = ({
 
                                 const isEmptyAssistantMessage = role === 'assistant' && !content;
 
-                                return (
-                                  <div
-                                    ref={contentCallbackRef}
-                                    className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
-                                  >
-                                    {isEmptyAssistantMessage && (
-                                      <span className="text-muted-foreground">Thinking...</span>
-                                    )}
+                                const className =
+                                  'chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]';
+                                // The parser writes to its div and clears it, so React must
+                                // not render children there. Separate keys also drop the old
+                                // text when this row passes to a reply that is still empty.
+                                return isEmptyAssistantMessage ? (
+                                  <div key="thinking" className={className}>
+                                    <span className="text-muted-foreground">Thinking...</span>
                                   </div>
+                                ) : (
+                                  <div
+                                    key="content"
+                                    ref={contentCallbackRef}
+                                    className={className}
+                                  />
                                 );
                               }}
                             </Memo>
