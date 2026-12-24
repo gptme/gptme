@@ -50,7 +50,15 @@ def test_first_save_is_refused_and_the_second_goes_through(existing):
     ],
 )
 def test_known_file_can_be_replaced(existing, earlier):
-    assert denials([earlier, Message("user", "go on"), CALL]) == []
+    assert denials([Message("user", "hello"), earlier, CALL]) == []
+
+
+def test_examples_in_the_system_prompt_are_not_a_mention(existing):
+    prompt = Message("system", "Example:\n> save test_pages.py")
+    request = Message("user", "fix pages.py")
+    assert denials([prompt, request, CALL])
+    files = Message("system", "## Selected files\n\n- test_pages.py")
+    assert denials([prompt, files, request, CALL]) == []
 
 
 def test_the_models_own_words_are_not_a_mention(existing):

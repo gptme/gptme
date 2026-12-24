@@ -75,6 +75,10 @@ def unseen_overwrite_hook(
         return
 
     messages = [msg for msg in data.log if msg.role != "assistant"]
+    # A log starts with gptme's own instructions, whose examples use names such
+    # as hello.py. The project's files come in later messages.
+    if messages and data.log[0].role == "system":
+        messages = messages[1:]
     if not messages:
         return
 
