@@ -171,7 +171,7 @@ You can also register hooks directly:
 .. code-block:: python
 
    from gptme.hooks import register_hook, HookType
-   from gptme.hooks.confirm import ConfirmationResult
+   from gptme.message import Message
 
    def my_hook_function(manager):
        """Custom hook function."""
@@ -197,8 +197,8 @@ Hook functions receive different arguments depending on the hook type:
    def turn_hook(manager):
        pass
 
-   # Tool hooks
-   def tool_hook(log, workspace, tool_use):
+   # Tool hooks (data.tool_use, data.workspace, data.log)
+   def tool_hook(data):
        pass
 
    # File hooks

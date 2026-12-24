@@ -1,7 +1,9 @@
 """Tests for the gptme-util skills CLI commands."""
 
+import shlex
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from gptme.cli.util import main
@@ -520,3 +522,24 @@ Content.
     result = runner.invoke(main, ["skills", "list"])
     assert result.exit_code == 0
     assert "my-skill" in result.output
+
+
+@pytest.mark.parametrize("in_user_dir", [False, True])
+def test_skills_init_next_steps(tmp_path, monkeypatch, in_user_dir):
+    """The printed commands run as copied, and none installs a skill onto itself."""
+    from gptme.lessons import installer
+
+    user_dir = tmp_path / "user skills"
+    monkeypatch.setattr(installer, "get_skills_dir", lambda: user_dir)
+    target = (user_dir if in_user_dir else tmp_path / "my work") / "demo"
+
+    result = CliRunner().invoke(main, ["skills", "init", str(target)])
+
+    assert result.exit_code == 0, result.output
+    if in_user_dir:
+        assert "gptme-util skills list" in result.output
+        assert "skills install" not in result.output
+    else:
+        line = next(x for x in result.output.splitlines() if "skills install" in x)
+        command = line.split(": ", 1)[1]
+        assert shlex.split(command)[-1] == str(target.resolve())

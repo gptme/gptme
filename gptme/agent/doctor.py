@@ -375,7 +375,7 @@ def check_lessons(workspace: Path, report: DoctorReport) -> None:
         lesson_dirs.insert(0, default_lessons)
 
     if not lesson_dirs:
-        report.warn("Lessons", "no lesson directories found")
+        report.warn("Lessons", f"no lesson directories found in {workspace}")
         return
 
     # Scan all lesson files (track seen files to avoid double-counting overlapping dirs)

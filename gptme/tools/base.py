@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import shlex
+import traceback
 import types
 import xml.etree.ElementTree as _ElementTree
 from collections.abc import Callable, Collection, Generator, Sequence
@@ -1861,7 +1862,19 @@ def load_from_file(path: Path) -> list[ToolSpec]:
     if spec is None or spec.loader is None:
         raise ValueError(f"Could not load spec for tool file: {path}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as err:
+        # The user's own file is broken: say where, without gptme's stack.
+        lines = [
+            frame.lineno
+            for frame in traceback.extract_tb(err.__traceback__)
+            if frame.filename == str(resolved_path)
+        ]
+        where = f" (line {lines[-1]})" if lines else ""
+        raise ValueError(
+            f"Could not load tool file {path}: {type(err).__name__}: {err}{where}"
+        ) from err
 
     # Discover ToolSpec instances in the imported module
     tools = list(_iter_tool_specs(module))
