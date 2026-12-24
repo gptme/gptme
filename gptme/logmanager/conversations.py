@@ -145,6 +145,42 @@ class ConversationMeta:
         return output
 
 
+def _short_tool_calls(content: str) -> str:
+    """Replace native tool calls (``@name(call_id): {...}``) with a short form.
+
+    A preview reader cannot use ``← @save(call_3332767284901225715): {"path"...``;
+    ``save: fib.py`` (the tool name and its first string argument) says the
+    same thing. Text around the calls is kept.
+    """
+    if "@" not in content:
+        return content
+    from ..tools.base import find_json_end, toolcall_re
+
+    parts: list[str] = []
+    pos = 0
+    while match := toolcall_re.search(content, pos):
+        parts.append(content[pos : match.start()])
+        json_start = match.start(3)
+        json_end = find_json_end(content, json_start)
+        args: Any = None
+        with suppress(json.JSONDecodeError):
+            args = json.loads(content[json_start:json_end])
+        short = match.group(1)
+        if isinstance(args, dict):
+            first = next(
+                (v for v in args.values() if isinstance(v, str) and v.strip()), None
+            )
+            if first:
+                short += ": " + first.strip().splitlines()[0]
+        parts.append(f" {short} ")
+        if json_end is None:  # unterminated call (interrupted reply): drop the rest
+            pos = len(content)
+            break
+        pos = json_end
+    parts.append(content[pos:])
+    return "".join(parts)
+
+
 def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
     """Parse a JSONL line into (role, preview) for display."""
     try:
@@ -161,7 +197,7 @@ def _parse_preview(last_msg_line: bytes) -> tuple[str | None, str | None]:
                 )
                 # Also strip unclosed opening tags and any trailing content
                 content = re.sub(r"<think(?:ing)?>[\s\S]*$", "", content)
-                content = content.strip()
+                content = _short_tool_calls(content).strip()
             if content:
                 # Collapse whitespace first, then truncate to 100 chars
                 collapsed = " ".join(content.split())
