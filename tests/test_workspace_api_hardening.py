@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -38,6 +39,7 @@ def ws_client(monkeypatch: pytest.MonkeyPatch):
     return client
 
 
+@pytest.mark.usefixtures("requires_symlinks")
 class TestServeConversationFileSnapshotRoot:
     """Snapshot fallback must enforce containment and pass non-None serve_root."""
 
@@ -107,6 +109,7 @@ class TestServeConversationFileSnapshotRoot:
         assert b"TOP_SECRET" not in resp.data
 
 
+@pytest.mark.usefixtures("requires_symlinks")
 class TestSymlinkedWorkspaceAndLogdir:
     """browse_workspace and preview_file must work when workspace/logdir is a symlink."""
 
@@ -174,6 +177,7 @@ class TestSymlinkedWorkspaceAndLogdir:
         assert body["metadata"]["path"] == "blob.bin"
 
 
+@pytest.mark.usefixtures("requires_symlinks")
 class TestSymlinkLoopRoots:
     """Symlink-loop workspace/logdir roots must raise ValueError (not 500)."""
 
@@ -250,6 +254,7 @@ class TestAttachmentsAndNonRegularEntries:
             )
         assert resp.status_code == 404
 
+    @pytest.mark.usefixtures("requires_symlinks")
     def test_browse_attachments_dangling_symlink_returns_404(
         self, tmp_path: Path, ws_client
     ) -> None:
@@ -279,3 +284,71 @@ class TestAttachmentsAndNonRegularEntries:
             resp = ws_client.get("/api/v2/conversations/conv_fifo/workspace/pipe.fifo")
         assert resp.status_code == 404
         assert str(ws) not in str(resp.get_json())
+
+    @pytest.mark.usefixtures("requires_symlinks")
+    @pytest.mark.parametrize(
+        "subpath", ["", "/secret.txt", "/secret.txt/preview", "/secret.txt/download"]
+    )
+    def test_attachments_symlink_out_of_logdir_is_not_served(
+        self, tmp_path: Path, ws_client, subpath: str
+    ) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("TOP_SECRET")
+        logdir = tmp_path / "conv_escape"
+        logdir.mkdir()
+        (logdir / "attachments").symlink_to(outside)
+        mgr = _FakeManager(logdir, tmp_path / "ws")
+        with patch.object(ws_api.LogManager, "load", return_value=mgr):
+            resp = ws_client.get(
+                f"/api/v2/conversations/conv_escape/workspace{subpath}?root=attachments"
+            )
+        assert resp.status_code == 404
+        assert b"secret" not in resp.data.lower()
+
+    @pytest.mark.usefixtures("requires_symlinks")
+    def test_upload_does_not_write_through_escaping_attachments(
+        self, tmp_path: Path, ws_client
+    ) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        logdir = tmp_path / "conv_escape"
+        logdir.mkdir()
+        (logdir / "attachments").symlink_to(outside)
+        mgr = _FakeManager(logdir, tmp_path / "ws")
+        with patch.object(ws_api.LogManager, "load", return_value=mgr):
+            resp = ws_client.post(
+                "/api/v2/conversations/conv_escape/workspace/upload",
+                data={"file": (io.BytesIO(b"x"), "up.txt")},
+            )
+        assert resp.status_code == 409
+        assert list(outside.iterdir()) == []
+
+    def test_upload_with_attachments_regular_file_returns_409(
+        self, tmp_path: Path, ws_client
+    ) -> None:
+        logdir = tmp_path / "conv_file_att"
+        logdir.mkdir()
+        (logdir / "attachments").write_text("not a dir")
+        mgr = _FakeManager(logdir, tmp_path / "ws")
+        with patch.object(ws_api.LogManager, "load", return_value=mgr):
+            resp = ws_client.post(
+                "/api/v2/conversations/conv_file_att/workspace/upload",
+                data={"file": (io.BytesIO(b"x"), "up.txt")},
+            )
+        assert resp.status_code == 409
+
+    @pytest.mark.usefixtures("requires_symlinks")
+    def test_upload_on_symlinked_logdir(self, tmp_path: Path, ws_client) -> None:
+        real_logs = tmp_path / "real_logs"
+        (real_logs / "conv1").mkdir(parents=True)
+        link_logs = tmp_path / "link_logs"
+        link_logs.symlink_to(real_logs)
+        mgr = _FakeManager(link_logs / "conv1", tmp_path / "ws")
+        with patch.object(ws_api.LogManager, "load", return_value=mgr):
+            resp = ws_client.post(
+                "/api/v2/conversations/conv1/workspace/upload",
+                data={"file": (io.BytesIO(b"x"), "up.txt")},
+            )
+        assert resp.status_code == 200
+        assert (real_logs / "conv1" / "attachments" / "up.txt").read_bytes() == b"x"

@@ -360,15 +360,21 @@ def _resolve_strict_or_lax(target: Path, label: str) -> Path:
         raise ValueError(f"Path cannot be resolved: '{label}' ({e})") from e
 
 
-def _ensure_attachments_dir(logdir: Path) -> Path:
-    """Return ``<logdir>/attachments``, creating it only if nothing exists there."""
+def _ensure_attachments_dir(logdir: Path) -> Path | None:
+    """Return ``<logdir>/attachments``, creating it if nothing exists there.
+
+    None if it is not a directory inside ``logdir``: a regular file, a dangling
+    symlink, or a symlink out of the conversation, which would otherwise become
+    the containment root and expose whatever it points at.
+    """
     attachments = logdir / "attachments"
     if not os.path.lexists(attachments):
-        try:
-            attachments.mkdir(parents=True, exist_ok=True)
-        except FileExistsError:
-            pass
-    return attachments
+        attachments.mkdir(parents=True, exist_ok=True)
+    try:
+        safe_workspace_path(logdir, "attachments")
+    except ValueError:
+        return None
+    return attachments if attachments.is_dir() else None
 
 
 def safe_workspace_path(workspace: Path, path: str | None = None) -> Path:
@@ -561,7 +567,7 @@ def browse_workspace(
         else:
             workspace = manager.workspace
 
-        if not workspace.is_dir():
+        if workspace is None or not workspace.is_dir():
             return flask.jsonify({"error": "Workspace not found"}), 404
 
         workspace = safe_workspace_path(workspace)
@@ -701,7 +707,8 @@ def upload_files(conversation_id: str):
             return flask.jsonify({"error": "No valid files uploaded"}), 400
 
         # Second pass: write all files (only reached if all files passed validation)
-        attachments_dir.mkdir(parents=True, exist_ok=True)
+        if _ensure_attachments_dir(manager.logdir) is None:
+            return flask.jsonify({"error": "Attachments directory unavailable"}), 409
         uploaded: list[FileType] = []
         created: list[Path] = []
         try:
@@ -841,14 +848,11 @@ def serve_conversation_file(conversation_id: str, filepath: str):
         ):
             stored = get_stored_path(logdir, snapshot[1], snapshot[2] or "")
             if stored is not None:
+                # The matched name was never containment-checked: it can be a
+                # symlink out of the conversation.
                 try:
-                    resolved_logdir = safe_workspace_path(logdir)
-                    try:
-                        rel_stored = stored.relative_to(logdir)
-                    except ValueError:
-                        rel_stored = stored.relative_to(resolved_logdir)
-                    path = safe_workspace_path(resolved_logdir, str(rel_stored))
-                    serve_root = resolved_logdir
+                    path = safe_workspace_path(logdir, f"files/{stored.name}")
+                    serve_root = logdir
                 except ValueError:
                     return flask.jsonify({"error": "File not found"}), 404
 
@@ -913,7 +917,7 @@ def preview_file(conversation_id: str, filepath: str):
         else:
             workspace = manager.workspace
 
-        if not workspace.is_dir():
+        if workspace is None or not workspace.is_dir():
             return flask.jsonify({"error": "Workspace not found"}), 404
 
         workspace = safe_workspace_path(workspace)
@@ -1009,7 +1013,7 @@ def download_file(conversation_id: str, filepath: str):
         else:
             workspace = manager.workspace
 
-        if not workspace.is_dir():
+        if workspace is None or not workspace.is_dir():
             return flask.jsonify({"error": "Workspace not found"}), 404
 
         workspace = safe_workspace_path(workspace)
