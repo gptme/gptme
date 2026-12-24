@@ -377,6 +377,7 @@ class TestProvidersAdd:
         code = "from gptme.cli.util import main; main()"
         env = {**os.environ, "PYTHONUTF8": "1"}
         env |= {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+        env.pop("XDG_CONFIG_HOME", None)  # wins over HOME
 
         def list_providers() -> str:
             return subprocess.run(
