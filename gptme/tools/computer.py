@@ -110,6 +110,7 @@ from enum import Enum
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Literal, TypedDict
 
+from ..util.install import get_browser_setup_commands
 from ..util.workspace import current_workspace
 from ._computer_gate import action_risk_level, sensitive_action_gate
 from .base import (
@@ -300,9 +301,53 @@ def _get_api_resolution() -> tuple[int, int]:
             default_resolution = res
     if default_resolution is None:
         default_resolution = MAX_SCALING_TARGETS["XGA"]
-    width = int(os.getenv("WIDTH", str(default_resolution["width"])))
-    height = int(os.getenv("HEIGHT", str(default_resolution["height"])))
-    return width, height
+    return _get_env_resolution(
+        default_resolution["width"], default_resolution["height"]
+    )
+
+
+# Invalid values already warned about. computer() and the native screenshot
+# transport poll every 50-500 ms, so warning each time would flood the output
+# (cf. the cached GPTME_AGENT_COLOR warning in gptme.constants).
+_WARNED_ENV_VALUES: set[tuple[str, str]] = set()
+
+
+def _get_env_resolution(default_width: int, default_height: int) -> tuple[int, int]:
+    """WIDTH/HEIGHT from the env, or the default pair if either is invalid.
+
+    WIDTH/HEIGHT are generic names other tools export, so a non-numeric or
+    non-positive value must not crash. If either value is invalid, both
+    dimensions fall back together: pairing one user value with one default
+    would scale x and y differently when clicking. An *unset* variable keeps
+    its default, so exporting only WIDTH still selects that API width.
+    """
+    values: dict[str, int] = {}
+    invalid = False
+    for name, default in (("WIDTH", default_width), ("HEIGHT", default_height)):
+        raw = os.getenv(name)
+        if raw is None:
+            values[name] = default
+            continue
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 0
+        if value <= 0:
+            invalid = True
+            if (name, raw) not in _WARNED_ENV_VALUES:
+                _WARNED_ENV_VALUES.add((name, raw))
+                logger.warning(
+                    "Ignoring invalid %s=%r, using %dx%d",
+                    name,
+                    raw,
+                    default_width,
+                    default_height,
+                )
+        else:
+            values[name] = value
+    if invalid:
+        return default_width, default_height
+    return values["WIDTH"], values["HEIGHT"]
 
 
 def _chunks(s: str, chunk_size: int) -> list[str]:
@@ -1572,20 +1617,9 @@ def computer(
         default_resolution = MAX_SCALING_TARGETS["XGA"]
         logger.info("Fallback to XGA resolution")
 
-    _width_str = os.getenv("WIDTH", str(default_resolution["width"]))
-    _height_str = os.getenv("HEIGHT", str(default_resolution["height"]))
-    try:
-        width = int(_width_str)
-    except ValueError as e:
-        raise ValueError(
-            f"Invalid WIDTH env var: must be an integer, got {_width_str!r}"
-        ) from e
-    try:
-        height = int(_height_str)
-    except ValueError as e:
-        raise ValueError(
-            f"Invalid HEIGHT env var: must be an integer, got {_height_str!r}"
-        ) from e
+    width, height = _get_env_resolution(
+        default_resolution["width"], default_resolution["height"]
+    )
     logger.info(f"Using API space resolution: {width}x{height}")
 
     if action in ("mouse_move", "left_click_drag"):
@@ -2183,8 +2217,7 @@ def observe_web(url: str, screenshot_too: bool = False) -> list[Message]:
         else:
             _playwright_missing = True
             _failure_reasons.append(
-                "Playwright not installed — snapshot_url unavailable "
-                "(fix: pip install playwright && playwright install chromium)"
+                "Playwright not installed — snapshot_url unavailable"
             )
     except Exception as e:
         _failure_reasons.append(f"snapshot_url raised: {e}")
@@ -2241,8 +2274,7 @@ def observe_web(url: str, screenshot_too: bool = False) -> list[Message]:
                 "system",
                 f"observe_web({url!r}) failed — no observation could be collected.\n"
                 f"Reasons: {detail}\n"
-                "To enable structured web observation: "
-                "pip install playwright && playwright install chromium",
+                f"To enable structured web observation:\n{get_browser_setup_commands()}",
             )
         )
 

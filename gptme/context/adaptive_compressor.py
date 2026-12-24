@@ -10,6 +10,7 @@ The compression uses extractive summarization that:
 - Selects top sentences to meet target ratio
 """
 
+import itertools
 import logging
 import re
 from dataclasses import dataclass
@@ -73,6 +74,15 @@ def extract_code_blocks(content: str) -> tuple[str, list[tuple[str, str]]]:
     Returns:
         Tuple of (content without code blocks, list of (marker, code block) tuples)
     """
+    # Reserve literals in prose and inside fences: restoration must never
+    # substitute a marker embedded in an already restored block.
+    reserved = set(re.findall(r"__CODE_BLOCK_[0-9]+__", content))
+    markers = (
+        marker
+        for i in itertools.count()
+        if (marker := f"__CODE_BLOCK_{i}__") not in reserved
+    )
+
     code_blocks: list[tuple[str, str]] = []
     out: list[str] = []
     pos = 0
@@ -88,15 +98,11 @@ def extract_code_blocks(content: str) -> tuple[str, list[tuple[str, str]]]:
             pos = start + 3
             continue
         out.append(content[pos:start])
-        out.append(_add_block(code_blocks, content[start:end]))
+        marker = next(markers)
+        code_blocks.append((marker, content[start:end]))
+        out.append(marker)
         pos = end
     return "".join(out), code_blocks
-
-
-def _add_block(code_blocks: list[tuple[str, str]], block: str) -> str:
-    marker = f"__CODE_BLOCK_{len(code_blocks)}__"
-    code_blocks.append((marker, block))
-    return marker
 
 
 def _line_bounds(content: str, idx: int) -> tuple[int, int]:

@@ -849,6 +849,10 @@ def rename_conversation(conv_id: str, new_name: str) -> bool:
             config_data = tomlkit.loads(_read_config_text(config_path))
         else:
             config_data = tomlkit.document()
+            # Without a config the workspace is <logdir>/workspace. A config
+            # lacking the key would fall back to the logdir itself (gptme#5993).
+            config_data.add("chat", tomlkit.table())
+            config_data["chat"]["workspace"] = "@log"
 
         if "chat" not in config_data:
             config_data.add("chat", tomlkit.table())

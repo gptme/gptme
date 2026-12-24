@@ -36,6 +36,8 @@ def test_get_static_model():
     [
         ("claude-sonnet-5-5", 2, 10),
         ("claude-opus-5-5", 4, 20),
+        ("claude-opus-5-6", 4, 20),
+        ("claude-sonnet-5-6", 2, 10),
         ("claude-fable-5", 10, 50),
         ("claude-fable-5-1", 10, 50),
     ],
@@ -763,14 +765,27 @@ class TestClosestModelMatch:
         assert "using metadata from" not in caplog.text
         fetch.assert_called_once_with("openrouter", dynamic_fetch=True)
 
-    def test_local_and_gptme_unknown_models_warn(self, caplog):
+    def test_local_model_does_not_warn(self, caplog):
+        """No local model is in the registry, so a warning would greet every start."""
         from gptme.llm.models.resolution import _logged_warnings
 
         _logged_warnings.clear()
         with caplog.at_level(logging.WARNING):
             local = get_model("local/llama-3-not-listed")
         assert local.context == 128_000
-        assert "local/llama-3-not-listed" in caplog.text
+        assert local.default_tool_format == "tool"
+        assert "llama-3-not-listed" not in caplog.text
+
+    def test_local_fallback_names_the_assumed_context(self, caplog):
+        """The assumed context is the part a local user can fix, so name it."""
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.DEBUG, logger="gptme.llm.models.resolution"):
+            get_model("local/llama-3-not-listed")
+        assert "llama-3-not-listed" in caplog.text
+        assert "128000" in caplog.text
+        assert "context_budget" in caplog.text
 
     @patch(
         "gptme.llm.models.listing._get_models_for_provider",

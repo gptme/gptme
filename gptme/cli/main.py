@@ -489,8 +489,8 @@ class WorkspacePath(click.ParamType):
         # os.path, not Path: returns False on OSError (ENAMETOOLONG) instead of raising
         if not os.path.exists(path):
             self.fail(f"directory '{value}' does not exist.", param, ctx)
-        if not os.path.isdir(path):
-            self.fail(f"'{value}' is not a directory.", param, ctx)
+        if not os.path.isdir(path) or not os.access(path, os.R_OK | os.X_OK):
+            self.fail(f"'{value}' is not a readable directory.", param, ctx)
         return str(path.resolve())
 
 
@@ -939,7 +939,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "--context-budget",
     type=float,
     default=None,
-    help="Compaction threshold as a window fraction (0<x≤1) or absolute tokens (>1).",
+    help="Compaction threshold as a window fraction (0<x<=1) or absolute tokens (>1).",
 )
 @click.option(
     "--context",

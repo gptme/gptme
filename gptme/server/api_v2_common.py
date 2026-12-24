@@ -11,8 +11,17 @@ import flask
 from typing_extensions import NotRequired
 from werkzeug.datastructures import FileStorage
 
-from ..config import ChatConfig, Config, get_project_config, load_user_config
+from ..config import (
+    ChatConfig,
+    Config,
+    get_config,
+    get_project_config,
+    load_user_config,
+    set_config,
+)
+from ..config.chat import require_workspace_exists
 from ..config.models import MCP_SECRET_KEY_RE
+from ..config.user import InvalidConfigError
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
@@ -91,6 +100,93 @@ def _execution_config_error(
     return None
 
 
+def _load_execution_config(logdir: Path) -> ChatConfig | tuple[flask.Response, int]:
+    """Load saved config for execution, mapping config errors to 400."""
+    try:
+        chat_config = ChatConfig.load_or_create(logdir)
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    if error := _execution_config_error(chat_config):
+        return error
+    return chat_config
+
+
+def _step_config_error(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
+    """Validate saved workspace, project config, and tools before spawning a step.
+
+    Runs without MCP discovery so it is fast and safe to call under the
+    conversation lock before reserving generation or discarding approvals.
+    """
+    try:
+        require_workspace_exists(chat_config.workspace)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    try:
+        config = Config.from_workspace(workspace=chat_config.workspace)
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    # The worker sets the conversation's config before importing tools, so a
+    # custom tool reading get_config().chat or its saved [env] at import time
+    # must see it here too.
+    config.chat = chat_config
+    previous = get_config()
+    set_config(config)
+    try:
+        if error := _unknown_tool_error(chat_config):
+            return error
+        from ..tools._allowlist import is_tool_file_path
+        from ..tools.base import load_from_file
+
+        for entry in chat_config.tools or []:
+            if not is_tool_file_path(entry):
+                continue
+            try:
+                load_from_file(Path(entry).expanduser())
+            except ValueError as exc:
+                return flask.jsonify({"error": str(exc)}), 400
+            except Exception as exc:
+                return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+    finally:
+        set_config(previous)
+    return None
+
+
+def _load_step_config(logdir: Path) -> ChatConfig | tuple[flask.Response, int]:
+    """Load and pre-validate saved config for POST /step before reserving."""
+    chat_config = _load_execution_config(logdir)
+    if isinstance(chat_config, tuple):
+        return chat_config
+    if step_error := _step_config_error(chat_config):
+        return step_error
+    return chat_config
+
+
+def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
+    """Set this request thread's config and initialize its tool registry.
+
+    A saved ``chat.tools`` entry naming an unknown tool is a client config
+    error, reported as a 400 like the message route, not a 500.
+    """
+    from ..tools import clear_tools, init_tools
+
+    try:
+        config = Config.from_workspace(workspace=chat_config.workspace)
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    config.chat = chat_config
+    set_config(config)
+    clear_tools()
+    try:
+        init_tools(chat_config.tools)
+    except ValueError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        # A saved file-path tool that fails to load (missing file, import
+        # error) is also a client config error; PATCH reports it the same way.
+        return flask.jsonify({"error": f"Failed to load tool: {exc}"}), 400
+    return None
+
+
 def _conversation_config_response(
     chat_config: ChatConfig, conversation_id: str | None = None
 ) -> dict:
@@ -144,6 +240,67 @@ def _validate_conversation_id(
 def _is_tool_file_entry(item: str) -> bool:
     """Mirror init_tools(): allowlist items that are file paths, not tool names."""
     return item.endswith(".py") or "/" in item or "\\" in item
+
+
+def _is_glob(item: str) -> bool:
+    return any(char in item for char in "*?[")
+
+
+def _unknown_tool_error(
+    chat_config: ChatConfig, *, fresh_workspace: bool = False
+) -> tuple[flask.Response, int] | None:
+    """Reject saved tools naming a tool that init_tools() cannot load.
+
+    Checks the names init_tools() would, against the conversation's workspace
+    config (project plugins), without registering tools, so create cannot save
+    a conversation that every later /step and /rerun refuses. File paths are
+    loaded at init time. MCP names (``server.tool``) and globs matching no
+    built-in (``discord*``) need live discovery and are not checked here.
+
+    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
+    project config applies whatever ``chat_config.workspace`` currently points at.
+    """
+    from ..tools import UnknownToolError, get_available_tools, get_toolchain
+    from ..tools._allowlist import (
+        is_hint_pattern,
+        is_tool_file_path,
+        matching_allowlist_tools,
+    )
+
+    candidates = [t for t in chat_config.tools or [] if not is_tool_file_path(t)]
+    if not candidates:
+        return None
+    previous = get_config()
+    try:
+        config = (
+            Config(user=load_user_config(), project=None)
+            if fresh_workspace
+            else Config.from_workspace(workspace=chat_config.workspace)
+        )
+    except InvalidConfigError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    config.chat = chat_config
+    set_config(config)
+    try:
+        # Keep globs that match a built-in so dependency checks see the list
+        # init_tools() passes (["hashline_edit", "read*"] must resolve "read");
+        # drop only globs matching no built-in, which may match MCP tools.
+        builtin = get_available_tools(include_mcp=False)
+        names = [
+            t
+            for t in candidates
+            if is_hint_pattern(t)
+            or not _is_glob(t)
+            or matching_allowlist_tools(t, builtin)
+        ]
+        if all(is_hint_pattern(t) for t in names):
+            return None
+        get_toolchain(names, include_mcp=False)
+    except UnknownToolError as exc:
+        return flask.jsonify({"error": str(exc)}), 400
+    finally:
+        set_config(previous)
+    return None
 
 
 def _server_tool_allowlist() -> list[str] | None:

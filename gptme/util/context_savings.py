@@ -77,7 +77,7 @@ def summarize_context_savings(logdir: Path) -> ContextSavingsSummary:
     total_saved_tokens = 0
     max_saved_tokens = 0
 
-    for line in ledger_path.read_text(encoding="utf-8").splitlines():
+    for line in ledger_path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         try:

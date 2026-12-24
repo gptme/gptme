@@ -69,6 +69,9 @@ class _Pattern:
     stop: str = "\n"
     # Each ``repeat`` character inside the span restarts a second unbounded scan.
     repeat: str | None = None
+    # The span cannot cross the anchor's own matching ``)`` (Python string
+    # literals are opaque), so a closed call is charged only up to it.
+    closed_call: bool = False
 
 
 def _pattern(
@@ -80,6 +83,7 @@ def _pattern(
     anchor: str | None = None,
     stop: str = "\n",
     repeat: str | None = None,
+    closed_call: bool = False,
 ) -> _Pattern:
     # No re.DOTALL: matches are confined to one logical statement (see
     # ``_logical_statements``), so a pattern cannot start in one statement and
@@ -92,6 +96,7 @@ def _pattern(
         re.compile(anchor, re.IGNORECASE) if anchor else None,
         stop,
         repeat,
+        closed_call,
     )
 
 
@@ -233,9 +238,24 @@ def _logical_statements(code_lines: list[str]) -> list[tuple[str, list[int]]]:
     return statements
 
 
-_CREDENTIAL_MARKER = (
-    r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
-    r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
+def _credential_marker(netrc_start: str) -> str:
+    """Credential-path marker; ``netrc_start`` is the lookbehind for ``.netrc``."""
+    return (
+        rf"(?:\.ssh|\.gnupg|{netrc_start}[._]netrc|"
+        r"\.env(?!\.(?:example|sample|template|dist|default))|"
+        r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
+    )
+
+
+# ``.netrc``/``_netrc`` must start a name: ``opts.netrcPath`` and
+# ``parse_netrc.py`` are identifiers, not the credential file. JS/TS have no
+# literal matcher to rely on, so they judge the source characters directly.
+_JS_CREDENTIAL_MARKER = _credential_marker(r"(?<![A-Za-z0-9_])")
+# Python reads the path a literal spells, so an escape that ends right before
+# the name (``'/root/\x2f.netrc'`` is ``/root//.netrc``) starts it too.
+_CREDENTIAL_MARKER = _credential_marker(
+    r"(?:(?<![A-Za-z0-9_])|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\[0-7]{3})|(?<=\\[0-7]{2})"
+    r"|(?<=\\[0-7])|(?<=\\u[0-9A-Fa-f]{4})|(?<=\\U[0-9A-Fa-f]{8}))"
 )
 # How many levels of *closed* nested groups the matcher can cross. At the
 # limit, keep the original scan up to the next ``)``: extra opening parentheses
@@ -272,24 +292,214 @@ def _call_args_reaching(marker: str, depth: int) -> str:
     return rf"{items}(?:{marker}|\({_call_args_reaching(marker, depth - 1)})"
 
 
+_READ_CALL = r"(?:readFileSync|open|read_text)\s*\("
+_READ_CALL_RE = re.compile(_READ_CALL, re.IGNORECASE)
+# Master's nested-call span up to the first credential marker. JS/TS use it as
+# is; Python uses it as the baseline for literals the narrow matcher cannot
+# delimit (triple-quoted strings and f-/t-strings).
+_BASELINE_CREDENTIAL_READ = (
+    rf"{_READ_CALL}(?P<prefix>"
+    + _call_args_reaching(_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH)
+    + ")"
+)
+_JS_BASELINE_CREDENTIAL_READ = (
+    rf"{_READ_CALL}(?P<prefix>"
+    + _call_args_reaching(_JS_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH)
+    + ")"
+)
+# One complete single-line Python string literal, as an opaque unit.
+_PY_LITERAL = r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')"""
+# A literal whose contents reach a credential marker (an optional single
+# Windows separator may precede it).
+_PY_MARKER_LITERAL = (
+    rf"""(?:"(?:\\.|[^"\\\n])*?\\?{_CREDENTIAL_MARKER}"""
+    rf"""|'(?:\\.|[^'\\\n])*?\\?{_CREDENTIAL_MARKER})"""
+)
+
+
+def _py_balanced_group(depth: int) -> str:
+    """Like ``_balanced_group``, but string literals are opaque units."""
+    nested = "" if depth <= 0 else rf"|{_py_balanced_group(depth - 1)}"
+    return rf"""\((?:[^()"'\n]|{_PY_LITERAL}{nested})*+\)"""
+
+
+def _py_call_args_reaching(depth: int) -> str:
+    """Python counterpart of ``_call_args_reaching`` for literal markers.
+
+    The marker must sit inside a string literal: identifiers such as
+    ``self.ssh_config_path`` or ``os.environ`` keys outside a literal are
+    ordinary config reads (gptme/gptme#5230). Earlier literals are skipped
+    whole, so their quotes and parentheses cannot start or end the span, and
+    balanced nested calls are crossed as in ``_call_args_reaching``.
+    """
+    if depth <= 0:
+        return rf"""(?:[^)"'\n]|{_PY_LITERAL})*?{_PY_MARKER_LITERAL}"""
+    items = rf"""(?:[^()"'\n]|{_PY_LITERAL}|{_py_balanced_group(depth - 1)})*?"""
+    return rf"{items}(?:{_PY_MARKER_LITERAL}|\({_py_call_args_reaching(depth - 1)})"
+
+
+_PYTHON_CREDENTIAL_READ = _pattern(
+    _READ_CALL + _py_call_args_reaching(_CALL_NESTING_DEPTH),
+    "credential-harvest",
+    "reads SSH or credential files",
+    {".py"},
+    # No alternative crosses a newline, so the scan from each call prefix ends
+    # at the statement boundary, or earlier at the call's own closing ``)``
+    # (gptme/gptme#6792). The baseline span is charged separately.
+    anchor=_READ_CALL,
+    stop="\n",
+    closed_call=True,
+)
+_PYTHON_BASELINE_CREDENTIAL_READ = _pattern(
+    _BASELINE_CREDENTIAL_READ,
+    "credential-harvest",
+    "reads SSH or credential files",
+    {".py"},
+    anchor=_READ_CALL,
+    stop=")",
+)
+_PYTHON_INTERPOLATED_PREFIX = re.compile(r"(?:r?[ft]|[ft]r)(?=[\"'])", re.IGNORECASE)
+
+
+# How far past the call anchor the ambiguity walk looks, and how much it may
+# walk in total per file. A marker inside an identifier can be followed by the
+# real complex literal later in the same call
+# (``open(cfg.env_root and '''~/.ssh/id_rsa''')``), so the walk covers the call's
+# own text rather than the baseline prefix, which ends at the first marker. The
+# walk is pure Python and the regex budget does not cover it, so both bounds
+# fail closed: a call it cannot finish is kept, exactly as master's rule did.
+_MAX_CALL_SPAN = 4096
+_MAX_AMBIGUITY_WALK = 1_000_000
+
+
+def _python_call_is_ambiguous(text: str, start: int = 0) -> tuple[bool, int]:
+    """Return ``(ambiguous, steps)`` for the call text beginning at ``start``.
+
+    Ordinary Python strings have simple boundaries. A triple-quoted or
+    interpolated literal does not, so a call that reaches one keeps its baseline
+    match rather than being parsed with a second lexer. The walk is quote- and
+    bracket-aware and ends at the call's closing bracket or at a newline
+    (``_python_scan_text`` folds in-literal and in-bracket newlines, so one that
+    remains ends the statement). It reports ambiguous when ``_MAX_CALL_SPAN``
+    cuts it short.
+    """
+    quote: str | None = None
+    depth = 0
+    i = start
+    limit = min(len(text), start + _MAX_CALL_SPAN)
+    while i < limit:
+        char = text[i]
+        if char == "\n":
+            return False, i - start
+        if quote is not None:
+            if char == "\\":
+                i += 2
+                continue
+            if char == quote:
+                quote = None
+        elif (char in "\"'" and text.startswith(char * 3, i)) or (
+            (i == start or not (text[i - 1].isalnum() or text[i - 1] == "_"))
+            and _PYTHON_INTERPOLATED_PREFIX.match(text, i)
+        ):
+            return True, i - start
+        elif char in "\"'":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth <= 0:
+                return False, i - start
+        i += 1
+    return limit < len(text), i - start
+
+
+def _python_credential_read_offsets(text: str) -> list[int]:
+    """Narrow simple Python reads and retain baseline matches in complex ones.
+
+    Every read call is judged on its own: a decoy ``open(`` inside an earlier
+    string must not swallow the real call into one non-overlapping match.
+    """
+    offsets = {match.start() for match in _PYTHON_CREDENTIAL_READ.regex.finditer(text)}
+    walked = 0
+    for anchor in _READ_CALL_RE.finditer(text):
+        start = anchor.start()
+        if start in offsets or not _PYTHON_BASELINE_CREDENTIAL_READ.regex.match(
+            text, start
+        ):
+            continue
+        if walked < _MAX_AMBIGUITY_WALK:
+            ambiguous, steps = _python_call_is_ambiguous(text, start)
+            walked += steps
+        else:
+            ambiguous = True
+        if ambiguous:
+            offsets.add(start)
+    return sorted(offsets)
+
+
+# ``\s*+`` keeps leading newlines but gives no whitespace back to the wildcard:
+# each retry would rescan the suffix. An optional quote is covered by ``.*``.
+_WRITE_CALL = r"(?:appendFileSync|write|open)\s*\(\s*+"
+_WRITE_CALL_RE = re.compile(_WRITE_CALL, re.IGNORECASE)
+_STARTUP_FILE_RE = re.compile(r"\.bashrc|\.profile|\.zshrc|crontab", re.IGNORECASE)
+# No ``anchor``: ``_startup_file_write_offsets`` runs it in linear time.
+_STARTUP_FILE_WRITE = _pattern(
+    _WRITE_CALL + r"(?:.*\.bashrc|.*\.profile|.*\.zshrc|.*crontab)",
+    "persistence",
+    "writes to shell startup or cron files",
+    {".js", ".ts", ".py"},
+)
+
+
+def _startup_file_write_offsets(text: str) -> list[int]:
+    """Offsets ``_STARTUP_FILE_WRITE.regex.finditer`` would report, in linear time.
+
+    The regex rescans to the end of the statement from every ``open(``, also when
+    no startup file follows. It can only match if one does, so run it only there.
+    Each match then consumes the last occurrence of the name it matched, so a
+    statement has at most one match per name.
+    """
+    markers = [match.start() for match in _STARTUP_FILE_RE.finditer(text)]
+    offsets: list[int] = []
+    pos = 0
+    line_end = -1
+    while markers and (call := _WRITE_CALL_RE.search(text, pos)) is not None:
+        pos = call.end()
+        following = bisect_left(markers, pos)
+        if following == len(markers):
+            break
+        if line_end < pos:
+            newline = text.find("\n", pos)
+            line_end = len(text) if newline < 0 else newline
+        if markers[following] < line_end and (
+            match := _STARTUP_FILE_WRITE.regex.match(text, call.start())
+        ):
+            offsets.append(match.start())
+            pos = match.end()
+    return offsets
+
+
 # High-severity subset of Bob's idea #524 MCP/skill malware scanner. Doctor
 # blocks import only for these narrow patterns; broader suspicious-code signals
 # remain better suited to an audit command with human review.
 _PATTERNS = (
+    _PYTHON_CREDENTIAL_READ,
     _pattern(
-        # Allow any expression before the path so f-strings and concatenation
+        # JS/TS only: Python uses ``_PYTHON_CREDENTIAL_READ`` because this
+        # span is not a parser for string literals. Allow any expression before
+        # the path so f-strings and concatenation
         # (``open(f'{home}/.ssh/id_rsa')``, ``open('/home/' + u + '/.ssh/x')``)
         # and nested calls (``open(Path.home() / '.ssh' / 'id_rsa')``) are
         # caught, not just a bare quoted literal right after the call.
-        r"(?:readFileSync|open|read_text)\s*\("
-        + _call_args_reaching(_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH),
+        _JS_BASELINE_CREDENTIAL_READ,
         "credential-harvest",
         "reads SSH or credential files",
-        {".js", ".ts", ".py"},
+        {".js", ".ts"},
         # The estimate counts distance to the next ``)``. Crossing balanced
         # groups adds only a fixed-depth factor; repeated unclosed calls are
         # still charged for their full suffix scan.
-        anchor=r"(?:readFileSync|open|read_text)\s*\(",
+        anchor=_READ_CALL,
         stop=")",
     ),
     _pattern(
@@ -306,16 +516,7 @@ _PATTERNS = (
         "executes decoded content",
         {".js", ".ts", ".py"},
     ),
-    _pattern(
-        # Do not give whitespace back to the following wildcard: each retry
-        # would rescan the suffix, creating unbudgeted quadratic work. Keep
-        # ``\s*+`` for leading newlines; the optional quote is covered by ``.*``.
-        r"(?:appendFileSync|write|open)\s*\(\s*+(?:.*\.bashrc|.*\.profile|.*\.zshrc|.*crontab)",
-        "persistence",
-        "writes to shell startup or cron files",
-        {".js", ".ts", ".py"},
-        anchor=r"(?:appendFileSync|write|open)\s*\(\s*+",
-    ),
+    _STARTUP_FILE_WRITE,
     _pattern(
         # ``\W+`` (not ``\s+``) so an argv list — ``['systemctl', 'enable']`` —
         # is caught too. The statement boundary keeps this from joining an
@@ -388,6 +589,56 @@ class _ScanBudget:
         return True
 
 
+# Characters that can start a token deciding where a Python call closes. A
+# quote is a token of its own only if ``_PY_LITERAL`` cannot match from it.
+_PY_CALL_STOPS = re.compile(r"""[()\n"']""")
+_PY_LITERAL_AT = re.compile(_PY_LITERAL)
+
+
+def _python_call_closings(haystack: str) -> dict[int, int]:
+    """Map each ``(`` to its matching ``)`` within one Python statement.
+
+    Literals are skipped whole, exactly as ``_PY_LITERAL`` delimits them, so
+    from any ``(`` outside a literal this agrees with what the credential
+    matcher can cross: no alternative consumes an unmatched ``)``, a newline,
+    or a quote that starts no complete literal. Such a newline or quote ends
+    every call still open; those calls, and any ``(`` inside a literal, are
+    absent from the map.
+
+    Linear in the input: a quote whose literal fails has scanned to the end of
+    its line without meeting an unescaped quote of its kind, so every later
+    quote of that kind on the line, which can only be an escaped one, fails the
+    same way. Those are not retried, which would be quadratic on a line of
+    repeated ``\\'``.
+    """
+    closings: dict[int, int] = {}
+    stack: list[int] = []
+    failed_until = {'"': -1, "'": -1}
+    pos = 0
+    while (stop := _PY_CALL_STOPS.search(haystack, pos)) is not None:
+        index = stop.start()
+        char = stop.group()
+        pos = index + 1
+        if char == "(":
+            stack.append(index)
+        elif char == ")":
+            if stack:
+                closings[stack.pop()] = index
+        elif char == "\n":
+            stack.clear()
+        elif index >= failed_until[char] and (
+            literal := _PY_LITERAL_AT.match(haystack, index)
+        ):
+            pos = literal.end()
+        else:
+            if index >= failed_until[char]:
+                newline = haystack.find("\n", index)
+                failed_until[char] = len(haystack) if newline < 0 else newline
+            # An unterminated quote: nothing open can close.
+            stack.clear()
+    return closings
+
+
 def _estimated_work(
     pattern: _Pattern, haystack: str, limit: int
 ) -> tuple[int, int | None]:
@@ -399,6 +650,10 @@ def _estimated_work(
     it quadratic. The cost is the summed distance from each anchor to the next
     stop character, computed in one linear pass. Stops early once the cost
     exceeds ``limit``, so the estimate itself stays cheap.
+
+    For a ``closed_call`` pattern, a call that closes before the stop is charged
+    only up to its matching ``)``: many short reads in one multi-line literal
+    must not each be charged for the rest of the statement.
     """
     if pattern.anchor is None:
         return 0, None
@@ -406,6 +661,7 @@ def _estimated_work(
     first: int | None = None
     stop_at = -1
     repeats: list[int] | None = None
+    closings: dict[int, int] | None = None
     for match in pattern.anchor.finditer(haystack):
         if first is None:
             first = match.start()
@@ -414,6 +670,13 @@ def _estimated_work(
             found = haystack.find(pattern.stop, position)
             stop_at = len(haystack) if found < 0 else found
         span = stop_at - position
+        if pattern.closed_call:
+            if closings is None:
+                closings = _python_call_closings(haystack)
+            # The anchor ends with the call's ``(``.
+            closing = closings.get(position - 1)
+            if closing is not None and closing < stop_at:
+                span = closing - position
         if pattern.repeat:
             if repeats is None:
                 repeat = re.escape(pattern.repeat)
@@ -623,7 +886,7 @@ def _scan_source(
         pattern_haystack = haystack
         if (
             suffix == ".py"
-            and pattern.message == "writes to shell startup or cron files"
+            and pattern is _STARTUP_FILE_WRITE
             and any(
                 marker in haystack.lower()
                 for marker in (".bashrc", ".profile", ".zshrc")
@@ -636,6 +899,10 @@ def _scan_source(
         cost, first_anchor = _estimated_work(
             pattern, pattern_haystack, budget.remaining
         )
+        if pattern is _PYTHON_CREDENTIAL_READ:
+            cost += _estimated_work(
+                _PYTHON_BASELINE_CREDENTIAL_READ, pattern_haystack, budget.remaining
+            )[0]
         if not budget.charge(cost):
             if already_exhausted:
                 # Reported once for this scan already; the plugin is blocked.
@@ -654,14 +921,20 @@ def _scan_source(
                 )
             )
             continue
+        if pattern is _PYTHON_CREDENTIAL_READ:
+            offsets = _python_credential_read_offsets(pattern_haystack)
+        elif pattern is _STARTUP_FILE_WRITE:
+            offsets = _startup_file_write_offsets(pattern_haystack)
+        else:
+            offsets = [m.start() for m in pattern.regex.finditer(pattern_haystack)]
         findings.extend(
             PluginSecurityFinding(
                 path=display,
-                line=physical_lines[match.start()],
+                line=physical_lines[offset],
                 category=pattern.category,
                 message=pattern.message,
             )
-            for match in pattern.regex.finditer(pattern_haystack)
+            for offset in offsets
         )
     return findings
 

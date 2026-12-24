@@ -11,8 +11,10 @@ from gptme.tools.python import (
     _detect_venv,
     _get_venv_site_packages,
     _make_plot_artifacts,
+    _new_ipython,
     _setup_venv_paths,
     _snapshot_images,
+    close_conversation_ipython,
     execute_python,
 )
 
@@ -200,6 +202,40 @@ def test_setup_venv_paths_adds_to_sys_path(tmp_path):
             assert sp_str in sys.path
     finally:
         sys.path[:] = original_path
+
+
+def test_new_ipython_keeps_gptme_deps_ahead_of_virtual_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An active VIRTUAL_ENV must not shadow gptme's own packages (#6702).
+
+    IPython's ``init_virtualenv`` inserts ``$VIRTUAL_ENV`` site-packages at
+    ``sys.path[0]`` when the running interpreter is outside that venv, so a
+    project venv with an older dependency of the same Python version won.
+    """
+    from importlib.machinery import PathFinder
+
+    own = PathFinder.find_spec("packaging")
+    assert own is not None
+    ver = f"python{sys.version_info[0]}.{sys.version_info[1]}"
+    sp = tmp_path / "lib" / ver / "site-packages"
+    sp.mkdir(parents=True)
+    (sp / "packaging.py").write_text('__version__ = "0.1"')
+    (sp / "project_only.py").touch()
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    shell = None
+    try:
+        shell = _new_ipython()
+
+        selected = PathFinder.find_spec("packaging")
+        assert selected is not None and selected.origin == own.origin
+        assert PathFinder.find_spec("project_only") is not None
+    finally:
+        # A built shell registers an atexit callback and history writer, which
+        # would otherwise keep it alive past the test (Greptile P2).
+        close_conversation_ipython(shell)
 
 
 def test_setup_venv_paths_skips_own_venv():

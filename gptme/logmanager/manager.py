@@ -14,6 +14,7 @@ import shutil
 import stat
 import textwrap
 import threading
+import time
 from typing import Any
 
 try:
@@ -283,6 +284,9 @@ class _UndoRebase:
     emitted_starts: dict[int, int] = field(default_factory=dict)
 
 
+# How long startup waits for a short-lived holder of our released lock.
+_FOREIGN_LOCK_HOLDER_TIMEOUT = 2.0
+
 #: A `.lineage` sidecar names the snapshots an edit is derived from: each entry
 #: is a 64-char hex id plus a separator, so the read budget below covers
 #: `_LINEAGE_MAX_PARENTS` entries (~65 KiB). Bounding the file bounds the cost of
@@ -307,7 +311,7 @@ def _disk_snapshot(
         return merged
     disk = [
         msg
-        for line in raw.decode("utf-8", "replace").splitlines()
+        for line in raw.decode("utf-8", "replace").split("\n")
         if (msg := _parse_jsonl_message(line, target, mtime)) is not None
     ]
     if len(disk) != len(merged.messages):
@@ -1757,11 +1761,25 @@ class LogManager:
             lock_pid = self._read_lock_pid()
 
             if lock_pid == os.getpid():
-                # Same process - we already hold this lock (server mode)
-                # Close the duplicate fd, we don't need it
+                # A same-process owner is reused through the registry in
+                # _acquire_lock_fd and never gets here. Our PID left by an
+                # earlier release means another descriptor holds the flock,
+                # such as cleanup discovery's probe. Wait for that transient
+                # holder; never return without the lock (gptme#5975).
+                deadline = time.monotonic() + _FOREIGN_LOCK_HOLDER_TIMEOUT
+                while time.monotonic() < deadline:
+                    time.sleep(0.02)
+                    try:
+                        self._acquire_lock_fd()
+                    except (BlockingIOError, OSError, PermissionError):
+                        continue
+                    atexit.register(self._release_lock)
+                    return
                 self._lock_fd.close()
                 self._lock_fd = None
-                return
+                raise RuntimeError(
+                    f"Another gptme instance is using {self.logdir}"
+                ) from None
 
             if lock_pid is not None:
                 # Check if that process is still running

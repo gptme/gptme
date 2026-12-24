@@ -1171,7 +1171,12 @@ def context_files(config: str | None):
     cfg = tomllib.loads(_read_config_text(toml_path))
 
     workspace = toml_path.parent.resolve()
-    project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)
+    try:
+        project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)
+    except ValueError as e:
+        # A wrong-typed value (e.g. [rag] enabled = "false") is a config
+        # error, not a crash: name the file and exit cleanly.
+        raise click.ClickException(f"{toml_path}: {e}") from e
     files = project.files or []
     if not files:
         click.echo("No prompt files configured in gptme.toml.", err=True)
