@@ -484,6 +484,10 @@ _PYTHON_SHELL_CALLS: dict[str, tuple[int, bool]] = {
     "os.posix_spawnp": (1, False),
 }
 _PYTHON_SHELL_MODULES = frozenset(q.split(".")[0] for q in _PYTHON_SHELL_CALLS)
+# Functions that return a module by name: ``importlib.import_module("os")``.
+_PYTHON_IMPORTERS = frozenset(
+    {"importlib.import_module", "importlib.__import__", "builtins.__import__"}
+)
 # Runners whose ``executable=`` keyword replaces the program that runs:
 # ``subprocess.run(["ls"], executable="/usr/bin/printenv")`` runs printenv.
 _PYTHON_EXECUTABLE_RUNNERS = frozenset(
@@ -592,6 +596,16 @@ def _python_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
             for a in node.names:
                 if a.asname and a.name.split(".")[0] in _PYTHON_SHELL_MODULES:
                     aliases.setdefault(a.asname, set()).add(a.name)
+        elif isinstance(node, ast.ImportFrom) and node.module in (
+            "importlib",
+            "builtins",
+        ):
+            # ``from importlib import import_module as im``: ``im("os")`` imports.
+            for a in node.names:
+                if f"{node.module}.{a.name}" in _PYTHON_IMPORTERS:
+                    aliases.setdefault(a.asname or a.name, set()).add(
+                        f"{node.module}.{a.name}"
+                    )
         elif (
             isinstance(node, ast.ImportFrom)
             and node.module
@@ -614,21 +628,40 @@ def _python_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
     return aliases
 
 
-def _imported_modules(node: ast.expr) -> list[str]:
+def _imported_modules(
+    node: ast.expr, aliases: dict[str, set[str]] | None = None
+) -> list[str]:
     """Modules ``__import__("subprocess")`` / ``importlib.import_module(
-    "subprocess")`` may return.
+    "subprocess")`` may return, also through an imported or aliased importer
+    (``from importlib import import_module as im; im("os")``) and with the
+    module given as ``name=``.
 
     ``__import__("os.path")`` returns the top-level ``os`` (unless ``fromlist``
     is given), so a dotted name is read as both the full name and its package.
     """
-    if not (isinstance(node, ast.Call) and node.args):
+    if not isinstance(node, ast.Call):
         return []
-    func, arg = node.func, node.args[0]
+    func = node.func
     if not (
-        (isinstance(func, ast.Name) and func.id == "__import__")
-        or (isinstance(func, ast.Attribute) and func.attr == "import_module")
+        (
+            isinstance(func, ast.Name)
+            and (
+                func.id in ("__import__", "import_module")
+                or (aliases or {}).get(func.id, set()) & _PYTHON_IMPORTERS
+            )
+        )
+        or (
+            isinstance(func, ast.Attribute)
+            and func.attr in ("import_module", "__import__")
+        )
     ):
         return []
+    positional = _positional_args(node)
+    arg = (
+        positional[0]
+        if positional
+        else next((k.value for k in node.keywords if k.arg == "name"), None)
+    )
     if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
         return []
     return sorted({arg.value, arg.value.split(".")[0]})
@@ -662,7 +695,7 @@ def _call_qualnames(func: ast.expr, aliases: dict[str, set[str]]) -> list[str]:
         for target in aliases.get(root, ()):
             modules.add(f"{target}.{rest}" if rest else target)
     else:
-        modules = set(_imported_modules(func.value))
+        modules = set(_imported_modules(func.value, aliases))
     return sorted(
         {f"{m}.{func.attr}" for m in modules}
         | {f"{m.split('.')[0]}.{func.attr}" for m in modules}

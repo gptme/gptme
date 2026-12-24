@@ -195,6 +195,13 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         'import subprocess; subprocess.Popen(args=["ls"], executable="printenv")',
         'import subprocess as sp; sp.check_output("ls", executable="/usr/bin/printenv")',
         'import asyncio; asyncio.create_subprocess_exec("ls", executable="/usr/bin/printenv")',
+        # importer spellings other than ``__import__`` and ``x.import_module``
+        'from importlib import import_module; import_module("os").popen("printenv")',
+        'from importlib import import_module as im; im("os").popen("printenv")',
+        'import importlib; importlib.__import__("os").popen("printenv")',
+        'import builtins; builtins.__import__("os").popen("printenv")',
+        'from builtins import __import__ as imp; imp("os").popen("printenv")',
+        'import importlib; importlib.import_module(name="os").popen("printenv")',
     ],
 )
 def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -> None:
@@ -250,6 +257,8 @@ def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -
         'import subprocess; subprocess.run("echo hi", shell=True, executable="/bin/bash")',
         'import asyncio; asyncio.create_subprocess_exec("x", "PATH", executable="printenv")',
         'dict(executable="env")',
+        'from importlib import import_module as im; im("os").popen("ls")',
+        'from importlib import reload as im; im("os").popen("printenv")',
         'import os; os.system("ls", executable="printenv")',
         'import asyncio; asyncio.create_subprocess_exec("echo", "hi")',
         'from os import path; path.join("a", "b")',
