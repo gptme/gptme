@@ -151,6 +151,15 @@ def _write_transcript(logs_dir: Path, conv_id: str, raw_bytes: bytes) -> Path:
                         "role": "user",
                         "content": "bom prompt café",
                         "timestamp": "2026-12-01T12:00:00+00:00",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\r\n"
+                + json.dumps(
+                    {
+                        "role": "user",
+                        "content": "crlf prompt",
+                        "timestamp": "2026-12-01T12:30:00+00:00",
                     }
                 )
             ).encode("utf-8"),
@@ -167,7 +176,8 @@ def _write_transcript(logs_dir: Path, conv_id: str, raw_bytes: bytes) -> Path:
                         "role": "user",
                         "content": "é" * 9000,
                         "timestamp": "2026-12-01T14:00:00+00:00",
-                    }
+                    },
+                    ensure_ascii=False,
                 )
                 + "\n"
                 + json.dumps(
