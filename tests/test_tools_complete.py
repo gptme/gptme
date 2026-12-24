@@ -1969,6 +1969,30 @@ class TestClassifyStuckReason:
         cls, _ = _classify_stuck_reason(msgs)
         assert cls == "tool-error"
 
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "E       AssertionError: assert 1 == 2",
+            "FAILED tests/test_x.py::test_a - assert 1 == 2\n1 failed in 0.10s",
+        ],
+    )
+    def test_tool_error_pytest_failure(self, output):
+        """A pytest failure has no traceback header, but is still an error."""
+        msgs = [_assistant("```shell\npytest\n```"), _system(output)]
+        cls, _ = _classify_stuck_reason(msgs)
+        assert cls == "tool-error"
+
+    def test_tool_error_one_line_shell_stderr(self):
+        """The shell tool wraps one-line stderr in backticks."""
+        from gptme.tools.shell import _format_shell_output
+
+        output = _format_shell_output("x", "", "Error: bad input", 1, False, False)
+        assert "`Error: bad input`" in output
+        msgs = [_assistant("```shell\nx\n```"), _system(output)]
+        cls, evidence = _classify_stuck_reason(msgs)
+        assert cls == "tool-error"
+        assert "bad input" in evidence
+
     def test_tool_error_command_not_found(self):
         """Classifies 'command not found' as tool-error."""
         msgs = [
