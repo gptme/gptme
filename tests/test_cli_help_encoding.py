@@ -15,7 +15,13 @@ def _walk(cmd: click.Command, name: str, parent: click.Context | None = None):
     ctx = click.Context(cmd, info_name=name, parent=parent)
     yield name, cmd.get_help(ctx)
     if isinstance(cmd, click.Group):
-        for sub_name, sub in cmd.commands.items():
+        # Use list_commands/get_command rather than `.commands` so that lazy
+        # subcommands (LazyGroup keeps them out of `.commands` until loaded)
+        # get their own help pages checked too.
+        for sub_name in cmd.list_commands(ctx):
+            sub = cmd.get_command(ctx, sub_name)
+            if sub is None:
+                continue
             yield from _walk(sub, f"{name} {sub_name}", ctx)
 
 
