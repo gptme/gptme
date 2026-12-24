@@ -1,5 +1,6 @@
 import json
 from typing import cast
+from unittest.mock import patch
 
 import json_repair
 import pytest
@@ -419,8 +420,10 @@ def test_streamed_shell_heredoc_waits_for_closing_fence(
 
 
 def test_markdown_parse_of_fence_free_reply_with_reasoning():
-    # Inline code spans never add up to two fences, so there is nothing to find.
+    # Fewer than six backticks cannot hold two fences, so the scans are skipped.
     init_tools(None)
-    reply = "<think>\nuse `foo` and ``bar``\n</think>\n\nDone with `x`.\n"
-    for streaming in (False, True):
-        assert not list(ToolUse.iter_from_content(reply, streaming=streaming))
+    reply = "<think>\nuse `foo`\n</think>\n\nDone with `x`.\n"
+    with patch("gptme.tools.base.Codeblock.iter_from_markdown") as scan:
+        for streaming in (False, True):
+            assert not list(ToolUse.iter_from_content(reply, streaming=streaming))
+    scan.assert_not_called()

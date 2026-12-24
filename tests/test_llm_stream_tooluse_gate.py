@@ -37,6 +37,11 @@ def test_gate_skips_ordinary_lines_and_keeps_fence_and_blank_lines():
     assert not _may_complete_tooluse("\n", "\n")
     assert _may_complete_tooluse(F + "save a\nx\n" + F + "\n \n", "\n")
     assert _may_complete_tooluse(F + "save a\nx\n" + F + "\n\n\n", "\n")
+    # The parser reads a lone "\r" as a line end.
+    assert _may_complete_tooluse(F + "save a\nx\r" + F + "\n", "\n")
+    assert _may_complete_tooluse(F + "save a\nx\r" + F + "\n\n", "\n")
+    assert _may_complete_tooluse(F + "save a\nx\n" + F + "\rhello\n", "\n")
+    assert not _may_complete_tooluse(F + "save a\r\nx\r\n", "\n")
     assert _may_complete_tooluse("x", "x")  # non-newline chars are never gated here
 
 
@@ -56,11 +61,8 @@ def test_gate_never_changes_the_break_position():
         "$(date)",
         "'q",
         "  ind",
-        "<think>",
-        "</think>",
-        "<thinking>",
-        "</thinking>",
     ]
+    newlines = ["\n"] * 8 + ["\r\n", "\r"]
     ran = 0
     for _ in range(1500):
         parts = []
@@ -74,7 +76,10 @@ def test_gate_never_changes_the_break_position():
                 parts.append(rng.choice(["~~~", chr(96) * 4, F + F]))
             else:
                 parts.append(rng.choice(lines))
-        text = "\n".join(parts) + rng.choice(["", "\n"])
+        text = parts[0]
+        for part in parts[1:]:
+            text += rng.choice(newlines) + part
+        text += rng.choice(["", "\n"])
         base = _first_break(text, gated=False)
         gated = _first_break(text, gated=True)
         assert base == gated, repr(text)

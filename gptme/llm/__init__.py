@@ -72,14 +72,14 @@ def _may_complete_tooluse(output: str, char: str) -> bool:
     """
     if char != "\n" or get_tool_format() != "markdown":
         return True
-    fences = ("```", "~~~")
     end = len(output) - 1  # index of the newline just appended
-    last = output[output.rfind("\n", 0, end) + 1 : end].lstrip()
-    if last:
-        return last.startswith(fences)
-    # Blank line: it can only confirm a fence line, past any earlier blanks.
-    body = output.rstrip()
-    return body[body.rfind("\n") + 1 :].lstrip().startswith(fences)
+    last = output[output.rfind("\n", 0, end) + 1 : end].strip()
+    if not last:
+        # Blank line: it can only confirm a fence line, past any earlier blanks.
+        body = output.rstrip()
+        last = body[body.rfind("\n") + 1 :].strip()
+    # The parser also ends a line at a lone "\r", so that line may hold a fence.
+    return "\r" in last or last.startswith(("```", "~~~"))
 
 
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
