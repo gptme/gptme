@@ -973,3 +973,98 @@ def test_concurrent_appends_after_damaged_tail(logdir: Path) -> None:
     recovered = recover_messages(logdir)
     assert recovered is not None
     assert sorted(int(message["content"]) for message in recovered) == list(range(40))
+
+
+def test_sequence_number_reads_only_tail_on_large_log(logdir: Path) -> None:
+    """sequence_number() reads only the tail chunk instead of the whole log."""
+    import builtins
+
+    append_event(
+        logdir,
+        {
+            "seq": 1,
+            "type": EVENT_CHECKPOINT,
+            "payload": {"messages": [{"role": "user", "content": "x" * 50_000}]},
+        },
+    )
+    append_event(
+        logdir,
+        {
+            "seq": 2,
+            "type": EVENT_MESSAGE_APPEND,
+            "payload": {"message": {"role": "user", "content": "small tail"}},
+        },
+    )
+    path = _event_log_path(logdir)
+    assert path.stat().st_size > 50_000
+
+    bytes_read = 0
+    orig_open = builtins.open
+
+    class CountingReader:
+        def __init__(self, f: Any) -> None:
+            self._f = f
+
+        def __enter__(self) -> CountingReader:
+            self._f.__enter__()
+            return self
+
+        def __exit__(self, *args: object) -> Any:
+            return self._f.__exit__(*args)
+
+        def read(self, n: int = -1) -> bytes:
+            nonlocal bytes_read
+            data = self._f.read(n)
+            bytes_read += len(data)
+            return data
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._f, name)
+
+    def wrapped_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        f = orig_open(file, mode, *args, **kwargs)
+        if Path(file) == path and "r" in mode:
+            return CountingReader(f)
+        return f
+
+    with patch("builtins.open", side_effect=wrapped_open):
+        assert sequence_number(logdir) == 3
+
+    assert bytes_read <= 4096
+
+
+def test_sequence_number_handles_last_line_larger_than_chunk(logdir: Path) -> None:
+    """A final event larger than _TAIL_CHUNK_BYTES is reassembled across chunks."""
+    append_event(
+        logdir,
+        {
+            "seq": 7,
+            "type": EVENT_MESSAGE_APPEND,
+            "payload": {"message": {"role": "user", "content": "y" * 20_000}},
+        },
+    )
+    assert sequence_number(logdir) == 8
+
+
+def test_sequence_number_handles_trailing_blanks_and_no_newline(logdir: Path) -> None:
+    """Trailing blank lines and missing final newlines both resolve cleanly."""
+    path = _event_log_path(logdir)
+    path.write_bytes(
+        b'{"seq": 4, "type": "message_append", "payload": {"message": {"role": "user", "content": "a"}}}'
+    )
+    assert sequence_number(logdir) == 5
+
+    path.write_bytes(
+        b'{"seq": 4, "type": "message_append", "payload": {"message": {"role": "user", "content": "a"}}}\n\n   \n'
+    )
+    assert sequence_number(logdir) == 5
+
+
+def test_sequence_number_handles_empty_and_whitespace_files(logdir: Path) -> None:
+    """Empty or whitespace-only event logs start at sequence 1."""
+    path = _event_log_path(logdir)
+    path.write_bytes(b"")
+    assert sequence_number(logdir) == 1
+
+    path.write_bytes(b"\n   \n\t\n")
+    assert sequence_number(logdir) == 1

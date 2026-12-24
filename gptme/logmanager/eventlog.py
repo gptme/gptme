@@ -289,15 +289,55 @@ def read_events(logdir: Path) -> list[dict[str, Any]]:
     return events
 
 
+_TAIL_CHUNK_BYTES = 4096
+
+
+def _read_last_decodable_line(path: Path) -> str | None:
+    """Return the last non-empty UTF-8 line in *path*, reading backwards in chunks."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        position = f.tell()
+        if position == 0:
+            return None
+        fragments: list[bytes] = []
+        while position > 0:
+            size = min(position, _TAIL_CHUNK_BYTES)
+            position -= size
+            f.seek(position)
+            parts = f.read(size).split(b"\n")
+            fragments.append(parts.pop())
+            if parts:
+                # Reassemble the line that crossed the chunk boundary.
+                candidates = [b"".join(reversed(fragments))]
+                fragments.clear()
+                # Interior lines are complete; check newest first.
+                candidates.extend(reversed(parts[1:]))
+                fragments.append(parts[0])
+                for raw_line in candidates:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        return line.decode("utf-8")
+                    except UnicodeDecodeError:
+                        logger.warning("Skipping undecodable event line in %s", path)
+            if position == 0:
+                line = b"".join(reversed(fragments)).strip()
+                if line:
+                    try:
+                        return line.decode("utf-8")
+                    except UnicodeDecodeError:
+                        logger.warning("Skipping undecodable event line in %s", path)
+    return None
+
+
 def sequence_number(logdir: Path) -> int:
     """Return the next sequence number for a new event."""
     path = _event_log_path(logdir)
     if not path.exists():
         return 1
-    # Read only the last decodable non-empty line to avoid O(n) full-file parse
-    last_line = ""
-    for line in _iter_event_lines(path):
-        last_line = line
+    # Read backwards from EOF so appends stay O(1) instead of scanning the whole log.
+    last_line = _read_last_decodable_line(path)
     if not last_line:
         return 1
     last_event = _parse_event(last_line)
