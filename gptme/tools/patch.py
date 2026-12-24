@@ -112,7 +112,7 @@ def _closest_lines(content: str, original: str) -> str:
     indentation between them, for example after seeing the lines in grep output.
     Returns an empty string if no line of ``original`` is in ``content``.
     """
-    lines = content.split("\n")
+    lines = content.removesuffix("\n").split("\n")
     original_lines = original.split("\n")
     # Lines without a letter or digit, such as "}", occur everywhere.
     wanted = {line.strip() for line in original_lines if any(map(str.isalnum, line))}

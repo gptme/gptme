@@ -32,13 +32,14 @@ def test_only_blank_lines_differ(original, actual):
 def test_wrong_indentation_shows_the_real_one():
     message = error("if x:\n  go()", "def f():\n    if x:\n        go()\n")
     assert "only the blank lines" not in message
-    assert "    if x:\n        go()\n" in message
+    assert "lines 1-3:" in message
+    assert "    if x:\n        go()\n```" in message
 
 
 def test_best_stretch_wins_over_an_earlier_single_line():
     content = "import os\n" + "filler\n" * 20 + "import os\nrun(1)\nstop()\n"
     message = error("import os\nrun(2)\nstop()", content)
-    assert "lines 20-25:" in message
+    assert "lines 20-24:" in message
     assert "import os\nrun(1)\nstop()" in message
 
 
