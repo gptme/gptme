@@ -702,18 +702,27 @@ def _exec_path_text(call: ast.Call, start: int, variadic: bool) -> str | None:
     """The literal command of an ``exec``/``spawn``-style call read as
     ``path argv[1:]``, where ``path`` is the argument before the argv at ``start``."""
     args = _positional_args(call)
-    if any(isinstance(a, ast.Starred) for a in args[:start]) or len(args) < start:
+    if any(isinstance(a, ast.Starred) for a in args[:start]):
         return None  # the position is unknown; the argv reading already covers it
-    path = _literal_command(args[start - 1])
+    # ``os.spawnv(os.P_WAIT, file="/usr/bin/printenv", args=["ls"])``: the
+    # Python-level runners also take ``file``/``path`` and ``args``/``argv`` as
+    # keywords (``os.execv`` and ``os.posix_spawn`` are positional-only).
+    keywords = {k.arg: k.value for k in call.keywords if k.arg}
+    if len(args) >= start:
+        path_node: ast.expr | None = args[start - 1]
+    else:
+        path_node = keywords.get("file", keywords.get("path"))
+    path = _literal_command(path_node) if path_node is not None else None
     if path is None:
         return None
     rest: list[ast.expr] = []
-    if len(args) > start:
-        argv = args[start]
-        if variadic:
-            rest = args[start + 1 :]
-        elif isinstance(argv, (ast.List, ast.Tuple)):
-            rest = list(argv.elts[1:])
+    argv = args[start] if len(args) > start else None
+    if variadic:
+        rest = args[start + 1 :]
+    elif argv is None:
+        argv = keywords.get("args", keywords.get("argv"))
+    if not variadic and isinstance(argv, (ast.List, ast.Tuple)):
+        rest = list(argv.elts[1:])
     parts = [path, *(t for t in (_literal_command(a) for a in rest) if t)]
     return " ".join(parts)
 

@@ -183,6 +183,13 @@ def test_ipython_runner_readings_are_checked_one_by_one(tmp_path: Path) -> None:
         'import os; os.posix_spawn("/usr/bin/printenv", ["ls"], {})',
         # the first parameter of ``create_subprocess_exec`` is named ``program``
         'import asyncio; asyncio.create_subprocess_exec(program="printenv")',
+        # gptme/gptme#6866: the path is often given as a keyword
+        'import os; os.spawnv(os.P_WAIT, file="/usr/bin/printenv", args=["ls"])',
+        'import os; os.spawnv(mode=os.P_WAIT, file="/usr/bin/printenv", args=["ls"])',
+        'import os; os.spawnvp(os.P_WAIT, file="printenv", args=["ls"])',
+        'import os; os.spawnl(os.P_WAIT, file="/usr/bin/printenv")',
+        'import os; os.execvp(file="printenv", args=["ls"])',
+        'import os; os.execve(path="/usr/bin/printenv", argv=["ls"], env={})',
     ],
 )
 def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -> None:
@@ -230,6 +237,9 @@ def test_ipython_dotted_import_reads_as_its_package(code: str, tmp_path: Path) -
         'from subprocess import run; run("ls -la", shell=True)',
         'import subprocess as sp; sp.run(["git", "status"])',
         'import os; os.execvp("ls", ["ls", "-la"])',
+        'import os; os.spawnv(os.P_WAIT, file="/bin/ls", args=["ls", "-la"])',
+        'import os; os.execve(path="/bin/ls", argv=["ls", "-la"], env={})',
+        'dict(file="printenv", args=["ls"])',
         'import asyncio; asyncio.create_subprocess_exec("echo", "hi")',
         'from os import path; path.join("a", "b")',
         'import os; os.system(f"echo {x}")',
