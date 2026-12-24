@@ -1373,6 +1373,23 @@ describe('useConversation', () => {
     expect(conv$.pendingTool.get()?.id).toBe('b');
   });
 
+  it('shows a tool another tab approved first as running', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => eventHandlers!.onToolPending!('tool', { tool: 'shell', content: 'pwd' }, false));
+    // The "already handled" answer can arrive before the tool's start event.
+    confirmToolApi.mockResolvedValueOnce(duplicate);
+    await act(async () => {
+      await result.current.confirmTool('confirm');
+    });
+    expect(conv$.pendingTool.get()).toBeNull();
+    act(() => eventHandlers!.onToolExecuting!('tool'));
+    expect(conv$.executingTool.get()).toMatchObject({ id: 'tool', tooluse: { content: 'pwd' } });
+    expect(conv$.pendingTool.get()).toBeNull();
+    expect(conv$.announcedTools!.get()).toEqual([]);
+  });
+
   it('clears a duplicate approval without clearing a newer pending tool', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());

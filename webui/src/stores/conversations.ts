@@ -420,6 +420,17 @@ export function dropAnnouncedTool(id: string, toolId: string) {
   }
 }
 
+/** Another viewer answered this approval: no card, but it may still start. */
+export function settleAnnouncedTool(id: string, toolId: string) {
+  const tools = conversations$.get(id)?.announcedTools?.peek() ?? [];
+  if (tools.some((tool) => tool.id === toolId)) {
+    setAnnouncedTools(
+      id,
+      tools.map((tool) => (tool.id === toolId ? { ...tool, auto: true } : tool))
+    );
+  }
+}
+
 export function setPendingElicitation(id: string, elicitation: PendingElicitation | null) {
   updateConversation(id, {
     pendingElicitation: elicitation,

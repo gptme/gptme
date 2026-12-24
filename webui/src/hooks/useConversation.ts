@@ -19,6 +19,7 @@ import {
   setConnectionStatus,
   setPendingTool,
   setAnnouncedTools,
+  settleAnnouncedTool,
   dropAnnouncedTool,
   showNextApproval,
   setPendingElicitation,
@@ -1504,6 +1505,11 @@ export function useConversation(conversationId: string, serverId?: string) {
       );
       setAnnouncedTools(conversationId, [{ ...skippedTool, auto: false }, ...others]);
     };
+    const clearAnsweredCard = () => {
+      if (conversation$?.pendingTool.peek()?.id !== confirmedToolId) return;
+      setPendingTool(conversationId, null, null);
+      if (action !== 'skip') showNextApproval(conversationId);
+    };
     const refreshApprovals = () => {
       void api.refreshEventState(conversationId)?.catch((error) => {
         console.error('Error refreshing tool approvals:', error);
@@ -1526,15 +1532,14 @@ export function useConversation(conversationId: string, serverId?: string) {
             options?.decision
           );
         }
-        if (alreadyHandled) dropAnnouncedTool(conversationId, confirmedToolId);
+        // Another viewer answered first. Its tool_executing may still be on the
+        // way, so keep the tool as one that needs no answer here.
+        if (alreadyHandled) settleAnnouncedTool(conversationId, confirmedToolId);
         if (!isCurrent()) {
           // Sibling events invalidate the HTTP snapshot, not the turn. A
           // duplicate receipt still proves this exact approval is gone.
           if (ownsTurn()) {
-            if (alreadyHandled && conversation$?.pendingTool.peek()?.id === confirmedToolId) {
-              setPendingTool(conversationId, null, null);
-              if (action !== 'skip') showNextApproval(conversationId);
-            }
+            if (alreadyHandled) clearAnsweredCard();
             if (
               !conversation$?.pendingTool.peek() &&
               ((action === 'skip' && !continuationStarted) || alreadyHandled)
@@ -1554,13 +1559,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         }
         // Normally onToolExecuting owns the transition. A duplicate may arrive
         // after completion, with no new event forthcoming; clear only that ID.
-        if (
-          (action === 'skip' || alreadyHandled) &&
-          conversation$?.pendingTool.get()?.id === confirmedToolId
-        ) {
-          setPendingTool(conversationId, null, null);
-          if (action !== 'skip') showNextApproval(conversationId);
-        }
+        if (action === 'skip' || alreadyHandled) clearAnsweredCard();
         if (action === 'skip' && !alreadyHandled && !continuationStarted) {
           // The server deferred this turn's reply to a sibling tool, so no
           // generation started. It returns what still awaits approval; restore
