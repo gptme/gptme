@@ -163,6 +163,7 @@ def _poll_device_authorization(
 
     console.print("\n")
     console.print("[red]✗ Timed out waiting for authorization.[/red]")
+    console.print("  The code has expired. Start the sign-in again to get a new one.")
     if last_network_error is not None:
         console.print(
             f"  The token endpoint was unreachable at the end: {last_network_error}"
@@ -416,30 +417,13 @@ def auth_openai_subscription(no_browser: bool):
     host's localhost:1455 callback, paste the final URL into the terminal.
     """
     console.print("\n[bold]OpenAI Subscription Authentication[/bold]\n")
-
-    device_auth = not no_browser and _is_headless()
-    if device_auth:
-        console.print(
-            "No display detected (SSH/headless session); using device code login."
-        )
+    if not no_browser and _is_headless():
         console.print(
             "  [dim](Pass --no-browser to use the localhost-callback login instead.)[/dim]\n"
         )
 
     try:
-        auth = None
-        if device_auth:
-            from ..llm.llm_openai_subscription import DeviceAuthNotEnabled
-
-            try:
-                auth = _openai_subscription_device_login(no_browser)
-            except DeviceAuthNotEnabled:
-                console.print(
-                    "Device code login is not enabled for this account; "
-                    "using the browser login instead.\n"
-                )
-        if auth is None:
-            auth = _openai_subscription_browser_login(no_browser)
+        auth = openai_subscription_login(no_browser)
     except Exception as e:
         console.print("\n[red bold]✗ Authentication failed[/red bold]")
         console.print(f"  Error: {escape(str(e))}")
@@ -451,6 +435,29 @@ def auth_openai_subscription(no_browser: bool):
     console.print(
         "\nYou can now use models like: [cyan]openai-subscription/gpt-5.2[/cyan]"
     )
+
+
+def openai_subscription_login(no_browser: bool = False) -> "SubscriptionAuth":
+    """Sign in to a ChatGPT subscription the way that works on this host.
+
+    Headless/SSH hosts use device code login, falling back to the browser
+    login when the account doesn't have it enabled. Shared by
+    ``gptme-auth openai-subscription`` and first-run setup.
+    """
+    from ..llm.llm_openai_subscription import DeviceAuthNotEnabled
+
+    if not no_browser and _is_headless():
+        console.print(
+            "No display detected (SSH/headless session); using device code login.\n"
+        )
+        try:
+            return _openai_subscription_device_login(no_browser)
+        except DeviceAuthNotEnabled:
+            console.print(
+                "Device code login is not enabled for this account; "
+                "using the browser login instead.\n"
+            )
+    return _openai_subscription_browser_login(no_browser)
 
 
 def _fd_line_reader(fd: int, poll_interval: float = 0.5) -> Callable[[], str]:

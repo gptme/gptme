@@ -62,9 +62,7 @@ def test_choose_first_run_auth_defaults_to_subscription(monkeypatch):
 def test_setup_openai_subscription_persists_default_model(monkeypatch):
     authenticate = MagicMock()
     set_value = MagicMock()
-    monkeypatch.setattr(
-        "gptme.llm.llm_openai_subscription.oauth_authenticate", authenticate
-    )
+    monkeypatch.setattr("gptme.cli.auth.openai_subscription_login", authenticate)
     monkeypatch.setattr("gptme.cli.setup.set_config_value", set_value)
     monkeypatch.setattr(
         "gptme.cli.setup.get_recommended_model", lambda _provider: "gpt-5.6-sol"
@@ -78,6 +76,28 @@ def test_setup_openai_subscription_persists_default_model(monkeypatch):
     )
     assert provider == "openai-subscription"
     assert credential == "oauth"
+
+
+def test_setup_openai_subscription_uses_device_login_over_ssh(monkeypatch):
+    """The first-run menu's default entry must not launch a terminal browser over SSH."""
+    device_login = MagicMock()
+    browser_login = MagicMock()
+    monkeypatch.setattr("gptme.util.headless.is_headless", lambda: True)
+    monkeypatch.setattr(
+        "gptme.cli.auth._openai_subscription_device_login", device_login
+    )
+    monkeypatch.setattr(
+        "gptme.llm.llm_openai_subscription.oauth_authenticate", browser_login
+    )
+    monkeypatch.setattr("gptme.cli.setup.set_config_value", MagicMock())
+    monkeypatch.setattr(
+        "gptme.cli.setup.get_recommended_model", lambda _provider: "gpt-5.6-sol"
+    )
+
+    _setup_openai_subscription()
+
+    device_login.assert_called_once_with(False)
+    browser_login.assert_not_called()
 
 
 def test_setup_grok_subscription_persists_default_model(monkeypatch):
