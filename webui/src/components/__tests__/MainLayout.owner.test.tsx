@@ -255,6 +255,16 @@ function renderLayout(path: string, conversationId: string | undefined = 'conv-1
 }
 
 describe('MainLayout right sidebar owner threading', () => {
+  let consoleError: jest.SpyInstance | undefined;
+  // Here and not in the tests, so one that fails midway can't break the rest.
+  afterEach(() => {
+    mockTasksOverviewFails = false;
+    mockExternalViewFails = false;
+    mockSettingsPanelFails = false;
+    consoleError?.mockRestore();
+    consoleError = undefined;
+  });
+
   beforeEach(() => {
     mockSecondaryConversations = [];
     mockPrimaryLoading = false;
@@ -312,7 +322,7 @@ describe('MainLayout right sidebar owner threading', () => {
 
   it('keeps a pane that fails to load from replacing the page', async () => {
     mockTasksOverviewFails = true;
-    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     renderLayout('/tasks', '');
 
     expect(await screen.findByText('Failed to load page')).toBeVisible();
@@ -323,12 +333,11 @@ describe('MainLayout right sidebar owner threading', () => {
     mockTasksOverviewFails = false;
     fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
     await waitFor(() => expect(screen.queryByText('Failed to load page')).not.toBeInTheDocument());
-    error.mockRestore();
   });
 
   it('recovers a failed view when only the query string changes', async () => {
     mockExternalViewFails = true;
-    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     renderLayout('/chat?external=ext-1', '');
     expect(await screen.findByText('Something went wrong')).toBeVisible();
 
@@ -336,12 +345,11 @@ describe('MainLayout right sidebar owner threading', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Other transcript' }));
     expect(await screen.findByTestId('external-transcript')).toBeVisible();
     expect(screen.queryByText('Something went wrong')).not.toBeInTheDocument();
-    error.mockRestore();
   });
 
   it('recovers a failed right-sidebar panel when the tab changes', async () => {
     mockSettingsPanelFails = true;
-    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     renderLayout('/chat/conv-1');
     // The first lazy load of the panel can take several seconds on a busy machine.
     expect(
@@ -352,7 +360,6 @@ describe('MainLayout right sidebar owner threading', () => {
     act(() => rightSidebarActiveTab$.set('step'));
     act(() => rightSidebarActiveTab$.set('settings'));
     expect(await screen.findByTestId('settings-panel')).toBeVisible();
-    error.mockRestore();
   }, 20000);
 
   it('keeps the task draft after the creation dialog is closed', async () => {

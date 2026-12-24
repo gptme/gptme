@@ -15,7 +15,10 @@ describe('highlightCode', () => {
   });
 
   it('highlights Kotlin with its own grammar', () => {
-    expect(highlightCode('fun main() { val x = 1 }', 'kt').code).toContain('hljs-keyword');
+    const result = highlightCode('fun main() { val x = 1 }', 'kt');
+    // Auto-detection would report the grammar it guessed instead.
+    expect(result.language).toBe('kt');
+    expect(result.code).toContain('hljs-keyword');
   });
 
   // gptme tool invocation tag mappings
