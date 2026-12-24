@@ -776,6 +776,17 @@ class TestClosestModelMatch:
         assert local.default_tool_format == "tool"
         assert "llama-3-not-listed" not in caplog.text
 
+    def test_local_fallback_names_the_assumed_context(self, caplog):
+        """The assumed context is the part a local user can fix, so name it."""
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.DEBUG, logger="gptme.llm.models.resolution"):
+            get_model("local/llama-3-not-listed")
+        assert "llama-3-not-listed" in caplog.text
+        assert "128000" in caplog.text
+        assert "context_budget" in caplog.text
+
     @patch(
         "gptme.llm.models.listing._get_models_for_provider",
         side_effect=Exception("offline"),
