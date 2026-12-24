@@ -64,6 +64,13 @@ def prepare_execution_environment(
 
     set_config(config)
 
+    # Reset context-local tool state before re-initializing so reused threads
+    # cannot serve stale plugin or MCP tools after trust revocation or a
+    # workspace switch.
+    from .tools import clear_tools
+
+    clear_tools()
+
     # Initialize tools and hooks
     initialized_tools = init_tools(tools)
     _register_core_compaction_hook()

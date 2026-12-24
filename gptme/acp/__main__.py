@@ -24,6 +24,7 @@ import os
 import sys
 from typing import IO, Any, cast
 
+from gptme.util.install import get_extras_install_command
 from gptme.util.stdio import capture_stdio_transport
 
 logger = logging.getLogger(__name__)
@@ -275,7 +276,7 @@ def main() -> int:
     except ImportError:
         logger.error(
             "agent-client-protocol package not installed.\n"
-            "Install with: pip install agent-client-protocol"
+            "Install with: " + get_extras_install_command("acp")
         )
         return 1
 

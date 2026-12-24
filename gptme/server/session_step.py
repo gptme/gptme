@@ -209,10 +209,11 @@ def _pending_peer_branches(logdir: Path) -> set[str]:
 
 
 def _run_peer_wake_check() -> None:
-    """One poll iteration: wake each active conversation that has peer mail."""
+    """One poll iteration: wake active conversations with peer mail or repaired config."""
     from ..dirs import get_logs_dir
     from .session_models import SessionManager
 
+    SessionManager.retry_repaired_config_wakes()
     logs_dir = get_logs_dir()
     for conversation_id in SessionManager.active_conversation_ids():
         logdir = logs_dir / conversation_id
@@ -920,6 +921,24 @@ _STATUS_LABEL_RE = re.compile(
     r"^(?:error:\s*)?(?:error code|http(?: status)?)\s*:?\s*(\d{3})\b",
     re.IGNORECASE,
 )
+
+
+# Provider refusals the caller can act on: out of credits (402) or rate limited
+# (429). Any other early error, including a provider 401 (our own key is bad),
+# is a server fault and stays a 500.
+_CALLER_ACTIONABLE_STATUSES = frozenset({402, 429})
+
+
+def _early_error_status(error: object) -> int:
+    """HTTP status for an error event the step endpoint sees while a step starts.
+
+    The provider's status survives only as an ``Error code: 402 - ...`` label
+    in the error text; a quota refusal returned as 500 reads as a server fault.
+    """
+    match = _STATUS_LABEL_RE.match(str(error).strip())
+    if match and int(match.group(1)) in _CALLER_ACTIONABLE_STATUSES:
+        return int(match.group(1))
+    return 500
 
 
 # The prose after a 402 label, as in ``Error code: 402 - Daily limit reached.``

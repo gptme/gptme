@@ -73,7 +73,10 @@ on an earlier one landing.
 def _resolve_path(raw_path: str, *, resolve_symlinks: bool = True) -> Path:
     """Resolve a path and reject relative traversal outside the current directory."""
     path_display = Path(raw_path).expanduser()
-    path = resolve_in_workspace(path_display)
+    try:
+        path = resolve_in_workspace(path_display)
+    except (OSError, RuntimeError) as err:
+        raise ValueError(f"Cannot resolve path {path_display}: {err}") from err
 
     if not path_display.is_absolute():
         cwd = current_workspace()

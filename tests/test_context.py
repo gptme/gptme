@@ -458,6 +458,25 @@ def test_read_text_capped_treats_nul_prefix_as_binary(tmp_path):
         _read_text_capped(f)
 
 
+def test_read_text_capped_small_nul_file_is_binary(tmp_path, monkeypatch):
+    """A NUL byte marks binary content even when the file is under the cap.
+
+    Before the bounded-read refactor only a *truncated* NUL prefix was
+    rejected, so a small NUL-containing file was embedded as text.
+    """
+    from gptme.util.context import include_paths
+
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
+    f = tmp_path / "small.txt"
+    f.write_bytes(b"line one\x00line two\n")
+
+    msg = include_paths(Message("user", f"@{f}"))
+    # Not embedded as text; the extension does not make NUL content text.
+    assert "line one" not in msg.content
+    assert f not in msg.files
+
+
 def test_read_text_capped_json_file_is_not_binary(tmp_path):
     """JSON files (application/json MIME) should be read as text, not rejected."""
     from gptme.util.context import _read_text_capped
