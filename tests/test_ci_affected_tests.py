@@ -111,6 +111,43 @@ def test_helper_behind_a_helper_of_conftest_runs_all(repo: Path) -> None:
     assert "tests/conftest.py" in reasons[0]
 
 
+def test_module_at_the_top_of_conftest_runs_all_one_in_a_fixture_does_not(
+    repo: Path,
+) -> None:
+    _write(
+        repo,
+        "tests/conftest.py",
+        "from gptme.pkg import a\n\ndef fixture():\n    from gptme import other\n",
+    )
+    selected, reasons = cat.select(["gptme/pkg/a.py"], repo)
+    assert selected is None
+    assert reasons == ["gptme.pkg.a: loaded by tests/conftest.py, running all"]
+    assert cat.select(["gptme/other.py"], repo)[0] == ["tests/test_other.py"]
+
+
+def test_change_no_test_can_be_found_for_runs_all(repo: Path) -> None:
+    _write(repo, "gptme/pkg/__main__.py")
+    _write(repo, "tests/shots/idle.svg")
+    for changed in ("gptme/pkg/__main__.py", "tests/shots/idle.svg"):
+        selected, reasons = cat.select([changed, "tests/test_a.py"], repo)
+        assert selected is None
+        assert reasons == [f"{changed}: no test found for it, running all"]
+
+
+def test_deleted_test_file_selects_nothing(repo: Path) -> None:
+    assert cat.select(["tests/test_gone.py"], repo)[0] == []
+
+
+def test_test_data_reaches_tests_through_the_helper_that_reads_it(repo: Path) -> None:
+    _write(repo, "tests/replies.py", 'DATA = HERE / "replies.json"\n')
+    _write(repo, "tests/test_reply.py", "from replies import DATA\n")
+    assert cat.select(["tests/samples/replies.json"], repo)[0] == [
+        "tests/test_reply.py"
+    ]
+    _write(repo, "tests/conftest.py", 'DATA = HERE / "replies.json"\n')
+    assert cat.select(["tests/samples/replies.json"], repo)[0] is None
+
+
 def test_data_file_counts_for_the_modules_that_name_it(repo: Path) -> None:
     _write(repo, "gptme/pkg/a.py", 'PAGE = DIR / "page.html"\n')
     selected, _ = cat.select(["gptme/pkg/static/page.html"], repo)

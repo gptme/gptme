@@ -7,10 +7,14 @@ test, so nothing reaches master without the whole suite (gptme/gptme#7033).
 A test file is selected when it is changed itself, imports a changed (or
 deleted) module, imports a module that imports one (two import hops), or names a
 changed module or file in its source (tests that load scripts, docs or workflows
-by path). A changed data file inside ``gptme/`` counts as a change of the modules
-that name it. Some changes reach every test (``conftest.py`` and the helpers it loads,
-dependencies, the workflow): those print ``ALL`` instead of a list, and so does
-any failure, so a broken selection can only make a PR run more tests.
+by path). A changed data file inside ``gptme/`` or ``tests/`` counts as a change of
+the modules and test helpers that name it.
+
+It prints ``ALL`` instead of a list for changes that reach every test
+(``conftest.py`` and what it loads, dependencies, the workflow), for a change
+inside ``gptme/`` or ``tests/`` that no test can be found for, and when anything
+here fails. The rest is a good guess, not a proof: a test further away than two
+imports first runs in the merge queue.
 
 Prints one selected path per line (or ``ALL``) on stdout and the reason for
 each choice on stderr, so a surprise in the merge queue is easy to trace.
@@ -30,6 +34,7 @@ from typing import TYPE_CHECKING
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_shard_tests import (
     DEFAULT_ROOTS,
+    _is_test_filename,
     _should_skip_dir,
     analyze_file,
     discover_test_files,
@@ -55,7 +60,9 @@ FULL_RUN_PATHS: frozenset[str] = frozenset(
 FULL_RUN_BASENAMES: frozenset[str] = frozenset({"conftest.py"})
 
 #: Basenames too common to mean a test reads that particular file.
-GENERIC_BASENAMES: frozenset[str] = frozenset({"__init__.py", "README.md"})
+GENERIC_BASENAMES: frozenset[str] = frozenset(
+    {"__init__.py", "__main__.py", "README.md"}
+)
 
 
 def module_name(rel_path: str) -> str | None:
@@ -94,22 +101,34 @@ def helper_modules(paths: Iterable[str]) -> dict[str, str]:
     }
 
 
-def loading_conftest(
-    module: str, importers: Mapping[str, set[str]], helpers: set[str]
-) -> str | None:
-    """The conftest.py that loads this helper, directly or through other helpers."""
-    seen: set[str] = set()
-    queue = [module]
-    while queue:
-        mod = queue.pop()
-        if mod in seen or mod not in helpers:
+def loaded_for_every_test(
+    files: Sequence[str],
+    sources: Mapping[str, str],
+    imports: Mapping[str, set[str]],
+    known: set[str],
+    helpers: Mapping[str, str],
+) -> dict[str, str]:
+    """Modules a conftest.py loads, itself or through test helpers -> that conftest.py.
+
+    Of ``gptme`` only imports at the top of these files count. With the ones inside
+    fixtures too, 26 instead of 8 of 100 master commits would run everything.
+    """
+    helper_files = {m: f for f in files if (m := module_name(f)) in helpers.values()}
+    loaded: dict[str, str] = {}
+    for conftest in files:
+        if conftest.rsplit("/", 1)[-1] not in FULL_RUN_BASENAMES:
             continue
-        seen.add(mod)
-        for f in sorted(importers.get(mod, ())):
-            if f.rsplit("/", 1)[-1] in FULL_RUN_BASENAMES:
-                return f
-            queue.append(module_name(f) or "")
-    return None
+        loaded[module_name(conftest) or ""] = conftest
+        queue = [conftest]
+        while queue:
+            f = queue.pop()
+            at_top = imported_modules(f, sources[f], known, helpers, at_top=True)
+            for mod in at_top | (imports[f] & set(helpers.values())):
+                if mod not in loaded:
+                    loaded[mod] = conftest
+                    if mod in helper_files:
+                        queue.append(helper_files[mod])
+    return loaded
 
 
 def imported_modules(
@@ -117,8 +136,13 @@ def imported_modules(
     source: str,
     known: set[str],
     helpers: Mapping[str, str] | None = None,
+    *,
+    at_top: bool = False,
 ) -> set[str]:
-    """Known modules *rel_path* imports, resolved to the longest known name."""
+    """Known modules *rel_path* imports, resolved to the longest known name.
+
+    *at_top* leaves out imports inside functions, classes and blocks.
+    """
     helpers = helpers or {}
     try:
         tree = ast.parse(source)
@@ -136,7 +160,7 @@ def imported_modules(
         return None
 
     found: set[str] = set()
-    for node in ast.walk(tree):
+    for node in tree.body if at_top else ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if hit := longest_known(alias.name):
@@ -195,27 +219,6 @@ def select(
         for m in mods:
             importers[m].add(f)
 
-    why: dict[str, str] = {}
-
-    def pick(test: str, reason: str) -> None:
-        if test in tests and test not in why:
-            why[test] = reason
-
-    mods = {m for p in changed if (m := module_name(p))}
-    # Tests reach a template or data file through the modules that read it.
-    for path in changed:
-        if path.startswith("gptme/") and not path.endswith(".py"):
-            needles = names_for(path)
-            readers = {
-                m
-                for f in files
-                if f.startswith("gptme/") and any(n in sources[f] for n in needles)
-                if (m := module_name(f))
-            }
-            if not readers:
-                return None, [f"{path}: no module names it, running all"]
-            mods |= readers
-    changed_mods = sorted(mods)
     # Python runs a package's __init__.py for every import below the package, so a
     # changed one counts as imported there. Doing this for unchanged packages too
     # would add every user of gptme.tools.* to any module gptme/tools/__init__.py loads.
@@ -223,25 +226,47 @@ def select(
         if path.endswith("/__init__.py") and (pkg := module_name(path)):
             below = [m for m in importers if m.startswith(f"{pkg}.")]
             importers[pkg].update(*(importers[m] for m in below))
-    for mod in changed_mods:
-        if conftest := loading_conftest(mod, importers, set(helpers.values())):
-            return None, [f"{mod}: loaded by {conftest}, running all"]
-    for path in changed:
-        pick(path, "changed")
-    for mod in changed_mods:
-        for f in sorted(importers.get(mod, ())):
-            pick(f, f"imports {mod}")
-    for mod in changed_mods:
-        for mid in sorted(importers.get(mod, ())):
-            mid_mod = module_name(mid)
-            for f in sorted(importers.get(mid_mod or "", ())):
-                pick(f, f"imports {mid_mod}, which imports {mod}")
+
+    every = loaded_for_every_test(files, sources, imports, known, helpers)
+    why = {path: "changed" for path in changed if path in tests}
     for path in changed:
         needles = names_for(path)
-        for test in sorted(tests - why.keys()):
+        own = module_name(path)
+        mods = [own] if own else []
+        if not own and path.startswith(("gptme/", "tests/")):
+            # Tests reach a template or data file through the modules that read it.
+            mods = [
+                m
+                for f in files
+                if f not in tests and any(n in sources[f] for n in needles)
+                if (m := module_name(f))
+            ]
+            if not mods and path.startswith("gptme/"):
+                return None, [f"{path}: no module names it, running all"]
+        found: dict[str, str] = {}
+        for mod in mods:
+            if conftest := every.get(mod):
+                return None, [f"{mod}: loaded by {conftest}, running all"]
+            for f in importers.get(mod, ()):
+                found.setdefault(f, f"imports {mod}")
+        for mod in mods:
+            for mid in sorted(importers.get(mod, ())):
+                mid_mod = module_name(mid)
+                for f in importers.get(mid_mod or "", ()):
+                    found.setdefault(f, f"imports {mid_mod}, which imports {mod}")
+        for test in tests - found.keys():
             text = sources.get(test) or ""
             if hit := next((n for n in sorted(needles) if n in text), None):
-                pick(test, f"names {hit}")
+                found[test] = f"names {hit}"
+        found = {f: reason for f, reason in found.items() if f in tests}
+        if (
+            not found
+            and path.startswith(("gptme/", "tests/"))
+            and not _is_test_filename(path.rsplit("/", 1)[-1])
+        ):
+            return None, [f"{path}: no test found for it, running all"]
+        for test, reason in found.items():
+            why.setdefault(test, reason)
 
     reasons.extend(f"{t}: {why[t]}" for t in sorted(why))
     return sorted(why), reasons
