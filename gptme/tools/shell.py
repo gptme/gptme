@@ -629,6 +629,10 @@ class ShellSession:
     _restarting: bool
     _closed: bool
     _list_interrupted: bool = False  # killed by interrupt_list, not replaced yet
+    _interrupted_process: subprocess.Popen | None = None  # what it killed
+    # Whether the current or last statement of this run() went to the persistent
+    # Bash; False while it runs on the TTY path's own ``bash -c``.
+    _statement_in_shell: bool = False
     _active_output: tuple[list[str], list[str]] | None
     # Every command's (stdout, stderr) chunk lists for the ``run()`` in flight,
     # in order.  A promoted job adopts this capture instead of re-reading it.
@@ -871,7 +875,6 @@ class ShellSession:
             _describe_exit_status(status),
             when,
         )
-        self._list_interrupted = False
         restored = self._has_state_snapshot()
         self.restart()
         cwd = str(getattr(self, "_cwd", None) or os.getcwd())
@@ -891,6 +894,10 @@ class ShellSession:
             f"so gptme started a fresh shell. {state} Shell functions, aliases, "
             "unexported variables and background jobs of the old shell are gone."
         )
+        # Cleared only once the note is queued: a second Ctrl+C inside
+        # restart() leaves it set, so the next call's restart_after_interrupt
+        # replaces the shell again and the note stays with the interrupt.
+        self._list_interrupted = False
 
     def run(
         self,
@@ -907,6 +914,7 @@ class ShellSession:
         self._capture_segments = []
         self._foreground_capture = capture
         self._capture_chars = 0
+        self._statement_in_shell = False
         result: tuple[int | None, str, str] | None = None
         error_text: str | None = None
         try:
@@ -1289,7 +1297,9 @@ class ShellSession:
         protected_pids: dict[int, int | None] | None = None,
     ) -> tuple[int | None, str, str]:
         # Use TTY-based execution for interactive sudo commands
-        if self._command_needs_tty(command):
+        tty = self._command_needs_tty(command)
+        self._statement_in_shell = not tty
+        if tty:
             return self._run_with_tty(
                 command, output=output, timeout=timeout, trim_output=False
             )
@@ -1321,8 +1331,9 @@ class ShellSession:
         # SESSION_END would leak an unregistered process.
         if getattr(self, "_closed", False):
             raise RuntimeError("Shell session is closed")
-        if self._list_interrupted:
+        if self._list_interrupted and not getattr(self, "_restarting", False):
             # Stopped between two commands of this call: start no more of them.
+            # _init's own setup commands still run while it replaces the shell.
             return -signal.SIGKILL, "", ""
         if self.process.poll() is not None or self.process.stdin.closed:
             self._restart_after_death(self.process.returncode, "before this command")
@@ -1430,7 +1441,7 @@ class ShellSession:
             # already have delivered a complete statement (newline inside the
             # first PIPE_BUF), so re-sending would double-execute.
             status = self.process.poll()
-            if self._list_interrupted:
+            if self._list_interrupted and not getattr(self, "_restarting", False):
                 return -signal.SIGKILL, "", ""
             if tries == 0 and sent == 0:
                 self._restart_after_death(status, "before this command was received")
@@ -1953,6 +1964,7 @@ class ShellSession:
             if self._closed:
                 return
             self._list_interrupted = True
+            self._interrupted_process = self.process
             root = self._command_parent_pid()
             try:
                 os.kill(root, signal.SIGSTOP)
@@ -1973,7 +1985,9 @@ class ShellSession:
         with self._lifecycle_lock:
             if self._closed or not self._list_interrupted:
                 return
-            process = self.process
+            # The killed process, not a replacement that a second Ctrl+C cut
+            # short: that one is alive and would only time out the wait.
+            process = getattr(self, "_interrupted_process", None) or self.process
         try:
             process.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
@@ -3702,7 +3716,13 @@ def execute_shell_impl(
             if e.args and isinstance(e.args[0], tuple) and len(e.args[0]) == 2:
                 stdout, stderr = e.args[0]
 
-            if not _is_windows and _restart_on_timeout(cmd):
+            if not shell._statement_in_shell:
+                # Interrupted on the TTY path (or before any statement ran):
+                # _run_with_tty already killed its own `bash -c`, the persistent
+                # Bash is idle, and the exception skips the remaining statements.
+                # Leave Bash, and the background jobs it holds, alone.
+                returncode = None
+            elif not _is_windows and _restart_on_timeout(cmd):
                 # A child may handle SIGINT and exit normally (pytest does),
                 # and Bash then goes on to the next statement.
                 shell.interrupt_list()
