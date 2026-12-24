@@ -67,10 +67,14 @@ class ContextSelectorConfig:
             fail("lesson_priority_boost", "a table of numbers")
         # Half-configured bounds would fail every LLM call, and HybridSelector
         # swallows that ValueError, so reject them here.
-        if (self.max_input_bytes is None) != (self.max_provider_requests is None):
+        # Lead with the configured key so the loader can locate its source file.
+        if self.max_input_bytes is not None and self.max_provider_requests is None:
             raise ValueError(
-                "context.selector.max_input_bytes and max_provider_requests "
-                "must be set together"
+                "context.selector.max_input_bytes requires max_provider_requests"
+            )
+        if self.max_provider_requests is not None and self.max_input_bytes is None:
+            raise ValueError(
+                "context.selector.max_provider_requests requires max_input_bytes"
             )
         if self.max_input_bytes is not None and self.max_tokens is None:
             fail("max_tokens", "set when request bounds are configured")
