@@ -205,7 +205,11 @@ export function updateConversation(id: string, update: Partial<ConversationState
     });
   }
   // A retry notice belongs to one running generation; a start or an end drops it.
-  if ('isGenerating' in update) {
+  // A reconnect snapshot that only confirms the running generation keeps it.
+  if (
+    'isGenerating' in update &&
+    update.isGenerating !== conversations$.get(id)?.isGenerating.peek()
+  ) {
     update = { ...update, generationRetry: null };
   }
   if ('isGenerating' in update || 'pendingTool' in update || 'executingTool' in update) {
