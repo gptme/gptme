@@ -12,7 +12,8 @@ import {
 import type { Message, StreamingMessage } from '@/types/conversation';
 import { MessageAvatar } from './MessageAvatar';
 import { useMessageChainType } from '@/utils/messageUtils';
-import { getApiErrorPresentation } from '@/utils/api';
+import { NO_PROVIDER_ERROR_DESCRIPTION, getApiErrorPresentation } from '@/utils/api';
+import { setupWizard$ } from '@/stores/setupWizard';
 import { useApi } from '@/contexts/ApiContext';
 import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { viewedImages } from '@/utils/viewedImages';
@@ -1125,9 +1126,9 @@ const ChatMessageComponent: FC<Props> = ({
                         const message = msg._error || persistedError || 'Failed to send';
                         const purchaseUrl = getCreditPurchaseUrl?.(message, client.baseUrl);
                         return (
-                          <div className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
-                            <AlertCircle className="h-3 w-3" />
-                            <span>{message}</span>
+                          <div className="flex flex-wrap items-center gap-2 px-3 py-1 text-xs text-destructive">
+                            <AlertCircle className="h-3 w-3 shrink-0" />
+                            <span className="min-w-0 flex-1 basis-48">{message}</span>
                             {purchaseUrl && (
                               <Button
                                 asChild
@@ -1136,6 +1137,19 @@ const ChatMessageComponent: FC<Props> = ({
                                 className="h-5 shrink-0 px-1.5 text-xs text-destructive"
                               >
                                 <a href={purchaseUrl}>Buy credits</a>
+                              </Button>
+                            )}
+                            {message === NO_PROVIDER_ERROR_DESCRIPTION && (
+                              <Button
+                                size="sm"
+                                variant="link"
+                                className="h-5 shrink-0 px-1.5 text-xs text-destructive"
+                                onClick={() => {
+                                  setupWizard$.step.set('provider');
+                                  setupWizard$.open.set(true);
+                                }}
+                              >
+                                Set up provider
                               </Button>
                             )}
                             {/* Retry resends a client-side failed prompt only */}

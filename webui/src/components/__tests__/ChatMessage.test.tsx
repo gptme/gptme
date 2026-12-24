@@ -13,6 +13,8 @@ import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { NO_PROVIDER_ERROR_DESCRIPTION } from '@/utils/api';
+import { setupWizard$ } from '@/stores/setupWizard';
 
 jest.mock('../ChatInput', () => ({
   ChatInput: ({ value, onChange, onEditSave, onEditCancel }: any) => (
@@ -1019,6 +1021,46 @@ describe('isSystemSuccessContent', () => {
         expect(Boolean(screen.queryByRole('button', { name: 'Retry' }))).toBe(live);
       }
     );
+
+    it('leads a no-provider refusal to the provider step of the setup wizard', () => {
+      setupWizard$.open.set(false);
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              ...prompt,
+              _status: 'failed',
+              _error: NO_PROVIDER_ERROR_DESCRIPTION,
+            })}
+            conversationId="test-conversation"
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.getByText(NO_PROVIDER_ERROR_DESCRIPTION)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Set up provider' }));
+      expect(setupWizard$.open.get()).toBe(true);
+      expect(setupWizard$.step.get()).toBe('provider');
+    });
+
+    it('offers no provider setup for other refusals', () => {
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              ...prompt,
+              _status: 'failed',
+              _error: 'Payment required — the model account has no credits left.',
+            })}
+            conversationId="test-conversation"
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+
+      expect(screen.queryByRole('button', { name: 'Set up provider' })).not.toBeInTheDocument();
+    });
 
     it('hides the saved error once an answer follows it', () => {
       const answer: Message = { role: 'assistant', content: 'hi', timestamp: '2026-11-29T07:48Z' };
