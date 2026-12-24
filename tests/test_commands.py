@@ -1149,3 +1149,18 @@ def test_edit_command_does_not_blame_the_editor_for_a_full_disk(
     assert "Can't edit: [Errno 28] No space left on device" in out
     assert "$EDITOR" not in out
     manager.edit.assert_not_called()
+
+
+def test_help_examples_run(mock_manager, tmp_path, capsys):
+    """The examples /help prints must be runnable commands, e.g. not /sh."""
+    from gptme.commands import _gen_help
+    from gptme.tools import ToolUse, init_tools
+
+    init_tools(["shell", "ipython"])
+    lines = list(_gen_help())
+    start = lines.index("Example:") + 1
+    examples = lines[start : lines.index("", start)]
+    assert len(examples) == 2
+    for example in examples:
+        name, _, code = example.strip().removeprefix("/").partition(" ")
+        assert ToolUse(name, [], code).is_runnable, example

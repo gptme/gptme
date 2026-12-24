@@ -128,10 +128,13 @@ def cli_confirm_hook(
         terminal_state_title("❓ waiting for confirmation"),
     ):
         prompt = f"{question} {choicestr}"
-        answer = prompt_alert(prompt)
-
-        # Editing still waits on the user; keep the permission scope active.
-        return _handle_response(answer, content, editable, copiable, tool_use)
+        while True:
+            answer = prompt_alert(prompt)
+            # Editing still waits on the user; keep the permission scope active.
+            result = _handle_response(answer, content, editable, copiable, tool_use)
+            if result is not None:
+                return result
+            flush_stdin()
 
 
 def _handle_response(
@@ -140,13 +143,17 @@ def _handle_response(
     editable: bool,
     copiable: bool,
     tool_use: "ToolUse",
-) -> ConfirmationResult:
-    """Handle user response to confirmation prompt."""
+) -> ConfirmationResult | None:
+    """Handle user response to confirmation prompt.
+
+    Returns None when nothing was decided and the user must be asked again.
+    """
 
     # Copy option
     if copiable and answer == "c":
-        if copy():
-            print("Copied to clipboard.")
+        if not copy():
+            return None  # copy() reports why it failed
+        print("Copied to clipboard.")
         return ConfirmationResult.skip("Copied to clipboard, execution skipped")
 
     # Edit option
@@ -175,8 +182,7 @@ def _handle_response(
         print_confirmation_help(
             copiable, editable, default=tool_use.confirmation_default
         )
-        # Re-prompt (recursive call via hook system would be complex, so we skip for now)
-        return ConfirmationResult.skip("Help shown, please re-run")
+        return None
 
     # Yes/No options
     if answer in ["y", "yes"] or (answer == "" and tool_use.confirmation_default):
