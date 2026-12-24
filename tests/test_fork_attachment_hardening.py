@@ -81,9 +81,10 @@ def test_symlink_escape_attachment_file_is_not_copied(tmp_path: Path) -> None:
     (src / "attachments" / "link.txt").symlink_to(outside)
 
     msg = Message("user", "x", files=[Path("attachments/link.txt")])
-    copy_messages_for_fork([msg], src, dst)
+    copied = copy_messages_for_fork([msg], src, dst)
 
-    assert not (dst / "attachments" / "link.txt").exists()
+    assert not os.path.lexists(dst / "attachments" / "link.txt")
+    assert copied[0].files == []  # no dangling reference to the skipped file
 
 
 @_POSIX_ONLY
@@ -108,8 +109,9 @@ def test_symlink_escape_and_loop_inside_attached_dir_are_skipped(
     assert (dst / "attachments" / "bundle" / "ok.txt").read_text(
         encoding="utf-8"
     ) == "OK"
-    assert not (dst / "attachments" / "bundle" / "escape.txt").exists()
-    assert not (dst / "attachments" / "bundle" / "loop_a").exists()
+    # lexists: a copied loop or dangling link would pass a plain exists() check
+    assert not os.path.lexists(dst / "attachments" / "bundle" / "escape.txt")
+    assert not os.path.lexists(dst / "attachments" / "bundle" / "loop_a")
 
 
 @_POSIX_ONLY
@@ -212,6 +214,25 @@ def test_snapshot_copies_refuse_symlink_escape_fifo_and_symlinked_files_root(
     copied2 = copy_messages_for_fork([msg2], src2, dst2)
     assert not (dst2 / "files" / "dddd4444.txt").exists()
     assert copied2[0].file_hashes == {}
+
+
+def test_failed_snapshot_copy_fails_the_fork(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy error must reach the caller, which discards the incomplete fork."""
+    src = tmp_path / "src"
+    (src / "files").mkdir(parents=True)
+    (src / "files" / "cccc3333.txt").write_text("GOOD", encoding="utf-8")
+    msg = Message(
+        "user", "x", files=[Path("/tmp/c.txt")], file_hashes={"/tmp/c.txt": "cccc3333"}
+    )
+
+    def denied(*args: object, **kwargs: object) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("gptme.logmanager.fork.shutil.copy2", denied)
+    with pytest.raises(PermissionError):
+        copy_messages_for_fork([msg], src, tmp_path / "dst")
 
 
 @_POSIX_ONLY
