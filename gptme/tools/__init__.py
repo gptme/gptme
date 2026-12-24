@@ -813,13 +813,48 @@ def unavailable_tools(
     Unknown names, file paths, presets and hint patterns are left out.
     """
     available = get_available_tools(include_mcp=include_mcp)
-    unavailable: dict[str, str] = {}
+    by_name = {tool.name: tool for tool in available}
+    matches: dict[str, list[ToolSpec]] = {}
     for name in names:
         if is_tool_file_path(name) or is_hint_pattern(name):
             continue
         matched = matching_allowlist_tools(name, available)
-        if matched and not any(tool.is_available for tool in matched):
+        if matched:
+            matches[name] = matched
+
+    unavailable: dict[str, str] = {}
+    skipped: set[str] = set()
+    for name, matched in matches.items():
+        if not any(tool.is_available for tool in matched):
             unavailable[name] = _unavailable_message(name, matched)
+            skipped.update(tool.name for tool in matched)
+
+    def blocked_by(tool: ToolSpec) -> str | None:
+        """The first companion this tool needs that cannot be loaded here."""
+        for req in tool.requires_tools:
+            dep = by_name.get(req)
+            if req in skipped or dep is None or not dep.is_available:
+                return req
+        return None
+
+    # A tool that needs a skipped or missing companion cannot run either, and
+    # dropping it can block another tool in turn.
+    changed = True
+    while changed:
+        changed = False
+        for name, matched in matches.items():
+            if name in unavailable:
+                continue
+            runnable = [t for t in matched if t.is_available and not blocked_by(t)]
+            if runnable:
+                continue
+            tool = next(t for t in matched if t.is_available)
+            unavailable[name] = (
+                f"Tool '{tool.name}' requires '{blocked_by(tool)}', "
+                "which is not available."
+            )
+            skipped.update(t.name for t in matched)
+            changed = True
     return unavailable
 
 

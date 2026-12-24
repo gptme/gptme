@@ -116,3 +116,23 @@ def test_settings_patch_on_old_conversation(client):
         response = client.patch(f"{url}/config", json={"chat": patch_body})
         assert response.status_code == 200, response.get_json()
         assert ChatConfig.from_logdir(logdir).tools == ["works", "offline"]
+
+
+def test_tool_needing_a_skipped_companion_is_skipped_too(caplog):
+    """A saved tool whose companion cannot run here is dropped, not refused."""
+    needs_offline = ToolSpec(
+        name="needs_offline", desc="needs offline", requires_tools=["offline"]
+    )
+    needs_that = ToolSpec(
+        name="needs_that", desc="chain", requires_tools=["needs_offline"]
+    )
+    saved = ("works", "needs_that", "needs_offline", "offline")
+    with patch(
+        "gptme.tools.get_available_tools",
+        return_value=[WORKS, OFFLINE, needs_offline, needs_that],
+    ):
+        tools = init_tools(list(saved), saved_tools=saved)
+
+    assert [t.name for t in tools] == ["works"]
+    assert "Tool 'needs_offline' requires 'offline'" in caplog.text
+    assert "Tool 'needs_that' requires 'needs_offline'" in caplog.text
