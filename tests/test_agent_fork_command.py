@@ -116,3 +116,43 @@ def test_create_workspace_runs_default_fork_script_as_argv(tmp_path: Path):
     argv = fork_calls[0]
     assert argv[1] == str(dest)
     assert argv[2] == "test-agent"
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_create_workspace_leaves_no_clone_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
+):
+    """The temporary clone goes away, whether the fork script works or not."""
+    template = tmp_path / "template"
+    script = template / "scripts" / "fork.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        f'#!/bin/sh\nmkdir -p "$1" && echo "$2" > "$1/NAME"\nexit {exit_code}\n'
+    )
+    script.chmod(0o755)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    git += ["-c", "core.hooksPath=/dev/null"]
+    for args in (["init", "-q", "-b", "master"], ["add", "."], ["commit", "-qm", "t"]):
+        subprocess.run([*git, *args], cwd=template, check=True)
+
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(temp_root))
+    dest = tmp_path / "new-agent"
+
+    def create():
+        return create_workspace_from_template(
+            dest,
+            "test-agent",
+            template_repo=str(template),
+            template_branch="master",
+            fork_command=DEFAULT_FORK_SCRIPT,
+        )
+
+    if exit_code:
+        with pytest.raises(WorkspaceError, match="Fork command failed"):
+            create()
+    else:
+        assert create() == dest
+        assert (dest / "NAME").read_text() == "test-agent\n"
+    assert list(temp_root.iterdir()) == []

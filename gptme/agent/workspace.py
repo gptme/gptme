@@ -246,15 +246,15 @@ def create_workspace_from_template(
     except subprocess.TimeoutExpired as e:
         raise WorkspaceError(f"Operation timed out: {e}") from e
     finally:
-        if not _success:
-            # Clean up temp directory if it still exists
-            if temp_dir.exists():
-                shutil.rmtree(temp_dir, ignore_errors=True)
+        if temp_dir.exists():
+            # The fork script copies out of the clone, so the clone is left over
+            # after a successful run too.
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        elif not _success and path.exists():
             # If move already happened but subsequent steps failed, clean up the
             # partially-created workspace so callers can retry without hitting
             # "Destination path already exists".
-            elif path.exists():
-                shutil.rmtree(path, ignore_errors=True)
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def create_workspace_structure(path: Path, agent_name: str) -> Path:
