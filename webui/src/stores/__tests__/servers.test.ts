@@ -1,5 +1,5 @@
 import { describe, it, expect } from '@jest/globals';
-import { DEFAULT_SERVER_CONFIG, type ServerRegistry } from '@/types/servers';
+import { DEFAULT_SERVER_CONFIG, serverIdForUrl, type ServerRegistry } from '@/types/servers';
 import {
   deriveServerName,
   probeSameOriginServer,
@@ -756,6 +756,31 @@ describe('server ids', () => {
       return id;
     };
     expect(freshPresetId()).toBe(freshPresetId());
+  });
+
+  it('gives two deployments on one origin the same ids whichever is visited first', () => {
+    const root = 'https://host.example';
+    const chat = 'https://host.example/chat';
+    const idsAfterVisiting = (...urls: string[]) => {
+      const id = serverIdForUrl(DEFAULT_SERVER_CONFIG.baseUrl);
+      const registry: ServerRegistry = {
+        servers: [{ ...DEFAULT_SERVER_CONFIG, id, createdAt: 0, lastUsedAt: 0 }],
+        activeServerId: id,
+        connectedServerIds: [id],
+      };
+      for (const url of urls) {
+        adoptSameOriginServer(registry, url, '');
+        const active = registry.servers.find((s) => s.id === registry.activeServerId);
+        expect(active?.baseUrl).toBe(url);
+        const ids = registry.servers.map((s) => s.id);
+        expect(ids).toEqual(expect.arrayContaining(registry.connectedServerIds));
+      }
+      return Object.fromEntries(registry.servers.map((s) => [s.baseUrl, s.id]));
+    };
+    const ids = idsAfterVisiting(root, chat);
+    expect(Object.keys(ids)).toEqual([root, chat]);
+    expect(ids[root]).not.toBe(ids[chat]);
+    expect(idsAfterVisiting(chat, root)).toEqual(ids);
   });
 
   it('does not reuse the id of an entry whose URL was edited', () => {
