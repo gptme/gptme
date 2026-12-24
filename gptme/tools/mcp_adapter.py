@@ -1015,10 +1015,7 @@ def load_mcp_server(
             return f"Server '{name}' was not loaded: {exc}."
         given = config_override or {}
         if not any((server_info.command, server_info.url, given.get("url"))):
-            return (
-                f"Server '{name}' was not loaded: the registry lists no npm/pypi "
-                "package or HTTP remote for it that gptme can run."
-            )
+            return f"Server '{name}' was not loaded: {server_info.why_not_runnable()}."
 
         headers = server_info.headers
         if server_info.url:

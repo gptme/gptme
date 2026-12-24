@@ -389,6 +389,21 @@ class MCPServerInfo:
         if command != self.command:
             raise ValueError("registry command does not match its package runner")
 
+    def why_not_runnable(self) -> str:
+        """Why gptme has neither a command nor a URL to start this server with."""
+        packages = self.raw.get("packages")
+        if isinstance(packages, list) and packages:
+            package = select_package(packages)
+            if package.get("registryType") in ("npm", "pypi"):
+                try:
+                    package_command(package)
+                except ValueError as exc:
+                    return f"gptme cannot run its registry package: {exc}"
+        return (
+            "the registry lists no npm/pypi package or HTTP remote for it that "
+            "gptme can run"
+        )
+
     def remote_load_config(
         self, override: dict[str, Any]
     ) -> tuple[dict[str, str], list[str]]:
