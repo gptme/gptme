@@ -115,6 +115,19 @@ from gptme.tools.hashline_edit import _resolve_block_end
         ("clean() {\n  rm -f build/*\n}\n}\n", 3),
         ("clean() {\n  rm -f ${dir}/*\n}\n}\n", 3),
         ("clean() {\n  rm -f /*\n}\n}\n", 3),
+        # ... even when a later `*/` glob could close it (unindented, so the
+        # indentation fallback cannot hide the miscount).
+        ("list_root() {\nprintf '%s\\n' /*\n}\n}\nprintf '%s\\n' */\n", 3),
+        # ... including a word ending in `}`, `~` or a digit (review of #6924).
+        ("list_root() {\nrm -f ${dir}/*\n}\n}\nprintf '%s\\n' */\n", 3),
+        ("list_root() {\nrm -f ~/*\n}\n}\nprintf '%s\\n' */\n", 3),
+        ("list_root() {\nrm -f tmp1/*\n}\n}\nprintf '%s\\n' */\n", 3),
+        # A multi-line comment after code still opens after `;` and spaces.
+        ("void f() {\n  work(); /*\n   * }\n   */\n}\nafter();\n", 5),
+        # ... and after an operator or a number, with spaces (review of #6924).
+        ("void f() {\n  x = a + /*\n   * }\n   */ b;\n}\n}\n", 5),
+        ("void f() {\n  int x = 1 /*\n   * }\n   */;\n}\nafter();\n", 5),
+        ("void f() {\n  return /*\n   * }\n   */ 0;\n}\nafter();\n", 5),
         # A `//` comment ends at its own line, so the braces after it count.
         ("void f() {\n  work(); // done\n}\n}\n", 3),
         ("void f() {\n  work()/*\n   * }\n   */;\n}\nafter();\n", 5),
