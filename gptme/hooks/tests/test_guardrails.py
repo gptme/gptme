@@ -321,11 +321,14 @@ class TestGuardrailHookShadowMode:
         result = guardrail_hook(tool_use, preview="cat ~/.ssh/id_rsa")
         assert result is None
 
-    def test_secret_read_tool_returns_none(self, monkeypatch):
+    def test_secret_read_tool_is_blocked(self, monkeypatch):
+        """``read`` has no confirmation step, so shadow mode still blocks it."""
         monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
         tool_use = _make_tool_use("read", "~/.ssh/id_rsa")
         result = guardrail_hook(tool_use)
-        assert result is None
+        assert result is not None
+        assert result.action == ConfirmAction.SKIP
+        assert "Secret path access blocked" in (result.message or "")
 
     def test_safe_command_returns_none(self, monkeypatch):
         monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
@@ -1079,11 +1082,9 @@ class TestReadSecretPathSeam:
 
         assert not data.denied
 
-    def test_shadow_logs_but_does_not_deny(self, monkeypatch, caplog):
-        """Shadow mode must not change behavior for reads either."""
+    def test_shadow_denies_secret_read(self, monkeypatch):
+        """``read`` never prompts, so shadow mode denies it like enforce does."""
         monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
-        import logging
-
         from ...tools.base import ToolUse
         from .. import clear_hooks
 
@@ -1092,11 +1093,10 @@ class TestReadSecretPathSeam:
         data = self._pre_data(
             ToolUse(tool="read", args=["~/.ssh/id_rsa"], content=None)
         )
-        with caplog.at_level(logging.WARNING):
-            self._fire(data)
+        self._fire(data)
 
-        assert not data.denied
-        assert "would block" in caplog.text
+        assert data.denied
+        assert "Secret path access blocked" in data.denials[0]
 
     def test_off_does_not_deny(self, monkeypatch):
         monkeypatch.setenv("GPTME_GUARDRAILS", "off")
