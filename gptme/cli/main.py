@@ -111,10 +111,9 @@ class _DynamicHelpCommand(ReportUnreachableCwd):
     """click.Command subclass that renders the dynamic parts of --help lazily.
 
     Computing the command list, tool availability, and recommended models
-    imports most of gptme, so it happens here — at --help render time — rather
-    than at module import time. Placeholders like ``{commands_help}`` in the
-    command/option help strings are substituted on first render. Also appends
-    discovered gptme-* plugin subcommands.
+    imports most of gptme, so it happens at --help render time, not import
+    time: placeholders like ``{commands_help}`` in the command/option help
+    strings are substituted on first render. Also appends gptme-* plugins.
     """
 
     _help_expanded = False

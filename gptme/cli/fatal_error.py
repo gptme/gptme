@@ -6,7 +6,7 @@ import json
 import os
 import re
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from io import FileIO
 from typing import TYPE_CHECKING, Any
@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any
 import click
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
     from pathlib import Path
 
 
@@ -25,39 +24,32 @@ EXIT_AUTH_ERROR = 76  # EX_PROTOCOL — credential / permission problem
 EXIT_MODEL_UNAVAIL = 77  # EX_NOPERM   — model/service not reachable
 
 
-@contextmanager
-def _report_unreachable_cwd() -> Iterator[None]:
+def _refuse_unreachable_cwd() -> None:
+    """Exit with one error line if the cwd cannot be reached by its path."""
     try:
-        yield
+        os.stat(os.getcwd())
     except PermissionError as e:
-        try:
-            os.stat(os.getcwd())
-        except PermissionError:
-            raise click.ClickException(
-                "Cannot access the current directory by its path: a parent "
-                f"directory is not searchable ({e}). "
-                "Run gptme from a directory you can access."
-            ) from e
-        except OSError:
-            pass  # e.g. a deleted cwd: not this failure
-        raise
+        raise click.ClickException(
+            "Cannot access the current directory by its path: a parent "
+            f"directory is not searchable ({e}). "
+            "Run gptme from a directory you can access."
+        ) from e
+    except OSError:
+        pass  # e.g. a deleted cwd: a different failure, reported where it hits
 
 
 class ReportUnreachableCwd(click.Command):
-    """Report a cwd under a non-searchable parent as one error line.
+    """Refuse to start in a cwd under a non-searchable parent.
 
-    Every absolute-path probe there raises PermissionError, and gptme makes
-    hundreds, so the entry points handle it instead of each call site. Option
-    parsing probes paths too (``--workspace``), hence ``make_context``.
+    Every absolute-path probe there fails, and gptme makes hundreds. Python
+    3.14+ ``Path.exists()`` and ``os.path.exists`` report the failure as a
+    missing file rather than raising, so checking once before option parsing
+    (which probes ``--workspace``) is the only reliable place.
     """
 
     def make_context(self, *args: Any, **kwargs: Any) -> click.Context:
-        with _report_unreachable_cwd():
-            return super().make_context(*args, **kwargs)
-
-    def invoke(self, ctx: click.Context) -> Any:
-        with _report_unreachable_cwd():
-            return super().invoke(ctx)
+        _refuse_unreachable_cwd()
+        return super().make_context(*args, **kwargs)
 
 
 def _is_conversation_lock_error(e: BaseException) -> bool:
