@@ -154,7 +154,7 @@ Type=oneshot
 WorkingDirectory={workspace}
 ExecStart={workspace}/scripts/runs/autonomous/autonomous-run.sh
 {env_lines}
-TimeoutStartSec=1800
+TimeoutStartSec=3600
 
 [Install]
 WantedBy=default.target
@@ -231,7 +231,10 @@ WantedBy=timers.target
 
     def run(self, name: str) -> bool:
         """Trigger an immediate one-time run of the agent service."""
-        result = self._run_systemctl("start", f"gptme-agent-{name}.service")
+        # A oneshot service only counts as started when the whole run is over.
+        result = self._run_systemctl(
+            "start", "--no-block", f"gptme-agent-{name}.service"
+        )
         return result.returncode == 0
 
     def status(self, name: str) -> ServiceStatus | None:
@@ -265,7 +268,8 @@ WantedBy=timers.target
                 if "=" in line
             )
 
-        running = props.get("ActiveState") == "active"
+        # A oneshot service is "activating" for as long as it runs.
+        running = props.get("ActiveState") in ("active", "activating")
         enabled = (
             self._run_systemctl("is-enabled", f"gptme-agent-{name}.timer").returncode
             == 0
