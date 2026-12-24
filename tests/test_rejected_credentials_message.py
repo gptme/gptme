@@ -1,5 +1,7 @@
 """A rejected key or sign-in says which one it was and how to replace it."""
 
+import json
+import time
 from pathlib import Path
 
 import anthropic
@@ -12,7 +14,7 @@ from gptme import llm
 from gptme.cli.fatal_error import _classify_fatal_error, _format_fatal_error
 from gptme.config import Config, set_config
 from gptme.credentials import set_stored_api_key
-from gptme.llm import PROVIDER_API_KEYS, mark_llm_reply_origin
+from gptme.llm import PROVIDER_API_KEYS, llm_gptme, mark_llm_reply_origin
 from gptme.message import Message
 
 SECRET = "sk-very-secret"
@@ -138,7 +140,7 @@ def test_proxy_key_replaces_the_provider_key(
 
 def test_gptme_cloud_key_is_not_a_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GPTME_CLOUD_API_KEY", SECRET)
-    monkeypatch.setattr("gptme.llm.llm_gptme._load_token", lambda: None)
+    monkeypatch.setattr("gptme.llm.llm_gptme._load_token", lambda **_: None)
     text, _ = _message(monkeypatch, "gptme/m", _openai_401())
     assert "the GPTME_CLOUD_API_KEY environment variable" in text
     assert "gptme-auth" not in text
@@ -149,7 +151,7 @@ def test_gptme_cloud_key_from_the_bare_variable(
 ) -> None:
     # ``Config.get_env`` reads CLOUD_API_KEY for the GPTME_-prefixed name.
     monkeypatch.setenv("CLOUD_API_KEY", SECRET)
-    monkeypatch.setattr("gptme.llm.llm_gptme._load_token", lambda: None)
+    monkeypatch.setattr("gptme.llm.llm_gptme._load_token", lambda **_: None)
     text, _ = _message(monkeypatch, "gptme/m", _openai_401())
     assert "the CLOUD_API_KEY environment variable" in text
     assert "GPTME_GPTME_CLOUD_API_KEY" not in text
@@ -159,7 +161,7 @@ def test_gptme_cloud_key_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
     config = Config()
     config.user.env["CLOUD_API_KEY"] = SECRET
     set_config(config)
-    monkeypatch.setattr("gptme.llm.llm_gptme._load_token", lambda: None)
+    monkeypatch.setattr("gptme.llm.llm_gptme._load_token", lambda **_: None)
     text, _ = _message(monkeypatch, "gptme/m", _openai_401())
     assert "CLOUD_API_KEY in your gptme config" in text
     assert "GPTME_CLOUD_API_KEY in your gptme config" not in text
@@ -169,10 +171,39 @@ def test_gptme_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
     # The stored sign-in wins over the variable, so it is what was rejected.
     monkeypatch.setenv("GPTME_CLOUD_API_KEY", SECRET)
     monkeypatch.setattr(
-        "gptme.llm.llm_gptme._load_token", lambda: {"access_token": "t"}
+        "gptme.llm.llm_gptme._load_token", lambda **_: {"access_token": "t"}
     )
     text, _ = _message(monkeypatch, "gptme/m", _openai_401())
     assert text.endswith("Sign in again with: gptme-auth login")
+
+
+def _expired_sign_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A device-flow token file as left by a session that outlived its sign-in."""
+    monkeypatch.setattr("gptme.llm.llm_gptme._TOKEN_DIR", tmp_path / "auth")
+    path = llm_gptme._get_token_path()
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"access_token": "t", "expires_at": time.time() - 3600}))
+
+
+def test_expired_sign_in_asks_for_a_new_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The client was built with the token at startup, so it was what got rejected.
+    _expired_sign_in(monkeypatch, tmp_path)
+    text, _ = _message(monkeypatch, "gptme/m", _openai_401())
+    assert text.endswith("Sign in again with: gptme-auth login")
+    assert "rejected the sign-in" in text
+
+
+def test_expired_sign_in_beside_a_key_mentions_both(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Either may have been sent: the token was valid at startup or it was not.
+    _expired_sign_in(monkeypatch, tmp_path)
+    monkeypatch.setenv("GPTME_CLOUD_API_KEY", SECRET)
+    text, _ = _message(monkeypatch, "gptme/m", _openai_401())
+    assert "the GPTME_CLOUD_API_KEY environment variable" in text
+    assert "If you signed in instead, run: gptme-auth login" in text
 
 
 def test_claude_on_gptme_cloud_never_uses_the_proxy_key(
@@ -181,7 +212,7 @@ def test_claude_on_gptme_cloud_never_uses_the_proxy_key(
     monkeypatch.setenv("LLM_PROXY_API_KEY", SECRET)
     monkeypatch.setenv("LLM_PROXY_URL", "https://proxy.example.com/v1")
     monkeypatch.setattr(
-        "gptme.llm.llm_gptme._load_token", lambda: {"access_token": "t"}
+        "gptme.llm.llm_gptme._load_token", lambda **_: {"access_token": "t"}
     )
     text, _ = _message(monkeypatch, "gptme/claude", _anthropic_401())
     assert text.endswith("Sign in again with: gptme-auth login")

@@ -65,7 +65,13 @@ def _is_sign_in(provider: str, error: BaseException) -> bool:
 
     if _uses_proxy_key(provider, error) and get_config().get_env("LLM_PROXY_API_KEY"):
         return False
-    return bool((_load_token() or {}).get("access_token"))
+    if (_load_token() or {}).get("access_token"):
+        return True
+    # A session can outlive its sign-in, and ``_load_token`` then reports the
+    # expired token as missing. Without a key it is the only credential there was.
+    return not get_config().get_env("GPTME_CLOUD_API_KEY") and bool(
+        (_load_token(allow_expired=True) or {}).get("access_token")
+    )
 
 
 def _key_advice(provider: str, reason: str, error: BaseException) -> str | None:
@@ -73,6 +79,7 @@ def _key_advice(provider: str, reason: str, error: BaseException) -> str | None:
     from ..config import get_config
     from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
     from . import PROVIDER_API_KEYS
+    from .llm_gptme import _load_token
     from .validate import PROVIDER_DOCS
 
     config = get_config()
@@ -98,6 +105,9 @@ def _key_advice(provider: str, reason: str, error: BaseException) -> str | None:
         )
     else:
         return None
+    if provider == "gptme" and _load_token(allow_expired=True):
+        # Token and key together: the token goes first, so it may be what expired.
+        advice += f" If you signed in instead, run: {_SIGN_IN_COMMANDS[provider]}"
     docs = PROVIDER_DOCS.get(provider)
     if docs and docs not in reason:  # OpenAI's own text already links it
         advice += f" Get one at {docs}"
