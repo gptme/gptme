@@ -34,7 +34,7 @@ def network(monkeypatch: pytest.MonkeyPatch):
     set_config(Config())
     network = _Network()
     monkeypatch.setattr(llm_openai.requests, "get", network.get)
-    monkeypatch.setattr(llm_openai, "_catalog_failures", {}, raising=False)
+    monkeypatch.setattr(llm_openai, "_catalog_failure", {}, raising=False)
     llm_openai.get_available_models.cache_clear()
     yield network
     llm_openai.get_available_models.cache_clear()
@@ -84,9 +84,31 @@ def test_another_key_is_tried_at_once(network, monkeypatch) -> None:
     assert _list() == []
 
 
-def test_explicit_retry_ignores_the_remembered_failure(network) -> None:
+def test_only_the_last_failure_is_kept(network, monkeypatch) -> None:
+    """A long-running server must not collect old keys."""
+    for key in ("sk-or-1", "sk-or-2"):
+        monkeypatch.setenv("OPENROUTER_API_KEY", key)
+        with pytest.raises(requests.RequestException):
+            _list()
+    assert [key for _, key in llm_openai._catalog_failure] == ["sk-or-2"]
+    network.down = False
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-3")
+    _list()
+    assert not llm_openai._catalog_failure
+
+
+@pytest.mark.parametrize(("force", "calls"), [(False, 1), (True, 2)])
+def test_only_a_forced_health_check_tries_again(
+    network, monkeypatch, force: bool, calls: int
+) -> None:
+    api_v2 = pytest.importorskip("gptme.server.api_v2")
+    monkeypatch.setattr(api_v2, "_provider_health_cache", {})
+    monkeypatch.setattr(api_v2, "_provider_health_cache_time", float("-inf"))
+    monkeypatch.setattr(
+        api_v2, "list_available_providers", lambda: [("openrouter", "env")]
+    )
     with pytest.raises(requests.RequestException):
         _list()
-    network.down = False
-    llm_openai.forget_catalog_failures()
-    assert _list() == []
+    health = api_v2._get_provider_health_response(force)
+    assert health["providers"]["openrouter"]["status"] == "error"
+    assert network.calls == calls
