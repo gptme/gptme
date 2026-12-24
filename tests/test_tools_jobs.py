@@ -228,6 +228,9 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "env -S 'kill -9 ${X}2'",
         'env -S "kill -9 2$X"',
         'env -S "kill -9 2$(true)"',
+        'env -S "kill -9 2$!"',
+        'env -S "kill -9 2$@"',
+        'env -S "kill -9 $12"',  # $1 and a literal 2
         "env -S 'kill${X} 2'",
         # A comment or `\\c` ends the split string; the outer words still run.
         "env -S '#x' kill 2",
@@ -578,6 +581,8 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "env -S 'echo kill 2'",  # the split command is echo, not kill
         "env -S 'kill -9 3${X}'",
         'env -S "kill -9 $PID"',
+        'env -S "kill -9 $!"',
+        'env -S "kill -9 $1"',
         "env -S 'echo kill 2${X}'",
         "env -S 'FOO=kill 2' true",
         "env -S 'echo #' kill 2",  # echo runs; `kill 2` is its argument

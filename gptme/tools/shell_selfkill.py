@@ -755,7 +755,10 @@ def _skip_wrapper_options(
 
 
 # An expansion that can be empty, in the source text of an `env -S` word.
-_ENV_SPLIT_EXPANSION = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$\w+")
+# `$12` is `$1` and a literal 2.
+_ENV_SPLIT_EXPANSION = re.compile(
+    r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$(?:[A-Za-z_]\w*|[0-9!@*])"
+)
 
 
 def _unresolved_word(word: str) -> _Word:
