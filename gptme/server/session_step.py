@@ -3867,12 +3867,12 @@ def start_tool_execution(
             queued = session.pending_tools.get(tool_id)
             if queued and queued.auto_confirm:
                 # No worker will run these, so take them back: left queued, they
-                # would refuse every later /step and /rerun.
+                # would refuse every later /step and /rerun. Approvals they used
+                # up are not given back: a step with auto_confirm=True marks its
+                # tools the same way without using any.
                 for queued_id, tool in list(session.pending_tools.items()):
                     if tool.auto_confirm and tool.step_seq == my_seq:
                         del session.pending_tools[queued_id]
-                        if tool.approval_source == SOURCE_TURN:
-                            session.auto_confirm_count += 1
                 from .api_v2_sessions import _publish_tool_state  # fmt: skip
 
                 _publish_tool_state(conversation_id)

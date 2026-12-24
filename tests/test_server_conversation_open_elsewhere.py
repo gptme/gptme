@@ -283,7 +283,7 @@ def test_refused_rerun_leaves_no_tools_waiting(
         assert client.post(f"{url}/rerun", json=body).status_code == 500
     assert not session.pending_tools
     assert not session.generating
-    assert session.auto_confirm_count == 1
+    assert session.auto_confirm_count == 0
 
     # The terminal is closed: the same request goes through.
     with patch("gptme.server.api_v2_sessions.start_tool_execution") as execute:
@@ -302,6 +302,7 @@ def test_failed_dispatch_takes_back_only_auto_confirmed_tools(
     """A tool that is up to the user stays, so that they can still approve it."""
     from gptme.config import ChatConfig
     from gptme.server import session_step
+    from gptme.server.approval_policy import SOURCE_TURN
 
     _, logdir, session_id = conversation
     session = SessionManager.get_session(session_id)
@@ -311,6 +312,7 @@ def test_failed_dispatch_takes_back_only_auto_confirmed_tools(
             tool_id=tool_id,
             tooluse=ToolUse("shell", [], "echo hi"),
             auto_confirm=auto_confirm,
+            approval_source=SOURCE_TURN if auto_confirm else None,
             step_seq=session.step_seq,
         )
     with (
@@ -325,6 +327,9 @@ def test_failed_dispatch_takes_back_only_auto_confirmed_tools(
         )
     assert list(session.pending_tools) == left
     assert not session._executing_tools
+    # A grant that was never used up must not appear: it would let a later tool
+    # run without approval.
+    assert session.auto_confirm_count == 0
 
 
 def test_unlocking_at_exit_does_not_keep_managers_alive(
