@@ -745,6 +745,19 @@ describe('server ids', () => {
     expect(addServer({ ...instance, baseUrl: `${instance.baseUrl}d` }).id).not.toBe(first.id);
   });
 
+  it('gives the page its own server the same id in every new browser', () => {
+    const freshPresetId = () => {
+      localStorage.clear();
+      let id = '';
+      jest.isolateModules(() => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        id = require('../servers').serverRegistry$.get().activeServerId;
+      });
+      return id;
+    };
+    expect(freshPresetId()).toBe(freshPresetId());
+  });
+
   it('does not reuse the id of an entry whose URL was edited', () => {
     const first = addServer(instance);
     updateServer(first.id, { baseUrl: 'https://moved.example.com' });

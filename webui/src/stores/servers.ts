@@ -304,7 +304,8 @@ function migrateFromLegacy(): ServerRegistry {
   }
 
   const localServer: ServerConfig = {
-    id: generateServerId(),
+    // The same in every new browser, so a link copied to another one resolves.
+    id: serverIdForUrl(normalizeUrl(baseUrl)),
     name: 'Local',
     baseUrl,
     authToken,
