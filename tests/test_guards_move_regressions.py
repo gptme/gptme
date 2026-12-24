@@ -226,6 +226,13 @@ def test_secret_home_dirs_keep_the_guard_home(
     assert check(command, env={"HOME": "/tmp/h"}).action == "deny"
 
 
+@pytest.mark.parametrize("home", ["/proc", "/sys", "/etc/ssh"])
+def test_command_home_does_not_exempt_system_prefixes(home: str) -> None:
+    """``check(env={"HOME": "/proc"}, cwd=/proc)`` must not exempt ``/proc/``."""
+    command = f"cat {home}/self/environ"
+    assert check(command, cwd=Path(home), env={"HOME": home}).action == "deny"
+
+
 def test_secret_reach_expands_against_the_command_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

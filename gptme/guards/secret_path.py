@@ -175,13 +175,14 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
         # agent controls its cwd, so ``cd /proc`` would otherwise make
         # ``/proc/self/environ`` readable in enforce mode. The enumerated
         # credential directories above still apply either way.
-        home = _normalize_path_token("~")
+        # The guard's own home, never the command's ``HOME``: a command env
+        # with ``HOME=/proc`` must not turn ``/proc/`` into an exempt home.
         # A filesystem-root workspace would "contain" every path: no exemption.
         if (
             exempt_under
             and exempt_under.strip("/")
             and _path_has_prefix(expanded, exempt_under)
-            and normalized.rstrip("/").casefold() == home.rstrip("/").casefold()
+            and normalized.rstrip("/").casefold() == guard_home.casefold()
         ):
             continue
         return True
