@@ -44,6 +44,7 @@ from .._providers import PROVIDERS
 from ..context.config import parse_context_budget as _parse_context_budget
 from ..util import path_with_tilde, resolve_path
 from ._plugins_migration import note_generated_empty_enabled
+from .mcp_flags import InvalidConfigError, _validate_mcp_server_flags
 from .models import (
     ContextConfig,
     HooksConfig,
@@ -206,14 +207,6 @@ def _back_up_before_reencoding(path: str | Path) -> None:
         f"confirmed. The original bytes are saved at {backup} in case any "
         "non-ASCII values were misread."
     )
-
-
-class InvalidConfigError(ValueError, tomlkit.exceptions.TOMLKitError):
-    """A config file failed to parse or validate; the message names the file.
-
-    Subclasses both ValueError and TOMLKitError so existing handlers for either
-    (onboard recovery, ChatConfig.from_logdir, ...) keep working.
-    """
 
 
 def _read_config_text(path: str | Path) -> str:
@@ -676,32 +669,6 @@ def _drop_malformed_config_env(config: dict, source: str | Path) -> None:
     env = config.get("env")
     if isinstance(env, dict):
         _drop_malformed_env_entries(env, source)
-
-
-def _validate_mcp_server_flags(config: dict, source: str | Path) -> None:
-    """Reject invalid activation flags before merge can discard an override.
-
-    A table-shaped ``servers`` (``[mcp.servers.NAME]`` instead of
-    ``[[mcp.servers]]``) must also fail here: the merge replaces a
-    non-list override with ``[]``, so a disable written that way would
-    be silently dropped and the server would stay enabled.
-    """
-    mcp = config.get("mcp")
-    if not isinstance(mcp, dict) or "servers" not in mcp:
-        return
-    servers = mcp["servers"]
-    if not isinstance(servers, list):
-        raise InvalidConfigError(
-            f"Invalid config {source}: mcp.servers must be a list of "
-            f"tables, got {type(servers).__name__}; declare each server "
-            f"with [[mcp.servers]] (not [mcp.servers.NAME])"
-        )
-    for server in servers:
-        if isinstance(server, dict) and "enabled" in server:
-            try:
-                _require_bool("mcp.servers.enabled", server["enabled"])
-            except ValueError as exc:
-                raise InvalidConfigError(f"Invalid config {source}: {exc}") from exc
 
 
 def _load_user_config(path: str | None, runtime_doc: TOMLDocument | None) -> UserConfig:
