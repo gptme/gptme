@@ -33,7 +33,7 @@ def older_process(request, monkeypatch: pytest.MonkeyPatch):
         pytest.skip("no procfs here")
     process = subprocess.Popen(["sleep", "60"], start_new_session=True)
     if request.param == "procfs":
-        ticks = kill_guard._proc_start_ticks(process.pid)
+        ticks = kill_guard._start_ticks(process.pid)
         assert ticks is not None
         monkeypatch.setattr(kill_guard, "_run_started", ticks + 1)
     else:
@@ -68,6 +68,20 @@ def test_older_process_and_its_group_are_refused(older_process, sent):
     assert sent == []
 
 
+def test_patched_file_reads_dont_switch_the_guard_off(
+    older_process, sent, monkeypatch: pytest.MonkeyPatch
+):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(Path, "read_text", missing)
+    monkeypatch.setattr("builtins.open", missing)
+    monkeypatch.setattr(os, "listdir", missing)
+    with pytest.raises(ProcessLookupError):
+        os.kill(older_process.pid, signal.SIGKILL)
+    assert sent == []
+
+
 def test_signal_0_still_finds_an_older_process(older_process):
     os.kill(older_process.pid, 0)
     os.killpg(older_process.pid, 0)
@@ -86,7 +100,7 @@ def test_older_group_without_its_leader_is_refused(monkeypatch, sent):
     try:
         os.killpg(leader.pid, signal.SIGKILL)  # ours, so it goes through
         assert sent == [(leader.pid, signal.SIGKILL)]
-        ticks = kill_guard._proc_start_ticks(member)
+        ticks = kill_guard._start_ticks(member)
         assert ticks is not None
         monkeypatch.setattr(kill_guard, "_run_started", ticks + 1)
         with pytest.raises(ProcessLookupError):
@@ -110,10 +124,10 @@ def test_an_older_process_survives_for_real():
             "except ProcessLookupError:\n"
             "    print('refused')\n"
         )
-        tests, repo = Path(__file__).parent, Path(__file__).parent.parent
+        tests = Path(__file__).parent
         done = subprocess.run(
             [sys.executable, "-c", code, str(victim.pid)],
-            env={**os.environ, "PYTHONPATH": f"{tests}{os.pathsep}{repo}"},
+            env={**os.environ, "PYTHONPATH": str(tests)},
             capture_output=True,
             text=True,
             timeout=30,

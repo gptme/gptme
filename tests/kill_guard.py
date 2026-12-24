@@ -17,15 +17,29 @@ import errno
 import os
 import subprocess
 import sys
+from io import FileIO
 
-from gptme.tools.shell_process import _proc_start_ticks
-
-# Bound here, so a test that patches os or shell_process doesn't change the guard.
+# Bound here, so a test that patches os doesn't change the guard.
 _real_kill = os.kill
 _real_killpg = getattr(os, "killpg", None)  # Windows has none
 _real_getpgid = getattr(os, "getpgid", None)
+_listdir = os.listdir
 
-_run_started = _proc_start_ticks(os.getpid())
+
+def _start_ticks(pid: int) -> int | None:
+    """Field 22 of ``/proc/<pid>/stat``, or None without procfs or process.
+
+    gptme has the same function, but it reads with ``Path.read_text``, and tests
+    that patch that would switch the guard off.
+    """
+    try:
+        with FileIO(f"/proc/{pid}/stat") as file:
+            return int(file.read().rsplit(b")", 1)[1].split()[19])
+    except OSError:
+        return None
+
+
+_run_started = _start_ticks(os.getpid())
 # Without procfs (macOS): the PIDs and process groups there were at the start.
 _pids_before: set[int] = set()
 _groups_before: set[int] = set()
@@ -34,19 +48,19 @@ _groups_before: set[int] = set()
 def _process_is_older(pid: int) -> bool:
     if _run_started is None:
         return pid in _pids_before
-    started = _proc_start_ticks(pid)
+    started = _start_ticks(pid)
     return started is not None and started < _run_started
 
 
 def _group_is_older(pgid: int) -> bool:
     if _run_started is None:
         return pgid in _groups_before
-    if _proc_start_ticks(pgid) is not None:
+    if _start_ticks(pgid) is not None:
         return _process_is_older(pgid)
     # The leader is gone, but the group lives on while it has members.
     return any(
         _process_is_older(int(entry))
-        for entry in os.listdir("/proc")
+        for entry in _listdir("/proc")
         if entry.isdigit() and _pgid(int(entry)) == pgid
     )
 
