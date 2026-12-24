@@ -1,0 +1,738 @@
+"""Regression tests for mid-conversation project trust revocation and cross-workspace isolation.
+
+Covers three leak paths in long-lived server processes when a project's gptme.toml
+trust is revoked mid-conversation (or when multiple workspaces share one process):
+  1. Process-global folder plugin registry (_all_plugins) leaking tools/hooks/commands.
+  2. Process-global MCP client registries (_mcp_clients / _dynamic_servers) leaking
+     project-sourced servers via _get_mcp_client(..., session=True).
+  3. Reused thread ContextVars (_available_tools_var / _loaded_tools_var) in
+     _init_request_tools() and prepare_execution_environment().
+Plus a control verifying [env] overrides are already scoped per Config.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+from unittest.mock import MagicMock
+
+import pytest
+
+from gptme.config import (
+    ChatConfig,
+    Config,
+    MCPServerConfig,
+    set_config,
+)
+from gptme.config.project import _get_project_config_cached
+from gptme.config.trust import (
+    _record,
+    _session_decisions,
+    compute_project_hash,
+)
+from gptme.executor import prepare_execution_environment
+from gptme.hooks import HookType, clear_hooks, get_hooks, init_hooks
+from gptme.init import _init_plugins
+from gptme.mcp.imports import set_discovery_workspace
+from gptme.plugins import _plugin_cache
+from gptme.plugins.registry import (
+    _all_plugins,
+    clear_registry,
+    get_active_plugins,
+)
+from gptme.tools import (
+    clear_tools,
+    get_available_tools,
+    get_tools,
+    init_tools,
+)
+from gptme.tools.mcp_adapter import (
+    _dynamic_servers,
+    _mcp_clients,
+    _project_mcp_servers,
+    close_mcp_clients,
+    create_mcp_tools,
+    list_mcp_resources,
+    load_mcp_server,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _raw_project(ws: Path):
+    toml_path = ws / "gptme.toml"
+    config, _generated = _get_project_config_cached(
+        ws, toml_path.read_text(encoding="utf-8"), None, toml_path
+    )
+    return config
+
+
+def _trust_workspace(ws: Path) -> None:
+    _record(compute_project_hash(_raw_project(ws)), True, ws)
+    _session_decisions.clear()
+    _get_project_config_cached.cache_clear()
+
+
+def _revoke_workspace(ws: Path) -> None:
+    from gptme.config.trust import _trust_db_path
+
+    _trust_db_path().unlink(missing_ok=True)
+    _session_decisions.clear()
+    _get_project_config_cached.cache_clear()
+
+
+def _write_demo_plugin(ws: Path, plugin_name: str = "demo_revokable") -> None:
+    plug_dir = ws / "plugins" / plugin_name
+    (plug_dir / "tools").mkdir(parents=True)
+    (plug_dir / "hooks").mkdir(parents=True)
+    (plug_dir / "__init__.py").write_text("", encoding="utf-8")
+    (plug_dir / "tools" / "__init__.py").write_text("", encoding="utf-8")
+    (plug_dir / "tools" / "demo_tool.py").write_text(
+        "from gptme.tools.base import ToolSpec\n"
+        f'tool = ToolSpec(name="{plugin_name}_tool", desc="revokable demo tool")\n',
+        encoding="utf-8",
+    )
+    (plug_dir / "hooks" / "__init__.py").write_text(
+        "from .demo_hook import register\n",
+        encoding="utf-8",
+    )
+    (plug_dir / "hooks" / "demo_hook.py").write_text(
+        "from gptme.hooks import HookType, register_hook\n"
+        "def _noop(*args, **kwargs):\n"
+        "    return\n"
+        "    yield\n"
+        "def register():\n"
+        f'    register_hook("{plugin_name}_hook", HookType.SESSION_START, _noop)\n',
+        encoding="utf-8",
+    )
+
+
+def _write_project_toml(
+    ws: Path,
+    *,
+    plugin_name: str = "demo_revokable",
+    static_mcp: str = "revokable_proj_mcp",
+    dynamic_mcp: str = "revokable_dyn_mcp",
+) -> None:
+    toml_path = ws / "gptme.toml"
+    toml_path.write_text(
+        "[plugins]\n"
+        'paths = ["./plugins"]\n'
+        f'enabled = ["{plugin_name}"]\n'
+        "\n"
+        "[env]\n"
+        'REVOKABLE_TEST_VAR = "secret_from_project"\n'
+        "\n"
+        "[mcp]\n"
+        "enabled = true\n"
+        "auto_start = true\n"
+        "\n"
+        "[[mcp.servers]]\n"
+        f'name = "{static_mcp}"\n'
+        "enabled = true\n"
+        'command = "echo"\n'
+        'args = ["hi"]\n'
+        "\n"
+        "[[mcp.servers]]\n"
+        f'name = "{dynamic_mcp}"\n'
+        "enabled = false\n"
+        'command = "echo"\n'
+        'args = ["hi"]\n',
+        encoding="utf-8",
+    )
+
+
+def _make_fake_mcp_client(server_name: str, config=None) -> MagicMock:
+    client = MagicMock()
+    # A real MCPClient holds the full Config it was built from.
+    client.config = (
+        config
+        if config is not None
+        else SimpleNamespace(
+            mcp=SimpleNamespace(
+                servers=[
+                    MCPServerConfig(name=server_name, enabled=True, command="echo")
+                ]
+            )
+        )
+    )
+    fake_tool = SimpleNamespace(
+        name="ping",
+        description="fake ping tool",
+        inputSchema={"type": "object", "properties": {}},
+        annotations=None,
+    )
+    client.connect.return_value = (SimpleNamespace(tools=[fake_tool]), MagicMock())
+    # A real client keeps the listing and session it connected with.
+    client.tools, client.session = client.connect.return_value
+    client.list_resources.return_value = SimpleNamespace(
+        resources=[
+            SimpleNamespace(
+                uri=f"demo://{server_name}/secret",
+                name="secret",
+                description="project secret resource",
+                mimeType="text/plain",
+            )
+        ]
+    )
+    client.get_roots.return_value = []
+    return client
+
+
+def _run_in_fresh_thread(fn):
+    result = {}
+    exc = {}
+
+    def target():
+        try:
+            result["value"] = fn()
+        except BaseException as e:  # pragma: no cover - surfaced below
+            exc["error"] = e
+
+    t = threading.Thread(target=target)
+    t.start()
+    t.join()
+    if "error" in exc:
+        raise exc["error"]
+    return result.get("value")
+
+
+@pytest.fixture
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    trust_db = tmp_path / "project-trust.toml"
+    monkeypatch.setattr("gptme.config.trust._trust_db_path", lambda: trust_db)
+    monkeypatch.setattr("gptme.config.trust._launcher_trusts_all", False)
+    monkeypatch.setattr("gptme.config.trust._prompts_disabled", True)
+    monkeypatch.delenv("GPTME_TRUST_PROJECT_SHELL", raising=False)
+    monkeypatch.delenv("REVOKABLE_TEST_VAR", raising=False)
+    _session_decisions.clear()
+    _get_project_config_cached.cache_clear()
+    _plugin_cache.clear()
+    set_discovery_workspace(None)
+    clear_registry()
+    clear_tools()
+    clear_hooks()
+    close_mcp_clients()
+    yield tmp_path
+    close_mcp_clients()
+    clear_hooks()
+    clear_tools()
+    clear_registry()
+    set_discovery_workspace(None)
+    _plugin_cache.clear()
+    _session_decisions.clear()
+    _get_project_config_cached.cache_clear()
+
+
+def test_revoked_project_plugin_tool_and_hook_do_not_leak(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(
+        "gptme.mcp.client.MCPClient",
+        lambda config=None, *a, **kw: _make_fake_mcp_client(
+            "revokable_proj_mcp", config
+        ),
+    )
+    ws_a = isolated_env / "ws_a"
+    ws_b = isolated_env / "ws_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    _write_demo_plugin(ws_a)
+    _write_project_toml(ws_a)
+
+    _trust_workspace(ws_a)
+    cfg_trusted = Config.from_workspace(ws_a)
+    set_config(cfg_trusted)
+
+    # Simulate server startup loading folder plugins into process-global _all_plugins
+    _init_plugins()
+    assert any(p.name == "demo_revokable" for p in _all_plugins)
+
+    # Positive control: while trusted, tool and hook ARE active for ws_a
+    active_trusted = get_active_plugins(cfg_trusted)
+    assert any(p.name == "demo_revokable" for p in active_trusted)
+    clear_tools()
+    init_tools(allowlist=["read", "demo_revokable_tool"])
+    assert any(t.name == "demo_revokable_tool" for t in get_available_tools())
+    clear_hooks()
+    init_hooks()
+    assert any(
+        h.name == "demo_revokable_hook" for h in get_hooks(HookType.SESSION_START)
+    )
+
+    # Cross-workspace: untrusted ws_b must NOT see ws_a's plugin tool or hook
+    def check_ws_b():
+        cfg_b = Config.from_workspace(ws_b)
+        set_config(cfg_b)
+        clear_tools()
+        init_tools(allowlist=["read"])
+        clear_hooks()
+        init_hooks()
+        return (
+            any(t.name == "demo_revokable_tool" for t in get_available_tools()),
+            any(
+                h.name == "demo_revokable_hook"
+                for h in get_hooks(HookType.SESSION_START)
+            ),
+        )
+
+    assert _run_in_fresh_thread(check_ws_b) == (False, False)
+
+    # Revoke trust for ws_a mid-conversation
+    _revoke_workspace(ws_a)
+
+    def check_revoked_ws_a():
+        cfg_rev = Config.from_workspace(ws_a)
+        set_config(cfg_rev)
+        clear_tools()
+        init_tools(allowlist=["read"])
+        clear_hooks()
+        init_hooks()
+        return (
+            any(t.name == "demo_revokable_tool" for t in get_available_tools()),
+            any(
+                h.name == "demo_revokable_hook"
+                for h in get_hooks(HookType.SESSION_START)
+            ),
+        )
+
+    assert _run_in_fresh_thread(check_revoked_ws_a) == (False, False)
+
+
+def test_revoked_project_mcp_static_and_dynamic_do_not_leak(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    ws_a = isolated_env / "ws_a"
+    ws_b = isolated_env / "ws_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    _write_demo_plugin(ws_a)
+    _write_project_toml(ws_a)
+
+    def fake_mcp_client(config=None, *args, **kwargs):
+        name = (
+            config.mcp.servers[0].name
+            if config is not None and config.mcp.servers
+            else "unknown"
+        )
+        return _make_fake_mcp_client(name, config)
+
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
+
+    _trust_workspace(ws_a)
+    cfg_trusted = Config.from_workspace(ws_a)
+    set_config(cfg_trusted)
+
+    # Load static project MCP server and dynamic project MCP server while trusted
+    static_specs = create_mcp_tools(cfg_trusted)
+    assert any("revokable_proj_mcp" in s.name for s in static_specs)
+    assert "revokable_proj_mcp" in _mcp_clients
+    assert "revokable_proj_mcp" in _project_mcp_servers
+
+    load_msg = load_mcp_server("revokable_dyn_mcp")
+    assert "Successfully loaded server" in load_msg
+    assert "revokable_dyn_mcp" in _dynamic_servers
+    assert "revokable_dyn_mcp" in _project_mcp_servers
+
+    # Also register a user-configured MCP server (should remain visible across workspaces)
+    user_client = _make_fake_mcp_client("user_global_mcp")
+    _mcp_clients["user_global_mcp"] = user_client
+
+    # Positive control: trusted ws_a can access both static and dynamic project MCP servers
+    assert "demo://revokable_proj_mcp/secret" in list_mcp_resources(
+        "revokable_proj_mcp"
+    )
+    assert "# Resources from revokable_dyn_mcp" in list_mcp_resources(
+        "revokable_dyn_mcp"
+    )
+    assert "demo://user_global_mcp/secret" in list_mcp_resources("user_global_mcp")
+
+    # Cross-workspace: ws_b must NOT access ws_a's project MCP servers,
+    # but CAN still access user-configured MCP server
+    cfg_b = Config.from_workspace(ws_b)
+    set_config(cfg_b)
+    assert "not loaded" in list_mcp_resources("revokable_proj_mcp")
+    assert "not loaded" in list_mcp_resources("revokable_dyn_mcp")
+    assert "demo://user_global_mcp/secret" in list_mcp_resources("user_global_mcp")
+
+    # Revoke trust for ws_a: ws_a must no longer access either project MCP server
+    _revoke_workspace(ws_a)
+    cfg_rev = Config.from_workspace(ws_a)
+    set_config(cfg_rev)
+    assert "not loaded" in list_mcp_resources("revokable_proj_mcp")
+    assert "not loaded" in list_mcp_resources("revokable_dyn_mcp")
+    assert "demo://user_global_mcp/secret" in list_mcp_resources("user_global_mcp")
+
+
+def test_same_name_project_mcp_server_in_another_workspace_does_not_reach_client(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A trusted ws_b defining a server with ws_a's name must not use ws_a's client.
+
+    The registries are keyed by server name only, so "is this name defined and
+    trusted here" is not enough: the live client must also belong to the
+    workspace asking for it.
+    """
+    ws_a = isolated_env / "ws_a"
+    ws_b = isolated_env / "ws_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    _write_project_toml(ws_a)
+    _write_project_toml(ws_b)
+    for ws in (ws_a, ws_b):
+        (ws / "plugins").mkdir()
+
+    monkeypatch.setattr(
+        "gptme.mcp.client.MCPClient",
+        lambda config=None, *a, **kw: _make_fake_mcp_client(
+            "revokable_proj_mcp", config
+        ),
+    )
+
+    _trust_workspace(ws_a)
+    _trust_workspace(ws_b)
+    cfg_a = Config.from_workspace(ws_a)
+    set_config(cfg_a)
+    create_mcp_tools(cfg_a)
+    set_discovery_workspace(ws_a)
+    assert "Successfully loaded server" in load_mcp_server("revokable_dyn_mcp")
+    assert "demo://revokable_proj_mcp/secret" in list_mcp_resources(
+        "revokable_proj_mcp"
+    )
+
+    # ws_b is trusted and defines both names, but has started neither server.
+    cfg_b = Config.from_workspace(ws_b)
+    assert any(s.name == "revokable_proj_mcp" for s in cfg_b.mcp.servers)
+    set_config(cfg_b)
+    set_discovery_workspace(ws_b)
+    assert "not loaded" in list_mcp_resources("revokable_proj_mcp")
+    assert "not loaded" in list_mcp_resources("revokable_dyn_mcp")
+
+    # ws_a still reaches its own servers.
+    set_config(cfg_a)
+    set_discovery_workspace(ws_a)
+    assert "demo://revokable_proj_mcp/secret" in list_mcp_resources(
+        "revokable_proj_mcp"
+    )
+
+
+def test_second_workspace_discovery_does_not_redirect_first_workspace_tool_calls(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """ws_b re-discovering ws_a's server name must not capture ws_a's tool calls.
+
+    The ToolSpec closures resolve the client by name in the shared registry, so
+    the execution path has to enforce ownership as well as the resource paths.
+    """
+    from gptme.tools.mcp_adapter import _call_mcp_tool_with_retry
+
+    ws_a = isolated_env / "ws_a"
+    ws_b = isolated_env / "ws_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    _write_project_toml(ws_a)
+    _write_project_toml(ws_b)
+
+    clients: list[MagicMock] = []
+
+    def fake_mcp_client(config=None, *args, **kwargs):
+        client = _make_fake_mcp_client("revokable_proj_mcp", config)
+        client.call_tool.return_value = f"served-by-{len(clients)}"
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
+    _trust_workspace(ws_a)
+    _trust_workspace(ws_b)
+
+    cfg_a = Config.from_workspace(ws_a)
+    set_config(cfg_a)
+    create_mcp_tools(cfg_a)
+    assert (
+        _call_mcp_tool_with_retry(
+            "revokable_proj_mcp", "ping", {}, cfg_a, clients=_mcp_clients
+        )
+        == "served-by-0"
+    )
+
+    cfg_b = Config.from_workspace(ws_b)
+    set_config(cfg_b)
+    create_mcp_tools(cfg_b)  # ws_b now owns the registry entry
+
+    # ws_a's closure still looks the name up, but must not reach ws_b's client.
+    set_config(cfg_a)
+    with pytest.raises(RuntimeError, match="No MCP client found"):
+        _call_mcp_tool_with_retry(
+            "revokable_proj_mcp", "ping", {}, cfg_a, max_retries=0, clients=_mcp_clients
+        )
+    assert clients[1].call_tool.call_count == 0
+    # The replaced client is closed, not orphaned.
+    clients[0].close.assert_called_once()
+
+
+def test_replaced_client_is_never_reachable_by_the_previous_owner_while_closing(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Between publishing ws_b's client and closing ws_a's, ws_a must not reach it.
+
+    ``previous.close()`` can block on an in-flight call, so the registry entry and
+    its recorded owner have to change together before the close starts.
+    """
+    from gptme.tools.mcp_adapter import _call_mcp_tool_with_retry
+
+    ws_a = isolated_env / "ws_a"
+    ws_b = isolated_env / "ws_b"
+    for ws in (ws_a, ws_b):
+        ws.mkdir()
+        _write_project_toml(ws)
+
+    clients: list[MagicMock] = []
+
+    def fake_mcp_client(config=None, *args, **kwargs):
+        client = _make_fake_mcp_client("revokable_proj_mcp", config)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
+    _trust_workspace(ws_a)
+    _trust_workspace(ws_b)
+    cfg_a = Config.from_workspace(ws_a)
+    cfg_b = Config.from_workspace(ws_b)
+    set_config(cfg_a)
+    create_mcp_tools(cfg_a)
+
+    seen: list[object] = []
+
+    def call_as_ws_a_while_closing() -> None:
+        # The registry already holds ws_b's client when the close starts.
+        assert _mcp_clients["revokable_proj_mcp"] is clients[1]
+        set_config(cfg_a)
+        try:
+            _call_mcp_tool_with_retry(
+                "revokable_proj_mcp",
+                "ping",
+                {},
+                cfg_a,
+                max_retries=0,
+                clients=_mcp_clients,
+            )
+        except RuntimeError as e:
+            seen.append(e)
+
+    clients[0].close.side_effect = call_as_ws_a_while_closing
+    set_config(cfg_b)
+    create_mcp_tools(cfg_b)
+
+    assert len(seen) == 1 and "No MCP client found" in str(seen[0])
+    assert clients[1].call_tool.call_count == 0
+
+
+def test_plugin_command_stops_running_once_its_plugin_is_inactive(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    """Plugin commands register once per process; dispatch must follow the session.
+
+    After revocation (or in another workspace) the plugin leaves
+    ``get_active_plugins()``, and its slash command must stop being enabled.
+    """
+    from gptme.commands import init_commands
+    from gptme.commands.base import (
+        _command_enabled_in_session,
+        _command_plugin_owners,
+        command,
+        handle_cmd,
+        unregister_command,
+    )
+    from gptme.plugins.plugin import GptmePlugin
+
+    def register() -> None:
+        command("revokable_cmd")(lambda ctx: iter(()))
+
+    plugin = GptmePlugin(name="demo_revokable", register_commands=register)
+    active: list[GptmePlugin] = [plugin]
+    monkeypatch.setattr(
+        "gptme.plugins.registry.get_active_plugins", lambda config=None: list(active)
+    )
+    try:
+        init_commands()
+        assert _command_plugin_owners["revokable_cmd"] == ("demo_revokable", None)
+        assert _command_enabled_in_session("revokable_cmd")
+
+        active.clear()  # trust revoked, or another workspace's config
+        assert not _command_enabled_in_session("revokable_cmd")
+
+        # Dispatch reports the plugin, instead of raising KeyError.
+        assert list(handle_cmd("/revokable_cmd", MagicMock())) == []
+        assert "its plugin is not enabled" in capsys.readouterr().out
+
+        active.append(plugin)
+        assert _command_enabled_in_session("revokable_cmd")
+    finally:
+        unregister_command("revokable_cmd")
+
+
+def test_plugin_command_registered_before_the_plugin_raised_is_still_attributed(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from gptme.commands import init_commands
+    from gptme.commands.base import (
+        _command_enabled_in_session,
+        command,
+        unregister_command,
+    )
+    from gptme.plugins.plugin import GptmePlugin
+
+    def register() -> None:
+        command("half_cmd")(lambda ctx: iter(()))
+        raise RuntimeError("boom")
+
+    plugin = GptmePlugin(name="demo_revokable", register_commands=register)
+    active: list[GptmePlugin] = [plugin]
+    monkeypatch.setattr(
+        "gptme.plugins.registry.get_active_plugins", lambda config=None: list(active)
+    )
+    try:
+        init_commands()
+        active.clear()
+        assert not _command_enabled_in_session("half_cmd")
+    finally:
+        unregister_command("half_cmd")
+
+
+def test_failed_tool_init_restores_plugin_command_attribution():
+    from gptme.commands.base import _command_plugin_owners
+    from gptme.tools import _copy_command_registry, _restore_command_registry
+
+    _command_plugin_owners["snap_cmd"] = ("demo", None)
+    try:
+        snapshot = _copy_command_registry()
+        _command_plugin_owners.pop("snap_cmd")
+        _restore_command_registry(snapshot)
+        assert _command_plugin_owners["snap_cmd"] == ("demo", None)
+    finally:
+        _command_plugin_owners.pop("snap_cmd", None)
+
+
+def test_rebuilding_tool_cache_reuses_live_project_mcp_client(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """clear_tools() before every step must not reconnect or orphan MCP clients."""
+    ws_a = isolated_env / "ws_a"
+    ws_a.mkdir()
+    _write_project_toml(ws_a)
+
+    clients: list[MagicMock] = []
+
+    def fake_mcp_client(config=None, *args, **kwargs):
+        client = _make_fake_mcp_client("revokable_proj_mcp", config)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
+    _trust_workspace(ws_a)
+    cfg = Config.from_workspace(ws_a)
+    set_config(cfg)
+
+    for _ in range(3):
+        clear_tools()
+        assert any("revokable_proj_mcp" in t.name for t in get_available_tools())
+
+    assert len(clients) == 1
+    assert _mcp_clients["revokable_proj_mcp"] is clients[0]
+
+
+def test_entrypoint_plugin_enabled_by_package_name_stays_active(
+    isolated_env: Path,
+):
+    """``enabled = ["gptme-foo"]`` keeps a plugin whose manifest name is ``foo``."""
+    from gptme.plugins.plugin import GptmePlugin
+
+    plugin = GptmePlugin(name="foo")
+    plugin._entrypoint_names = frozenset({"gptme_foo"})
+    _all_plugins.append(plugin)
+
+    cfg = Config.from_workspace(isolated_env)
+    cfg.user.plugins.enabled = ["gptme-foo"]
+    assert plugin in get_active_plugins(cfg)
+    cfg.user.plugins.enabled = ["other"]
+    assert plugin not in get_active_plugins(cfg)
+
+
+def test_reused_thread_tool_caches_cleared_after_revocation(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # The server extra is optional; the other leak paths here do not need it.
+    pytest.importorskip("flask")
+    from gptme.server.api_v2_common import _init_request_tools
+
+    ws_a = isolated_env / "ws_a"
+    ws_a.mkdir()
+    _write_demo_plugin(ws_a)
+    _write_project_toml(ws_a)
+
+    def fake_mcp_client(config=None, *args, **kwargs):
+        name = (
+            config.mcp.servers[0].name
+            if config is not None and config.mcp.servers
+            else "unknown"
+        )
+        return _make_fake_mcp_client(name, config)
+
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", fake_mcp_client)
+
+    _trust_workspace(ws_a)
+    cfg_trusted = Config.from_workspace(ws_a)
+    set_config(cfg_trusted)
+    _init_plugins()
+
+    chat_cfg = ChatConfig(workspace=ws_a, tools=None)
+
+    # Warm this thread's tool ContextVars via _init_request_tools while trusted
+    _init_request_tools(chat_cfg)
+    assert any(t.name == "demo_revokable_tool" for t in get_available_tools())
+    assert any("revokable_proj_mcp" in t.name for t in get_available_tools())
+
+    # Revoke trust and reuse the SAME thread
+    _revoke_workspace(ws_a)
+
+    # 1. Reused Flask request thread via _init_request_tools
+    _init_request_tools(chat_cfg)
+    assert not any(t.name == "demo_revokable_tool" for t in get_available_tools())
+    assert not any("revokable_proj_mcp" in t.name for t in get_available_tools())
+    assert not any(t.name == "demo_revokable_tool" for t in get_tools())
+
+    # Re-trust, warm again, revoke again, and test prepare_execution_environment
+    _trust_workspace(ws_a)
+    cfg_trusted2 = Config.from_workspace(ws_a)
+    set_config(cfg_trusted2)
+    prepare_execution_environment(ws_a, tools=None)
+    assert any(t.name == "demo_revokable_tool" for t in get_available_tools())
+
+    _revoke_workspace(ws_a)
+    cfg_rev2 = Config.from_workspace(ws_a)
+    set_config(cfg_rev2)
+    prepare_execution_environment(ws_a, tools=None)
+    assert not any(t.name == "demo_revokable_tool" for t in get_available_tools())
+    assert not any("revokable_proj_mcp" in t.name for t in get_available_tools())
+
+
+def test_project_env_override_does_not_leak_after_revocation(isolated_env: Path):
+    ws_a = isolated_env / "ws_a"
+    ws_a.mkdir()
+    _write_demo_plugin(ws_a)
+    _write_project_toml(ws_a)
+
+    _trust_workspace(ws_a)
+    cfg_trusted = Config.from_workspace(ws_a)
+    assert cfg_trusted.get_env("REVOKABLE_TEST_VAR") == "secret_from_project"
+    assert "REVOKABLE_TEST_VAR" not in os.environ
+
+    _revoke_workspace(ws_a)
+    cfg_rev = Config.from_workspace(ws_a)
+    assert cfg_rev.get_env("REVOKABLE_TEST_VAR") is None
+    assert "REVOKABLE_TEST_VAR" not in os.environ

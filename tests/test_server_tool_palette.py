@@ -353,6 +353,12 @@ def test_generation_publishes_actual_selected_tools(
     )
     clear_tools()
     _set_available_tools_cache([mcp])
+    # step() resets context-local tool state and rediscovers tools, so the MCP
+    # tool must come from discovery, not only from the seeded cache above.
+    monkeypatch.setattr("gptme.tools._discover_tools", lambda modules: [])
+    monkeypatch.setattr(
+        "gptme.tools.mcp_adapter.create_mcp_tools", lambda *a, **kw: [mcp]
+    )
     passed: list[str] = []
     sibling = SessionManager.create_session(conv_id)
     earlier = capture_tool_palette("earlier", "tool", config_revision(logdir))
