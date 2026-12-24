@@ -1154,6 +1154,23 @@ def test_build_catalog_memoizes_canonical_workspace(monkeypatch):
     assert calls == 2
 
 
+def test_empty_override_target_keeps_the_recorded_workspace():
+    """An empty target opts a subtree out of a broader override."""
+    attribution = AttributionConfig(
+        workspace_overrides={"/work": "/elsewhere", "/work/beta": ""}
+    )
+    rows = build_catalog(
+        [_native("a", "/work/beta/sub", modified=2), _native("b", "/work/x")],
+        [],
+        attribution=attribution,
+    )
+    by_id = {row.route_id: (row.workspace, row.workspace_source) for row in rows}
+    assert by_id == {
+        "a": ("/work/beta/sub", "metadata"),
+        "b": ("/elsewhere", "override"),
+    }
+
+
 def test_query_catalog_precanonicalizes_workspace_filter(monkeypatch):
     """CatalogFilters canonicalizes its workspace once instead of per row/facet."""
     import gptme.server.session_catalog as sc

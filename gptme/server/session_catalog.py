@@ -203,18 +203,22 @@ def _parse_iso_ts(*values: str | None) -> float:
 
 def _compile_workspace_overrides(
     overrides: Mapping[str, str] | None,
-) -> list[tuple[int, Path, str]]:
-    """Pre-canonicalize override prefixes and targets once per catalog build."""
+) -> list[tuple[int, Path, str | None]]:
+    """Pre-canonicalize override prefixes and targets once per catalog build.
+
+    Longest prefix first. An empty target stays in the list as ``None``: it keeps
+    the recorded workspace and shields it from a shorter prefix.
+    """
     if not overrides:
         return []
-    compiled: list[tuple[int, Path, str]] = []
+    compiled: list[tuple[int, Path, str | None]] = []
     for prefix, target in overrides.items():
         canon_prefix = canonical_workspace(prefix)
         if not canon_prefix:
             continue
-        canon_target = canonical_workspace(target)
-        if canon_target is not None:
-            compiled.append((len(canon_prefix), Path(canon_prefix), canon_target))
+        compiled.append(
+            (len(canon_prefix), Path(canon_prefix), canonical_workspace(target))
+        )
     compiled.sort(key=lambda item: item[0], reverse=True)
     return compiled
 
