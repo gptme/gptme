@@ -536,10 +536,13 @@ def _resolve_model(model: str) -> ModelMeta:
                 )
                 return ModelMeta(provider, model_name, **closest_props)
 
-            # No models at all for this provider (e.g. azure, local with no entries)
-            log_warn_once(
-                f"Unknown model: using generic fallback for {provider}/{model_name}"
-            )
+            # No models at all for this provider (e.g. azure, local with no entries).
+            # Local models are never in the registry and cost nothing, so for them
+            # the fallback is the normal case and not worth a warning at every start.
+            if provider != "local":
+                log_warn_once(
+                    f"Unknown model: using generic fallback for {provider}/{model_name}"
+                )
             # Apply tool format for OpenAI-compat providers even on dynamic fallbacks.
             # _set_tool_format() stamped static MODELS entries but can't help empty
             # registries (azure, local, nvidia); set it here so the resolution path

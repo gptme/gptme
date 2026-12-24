@@ -489,8 +489,8 @@ class WorkspacePath(click.ParamType):
         # os.path, not Path: returns False on OSError (ENAMETOOLONG) instead of raising
         if not os.path.exists(path):
             self.fail(f"directory '{value}' does not exist.", param, ctx)
-        if not os.path.isdir(path):
-            self.fail(f"'{value}' is not a directory.", param, ctx)
+        if not os.path.isdir(path) or not os.access(path, os.R_OK | os.X_OK):
+            self.fail(f"'{value}' is not a readable directory.", param, ctx)
         return str(path.resolve())
 
 

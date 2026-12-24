@@ -49,7 +49,13 @@ interface StreamState {
   buffer: string;
 }
 
-type PendingTool = PendingToolCall & { submitted?: boolean; reconnectLocked?: boolean };
+type PendingTool = PendingToolCall & {
+  submitted?: boolean;
+  reconnectLocked?: boolean;
+  /** The panel was detached when this decision was sent. Server events rebuild the
+   * card without it, so it survives only until something proves we re-attached. */
+  detachedAtSubmit?: boolean;
+};
 
 type Action =
   | { type: 'CONNECTED' }
@@ -198,7 +204,14 @@ function reducer(state: State, action: Action): State {
     // The click is the state change: the button must go before the first event
     // arrives, or a second click would close the port it just attached.
     case 'REATTACH_START':
-      return { ...state, detached: false };
+      // A port is attaching now: no earlier decision's failure may bring Reconnect back.
+      return {
+        ...state,
+        detached: false,
+        pendingTools: state.pendingTools.map((t) =>
+          t.detachedAtSubmit ? { ...t, detachedAtSubmit: false } : t
+        ),
+      };
     case 'STREAM_START':
       return { ...state, detached: false, stream: { generating: true, buffer: '' } };
     case 'STREAM_TOKEN':
@@ -253,7 +266,15 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         ownershipLost: state.ownershipLost || action.ownershipLost === true,
-        msgs: [...state.msgs, { role: 'system', content: `Error: ${action.error}` }],
+        msgs: [
+          ...state.msgs,
+          // A takeover cuts this panel off mid-reply and never reloads the saved log,
+          // so the tokens already shown are the only copy it will see: keep them.
+          ...(action.ownershipLost && state.stream.buffer
+            ? [{ role: 'assistant' as const, content: state.stream.buffer }]
+            : []),
+          { role: 'system' as const, content: `Error: ${action.error}` },
+        ],
         stream: { generating: false, buffer: '' },
         pendingTools: [],
         runningTools: [],
@@ -329,20 +350,27 @@ function reducer(state: State, action: Action): State {
         detached: false,
         stream: { ...state.stream, generating: true },
         pendingTools: state.pendingTools.map((t) =>
-          t.toolId === action.toolId ? { ...t, submitted: true } : t
+          t.toolId === action.toolId
+            ? { ...t, submitted: true, detachedAtSubmit: state.detached }
+            : t
         ),
         msgs: [...state.msgs, { role: 'system', content: action.note, fromToolId: action.toolId }],
       };
     case 'TOOL_FAILED':
       return {
         ...state,
+        // A failed decision never re-attached: if we were detached when it was sent
+        // and nothing has re-attached since, bring the Reconnect button back.
+        detached:
+          state.detached ||
+          state.pendingTools.some((t) => t.toolId === action.toolId && t.detachedAtSubmit),
         msgs: [
           ...state.msgs.filter((m) => m.fromToolId !== action.toolId),
           { role: 'system', content: `Error: ${action.error}` },
         ],
         stream: idleUnlessStreaming(state.stream),
         pendingTools: state.pendingTools.map((t) =>
-          t.toolId === action.toolId ? { ...t, submitted: false } : t
+          t.toolId === action.toolId ? { ...t, submitted: false, detachedAtSubmit: false } : t
         ),
       };
     case 'TOOL_STALE':
@@ -815,6 +843,7 @@ export default function ExtensionChat() {
           // the busy flag the decision set. Attach once more; if that fails it is final.
           reattachRef.current = 1;
           recoveringRef.current = true;
+          dispatch({ type: 'REATTACH_START' });
           openStream(convId, { type: 'ATTACH' });
         }
       } catch (e) {

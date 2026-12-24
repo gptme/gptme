@@ -9,6 +9,7 @@ import re
 import time
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from functools import lru_cache, wraps
+from itertools import takewhile
 from threading import Lock
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
@@ -436,6 +437,58 @@ def _record_usage(
     elif cost > 0:
         metadata["cost"] = cost
     return metadata
+
+
+# Models whose cut prompts were reported already, so that it is said once.
+_cut_prompt_reported: set[str] = set()
+# The most tokens each model's server has read at once.
+_most_tokens_read: dict[str, int] = {}
+
+
+def _warn_if_prompt_was_cut(
+    usage: Any,
+    provider: Provider,
+    model: str,
+    messages: list[Message],
+    tools_dict: Any,
+) -> None:
+    """Say so when a local server read less than gptme's own instructions.
+
+    Ollama cuts a prompt that exceeds its context window from the start, where the
+    instructions are, and answers what is left without an error. Its default window is
+    4096 tokens below 24 GB of VRAM; gptme's first message takes about 11000.
+    """
+    if provider != "local" and not is_custom_provider(provider):
+        return
+    read = _obj_get(usage, "prompt_tokens", None)
+    if not isinstance(read, int) or read <= 0 or model in _cut_prompt_reported:
+        return
+    from ..util.tokens import len_tokens  # fmt: skip
+
+    # Only what gptme wrote: the system messages before the conversation and the tool
+    # descriptions. Later system messages are tool output, in any language, and the
+    # server may count that very differently.
+    leading = list(takewhile(lambda m: m.role == "system", messages))
+    instructions = len_tokens(leading, model)
+    if tools_dict:
+        instructions += len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
+    # Ollama counts the whole prompt on every turn, but a server may leave out what it
+    # had cached. If it read enough before, its window is large enough.
+    most_read = max(read, _most_tokens_read.get(model, 0))
+    _most_tokens_read[model] = most_read
+    # The server counts with its own tokenizer, so leave some room.
+    if most_read >= 0.7 * instructions:
+        return
+    _cut_prompt_reported.add(model)
+    sent = instructions + len_tokens(messages[len(leading) :], model)
+    logger.warning(
+        "The model server read only %s of about %s tokens. It cut off the start, "
+        "where gptme's instructions are, so expect odd answers. Give the model a "
+        "context window of 32768 tokens or more. Ollama's default is 4096, see "
+        "https://docs.ollama.com/context-length",
+        f"{read:,}",
+        f"{round(sent, -2):,}",
+    )
 
 
 ALLOWED_FILE_EXTS = ["jpg", "jpeg", "png", "gif", "webp"]
@@ -1667,6 +1720,7 @@ def chat(
         reasoning_effort=reasoning_effort,
         served_model=served_model_from(response),
     )
+    _warn_if_prompt_was_cut(response.usage, provider, model, messages, tools_dict)
     if not response.choices:
         raise ValueError("OpenAI API returned empty choices list")
     choice = response.choices[0]
@@ -2709,6 +2763,9 @@ def _stream_with_client(
                     served_model=served_model,
                     success=not stream_failed,
                 )
+                _warn_if_prompt_was_cut(
+                    last_usage, provider, model, messages, tools_dict
+                )
 
         if not _degen_detected and native_pending is not None:
             completed_native = "".join(native_pending)
@@ -3416,6 +3473,7 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
     proxy_key = config.get_env("LLM_PROXY_API_KEY")
     proxy_url = config.get_env("LLM_PROXY_URL")
 
+    proxied = bool(proxy_key and proxy_url)
     if proxy_key and proxy_url:
         # Use proxy for models endpoint
         # Strip /messages from proxy URL and replace with /models
@@ -3440,7 +3498,10 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
 
         # Convert raw models to ModelMeta objects
         raw_models = data.get("data", [])
-        return [openrouter_model_to_modelmeta(model) for model in raw_models]
+        return [
+            openrouter_model_to_modelmeta(model, proxied=proxied)
+            for model in raw_models
+        ]
     except requests.RequestException as e:
         logger.error(f"Failed to retrieve models from {provider}: {e}")
         raise
@@ -3555,8 +3616,13 @@ def _openai_compatible_model_to_modelmeta(
     )
 
 
-def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
-    """Convert OpenRouter model data to ModelMeta object."""
+def openrouter_model_to_modelmeta(
+    model_data: dict, *, proxied: bool = False
+) -> ModelMeta:
+    """Convert OpenRouter model data to ModelMeta object.
+
+    ``proxied`` marks data from the Supabase models proxy, which pre-prefixes IDs.
+    """
     pricing = model_data.get("pricing", {})
     price_input = float(pricing.get("prompt", 0)) * 1_000_000
     price_output = float(pricing.get("completion", 0)) * 1_000_000
@@ -3597,10 +3663,14 @@ def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
         vision = "image" in input_side
     parameters = model_data.get("supported_parameters") or []
 
-    # Strip redundant "openrouter/" prefix — the Supabase models proxy pre-prefixes
-    # IDs (e.g. "openrouter/anthropic/claude-3-5-sonnet"), but ModelMeta.full adds
-    # the provider prefix again, producing "openrouter/openrouter/...".
-    model_id = model_data.get("id", "").removeprefix("openrouter/")
+    # The Supabase models proxy pre-prefixes IDs (e.g.
+    # "openrouter/anthropic/claude-3-5-sonnet") and ModelMeta.full adds the
+    # provider prefix again, so strip it there. OpenRouter's own API has genuine
+    # IDs starting with "openrouter/" ("openrouter/free", "openrouter/auto"),
+    # which must be kept.
+    model_id = model_data.get("id", "")
+    if proxied:
+        model_id = model_id.removeprefix("openrouter/")
 
     return ModelMeta(
         provider="openrouter",

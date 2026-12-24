@@ -5,6 +5,7 @@ including their serialization helpers (from_dict, to_dict, merge).
 """
 
 import logging
+import math
 import re
 from dataclasses import (
     MISSING,
@@ -796,6 +797,19 @@ class RagConfig:
                 raise ValueError(
                     f"rag.{key} must be {expected}, got {type(value).__name__}"
                 )
+        if self.max_tokens is not None and self.max_tokens <= 0:
+            raise ValueError(
+                f"rag.max_tokens must be a positive integer, got {self.max_tokens}"
+            )
+        if self.min_relevance is not None:
+            try:
+                finite = math.isfinite(self.min_relevance)
+            except OverflowError:  # int too large for a float
+                finite = False
+            if not finite:
+                raise ValueError(
+                    f"rag.min_relevance must be a finite number, got {self.min_relevance}"
+                )
         for key in ("post_process_model", "post_process_prompt"):
             _require_str(f"rag.{key}", getattr(self, key))
         _require_str_list("rag.paths", self.paths)
@@ -820,7 +834,12 @@ class AgentConfig:
     """Display color for the agent's name (hex, ``rgb(...)`` or a color name)."""
 
     def __post_init__(self) -> None:
-        _require_str("agent.name", self.name)
+        # Required: None would pass the shared helper, then to_dict() drops
+        # it and the next load of the written [agent] table fails.
+        if not isinstance(self.name, str):
+            raise ValueError(
+                f"agent.name must be a string, got {type(self.name).__name__}"
+            )
         _require_str("agent.avatar", self.avatar)
         if self.urls is not None and not (
             isinstance(self.urls, dict)
@@ -1185,7 +1204,8 @@ class ProjectConfig:
         system: str | None = None
         if isinstance(prompt_data, dict):
             # New format: [prompt] section with nested values
-            prompt = prompt_data.pop("prompt", None)
+            prompt_data = dict(prompt_data)
+            prompt = _require_str("prompt.prompt", prompt_data.pop("prompt", None))
             system = prompt_data.pop("system", None)
             base_prompt = _require_str(
                 "prompt.base_prompt", prompt_data.pop("base_prompt", None)
@@ -1194,14 +1214,16 @@ class ProjectConfig:
             exclude = _require_str_list(
                 "prompt.exclude", prompt_data.pop("exclude", [])
             )
-            context_cmd = prompt_data.pop("context_cmd", None)
+            context_cmd = _require_str(
+                "prompt.context_cmd", prompt_data.pop("context_cmd", None)
+            )
             if prompt_data:
                 logger.warning(
                     f"Unknown keys in prompt config: {list(prompt_data)} (ignored)"
                 )
         else:
             # Old format: flat structure, prompt_data contains the prompt string
-            prompt = prompt_data
+            prompt = _require_str("prompt", prompt_data)
             # to_dict() writes system and exclude at the top level, so read them back here
             system = config_data.pop("system", None)
             if system is not None and (
@@ -1222,7 +1244,9 @@ class ProjectConfig:
             )
             files = _require_str_list("files", config_data.pop("files", None))
             exclude = _require_str_list("exclude", config_data.pop("exclude", []))
-            context_cmd = config_data.pop("context_cmd", None)
+            context_cmd = _require_str(
+                "context_cmd", config_data.pop("context_cmd", None)
+            )
 
         if system is not None and (
             not isinstance(system, str) or system not in VALID_PROJECT_SYSTEM_PROMPTS
@@ -1321,7 +1345,8 @@ class ProjectConfig:
         # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])
         # This allows plugins to have their own config sections without triggering warnings
         plugin_config: dict[str, dict] = {}
-        if plugin_data := config_data.pop("plugin", None):
+        plugin_data = config_data.pop("plugin", None)
+        if plugin_data is not None:
             # Handle [plugin] section with nested subsections
             if not isinstance(plugin_data, dict):
                 raise ValueError("plugin must be an object")

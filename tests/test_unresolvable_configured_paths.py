@@ -4,6 +4,7 @@ Symlink loop -> RuntimeError (py<3.13), over-long component -> OSError ENAMETOOL
 NUL byte -> ValueError from Path.resolve()/exists().
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -174,6 +175,41 @@ def test_discover_plugins_skips_child_that_raises_oserror(tmp_path, monkeypatch)
     assert names == ["good_plugin"]
 
 
+@pytest.mark.parametrize("level", ["path", "child"])
+def test_skipped_plugin_path_is_not_cached(tmp_path, monkeypatch, level):
+    """A result built while a path or child was skipped must not be cached.
+
+    Otherwise a briefly unreadable plugin directory hides its plugins until the
+    process restarts (gptme/gptme#6873).
+    """
+    from gptme import plugins as plugins_mod
+
+    monkeypatch.setattr(plugins_mod, "_plugin_cache", {})
+    search_path, blocked = _make_search_path_with_blocked_child(tmp_path)
+    (blocked / "tools").mkdir()
+    (blocked / "tools" / "__init__.py").write_text("")
+    target = search_path if level == "path" else blocked
+    real_is_plugin_dir = plugins_mod._is_plugin_dir
+    unreadable = True
+
+    def flaky_is_plugin_dir(path: Path) -> bool:
+        if unreadable and path == target:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_is_plugin_dir(path)
+
+    monkeypatch.setattr(plugins_mod, "_is_plugin_dir", flaky_is_plugin_dir)
+
+    first = sorted(p.name for p in discover_plugins([search_path]))
+    assert first == ([] if level == "path" else ["good_plugin"])
+    assert plugins_mod._plugin_cache == {}
+
+    unreadable = False
+    names = sorted(p.name for p in discover_plugins([search_path]))
+    assert names == ["blocked", "good_plugin"]
+    # A complete result is cached as before.
+    assert len(plugins_mod._plugin_cache) == 1
+
+
 def test_project_files_glob_skips_symlink_loop(tmp_path):
     """A glob matching a symlink loop must skip it, not raise from f.resolve()."""
     from gptme.prompts.workspace import prompt_workspace
@@ -188,3 +224,169 @@ def test_project_files_glob_skips_symlink_loop(tmp_path):
     files = [Path(str(f)).name for m in msgs for f in m.files]
     assert "ok.md" in files
     assert "a" not in files
+
+
+@pytest.fixture
+def exists_swallows_eacces(monkeypatch):
+    """Make ``Path.exists``/``is_dir`` behave as on Python >= 3.14.
+
+    There they return False on ``EACCES`` instead of raising, so an unreadable
+    entry looks missing. Patching them reproduces that on every interpreter.
+    """
+    from pathlib import Path as _Path
+
+    monkeypatch.setattr(_Path, "exists", lambda self, **kw: os.path.exists(self))
+    monkeypatch.setattr(_Path, "is_dir", lambda self, **kw: os.path.isdir(self))
+
+
+def _skip_if_perms_unenforced():
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("permission bits are not enforced here")
+
+
+@pytest.mark.parametrize("what", ["child", "hooks", "search_path_parent"])
+def test_unreadable_entry_is_not_cached_when_exists_swallows_eacces(
+    tmp_path, monkeypatch, exists_swallows_eacces, what
+):
+    """An unreadable entry that probes as "missing" must still not be cached.
+
+    Uses real mode-000 directories (no stub raising ``PermissionError``): the
+    path that matters on Python >= 3.14 is a probe that returns False, not one
+    that raises (gptme/gptme#6873).
+    """
+    from gptme import plugins as plugins_mod
+
+    _skip_if_perms_unenforced()
+    monkeypatch.setattr(plugins_mod, "_plugin_cache", {})
+    search_path, blocked = _make_search_path_with_blocked_child(tmp_path)
+    (blocked / "hooks").mkdir()
+    (blocked / "hooks" / "my_hook.py").write_text("")
+
+    target = {
+        "child": blocked,
+        "hooks": blocked / "hooks",
+        "search_path_parent": search_path.parent,
+    }[what]
+    configured = search_path
+
+    target.chmod(0)
+    try:
+        discover_plugins([configured])
+        assert plugins_mod._plugin_cache == {}
+    finally:
+        target.chmod(0o700)
+
+    found = {p.name: p for p in discover_plugins([configured])}
+    assert set(found) == {"blocked", "good_plugin"}
+    assert found["blocked"].hook_modules == ["blocked.hooks.my_hook"]
+    assert len(plugins_mod._plugin_cache) == 1
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_unreadable_src_package_keeps_readable_siblings_and_is_not_cached(
+    tmp_path, monkeypatch, exists_swallows_eacces, nested
+):
+    """One unreadable ``src/<pkg>/`` must not drop its readable sibling.
+
+    ``nested`` is a configured path that is itself the src-layout project
+    (strategy 2); otherwise the project is a child of the path (strategy 3,
+    e.g. ``plugins/gptme-tts/``). Real mode-000 directories, as on Python >= 3.14
+    where the probe returns False instead of raising (gptme/gptme#6873).
+    """
+    from gptme import plugins as plugins_mod
+
+    _skip_if_perms_unenforced()
+    monkeypatch.setattr(plugins_mod, "_plugin_cache", {})
+    project = tmp_path / "plugins" / "proj"
+    for pkg in ("good", "blocked"):
+        (project / "src" / pkg).mkdir(parents=True)
+        (project / "src" / pkg / "__init__.py").write_text("")
+    (project / "pyproject.toml").write_text("")
+    configured = project if nested else project.parent
+    blocked = project / "src" / "blocked"
+
+    blocked.chmod(0)
+    try:
+        first = discover_plugins([configured])
+        assert [m for p in first for m in p.tool_modules] == ["good"]
+        assert plugins_mod._plugin_cache == {}
+    finally:
+        blocked.chmod(0o700)
+
+    again = discover_plugins([configured])
+    assert sorted(m for p in again for m in p.tool_modules) == ["blocked", "good"]
+    assert len(plugins_mod._plugin_cache) == 1
+
+
+@pytest.mark.parametrize("layout", ["child", "src_nested", "src_child"])
+def test_unreadable_component_dir_keeps_readable_plugins_and_is_not_cached(
+    tmp_path, monkeypatch, exists_swallows_eacces, layout
+):
+    """An unreadable ``hooks/`` dir drops only that component.
+
+    ``src/good/`` and the readable ``tools/`` of the plugin that owns the
+    blocked ``hooks/`` must still load, and the result must not be cached
+    (gptme/gptme#6873).
+    """
+    from gptme import plugins as plugins_mod
+
+    _skip_if_perms_unenforced()
+    monkeypatch.setattr(plugins_mod, "_plugin_cache", {})
+    root = tmp_path / "plugins"
+    if layout == "child":
+        proj = root / "blocked"
+        proj.mkdir(parents=True)
+        (proj / "__init__.py").write_text("")
+        configured, owner = root, proj
+    else:
+        proj = root / "proj"
+        for pkg in ("good", "other"):
+            (proj / "src" / pkg).mkdir(parents=True)
+            (proj / "src" / pkg / "__init__.py").write_text("")
+        (proj / "pyproject.toml").write_text("")
+        configured = proj if layout == "src_nested" else root
+        owner = proj / "src" / "other"
+    (owner / "tools").mkdir()
+    (owner / "tools" / "my_tool.py").write_text("")
+    (owner / "hooks").mkdir()
+    (owner / "hooks" / "my_hook.py").write_text("")
+
+    (owner / "hooks").chmod(0)
+    try:
+        first = discover_plugins([configured])
+        assert first, "readable plugins must survive an unreadable hooks/ dir"
+        modules = {m for p in first for m in p.tool_modules}
+        assert any(m.endswith("tools.my_tool") for m in modules)
+        assert not any(p.hook_modules for p in first)
+        if layout != "child":
+            assert "good" in modules
+        assert plugins_mod._plugin_cache == {}
+    finally:
+        (owner / "hooks").chmod(0o700)
+
+    again = discover_plugins([configured])
+    assert any(p.hook_modules for p in again)
+    assert len(plugins_mod._plugin_cache) == 1
+
+
+def test_doctor_imported_copy_tolerates_unreadable_src_package(
+    tmp_path, exists_swallows_eacces
+):
+    """``/doctor`` must not fail the whole plugin report for one blocked package."""
+    from gptme.cli.doctor import _is_imported_copy
+    from gptme.plugins import Plugin
+
+    _skip_if_perms_unenforced()
+    project = tmp_path / "proj"
+    for pkg in ("good", "blocked"):
+        (project / "src" / pkg).mkdir(parents=True)
+        (project / "src" / pkg / "__init__.py").write_text("")
+    (project / "pyproject.toml").write_text("")
+    blocked = project / "src" / "blocked"
+
+    blocked.chmod(0)
+    try:
+        # Not imported from this copy, so False; the point is that it returns.
+        assert _is_imported_copy(Plugin(name="proj", path=project)) is False
+    finally:
+        blocked.chmod(0o700)

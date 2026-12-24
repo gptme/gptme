@@ -58,6 +58,46 @@ def test_request_cannot_escalate_beyond_server_allowlist():
     assert "shell" in resp.get_json()["error"]
 
 
+def test_rejected_tools_do_not_allocate_conversation_lock():
+    # gptme/gptme#6806: the 403 ran after the lock, which left its entry.
+    from gptme.dirs import get_logs_dir  # fmt: skip
+    from gptme.server.api_v2_sessions import SessionManager  # fmt: skip
+
+    client = _client(["read"])
+    conv_id, resp = _put(client, {"config": {"chat": {"tools": ["shell"]}}})
+    assert resp.status_code == 403
+    assert conv_id not in SessionManager._conversation_locks
+    assert not (get_logs_dir() / conv_id).exists()
+
+
+@pytest.mark.parametrize(
+    "reference", ["D:secret.txt", "\\secret.txt", "C:\\secret.txt"]
+)
+def test_windows_anchored_attachment_is_rejected_before_the_lock(
+    monkeypatch, reference
+):
+    # A drive-relative or rooted path is not absolute on Windows, and joining it
+    # discards the workspace, so it must be a 400 before conversation_lock
+    # allocates an entry (gptme/gptme#6806). Path is swapped for its Windows flavour
+    # so the check runs on the Linux CI too.
+    from pathlib import PureWindowsPath  # fmt: skip
+
+    import flask  # fmt: skip
+
+    from gptme.server import api_v2  # fmt: skip
+
+    monkeypatch.setattr(api_v2, "Path", PureWindowsPath)
+    with flask.Flask("t").app_context():
+        for workspace in (None, PureWindowsPath("C:/ws")):
+            # Path is the Windows flavour here, so this is the declared type at runtime.
+            result = api_v2._resolve_message_file_reference(
+                reference,
+                workspace,  # type: ignore[arg-type]
+            )
+            assert isinstance(result, tuple), (reference, workspace)
+            assert result[1] == 400
+
+
 def test_request_may_narrow_server_allowlist():
     client = _client(["read", "save"])
     conv_id, resp = _put(client, {"config": {"chat": {"tools": ["read"]}}})

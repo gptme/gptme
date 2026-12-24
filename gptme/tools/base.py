@@ -1842,7 +1842,10 @@ def load_from_file(path: Path) -> list[ToolSpec]:
         - Resolved path is used to prevent symlink attacks
     """
     # Validate path before import
-    resolved_path = path.resolve()
+    try:
+        resolved_path = path.resolve()
+    except (OSError, RuntimeError) as err:
+        raise ValueError(f"Cannot resolve tool file {path}: {err}") from err
     if not resolved_path.exists():
         raise ValueError(f"Tool file does not exist: {path}")
     if not resolved_path.is_file():

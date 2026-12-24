@@ -317,6 +317,134 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         "kill $'\\x202'",
         "kill -9 +1",
         "kill -9 ' -2'",
+        # gptme/gptme#6852: the procps `kill` binary (path or non-builtin
+        # wrapper) keeps parsing options after targets and a later signal wins.
+        "/bin/kill -0 --signal 9 1",
+        "env kill -0 --signal 9 1",
+        "/usr/bin/kill -0 --signal=9 2",
+        "sudo kill -0 -s9 2",
+        "/bin/kill -0 2 -s 9",
+        "nohup kill -s 0 --signal KILL 2",
+        "env kill -9 --signal 0 2",  # implementations differ on which wins
+        # gptme/gptme#6856: GNU getopt_long prefixes of --signal.
+        "/bin/kill -0 --sig 9 2",
+        "/bin/kill -0 --si=9 2",
+        # gptme/gptme#6856: every `time` is treated as GNU time (the keyword
+        # is only the unquoted first word; quoting/assignments run the binary).
+        "/usr/bin/time kill -0 --signal 9 2",
+        "/bin/time kill -0 --signal 9 2",
+        "command time kill -0 --signal 9 2",
+        "time kill -0 --signal 9 2",
+        "\\time kill -0 --signal 9 2",
+        "'time' kill -0 --signal 9 2",
+        "FOO=1 time kill -0 --signal 9 2",
+        # env -S can expand one option into more words than it consumed, so the
+        # wrapper prefix is not `words[:len(words)-len(stripped)]`.
+        "env '-Skill -0 --signal 9 2'",
+        "env -S 'kill -0 --signal 9 2 2'",
+        # env -S can also split into exactly as many words as it consumed.
+        "env -S 'kill -0 --signal' 9 2",
+        "env '-Skill -0' --signal 9 2",
+        "command env -S 'kill -0 --signal' 9 2",
+        # POSIXLY_CORRECT stops getopt at the first target: the tail is operands
+        # and the binary sends TERM. Never read a trailing -s 0 as a probe.
+        "/bin/kill 2 -s 0",
+        "/bin/kill -0 2 -s 0",
+        # util-linux --timeout MS SIGNAL sends a follow-up signal; procps -q
+        # takes a value that can be `--`.
+        "/usr/bin/kill -0 --timeout 1 KILL 2",
+        "/bin/kill -0 -q -- --signal 9 2",
+        "/bin/kill -0 --queue -- --signal 9 2",
+        "/bin/kill -0 --qu -- --signal 9 2",
+        # Cases from gptme/gptme#6819 not covered above.
+        "kill $'\\t1'",
+        "kill -9 -- ' 2'",
+        "kill -9 '-2 '",
+        "kill -s 9 '-2 '",
+        # After a signal, a later `-s`/`--signal` is a target, not an option
+        # that consumes the PID (bob-ai-review on gptme/gptme#6855).
+        "kill -9 --bogus -s 2",
+        "kill -9 --signal 2",
+        "kill -9 --list 2",
+        "kill -9 --table 2",
+        "kill -9 --list -s 0 2",
+        "kill -9 --table -s 0 2",
+        # The attached `-sNAME`/`-nNUM` forms re-select the signal and override
+        # a signal-0 probe, as in bash's kill.def (bob-ai-review on #6855).
+        "kill -0 -sKILL 2",
+        "kill -0 -n9 2",
+        "kill -s 0 -n9 2",
+        "kill -s 0 -sKILL 2",
+        # gptme/gptme#6840: globs and braces can spell the command word.
+        "/bin/k?ll 2",
+        "/bin/kil[l] 2",
+        "/bin/k*ll 2",
+        "/bin/k[^x]ll 2",
+        # POSIX classes are globs in bash; fnmatch alone closes the set early.
+        "/bin/k[[:alpha:]]ll 2",
+        "/bin/k[[:lower:]x]ll 2",
+        "/bin/k[[=i=]]ll 2",
+        "/bin/k[[.i.]]ll 2",
+        "/bin/k[![:digit:]]ll 2",
+        "/bin/k[[:graph:]]ll 2",  # a leading `!` in the range would negate the set
+        "/bin/k[:i:]ll 2",  # a plain set of `:` and `i`, not a class
+        "/bin/ki[:l:]l 2",
+        # A glob can spell a wrapper too: `/usr/bin/e?v` is env.
+        "/usr/bin/e?v kill 2",
+        "/usr/bin/sud? kill 2",
+        "/usr/bin/e[n]v /bin/k?ll 2",
+        # A glob that fits several wrappers is read as each: `exec` has no `-u`.
+        "/usr/bin/e[nx]* -u FOO kill 2",
+        "/usr/bin/e[nx]* -S 'kill 2'",
+        "{kill,2}",
+        "k{i,}ll 2",
+        "/bin/{kill,x} 2",
+        # Brace expansion in the targets.
+        # A repeated word still counts: `kill -s 2 2` signals PID 2 (6861 review).
+        "kill -s {2,2}",
+        # A heredoc apostrophe or a comment is not a quote; a `$(...)` body expands.
+        "cat <<EOF\ndon't\nEOF\nkill {1,2}",
+        "# don't\nkill {1,2}",
+        "echo $(kill {1,2})",
+        'x="$(kill {1,2})"',
+        "kill {1,2}",
+        "kill {0..9}",
+        "kill -- {-3..-1}",
+        "kill {1..100000}",  # past the sequence cap: protected PIDs are kept
+        "kill {-1..300}2",  # the interior 0 makes `02`, which is PID 2
+        'kill {"$(echo ")")",2}',  # quotes inside a `$(...)` in a word
+        # A backslash-newline inside a word joins it, outside a comment.
+        "k\\\nill 2",
+        "ki\\\nll 2",
+        "kill \\\n2",
+        # An expansion beside a literal can be empty or split into words.
+        "kill $'\\x32'$SIG",
+        "kill 2$SIG",
+        "kill ${X}2",
+        'kill "2$X"',
+        "kill -9 1$(true)",
+        "${X}kill 2",
+        # A whole command word that can be empty vanishes, and a prefix can sit
+        # on a wrapper too (6861 review).
+        "$SUDO kill 2",
+        "${X}sudo kill 2",
+        "${X}env kill 2",
+        # Braces in an earlier word do not use up the expansion budget.
+        "echo " + "{a,b} " * 40 + "; kill {1,2}",
+        "echo " + "{a,b,c,d} " * 20 + "; {kill,2}",
+        # A comment's apostrophe does not open a quote for the lines after it.
+        "# don't stop the server\n{kill,2}",
+        # Many alternatives in one word must not push the kill out.
+        "{kill,2,{a..z}{a..z}}",
+        # A `#` an alternative produces is a literal, not a comment.
+        "echo {a,#} ; kill {1,2}",
+        # Bash reads a command substitution inside braces as one unit.
+        "kill {$(echo 3),2}",
+        "kill {$((0)),2}",  # arithmetic closes with `))`
+        "kill {$(echo $(echo 1)),2}",
+        "kill {`echo 3`,2}",
+        "kill {${X:-a b},2}",
+        "echo ok # it's fine\nkill {1,2}",
     ],
 )
 @pytest.mark.usefixtures("jobs_reachable")
@@ -336,6 +464,9 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill -2",  # signal 2, no target
         "kill %1",
         "echo kill 2",
+        # A hole at a word's edge never makes the literal part vanish (6861).
+        "X=; ${X}echo kill 2",
+        "$HOME/bin/tool kill 2",
         "echo 'kill 2'",
         "cat <<EOF\nkill 2\nEOF",
         "echo hi # kill 2",
@@ -344,6 +475,7 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "kill -L 2 15",
         "kill --list 1 2",
         "kill -l 2; echo done",
+        "./k[[:punct:]]ll 2",  # punctuation never matches `i` (6861 review)
         "kill -0 2",  # signal 0 only tests that the process exists
         "kill -s 0 2",
         "/bin/kill -0 2",
@@ -371,6 +503,43 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "env -u S echo kill 2",  # `S` is the value of -u, not split-string
         "sudo '-p kill' echo 2",  # the quoted value swallows `kill`; echo runs
         'sudo -p"\'" echo kill 2',
+        # bash's builtin ignores the long option; `command` keeps the builtin.
+        "kill -0 --signal 9 2",
+        "command kill -0 --signal 9 2",
+        "time kill -0 2",  # keyword; no later signal, so still a probe
+        "/bin/kill -s 0 --signal 0 2",
+        "/bin/kill -0 -- --signal 9 2",  # `--` ends option parsing in procps too
+        "/bin/kill -0 --sig 0 2",  # a prefix of --signal 0 is still a probe
+        "/bin/kill -s0 2",
+        "/bin/kill --signal=0 2 3",
+        # gptme/gptme#6840: braces and globs that do not produce a protected kill.
+        "echo {kill,2}",
+        "echo '{kill,2}'",
+        "kill '{1,2}'",
+        "{ kill 3; }",
+        "kill {3,4}",
+        "kill {10..20}",
+        "/bin/k?ll 3",
+        "/bin/k[[:digit:]]ll 2",
+        "/bin/k[:x:]ll 2",
+        "/bin/k[[:upper:]]ll 2",
+        "/usr/bin/e?v echo 2",
+        "/usr/bin/e?v kill 3",
+        "ls *.py",
+        "find . -exec echo {} \\;",
+        "echo ${X,,}",
+        # A quoted word is never split around an expansion: it is PID 123.
+        'kill "1${X}23"',
+        "kill -s {3,3}",
+        "cat <<EOF\ndon't\nEOF\nkill {3,4}",
+        "kill 1\\\n2",  # one word: PID 12
+        "kill $PID",
+        "kill -9 $!",
+        # Bash leaves a mixed numeric and letter sequence literal.
+        "kill {1..a}",
+        "echo # {kill,2}\nkill 3",
+        # A step past Python's int-string limit is no sequence, and must not raise.
+        "echo {a..z.." + "9" * 5000 + "}",
     ],
 )
 def test_other_kill_commands_run(script):
@@ -378,6 +547,180 @@ def test_other_kill_commands_run(script):
         messages, bash = _run_shell(script)
     assert messages == []
     bash.assert_called_once()
+
+
+def test_continuation_joined_expansion_words_are_capped():
+    """`1$X\\<NL>` words join into 2**n spellings; n=25 must not hang or run out of memory."""
+    import time
+
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        start = time.monotonic()
+        script = "echo " + "1$X\\\n" * 25 + "1 {a,b}"
+        assert "too many to check" in (find_self_kill(script) or "")
+        # A few joins stay under the cap and are still checked.
+        assert find_self_kill("echo 1$X\\\n1$X\\\n1 {a,b}") is None
+        assert find_self_kill("echo ok; kill 2 1$X\\\n1") is not None
+        assert time.monotonic() - start < 5
+
+
+def test_deeply_nested_substitution_is_refused_not_a_traceback():
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    script = "echo {a,b} " + "$(echo " * 1200 + ")" * 1200
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        assert "too many to check" in (find_self_kill(script) or "")
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        # `SUDO=sudo` makes this the procps binary, which reads `--signal 9`.
+        ("$SUDO kill -0 --signal 9 2", True),
+        ("sudo kill -0 --signal 9 2", True),
+        ("$SUDO kill -0 2", False),
+        ("$SUDO echo kill 2", False),
+    ],
+)
+def test_expansion_that_may_be_a_wrapper_reads_kill_as_binary(script, refused):
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        assert (find_self_kill(script) is not None) is refused
+
+
+def test_chained_glob_wrappers_are_not_enumerated():
+    """Each `e[nx]*` names two wrappers; 30 of them must not make 2**30 readings."""
+    import time
+
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={2}):
+        start = time.monotonic()
+        assert find_self_kill("/usr/bin/e[nx]* " * 30 + "echo ok") is None
+        assert find_self_kill("/usr/bin/e[nx]* " * 30 + "kill 2") is not None
+        assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize(
+    ("protected", "script", "refused"),
+    [
+        # Zero padding is kept: `1{01..02}` is 101 102, not 11 12.
+        ({1, 102}, "kill 1{01..02}", True),
+        ({11}, "kill 1{01..02}", False),
+        # A long sequence keeps the middle pieces of a protected PID.
+        ({1, 42}, "kill {1..300}2", True),
+        ({1, 99}, "kill {1..300}2", False),
+        ({1, 42}, "kill -{1..300}", True),
+        ({1, 42}, "kill {1..300}0", False),
+        ({42}, "kill {1..300}", True),
+    ],
+)
+def test_brace_sequence_words_match_bash(protected, script, refused):
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value=protected):
+        assert (find_self_kill(script) is not None) is refused
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "echo " + "{a,b}" * 13,
+        "echo " + "{,x}" * 30,  # 2**30 words, repeats kept
+        "echo {a..z}{a..z}{a..z}",
+        "{kill,2}" + "{a,b}" * 13,
+        # Each word is small, but together they re-parse as ~10 MB.
+        "echo " + " ".join(["{a,b}" * 12] * 200),
+    ],
+)
+def test_brace_word_too_large_to_check_is_refused(script):
+    """Dropping alternatives could drop the `kill`, so an oversized word is refused."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert "too many to check" in (find_self_kill(script) or "")
+
+
+def test_nested_substitutions_with_braces_are_parsed_once_per_level():
+    """`echo {a,b} $(echo {a,b} $(...))` re-parsed each level once per enclosing
+    level, 2**n parses (consensus finding on gptme/gptme#6861)."""
+    from gptme.tools import shell
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    def nested(depth: int, innermost: str) -> str:
+        cmd = innermost
+        for _ in range(depth):
+            cmd = f"echo {{a,b}} $({cmd})"
+        return cmd
+
+    parses = 0
+    parse = shell._parse_bash
+
+    def counting_parse(src):
+        nonlocal parses
+        parses += 1
+        return parse(src)
+
+    with (
+        patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}),
+        patch.object(shell, "_parse_bash", counting_parse),
+    ):
+        assert find_self_kill(nested(30, "echo ok")) is None
+        assert parses < 100  # was 2**30
+        # The kill at the bottom is still found, through every level's copy.
+        assert find_self_kill(nested(30, "kill 2")) is not None
+        assert find_self_kill(nested(30, "kill {1,2}")) is not None
+        assert find_self_kill(nested(30, "kill {1,2}; echo ok")) is not None
+        assert find_self_kill(nested(30, "echo ok; kill 2 {a,b}")) is not None
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        # A leading brace parses as an ERROR; the kill is only a clean command in
+        # its expanded copy, so that copy must still enter the substitution.
+        ("{echo,x} $(kill {1,2} $({echo,x}))", True),
+        ('{echo,x} `{ echo {a,b} "$(kill {1,2} $({echo,x}))"; }`', True),
+        ("{echo,x} $(echo {a,b})", False),
+        # `$'` inside "..." is two plain characters, so it does not open an
+        # ANSI-C string that would swallow the braces up to the next apostrophe.
+        ('X="$\'" kill {1,2} "it\'s"', True),
+        ('echo "$\'" kill {1,2} "it\'s"', False),
+    ],
+)
+def test_brace_expanded_copy_keeps_the_kill_in_view(script, refused):
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert (find_self_kill(script) is not None) is refused
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        # A quoted empty expansion is an empty command name, not a vanished word.
+        ('"$X" kill 2', False),
+        ('"${SUDO}" kill 2', False),
+        ('"$X"$Y kill 2', False),
+        ('"$X"kill 2', True),
+        ("$X kill 2", True),
+    ],
+)
+def test_quoted_empty_expansion_does_not_vanish_from_command_position(script, refused):
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert (find_self_kill(script) is not None) is refused
+
+
+def test_brace_sequence_command_word_runs_its_first_word():
+    """`{j..l}ill 2` is `jill kill lill 2`: bash runs `jill`, not kill."""
+    from gptme.tools.shell_selfkill import find_self_kill
+
+    with patch("gptme.tools.shell_selfkill.protected_pids", return_value={1, 2}):
+        assert find_self_kill("{j..l}ill 2") is None
 
 
 def test_non_ascii_digit_is_not_a_pid():
