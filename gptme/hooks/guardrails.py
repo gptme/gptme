@@ -180,6 +180,11 @@ def _read_secret_path_reason(
     from ..util.workspace import current_workspace
 
     for path_arg in path_candidates:
+        if not isinstance(path_arg, str):
+            # A tool-format call can carry a list or a number as ``path``.
+            # ``read`` rejects it with its own argument error before it opens
+            # anything, so there is no file for this check to protect.
+            continue
         # read expands ~, not shell variables or substitutions. Check its
         # literal spelling too: work$/../.ssh/config still reaches ~/.ssh.
         # Path() first, as read does: it turns ./~/x into ~/x.

@@ -330,6 +330,16 @@ class TestGuardrailHookShadowMode:
         assert result.action == ConfirmAction.SKIP
         assert "Secret path access blocked" in (result.message or "")
 
+    @pytest.mark.parametrize("bad_path", [["a.py", "b.py"], 3])
+    def test_read_with_non_string_path_is_not_a_guardrail_block(
+        self, monkeypatch, bad_path
+    ):
+        """``read`` rejects a non-string ``path`` itself; the guardrail must not
+        turn that into a "guardrail check failed internally" denial."""
+        monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+        tool_use = _make_tool_use("read", "", kwargs={"path": bad_path})
+        assert guardrail_hook(tool_use) is None
+
     def test_safe_command_returns_none(self, monkeypatch):
         monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
         tool_use = _make_tool_use("shell", "ls -la ./project")
