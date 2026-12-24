@@ -179,6 +179,8 @@ def test_user_context_selector_error_names_the_layer_with_the_bad_value(
     [
         '[context]\nbudget = "abc"\n',
         "[context]\nkeep_recent_tokens = -1\n",
+        "[context.selector]\nmax_input_bytes = 3\n",
+        "[context.selector]\nmax_provider_requests = 3\n",
     ],
 )
 def test_user_context_from_dict_error_names_the_layer_with_the_bad_value(

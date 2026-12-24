@@ -68,9 +68,12 @@ class ContextSelectorConfig:
         # Half-configured bounds would fail every LLM call, and HybridSelector
         # swallows that ValueError, so reject them here.
         if (self.max_input_bytes is None) != (self.max_provider_requests is None):
+            # Lead with the key that is set: loaders blame the file holding it.
+            present, missing = "max_input_bytes", "max_provider_requests"
+            if self.max_input_bytes is None:
+                present, missing = missing, present
             raise ValueError(
-                "context.selector.max_input_bytes and max_provider_requests "
-                "must be set together"
+                f"context.selector.{present} and {missing} must be set together"
             )
         if self.max_input_bytes is not None and self.max_tokens is None:
             fail("max_tokens", "set when request bounds are configured")
