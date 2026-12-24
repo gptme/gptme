@@ -55,18 +55,6 @@ Unreleased
 2026
 ----
 
-December
-
-- v0.40.0 (2026-12-24)
-
-  - Web UI: fewer confirmation prompts in the workspace, clickable file names, messages while gptme works
-  - ``/btw`` for side questions, ``gptme-util chats export -f jsonl``
-  - Clearer errors for local models, and a stop for endlessly repeated lines
-
-- v0.39.0 (2026-12-02)
-
-  - MCP tools for coding agents (``ask_model``, ``search_chats``), realtime voice gateway mode
-
 August
 
 - v0.33.0 (2026-08-19)

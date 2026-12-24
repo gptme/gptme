@@ -23,6 +23,9 @@ Add extras in brackets when installing:
     # With the one-line installer (default extras: browser)
     curl -sSf https://gptme.ai/install.sh | sh -s -- --extras browser,tui
 
+Name every extra you want in one command, because a second one replaces the list:
+uv drops the other extras at once, pipx the next time it reinstalls gptme.
+
 .. list-table::
    :header-rows: 1
    :widths: 18 52 30
