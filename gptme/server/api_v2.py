@@ -2153,15 +2153,19 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
         try:
             # The scan is the slow part (minutes on busy hosts): serve it from
             # a single-flight stale-while-revalidate cache, and say how fresh.
+            background = request.args.get("background", "").lower() in (
+                "1",
+                "true",
+                "yes",
+            )
             scanned, freshness = _get_session_catalog_scan_cache().get(
-                provider,
-                days,
-                scan,
-                background=request.args.get("background", "").lower()
-                in ("1", "true", "yes"),
+                provider, days, scan, background=background
             )
             external.extend(scanned)
-            provider_info["scan"] = freshness
+            # A cached cold failure is still an unsuccessful foreground scan.
+            # Keep the same response shape as the initial exception.
+            if background or freshness["age_seconds"] is not None:
+                provider_info["scan"] = freshness
             errors = list(freshness.get("errors", []))
             if freshness.get("refresh_error"):
                 errors.append(freshness["refresh_error"])
@@ -4507,7 +4511,15 @@ def api_conversation_config(conversation_id: str):
 # Chat fields a config PATCH applies whenever the key is present, including an
 # explicit null or the default value.
 _PATCH_RESETTABLE_CHAT_FIELDS = frozenset(
-    {"temperature", "top_p", "max_tokens", "tool_format", "stream", "interactive"}
+    {
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "tool_format",
+        "stream",
+        "interactive",
+        "watch_autowake",
+    }
 )
 
 
@@ -4810,6 +4822,9 @@ def api_conversation_config_patch(conversation_id: str):
         # Initialize tools in this thread before saving: a saved tool that
         # cannot load (the patch left `tools` alone) refuses the request
         # without changing it. Sending valid `tools` repairs the conversation.
+        from ..tools import clear_tools
+
+        clear_tools()
         try:
             init_tools(chat_config.tools)
         except ValueError as exc:
@@ -4893,14 +4908,26 @@ def api_conversation_config_patch(conversation_id: str):
         manager.write()
 
         _invalidate_conversations_cache()
-        return flask.jsonify(
-            {
-                "status": "ok",
-                "message": "Chat config updated",
-                "config": _conversation_config_response(chat_config, conversation_id),
-                "tools": [t.name for t in tools],
-            }
-        )
+        response_payload = {
+            "status": "ok",
+            "message": "Chat config updated",
+            "config": _conversation_config_response(chat_config, conversation_id),
+            "tools": [t.name for t in tools],
+        }
+
+    # Re-enabling watch_autowake or setting a model on an idle conversation
+    # should deliver events that were deferred under the previous config.
+    if chat_config.watch_autowake is not False:
+        try:
+            SessionManager.retry_deferred_watch_wakes(conversation_id)
+        except Exception:
+            logger.warning(
+                "Could not retry deferred watch wakes after config update for %s",
+                conversation_id,
+                exc_info=True,
+            )
+
+    return flask.jsonify(response_payload)
 
 
 @v2_api.route(

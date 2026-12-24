@@ -344,7 +344,7 @@ _SHORT_CLUSTER = re.compile(r"-[A-Za-z0-9]+(-.+)\Z", re.DOTALL)
 # hides a later one. Fail closed: `grep -ef.env` (a pattern glued to -e) is
 # blocked too.
 _SHORT_NON_PATH_OPTIONS = frozenset("edI")
-_OPTION_LETTERS = re.compile(r"[A-Za-z0-9]+\Z")
+_OPTION_LETTER = re.compile(r"[A-Za-z0-9]\Z")
 
 
 def _attached_short_values(word: str) -> Iterator[str]:
@@ -358,23 +358,28 @@ def _attached_short_values(word: str) -> Iterator[str]:
     """
     glued = ""
     for i in range(2, len(word)):
-        letters = word[1:i]
-        if not _OPTION_LETTERS.match(letters):
+        # `word[1:i]` must be option letters. Check only the letter this step
+        # adds and slice only on a match: re-checking the prefix and slicing
+        # the rest at every index was quadratic in the word (gptme#6842).
+        letter = word[i - 1]
+        if not _OPTION_LETTER.match(letter):
             break
-        if letters[-1] in _SHORT_NON_PATH_OPTIONS:
+        if letter in _SHORT_NON_PATH_OPTIONS:
             continue
-        value = word[i:]
         # `/`, `~` and `$` start a path anywhere. A `.` is also a file
         # extension, so it only counts after a short cluster (`-0rta.env`),
         # unless it is unmistakably a path (`./x`) or an env file (`.env*`),
         # which a longer cluster must not hide (`xargs -0prta.env`).
-        if value[0] in "/~$" or (
-            value[0] == "."
-            and (i <= 5 or value.startswith("./") or value[:4].lower() == ".env")
+        first = word[i]
+        if first in "/~$" or (
+            first == "."
+            and (
+                i <= 5 or word.startswith("./", i) or word[i : i + 4].lower() == ".env"
+            )
         ):
-            yield value
-        elif i == 2 and "/" in value:
-            glued = value
+            yield word[i:]
+        elif i == 2 and "/" in word[2:]:
+            glued = word[2:]
     # The whole remainder after the first letter (`-asub/.env`) comes last: in a
     # cluster it is a run of switches plus the path, so a real split names the
     # file the command opens (`-rnHf~/.ssh/id_rsa` -> `~/.ssh/id_rsa`).
