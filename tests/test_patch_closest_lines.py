@@ -60,3 +60,14 @@ def test_recovery_mode_still_shows_the_whole_file(monkeypatch):
     message = error("a\nb", "top\na\n\nb\n")
     assert "Here are the actual file contents" in message
     assert "closest" not in message
+
+
+def test_later_hunk_hint_describes_the_file_on_disk():
+    block = (
+        "<<<<<<< ORIGINAL\nimport os\n=======\nimport os\nnew 1\nnew 2\n>>>>>>> UPDATED\n"
+        "<<<<<<< ORIGINAL\nrun(2)\nstop()\n=======\nrun(3)\n>>>>>>> UPDATED\n"
+    )
+    with pytest.raises(ValueError, match="Hunk 2/2 failed") as exc:
+        apply(block, "import os\nrun(1)\nstop()\n")
+    assert "lines 1-4" in str(exc.value)
+    assert "new 1" not in str(exc.value)

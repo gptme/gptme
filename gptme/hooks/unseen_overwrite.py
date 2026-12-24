@@ -14,7 +14,7 @@ a deliberate overwrite.
 
 import logging
 import re
-from pathlib import PurePath
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import HookType, register_hook
@@ -42,12 +42,30 @@ def register() -> None:
     )
 
 
-def _mentions(messages: "list[Message]", name: str) -> bool:
-    """Whether ``messages`` name or attach a file called ``name``."""
-    pattern = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-])")
+def _mentions(messages: "list[Message]", target: Path) -> bool:
+    """Whether ``messages`` name or attach the file at ``target``.
+
+    A bare file name counts, as ``ls`` prints it. A name with a directory counts
+    only if that path is ``target``.
+    """
+    from ..util.workspace import resolve_in_workspace
+
+    pattern = re.compile(
+        rf"(?<![\w.~/-])((?:[\w.~-]*/)*){re.escape(target.name)}(?![\w-]|\.\w)"
+    )
+
+    def is_target(path: str) -> bool:
+        try:
+            return resolve_in_workspace(Path(path).expanduser()) == target
+        except (OSError, ValueError, RuntimeError):
+            return False
+
     return any(
-        pattern.search(_COMMAND_ECHO.sub("", msg.content))
-        or any(PurePath(str(f)).name == name for f in msg.files)
+        any(is_target(str(f)) for f in msg.files)
+        or any(
+            not match[1] or is_target(match[0])
+            for match in pattern.finditer(_COMMAND_ECHO.sub("", msg.content))
+        )
         for msg in messages
     )
 
@@ -74,7 +92,7 @@ def unseen_overwrite_hook(
     except (OSError, ValueError, RuntimeError):
         return  # save reports an unusable path itself
 
-    if _mentions(messages, path.name):
+    if _mentions(messages, target):
         return
 
     data.deny(
