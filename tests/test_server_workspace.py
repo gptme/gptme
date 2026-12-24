@@ -9,6 +9,7 @@ Tests browse_workspace and preview_file endpoints, including:
 """
 
 import io
+import os
 import shutil
 from pathlib import Path
 from uuid import uuid4
@@ -241,6 +242,24 @@ class TestWorkspaceFile:
         assert d["size"] == 5
         assert "modified" in d
         assert "T" in d["modified"]  # ISO format
+
+    def test_to_dict_stat_wins_over_swapped_path(self, tmp_path: Path):
+        """Metadata describes the passed stat, not a by-name re-resolution.
+
+        The preview route opens the file once and passes ``os.fstat`` of that
+        handle. If the path is swapped after the containment check, deriving
+        type/mime from ``self.path`` would describe the swapped-in object.
+        """
+        f = tmp_path / "file.json"
+        f.write_text("{}")
+        wf = WorkspaceFile(f, tmp_path)
+        with open(f, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            f.unlink()
+            f.symlink_to(tmp_path, target_is_directory=True)
+            d = wf.to_dict(st)
+        assert d["type"] == "file"
+        assert d["mime_type"] == "application/json"
 
     def test_to_dict_directory(self, tmp_path: Path):
         """Test to_dict for a directory."""
@@ -1492,3 +1511,486 @@ class TestRawFileIsolation:
         assert response.headers.get("X-Content-Type-Options") == "nosniff"
         disposition = response.headers.get("Content-Disposition", "inline")
         assert disposition.split(";")[0].strip() == "inline", disposition
+
+
+# Protected opens need dir_fd + O_NOFOLLOW; on platforms without them
+# ``_open_beneath`` deliberately returns None and these tests do not apply.
+requires_protected_open = pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd,
+    reason="needs dir_fd and O_NOFOLLOW",
+)
+
+
+@requires_protected_open
+class TestServeSymlinkSwapRace:
+    """A symlink swapped in after safe_workspace_path() resolved the path must not
+    make the file routes serve a file outside the workspace."""
+
+    def _setup(self, client: FlaskClient, tmp_path: Path):
+        convname = f"test-swap-{uuid4().hex[:8]}"
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "sub").mkdir()
+        (ws / "sub" / "f.txt").write_text("SAFE")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "f.txt").write_text("SECRET")
+        resp = client.put(
+            f"/api/v2/conversations/{convname}",
+            json={"prompt": "Test.", "config": {"chat": {"workspace": str(ws)}}},
+        )
+        assert resp.status_code == 200
+        return convname, ws, outside
+
+    @pytest.mark.parametrize("swap", ["file", "dir"])
+    @pytest.mark.parametrize(
+        "route",
+        [
+            "files/workspace/sub/f.txt",
+            "workspace/sub/f.txt/download",
+            "workspace/sub/f.txt/preview",
+        ],
+    )
+    def test_swap_after_check_is_not_followed(
+        self, client: FlaskClient, tmp_path: Path, monkeypatch, swap: str, route: str
+    ):
+        from gptme.server import workspace_api
+
+        conv, ws, outside = self._setup(client, tmp_path)
+        real = workspace_api.safe_workspace_path
+
+        def check_then_swap(workspace, path=None):
+            resolved = real(workspace, path)
+            if path and path.endswith("f.txt") and resolved.is_file():
+                if swap == "file":
+                    resolved.unlink()
+                    resolved.symlink_to(outside / "f.txt")
+                else:
+                    sub = ws / "sub"
+                    (ws / "sub").rename(ws / "sub-moved")
+                    sub.symlink_to(outside, target_is_directory=True)
+            return resolved
+
+        monkeypatch.setattr(workspace_api, "safe_workspace_path", check_then_swap)
+        resp = client.get(f"/api/v2/conversations/{conv}/{route}")
+        assert b"SECRET" not in resp.data
+        assert resp.status_code == 404
+
+    def test_unswapped_file_still_served_with_headers(
+        self, client: FlaskClient, tmp_path: Path
+    ):
+        conv, ws, _ = self._setup(client, tmp_path)
+        resp = client.get(f"/api/v2/conversations/{conv}/files/workspace/sub/f.txt")
+        assert resp.status_code == 200 and resp.data == b"SAFE"
+        assert resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert resp.headers["Content-Security-Policy"] == "sandbox"
+        assert resp.headers.get("ETag") and resp.headers.get("Last-Modified")
+        again = client.get(
+            f"/api/v2/conversations/{conv}/files/workspace/sub/f.txt",
+            headers={"If-None-Match": resp.headers["ETag"]},
+        )
+        assert again.status_code == 304
+
+    def test_internal_symlink_to_workspace_file_still_served(
+        self, client: FlaskClient, tmp_path: Path
+    ):
+        conv, ws, _ = self._setup(client, tmp_path)
+        (ws / "alias.txt").symlink_to(ws / "sub" / "f.txt")
+        resp = client.get(f"/api/v2/conversations/{conv}/files/workspace/alias.txt")
+        assert resp.status_code == 200 and resp.data == b"SAFE"
+
+    def test_fd_served_file_keeps_length_range_and_filename(
+        self, client: FlaskClient, tmp_path: Path
+    ):
+        conv, ws, _ = self._setup(client, tmp_path)
+        (ws / "sub" / "f.txt").write_text("0123456789")
+        url = f"/api/v2/conversations/{conv}/files/workspace/sub/f.txt"
+        resp = client.get(url)
+        assert resp.status_code == 200
+        assert resp.headers["Content-Length"] == "10"
+        assert resp.headers["Accept-Ranges"] == "bytes"
+        part = client.get(url, headers={"Range": "bytes=2-4"})
+        assert part.status_code == 206 and part.data == b"234"
+        assert part.headers["Content-Range"] == "bytes 2-4/10"
+        dl = client.get(f"/api/v2/conversations/{conv}/workspace/sub/f.txt/download")
+        assert dl.status_code == 200 and dl.data == b"0123456789"
+        assert dl.headers["Content-Disposition"].startswith("attachment;")
+        assert "f.txt" in dl.headers["Content-Disposition"]
+
+    @requires_protected_open
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
+    def test_open_beneath_refuses_fifo_without_blocking(self, tmp_path: Path):
+        """A FIFO swapped in after the routes' is_file() check must not be
+        opened: a blocking open() waits for a writer and hangs the worker."""
+        from gptme.server.workspace_api import _open_beneath
+
+        os.mkfifo(tmp_path / "f.txt")
+        with pytest.raises(FileNotFoundError):
+            _open_beneath(tmp_path, tmp_path / "f.txt")
+
+
+class TestProtectedOpenHelpers:
+    """Unit tests for the safe-open helpers used by the file routes."""
+
+    def test_is_text_stream_treats_unreadable_handle_as_binary(self):
+        """The old by-name sniff caught OSError (EIO, EAGAIN on O_NONBLOCK)."""
+        import io
+
+        from gptme.server.workspace_api import _is_text_stream
+
+        class Flaky(io.BytesIO):
+            def read(self, size: int | None = -1) -> bytes:
+                raise BlockingIOError("EAGAIN")
+
+        assert _is_text_stream(Flaky(b"x"), None) is False
+
+    @pytest.mark.parametrize("name", ["ELOOP", "EMLINK", "EFTYPE", "ENOTDIR", "ENOENT"])
+    def test_symlink_swap_errnos_map_to_missing_file(self, name: str, tmp_path: Path):
+        """O_NOFOLLOW on a symlink is EMLINK on FreeBSD and EFTYPE on NetBSD."""
+        import errno as errno_mod
+
+        from gptme.server.workspace_api import _raise_swapped
+
+        code = getattr(errno_mod, name, None)
+        if code is None:
+            pytest.skip(f"{name} not defined on this platform")
+        with pytest.raises(FileNotFoundError):
+            _raise_swapped(tmp_path / "f.txt", OSError(code, os.strerror(code)))
+
+    @pytest.mark.skipif(
+        os.name == "nt" or os.geteuid() == 0,
+        reason="requires POSIX non-root permissions",
+    )
+    def test_non_swap_oserror_is_not_reported_as_missing(self, tmp_path: Path):
+        """EACCES is a server fault, not a missing file (which would 404)."""
+        from gptme.server.workspace_api import _open_beneath
+
+        locked_dir = tmp_path / "locked"
+        locked_dir.mkdir()
+        (locked_dir / "f.txt").write_text("x")
+        locked_file = tmp_path / "locked.txt"
+        locked_file.write_text("x")
+        try:
+            locked_dir.chmod(0o000)
+            locked_file.chmod(0o000)
+            with pytest.raises(PermissionError):
+                _open_beneath(tmp_path, locked_dir / "f.txt")
+            with pytest.raises(PermissionError):
+                _open_beneath(tmp_path, locked_file)
+        finally:
+            locked_dir.chmod(0o755)
+            locked_file.chmod(0o644)
+
+    @requires_protected_open
+    @pytest.mark.skipif(
+        os.name == "nt" or os.geteuid() == 0,
+        reason="requires POSIX non-root permissions",
+    )
+    @pytest.mark.skipif(
+        not any(hasattr(os, f) for f in ("O_PATH", "O_SEARCH", "O_EXEC")),
+        reason="platform has no search-only directory open (macOS)",
+    )
+    def test_search_only_directory_still_opens(self, tmp_path: Path):
+        """A directory the server may enter but not list must not block its files.
+
+        Opening intermediate directories with a plain read open needs list
+        permission, which a name-based ``open()`` never did.
+        """
+        from gptme.server.workspace_api import _open_beneath
+
+        search_only = tmp_path / "searchonly"
+        search_only.mkdir()
+        (search_only / "f.txt").write_text("hi")
+        try:
+            search_only.chmod(0o111)
+            fobj = _open_beneath(tmp_path, search_only / "f.txt")
+            assert fobj is not None
+            with fobj:
+                assert fobj.read() == b"hi"
+        finally:
+            search_only.chmod(0o755)
+
+    @requires_protected_open
+    def test_swapped_root_is_a_missing_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A root replaced by a symlink after resolve() must not be followed."""
+        from gptme.server.workspace_api import _open_beneath
+
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "f.txt").write_text("SECRET")
+        root = tmp_path / "root"
+        root.mkdir()
+        (root / "f.txt").write_text("SAFE")
+
+        real_resolve = Path.resolve
+
+        def resolve_then_swap(self: Path, *args, **kwargs):
+            resolved = real_resolve(self, *args, **kwargs)
+            if self == root and not root.is_symlink():
+                root.rename(tmp_path / "root-moved")
+                root.symlink_to(outside, target_is_directory=True)
+            return resolved
+
+        monkeypatch.setattr(Path, "resolve", resolve_then_swap)
+        try:
+            fobj = _open_beneath(root, root / "f.txt")
+        except FileNotFoundError:
+            pass
+        else:
+            # A returned handle here would be outside/f.txt, i.e. the swapped
+            # root was followed. Read it so the failure names the escape.
+            assert fobj is not None  # dir_fd/O_NOFOLLOW exist on CI platforms
+            try:
+                assert fobj.read() != b"SECRET"
+            finally:
+                fobj.close()
+            pytest.fail("swapped root was followed and the outside file opened")
+
+    @requires_protected_open
+    def test_swapped_component_is_a_missing_file(self, tmp_path: Path):
+        """A symlink where a component is expected (ELOOP) reads as 404."""
+        from gptme.server.workspace_api import _open_beneath
+
+        (tmp_path / "real").mkdir()
+        (tmp_path / "real" / "f.txt").write_text("SAFE")
+        (tmp_path / "dir").symlink_to(tmp_path / "real", target_is_directory=True)
+        with pytest.raises(FileNotFoundError):
+            _open_beneath(tmp_path, tmp_path / "dir" / "f.txt")
+
+    def test_open_beneath_returns_none_without_dir_fd_support(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A platform without dir_fd cannot do the protected open at all."""
+        from gptme.server import workspace_api
+
+        (tmp_path / "f.txt").write_text("x")
+        monkeypatch.setattr(workspace_api.os, "supports_dir_fd", set())
+        assert workspace_api._open_beneath(tmp_path, tmp_path / "f.txt") is None
+
+    @requires_protected_open
+    def test_open_beneath_refuses_path_outside_root(self, tmp_path: Path):
+        """A path outside the root never falls back to a by-name open."""
+        from gptme.server.workspace_api import _open_beneath
+
+        root = tmp_path / "root"
+        root.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "f.txt").write_text("SECRET")
+        with pytest.raises(FileNotFoundError):
+            _open_beneath(root.resolve(), outside / "f.txt")
+
+    @requires_protected_open
+    def test_open_beneath_refuses_root_itself(self, tmp_path: Path):
+        """The root is a directory, not a servable file."""
+        from gptme.server.workspace_api import _open_beneath
+
+        root = tmp_path.resolve()
+        with pytest.raises(FileNotFoundError):
+            _open_beneath(root, root)
+
+    def test_send_raw_falls_back_to_path_open(
+        self, client: FlaskClient, workspace_conv, monkeypatch
+    ):
+        """Without a protected open the checked path is served by name."""
+        from gptme.server import workspace_api
+
+        conv_id = workspace_conv["conversation_id"]
+        monkeypatch.setattr(workspace_api, "_open_beneath", lambda root, path: None)
+        response = client.get(
+            f"/api/v2/conversations/{conv_id}/files/workspace/readme.txt"
+        )
+        assert response.status_code == 200
+        assert response.get_data() == b"Hello World"
+
+    def test_send_raw_closes_handle_when_send_file_raises(
+        self, client: FlaskClient, tmp_path: Path, monkeypatch
+    ):
+        """A send failure must not leak the opened handle."""
+        from gptme.server import workspace_api
+
+        target = tmp_path / "f.txt"
+        target.write_text("hi")
+        fobj = open(target, "rb")
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("send failed")
+
+        monkeypatch.setattr(workspace_api.flask, "send_file", boom)
+        with (
+            client.application.test_request_context(),
+            pytest.raises(RuntimeError, match="send failed"),
+        ):
+            workspace_api._send_raw(target, tmp_path, fobj=fobj)
+        assert fobj.closed
+
+    def test_open_preview_falls_back_when_protected_open_unavailable(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """Platforms without dir_fd/O_NOFOLLOW still preview regular files."""
+        from gptme.server import workspace_api
+
+        (tmp_path / "f.txt").write_text("hi")
+        monkeypatch.setattr(workspace_api, "_open_beneath", lambda root, path: None)
+        with workspace_api._open_preview(tmp_path, tmp_path / "f.txt") as fobj:
+            assert fobj.read() == b"hi"
+        with pytest.raises(FileNotFoundError):
+            workspace_api._open_preview(tmp_path, tmp_path / "missing.txt")
+
+    def test_is_text_stream_uses_mime_then_sniffs_handle(self, tmp_path: Path):
+        """Text detection reads the open handle and rewinds it for the caller."""
+        from gptme.server.workspace_api import _is_text_stream
+
+        with open(tmp_path / "empty", "w+b") as fobj:
+            assert _is_text_stream(fobj, "text/plain") is True
+            assert _is_text_stream(fobj, "application/json") is True
+        with open(tmp_path / "binary", "w+b") as fobj:
+            fobj.write(b"\xff\xfe\x00\x01")
+            fobj.seek(0)
+            assert _is_text_stream(fobj, None) is False
+            assert fobj.tell() == 0
+        with open(tmp_path / "text", "w+b") as fobj:
+            fobj.write(b"hej")
+            fobj.seek(0)
+            assert _is_text_stream(fobj, None) is True
+            assert fobj.tell() == 0
+
+
+class TestPreviewOpensSafely:
+    """The preview route must read the file it checked, not a name lookup."""
+
+    def test_preview_extensionless_text_file(self, client: FlaskClient, workspace_conv):
+        """Unknown extension falls back to sniffing the protected handle."""
+        conv_id = workspace_conv["conversation_id"]
+        (workspace_conv["workspace"] / "NOTES").write_text("plain notes")
+        response = client.get(
+            f"/api/v2/conversations/{conv_id}/workspace/NOTES/preview"
+        )
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data["type"] == "text"
+        assert data["content"] == "plain notes"
+
+    def test_preview_extensionless_binary_file(
+        self, client: FlaskClient, workspace_conv
+    ):
+        conv_id = workspace_conv["conversation_id"]
+        (workspace_conv["workspace"] / "BLOB").write_bytes(b"\xff\xfe\x00\x01")
+        response = client.get(f"/api/v2/conversations/{conv_id}/workspace/BLOB/preview")
+        assert response.status_code == 200
+        assert response.get_json()["type"] == "binary"
+
+    @requires_protected_open
+    def test_preview_binary_metadata_describes_the_opened_file(
+        self, client: FlaskClient, workspace_conv, monkeypatch, tmp_path: Path
+    ):
+        """Metadata must come from the opened handle, not a by-name stat.
+
+        A symlink swapped in after the handle closes would otherwise make the
+        response report the size of a file outside the workspace.
+        """
+        from gptme.server import workspace_api
+
+        conv_id = workspace_conv["conversation_id"]
+        blob = workspace_conv["workspace"] / "BLOB"
+        blob.write_bytes(b"\xff\xfe\x00\x01")
+        outside = tmp_path / "outside.bin"
+        outside.write_bytes(b"\xff" * 4096)
+
+        real_open = workspace_api._open_preview
+
+        def open_then_swap(root, path):
+            fobj = real_open(root, path)
+            blob.unlink()
+            blob.symlink_to(outside)
+            return fobj
+
+        monkeypatch.setattr(workspace_api, "_open_preview", open_then_swap)
+        response = client.get(f"/api/v2/conversations/{conv_id}/workspace/BLOB/preview")
+        assert response.status_code == 200
+        assert response.get_json()["metadata"]["size"] == 4
+
+    def test_preview_model_directory_returns_404_without_protected_open(
+        self, client: FlaskClient, workspace_conv, monkeypatch
+    ):
+        """A directory named like a 3D model is a 404 on every platform.
+
+        Windows has no ``dir_fd``/``O_NOFOLLOW``, so ``_open_beneath`` returns
+        ``None`` and ``_send_raw`` falls back to ``flask.send_file``. Without
+        the protected open in the model branch, ``send_file`` raises
+        ``IsADirectoryError`` and the route answers 500 instead of the 404 the
+        old ``is_file()`` guard returned.
+        """
+        from gptme.server import workspace_api
+
+        conv_id = workspace_conv["conversation_id"]
+        (workspace_conv["workspace"] / "scene.gltf").mkdir()
+        monkeypatch.setattr(workspace_api, "_open_beneath", lambda root, path: None)
+        response = client.get(
+            f"/api/v2/conversations/{conv_id}/workspace/scene.gltf/preview"
+        )
+        assert response.status_code == 404
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
+    def test_preview_fifo_returns_404_without_blocking(
+        self, client: FlaskClient, workspace_conv
+    ):
+        """A FIFO must not be opened: a blocking open() waits for a writer."""
+        conv_id = workspace_conv["conversation_id"]
+        os.mkfifo(workspace_conv["workspace"] / "pipe")
+        response = client.get(f"/api/v2/conversations/{conv_id}/workspace/pipe/preview")
+        assert response.status_code == 404
+
+    def test_preview_large_text_is_truncated_from_handle(
+        self, client: FlaskClient, workspace_conv, monkeypatch
+    ):
+        from gptme.server import workspace_api
+
+        conv_id = workspace_conv["conversation_id"]
+        (workspace_conv["workspace"] / "big.txt").write_text("abcdefghij")
+        monkeypatch.setattr(workspace_api, "MAX_PREVIEW_BYTES", 4)
+        response = client.get(
+            f"/api/v2/conversations/{conv_id}/workspace/big.txt/preview"
+        )
+        data = response.get_json()
+        assert data["content"] == "abcd"
+        assert data["truncated"] is True
+        assert data["total_size"] == 10
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
+    def test_preview_fifo_swap_after_check_returns_404(
+        self, client: FlaskClient, workspace_conv, monkeypatch
+    ):
+        """A FIFO swapped in after the containment check must not block a worker.
+
+        The old route sniffed the type with ``WorkspaceFile.is_text``, which
+        reopens the path by name; for an extensionless file that read blocks
+        forever on a FIFO. The route now sniffs the handle it opened safely, so
+        a non-regular file is a 404 (the test timeout catches a regression).
+        """
+        from gptme.server import workspace_api
+
+        conv_id = workspace_conv["conversation_id"]
+        workspace = workspace_conv["workspace"]
+        inside = workspace / "NOTES"  # no extension: forces a content sniff
+        inside.write_text("INSIDE")
+
+        swapped = False
+
+        class SwappingWorkspaceFile(workspace_api.WorkspaceFile):
+            def __init__(self, path, workspace):
+                nonlocal swapped
+                super().__init__(path, workspace)
+                # Swap after the route's pre-checks, before it opens the file.
+                if path.name == "NOTES" and not swapped:
+                    swapped = True
+                    inside.unlink()
+                    os.mkfifo(inside)
+
+        monkeypatch.setattr(workspace_api, "WorkspaceFile", SwappingWorkspaceFile)
+        response = client.get(
+            f"/api/v2/conversations/{conv_id}/workspace/NOTES/preview"
+        )
+        assert response.status_code == 404

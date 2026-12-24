@@ -1301,6 +1301,9 @@ class TestRequiresAdaptiveThinking:
             "claude-sonnet-5-5",
             "anthropic/claude-sonnet-5-5-20260928",
             "claude-opus-5-5",
+            "claude-opus-5-6",
+            "anthropic/claude-opus-5-6-20261221",
+            "claude-sonnet-5-6",
             "claude-fable-5",
             "claude-fable-5-1",
             "claude-haiku-5-5",
@@ -1347,7 +1350,14 @@ class TestBuildThinkingParam:
 
     @pytest.mark.parametrize(
         "model",
-        ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1"],
+        [
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-fable-5",
+            "claude-fable-5-1",
+        ],
     )
     def test_claude_5_uses_adaptive_with_visible_summaries(self, model):
         assert _build_thinking_param(
@@ -1371,7 +1381,14 @@ class TestBuildThinkingParam:
 )
 @pytest.mark.parametrize(
     "model",
-    ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1"],
+    [
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-fable-5",
+        "claude-fable-5-1",
+    ],
 )
 def test_claude_5_chat_wire_payload(model, reasoning, thinking_text, monkeypatch):
     """The real SDK sends supported thinking fields, including reasoning-off mode."""

@@ -41,8 +41,7 @@ describe('useConversationSettings config loading', () => {
         : Promise.resolve(makeConfig('B config'))
     );
     mockedUseApi.mockReturnValue({
-      api: { getChatConfig } as never,
-      isConnected$: observable(true),
+      api: { getChatConfig, isConnected$: observable(true) } as never,
     } as never);
     conversations$.set(
       new Map([
@@ -75,7 +74,7 @@ describe('useConversationSettings config loading', () => {
   it('waits for the API connection instead of latching a not-connected error', async () => {
     const getChatConfig = jest.fn(() => Promise.resolve(makeConfig('C config')));
     const isConnected$ = observable(false);
-    mockedUseApi.mockReturnValue({ api: { getChatConfig } as never, isConnected$ } as never);
+    mockedUseApi.mockReturnValue({ api: { getChatConfig, isConnected$ } as never } as never);
     conversations$.set(
       new Map([['C', observable({ id: 'C', data: { id: 'C', log: [] } })]]) as never
     );
@@ -103,8 +102,7 @@ describe('useConversationSettings config loading', () => {
         })
     );
     mockedUseApi.mockReturnValue({
-      api: { getChatConfig } as never,
-      isConnected$: observable(true),
+      api: { getChatConfig, isConnected$: observable(true) } as never,
     } as never);
     conversations$.set(
       new Map([['D', observable({ id: 'D', data: { id: 'D', log: [] } })]]) as never
@@ -136,7 +134,7 @@ describe('useConversationSettings config loading', () => {
       .mockRejectedValueOnce(new Error('Failed to fetch'))
       .mockResolvedValueOnce(makeConfig('E config'));
     const isConnected$ = observable(true);
-    mockedUseApi.mockReturnValue({ api: { getChatConfig } as never, isConnected$ } as never);
+    mockedUseApi.mockReturnValue({ api: { getChatConfig, isConnected$ } as never } as never);
     conversations$.set(
       new Map([['E', observable({ id: 'E', data: { id: 'E', log: [] } })]]) as never
     );
@@ -172,7 +170,7 @@ describe('useConversationSettings config loading', () => {
       )
       .mockResolvedValueOnce(makeConfig('F config'));
     const isConnected$ = observable(true);
-    mockedUseApi.mockReturnValue({ api: { getChatConfig } as never, isConnected$ } as never);
+    mockedUseApi.mockReturnValue({ api: { getChatConfig, isConnected$ } as never } as never);
     conversations$.set(
       new Map([['F', observable({ id: 'F', data: { id: 'F', log: [] } })]]) as never
     );

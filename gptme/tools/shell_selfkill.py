@@ -14,13 +14,39 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
 
 # kill options that take a value, so the value is not mistaken for a target.
 _KILL_VALUE_OPTS = frozenset({"-s", "-n", "--signal"})
 # Listing modes: their arguments are signal numbers or names, never targets.
 _KILL_LIST_OPTS = frozenset({"-l", "-L", "--list", "--table"})
+# bash's legal_number(): strtoimax() skips leading C whitespace and an optional
+# sign, and bash allows trailing whitespace. int() would also strip non-ASCII
+# whitespace (e.g. \x1c), so match the C set explicitly and convert only the
+# digits: that keeps a bad operand from raising inside the guard.
+_LEGAL_PID_RE = re.compile(r"[ \t\n\v\f\r]*([-+]?)([0-9]+)[ \t\n\v\f\r]*")
+
+
+def _legal_pid(word: str) -> int | None:
+    """Parse a ``kill`` target the way bash's ``legal_number()`` does."""
+    match = _LEGAL_PID_RE.fullmatch(word)
+    if not match:
+        return None
+    sign, digits = match.groups()
+    # Leading zeros are free in strtoimax(): drop them so a padded `0002` still
+    # parses and only a genuinely oversized value (which overflows bash too)
+    # trips Python's digit limit.
+    try:
+        return int(sign + (digits.lstrip("0") or "0"))
+    except ValueError:  # beyond sys.set_int_max_str_digits
+        return None
 
 
 def _proc_ppid(pid: int) -> int | None:
@@ -35,13 +61,29 @@ def _proc_ppid(pid: int) -> int | None:
         return None
 
 
+def _ps_ppid(pid: int) -> int | None:
+    """Parent PID via ``ps``, for platforms without ``/proc`` (macOS, BSD)."""
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "ppid=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        ).stdout
+        return int(out.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def protected_pids() -> set[int]:
     """gptme's own PID, its ancestors, and PID 1."""
     pids = {1, os.getpid()}
     pid = os.getppid()
+    on_linux = sys.platform.startswith("linux")
     while pid > 1 and pid not in pids:
         pids.add(pid)
-        parent = _proc_ppid(pid) if sys.platform.startswith("linux") else None
+        parent = _proc_ppid(pid) if on_linux else _ps_ppid(pid)
         if parent is None:
             break
         pid = parent
@@ -90,11 +132,16 @@ _WRAPPERS: dict[str, frozenset[str]] = {
         | {"--auth-type", "--login-class"}
     ),
     "nohup": frozenset(),
-    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "env": frozenset(
+        {"-u", "-C", "-S", "-a", "--unset", "--chdir", "--split-string", "--argv0"}
+    ),
     "time": frozenset({"-f", "-o", "--format", "--output"}),
     "nice": frozenset({"-n", "--adjustment"}),
     "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
 }
+# Flags that take no value but are also a prefix of a valued option: the exact
+# spelling wins over the prefix (sudo's `--login` against `--login-class`).
+_EXACT_FLAGS = frozenset({"--login"})
 # Wrappers whose first non-option word is a value (`timeout 5 kill 2`).
 _WRAPPER_POSITIONAL = frozenset({"timeout"})
 
@@ -125,6 +172,116 @@ def _is_kill_word(word: str) -> bool:
     return word == "kill" or word.endswith("/kill")
 
 
+def _takes_next_word(option: str, valued: frozenset[str]) -> bool:
+    """Whether ``option`` consumes the following word as its value.
+
+    A grouped short option keeps its value letter last (``sudo -Ec staff``,
+    ``env -iu FOO``), so the next word is the value. If any text follows the
+    first value-taking letter the value is attached (``-uroot``, ``-cstaff``)
+    and the next word is the command, not a value.
+
+    ``getopt_long`` also accepts an unambiguous prefix of a long option
+    (``sudo --us root``). An ambiguous prefix makes the wrapper exit with an
+    error, so it runs no ``kill`` whichever way it is read here.
+    """
+    if option in valued:
+        return True
+    if option.startswith("--"):
+        return (
+            len(option) > 2
+            and option not in _EXACT_FLAGS
+            and any(v.startswith(option) for v in valued)
+        )
+    if not option.startswith("-"):
+        return False
+    for pos, letter in enumerate(option[1:], start=1):
+        if f"-{letter}" in valued:
+            return pos == len(option) - 1
+    return False
+
+
+# Escapes `env -S` turns into another character; `\_` is a space inside quotes.
+_ENV_SPLIT_ESCAPES = {
+    "_": " ",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
+
+
+def _env_split_string(option: str) -> tuple[bool, str | None]:
+    """Whether an ``env`` option is ``-S``/``--split-string``, and its attached value.
+
+    ``env`` splits that value into words and runs them as the command line, so
+    the value is not an opaque argument. Returns ``(True, value)`` when the value
+    is attached (``-Skill 2``, ``--split-string=kill 2``) and ``(True, None)``
+    when it is the next word.
+    """
+    name, eq, value = option.partition("=")
+    if len(name) > 2 and "--split-string".startswith(name):  # or a prefix: `--sp`
+        return True, value if eq else None
+    if not option.startswith("-") or option.startswith("--"):
+        return False, None
+    for pos, letter in enumerate(option[1:], start=1):
+        if letter in "uCa":  # another value-taking letter came first
+            return False, None
+        if letter == "S":
+            return True, option[pos + 1 :] or None
+    return False, None
+
+
+def _split_words(value: str) -> list[str]:
+    """Split a string the way GNU ``env -S`` does.
+
+    Close to shell splitting, with differences that decide which word runs:
+    ``\\_`` separates words outside quotes, ``\\c`` drops the rest of the string,
+    and ``#`` starts a comment only at the start of a word. ``${VAR}`` is kept as
+    source text. An invalid string makes ``env`` exit with an error.
+    """
+    words: list[str] = []
+    word: str | None = None  # None between words, so `''` is still a word
+    quote = ""
+    i = 0
+    while i < len(value):
+        ch = value[i]
+        i += 1
+        if ch == "\\" and i < len(value):
+            escaped = value[i]
+            if quote == "'" and escaped not in "\\'":
+                word = (word or "") + ch  # literal backslash
+                continue
+            i += 1
+            if not quote and escaped == "c":
+                break
+            if not quote and escaped == "_":
+                if word is not None:
+                    words.append(word)
+                word = None
+                continue
+            word = (word or "") + _ENV_SPLIT_ESCAPES.get(escaped, escaped)
+        elif quote:
+            if ch == quote:
+                quote = ""
+            else:
+                word = (word or "") + ch
+        elif ch in "'\"":
+            quote = ch
+            word = word or ""
+        elif ch in " \t\n\v\f\r":
+            if word is not None:
+                words.append(word)
+            word = None
+        elif ch == "#" and word is None:
+            break
+        else:
+            word = (word or "") + ch
+    if word is not None:
+        words.append(word)
+    return words
+
+
 def _strip_wrappers(words: list[str]) -> list[str]:
     """Drop leading ``command``/``sudo``/``timeout``... with their options and values."""
     while words and os.path.basename(words[0]) in _WRAPPERS:
@@ -132,8 +289,18 @@ def _strip_wrappers(words: list[str]) -> list[str]:
         valued = _WRAPPERS[wrapper]
         words = words[1:]
         while words and (words[0].startswith("-") or "=" in words[0]):
-            takes_value = words[0] in valued
+            option = words[0]
+            takes_value = _takes_next_word(option, valued)
             words = words[1:]
+            if wrapper == "env":
+                is_split, attached = _env_split_string(option)
+                if is_split:
+                    if attached is None and words:
+                        attached, words = words[0], words[1:]
+                    # The value is a command line: it replaces the option, and
+                    # its words come before whatever followed.
+                    words = _split_words(attached or "") + words
+                    continue
             if takes_value and words:
                 words = words[1:]
         if wrapper in _WRAPPER_POSITIONAL and words:
@@ -141,31 +308,201 @@ def _strip_wrappers(words: list[str]) -> list[str]:
     return words
 
 
-def _signal_zero(args: list[str]) -> bool:
-    """``kill -0`` and ``kill -s 0`` only test whether a process exists.
+def _effective_signal(args: list[str]) -> str | None:
+    """Return the last signal selection in ``args``, or ``None``.
 
-    The signal can only sit in the first slot: in ``kill -9 -0 2`` the signal is
-    already ``-9``, so ``-0`` is a process group target, and ``kill -- -0 2``
-    starts with ``--``. Anything later is a target, never a signal.
+    A bare ``-N`` only counts in the leading option slot: in ``kill -9 -0 2``
+    the signal is ``-9``, so ``-0`` is a process group target. ``-s``/``-n``
+    re-enter signal parsing wherever they appear, and the last one wins:
+    ``kill -0 -s KILL 2`` sends KILL, while ``kill -0 -s 0 2`` still probes.
+    ``--`` or the first target ends option parsing, so ``kill -0 -- -s 2`` only
+    probes PID 2 and ``kill -9 2 -s 0`` still sends SIGKILL.
     """
+    signal: str | None = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            break
+        # bash's `kill` builtin has no long options: once a signal is selected,
+        # `--signal`/`--signal=V` are bad operands that end option parsing, so
+        # `kill -9 --signal=0 2` still sends SIGKILL. Only a leading one (procps
+        # `/bin/kill`) selects the signal.
+        if arg == "--signal" or arg.startswith("--signal="):
+            if signal is not None:
+                break
+        # After a selection every other dash word (`--bogus`, `-KILL`) is a bad
+        # operand that ends option parsing: `kill -9 --bogus -s 0 2` sends KILL.
+        if (
+            signal is not None
+            and arg.startswith("-")
+            and arg not in _KILL_VALUE_OPTS
+            and arg not in _KILL_LIST_OPTS
+        ):
+            break
+        if arg in _KILL_VALUE_OPTS:
+            if i + 1 >= len(args):
+                break
+            signal = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--signal="):
+            signal = arg.split("=", 1)[1]
+        elif i == 0 and re.fullmatch(r"-[0-9]+", arg):
+            signal = arg[1:]
+        elif (
+            i == 0
+            and re.fullmatch(r"-[A-Za-z][A-Za-z0-9+]*", arg)
+            and arg not in _KILL_LIST_OPTS
+        ):
+            # A leading named signal (`-KILL`, `-TERM`, `-SIGKILL`) selects the
+            # signal like `-9` does, so a later `--signal=0` is a bad operand.
+            signal = arg[1:]
+        elif not arg.startswith("-") or arg == "-" or re.fullmatch(r"-[0-9]+", arg):
+            # The first target ends option parsing, like `--`: in
+            # `kill -9 2 -s 0` the signal is already fixed at 9 and `-s`, `0` are
+            # operands (`0` signals the whole process group).
+            break
+        i += 1
+    return signal
+
+
+def _signal_zero(args: list[str]) -> bool:
+    """``kill -0`` and ``kill -s 0`` only test whether a process exists."""
     if not args:
         return False
-    if args[0] == "-0":
-        return True
-    return args[0] in ("-s", "-n", "--signal") and args[1:2] == ["0"]
+    signal = _effective_signal(args)
+    if signal is None:
+        return False
+    signal_num = _legal_pid(signal)
+    return signal_num == 0
 
 
 def _unquote(text: str) -> str:
-    if text.startswith(("$'", '$"')):
-        text = text[1:]  # `$'2'` and `$"2"` expand to the plain text `2`
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
-        return text[1:-1]
-    return text
+    """Remove shell quoting from a word, keeping the characters inside it as-is.
+
+    Quote pairs are removed wherever they sit, so an option split by quotes
+    (``-E"u"``) reads as the option it is. Whitespace and quote characters inside
+    a quoted span are kept (``'-p '``, ``-p"'"``). ``$'..'`` and ``$".."`` expand
+    to their plain text. Expansions inside the word stay as unresolved source.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "$" and text[i + 1 : i + 2] in ("'", '"'):
+            i += 1  # `$'2'` and `$"2"` expand to the plain text `2`
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(text[i + 1])
+            i += 2
+        elif ch == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                out.append(text[i:])
+                break
+            out.append(text[i + 1 : end])
+            i = end + 1
+        elif ch == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and text[i + 1 : i + 2] in ('"', "\\", "$", "`"):
+                    i += 1
+                out.append(text[i])
+                i += 1
+            i += 1  # closing quote
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _job_stop_hint() -> str:
+    from .shell_background import jobs_controls_reachable
+
+    if jobs_controls_reachable():
+        return (
+            "To stop a managed background job use `job_stop(N)` from the jobs "
+            "tool: job IDs are not PIDs."
+        )
+    return (
+        "Managed background job IDs are not PIDs, and no job controls are "
+        "reachable in this session, so a managed job cannot be stopped from here."
+    )
+
+
+_EXPANSION_TYPES = frozenset(
+    {
+        "simple_expansion",
+        "expansion",
+        "command_substitution",
+        "arithmetic_expansion",
+        "process_substitution",
+    }
+)
+
+
+def _has_expansion(node: Node) -> bool:
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        if n.type in _EXPANSION_TYPES:
+            return True
+        stack.extend(n.children)
+    return False
+
+
+def _decode_word(node: Node) -> str:
+    """The literal word bash makes of ``node``: ``\\kill``, ``k'i'll`` and
+    ``$'\\x6b'ill`` are all ``kill``.
+
+    A word that expands (``$X``, ``$(...)``) is not resolved: it keeps its
+    source text, so it still occupies an argument position.
+    """
+    raw = node.text or b""
+    text = raw.decode(errors="surrogateescape")
+    if _has_expansion(node):
+        return _unquote(text)
+    from ..hooks._credential_words import _decode_ansi_c
+
+    edits: list[tuple[int, int, bytes]] = []
+    stack = [node]
+    try:
+        while stack:
+            n = stack.pop()
+            if n.type == "ansi_c_string":
+                body = (n.text or b"").decode(errors="surrogateescape")[2:-1]
+                quoted = shlex.quote(_decode_ansi_c(body))
+                edits.append(
+                    (n.start_byte, n.end_byte, quoted.encode(errors="surrogateescape"))
+                )
+            else:
+                kids = n.children
+                for i, c in enumerate(kids[:-1]):
+                    nxt = kids[i + 1]
+                    # `k$"i"ll`: a `$"..."` locale string inside a word is the plain
+                    # string; drop the `$` so shlex does not keep it as a character.
+                    if (
+                        c.type == "$"
+                        and nxt.type == "string"
+                        and c.end_byte == nxt.start_byte
+                    ):
+                        edits.append((c.start_byte, c.end_byte, b""))
+                stack.extend(kids)
+        for start, end, replacement in sorted(edits, reverse=True):
+            offset = node.start_byte
+            raw = raw[: start - offset] + replacement + raw[end - offset :]
+        parts = shlex.split(raw.decode(errors="surrogateescape"))
+    except ValueError:  # unbalanced quotes, or a `$'..'` we refuse to emulate
+        return _unquote(text)
+    return parts[0] if len(parts) == 1 else _unquote(text)
 
 
 def find_self_kill(cmd: str) -> str | None:
     """Return a refusal message if ``cmd`` runs a ``kill`` that hits gptme."""
-    if "kill" not in cmd:
+    # Cheap prefilter. Quotes and backslashes can split the word (`k'i'll`), and
+    # an ANSI-C string can spell it (`$'\\x6b'ill`).
+    if "kill" not in re.sub(r"[\\'\"$]", "", cmd) and "$'" not in cmd:
         return None
     from .shell import _parse_bash
 
@@ -175,7 +512,7 @@ def find_self_kill(cmd: str) -> str | None:
         node = stack.pop()
         if node.type == "command":
             words = [
-                _unquote(c.text.decode())
+                _decode_word(c)
                 for c in node.named_children
                 if c.text is not None and c.type in _WORD_NODE_TYPES
             ]
@@ -183,8 +520,11 @@ def find_self_kill(cmd: str) -> str | None:
             if words and _is_kill_word(words[0]):
                 args = words[1:]
                 for target in [] if _signal_zero(args) else _kill_targets(args):
-                    if re.fullmatch(r"-?\d+", target) and abs(int(target)) in protected:
-                        pid = abs(int(target))
+                    # bash's kill accepts surrounding whitespace and a leading
+                    # `+`, so `kill +2` and `kill ' 2'` signal PID 2.
+                    target_pid = _legal_pid(target)
+                    if target_pid is not None and abs(target_pid) in protected:
+                        pid = abs(target_pid)
                         what = (
                             "PID 1"
                             if pid == 1
@@ -193,8 +533,7 @@ def find_self_kill(cmd: str) -> str | None:
                         return (
                             f"Not run: `kill {' '.join(args)}` would signal {what}, "
                             "which would kill gptme itself. No part of this script was "
-                            "run.\n\nTo stop a managed background job use `job_stop(N)` "
-                            "from the jobs tool: job IDs are not PIDs."
+                            f"run.\n\n{_job_stop_hint()}"
                         )
         stack.extend(reversed(node.children))
     return None

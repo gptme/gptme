@@ -274,7 +274,7 @@ class MessageMetadata(TypedDict, total=False):
     # Set on a startup prompt message when the conversation was started without
     # workspace context (``--no-workspace``, subagent ``context_window=0``).
     no_workspace: bool
-    # Marks the hidden log entry --persist records for each pushed-back complete.
+    # Marks a persisted --persist pushback so later turns still see the instruction.
     persist_pushback: bool
     model: str
     # Parser active when the assistant message was generated. Replay must not

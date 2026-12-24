@@ -3503,7 +3503,12 @@ class TestRerunEndpoint:
         manager.write()
         workspace = logdir / "workspace"
         workspace.mkdir(exist_ok=True)
-        ChatConfig(_logdir=logdir, workspace=workspace, name="First name").save()
+        ChatConfig(
+            _logdir=logdir,
+            workspace=workspace,
+            name="First name",
+            tool_format="markdown",
+        ).save()
 
         session = SessionManager.create_session(conversation_id)
         parser = MagicMock(return_value=iter(()))
@@ -3543,7 +3548,9 @@ class TestRerunEndpoint:
             assert response.get_json() == {
                 "error": "No tool uses found in the last assistant message"
             }
-            parser.assert_called_once_with(assistant_text, tool_format_override=None)
+            parser.assert_called_once_with(
+                assistant_text, tool_format_override="markdown"
+            )
 
     def test_rerun_previews_project_mcp_server(
         self, conv, client: FlaskClient, tmp_path: Path
@@ -4522,6 +4529,56 @@ def test_classify_generation_error_payment(raw):
     classified = classify_generation_error(raw)
     assert classified.startswith("Payment required")
     assert raw not in classified
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Your free daily allowance is used up. It resets at midnight UTC. To keep "
+        "going now, subscribe or add credits at https://gptme.ai/account/credits",
+        "Daily credit limit reached (500 credits). Your limit resets at midnight UTC.",
+    ],
+)
+def test_classify_generation_error_keeps_the_payment_reason(reason):
+    from gptme.server.session_step import classify_generation_error
+
+    assert (
+        classify_generation_error(f"Error code: 402 - {reason}")
+        == f"Payment required — {reason}"
+    )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Error code: 402 - [{'message': 'Insufficient credits.'}]",
+        "Error code: 402 - upstream said {'code': 402}",
+        "Error code: 402 - Refused\nTraceback (most recent call last):",
+        "Error code: 402 - ",
+        "Error code: 402 - Payment Required",
+        "HTTP status: 402: Payment Required.",
+        "Error code: 402 - 402 Payment Required",
+        "HTTP status: 402 - 402 Payment Required.",
+        # SDKs render a non-JSON gateway body verbatim after the label.
+        "Error code: 402 - <html><head><title>402 Payment Required</title></head>"
+        "<body>Payment Required</body></html>",
+        "Error code: 402 - Refused <!-- upstream -->",
+        # A bare provider code or a null body is not a reason a user can act on.
+        "Error code: 402 - insufficient_credits",
+        "Error code: 402 - payment_required",
+        "HTTP status: 402: no_subscription.",
+        "Error code: 402 - None",
+        "Error code: 402 - null",
+        "Error code: 402 - " + "x" * 401,
+    ],
+)
+def test_classify_generation_error_drops_payment_dumps(raw):
+    from gptme.server.session_step import classify_generation_error
+
+    assert classify_generation_error(raw) == (
+        "Payment required — the model account has no credits left. "
+        "Add credits or switch models, then retry."
+    )
 
 
 @pytest.mark.parametrize(
