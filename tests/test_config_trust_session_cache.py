@@ -484,6 +484,63 @@ def test_unsaved_approval_yields_to_external_denial(
     assert trust_mod.is_project_trusted(project, ws) is False
 
 
+def test_unsaved_approval_rejects_denial_written_while_answering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A denial written between the question and the record is not a baseline.
+
+    The baseline is the db state when the user was asked. A denial another
+    process writes while they answer is newer than the approval, so it must
+    revoke it instead of being recorded as pre-existing.
+    """
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo q"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo q", env={"K": "v"})
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    real_save = _refuse_approval_saves(monkeypatch)
+
+    def prompt_then_concurrent_denial(*args, **kwargs):
+        # Another gptme session denies the same config while the user answers.
+        _store_denial(project, ws, "2026-12-24T00:00:00+00:00", real_save)
+        return True
+
+    monkeypatch.setattr(trust_mod, "_prompt_user", prompt_then_concurrent_denial)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is False
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+    assert trust_mod.is_project_trusted(project, ws) is False
+
+
+def test_unsaved_approval_rejects_denial_written_after_the_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A denial landing between the record and the cache write is not masked.
+
+    ``_record`` reads the prior denial under the write lock, so a denial another
+    process writes after the user answers has a different stamp. Recording it
+    as the old baseline would keep the approval for the rest of the process.
+    """
+    ws = _write_project(tmp_path, "repo", 'context_cmd = "echo c"\n[env]\nK = "v"\n')
+    project = ProjectConfig(_workspace=ws, context_cmd="echo c", env={"K": "v"})
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust_mod, "_prompt_user", lambda *a, **k: True)
+    real_save = _refuse_approval_saves(monkeypatch)
+    real_record = trust_mod._record
+
+    def record_then_concurrent_denial(*args, **kwargs):
+        result = real_record(*args, **kwargs)
+        # Another gptme session denies the same config before we cache the yes.
+        _store_denial(project, ws, "2026-12-24T00:00:00+00:00", real_save)
+        return result
+
+    monkeypatch.setattr(trust_mod, "_record", record_then_concurrent_denial)
+
+    assert trust_mod.check_project_trust(project, ws, interactive=True) is False
+    assert trust_mod.check_project_trust(project, ws, interactive=False) is False
+    assert trust_mod.is_project_trusted(project, ws) is False
+
+
 def _store_denial(project: ProjectConfig, ws: Path, at: str, save) -> None:
     db = trust_mod._load_db()
     db.setdefault("workspaces", {})[trust_mod._workspace_key(ws)] = {

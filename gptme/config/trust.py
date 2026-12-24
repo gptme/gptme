@@ -145,15 +145,32 @@ def _get_session_decision(cache_key: tuple[str, str]) -> bool | None:
         return _session_decisions.get(cache_key)
 
 
-def _set_session_decision(cache_key: tuple[str, str], decision: bool) -> None:
-    """Cache a decision ``_record`` could not save (or a denial it did save)."""
+def _set_session_decision(
+    cache_key: tuple[str, str], decision: bool, *, denial_at: str | None = None
+) -> bool:
+    """Cache a decision ``_record`` could not save (or a denial it did save).
+
+    ``denial_at`` is the denial stamp ``_record`` read under the write lock
+    *before* the user answered, so it predates the approval. Returns False when
+    an approval is not cached because the db holds a denial newer than it.
+    """
     with _session_decisions_lock:
         _sync_session_decisions()
-        _session_decisions[cache_key] = decision
         if decision:
-            _unsaved_approvals[cache_key] = _db_denial_at(_load_db(), cache_key)
+            if _db_denial_at(_load_db(), cache_key) not in (None, denial_at):
+                # Another process denied this config after the user said yes.
+                # Caching the approval would pin it: the denial's stamp would
+                # differ from the baseline and be honoured only at the next
+                # db change. Drop it now instead.
+                _session_decisions.pop(cache_key, None)
+                _unsaved_approvals.pop(cache_key, None)
+                return False
+            _session_decisions[cache_key] = decision
+            _unsaved_approvals[cache_key] = denial_at
         else:
+            _session_decisions[cache_key] = decision
             _unsaved_approvals.pop(cache_key, None)
+        return True
 
 
 def _adopt_saved_approval(cache_key: tuple[str, str], workspace: Path | None) -> bool:
@@ -510,6 +527,28 @@ def is_trusted(shell_hash: str, workspace: Path | None) -> bool:
     return entry is not None and entry.get("approved") is True
 
 
+def _prior_denial_at(shell_hash: str, workspace: Path | None) -> str | None:
+    """Denial stamp stored for this config *before* the user is asked.
+
+    Must be called before ``_prompt_user``: a denial written after the answer
+    has to read as newer than the approval, so the baseline is whatever the db
+    held when the question was asked. A denial without a usable stamp reads as
+    ``None`` (unknown) and never pins an unsaved approval, because it cannot be
+    told apart from a later revocation.
+    """
+    from .user import _config_write_lock
+
+    try:
+        with _config_write_lock(_trust_db_path()):
+            return (
+                _db_denial_at(_load_db(), (_workspace_key(workspace), shell_hash))
+                or None
+            )
+    except Exception as exc:
+        _log_save_failure(_trust_db_path(), exc, records_denial=False)
+        return None
+
+
 def _record(shell_hash: str, approved: bool, workspace: Path | None) -> bool:
     """Store a decision in the db. Returns whether it was written."""
     import datetime
@@ -704,6 +743,9 @@ def _check_trust(
         # another process) must still be visible in this long-lived process.
         return False
 
+    # Read the baseline before the question, not after: a denial written while
+    # the user is answering must be newer than the approval, not part of it.
+    prior_denial_at = _prior_denial_at(trust_hash, workspace)
     approved = _prompt_user(lines, workspace, **prompt_kwargs)
     saved = _record(trust_hash, approved, workspace)
     if approved and saved:
@@ -719,8 +761,13 @@ def _check_trust(
             return False
         # Adopting already cached it. Writing it again would re-sync to a
         # fingerprint a revocation just changed and then store True over it.
-    else:
-        _set_session_decision(cache_key, approved)
+    elif not _set_session_decision(cache_key, approved, denial_at=prior_denial_at):
+        logger.warning(
+            "Project trust db changed while saving your approval for %s; "
+            "it was not kept.",
+            workspace or "unknown workspace",
+        )
+        return False
 
     if not approved:
         logger.info("%s denied by user; it will not be used this session.", what)
