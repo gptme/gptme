@@ -35,6 +35,7 @@ from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
 from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
 from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
+    ReportUnreachableCwd,
     _classify_fatal_error,
     _format_fatal_error,
     _write_terminal_error_to_log,
@@ -44,7 +45,6 @@ from .fatal_error import (
 )
 from .named_resume import ensure_new_conversation, warn_named_resume
 from .persist_option import persist_option
-from .unreachable_cwd import ReportUnreachableCwd
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and

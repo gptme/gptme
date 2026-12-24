@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 import click
 
 from ..util.git_cmd import GIT_CMD
-from .unreachable_cwd import ReportUnreachableCwd
+from .fatal_error import ReportUnreachableCwd
 
 if TYPE_CHECKING:
     from click.shell_completion import CompletionItem

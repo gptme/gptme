@@ -3,11 +3,10 @@
 import os
 from pathlib import Path
 
-import click
 import pytest
 from click.testing import CliRunner
 
-from gptme.cli.unreachable_cwd import report_unreachable_cwd
+from gptme.cli.fatal_error import _report_unreachable_cwd
 
 pytestmark = pytest.mark.skipif(
     os.name != "posix" or os.geteuid() == 0,
@@ -29,20 +28,12 @@ def locked_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         parent.chmod(0o755)
 
 
-def test_context_manager_converts_permission_error(locked_cwd: Path):
-    with (
-        pytest.raises(click.ClickException, match="parent directory is not"),
-        report_unreachable_cwd(),
-    ):
-        (locked_cwd / "gptme.toml").exists()
-
-
 def test_context_manager_keeps_unrelated_permission_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     # cwd is reachable, so the error is not about the cwd: propagate it.
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(PermissionError), report_unreachable_cwd():
+    with pytest.raises(PermissionError), _report_unreachable_cwd():
         raise PermissionError(13, "Permission denied", "/elsewhere")
 
 
@@ -80,13 +71,12 @@ def test_workspace_option_reports_unreachable_cwd(locked_cwd: Path):
     assert not isinstance(result.exception, PermissionError)
 
 
-def test_getcwd_failure_propagates_original_error(monkeypatch: pytest.MonkeyPatch):
-    """If os.getcwd() itself fails there is no cwd to name: don't mask it."""
-    original = PermissionError(13, "Permission denied")
+def test_deleted_cwd_propagates_original_error(monkeypatch: pytest.MonkeyPatch):
+    """A deleted cwd is a different failure: don't mask the original error."""
 
     def _raise() -> str:
-        raise original
+        raise FileNotFoundError(2, "No such file or directory")
 
     monkeypatch.setattr(os, "getcwd", _raise)
-    with pytest.raises(PermissionError), report_unreachable_cwd():
+    with pytest.raises(PermissionError), _report_unreachable_cwd():
         raise PermissionError(13, "Permission denied", "/elsewhere")

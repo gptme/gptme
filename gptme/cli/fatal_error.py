@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from io import FileIO
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+import click
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 
@@ -19,6 +23,41 @@ if TYPE_CHECKING:
 EXIT_RATE_LIMIT = 75  # EX_TEMPFAIL — quota exhausted, retry later
 EXIT_AUTH_ERROR = 76  # EX_PROTOCOL — credential / permission problem
 EXIT_MODEL_UNAVAIL = 77  # EX_NOPERM   — model/service not reachable
+
+
+@contextmanager
+def _report_unreachable_cwd() -> Iterator[None]:
+    try:
+        yield
+    except PermissionError as e:
+        try:
+            os.stat(os.getcwd())
+        except PermissionError:
+            raise click.ClickException(
+                "Cannot access the current directory by its path: a parent "
+                f"directory is not searchable ({e}). "
+                "Run gptme from a directory you can access."
+            ) from e
+        except OSError:
+            pass  # e.g. a deleted cwd: not this failure
+        raise
+
+
+class ReportUnreachableCwd(click.Command):
+    """Report a cwd under a non-searchable parent as one error line.
+
+    Every absolute-path probe there raises PermissionError, and gptme makes
+    hundreds, so the entry points handle it instead of each call site. Option
+    parsing probes paths too (``--workspace``), hence ``make_context``.
+    """
+
+    def make_context(self, *args: Any, **kwargs: Any) -> click.Context:
+        with _report_unreachable_cwd():
+            return super().make_context(*args, **kwargs)
+
+    def invoke(self, ctx: click.Context) -> Any:
+        with _report_unreachable_cwd():
+            return super().invoke(ctx)
 
 
 def _is_conversation_lock_error(e: BaseException) -> bool:
