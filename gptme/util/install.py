@@ -11,6 +11,10 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import tomllib
 
+# On a line of its own: zsh hands a comment after a command to that command, and gptme
+# would take it as the first message.
+_START_NOTE = "# From now on, start gptme like this:"
+
 
 def detect_install_environment() -> str:
     """
@@ -155,14 +159,17 @@ def get_extras_install_command(*extras: str) -> str:
 
 
 def get_plugin_install_command(plugin: Path) -> str:
-    """The command that installs a plugin's folder next to this installation of gptme."""
+    """The command that installs a plugin's folder next to this installation of gptme.
+
+    With `uvx` there is a line before it that says to start gptme like this.
+    """
     folder = _quote(str(plugin))
     env = detect_install_environment()
     if env == "uvx":
         if _runs_from_uv_cache():
             # Nothing to install into: the plugin comes with the command that starts gptme.
             command = f'uvx --with-editable {folder} --from "{_uvx_package()}" gptme'
-            return f"{command}  # start gptme like this from now on"
+            return f"{_START_NOTE}\n{command}"
         try:
             return _uv_install_command(plugin=plugin)
         except (TypeError, ValueError, AttributeError):  # a receipt we can't read
@@ -221,6 +228,6 @@ def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:
         # and this Python never gets Playwright, so the download needs its own uvx.
         return (
             'uvx --from "gptme[browser]" python -m playwright install '
-            f"{browser}\n{extra}  # start gptme like this from now on"
+            f"{browser}\n{_START_NOTE}\n{extra}"
         )
     return f"{extra}\n{get_browser_install_command(browser)}"

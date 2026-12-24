@@ -2,6 +2,7 @@
 Meta commands: help, setup, plugin, impersonate.
 """
 
+import textwrap
 from collections import Counter
 from collections.abc import Generator
 from dataclasses import dataclass
@@ -431,7 +432,7 @@ def cmd_plugin(ctx: CommandContext) -> None:
                 # Show installation instructions
                 install_cmd = get_plugin_install_command(pyproject_path.parent)
                 print("\n  To install dependencies, run:")
-                print(f"    {install_cmd}")
+                print(textwrap.indent(install_cmd, " " * 4))
 
             if selected_plugin.tool_modules:
                 print(f"\n  Tool modules ({len(selected_plugin.tool_modules)}):")
