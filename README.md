@@ -101,6 +101,7 @@ development.
 
 ## 📢 News
 
+- **2026-12-24** - [v0.40.0](https://github.com/gptme/gptme/releases/tag/v0.40.0): Fewer confirmation prompts and clickable file names in the web UI, `/btw` for side questions, and clearer errors with local models
 - **2026-12-02** - [v0.39.0](https://github.com/gptme/gptme/releases/tag/v0.39.0): MCP tools for coding agents (`ask_model` and `search_chats`), realtime voice gateway mode, attention hooks for blocked turns, and fixes for MCP configuration, ACP sessions, and shell safety
 - **2026-09** - [v0.34.0](https://github.com/gptme/gptme/releases/tag/v0.34.0): Cross-harness memory (`gptme-util memory`, Claude Code & Codex integration), skills as slash commands, `gptme service init` for headless agents, context-scout pre-pass
 - **2026-08** - [v0.33.0](https://github.com/gptme/gptme/releases/tag/v0.33.0): Hashline edit format, sandboxed Python/shell execution (Docker, Wasmtime), non-interactive exit taxonomy, `gptme explain`, server auth hardening
@@ -140,7 +141,7 @@ For more history, see the [Timeline](https://gptme.org/docs/timeline.html) and [
   <details>
   <summary>Features</summary>
   <ul>
-    <li> Textual-based <code>gptme-tui</code> (<code>pipx install 'gptme[tui]'</code>)
+    <li> Textual-based <code>gptme-tui</code> (<code>pipx install --force 'gptme[tui]'</code>)
     <li> Queue prompts while the agent is working
     <li> Collapsible tool output
     <li> Status bar with model, token usage, and agent state
@@ -321,7 +322,7 @@ for a ready-to-paste Claude Desktop configuration and MCP client setup.
 **[ACP (Agent Client Protocol)][docs-acp]** — connect a terminal UI, editor, or script to gptme.
 
 ```sh
-pipx install 'gptme[acp]'
+pipx install --force 'gptme[acp]'
 ```
 
 Configure your client to launch `gptme-acp` to stream replies and review tool calls. To drive gptme or another ACP agent from Python, install `gptme[acp]` in your project environment and follow the [Python client example](https://gptme.org/docs/acp.html#use-gptme-as-a-python-client).
@@ -450,9 +451,9 @@ pipx install gptme
 # With uv
 uv tool install gptme
 
-# With optional extras
-pipx install 'gptme[browser]'  # Playwright for web browsing
-pipx install 'gptme[all]'      # Everything
+# With optional extras (--force also covers an existing install)
+pipx install --force 'gptme[browser]'  # Playwright for web browsing
+pipx install --force 'gptme[all]'      # Everything
 
 # Latest from git with all extras
 uv tool install 'git+https://github.com/gptme/gptme.git[all]'

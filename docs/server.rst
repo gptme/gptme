@@ -13,7 +13,8 @@ To use gptme's server capabilities, install with server extras:
 
 .. code-block:: bash
 
-    pipx install 'gptme[server]'
+    # --force also adds the extra to an existing install
+    pipx install --force 'gptme[server]'
 
 Start the server, then open http://localhost:5700:
 
