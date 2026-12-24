@@ -27,7 +27,8 @@ logger = logging.getLogger(__name__)
 _PARTIAL_REPLY_ATTR = "_gptme_partial_reply"
 
 _THINK_OPEN = re.compile(r"<think(?:ing)?\b[^>\n]*>")
-_THINK_CLOSE = re.compile(r"</think(?:ing)?>")
+# Anthropic redacted blocks end in "</think redacted>".
+_THINK_CLOSE = re.compile(r"</think(?:ing)?\b[^>\n]*>")
 _FENCE = re.compile(r"(`{3,})([^`]*)")
 _NATIVE_CALL = re.compile(r"@[^\r\n]+?\([\w\-:.]+\):")
 # The last line can stop anywhere inside the header of a native call.

@@ -68,6 +68,10 @@ def test_no_prefix_keeps_a_tool_call(reply, tool_format):
         assert kept.metadata["tool_format"] == tool_format
 
 
+# How the Anthropic stream shows reasoning that the provider hides.
+REDACTED = "<think redacted>\nabc=\n</think redacted>\n\n"
+
+
 @pytest.mark.parametrize(
     ("shown", "tool_format", "expected"),
     [
@@ -81,6 +85,8 @@ def test_no_prefix_keeps_a_tool_call(reply, tool_format):
         ("Text\n@shell(cal", "tool", "Text"),
         ("Hi\n<think>\nhm", "markdown", "Hi"),
         ("<think>\nhm\n</think>\n\nHi", "markdown", "<think>\nhm\n</think>\n\nHi"),
+        (f"{REDACTED}Hi", "markdown", f"{REDACTED}Hi"),
+        (REDACTED, "markdown", None),
         ("<think>\nhm", "markdown", None),
         ("<think>\nhm\n</think>\n", "markdown", None),
         ("```shell\nls", "markdown", None),

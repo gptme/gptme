@@ -103,21 +103,21 @@ def test_stop_keeps_shown_text(
     assert [content for _, content in sent][-len(turn) :] == [c for _, c in turn]
 
     # A stop before the next reply starts must not save an earlier one again.
-    preparing, go_on = threading.Event(), threading.Event()
+    stopped = threading.Event()
 
-    def slow_palette(*args, **kwargs):
-        preparing.set()
-        go_on.wait(30)
+    def stop_now(*args, **kwargs):
+        post("/interrupt", session_id=session_id)
+        stopped.set()
+        # Without a first token, /step would answer only after 5 seconds.
+        SessionManager.add_event(
+            conversation_id, {"type": "generation_progress", "token": ""}
+        )
         return {}
 
-    monkeypatch.setattr("gptme.server.tool_palette.capture_tool_palette", slow_palette)
+    monkeypatch.setattr("gptme.server.tool_palette.capture_tool_palette", stop_now)
     post("/step", session_id=session_id, model="openai/gpt-4o-mini")
-    try:
-        assert preparing.wait(20)
-        post("/interrupt", session_id=session_id)
-        assert conversation() == [*turn, ("assistant", "Second reply.")]
-    finally:
-        go_on.set()
+    assert stopped.wait(20)
+    assert conversation() == [*turn, ("assistant", "Second reply.")]
 
 
 @pytest.mark.timeout(60)
