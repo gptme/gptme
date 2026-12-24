@@ -81,6 +81,21 @@ def test_the_commands_echo_is_not_a_mention(existing, echo):
     assert denials([Message("user", "fix pages.py"), Message("system", echo), CALL])
 
 
+@pytest.mark.parametrize(
+    "command",
+    ["cat <<'E' > {}\nhi\nE", "echo hi >{}", "echo hi > './{}'", "echo hi > {abs}"],
+)
+def test_a_file_the_model_wrote_in_the_shell_is_known(existing, command):
+    command = command.format("test_pages.py", abs=existing)
+    echo = f"Ran command:\n```bash\n{command}\n```\nNo output"
+    assert denials([Message("user", "fix it"), Message("system", echo), CALL]) == []
+
+
+def test_appending_in_the_shell_does_not_make_a_file_known(existing):
+    echo = Message("system", "Ran command: `echo hi >> test_pages.py`\nNo output")
+    assert denials([Message("user", "fix it"), echo, CALL])
+
+
 def test_save_after_another_tool_in_the_same_reply(existing):
     """The server appends the first tool's result before it runs the next one."""
     reply = Message("assistant", f"```shell\nls docs\n```\n{CALL.content}")

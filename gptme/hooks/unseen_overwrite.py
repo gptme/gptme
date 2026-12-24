@@ -13,8 +13,9 @@ never blocks a deliberate overwrite.
 """
 
 import logging
+import os
 import re
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
 
 from . import HookType, register_hook
@@ -36,6 +37,8 @@ _COMMAND_ECHO = re.compile(
 _READ_COMMAND = re.compile(
     r"(?<![\w./-])(?:cat|head|tail|nl|less|more|bat|sed|grep|rg)[ \t][^|;&<>\n]*"
 )
+# The file a command replaced with ``>``. ``>>`` adds to a file that may be the user's.
+_WRITTEN_FILE = re.compile(r"(?<![>&\d])>[ \t]*['\"]?([^\s|;&<>()'\"`]+)")
 
 
 def register() -> None:
@@ -47,15 +50,22 @@ def register() -> None:
     )
 
 
-def _mentions(messages: "list[Message]", name: str) -> bool:
-    """Whether ``messages`` name or attach a file called ``name``.
+def _mentions(messages: "list[Message]", path: Path, target: Path) -> bool:
+    """Whether ``messages`` name or attach a file called like ``path``.
 
     Only the name is compared: telling which directory a mention means takes
     path parsing that, when wrong, would refuse a deliberate overwrite forever.
+    A file that a shell command wrote does need the same path: a scratch file
+    elsewhere says nothing about the user's file of that name.
     """
+    name = path.name
+    same_file = {os.path.normpath(path), str(target)}
     pattern = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)")
 
     def reads(echo: re.Match[str]) -> str:
+        written = _WRITTEN_FILE.findall(echo[0])
+        if any(os.path.normpath(file) in same_file for file in written):
+            return name
         return "\n".join(_READ_COMMAND.findall(echo[0]))
 
     return any(
@@ -101,7 +111,7 @@ def unseen_overwrite_hook(
     except (OSError, ValueError, RuntimeError):
         return  # save reports an unusable path itself
 
-    if _mentions(messages, path.name):
+    if _mentions(messages, path, target):
         return
 
     data.deny(
