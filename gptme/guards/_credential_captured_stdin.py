@@ -144,8 +144,20 @@ def hoisted_operands(redirects: "list[Node]") -> "list[Node]":
 
 
 def _redirect_operator(redirect: "Node") -> str:
-    """The redirect operator: `<<<`, `<&`, `<`, `>&-`... without any descriptor."""
-    return next((c.type for c in redirect.children if c.type != "file_descriptor"), "")
+    """The redirect operator: `<<<`, `<&`, `<`, `>&-`... without any descriptor.
+
+    tree-sitter reads `3<<< x` as a `<` file redirect led by an `ERROR <<`;
+    that is a here-string on fd 3.
+    """
+    kinds = [c for c in redirect.children if c.type != "file_descriptor"]
+    if (
+        len(kinds) > 1
+        and kinds[0].type == "ERROR"
+        and kinds[0].text == b"<<"
+        and kinds[1].type == "<"
+    ):
+        return "<<<"
+    return kinds[0].type if kinds else ""
 
 
 def _redirect_target(redirect: "Node", operator: str) -> int:
@@ -178,8 +190,8 @@ def _names_new_descriptor(redirect: "Node") -> bool:
     return bool(words) and bool(_FD_NAME.fullmatch(words[-1]))
 
 
-def _stdin_path_source(redirect: "Node") -> int | None:
-    """The descriptor a `< path` redirect reopens, -1 if unknown, None for a file.
+def _stdin_path_sources(redirect: "Node") -> tuple[int, ...] | None:
+    """The descriptors a `< path` redirect may reopen (-1: unknown), None for a file.
 
     `/dev/stdin`, `/dev/fd/N` and `/proc/(thread-)self/fd/N` name a descriptor this
     process already holds; a path that expands or globs may name one too.
@@ -210,17 +222,17 @@ def _stdin_path_source(redirect: "Node") -> int | None:
         # neighbour and falls through to the dynamic-path rule below.
         return None
     if _DYNAMIC_PATH.search(path):
-        return -1
+        return (-1,)
     if path_names(path, _STDIN_PATHS):
-        return 0
+        return (0,)
     fd = path.rstrip("/").rpartition("/")[2]
     if not fd.isdigit():
         return None
     fd_paths = [f"/{d}/fd/{fd}" for d in ("dev", "proc/self", "proc/thread-self")]
     if not path_names(path, fd_paths):
         return None
-    # A relative `fd/3` is fd 3 from `/dev` and a file elsewhere: unknown.
-    return int(fd) if path.startswith("/") else -1
+    # A relative `fd/3` is fd 3 from `/dev` and a file elsewhere: keep both.
+    return (int(fd),) if path.startswith("/") else (int(fd), -1)
 
 
 def _last_stdin_redirect(redirects: "list[Node]") -> "Node | None":
@@ -258,10 +270,14 @@ def _last_stdin_redirect(redirects: "list[Node]") -> "Node | None":
                 table[int(digits)] = None  # `<&3-` moves: the source closes
         elif operator in {"<&-", ">&-"}:
             table[target] = None
-        elif operator == "<" and (path_fd := _stdin_path_source(redirect)) is not None:
+        elif operator == "<" and (sources := _stdin_path_sources(redirect)) is not None:
             # `< /dev/stdin` reopens what stdin already is, so the feed
             # survives; `< /dev/fd/3` copies fd 3. An unknown path keeps it.
-            table[target] = table.get(path_fd if path_fd >= 0 else target)
+            # With several candidates, a captured feed in any of them wins.
+            held = [table.get(fd if fd >= 0 else target) for fd in sources]
+            table[target] = next(
+                (n for n in held if n is not None and _feeds(n)), held[0]
+            )
         elif operator in {"<<<", "<<", "<<-", "<"}:
             table[target] = redirect
         else:  # `>`, `>>`, `<>`...: stdin (if it is fd 0) is no longer a capture
@@ -551,6 +567,11 @@ def _tab_stripped_heredoc_captures(redirect: "Node") -> bool:
     return False
 
 
+def _feeds(redirect: "Node") -> bool:
+    """Whether a here-string or heredoc carries captured stdin."""
+    return bool(_captured(redirect)) or _tab_stripped_heredoc_captures(redirect)
+
+
 def captured_into_shell_stdin(redirects: "list[Node]", words: list[str]) -> bool:
     """Whether a here-string or heredoc feeds piped, captured text to a command
     that runs its stdin as code.
@@ -566,7 +587,7 @@ def captured_into_shell_stdin(redirects: "list[Node]", words: list[str]) -> bool
     from ._credential_output import credential_output_reason
 
     feed = _last_stdin_redirect(redirects)
-    if feed is None or not (_captured(feed) or _tab_stripped_heredoc_captures(feed)):
+    if feed is None or not _feeds(feed):
         return False
     return (
         bool(words)
@@ -696,6 +717,57 @@ def _brace_choices(word: str, limit: int = 64) -> list[str]:
     return choices
 
 
+# Extglob groups (`@(stdin)`, `!(x)`, `+(std)`): each can match any text.
+_EXTGLOB = re.compile(r"[?*+@!]\([^()]*\)")
+
+
+def _bracket_end(glob: str, start: int) -> int | None:
+    """Index just past the bash bracket expression opening at ``start``, if closed."""
+    i = start + 1
+    if glob[i : i + 1] in {"!", "^"}:
+        i += 1
+    if glob[i : i + 1] == "]":
+        i += 1  # a leading `]` is a member, not the end
+    while i < len(glob):
+        if glob[i] == "[" and glob[i + 1 : i + 2] in {":", "=", "."}:
+            close = glob.find(glob[i + 1] + "]", i + 2)
+            if close != -1:  # `[:alpha:]` is one member
+                i = close + 2
+                continue
+        if glob[i] == "]":
+            return i + 1
+        i += 1
+    return None
+
+
+def _as_fnmatch(glob: str) -> str:
+    """Rewrite bash-only glob syntax so ``fnmatch`` matches at least as much.
+
+    fnmatch reads `[^x]` as the set {^, x} where bash negates it, and has no
+    POSIX classes (`[[:alpha:]]`) or extglob groups (`@(stdin)`). A bracket
+    with a class becomes `?`, an extglob group `*`.
+    """
+    while _EXTGLOB.search(glob):
+        glob = _EXTGLOB.sub("*", glob)
+    out: list[str] = []
+    i = 0
+    while i < len(glob):
+        end = _bracket_end(glob, i) if glob[i] == "[" else None
+        if end is None:
+            out.append(glob[i])
+            i += 1
+            continue
+        bracket = glob[i:end]
+        if re.search(r"\[[:=.]", bracket[1:-1]):
+            out.append("?")
+        elif bracket.startswith("[^"):
+            out.append("[!" + bracket[2:])
+        else:
+            out.append(bracket)
+        i = end
+    return "".join(out)
+
+
 def glob_may_name_path(word: str, paths: Iterable[str]) -> bool:
     """True when some brace choice of ``word``, globbed from `/`, can match a path.
 
@@ -705,8 +777,13 @@ def glob_may_name_path(word: str, paths: Iterable[str]) -> bool:
     """
     if _EXPANSION.fullmatch(word):
         return False  # a script named by a variable (`"$SCRIPT"`) stays allowed
-    choices = _brace_choices(_EXPANSION.sub("*", word))
-    return any(path_names(c, paths, fnmatch.fnmatchcase) for c in choices)
+    choices = [_as_fnmatch(c) for c in _brace_choices(_EXPANSION.sub("*", word))]
+    # nocaseglob (set by an earlier `shopt` in a persistent shell) ignores case.
+    return any(
+        path_names(c, paths, fnmatch.fnmatchcase)
+        or path_names(c.lower(), paths, fnmatch.fnmatchcase)
+        for c in choices
+    )
 
 
 def path_names(

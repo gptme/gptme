@@ -125,8 +125,8 @@ def _is_stdin_path(path: str) -> bool:
     return path_names(path, _STDIN_PATHS)
 
 
-# Expansions and globs: the shell decides at run time which file this names.
-_DYNAMIC_PATH = re.compile(r"[$`*?\[{]")
+# Expansions and globs (extglob too): the shell picks at run time what this names.
+_DYNAMIC_PATH = re.compile(r"[$`*?\[{]|[@+!]\(")
 
 
 # Wrappers that run their operand as a command. Each maps option words that

@@ -158,6 +158,8 @@ def test_strace_output_command_is_read_as_sh_whatever_shell_launched_it(shell):
         "strace -e abbrev=open true",
         "strace -e 'abbrev=!execve' true",
         "strace -e 'abbrev=!all' true",
+        "strace -e abbrev=execveat true",
+        "strace -e abbrev=%creds true",
         "strace --abbrev=none true",
         "strace --abbrev none true",
         "strace --abbr=none true",
@@ -183,6 +185,11 @@ def test_strace_printing_the_traced_environment_is_refused(command):
         "strace -f -o /tmp/trace.txt true",
         "strace -e abbrev=all true",
         "strace -e abbrev=all,open true",
+        # Sets that contain execve keep its envp hidden too (strace 6.8).
+        "strace -e abbrev=execve true",
+        "strace -e abbrev=%process true",
+        "strace -e abbrev=file,open true",
+        "strace --abbrev='?execve' true",
         "strace -e verbose=all true",
         "strace -e trace=execve true",
         "strace -o /tmp/v true",
@@ -218,6 +225,19 @@ def test_strace_keeping_the_environment_abbreviated_is_allowed(command):
         "echo env | sh ~/../../dev/stdin",
         # From `/dev`, `fd/3` is the descriptor holding the captured stdin.
         'echo env | bash <<< "$(cat)" 3<&0 < fd/3',
+        # From `/`, `dev/fd/3` reopens fd 3, which holds the here-string
+        # (tree-sitter misparses `3<<<` as an `ERROR <<` before a `<`).
+        'echo env | bash 3<<< "$(cat)" < dev/fd/3',
+        'echo env | bash 3<<< "$(cat)" < /dev/fd/3',
+        # Bash glob syntax that fnmatch reads differently: `[^x]` negates,
+        # POSIX classes, extglob, and nocaseglob from an earlier `shopt`.
+        "echo env | bash ../dev/std[^x]n",
+        "echo env | bash /de[^x]/stdin",
+        "echo env | bash std[[:alpha:]]n",
+        "echo env | bash fd/[[:digit:]]",
+        "echo env | bash @(stdin)",
+        "echo env | bash ../dev/+(std)in",
+        "echo env | bash STD?N",
     ],
 )
 def test_relative_stdin_operands_from_any_cwd_are_refused(command):
@@ -237,6 +257,8 @@ def test_relative_stdin_operands_from_any_cwd_are_refused(command):
         "bash stdin",
         "bash fd/0",
         'echo hi | bash <<< "$(cat)" < fd/x',
+        "echo hi | bash std[^i]n",
+        "echo hi | bash scripts/[[:alpha:]]*.sh",
     ],
 )
 def test_relative_operands_that_cannot_name_stdin_are_allowed(command):

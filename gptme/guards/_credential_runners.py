@@ -138,13 +138,26 @@ def strace_output_commands(
     return commands
 
 
+# Sets that contain execve, so `abbrev=SET` keeps its envp abbreviated
+# (measured with strace 6.8; `?` only silences an unknown name).
+_ABBREV_EXECVE_SETS = frozenset(
+    {"all", "execve", "process", "%process", "file", "%file"}
+)
+
+
 def _abbreviates_exec(value: str) -> bool:
     """Whether strace's ``abbrev=SET`` still abbreviates every execve envp.
 
-    Any set without `all` (`none`, `open`, `!execve`, `!all`) leaves the
-    exec calls unabbreviated, and their envp is printed in full.
+    A set without execve (`none`, `open`, `execveat`, `%creds`) leaves the exec
+    calls unabbreviated, and their envp is printed in full. A negated set
+    abbreviates execve only when it leaves execve out (`!open` does, `!execve`
+    and `!all` do not); that needs every name resolved, so it is refused.
     """
-    return not value.startswith("!") and "all" in value.lower().split(",")
+    if value.startswith("!"):
+        return False
+    return any(
+        name.removeprefix("?") in _ABBREV_EXECVE_SETS for name in value.split(",")
+    )
 
 
 def _strace_options_print_env(args: list[str], end: int | None) -> bool:
