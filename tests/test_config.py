@@ -24,6 +24,7 @@ from gptme.config import (
     load_user_config,
     setup_config_from_cli,
 )
+from gptme.config.project import get_project_config
 from gptme.config.user import (
     USER_CONFIG_SOURCE_ENV,
     USER_CONFIG_SOURCE_LOCAL,
@@ -4844,17 +4845,27 @@ def test_malformed_mcp_flag_helper_still_disables_a_null_flag(tmp_path, caplog):
     assert "must be true or false" in caplog.text
 
 
-def test_rejected_mcp_override_still_disables_the_server(tmp_path: Path) -> None:
-    """A wrong-typed field must not undo ``enabled = false`` beside it."""
-    main = tmp_path / "config.toml"
+@pytest.mark.parametrize("extra", ['type = "stdio"', "args = 1"])
+@pytest.mark.parametrize("layer", ["user", "project"])
+def test_rejected_mcp_override_still_disables_the_server(
+    tmp_path: Path, layer: str, extra: str
+) -> None:
+    """A key gptme rejects must not undo ``enabled = false`` beside it."""
+    stem = "config" if layer == "user" else "gptme"
+    main = tmp_path / f"{stem}.toml"
     main.write_text(
         '[mcp]\nenabled = true\n\n[[mcp.servers]]\nname = "a"\ncommand = "true"\n'
     )
-    main.with_name("config.local.toml").write_text(
-        '[[mcp.servers]]\nname = "a"\nenabled = false\nargs = 1\n'
+    main.with_name(f"{stem}.local.toml").write_text(
+        f'[[mcp.servers]]\nname = "a"\nenabled = false\n{extra}\n'
     )
 
-    (server,) = load_user_config(str(main)).mcp.servers
+    if layer == "user":
+        config = load_user_config(str(main))
+    else:
+        config = get_project_config(tmp_path, quiet=True)
 
+    assert config is not None and config.mcp is not None
+    (server,) = config.mcp.servers
     assert server.enabled is False
     assert server.args == []
