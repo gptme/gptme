@@ -89,13 +89,21 @@ def test_util_subcommand_help_still_works(locked_cwd: Path, args: list[str]):
     assert "Cannot access the current directory" not in result.output
 
 
-def test_main_forwarded_subcommand_help_still_works(locked_cwd: Path):
-    """``gptme chats --help`` forwards to gptme-util, which prints the help."""
-    from gptme.cli.main import main
+def test_main_forwarded_subcommand_help_still_works(
+    locked_cwd: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """``gptme chats --help`` is forwarded to gptme-util, which prints the help."""
+    import gptme.cli.main as cli_main
 
-    result = CliRunner().invoke(main, ["chats", "--help"])
-    # The child's output bypasses CliRunner; its exit code is the signal.
+    calls: list[list[str]] = []
+    monkeypatch.setattr(cli_main, "_same_env_executable", lambda name: name)
+    monkeypatch.setattr(
+        cli_main.subprocess, "call", lambda cmd, **kw: calls.append(cmd) or 0
+    )
+
+    result = CliRunner().invoke(cli_main.main, ["chats", "--help"])
     assert result.exit_code == 0, result.output
+    assert calls == [["gptme-util", "chats", "--help"]]
 
 
 def test_util_help_still_works(locked_cwd: Path):
