@@ -72,7 +72,7 @@ class GptmeClient {
 
   async createConversation(id: string, systemMsg?: string): Promise<void> {
     const body: Record<string, unknown> = {};
-    if (systemMsg) body.system = systemMsg;
+    if (systemMsg) body.config = { chat: { system_prompt: systemMsg } };
     const resp = await fetch(`${this.baseUrl}/api/v2/conversations/${id}`, {
       method: 'PUT',
       headers: this.headers(),

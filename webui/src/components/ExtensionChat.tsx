@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useEffect, useReducer, useRef } from 'react';
-import { Plus, RefreshCw } from 'lucide-react';
+import { Plus, RefreshCw, Settings, X } from 'lucide-react';
 import { displayNameFromId } from '@/utils/conversationId';
 import type { PendingToolCall } from '@/utils/extensionStreamEvents';
 
@@ -58,7 +58,6 @@ type PendingTool = PendingToolCall & {
 };
 
 type Action =
-  | { type: 'CONNECTED' }
   | { type: 'DISCONNECTED'; reason: string }
   | { type: 'ADD_MESSAGE'; msg: Message }
   | { type: 'LOAD_CONVERSATION'; convId: string; msgs: Message[] }
@@ -118,7 +117,12 @@ interface State {
 }
 
 const HISTORY_LIMIT = 20;
-const SYSTEM_PROMPT = 'You are a helpful assistant accessible via a browser extension. Be concise.';
+const SYSTEM_PROMPT =
+  'You are a helpful assistant accessible via a browser extension. Be concise. Replies are shown as plain text in a narrow side panel, without previews.';
+
+const OFFLINE = '● Server offline — run `gptme-server`';
+const NEEDS_TOKEN = '● Token needed — run `gptme-server token`, paste it in Settings';
+const RETRY_MS = 3000;
 
 function makeConvId(): string {
   return `gptme-ext-${Date.now()}`;
@@ -153,8 +157,6 @@ function mergePending(prev: PendingTool[], next: PendingToolCall[]): PendingTool
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
-    case 'CONNECTED':
-      return { ...state, online: true, status: '● Connected' };
     case 'DISCONNECTED':
       return { ...state, online: false, status: action.reason };
     case 'ADD_MESSAGE':
@@ -401,12 +403,30 @@ async function sendToBg(msg: Record<string, unknown>): Promise<Record<string, un
   return chrome.runtime.sendMessage(msg) as Promise<Record<string, unknown>>;
 }
 
+const SELECTION_HEADER = '[Page context]\nSelected text:\n';
+
+function withSelection(text: string, selection: string): string {
+  return `${SELECTION_HEADER}${selection.replace(/^/gm, '> ')}\n\n${text}`;
+}
+
+/** The question as it was typed, without the quote `withSelection` put before it. */
+function withoutSelection(content: string): string {
+  if (!content.startsWith(SELECTION_HEADER)) return content;
+  return content.slice(SELECTION_HEADER.length).replace(/^(?:>.*\n)+\n/, '');
+}
+
 function normalizeMessages(log: Message[] | undefined): Message[] {
-  return (log ?? [])
+  const all = log ?? [];
+  // What precedes the first turn is the prompt, not something anybody said.
+  const start = all.findIndex((msg) => msg.role !== 'system');
+  return (start < 0 ? [] : all.slice(start))
     .filter((msg) => !msg.hide)
     .map((msg) => ({
       role: msg.role,
-      content: typeof msg.content === 'string' ? msg.content : String(msg.content ?? ''),
+      content:
+        msg.role === 'user'
+          ? withoutSelection(String(msg.content ?? ''))
+          : String(msg.content ?? ''),
     }))
     .filter((msg) => msg.content.trim().length > 0);
 }
@@ -446,6 +466,10 @@ export default function ExtensionChat() {
   const convIdRef = useRef('');
   // Bumped by every live event and send, so a slow log reload can tell the panel moved on.
   const epochRef = useRef(0);
+
+  // Bumped by every connect, so an older one still waiting for the server gives up.
+  const connectRunRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const refreshHistory = useCallback(async () => {
     dispatch({ type: 'HISTORY_LOADING' });
@@ -667,69 +691,95 @@ export default function ExtensionChat() {
   useEffect(() => {
     function handler(msg: Record<string, unknown>) {
       if (msg.type === 'SELECTION_UPDATE') {
-        dispatch({ type: 'SET_SELECTION', text: msg.selection as string | null });
+        dispatch({ type: 'SET_SELECTION', text: (msg.selection as string) || null });
       }
     }
     chrome.runtime.onMessage.addListener(handler);
     return () => chrome.runtime.onMessage.removeListener(handler);
   }, []);
 
-  // Connect on mount
-  useEffect(() => {
-    (async () => {
-      try {
-        const pingResp = await sendToBg({ type: 'PING' });
-        if (!pingResp.ok) {
-          dispatch({ type: 'DISCONNECTED', reason: '● Server offline — run `gptme server`' });
-          return;
-        }
+  // Connect, and keep trying while no server answers: the user may start it, or
+  // correct the settings, with the panel open.
+  const connect = useCallback(async () => {
+    const run = ++connectRunRef.current;
+    const stale = () => run !== connectRunRef.current;
+    clearTimeout(retryTimerRef.current);
+    try {
+      const pingResp = await sendToBg({ type: 'PING' });
+      if (stale()) return;
+      if (!pingResp.ok) {
+        dispatch({ type: 'DISCONNECTED', reason: OFFLINE });
+        retryTimerRef.current = setTimeout(() => void connect(), RETRY_MS);
+        return;
+      }
 
-        await refreshHistory();
+      await refreshHistory();
 
-        // Load initial selection inside the IIFE so it's guaranteed to run before
-        // any user interaction that reads state.selection.
-        const selData = await sendToBg({ type: 'GET_SELECTION' });
-        if (selData.lastSelection) {
-          dispatch({ type: 'SET_SELECTION', text: selData.lastSelection as string });
-        }
+      // Load initial selection before connecting so it's guaranteed to run before
+      // any user interaction that reads state.selection.
+      const selData = await sendToBg({ type: 'GET_SELECTION' });
+      if (stale()) return;
+      if (selData.lastSelection) {
+        dispatch({ type: 'SET_SELECTION', text: selData.lastSelection as string });
+      }
 
-        const savedConvId =
-          typeof selData.lastConversationId === 'string' ? selData.lastConversationId : null;
-        if (savedConvId) {
-          const loadResp = await sendToBg({ type: 'LOAD_CONV', convId: savedConvId });
-          if (loadResp.ok && loadResp.conversation) {
-            const conversation = loadResp.conversation as ConversationResponse;
-            dispatch({
-              type: 'LOAD_CONVERSATION',
-              convId: conversation.id || savedConvId,
-              msgs: normalizeMessages(conversation.log),
-            });
-            openStream(conversation.id || savedConvId, { type: 'ATTACH' });
-            return;
-          }
-        }
-
-        const createResp = await sendToBg({
-          type: 'CREATE_CONV',
-          convId: state.convId,
-          systemMsg: SYSTEM_PROMPT,
-        });
-        if (!createResp.ok) {
+      const savedConvId =
+        typeof selData.lastConversationId === 'string' ? selData.lastConversationId : null;
+      if (savedConvId) {
+        const loadResp = await sendToBg({ type: 'LOAD_CONV', convId: savedConvId });
+        if (stale()) return;
+        if (loadResp.ok && loadResp.conversation) {
+          const conversation = loadResp.conversation as ConversationResponse;
           dispatch({
-            type: 'DISCONNECTED',
-            reason: `● Server error — ${String(createResp.error ?? 'failed')}`,
+            type: 'LOAD_CONVERSATION',
+            convId: conversation.id || savedConvId,
+            msgs: normalizeMessages(conversation.log),
           });
+          openStream(conversation.id || savedConvId, { type: 'ATTACH' });
           return;
         }
-        dispatch({ type: 'CONNECTED' });
-      } catch (e) {
+      }
+
+      const convId = makeConvId();
+      const createResp = await sendToBg({
+        type: 'CREATE_CONV',
+        convId,
+        systemMsg: SYSTEM_PROMPT,
+      });
+      if (stale()) return;
+      if (!createResp.ok) {
+        const error = String(createResp.error ?? 'failed');
         dispatch({
           type: 'DISCONNECTED',
-          reason: e instanceof Error ? e.message : '● Server offline — run `gptme server`',
+          reason: error.endsWith(': 401') ? NEEDS_TOKEN : `● Server error — ${error}`,
         });
+        return;
       }
-    })();
-  }, [refreshHistory, openStream]); // eslint-disable-line react-hooks/exhaustive-deps
+      dropStream();
+      dispatch({ type: 'RESET_CONVERSATION', convId });
+    } catch (e) {
+      if (stale()) return;
+      dispatch({ type: 'DISCONNECTED', reason: e instanceof Error ? e.message : OFFLINE });
+    }
+  }, [refreshHistory, openStream, dropStream]);
+
+  useEffect(() => {
+    void connect();
+    let settle: ReturnType<typeof setTimeout>;
+    // Saving the settings writes the address and the token one after the other.
+    function onSettings(changes: Record<string, unknown>) {
+      if (!('serverUrl' in changes || 'apiKey' in changes)) return;
+      clearTimeout(settle);
+      settle = setTimeout(() => void connect(), 200);
+    }
+    chrome.storage.onChanged.addListener(onSettings);
+    return () => {
+      chrome.storage.onChanged.removeListener(onSettings);
+      clearTimeout(settle);
+      clearTimeout(retryTimerRef.current);
+      connectRunRef.current += 1;
+    };
+  }, [connect]);
 
   const loadConversation = useCallback(
     async (convId: string) => {
@@ -857,6 +907,12 @@ export default function ExtensionChat() {
     [openStream, state.convId]
   );
 
+  // Through the worker, which also keeps it for a panel opened later.
+  const clearSelection = useCallback(() => {
+    dispatch({ type: 'SET_SELECTION', text: null });
+    sendToBg({ type: 'SELECTION', selection: '' }).catch(() => {});
+  }, []);
+
   const send = useCallback(() => {
     const input = inputRef.current;
     if (!input || !state.online || busy || state.ownershipLost || pendingRef.current) return;
@@ -872,13 +928,23 @@ export default function ExtensionChat() {
     input.value = '';
     let content = text;
     if (state.selection) {
-      content = `[Page context]\nSelected text:\n> ${state.selection}\n\n${text}`;
+      content = withSelection(text, state.selection);
+      // The conversation has it now; the next question may be about something else.
+      clearSelection();
     }
     dispatch({ type: 'ADD_MESSAGE', msg: { role: 'user', content: text } });
     dispatch({ type: 'STREAM_START' });
 
     openStream(state.convId, { type: 'SEND_AND_STEP', content });
-  }, [openStream, state.online, busy, state.ownershipLost, state.selection, state.convId]);
+  }, [
+    openStream,
+    clearSelection,
+    state.online,
+    busy,
+    state.ownershipLost,
+    state.selection,
+    state.convId,
+  ]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -899,7 +965,7 @@ export default function ExtensionChat() {
       {/* Status bar */}
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-xs">
         <span
-          className={state.online ? 'text-green-700 dark:text-green-400' : 'text-muted-foreground'}
+          className={`min-w-0 ${state.online ? 'text-green-700 dark:text-green-400' : 'text-muted-foreground'}`}
         >
           {state.status}
         </span>
@@ -911,7 +977,7 @@ export default function ExtensionChat() {
             onChange={(e) => {
               if (e.target.value) void loadConversation(e.target.value);
             }}
-            className="h-7 max-w-[165px] truncate rounded-md border border-input bg-background px-2 text-xs text-foreground disabled:opacity-50"
+            className="h-7 min-w-0 max-w-[165px] truncate rounded-md border border-input bg-background px-2 text-xs text-foreground disabled:opacity-50"
           >
             <option value="">{state.historyLoading ? 'Loading history' : 'History'}</option>
             {state.history.map((conv) => (
@@ -933,7 +999,7 @@ export default function ExtensionChat() {
           <button
             onClick={() => void refreshHistory()}
             disabled={!state.online || state.stream.generating || state.historyLoading}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
             title="Refresh history"
             aria-label="Refresh history"
           >
@@ -942,23 +1008,41 @@ export default function ExtensionChat() {
           <button
             onClick={() => void newConversation()}
             disabled={!state.online || state.stream.generating}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
             title="New conversation"
             aria-label="New conversation"
           >
             <Plus className="h-4 w-4" />
           </button>
+          <button
+            onClick={() => chrome.runtime.openOptionsPage()}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            title="Settings"
+            aria-label="Settings"
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
-      {(state.selection || state.historyError) && (
+      {(state.selection || (state.online && state.historyError)) && (
         <div className="shrink-0 border-b border-border px-3 py-1 text-xs text-muted-foreground">
           {state.selection && (
-            <span className="block truncate" title={state.selection}>
-              Selection: {state.selection.slice(0, 80)}
-              {state.selection.length > 80 ? '…' : ''}
-            </span>
+            <div className="flex items-center gap-1">
+              <span className="min-w-0 flex-1 truncate" title={state.selection}>
+                Selection: {state.selection.slice(0, 80)}
+                {state.selection.length > 80 ? '…' : ''}
+              </span>
+              <button
+                onClick={clearSelection}
+                className="shrink-0 rounded p-0.5 hover:bg-muted hover:text-foreground"
+                title="Ask without the selection"
+                aria-label="Ask without the selection"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
           )}
-          {state.historyError && (
+          {state.online && state.historyError && (
             <span className="block truncate text-destructive" title={state.historyError}>
               History unavailable: {state.historyError}
             </span>
@@ -970,7 +1054,7 @@ export default function ExtensionChat() {
       <div className="flex-1 space-y-3 overflow-y-auto p-3">
         {state.msgs.length === 0 && !state.stream.generating && (
           <p className="mt-8 text-center text-sm text-muted-foreground">
-            Ask gptme about anything on this page
+            Select text on a page to ask gptme about it, or just ask
           </p>
         )}
         {state.msgs.map((msg, i) => (
