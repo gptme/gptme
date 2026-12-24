@@ -33,7 +33,13 @@ from ..executor import prepare_execution_environment
 from ..hooks import HookType, get_hooks, trigger_hook
 from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
-from ..llm.recovery import describe_connection_failure
+from ..llm.recovery import (
+    RetryNotice,
+    describe_connection_failure,
+    describe_failed_attempt,
+    generation_gate,
+    recovery_notifications,
+)
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
 from ..prompt_queue import (
@@ -2555,14 +2561,35 @@ def step(
 
             return msg
 
-        msg = recover_reply(
-            manager,
-            msgs,
-            model_meta.full,
-            generate,
-            lambda messages: prepare_messages(messages, logdir=manager.logdir),
-            retry_guard=overflow_guard,
-        )
+        def notify_retry(notice: RetryNotice) -> None:
+            # Without this the client only sees a spinner while attempts fail.
+            if retry_allowed():
+                SessionManager.add_event(
+                    conversation_id,
+                    {
+                        "type": "generation_retry",
+                        "attempt": notice.attempt,
+                        "max_attempts": notice.max_attempts,
+                        "delay": notice.delay,
+                        "reason": describe_failed_attempt(notice.error)
+                        or type(notice.error).__name__,
+                    },
+                )
+
+        def stop_retrying() -> None:
+            if not retry_allowed():
+                raise InterruptedError("Step no longer owns generation")
+
+        # The gate ends a retry backoff on Stop, before another paid request.
+        with recovery_notifications(notify_retry), generation_gate(stop_retrying):
+            msg = recover_reply(
+                manager,
+                msgs,
+                model_meta.full,
+                generate,
+                lambda messages: prepare_messages(messages, logdir=manager.logdir),
+                retry_guard=overflow_guard,
+            )
 
         # A successful retry can race an interrupt or replacement step: the last
         # overflow_guard check finished before this point, so re-verify ownership

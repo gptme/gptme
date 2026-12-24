@@ -353,6 +353,17 @@ def recovery_notifications(callback: Callable[[RetryNotice], None]) -> Iterator[
         _notification.reset(token)
 
 
+def notify_retry(
+    attempt: int, max_attempts: int, error: Exception, delay: float
+) -> None:
+    """Tell the bound consumer that an adapter's own retry loop will try again.
+
+    Adapter loops only retry before any output, so nothing is discarded.
+    """
+    if callback := _notification.get():
+        callback(RetryNotice(attempt, max_attempts, error, delay, False))
+
+
 def _transient_openai_stream_error(error: BaseException) -> bool:
     """Classify plain APIError from HTTP-200 SSE, not an HTTP status error.
 
