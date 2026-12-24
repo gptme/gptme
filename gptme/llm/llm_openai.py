@@ -81,6 +81,7 @@ from .retry_policy import (
     SDK_MAX_RETRIES,
     get_max_retries,
     is_quota_exhausted,
+    outlasts_retries,
     retry_delay_for_error,
 )
 from .utils import (
@@ -1243,7 +1244,11 @@ def _handle_openai_transient_error(
             should_retry = True
 
     # Re-raise if not transient or max retries reached
-    if not should_retry or attempt == max_retries - 1:
+    if (
+        not should_retry
+        or attempt == max_retries - 1
+        or outlasts_retries(e, max_retries - 1 - attempt)
+    ):
         raise e
 
     delay = retry_delay_for_error(e, attempt, base_delay)
