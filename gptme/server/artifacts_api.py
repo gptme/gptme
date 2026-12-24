@@ -11,10 +11,13 @@ render artifacts and choose a preview renderer from typed data instead of
 filename heuristics.
 """
 
+import errno
 import hashlib
 import logging
 import mimetypes
+import os
 import re
+import stat
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -211,6 +214,57 @@ def _provenance_index(manager: LogManager, filename: str) -> int | None:
     return None
 
 
+def _resolve_or_none(path: Path) -> Path | None:
+    """Resolve ``path``; ``None`` if it cannot be resolved (loop, unreadable, ...)."""
+    try:
+        return resolve_path(path)
+    except (OSError, ValueError):
+        return None
+
+
+def _within(path: Path, root: Path | None) -> bool:
+    return root is not None and path.is_relative_to(root)
+
+
+def _contained_file_stat(
+    candidate: Path, roots: tuple[Path | None, ...]
+) -> os.stat_result | None:
+    """``stat`` of ``candidate`` only if it is a regular file inside one of ``roots``.
+
+    ``roots`` are resolved roots; ``None`` entries (unresolvable roots) never
+    match. Symlinks are followed, so a link whose target escapes every root is
+    rejected, as are non-regular files (FIFOs, sockets, devices, directories).
+    """
+    resolved = _resolve_or_none(candidate)
+    if resolved is None or not any(_within(resolved, root) for root in roots):
+        return None
+    try:
+        st = resolved.stat()
+    except (OSError, ValueError):
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+
+def _manager_workspace(manager: LogManager) -> Path | None:
+    """Resolved workspace, or ``None`` if it cannot be resolved (e.g. symlink loop)."""
+    try:
+        return manager.workspace
+    except (OSError, RuntimeError):
+        # Path.resolve() raises RuntimeError for a symlink loop before Python 3.13.
+        return None
+
+
+def _is_valid_path_string(value: object) -> bool:
+    """True for a non-empty ``str`` that can be used as a filesystem path."""
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return "\x00" not in value
+
+
 # Valid artifact kinds, derived from the ArtifactKind literal so a tool-supplied
 # ``kind`` override is validated rather than trusted blindly.
 _ARTIFACT_KINDS: frozenset[str] = frozenset(get_args(ArtifactKind))
@@ -225,6 +279,7 @@ def _artifact_from_descriptor(
     desc_index: int,
     logdir: Path,
     default_created_at: str,
+    workspace: Path | None = None,
 ) -> Artifact | None:
     """Build an :class:`Artifact` from a tool-emitted descriptor.
 
@@ -241,6 +296,23 @@ def _artifact_from_descriptor(
 
     path = desc.get("path")
     url = desc.get("url")
+    # Malformed field types must not break the whole list (see docstring).
+    if path is not None and not _is_valid_path_string(path):
+        return None
+    if url is not None and not isinstance(url, str):
+        return None
+    title_raw = desc.get("title")
+    if title_raw is not None and not isinstance(title_raw, str):
+        return None
+    mime_raw = desc.get("mime_type")
+    if mime_raw is not None and not isinstance(mime_raw, str):
+        return None
+    kind_raw_in = desc.get("kind")
+    if kind_raw_in is not None and not isinstance(kind_raw_in, str):
+        return None
+    tool_raw = desc.get("tool")
+    if tool_raw is not None and not isinstance(tool_raw, str):
+        return None
 
     # Stable id key per source type. Attachment/workspace ids hash the path so a
     # tool-declared attachment dedups against the attachment-scan artifact.
@@ -273,15 +345,25 @@ def _artifact_from_descriptor(
     size: int | None = None
     created_at = default_created_at
     if source_type in ("attachment", "workspace") and path:
-        candidate = logdir / path if source_type == "attachment" else Path(path)
-        try:
-            stat = candidate.stat()
-            size = stat.st_size
+        # Only stat regular files inside the conversation's logdir or workspace:
+        # descriptor paths are data, and an absolute path, `..`, or a symlink
+        # must not leak the size/mtime of files elsewhere on the server. Tools
+        # legitimately declare absolute paths inside the workspace (plots) and
+        # logdir (kernel images), which stay allowed.
+        logdir_root = _resolve_or_none(logdir)
+        roots = (logdir_root, workspace)
+        if source_type == "attachment":
+            candidate = logdir / path
+        elif Path(path).is_absolute() or workspace is None:
+            candidate = Path(path)
+        else:
+            candidate = workspace / path
+        file_stat = _contained_file_stat(candidate, roots)
+        if file_stat is not None:
+            size = file_stat.st_size
             created_at = datetime.fromtimestamp(
-                stat.st_mtime, tz=timezone.utc
+                file_stat.st_mtime, tz=timezone.utc
             ).isoformat()
-        except OSError:
-            pass
 
     actions = [
         ArtifactAction(type="download", panel=None, artifact_id=None),
@@ -310,6 +392,7 @@ def _artifacts_from_messages(
 ) -> list[Artifact]:
     """Collect artifacts declared in message metadata (``metadata.artifacts``)."""
     out: list[Artifact] = []
+    workspace = _manager_workspace(manager)
     for idx, msg in enumerate(manager.log):
         meta: Any = msg.metadata or {}
         descriptors = meta.get("artifacts")
@@ -321,7 +404,7 @@ def _artifacts_from_messages(
         default_created = ts.isoformat()
         for desc_idx, desc in enumerate(descriptors):
             art = _artifact_from_descriptor(
-                desc, idx, desc_idx, manager.logdir, default_created
+                desc, idx, desc_idx, manager.logdir, default_created, workspace
             )
             if art is not None:
                 if target_id is None or art.id == target_id:
@@ -537,7 +620,10 @@ def _artifacts_from_tool_writes(
     once, marked as created. Modified files carry a unified ``diff`` when one can
     be derived from the edit.
     """
-    workspace = manager.workspace
+    workspace = _manager_workspace(manager)
+    if workspace is None:
+        # Unresolvable workspace (e.g. a symlink loop): no workspace artifacts.
+        return []
     # relpath -> {tool, created, message_index, created_at, diff}
     by_path: dict[str, dict[str, Any]] = {}
     for idx, msg in enumerate(manager.log):
@@ -578,10 +664,17 @@ def _artifacts_from_tool_writes(
         mime_type, _ = mimetypes.guess_type(relpath)
         kind = classify_kind(Path(relpath), mime_type)
         size: int | None = None
+        target = workspace / relpath
         try:
-            size = (workspace / relpath).stat().st_size
-        except OSError:
-            pass
+            target_stat: os.stat_result | None = target.stat()
+        except (OSError, ValueError):
+            target_stat = None
+        if target_stat is not None:
+            if not stat.S_ISREG(target_stat.st_mode):
+                # Existing non-regular file (FIFO, socket, device, directory):
+                # not a downloadable artifact.
+                continue
+            size = target_stat.st_size
         out.append(
             Artifact(
                 id=artifact_id,
@@ -630,55 +723,76 @@ def derive_artifacts(
     by_id: dict[str, Artifact] = {}
 
     attachments_dir = manager.logdir / "attachments"
-    if attachments_dir.is_dir():
-        for item in sorted(attachments_dir.iterdir(), key=lambda p: p.name.lower()):
-            if not item.is_file() or item.name.startswith("."):
+    logdir_root = _resolve_or_none(manager.logdir)
+    attachments_root = _resolve_or_none(attachments_dir)
+    # `<logdir>/attachments` itself may be a symlink; only scan it when it
+    # resolves to a directory inside the conversation logdir.
+    scan_attachments = (
+        logdir_root is not None
+        and attachments_root is not None
+        and _within(attachments_root, logdir_root)
+        and attachments_root.is_dir()
+    )
+    entries: list[Path] = []
+    if scan_attachments:
+        try:
+            entries = sorted(attachments_dir.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            entries = []
+    for item in entries:
+        if item.name.startswith("."):
+            continue
+        try:
+            if not item.is_file():
                 continue
+        except OSError:
+            continue
+        # Skip symlinks whose target escapes `attachments/` (they would
+        # expose the name/size/mtime of files elsewhere) and anything that
+        # is not a regular file.
+        item_stat = _contained_file_stat(item, (attachments_root,))
+        if item_stat is None:
+            continue
 
-            rel_path = f"attachments/{item.name}"
-            artifact_id = _artifact_id(rel_path)
+        rel_path = f"attachments/{item.name}"
+        artifact_id = _artifact_id(rel_path)
 
-            # Skip non-target files early to avoid the provenance scan.
-            if target_id is not None and artifact_id != target_id:
-                continue
+        # Skip non-target files early to avoid the provenance scan.
+        if target_id is not None and artifact_id != target_id:
+            continue
 
-            mime_type, _ = mimetypes.guess_type(item.name)
-            kind = classify_kind(item, mime_type)
+        mime_type, _ = mimetypes.guess_type(item.name)
+        kind = classify_kind(item, mime_type)
 
-            try:
-                stat = item.stat()
-                size: int | None = stat.st_size
-                # st_mtime is the last-modification time; used as a creation-time
-                # proxy because st_birthtime is only available on macOS/BSD.
-                created_at = datetime.fromtimestamp(
-                    stat.st_mtime, tz=timezone.utc
-                ).isoformat()
-            except OSError:
-                # File disappeared between iterdir() and stat() — skip it.
-                continue
+        size: int | None = item_stat.st_size
+        # st_mtime is the last-modification time; used as a creation-time
+        # proxy because st_birthtime is only available on macOS/BSD.
+        created_at = datetime.fromtimestamp(
+            item_stat.st_mtime, tz=timezone.utc
+        ).isoformat()
 
-            actions = [
-                ArtifactAction(type="download", panel=None, artifact_id=None),
-                ArtifactAction(type="open_workspace", panel=None, artifact_id=None),
-                ArtifactAction(
-                    type="open_panel", panel="artifacts", artifact_id=artifact_id
-                ),
-            ]
-            by_id[artifact_id] = Artifact(
-                id=artifact_id,
-                kind=kind,
-                title=item.name,
-                source=ArtifactSource(type="attachment", path=rel_path, url=None),
-                created_at=created_at,
-                size=size,
-                mime_type=mime_type,
-                provenance=ArtifactProvenance(
-                    message_index=_provenance_index(manager, item.name), tool=None
-                ),
-                preview=ArtifactPreview(type=_PREVIEW_FOR_KIND.get(kind, "none")),
-                actions=actions,
-                diff=None,  # uploaded/attachment files have no conversation diff
-            )
+        actions = [
+            ArtifactAction(type="download", panel=None, artifact_id=None),
+            ArtifactAction(type="open_workspace", panel=None, artifact_id=None),
+            ArtifactAction(
+                type="open_panel", panel="artifacts", artifact_id=artifact_id
+            ),
+        ]
+        by_id[artifact_id] = Artifact(
+            id=artifact_id,
+            kind=kind,
+            title=item.name,
+            source=ArtifactSource(type="attachment", path=rel_path, url=None),
+            created_at=created_at,
+            size=size,
+            mime_type=mime_type,
+            provenance=ArtifactProvenance(
+                message_index=_provenance_index(manager, item.name), tool=None
+            ),
+            preview=ArtifactPreview(type=_PREVIEW_FOR_KIND.get(kind, "none")),
+            actions=actions,
+            diff=None,  # uploaded/attachment files have no conversation diff
+        )
 
     # Phase 3: workspace files created/modified by file-writing tool uses.
     # setdefault so an attachment with the same id (none, ids are namespaced)
@@ -717,6 +831,15 @@ def list_artifacts(conversation_id: str):
             manager = LogManager.load(conversation_id, lock=False)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
+        except (OSError, RuntimeError) as e:
+            # A conversation directory that is a symlink loop cannot be loaded
+            # (RuntimeError from Path.resolve() before Python 3.13, OSError
+            # afterwards); treat it like a missing conversation.
+            if isinstance(e, RuntimeError) and "symlink loop" not in str(e).lower():
+                raise
+            if isinstance(e, OSError) and e.errno != errno.ELOOP:
+                raise
+            return flask.jsonify({"error": "Conversation not found"}), 404
 
         artifacts = derive_artifacts(manager)
         return flask.jsonify({"artifacts": [a.model_dump() for a in artifacts]})
@@ -745,6 +868,15 @@ def get_artifact(conversation_id: str, artifact_id: str):
         try:
             manager = LogManager.load(conversation_id, lock=False)
         except FileNotFoundError:
+            return flask.jsonify({"error": "Conversation not found"}), 404
+        except (OSError, RuntimeError) as e:
+            # A conversation directory that is a symlink loop cannot be loaded
+            # (RuntimeError from Path.resolve() before Python 3.13, OSError
+            # afterwards); treat it like a missing conversation.
+            if isinstance(e, RuntimeError) and "symlink loop" not in str(e).lower():
+                raise
+            if isinstance(e, OSError) and e.errno != errno.ELOOP:
+                raise
             return flask.jsonify({"error": "Conversation not found"}), 404
 
         artifacts = derive_artifacts(manager, target_id=artifact_id)
