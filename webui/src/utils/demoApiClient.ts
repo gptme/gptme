@@ -320,6 +320,7 @@ export function createDemoApiClient(baseUrl: string = DEMO_BASE_URL): IApiClient
     closeEventStream: (conversationId) => {
       eventCallbacks.delete(conversationId);
     },
+    pauseEventStream: () => {},
     interruptGeneration: async () => {},
     steerConversation: async () => {},
 

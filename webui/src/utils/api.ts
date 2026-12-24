@@ -1951,6 +1951,15 @@ export class ApiClient {
     };
   }
 
+  /** Close the stream of a hidden page until it is shown again, then replay what it missed. */
+  pauseEventStream(conversationId: string): void {
+    if (!this.eventCallbacks.has(conversationId)) return;
+    window.clearTimeout(this.deadStreamRetries.get(conversationId)?.timer);
+    this.teardownEventStream(conversationId);
+    this.deadStreamRetries.set(conversationId, { attempt: 1 });
+    this.installWakeListeners();
+  }
+
   /** The app no longer wants events for this conversation. */
   closeEventStream(conversationId: string): void {
     this.eventCallbacks.delete(conversationId);

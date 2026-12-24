@@ -9,7 +9,8 @@ import {
 import { makeRoomForStream, showOnScreen } from '../backgroundStreams';
 
 const closeEventStream = jest.fn();
-const client = { closeEventStream };
+const pauseEventStream = jest.fn();
+const client = { closeEventStream, pauseEventStream };
 const leave: (() => void)[] = [];
 
 function show(id: string) {
@@ -26,6 +27,7 @@ describe('backgroundStreams', () => {
     jest.useFakeTimers();
     conversations$.set(new Map());
     closeEventStream.mockClear();
+    pauseEventStream.mockClear();
   });
 
   afterEach(async () => {
@@ -142,6 +144,38 @@ describe('backgroundStreams', () => {
       expect(connected('c')).toBe(true);
     } finally {
       Reflect.deleteProperty(navigator, 'locks');
+    }
+  });
+
+  it('pauses the idle chat of a hidden tab, and starts over when the tab is shown', async () => {
+    let hidden = true;
+    const spy = jest.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    const toggle = (value: boolean) => {
+      hidden = value;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    try {
+      show('a');
+      setGenerating('a', true);
+      toggle(true);
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(pauseEventStream).not.toHaveBeenCalled();
+
+      setGenerating('a', false);
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(pauseEventStream.mock.calls).toEqual([['a']]);
+      expect(jest.getTimerCount()).toBe(0);
+
+      toggle(false);
+      await jest.advanceTimersByTimeAsync(60_000);
+      toggle(true);
+      await jest.advanceTimersByTimeAsync(1_500);
+      expect(pauseEventStream).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(pauseEventStream).toHaveBeenCalledTimes(2);
+      expect(closeEventStream).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
     }
   });
 

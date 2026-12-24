@@ -8,7 +8,8 @@ import type { ApiClient } from '@/utils/api';
  * its tabs, and every stream holds one. A chat on screen keeps its stream. One in
  * the background keeps it too, so that it can chime and notify, also when a job it
  * started wakes it later. Only when the tabs together hold too many streams do idle
- * background chats give theirs up. Reopening a chat catches up on what it missed.
+ * chats give theirs up: those in the background, then the ones a hidden tab shows.
+ * Reopening the chat or the tab catches up on what was missed.
  */
 
 /** Upper limit for one tab. */
@@ -20,12 +21,19 @@ const CHECK_MS = 1000;
 const IDLE_CHECKS = 3;
 const LOCK_NAME = 'gptme-event-stream';
 
-type StreamClient = Pick<ApiClient, 'closeEventStream'>;
+type StreamClient = Pick<ApiClient, 'closeEventStream' | 'pauseEventStream'>;
 
-/** Panes showing a chat: the split view can show one twice. */
-const panes = new Map<string, number>();
-/** Chats that left the screen, oldest first. */
-const background = new Map<string, { client: StreamClient; idleChecks: number }>();
+interface Chat {
+  client: StreamClient;
+  /** Panes showing it: the split view can show one chat twice. 0 = in the background. */
+  panes: number;
+  idleChecks: number;
+  /** Gave up its stream because the tab is hidden; resumes when it is shown. */
+  paused: boolean;
+}
+
+/** Chats that may hold a stream. Those in the background are ordered oldest first. */
+const chats = new Map<string, Chat>();
 /** One held lock per stream: how tabs count each other's, also after a crash. */
 const slots = new Map<string, () => void>();
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -64,47 +72,83 @@ function isBusy(id: string): boolean {
   );
 }
 
-function closeStream(id: string) {
-  background.get(id)?.client.closeEventStream(id);
-  background.delete(id);
+function freeSlot(id: string) {
   slots.get(id)?.();
   slots.delete(id);
+}
+
+function closeStream(id: string) {
+  chats.get(id)?.client.closeEventStream(id);
+  chats.delete(id);
+  freeSlot(id);
   if (conversations$.get(id)?.peek()) setConnected(id, false);
 }
 
-async function checkBackground() {
-  for (const [id, entry] of background) {
-    entry.idleChecks = isBusy(id) ? 0 : entry.idleChecks + 1;
+function pauseStream(id: string, chat: Chat) {
+  chat.paused = true;
+  chat.client.pauseEventStream(id);
+  freeSlot(id);
+}
+
+/** Chats nobody is looking at that still hold a stream, those in the background first. */
+function unseenChats(): [string, Chat][] {
+  const all = [...chats];
+  return [
+    ...all.filter(([, chat]) => chat.panes === 0),
+    ...(document.hidden ? all.filter(([, chat]) => chat.panes > 0 && !chat.paused) : []),
+  ];
+}
+
+async function checkStreams() {
+  for (const [id, chat] of unseenChats()) {
+    chat.idleChecks = isBusy(id) ? 0 : chat.idleChecks + 1;
   }
-  const oldestIdle = () =>
-    [...background].find(([, entry]) => entry.idleChecks >= IDLE_CHECKS)?.[0];
-  if (oldestIdle() !== undefined && (await isCrowded())) {
+  const nextIdle = () => unseenChats().find(([, chat]) => chat.idleChecks >= IDLE_CHECKS);
+  if (nextIdle() && (await isCrowded())) {
     // One at a time: other tabs are making room as well. Looked up again, since
     // the chat may have come back on screen meanwhile.
-    const id = oldestIdle();
-    if (id !== undefined && !isBusy(id)) closeStream(id);
+    const [id, chat] = nextIdle() ?? [];
+    if (id && chat && !isBusy(id)) {
+      if (chat.panes === 0) closeStream(id);
+      else pauseStream(id, chat);
+    }
   }
   timer = undefined;
   scheduleCheck();
 }
 
 function scheduleCheck() {
-  if (background.size > 0) timer ??= setTimeout(() => void checkBackground(), CHECK_MS);
+  if (unseenChats().length > 0) timer ??= setTimeout(() => void checkStreams(), CHECK_MS);
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    for (const [id, chat] of chats) {
+      // The client reopens a paused stream itself when the page is shown.
+      if (chat.paused) holdSlot(id);
+      chat.paused = false;
+      chat.idleChecks = 0;
+    }
+  }
+  scheduleCheck();
+});
 
 /** Mark a chat as shown by one pane. Returns the function that takes the mark away. */
 export function showOnScreen(id: string, client: StreamClient): () => void {
-  panes.set(id, (panes.get(id) ?? 0) + 1);
-  background.delete(id);
-  holdSlot(id);
+  const chat = chats.get(id) ?? { client, panes: 0, idleChecks: 0, paused: false };
+  chat.client = client;
+  chat.panes += 1;
+  chat.idleChecks = 0;
+  chats.set(id, chat);
+  if (!chat.paused) holdSlot(id);
+  scheduleCheck();
   return () => {
-    const left = (panes.get(id) ?? 1) - 1;
-    if (left > 0) {
-      panes.set(id, left);
-      return;
-    }
-    panes.delete(id);
-    background.set(id, { client, idleChecks: 0 });
+    chat.panes -= 1;
+    if (chat.panes > 0) return;
+    chat.idleChecks = 0;
+    // Back in as the newest
+    chats.delete(id);
+    chats.set(id, chat);
     scheduleCheck();
   };
 }
@@ -113,5 +157,7 @@ export function showOnScreen(id: string, client: StreamClient): () => void {
 export function makeRoomForStream() {
   const connected = [...conversations$.peek().values()].filter((c) => c.isConnected).length;
   const excess = connected - MAX_CONNECTED + 1;
-  if (excess > 0) [...background.keys()].slice(0, excess).forEach(closeStream);
+  if (excess <= 0) return;
+  const background = [...chats].filter(([, chat]) => chat.panes === 0);
+  background.slice(0, excess).forEach(([id]) => closeStream(id));
 }
