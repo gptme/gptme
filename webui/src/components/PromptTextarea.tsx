@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useLayoutEffect, useRef } from 'react';
 import { Textarea } from '@/components/ui/textarea';
+import { isImeKey } from '@/utils/ime';
 
 export interface PromptTextareaProps {
   value: string;
@@ -78,9 +79,7 @@ export const PromptTextarea = forwardRef<HTMLTextAreaElement, PromptTextareaProp
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       // Let the IME handle candidate selection before file autocomplete or submit.
-      // WebKit sends the Enter that accepts a candidate after compositionend, with
-      // isComposing false and keyCode 229, so the flag alone is not enough.
-      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+      if (isImeKey(e)) return;
       if (onKeyDownCapture?.(e)) return;
 
       if (e.key === 'Enter' && !e.shiftKey) {
