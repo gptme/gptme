@@ -111,6 +111,7 @@ def test_fitting_log_does_not_load_tokenizer(tmp_path):
 def test_limit_log_counts_tokens_linearly():
     """Once the UTF-8 byte bound is crossed, limit_log must count tokens in O(N),
     not recount the growing tail list on every message (which was O(N^2))."""
+    from gptme.util.tokens import get_tokenizer
     from gptme.util.tokens import len_tokens as real_len_tokens
 
     model = get_model("anthropic/claude-sonnet-4-20250514")
@@ -121,6 +122,8 @@ def test_limit_log_counts_tokens_linearly():
         role = "user" if i % 2 == 0 else "assistant"
         log.append(Message(role, f"Message {i}: " + ("word " * 300)))
 
+    # Load the tokenizer first: its arrival triggers one recount.
+    get_tokenizer(model.model)
     counted_messages = 0
 
     def counting_len_tokens(content, model_name):
@@ -193,3 +196,39 @@ def test_limit_log_incremental_matches_recounting_boundary():
         with patch("gptme.llm.models.get_default_model", return_value=fake):
             got = [id(m) for m in reduce_mod.limit_log(log)]
             assert got == reference_tail_ids(fake)
+
+
+@pytest.mark.parametrize("failed_loads", [1, 5, 20, 30, 1000])
+def test_limit_log_recounts_when_tokenizer_arrives_midway(failed_loads):
+    """Estimates made before a slow tokenizer download finished must not stay in
+    the running count: for CJK text they are several times too low."""
+    from gptme.util import tokens as tokens_mod
+    from gptme.util.context_budget import get_request_input_limit
+
+    model = dataclasses.replace(get_model("openai/gpt-4"), context=20_000)
+    log = [Message("system", "System prompt")]
+    for i in range(80):
+        role = "user" if i % 2 == 0 else "assistant"
+        log.append(Message(role, f"{i} " + "日本語のテキスト" * 60))
+
+    real_get_tokenizer = tokens_mod.get_tokenizer
+    lookups = 0
+
+    def flaky_get_tokenizer(name):
+        nonlocal lookups
+        lookups += 1
+        return None if lookups <= failed_loads else real_get_tokenizer(name)
+
+    with (
+        patch("gptme.llm.models.get_default_model", return_value=model),
+        patch.dict(tokens_mod._tokenizer_cache, clear=True),
+        patch.dict(tokens_mod._token_cache, clear=True),
+    ):
+        with patch.object(tokens_mod, "get_tokenizer", flaky_get_tokenizer):
+            kept = reduce_mod.limit_log(log)
+        if failed_loads == 1000:  # never arrived: estimates are all there is
+            assert not tokens_mod.tokenizer_loaded(model.model)
+            return
+        kept_tokens = tokens_mod.len_tokens(kept, model.model)
+        assert kept_tokens <= get_request_input_limit(model)
+        assert [id(m) for m in kept] == [id(m) for m in reduce_mod.limit_log(log)]

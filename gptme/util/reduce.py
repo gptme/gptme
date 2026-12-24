@@ -12,6 +12,7 @@ from typing import Literal
 from ..codeblock import Codeblock
 from ..message import Message, len_tokens
 from . import console
+from .tokens import tokenizer_loaded
 
 logger = logging.getLogger(__name__)
 
@@ -463,14 +464,22 @@ def limit_log(log: list[Message]) -> list[Message]:
         msgs_bytes += _utf8_bound([msg])
         if msgs_bytes <= tail_budget_lb:
             continue  # tokens <= bytes <= lower bound of the budget
+        was_loaded = tokenizer_loaded(model.model)
         if tail_budget is None:
             tail_budget = _tail_budget(len_tokens(always_msgs, model.model))
             msgs_tokens = len_tokens(msgs, model.model)
         else:
             msgs_tokens += len_tokens(msg, model.model)
+        if not was_loaded and tokenizer_loaded(model.model):
+            # The tokenizer arrived just now, so earlier counts may be estimates
+            # (a slow or failed download). Those can be far too low; count again.
+            tail_budget = _tail_budget(len_tokens(always_msgs, model.model))
+            msgs_tokens = len_tokens(msgs, model.model)
         if msgs_tokens > tail_budget:
-            # Remove the message that put us over the limit
-            msgs.pop()
+            # Remove the message that put us over the limit. It is only ever
+            # more than one after such a recount.
+            while msgs and msgs_tokens > tail_budget:
+                msgs_tokens -= len_tokens(msgs.pop(), model.model)
             break
 
     # Reconstruct in original log order, preserving initial + pinned + tail selection.
