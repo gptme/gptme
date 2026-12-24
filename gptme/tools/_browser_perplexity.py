@@ -126,7 +126,14 @@ def search_perplexity(query: str) -> str:
         if not msg.content:
             return "Error: No response from Perplexity API"
 
-        return _with_sources(msg.content, _sources(response.model_dump()))
+        try:
+            sources = _sources(response.model_dump())
+        except Exception:
+            # Source fields are untyped raw JSON; an odd shape must not turn a
+            # good answer into an "Error:" that sends search() to another engine.
+            logger.warning("Could not read Perplexity sources", exc_info=True)
+            return msg.content
+        return _with_sources(msg.content, sources)
 
     except Exception as e:
         # Keep the shared "Error:" prefix so search() falls back to the next engine.

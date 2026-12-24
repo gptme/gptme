@@ -149,6 +149,17 @@ def test_perplexity_answer_without_sources_is_unchanged(monkeypatch):
     assert _perplexity_answer(monkeypatch, "Alpha.[1]") == "Alpha.[1]"
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"search_results": ["https://a.example"]},
+        {"search_results": [{"title": 123, "url": "https://a.example"}]},
+    ],
+)
+def test_perplexity_odd_source_shape_keeps_the_answer(monkeypatch, fields):
+    assert _perplexity_answer(monkeypatch, "Alpha.[1]", **fields) == "Alpha.[1]"
+
+
 # ── URL type detection ────────────────────────────────────────────────
 
 
