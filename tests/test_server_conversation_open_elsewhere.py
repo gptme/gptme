@@ -292,22 +292,25 @@ def test_refused_rerun_leaves_no_tools_waiting(
     execute.assert_called_once()
 
 
-@pytest.mark.parametrize("auto", [True, False])
+@pytest.mark.parametrize(
+    ("auto", "left"),
+    [((True, True), []), ((True, False), ["b"]), ((False, False), ["a", "b"])],
+)
 def test_failed_dispatch_takes_back_only_auto_confirmed_tools(
-    conversation, auto
+    conversation, auto, left
 ) -> None:
-    """A tool the user approved stays, so that they can approve it again."""
+    """A tool that is up to the user stays, so that they can still approve it."""
     from gptme.config import ChatConfig
     from gptme.server import session_step
 
     _, logdir, session_id = conversation
     session = SessionManager.get_session(session_id)
     assert session is not None
-    for tool_id in ("a", "b"):
+    for tool_id, auto_confirm in zip(("a", "b"), auto, strict=True):
         session.pending_tools[tool_id] = ToolExecution(
             tool_id=tool_id,
             tooluse=ToolUse("shell", [], "echo hi"),
-            auto_confirm=auto,
+            auto_confirm=auto_confirm,
             step_seq=session.step_seq,
         )
     with (
@@ -320,7 +323,7 @@ def test_failed_dispatch_takes_back_only_auto_confirmed_tools(
         session_step.start_tool_execution(
             "shared", session, "a", None, "local/test", ChatConfig(workspace=logdir)
         )
-    assert list(session.pending_tools) == ([] if auto else ["a", "b"])
+    assert list(session.pending_tools) == left
     assert not session._executing_tools
 
 

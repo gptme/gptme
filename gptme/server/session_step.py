@@ -3866,12 +3866,12 @@ def start_tool_execution(
         with SessionManager.conversation_lock(conversation_id):
             queued = session.pending_tools.get(tool_id)
             if queued and queued.auto_confirm:
-                # No worker will run this batch, so take it back: left queued,
-                # it would refuse every later /step and /rerun.
+                # No worker will run these, so take them back: left queued, they
+                # would refuse every later /step and /rerun.
                 for queued_id, tool in list(session.pending_tools.items()):
-                    if tool.step_seq == my_seq:
+                    if tool.auto_confirm and tool.step_seq == my_seq:
                         del session.pending_tools[queued_id]
-                        if tool.auto_confirm and tool.approval_source == SOURCE_TURN:
+                        if tool.approval_source == SOURCE_TURN:
                             session.auto_confirm_count += 1
                 from .api_v2_sessions import _publish_tool_state  # fmt: skip
 
