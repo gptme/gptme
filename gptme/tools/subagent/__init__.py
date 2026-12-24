@@ -468,20 +468,22 @@ you need tighter control over what the subagent sees:
   `context_window=0` (a full workspace costs ~60k tokens per child); pass
   `context_window=N` to give them workspace context back.
 - `context_window=0`: **Strongest isolation** — the subagent gets only agent
-  identity and tool descriptions, no workspace files or context_cmd output. Use
-  this when the subagent handles sensitive data (secrets, prompts) that should
-  not leak into verification or analysis tasks. The subagent knows only what
-  you explicitly tell it in the task prompt. Works in **thread and subprocess**
-  modes (subprocess forwards it as the CLI's `--no-workspace`).
+  identity and tool descriptions, no workspace files, context_cmd output, or
+  dirty-tree diff. Use this when the subagent handles sensitive data (secrets,
+  prompts) that should not leak into verification or analysis tasks. The
+  subagent knows only what you explicitly tell it in the task prompt. Works in
+  **thread and subprocess** modes (subprocess forwards it as the CLI's
+  `--no-workspace`).
 - `context_window=N`: Limits workspace to at most N context messages. Useful when
   the default is too bloated but you still want the subagent to see some workspace
   history — trim without fully isolating. **Thread mode only**: subprocess mode
   cannot trim a partial window and warns that the parameter is ignored.
 
-In thread mode, `context_window=0` is equivalent to
-`context_mode="selective", context_include=["agent", "tools"]` but is a simpler
-one-parameter alternative. In subprocess mode, use `context_window=0` to skip
-workspace context; selecting only `"agent"` and `"tools"` does not skip it.
+In thread mode, `context_window=0` builds the same startup prompt as
+`context_mode="selective", context_include=["agent", "tools"]`, but is a simpler
+one-parameter alternative and also skips the dirty-tree diff. In subprocess
+mode, use `context_window=0` to skip workspace context; selecting only `"agent"`
+and `"tools"` does not skip it.
 ACP mode ignores `context_window` because the ACP agent owns its own context.
 
 ## Agent Profiles for Subagents

@@ -11,6 +11,7 @@ See gptme/gptme#3734 for the design.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from dataclasses import replace
@@ -474,8 +475,10 @@ def memory_match(
             "or a hook payload session_id",
             err=True,
         )
+    valid_lesson_dirs = []
     for lesson_dir in lesson_dirs:
-        if lesson_dir.expanduser().is_dir():
+        if os.path.isdir(lesson_dir.expanduser()):
+            valid_lesson_dirs.append(lesson_dir)
             continue
         message = f"--lesson-dir {str(lesson_dir)!r} is not an existing directory"
         # Same rule as above: a typo fails by hand, but never blocks a hook.
@@ -483,7 +486,7 @@ def memory_match(
             raise click.UsageError(message)
         click.echo(f"Warning: {message}", err=True)
     lessons = (
-        lesson_candidates(lesson_dirs, include_default=with_lessons)
+        lesson_candidates(valid_lesson_dirs, include_default=with_lessons)
         if text.strip() and (with_lessons or lesson_dirs)
         else None
     )

@@ -37,6 +37,7 @@ from ..tools import ToolUse, get_tools, set_tools
 from ..tools.mcp_adapter import create_mcp_tools
 from ..util.auto_naming import generate_conversation_id
 from ..util.context import md_codeblock
+from ..util.install import get_extras_install_command
 from .adapter import (
     acp_content_to_gptme_message,
     gptme_message_to_acp_content,
@@ -941,7 +942,7 @@ class GptmeAgent:
             # Can't construct ACP error response without the package
             raise RuntimeError(
                 "agent-client-protocol package not installed. "
-                "Install with: pip install 'gptme[acp]'"
+                "Install with: " + get_extras_install_command("acp")
             )
 
         # Initialize gptme on first connection
@@ -1075,7 +1076,7 @@ class GptmeAgent:
         if not _import_acp():
             raise RuntimeError(
                 "agent-client-protocol package not installed. "
-                "Install with: pip install 'gptme[acp]'"
+                "Install with: " + get_extras_install_command("acp")
             )
 
         # Re-set ContextVars that may be missing in this task's context.
@@ -1453,7 +1454,7 @@ class GptmeAgent:
         if not _import_acp():
             raise RuntimeError(
                 "agent-client-protocol package not installed. "
-                "Install with: pip install 'gptme[acp]'"
+                "Install with: " + get_extras_install_command("acp")
             )
 
         load_lock = self._session_load_locks.get(session_id)

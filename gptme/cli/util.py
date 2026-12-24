@@ -170,6 +170,13 @@ class LazyGroup(click.Group):
 
             if isinstance(e, InvalidConfigError):
                 raise click.ClickException(str(e)) from e
+            # A TOOL_ALLOWLIST (env or [env]) naming an unknown tool makes
+            # init_tools() raise; gptme reports it as a usage error, so do the
+            # same here rather than printing a traceback.
+            from ..tools import UnknownToolError
+
+            if isinstance(e, UnknownToolError):
+                raise click.ClickException(str(e)) from e
             raise
 
     def list_commands(self, ctx: click.Context) -> list[str]:
@@ -1164,7 +1171,12 @@ def context_files(config: str | None):
     cfg = tomllib.loads(_read_config_text(toml_path))
 
     workspace = toml_path.parent.resolve()
-    project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)
+    try:
+        project = ProjectConfig.from_dict(copy.deepcopy(cfg), workspace=workspace)
+    except ValueError as e:
+        # A wrong-typed value (e.g. [rag] enabled = "false") is a config
+        # error, not a crash: name the file and exit cleanly.
+        raise click.ClickException(f"{toml_path}: {e}") from e
     files = project.files or []
     if not files:
         click.echo("No prompt files configured in gptme.toml.", err=True)

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from .message import Message, MessageMetadata
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -182,19 +183,26 @@ def _write_parked_lines(
                 if line.strip()
             ]
         lines = new_lines + existing if prepend else existing + new_lines
-        # Publish only a complete replacement: ENOSPC during parking must not
-        # truncate prompts that were already durable. Keep the stable lock
-        # held across staging and rename so concurrent appenders stay ordered.
-        fd, name = tempfile.mkstemp(prefix=".prompt-queue-", dir=logdir)
-        staged = Path(name)
-        try:
-            os.close(fd)
-            staged.write_text(
-                "\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape"
-            )
-            staged.replace(queue_path)
-        finally:
-            staged.unlink(missing_ok=True)
+        _replace_queue(logdir, queue_path, lines)
+
+
+def _replace_queue(logdir: Path, queue_path: Path, lines: list[str]) -> None:
+    """Publish only a complete replacement of the queue file.
+
+    ENOSPC while rewriting must not truncate prompts that were already durable.
+    The caller holds the queue lock across staging and rename so concurrent
+    appenders stay ordered.
+    """
+    fd, name = tempfile.mkstemp(prefix=".prompt-queue-", dir=logdir)
+    staged = Path(name)
+    try:
+        os.close(fd)
+        staged.write_text(
+            "\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape"
+        )
+        staged.replace(queue_path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def queue_prompt(
@@ -278,6 +286,94 @@ def drain_steer_prompts(
     return _drain_prompts(logdir, max_items, branch=branch, kind="steer")
 
 
+_stranded_steers: dict[tuple[str, str], list[Message]] = {}
+_stranded_steers_lock = threading.Lock()
+
+
+def _stranded_dir_key(logdir: Path) -> str:
+    """One key per conversation dir, whether reached through a symlink or not."""
+    return os.path.realpath(logdir)
+
+
+def _take_stranded_steers(logdir: Path, branch: str) -> list[Message]:
+    with _stranded_steers_lock:
+        return _stranded_steers.pop((_stranded_dir_key(logdir), branch), [])
+
+
+def has_stranded_steers(logdir: Path, branch: str) -> bool:
+    """Whether steers held in memory (a failed requeue) await delivery."""
+    with _stranded_steers_lock:
+        return bool(_stranded_steers.get((_stranded_dir_key(logdir), branch)))
+
+
+def discard_stranded_steers(logdir: Path) -> None:
+    """Forget in-memory steers for a deleted conversation (every branch)."""
+    with _stranded_steers_lock:
+        dir_key = _stranded_dir_key(logdir)
+        for key in [k for k in _stranded_steers if k[0] == dir_key]:
+            del _stranded_steers[key]
+
+
+def message_in_transcript(logdir: Path, branch: str, message: Message) -> bool:
+    """Whether ``message`` is already persisted in the branch transcript.
+
+    An append can raise after the transcript write succeeded (the event log or a
+    notification failed afterwards). Requeuing such a message would deliver it
+    twice. Any failure to read the transcript counts as "not persisted".
+    """
+    try:
+        from .logmanager import LogManager
+
+        manager = LogManager.load(logdir, branch=branch, lock=False)
+        return any(
+            m.role == message.role
+            and m.content == message.content
+            and m.timestamp == message.timestamp
+            for m in manager.log.messages
+        )
+    except Exception:
+        logger.exception("Could not check the transcript for a steer prompt")
+        return False
+
+
+def append_steer_prompts(
+    logdir: Path, append: Callable[[Message], object], *, branch: str = "main"
+) -> int:
+    """Drain steer prompts for branch and pass each to ``append``.
+
+    If ``append`` raises (e.g. the transcript write hits ENOSPC), the message it
+    failed on and every later one go back to the front of the queue before the
+    error propagates, so an accepted steer is never in neither place. A message
+    that the failed ``append`` had already persisted is not requeued, so it is
+    not delivered twice. If the requeue itself fails (the disk is still full),
+    the undelivered steers are kept in process memory and delivered first by the
+    next call for the same conversation branch.
+    """
+    # Drain first: if it raises, the in-memory steers stay held for the next call.
+    from_disk = drain_steer_prompts(logdir, branch=branch)
+    drained = _take_stranded_steers(logdir, branch) + from_disk
+    for index, message in enumerate(drained):
+        try:
+            append(message)
+        except BaseException:
+            undelivered = drained[index:]
+            if message_in_transcript(logdir, branch, message):
+                undelivered = drained[index + 1 :]
+            if undelivered:
+                try:
+                    requeue_prompts(logdir, undelivered, prepend=True)
+                except Exception:
+                    logger.exception(
+                        "Failed to requeue undelivered steer prompts; holding in memory"
+                    )
+                    with _stranded_steers_lock:
+                        _stranded_steers.setdefault(
+                            (_stranded_dir_key(logdir), branch), []
+                        )[0:0] = undelivered
+            raise
+    return len(drained)
+
+
 def drain_peer_prompts(logdir: Path, *, branch: str = "main") -> list[Message]:
     """Drain only peer messages for branch, whether regular or steering.
 
@@ -351,9 +447,7 @@ def _drain_prompts(
             drained.append(message)
 
         if remaining:
-            queue_path.write_text(
-                "\n".join(remaining) + "\n", encoding="utf-8", errors="surrogateescape"
-            )
+            _replace_queue(logdir, queue_path, remaining)
         else:
             queue_path.unlink(missing_ok=True)
         return drained

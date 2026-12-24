@@ -849,6 +849,10 @@ def rename_conversation(conv_id: str, new_name: str) -> bool:
             config_data = tomlkit.loads(_read_config_text(config_path))
         else:
             config_data = tomlkit.document()
+            # Without a config the workspace is <logdir>/workspace. A config
+            # lacking the key would fall back to the logdir itself (gptme#5993).
+            config_data.add("chat", tomlkit.table())
+            config_data["chat"]["workspace"] = "@log"
 
         if "chat" not in config_data:
             config_data.add("chat", tomlkit.table())
@@ -910,6 +914,18 @@ def rename_conversation(conv_id: str, new_name: str) -> bool:
     return True
 
 
+def remove_conversation_dir(conv_dir: Path) -> None:
+    """Remove a conversation directory; a symlinked one loses only the link.
+
+    ``shutil.rmtree`` refuses symlinks, and the link target may be shared
+    storage that is not ours to delete.
+    """
+    if conv_dir.is_symlink():
+        conv_dir.unlink()
+    else:
+        shutil.rmtree(conv_dir)
+
+
 def delete_conversation(conv_id: str) -> bool:
     """
     Delete a conversation by its ID.
@@ -935,6 +951,6 @@ def delete_conversation(conv_id: str) -> bool:
 
     cost_session_id = session_id_for_logdir(conv_dir)
     # Delete the entire conversation directory
-    shutil.rmtree(conv_dir)
+    remove_conversation_dir(conv_dir)
     CostTracker.end_session(cost_session_id)
     return True

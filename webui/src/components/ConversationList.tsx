@@ -341,8 +341,10 @@ export const ConversationList: FC<Props> = ({
         // secondary.
         const isPrimary = owner === api;
         // The global conversation store is keyed by bare ID, so only write the
-        // optimistic title when the loaded entry actually belongs to this row.
-        if (isPrimary && storeEntryOwnedByRow({ id: convId, serverId })) {
+        // optimistic title when the loaded entry actually belongs to this row —
+        // whichever server that is. A secondary chat's loaded name outranks the
+        // refreshed list, so skipping this write leaves the row on the old name.
+        if (storeEntryOwnedByRow({ id: convId, serverId })) {
           const conv = conversations$.get(convId);
           if (conv?.data) {
             conv.data.name.set(trimmed);

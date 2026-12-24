@@ -90,12 +90,16 @@ async function measureScrollCloseSource(
     injectCloseShiftPx = 0,
     openWith = 'summary',
     closeWith = 'button',
+    beforeOpen,
+    whileOpen,
   }: {
     injectCloseShiftPx?: number;
     // 'summary' opens a source from the conversation summary popover (right sidebar,
     // desktop only). 'step-group' opens the collapsed step group that holds the source.
     openWith?: 'summary' | 'step-group';
     closeWith?: 'button' | 'escape';
+    beforeOpen?: () => Promise<void>;
+    whileOpen?: () => Promise<void>;
   } = {}
 ) {
   const viewport = page.getByTestId('message-scroll-viewport');
@@ -106,6 +110,7 @@ async function measureScrollCloseSource(
 
   const beforeY = await findTextRangeY(page, phrase);
   const scrollTopBefore = await viewport.evaluate((el) => el.scrollTop);
+  await beforeOpen?.();
 
   const preClickAt = Date.now();
   if (openWith === 'step-group') {
@@ -135,6 +140,7 @@ async function measureScrollCloseSource(
   await settleViewport(page);
 
   const openY = await findTextRangeY(page, phrase);
+  await whileOpen?.();
 
   if (closeWith === 'escape') {
     await page.keyboard.press('Escape');
@@ -204,9 +210,71 @@ for (const width of [1280, 1440] as const) {
   }
 }
 
+const EXTRA_TOOL_STEPS = [
+  'gptme virtualized message list scroll anchoring',
+  'gptme web interface side panel source viewer',
+].flatMap((query, i) => [
+  {
+    role: 'assistant',
+    content: `Searching further.\n\n\`\`\`ipython\nsearch("${query}")\n\`\`\``,
+    timestamp: `2026-01-01T00:00:02.${2 * i + 1}00Z`,
+  },
+  {
+    role: 'system',
+    content: 'Search results:\n1. https://github.com/gptme/gptme - gptme repository',
+    timestamp: `2026-01-01T00:00:02.${2 * i + 2}00Z`,
+  },
+]);
+
+// Two completed runs of one subagent. Compact one-line ipython cells, not extra
+// wrapping search steps (gptme/gptme#6651).
+const SUBAGENT_RUNS = [
+  {
+    role: 'assistant',
+    content: '```ipython\nsubagent("worker-a", "Check the layout, pass 1")\n```',
+    timestamp: '2026-01-01T00:00:03.100Z',
+  },
+  {
+    role: 'system',
+    content: 'Started',
+    timestamp: '2026-01-01T00:00:03.100Z',
+    metadata: { tool: 'ipython' },
+  },
+  {
+    role: 'system',
+    content: "✅ Subagent 'worker-a' completed: Layout is stable.",
+    timestamp: '2026-01-01T00:00:03.150Z',
+    metadata: { subagent_completion: { agent_id: 'worker-a', status: 'success' } },
+  },
+  {
+    role: 'assistant',
+    content: '```ipython\nsubagent("worker-a", "Check the layout, pass 2")\n```',
+    timestamp: '2026-01-01T00:00:03.200Z',
+  },
+  {
+    role: 'system',
+    content: 'Started',
+    timestamp: '2026-01-01T00:00:03.200Z',
+    metadata: { tool: 'ipython' },
+  },
+  {
+    role: 'system',
+    content: "✅ Subagent 'worker-a' completed: Still stable after the second pass.",
+    timestamp: '2026-01-01T00:00:03.250Z',
+    metadata: { subagent_completion: { agent_id: 'worker-a', status: 'success' } },
+  },
+];
+
 // Mocked server for the editable conversation: a long assistant stream with a
 // web-search source, so the surface is editable without a live gptme-server.
-async function mockEditableConversation(page: Page) {
+async function mockEditableConversation(
+  page: Page,
+  {
+    extraSteps = false,
+    withSubagentRuns = false,
+    expansionTail = false,
+  }: { extraSteps?: boolean; withSubagentRuns?: boolean; expansionTail?: boolean } = {}
+) {
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -239,10 +307,16 @@ async function mockEditableConversation(page: Page) {
             id: 'editable-scroll-test',
             name: 'Editable scroll test',
             modified: 1735689600,
-            messages: 6,
+            messages:
+              6 +
+              (extraSteps ? EXTRA_TOOL_STEPS.length : 0) +
+              (withSubagentRuns ? SUBAGENT_RUNS.length : 0),
           },
         ],
       });
+    }
+    if (url.pathname.endsWith('/conversations/editable-scroll-test/subagents')) {
+      return reply({ subagents: [] });
     }
     if (url.pathname.endsWith('/conversations/editable-scroll-test')) {
       const filler = (n: number) =>
@@ -271,6 +345,10 @@ async function mockEditableConversation(page: Page) {
             content: 'Search results:\n1. https://github.com/gptme/gptme - gptme repository',
             timestamp: '2026-01-01T00:00:02Z',
           },
+          // Two more tool steps make the collapsed step group wrap onto another line at
+          // the width the chat has while the source panel is open (gptme/gptme#6651).
+          ...(extraSteps ? EXTRA_TOOL_STEPS : []),
+          ...(withSubagentRuns ? SUBAGENT_RUNS : []),
           {
             role: 'assistant',
             content: [filler(1), filler(2), EDITABLE_TARGET, filler(3), filler(4), filler(5)].join(
@@ -285,7 +363,11 @@ async function mockEditableConversation(page: Page) {
           },
           {
             role: 'assistant',
-            content: [filler(6), filler(7), filler(8), filler(9), filler(10)].join('\n\n'),
+            content: expansionTail
+              ? `Inspect this command.\n@shell(call_tail): ${JSON.stringify({
+                  command: Array.from({ length: 60 }, (_, i) => `echo line_${i}`).join('\n'),
+                })}`
+              : [filler(6), filler(7), filler(8), filler(9), filler(10)].join('\n\n'),
             timestamp: '2026-01-01T00:00:05Z',
           },
         ],
@@ -421,4 +503,185 @@ for (const { theme, width, height, openWith, closeWith, faultShiftPx = 0 } of [
       expect(Math.abs(metrics.closeDeltaPx!)).toBeLessThanOrEqual(2);
     }
   });
+}
+
+// gptme/gptme#6651: an item above the reader that wraps at the narrower width must not
+// leave the reader somewhere else after the source panel closes again.
+for (const pauseMs of [0, 500] as const) {
+  test(`reading anchor survives a step group above wrapping (pause=${pauseMs}ms)`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await mockEditableConversation(page, { extraSteps: true });
+    await page.goto('/chat/editable-scroll-test');
+    await expect(page.getByText(EDITABLE_TARGET)).toBeAttached({ timeout: 10000 });
+    await settleViewport(page);
+
+    const groupRow = page.locator('[data-step-group]').first();
+    const groupHeight = async () => (await groupRow.boundingBox())!.height;
+    let wideHeight = 0;
+    let narrowHeight = 0;
+    const metrics = await measureScrollCloseSource(page, EDITABLE_TARGET, pauseMs, {
+      beforeOpen: async () => {
+        wideHeight = await groupHeight();
+      },
+      whileOpen: async () => {
+        narrowHeight = await groupHeight();
+      },
+    });
+    await testInfo.attach('wrapping-group-metrics.json', {
+      body: JSON.stringify({ pauseMs, wideHeight, narrowHeight, ...metrics }, null, 2),
+      contentType: 'application/json',
+    });
+
+    // The fixture only exercises the bug if the group really wraps.
+    expect(narrowHeight).toBeGreaterThan(wideHeight);
+    // A missing sentence gives null deltas, which Math.abs would read as 0.
+    expect(metrics.beforeY).not.toBeNull();
+    expect(metrics.openY).not.toBeNull();
+    expect(metrics.afterY).not.toBeNull();
+    // Text between the top of the viewport and the sentence still rewraps while open.
+    expect(Math.abs(metrics.openDeltaPx!)).toBeLessThan(100);
+    expect(Math.abs(metrics.closeDeltaPx!)).toBeLessThanOrEqual(2);
+  });
+}
+
+test('opening a panel after expanding the last disclosure does not jump to the bottom', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await mockEditableConversation(page, { expansionTail: true });
+  await page.goto('/chat/editable-scroll-test');
+  const viewport = page.getByTestId('message-scroll-viewport');
+  const disclosure = page.locator('[data-message-index="5"] details').first();
+  await expect(page.getByText('Inspect this command.')).toBeAttached({ timeout: 10000 });
+  await settleViewport(page);
+  await viewport.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await settleViewport(page);
+  await expect(disclosure).toBeAttached({ timeout: 10000 });
+  expect(
+    await viewport.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
+  ).toBeLessThanOrEqual(1);
+
+  // Shift-click is the real caller's inline-disclosure action; ordinary click
+  // opens the source panel instead. Avoid Playwright scrolling the summary.
+  await disclosure
+    .locator('summary')
+    .evaluate((el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })));
+  await expect(disclosure).toHaveAttribute('open', '');
+  await settleViewport(page);
+  const before = await viewport.evaluate((el) => ({
+    top: el.scrollTop,
+    bottomGap: el.scrollHeight - el.scrollTop - el.clientHeight,
+  }));
+  expect(before.bottomGap).toBeGreaterThan(100);
+
+  await openFromSummary(page, 'conversation-summary-source');
+  await page
+    .getByRole('button', { name: 'Close', exact: true })
+    .and(page.locator(':visible'))
+    .click();
+  await settleViewport(page);
+  const after = await viewport.evaluate((el) => el.scrollTop);
+  await testInfo.attach('expanded-tail-panel-metrics.json', {
+    body: JSON.stringify({ before, after, drift: after - before.top }, null, 2),
+    contentType: 'application/json',
+  });
+  await page.screenshot({ path: testInfo.outputPath('expanded-tail-panel.png') });
+  expect(Math.abs(after - before.top)).toBeLessThanOrEqual(2);
+});
+
+async function openFromSummary(page: Page, testId: string) {
+  await page.getByTestId('conversation-summary-trigger').click();
+  const summary = page.getByTestId('conversation-summary');
+  await expect(summary).toBeVisible();
+  await summary.getByTestId(testId).first().click();
+  await settleViewport(page);
+}
+
+// Panel and output switching (gptme/gptme#6555 Row 1, third slice): inspect a
+// source, open two runs of one subagent, switch those outputs, return to the
+// source, then close both panels. The reading anchor and unsent draft must
+// survive. Closing the source tab leaves the subagents tab (and the sidebar)
+// open, which would keep the chat column narrow — close that tab too.
+for (const faultShiftPx of [0, 44] as const) {
+  test(
+    faultShiftPx
+      ? `panel switching detects an injected ${faultShiftPx}px shift`
+      : 'switching source and subagent outputs keeps the reading anchor and draft',
+    async ({ page }, testInfo) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await mockEditableConversation(page, { withSubagentRuns: true });
+      await page.goto('/chat/editable-scroll-test');
+      await expect(page.getByText(EDITABLE_TARGET)).toBeAttached({ timeout: 10000 });
+      await settleViewport(page);
+
+      const draft = 'Keep this unsent draft intact while switching panels';
+      const input = page.getByTestId('chat-input');
+      await expect(input).toBeEnabled({ timeout: 10000 });
+      await input.fill(draft);
+
+      const viewport = page.getByTestId('message-scroll-viewport');
+      await wheelToPhrase(page, EDITABLE_TARGET);
+      await page.waitForTimeout(500);
+      const beforeY = await findTextRangeY(page, EDITABLE_TARGET);
+
+      await openFromSummary(page, 'conversation-summary-source');
+      await expect(page.getByTestId('step-panel')).toBeVisible();
+      const sourceOpenY = await findTextRangeY(page, EDITABLE_TARGET);
+
+      await openFromSummary(page, 'conversation-summary-subagent');
+      const panel = page.getByTestId('subagents-panel');
+      await expect(panel).toBeVisible();
+      await expect(page.getByTestId('step-panel')).toBeHidden();
+      const runs = panel.getByTestId('subagent-run');
+      await expect(runs).toHaveCount(2);
+      await runs.nth(0).getByRole('button').first().click();
+      await expect(runs.nth(0).getByTestId('subagent-result')).toHaveText('Layout is stable.');
+      await runs.nth(1).getByRole('button').first().click();
+      await expect(runs.nth(1).getByTestId('subagent-result')).toHaveText(
+        'Still stable after the second pass.'
+      );
+      const afterOutputsY = await findTextRangeY(page, EDITABLE_TARGET);
+
+      await openFromSummary(page, 'conversation-summary-source');
+      await expect(page.getByTestId('step-panel')).toBeVisible();
+      await page
+        .getByRole('button', { name: 'Close', exact: true })
+        .and(page.locator(':visible'))
+        .click();
+      await expect(page.getByTestId('step-panel')).toBeHidden();
+      await page.getByRole('button', { name: 'Close Subagents' }).click();
+      await expect(page.getByTestId('subagents-panel')).toBeHidden();
+      await settleViewport(page);
+
+      if (faultShiftPx) {
+        await viewport.evaluate((el, shift) => {
+          el.scrollTop = Math.max(0, el.scrollTop - shift);
+        }, faultShiftPx);
+        await settleViewport(page);
+      }
+
+      const afterY = await findTextRangeY(page, EDITABLE_TARGET);
+      const closeDeltaPx =
+        beforeY !== null && afterY !== null ? Number((afterY - beforeY).toFixed(2)) : null;
+      await testInfo.attach('panel-switching-metrics.json', {
+        body: JSON.stringify(
+          { faultShiftPx, beforeY, sourceOpenY, afterOutputsY, afterY, closeDeltaPx },
+          null,
+          2
+        ),
+        contentType: 'application/json',
+      });
+
+      expect(beforeY).not.toBeNull();
+      expect(afterY).not.toBeNull();
+      await expect(input).toHaveValue(draft);
+      if (faultShiftPx) {
+        expect(Math.abs(closeDeltaPx!)).toBeGreaterThanOrEqual(40);
+      } else {
+        expect(Math.abs(closeDeltaPx!)).toBeLessThanOrEqual(2);
+      }
+    }
+  );
 }

@@ -7,8 +7,9 @@ import {
   useSyncExternalStore,
   memo,
   type FC,
+  type ReactNode,
 } from 'react';
-import type { Message, MessageMetadata, StreamingMessage } from '@/types/conversation';
+import type { Message, StreamingMessage } from '@/types/conversation';
 import { MessageAvatar } from './MessageAvatar';
 import { useMessageChainType } from '@/utils/messageUtils';
 import { getApiErrorPresentation } from '@/utils/api';
@@ -42,9 +43,10 @@ import {
   Square,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { ChatInput } from '@/components/ChatInput';
+import { useWorkspacePathLinks } from '@/hooks/useWorkspacePathLinks';
 import { workspaceNavigateTo$ } from '@/stores/workspaceExplorer';
 import {
   speakTextNow,
@@ -54,97 +56,7 @@ import {
   stopSpeaking,
 } from '@/utils/tts';
 import { rightSidebarActiveTab$, rightSidebarVisible$ } from '@/stores/sidebar';
-import { getRelativeTimeString } from '@/utils/time';
-
-function MessageMetaLabel({
-  timestamp,
-  metadata,
-}: {
-  timestamp?: string;
-  metadata?: MessageMetadata;
-}) {
-  const [, setTick] = useState(0);
-
-  useEffect(() => {
-    if (!timestamp) return;
-    const date = new Date(timestamp);
-    if (isNaN(date.getTime())) return;
-
-    // Only auto-refresh for recent messages (<1h old). Older messages change
-    // so slowly (hours → days) that per-minute updates are wasteful.
-    const ageMs = Date.now() - date.getTime();
-    if (ageMs > 60 * 60 * 1000) return;
-
-    const id = setInterval(() => setTick((t) => t + 1), 60_000);
-    return () => clearInterval(id);
-  }, [timestamp]);
-
-  if (!timestamp && !metadata) return null;
-
-  const date = timestamp ? new Date(timestamp) : null;
-  const isValidDate = date && !isNaN(date.getTime());
-
-  const relTime = isValidDate ? getRelativeTimeString(date) : null;
-  const fullTime = isValidDate
-    ? date.toLocaleString([], {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      })
-    : null;
-
-  const model = metadata?.model;
-  const resolvedModel = metadata?.resolved_model;
-  const cost = metadata?.cost;
-  const usage = metadata?.usage;
-
-  // Display the resolved model (actual subprovider) when it differs from the requested model
-  const displayModel = resolvedModel ?? model;
-
-  const parts: string[] = [];
-  if (displayModel) parts.push(displayModel);
-  if (relTime) parts.push(relTime);
-  const shortLabel = parts.join(' · ');
-  if (!shortLabel) return null;
-
-  const tooltipLines: string[] = [];
-  if (fullTime) tooltipLines.push(fullTime);
-  if (model) tooltipLines.push(`Model: ${model}`);
-  if (resolvedModel) tooltipLines.push(`Resolved via: ${resolvedModel}`);
-  if (cost != null) tooltipLines.push(`Cost: $${cost.toFixed(4)}`);
-  if (usage) {
-    if (usage.input_tokens)
-      tooltipLines.push(`Input: ${usage.input_tokens.toLocaleString()} tokens`);
-    if (usage.output_tokens)
-      tooltipLines.push(`Output: ${usage.output_tokens.toLocaleString()} tokens`);
-    if (usage.cache_read_tokens)
-      tooltipLines.push(`Cache read: ${usage.cache_read_tokens.toLocaleString()} tokens`);
-    if (usage.cache_creation_tokens)
-      tooltipLines.push(`Cache write: ${usage.cache_creation_tokens.toLocaleString()} tokens`);
-  }
-
-  return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <div className="flex select-none items-center whitespace-nowrap px-1.5 text-[10px] leading-4 text-muted-foreground/60">
-            {shortLabel}
-          </div>
-        </TooltipTrigger>
-        <TooltipContent side="bottom" className="max-w-xs">
-          <div className="space-y-0.5 text-xs">
-            {tooltipLines.map((line, i) => (
-              <div key={i}>{line}</div>
-            ))}
-          </div>
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  );
-}
+import { MessageMetaLabel } from './MessageMetaLabel';
 
 /**
  * System-message status classification.
@@ -289,7 +201,96 @@ interface Props {
   inlineToolBlocks?: boolean;
   /** Sidebar layout: no transcript gutters or viewport-based indentation. */
   compact?: boolean;
+  /**
+   * Set when this is a tool result paired with its call (see `describeToolResult`):
+   * the output sits behind one summary row. Flat primitives keep `memo` effective.
+   */
+  resultTool?: string;
+  resultSummary?: string;
+  resultLines?: number;
+  resultFailed?: boolean;
+  resultDenied?: boolean;
+  /**
+   * Set on a result row so the side panel can carry the reader's open/closed
+   * choice across the plain-row → folded-unit transition. The key is a flat
+   * primitive, so `memo` stays effective.
+   */
+  resultOpenKey?: string;
+  onResultOpenChange?: (key: string, open: boolean) => void;
 }
+
+/**
+ * One summary row over a tool result paired with its call. It wraps the content
+ * `<Memo>` from outside: `Memo` ignores prop changes, so pairing that arrives
+ * after mount (step roles, a later call) must be read out here. The children
+ * stay mounted inside the closed `<details>`, so the result renders as before.
+ *
+ * A result that may pair later (`stable`) keeps the same element tree paired
+ * and unpaired: only classes and the summary change, so React keeps the
+ * content `<Memo>` (and any expanded inner block) mounted. Unpaired stable
+ * rows are open and `display: contents`, laying their children out as before.
+ */
+const ResultRow: FC<{
+  /** The message carries tool provenance, so pairing may still arrive. */
+  stable?: boolean;
+  tool?: string;
+  summary?: string;
+  lines?: number;
+  failed?: boolean;
+  denied?: boolean;
+  /** Report the reader's disclosure choice, so a later fold can keep it. */
+  openKey?: string;
+  onOpenChange?: (key: string, open: boolean) => void;
+  children: ReactNode;
+}> = ({
+  stable = false,
+  tool,
+  summary,
+  lines,
+  failed,
+  denied,
+  openKey,
+  onOpenChange,
+  children,
+}) => {
+  if (!stable && tool === undefined) return <>{children}</>;
+  const paired = tool !== undefined;
+  return (
+    <details
+      className={paired ? 'group/result min-w-0' : 'contents'}
+      data-tool-result-row={tool}
+      open={paired ? failed || denied || undefined : true}
+      onToggle={
+        paired && openKey !== undefined && onOpenChange
+          ? (event) => onOpenChange(openKey, event.currentTarget.open)
+          : undefined
+      }
+    >
+      {/* Unpaired, the summary stays as an empty hidden element: a `<details>` with
+          none makes Chromium paint its default "Details" label even under
+          `display: contents`. */}
+      <summary
+        className={
+          paired
+            ? 'flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground'
+            : 'hidden'
+        }
+      >
+        {paired && (
+          <>
+            <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{tool}</code>
+            <span className="truncate">{summary}</span>
+            <span className={`shrink-0 ${failed ? 'text-destructive' : ''}`}>
+              {failed ? 'failed · ' : denied ? 'not run · ' : '→ '}
+              {lines} line{lines === 1 ? '' : 's'}
+            </span>
+          </>
+        )}
+      </summary>
+      <div className={paired ? 'pt-2' : 'contents'}>{children}</div>
+    </details>
+  );
+};
 
 const ChatMessageComponent: FC<Props> = ({
   message$,
@@ -314,6 +315,13 @@ const ChatMessageComponent: FC<Props> = ({
   isToolResult,
   inlineToolBlocks,
   compact = false,
+  resultTool,
+  resultSummary,
+  resultLines,
+  resultFailed,
+  resultDenied,
+  resultOpenKey,
+  onResultOpenChange,
 }) => {
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
@@ -361,6 +369,14 @@ const ChatMessageComponent: FC<Props> = ({
     knownCallIds$.set(knownCallIds);
   }, [knownCallIds, knownCallIds$]);
 
+  const linkWorkspacePaths = useWorkspacePathLinks({
+    message$,
+    knownCallIds$,
+    contentRef,
+    conversationId,
+    serverId,
+  });
+
   // Callback ref: initializes the parser whenever the content div mounts.
   // This fires inside <Memo> when the div appears (e.g. after exiting edit mode),
   // unlike useEffect which only fires on outer component re-render.
@@ -401,6 +417,7 @@ const ChatMessageComponent: FC<Props> = ({
         previousContent$.set(existingContent);
         previousProcessed$.set(processedContent);
       }
+      linkWorkspacePaths();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [settings.blocksDefaultOpen]
@@ -675,6 +692,7 @@ const ChatMessageComponent: FC<Props> = ({
                               selectName: sanitizedPath.substring(
                                 sanitizedPath.lastIndexOf('/') + 1
                               ),
+                              source: { conversationId, serverId },
                             });
                             rightSidebarVisible$.set(true);
                             rightSidebarActiveTab$.set('workspace');
@@ -1029,49 +1047,60 @@ const ChatMessageComponent: FC<Props> = ({
                         />
                       ) : (
                         <>
-                          <Memo>
-                            {() => {
-                              const role = message$.role.get();
-                              const content = message$.content.get() ?? '';
-                              // Tool results may embed a third-party 402 body;
-                              // only a step-level error is a provider refusal.
-                              if (
-                                role === 'system' &&
-                                !hasToolProvenance(message$.get()) &&
-                                isSystemErrorContent(content)
-                              ) {
-                                const presentation = getApiErrorPresentation(content);
-                                if (presentation.details) {
-                                  return (
-                                    <div className="space-y-2 text-sm">
-                                      <p>{presentation.description}</p>
-                                      <details className="rounded border border-black/10 dark:border-white/20">
-                                        <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
-                                          Technical details
-                                        </summary>
-                                        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
-                                          {presentation.details}
-                                        </pre>
-                                      </details>
-                                    </div>
-                                  );
+                          <ResultRow
+                            stable={hasToolProvenance(message$.get())}
+                            tool={resultTool}
+                            summary={resultSummary}
+                            lines={resultLines}
+                            failed={resultFailed}
+                            denied={resultDenied}
+                            openKey={resultOpenKey}
+                            onOpenChange={onResultOpenChange}
+                          >
+                            <Memo>
+                              {() => {
+                                const role = message$.role.get();
+                                const content = message$.content.get() ?? '';
+                                // Tool results may embed a third-party 402 body;
+                                // only a step-level error is a provider refusal.
+                                if (
+                                  role === 'system' &&
+                                  !hasToolProvenance(message$.get()) &&
+                                  isSystemErrorContent(content)
+                                ) {
+                                  const presentation = getApiErrorPresentation(content);
+                                  if (presentation.details) {
+                                    return (
+                                      <div className="space-y-2 text-sm">
+                                        <p>{presentation.description}</p>
+                                        <details className="rounded border border-black/10 dark:border-white/20">
+                                          <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
+                                            Technical details
+                                          </summary>
+                                          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
+                                            {presentation.details}
+                                          </pre>
+                                        </details>
+                                      </div>
+                                    );
+                                  }
                                 }
-                              }
 
-                              const isEmptyAssistantMessage = role === 'assistant' && !content;
+                                const isEmptyAssistantMessage = role === 'assistant' && !content;
 
-                              return (
-                                <div
-                                  ref={contentCallbackRef}
-                                  className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
-                                >
-                                  {isEmptyAssistantMessage && (
-                                    <span className="text-muted-foreground">Thinking...</span>
-                                  )}
-                                </div>
-                              );
-                            }}
-                          </Memo>
+                                return (
+                                  <div
+                                    ref={contentCallbackRef}
+                                    className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
+                                  >
+                                    {isEmptyAssistantMessage && (
+                                      <span className="text-muted-foreground">Thinking...</span>
+                                    )}
+                                  </div>
+                                );
+                              }}
+                            </Memo>
+                          </ResultRow>
                           {renderFiles()}
                         </>
                       )}

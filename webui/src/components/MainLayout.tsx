@@ -10,6 +10,8 @@ import {
   useExternalSessionDetail,
 } from '@/components/ExternalSessionDetail';
 import { SplitConversationView } from '@/components/SplitConversationView';
+import { useConversationName } from '@/components/ConversationItem';
+import { ConversationTitleBar } from '@/components/ConversationTitleBar';
 import { TaskDetails } from '@/components/TaskDetails';
 import { GptodoTasksView } from '@/components/GptodoTasksView';
 import { RightSidebar } from '@/components/RightSidebar';
@@ -41,7 +43,7 @@ import { DEMO_AGENT, demoConversations, getDemoMessages } from '@/democonversati
 import { shouldShowDemoContent } from '@/utils/connectionConfig';
 import { Link, useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
-import { Loader2, Columns2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ConversationSummary } from '@/types/conversation';
 import type { Task, CreateTaskRequest } from '@/types/task';
@@ -389,37 +391,78 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     [createTaskMutation, api, navigate]
   );
 
+  // Constructed fallback summaries must keep a stable reference: legend's
+  // conversation$ notifies subscribers on every set, so a fresh object per call
+  // makes the sync effect below re-render forever.
+  const fallbackSummaries = useRef(new Map<string, ConversationSummary>());
+
   const getSelectedConversationSummary = useCallback(
     (selectedConversation: string): ConversationSummary => {
-      const conversation = allConversations.find((conv) => conv.id === selectedConversation);
+      // IDs are only unique per server: when the route names a server, use that
+      // server's copy and never fall back to another server's. While the
+      // selected server's list is still loading, another server's name/starred
+      // would drive the title menu's mutations on the wrong server.
+      const conversation = serverParam
+        ? allConversations.find(
+            (conv) => conv.id === selectedConversation && conv.serverId === serverParam
+          )
+        : allConversations.find((conv) => conv.id === selectedConversation);
       if (conversation) return conversation;
 
       const storeConversation = conversations$.get(selectedConversation)?.get();
-      if (storeConversation?.data) {
-        // Create conversation summary even if no messages yet - let ConversationContent handle loading
-        return {
-          id: selectedConversation,
-          name: storeConversation.data.name || 'New conversation',
-          modified: storeConversation.lastMessage
-            ? new Date(storeConversation.lastMessage.timestamp || Date.now()).getTime()
-            : Date.now(),
-          messages: storeConversation.data.log?.length || 0,
-          workspace: storeConversation.data.workspace || '.',
-          readonly: false,
-        };
-      }
+      // Ownerless store entries belong to the active server, as in the title
+      // bar's rename path. A copy from any other server must still be excluded.
+      const storeOwner = storeConversation?.serverId ?? registry.activeServerId ?? undefined;
+      const storeData =
+        storeConversation?.data && (!serverParam || storeOwner === serverParam)
+          ? storeConversation
+          : undefined;
+      // The id must be part of the key: two empty chats have identical content.
+      const cacheKey = JSON.stringify(
+        storeData
+          ? [
+              'store',
+              selectedConversation,
+              storeOwner,
+              storeData.data.name,
+              storeData.lastMessage?.timestamp,
+              storeData.data.log?.length,
+              storeData.data.workspace,
+            ]
+          : ['loading', selectedConversation, serverParam]
+      );
+      const cached = fallbackSummaries.current.get(cacheKey);
+      if (cached) return cached;
 
-      // Even if not in store yet, create a minimal conversation to trigger ConversationContent loading
-      return {
-        id: selectedConversation,
-        name: 'Loading...',
-        modified: Date.now(),
-        messages: 0,
-        workspace: '.',
-        readonly: false,
-      };
+      // The route names the owner; the summary has no list entry to take it from.
+      const owner = serverParam ?? undefined;
+      const summary: ConversationSummary = storeData
+        ? {
+            // Create conversation summary even if no messages yet - let ConversationContent handle loading
+            id: selectedConversation,
+            serverId: storeOwner,
+            name: storeData.data.name || 'New conversation',
+            modified: storeData.lastMessage
+              ? new Date(storeData.lastMessage.timestamp || Date.now()).getTime()
+              : Date.now(),
+            messages: storeData.data.log?.length || 0,
+            workspace: storeData.data.workspace || '.',
+            readonly: false,
+          }
+        : {
+            // Even if not in store yet, create a minimal conversation to trigger ConversationContent loading
+            id: selectedConversation,
+            serverId: owner,
+            name: 'Loading...',
+            modified: Date.now(),
+            messages: 0,
+            workspace: '.',
+            readonly: false,
+          };
+      fallbackSummaries.current.set(cacheKey, summary);
+      return summary;
     },
-    [allConversations]
+    [allConversations, serverParam, registry.activeServerId]
   );
 
   // Immediately clear conversation state when no conversationId is provided
@@ -480,8 +523,14 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     // A new split always starts attributed to the left pane.
     if (!splitIds) setFocusedSplitPane(0);
   }, [splitIds]);
+  let titleConversation: ConversationSummary | undefined;
+  if (currentSection === 'chat' && !viewedExternalId) {
+    titleConversation = splitIds
+      ? getSelectedConversationSummary(splitIds[focusedSplitPane])
+      : currentConversation;
+  }
+  const titleName = useConversationName(titleConversation);
   const windowTitle = useMemo(() => {
-    let titleConversation: ConversationSummary | undefined;
     // The server whose copy of the conversation is actually rendered: the same
     // choice ConversationContent receives below (split panes ignore the
     // summary owner and load from the URL server or the active server).
@@ -494,13 +543,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
       }
     } else if (currentSection === 'chat') {
       if (splitIds) {
-        titleConversation = getSelectedConversationSummary(splitIds[focusedSplitPane]);
-        titleServerId = titleConversation.serverId
+        titleServerId = titleConversation?.serverId
           ? serverParam || activeServerId || undefined
           : undefined;
       } else {
-        titleConversation = currentConversation;
-        titleServerId = serverParam || currentConversation?.serverId;
+        titleServerId = serverParam || titleConversation?.serverId;
       }
     } else if (currentSection === 'tasks' && selectedTask) {
       fallbackTitle = `Task: ${selectedTask.content.substring(0, 50)}...`;
@@ -510,11 +557,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         harness: 'gptme',
         sessionId: titleConversation.id,
         serverId: titleServerId,
-        title: titleConversation.name,
+        title: titleName,
       };
     } else if (titleConversation) {
       // Demo/loading entries are not server sessions: title only, no marker.
-      fallbackTitle = titleConversation.name;
+      fallbackTitle = titleName;
     }
     return formatWindowTitle(settings.windowTitleMode ?? 'title', session, fallbackTitle);
   }, [
@@ -524,9 +571,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     serverParam,
     activeServerId,
     splitIds,
-    focusedSplitPane,
-    getSelectedConversationSummary,
-    currentConversation,
+    titleConversation,
+    titleName,
     selectedTask,
     settings.windowTitleMode,
   ]);
@@ -697,22 +743,16 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     if (conversation) {
       return (
         <div className="flex h-full flex-col overflow-hidden">
-          <div className="flex flex-shrink-0 items-center justify-end border-b px-2 py-0.5">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => {
-                const params = new URLSearchParams(searchParams);
-                params.set('split', `${conversation.id},${conversation.id}`);
-                navigate(`?${params.toString()}`);
-              }}
-              title="Open in split view"
-            >
-              <Columns2 className="h-3 w-3" />
-              Split
-            </Button>
-          </div>
+          <ConversationTitleBar
+            key={`title-${conversation.id}`}
+            conversation={conversation}
+            serverId={serverParam || conversation.serverId}
+            onOpenInSplitView={() => {
+              const params = new URLSearchParams(searchParams);
+              params.set('split', `${conversation.id},${conversation.id}`);
+              navigate(`?${params.toString()}`);
+            }}
+          />
           <div className="min-h-0 flex-1">
             <ConversationContent
               key={conversation.id}

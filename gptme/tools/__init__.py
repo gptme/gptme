@@ -764,6 +764,16 @@ def _unavailable_message(tool_name: str, matched_tools: list[ToolSpec]) -> str:
     )
 
 
+class UnknownToolError(ValueError):
+    """A tool allowlist entry names a tool that cannot be provided.
+
+    Covers a name that matches nothing, a discovered-but-unavailable tool, and a
+    companion tool that is missing or not permitted by the allowlist. Subclasses
+    ValueError so existing handlers keep working; CLI entry points catch it to
+    report a one-line error instead of a traceback.
+    """
+
+
 def get_toolchain(
     allowlist: list[str] | None,
     *,
@@ -789,7 +799,7 @@ def get_toolchain(
                 if not include_mcp and is_mcp_allowlist_entry(tool_name):
                     continue  # MCP names are not discoverable when include_mcp=False
                 if strict:
-                    raise ValueError(
+                    raise UnknownToolError(
                         f"Tool '{tool_name}' not found. Available tools: {', '.join(sorted(available_tool_names))}"
                     )
                 logger.warning("Tool '%s' in allowlist not found, skipping", tool_name)
@@ -802,7 +812,7 @@ def get_toolchain(
             if not any(tool.is_available for tool in matched_tools):
                 msg = _unavailable_message(tool_name, matched_tools)
                 if strict:
-                    raise ValueError(msg)
+                    raise UnknownToolError(msg)
                 logger.warning("%s Skipping.", msg)
                 continue
 
@@ -919,13 +929,13 @@ def _add_required_tools(
                     queue.append(dep)
                 continue
             if dep is None or not dep.is_available:
-                raise ValueError(
+                raise UnknownToolError(
                     f"Tool '{tool.name}' requires '{name}', which is not available"
                 )
             if allowlist is not None and not tool_matches_allowlist(
                 dep.name, allowlist, dep.hints
             ):
-                raise ValueError(
+                raise UnknownToolError(
                     f"Tool '{tool.name}' requires '{name}', which is not permitted "
                     "by the tool allowlist"
                 )

@@ -29,8 +29,8 @@ on:
   schedule:
     - cron: '7 5 * * *'
   # Also dispatched on master by the refresh-downloads jobs in tauri.yml and
-  # build.yml after a release's assets are uploaded, so the releases.json
-  # snapshot behind gptme.org/downloads/ includes them.
+  # build.yml after a release's assets are uploaded, so the links prerendered
+  # into gptme.org/downloads/ include them.
   workflow_dispatch:
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
@@ -98,7 +98,7 @@ jobs:
       - name: Build site
         run: make site
         env:
-          # scripts/build_releases_json.py: authenticated API calls aren't
+          # Release data for /downloads/ (site/next): authenticated API calls aren't
           # subject to the shared runner IP's 60/h unauthenticated limit.
           GITHUB_TOKEN: ${{ github.token }}
 

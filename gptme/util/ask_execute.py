@@ -153,7 +153,9 @@ def execute_with_confirmation(
 
         if result.action == ConfirmAction.SKIP:
             msg = result.message or "Operation aborted: user chose not to run."
-            yield Message("system", msg)
+            # Declined or blocked by a confirmation hook (e.g. a guardrail): the
+            # call did not run, which clients read from the structured status.
+            yield Message("system", msg, metadata={"tool_status": "denied"})
             return
 
         # Handle edited content from confirmation result.  An edit is a new
@@ -167,11 +169,14 @@ def execute_with_confirmation(
                 yield Message(
                     "system",
                     "Editing is not supported for this command; execution aborted.",
+                    metadata={"tool_status": "denied"},
                 )
                 return
             if not result.edited_content:
                 yield Message(
-                    "system", "Editing returned no content; execution aborted."
+                    "system",
+                    "Editing returned no content; execution aborted.",
+                    metadata={"tool_status": "denied"},
                 )
                 return
 
@@ -190,7 +195,7 @@ def execute_with_confirmation(
                         edited_result.message
                         or "Edited content was not confirmed; execution aborted."
                     )
-                    yield Message("system", msg)
+                    yield Message("system", msg, metadata={"tool_status": "denied"})
                     return
 
         # Execute

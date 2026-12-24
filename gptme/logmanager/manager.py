@@ -14,6 +14,7 @@ import shutil
 import stat
 import textwrap
 import threading
+import time
 from typing import Any
 
 try:
@@ -57,6 +58,7 @@ from ..message import (
     print_msg,
 )
 from ..tools import ToolUse
+from ..util.content import is_message_command
 from ..util.context import enrich_messages_with_context
 from ..util.conversation_ids import conversation_id_error, validate_conversation_id
 from ..util.generate_name import display_name_from_id
@@ -281,6 +283,9 @@ class _UndoRebase:
     emitted_messages: dict[int, Message] = field(default_factory=dict)
     emitted_starts: dict[int, int] = field(default_factory=dict)
 
+
+# How long startup waits for a short-lived holder of our released lock.
+_FOREIGN_LOCK_HOLDER_TIMEOUT = 2.0
 
 #: A `.lineage` sidecar names the snapshots an edit is derived from: each entry
 #: is a 64-char hex id plus a separator, so the read budget below covers
@@ -1756,11 +1761,25 @@ class LogManager:
             lock_pid = self._read_lock_pid()
 
             if lock_pid == os.getpid():
-                # Same process - we already hold this lock (server mode)
-                # Close the duplicate fd, we don't need it
+                # A same-process owner is reused through the registry in
+                # _acquire_lock_fd and never gets here. Our PID left by an
+                # earlier release means another descriptor holds the flock,
+                # such as cleanup discovery's probe. Wait for that transient
+                # holder; never return without the lock (gptme#5975).
+                deadline = time.monotonic() + _FOREIGN_LOCK_HOLDER_TIMEOUT
+                while time.monotonic() < deadline:
+                    time.sleep(0.02)
+                    try:
+                        self._acquire_lock_fd()
+                    except (BlockingIOError, OSError, PermissionError):
+                        continue
+                    atexit.register(self._release_lock)
+                    return
                 self._lock_fd.close()
                 self._lock_fd = None
-                return
+                raise RuntimeError(
+                    f"Another gptme instance is using {self.logdir}"
+                ) from None
 
             if lock_pid is not None:
                 # Check if that process is still running
@@ -2719,8 +2738,12 @@ class LogManager:
         command wrapper auto-undoes it before ``cmd_undo`` runs.
         """
         self._require_writable_transcript()
-        # don't save backup branch if undoing a command
-        if self.log and not self.log[-1].content.startswith("/"):
+        # Skip the backup only when every removed message is a user command.
+        # A prompt starting with an absolute path is ordinary conversation.
+        if n > 0 and any(
+            msg.role != "user" or not is_message_command(msg.content)
+            for msg in self.log.messages[-n:]
+        ):
             self._save_backup_branch(type="undo")
 
         peek = self.log[-1] if self.log else None
