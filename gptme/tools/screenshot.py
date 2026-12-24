@@ -78,8 +78,11 @@ def _validate_screenshot_path(path: Path) -> Path:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     # Resolve both paths to handle .. and symlinks
-    resolved_output_dir = OUTPUT_DIR.resolve()
-    resolved_path = path.resolve()
+    try:
+        resolved_output_dir = OUTPUT_DIR.resolve()
+        resolved_path = path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Invalid screenshot path {path}: {exc}") from exc
 
     # Check if resolved path is within OUTPUT_DIR
     try:

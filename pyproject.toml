@@ -49,7 +49,7 @@ dependencies = [
 
     # tools
     "ipython>=8.39.0,<10",
-    "tree-sitter>=0.25,<0.27",
+    "tree-sitter>=0.25,<0.28",
     "tree-sitter-bash>=0.25.1,<0.26",
 
     # evals

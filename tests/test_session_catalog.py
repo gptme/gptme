@@ -877,6 +877,7 @@ def test_endpoint_reports_cli_discovery_failure_without_dropping_native(
     for _ in range(2):
         data = client.get("/api/v2/session-catalog").get_json()
         assert data["providers"][0]["status"] == "error"
+        assert data["providers"][0]["scan"] is None
         assert data["providers"][0]["reason"]
         assert [s["source"]["key"] for s in data["sessions"]] == ["gptme:active"]
 

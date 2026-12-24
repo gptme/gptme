@@ -121,6 +121,9 @@ def test_killed_between_commands_restarts_before_next_command(shell, tmp_path):
 def test_explicitly_closed_shell_stays_closed(shell):
     """SESSION_END cleanup must not be undone by a stale ContextVar reference."""
     shell.close()
+    previous = shell.process
+    shell.restart()
+    assert shell.process is previous
     with pytest.raises(RuntimeError, match="Shell session is closed"):
         shell.run("echo back", output=False)
 
@@ -1067,9 +1070,26 @@ def test_bwrap_timeout_keeps_shell_and_earlier_job(
 def _process_is_running(pid: int) -> bool:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # A process reaped between open() and read() raises ESRCH, not ENOENT.
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+def test_process_is_running_treats_esrch_from_stat_read_as_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process reaped between open() and read() raises ESRCH, not ENOENT."""
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args, **kwargs):
+        if self == Path(f"/proc/{os.getpid()}/stat"):
+            raise ProcessLookupError(3, "No such process")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert _process_is_running(os.getpid()) is False
 
 
 @pytest.mark.slow

@@ -32,7 +32,9 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
+import threading
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -58,6 +60,135 @@ _prompts_disabled = False
 
 # In-process decisions so init() and prompt construction share one answer.
 _session_decisions: dict[tuple[str, str], bool] = {}
+_session_decisions_lock = threading.RLock()
+_session_decisions_db_sig: tuple | None = None
+# Approvals ``_record`` could not write; they exist only in ``_session_decisions``.
+# Each maps to the ``at`` of a denial already stored for the same hash when the
+# approval was given (``None`` if there was none): that denial is older than the
+# approval and is not a revocation.
+_unsaved_approvals: dict[tuple[str, str], str | None] = {}
+_MAX_DB_FINGERPRINT_BYTES = 1_048_576  # 1 MiB; real trust dbs are tens of KB
+
+
+def _db_fingerprint() -> tuple:
+    """Snapshot key for ``project-trust.toml`` so external edits invalidate the cache.
+
+    Hashes regular files up to 1 MiB so an in-place overwrite with the same
+    byte length within one coarse filesystem mtime tick is still detected.
+    Non-regular files (directories, FIFOs) are never opened.
+    """
+    p = _trust_db_path()
+    try:
+        st = p.stat()
+        if not stat.S_ISREG(st.st_mode):
+            return (str(p), None)
+        digest = (
+            hashlib.blake2b(p.read_bytes(), digest_size=16).digest()
+            if st.st_size <= _MAX_DB_FINGERPRINT_BYTES
+            else b""
+        )
+    except OSError:
+        return (str(p), None)
+    return (str(p), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, digest)
+
+
+def _sync_session_decisions() -> tuple:
+    """Drop cached approvals whenever ``project-trust.toml`` changed.
+
+    Denials stay: a "no" given in this session holds for the session, and one
+    that ``_save_db`` could not write exists only here. Clearing it would let
+    an older approval in the db (such as a pre-upgrade shell approval) run
+    what the user just refused.
+
+    An approval that could not be saved also stays, unless the db now denies
+    it or has been emptied. It was never in the db, so an edit there can revoke
+    it only by an explicit denial or by wiping the db (deleting or truncating
+    the file is how a user resets trust). Dropping it on any other write,
+    including this process's own in-place denial, would withhold what the user
+    approved mid-session.
+    """
+    global _session_decisions_db_sig
+    sig = _db_fingerprint()
+    with _session_decisions_lock:
+        # Callers (and tests) may clear ``_session_decisions`` directly.
+        for k in [k for k in _unsaved_approvals if not _session_decisions.get(k)]:
+            del _unsaved_approvals[k]
+        if sig != _session_decisions_db_sig:
+            db = _load_db() if _unsaved_approvals else {}
+            wiped = not db.get("workspaces")
+            for key in [k for k, v in _session_decisions.items() if v]:
+                if (
+                    key in _unsaved_approvals
+                    and not wiped
+                    and _db_denial_at(db, key) in (None, _unsaved_approvals[key])
+                ):
+                    continue
+                del _session_decisions[key]
+                _unsaved_approvals.pop(key, None)
+            _session_decisions_db_sig = sig
+    return sig
+
+
+def _db_denial_at(db: dict, cache_key: tuple[str, str]) -> str | None:
+    """Return the ``at`` stamp of the stored denial for ``cache_key``, else ``None``.
+
+    A denial without a usable stamp reads as ``""`` so it still counts as one.
+    """
+    workspaces = db.get("workspaces")
+    entries = workspaces.get(cache_key[0]) if isinstance(workspaces, dict) else None
+    entry = entries.get(cache_key[1]) if isinstance(entries, dict) else None
+    if not isinstance(entry, dict) or entry.get("approved") is not False:
+        return None
+    at = entry.get("at")
+    return at if isinstance(at, str) else ""
+
+
+def _get_session_decision(cache_key: tuple[str, str]) -> bool | None:
+    with _session_decisions_lock:
+        _sync_session_decisions()
+        return _session_decisions.get(cache_key)
+
+
+def _set_session_decision(
+    cache_key: tuple[str, str], decision: bool, *, denial_at: str | None = None
+) -> bool:
+    """Cache a decision ``_record`` could not save (or a denial it did save).
+
+    ``denial_at`` is the denial stamp ``_record`` read under the write lock
+    *before* the user answered, so it predates the approval. Returns False when
+    an approval is not cached because the db holds a denial newer than it.
+    """
+    with _session_decisions_lock:
+        _sync_session_decisions()
+        if decision:
+            if _db_denial_at(_load_db(), cache_key) not in (None, denial_at):
+                # Another process denied this config after the user said yes.
+                # Caching the approval would pin it: the denial's stamp would
+                # differ from the baseline and be honoured only at the next
+                # db change. Drop it now instead.
+                _session_decisions.pop(cache_key, None)
+                _unsaved_approvals.pop(cache_key, None)
+                return False
+            _session_decisions[cache_key] = decision
+            _unsaved_approvals[cache_key] = denial_at
+        else:
+            _session_decisions[cache_key] = decision
+            _unsaved_approvals.pop(cache_key, None)
+        return True
+
+
+def _adopt_saved_approval(cache_key: tuple[str, str], workspace: Path | None) -> bool:
+    """Cache an approval we just wrote, only if the db still holds it.
+
+    The db is checked against one fingerprint, so a revocation by another
+    process between our write and the cache update is not adopted.
+    """
+    with _session_decisions_lock:
+        sig = _sync_session_decisions()
+        if not is_trusted(cache_key[1], workspace) or _db_fingerprint() != sig:
+            return False
+        _session_decisions[cache_key] = True
+        return True
 
 
 def _workspace_key(workspace: Path | None) -> str:
@@ -66,7 +197,7 @@ def _workspace_key(workspace: Path | None) -> str:
         return ""
     try:
         return str(workspace.resolve())
-    except OSError:
+    except (OSError, RuntimeError):
         return str(workspace)
 
 
@@ -230,9 +361,16 @@ def _load_db() -> dict:
     if not p.exists():
         return {}
     try:
-        from .user import _read_config_text
+        from .user import _config_write_lock, _read_config_text
 
-        return tomllib.loads(_read_config_text(p))
+        text = _read_config_text(p)
+        if not text or text.startswith("\x00"):
+            # ``_write_in_place`` is halfway through, or a crash cut it off.
+            # Wait for the writer and read once more; a file that is still
+            # torn then fails to parse below.
+            with _config_write_lock(p):
+                text = _read_config_text(p)
+        return tomllib.loads(text)
     except Exception as exc:  # pragma: no cover
         logger.warning("Could not read project trust db %s: %s", p, exc)
         return {}
@@ -325,8 +463,10 @@ def _publish(p: Path, text: str, *, records_denial: bool = False) -> None:
         _write_in_place(p, text)
 
 
-def _save_db(db: dict, *, records_denial: bool = False) -> None:
+def _save_db(db: dict, *, records_denial: bool = False) -> bool:
     """Write the trust db atomically, logging (not raising) if it cannot be written.
+
+    Returns whether the db was written.
 
     ``_load_db`` reads through ``_read_config_text``, which may have guessed a
     legacy codec, so the original bytes are backed up before the db is
@@ -365,10 +505,12 @@ def _save_db(db: dict, *, records_denial: bool = False) -> None:
             # The file is UTF-8 now; there are no unpreserved bytes left to
             # protect, so later saves in this process need not retry the backup.
             _encoding_unverified.discard(str(p.resolve()))
-            return
+            return True
         _publish(p, tomlkit.dumps(db), records_denial=records_denial)
+        return True
     except Exception as exc:
         _log_save_failure(p, exc, records_denial=records_denial)
+        return False
 
 
 def _lookup_entry(db: dict, workspace: Path | None, trust_hash: str) -> dict | None:
@@ -389,13 +531,38 @@ def is_trusted(shell_hash: str, workspace: Path | None) -> bool:
     return entry is not None and entry.get("approved") is True
 
 
-def _record(shell_hash: str, approved: bool, workspace: Path | None) -> None:
+def _prior_denial_at(shell_hash: str, workspace: Path | None) -> str | None:
+    """Denial stamp stored for this config *before* the user is asked.
+
+    Must be called before ``_prompt_user``: a denial written after the answer
+    has to read as newer than the approval, so the baseline is whatever the db
+    held when the question was asked. A denial without a usable stamp reads as
+    ``None`` (unknown) and never pins an unsaved approval, because it cannot be
+    told apart from a later revocation.
+    """
+    from .user import _config_write_lock
+
+    try:
+        with _config_write_lock(_trust_db_path()):
+            return (
+                _db_denial_at(_load_db(), (_workspace_key(workspace), shell_hash))
+                or None
+            )
+    except Exception as exc:
+        _log_save_failure(_trust_db_path(), exc, records_denial=False)
+        return None
+
+
+def _record(shell_hash: str, approved: bool, workspace: Path | None) -> bool:
+    """Store a decision in the db. Returns whether it was written."""
     import datetime
 
     from .user import _config_write_lock
 
     p = _trust_db_path()
+    ws_key = _workspace_key(workspace)
     records_denial = not approved
+    saved = False
     try:
         with _config_write_lock(p):
             db = _load_db()
@@ -408,7 +575,6 @@ def _record(shell_hash: str, approved: bool, workspace: Path | None) -> None:
                     )
                 workspaces = {}
                 db["workspaces"] = workspaces
-            ws_key = _workspace_key(workspace)
             entries = workspaces.get(ws_key)
             if not isinstance(entries, dict):
                 if entries is not None:
@@ -423,9 +589,15 @@ def _record(shell_hash: str, approved: bool, workspace: Path | None) -> None:
                 "approved": approved,
                 "at": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
             }
-            _save_db(db, records_denial=records_denial)
+            saved = _save_db(db, records_denial=records_denial)
     except Exception as exc:
         _log_save_failure(p, exc, records_denial=records_denial)
+    # Our own write changes the fingerprint, so the next lookup re-reads every
+    # cached approval from the db; denials survive that.
+    with _session_decisions_lock:
+        _session_decisions.pop((ws_key, shell_hash), None)
+        _unsaved_approvals.pop((ws_key, shell_hash), None)
+    return saved
 
 
 def _prompt_user(
@@ -510,8 +682,9 @@ def _is_denied(trust_hash: str, workspace: Path | None) -> bool:
     a stored ``no`` would otherwise be indistinguishable from "never asked".
     """
     cache_key = (_workspace_key(workspace), trust_hash)
-    if cache_key in _session_decisions:
-        return _session_decisions[cache_key] is False
+    cached = _get_session_decision(cache_key)
+    if cached is not None:
+        return cached is False
     entry = _lookup_entry(_load_db(), workspace, trust_hash)
     return entry is not None and entry.get("approved") is False
 
@@ -521,11 +694,17 @@ def _is_approved(trust_hash: str, workspace: Path | None) -> bool:
     if _launcher_trusts_all:
         return True
     cache_key = (_workspace_key(workspace), trust_hash)
-    if cache_key in _session_decisions:
-        return _session_decisions[cache_key]
+    with _session_decisions_lock:
+        sig = _sync_session_decisions()
+        if cache_key in _session_decisions:
+            return _session_decisions[cache_key]
     if is_trusted(trust_hash, workspace):
         # Only approvals are cached here: a miss must not pre-empt the prompt.
-        _session_decisions[cache_key] = True
+        # Skip caching if the db changed mid-read so a concurrent revocation
+        # cannot be overwritten with a stale approval.
+        with _session_decisions_lock:
+            if _db_fingerprint() == sig:
+                _session_decisions[cache_key] = True
         return True
     return False
 
@@ -544,8 +723,9 @@ def _check_trust(
         return True
 
     cache_key = (_workspace_key(workspace), trust_hash)
-    if cache_key in _session_decisions:
-        return _session_decisions[cache_key]
+    cached = _get_session_decision(cache_key)
+    if cached is not None:
+        return cached
     if _is_approved(trust_hash, workspace):
         return True
 
@@ -567,9 +747,31 @@ def _check_trust(
         # another process) must still be visible in this long-lived process.
         return False
 
+    # Read the baseline before the question, not after: a denial written while
+    # the user is answering must be newer than the approval, not part of it.
+    prior_denial_at = _prior_denial_at(trust_hash, workspace)
     approved = _prompt_user(lines, workspace, **prompt_kwargs)
-    _record(trust_hash, approved, workspace)
-    _session_decisions[cache_key] = approved
+    saved = _record(trust_hash, approved, workspace)
+    if approved and saved:
+        if not _adopt_saved_approval(cache_key, workspace):
+            # Another process revoked or replaced the db between our write and
+            # now. Caching the approval would pin it to the revoked file's
+            # fingerprint.
+            logger.warning(
+                "Project trust db changed while saving your approval for %s; "
+                "it was not kept.",
+                workspace or "unknown workspace",
+            )
+            return False
+        # Adopting already cached it. Writing it again would re-sync to a
+        # fingerprint a revocation just changed and then store True over it.
+    elif not _set_session_decision(cache_key, approved, denial_at=prior_denial_at):
+        logger.warning(
+            "Project trust db changed while saving your approval for %s; "
+            "it was not kept.",
+            workspace or "unknown workspace",
+        )
+        return False
 
     if not approved:
         logger.info("%s denied by user; it will not be used this session.", what)
@@ -818,14 +1020,23 @@ def withhold_untrusted(project: ProjectConfig) -> ProjectConfig:
 
 
 def precommit_trust_hash(config_path: Path) -> str:
-    """Hash of a pre-commit config, keyed on its location and content."""
+    """Hash of a pre-commit config, keyed on its location and content.
+
+    Raises ``OSError`` if *config_path* cannot be resolved or read as a bounded
+    regular file (never hashes ``b""`` on failure, which would collide with an
+    approved empty file).
+    """
     try:
-        data = config_path.read_bytes()
-    except OSError:
-        data = b""
+        resolved = str(config_path.resolve())
+    except RuntimeError as exc:
+        raise OSError(str(exc)) from exc
+    # Bounded, non-blocking, regular files only: same read as repo .mcp.json.
+    from ..mcp.repo_json import read_repo_bytes
+
+    data = read_repo_bytes(config_path)
     return _hash_content(
         {
-            "precommit_config": str(config_path.resolve()),
+            "precommit_config": resolved,
             "sha256": hashlib.sha256(data).hexdigest(),
         }
     )
@@ -844,13 +1055,18 @@ def find_precommit_config(workspace: Path | None) -> Path | None:
     import shutil
 
     runner = next((r for r in ("pre-commit", "prek") if shutil.which(r)), None)
-    # ``which`` returns an absolute path, so compare the binary name.
+    if runner is None:
+        return None
     names = (
         ("prek.toml", ".pre-commit-config.yaml")
-        if runner and os.path.basename(runner).lower() in ("prek", "prek.exe")
+        if runner == "prek"
         else (".pre-commit-config.yaml",)
     )
-    parents = (workspace, *workspace.parents)
+    try:
+        resolved = workspace.resolve()
+    except (OSError, RuntimeError):
+        resolved = workspace
+    parents = (resolved, *resolved.parents)
     git_root = next((p for p in parents if os.path.exists(p / ".git")), None)
     if git_root is None:
         # No repo: do not walk to /. Match runtime ``_resolve_check_config``.
@@ -931,7 +1147,15 @@ def check_precommit_trust(
     config is approved like a project ``gptme.toml``: per workspace and per
     content hash. With ``prompt=False`` this only reports an existing approval.
     """
-    trust_hash = precommit_trust_hash(config_path)
+    try:
+        trust_hash = precommit_trust_hash(config_path)
+    except OSError as exc:
+        logger.warning(
+            "Could not read pre-commit config %s (%s); skipping pre-commit hooks.",
+            config_path,
+            exc,
+        )
+        return False
     if not prompt:
         return _is_approved(trust_hash, workspace)
     return _check_trust(

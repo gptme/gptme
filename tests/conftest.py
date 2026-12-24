@@ -526,6 +526,8 @@ def reduce_anthropic_retries(monkeypatch):
     """
     # Set environment variable to limit retries during tests
     monkeypatch.setenv("GPTME_TEST_MAX_RETRIES", "2")
+    # A limit the developer exported for their own gptme must not decide a test.
+    monkeypatch.delenv("GPTME_LLM_MAX_RETRIES", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -1138,6 +1140,8 @@ def setup_conversation(server_thread):
                 }
             },
         },
+        # pytest-timeout only covers the test body, not fixture setup.
+        timeout=10,
     )
     assert resp.status_code == 200
     session_id = resp.json()["session_id"]
