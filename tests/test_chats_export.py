@@ -456,6 +456,24 @@ class TestExportJsonl:
         assert isinstance(result.exception, SystemExit)
         assert "Error: Export failed:" in result.output
 
+    def test_html_asset_failure_is_a_clean_error(
+        self, conversation: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from gptme.cli.util import main
+
+        def fail(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("could not fetch display assets")
+
+        monkeypatch.setattr("gptme.util.export.export_chat_to_html", fail)
+        result = CliRunner().invoke(
+            main, ["chats", "export", "conversation", "-f", "html"]
+        )
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "Error: Export failed: could not fetch display assets" in result.output
+
     @pytest.mark.parametrize("alias", [False, True])
     def test_source_collision(
         self, conversation: Path, monkeypatch: pytest.MonkeyPatch, alias: bool
