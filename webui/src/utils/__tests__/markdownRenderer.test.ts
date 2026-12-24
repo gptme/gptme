@@ -683,6 +683,30 @@ describe('brackets that are not links', () => {
       expect(paragraphs).toEqual(['see [a](b', 'next para']);
     });
 
+    it.each(['[docs](\nhttp://example.com)', '![alt](\ndata:image/png;base64,AAAA)'])(
+      `takes a URL on the next line: %j (${how})`,
+      (markdown) => {
+        const el = parse(markdown, streaming).querySelector('a, img');
+        expect(el?.getAttribute('href') ?? el?.getAttribute('src')).toMatch(/^(http|data):/);
+      }
+    );
+
+    it(`keeps a link with no URL at all (${how})`, () => {
+      expect(parse('see [a](', streaming).textContent?.trimEnd()).toBe('see [a](');
+    });
+
+    it(`does not let an unfinished image swallow the next paragraph (${how})`, () => {
+      const div = parse('see ![a\n\nnext para', streaming);
+      const paragraphs = [...div.querySelectorAll('p')].map((p) => p.textContent);
+      expect(paragraphs).toEqual(['see ![a', 'next para']);
+    });
+
+    it(`ends alt text at a table cell (${how})`, () => {
+      const div = parse('| ![a | b |\n|---|---|\n| c | d |\n', streaming);
+      const cells = [...div.querySelectorAll('th, td')].map((c) => c.textContent?.trim());
+      expect(cells).toEqual(['![a', 'b', 'c', 'd']);
+    });
+
     it(`ends link text at a table cell (${how})`, () => {
       const div = parse('| [a | b |\n|---|---|\n| c[0] | d |\n', streaming);
       const cells = [...div.querySelectorAll('th, td')].map((c) => c.textContent?.trim());
