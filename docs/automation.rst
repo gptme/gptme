@@ -69,6 +69,9 @@ Exit Codes
 - ``76``: The provider rejected the key or its permissions
 - ``77``: Model or service not available
 
+While the provider has an outage or a rate limit, gptme retries for about 5 minutes
+before it exits. Set ``GPTME_LLM_MAX_RETRIES=1`` to fail at once.
+
 ``0`` does not say how the work went: if gptme runs your tests and they fail, it
 still exits with ``0``. Check the result itself:
 
