@@ -29,7 +29,9 @@ from ..message import Message
 from .api_v2_common import (
     EventType,
     _conversation_config_response,
+    _conversation_exists,
     _init_request_tools,
+    _latest_user_timestamp,
     _load_execution_config,
     _load_step_config,
     _validate_branch,
@@ -245,9 +247,7 @@ def api_conversation_events(conversation_id: str):
     if error := _validate_conversation_id(conversation_id):
         return error
     # Validate conversation exists before creating a session
-    try:
-        LogManager.load(conversation_id, lock=False)
-    except FileNotFoundError:
+    if not _conversation_exists(conversation_id):
         return flask.jsonify(
             {"error": f"Conversation not found: {conversation_id}"}
         ), 404
@@ -313,15 +313,7 @@ def api_conversation_events(conversation_id: str):
                     resumed = last_event_index - len(retained) == requested_index
                     if resumed:
                         replay = retained
-                manager = LogManager.load(conversation_id, lock=False)
-                latest_user = next(
-                    (
-                        msg
-                        for msg in reversed(manager.log.messages)
-                        if msg.role == "user"
-                    ),
-                    None,
-                )
+                latest_user_timestamp = _latest_user_timestamp(conversation_id)
                 connected_event = {
                     "type": "connected",
                     "session_id": session.id,
@@ -331,9 +323,7 @@ def api_conversation_events(conversation_id: str):
                         conversation_id
                     ),
                     "last_error": session.last_error,
-                    "latest_user_timestamp": (
-                        latest_user.timestamp.isoformat() if latest_user else None
-                    ),
+                    "latest_user_timestamp": latest_user_timestamp,
                     "pending_tools": [
                         te.to_pending_dict()
                         for owner in SessionManager.get_sessions_for_conversation(
@@ -507,9 +497,7 @@ def api_conversation_refresh_events(conversation_id: str):
     """Queue an authoritative tool snapshot without interrupting live delivery."""
     if error := _validate_conversation_id(conversation_id):
         return error
-    try:
-        LogManager.load(conversation_id, lock=False)
-    except FileNotFoundError:
+    if not _conversation_exists(conversation_id):
         return flask.jsonify({"error": "Conversation not found"}), 404
     # Capture and publish under the same lock as tool claims and interrupts.
     # The existing stream delivers prior results, this snapshot, and subsequent
@@ -563,9 +551,7 @@ def api_conversation_step(conversation_id: str):
     # Validate conversation exists before checking ownership: a nonexistent URL
     # conversation should return 404, not 403 (mismatch is ambiguous until we
     # know both sides exist).
-    try:
-        LogManager.load(conversation_id, lock=False)
-    except FileNotFoundError:
+    if not _conversation_exists(conversation_id):
         return flask.jsonify(
             {"error": f"Conversation not found: {conversation_id}"}
         ), 404
@@ -1084,9 +1070,7 @@ def api_conversation_tool_confirm(conversation_id: str):
         if session is None:
             return flask.jsonify({"error": f"Session not found: {session_id}"}), 404
         # Validate conversation exists before checking ownership (same as step).
-        try:
-            LogManager.load(conversation_id, lock=False)
-        except FileNotFoundError:
+        if not _conversation_exists(conversation_id):
             return flask.jsonify(
                 {"error": f"Conversation not found: {conversation_id}"}
             ), 404
@@ -1386,9 +1370,7 @@ def api_conversation_rerun(conversation_id: str):
     if not session:
         return flask.jsonify({"error": f"Session not found: {session_id}"}), 404
     # Validate conversation exists before checking ownership (same as step).
-    try:
-        LogManager.load(conversation_id, lock=False)
-    except FileNotFoundError:
+    if not _conversation_exists(conversation_id):
         return flask.jsonify(
             {"error": f"Conversation not found: {conversation_id}"}
         ), 404
@@ -1882,9 +1864,7 @@ def api_conversation_interrupt(conversation_id: str):
     if session is None:
         return flask.jsonify({"error": f"Session not found: {session_id}"}), 404
     # Validate conversation exists before checking ownership (same as step).
-    try:
-        LogManager.load(conversation_id, lock=False)
-    except FileNotFoundError:
+    if not _conversation_exists(conversation_id):
         return flask.jsonify(
             {"error": f"Conversation not found: {conversation_id}"}
         ), 404
