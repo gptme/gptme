@@ -66,11 +66,15 @@ def test_unreadable_catalog_is_not_downloaded_again(network) -> None:
 def test_repeated_failure_keeps_its_http_status(network) -> None:
     network.down = False
     network.status = 401
-    for _ in range(2):
+    errors = []
+    for _ in range(3):
         with pytest.raises(requests.HTTPError) as error:
             _list()
         assert error.value.response.status_code == 401
+        errors.append(error.value)
     assert network.calls == 1
+    # Raising writes to the exception, so threads must not share one.
+    assert len({id(error) for error in errors}) == 3
 
 
 def test_retried_after_a_while(network, monkeypatch: pytest.MonkeyPatch) -> None:

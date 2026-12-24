@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import importlib
 import json
 import logging
@@ -3505,8 +3506,9 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
 
     retry_after, failure = _catalog_failure.get((url, api_key), (0.0, None))
     if failure and time.monotonic() < retry_after:
-        # The same error, so callers can still tell a 401 from a timeout.
-        raise failure.with_traceback(None)
+        # The same error, so callers can still tell a 401 from a timeout. A copy,
+        # because raising writes to the exception and callers run in threads.
+        raise copy.copy(failure) from None
     forget_catalog_failure()
 
     try:
@@ -3527,7 +3529,7 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         forget_catalog_failure()
         _catalog_failure[url, api_key] = (
             time.monotonic() + _CATALOG_RETRY_SECONDS,
-            e,
+            copy.copy(e),  # without the traceback, which would keep frames alive
         )
         raise
 
