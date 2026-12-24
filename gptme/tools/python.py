@@ -663,12 +663,19 @@ def _new_ipython():
         def finish_displayhook(self) -> None:
             pass
 
+    class Shell(InteractiveShell):
+        def init_virtualenv(self) -> None:
+            # IPython inserts $VIRTUAL_ENV's site-packages at sys.path[0], which
+            # shadows gptme's own dependencies (gptme/gptme#6702).
+            # _setup_venv_paths appends it after them instead.
+            pass
+
     _setup_venv_paths()
 
     # Disable colors in IPython to avoid ANSI escape codes in output
     # Note: We set IPython's colors mode directly rather than using NO_COLOR
     # globally, as that would affect other parts of the application (like Rich)
-    shell = InteractiveShell(displayhook_class=ResultDisplayHook)
+    shell = Shell(displayhook_class=ResultDisplayHook)
     shell.colors = "NoColor"
     shell.push(registered_functions)
     return shell
@@ -1161,6 +1168,12 @@ def execute_python(
         # early return - use DECLINED_CONTENT so chat loop detects declined execution
         yield Message("system", DECLINED_CONTENT)
         return
+
+    from ..util.sound import get_tool_sound_for_tool, play_tool_start
+
+    # Unmapped helpers keep the cell's default cue. Subagent helpers have a
+    # mapping, so play_tool_start can leave their cues to the subagent API.
+    play_tool_start(owner if owner and get_tool_sound_for_tool(owner) else "ipython")
 
     # Sandboxed execution path: docker or wasmtime backend.
     from ..sandbox import (

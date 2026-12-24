@@ -160,19 +160,30 @@ class Config:
         ``~``/absolute (or expanduser-resolved); project paths resolve against
         the workspace when relative. Returns ``(paths, enabled)``.
 
-        The ``enabled`` allowlist is the **union** of the user and project lists
-        (empty => ``None``, meaning all discovered plugins are enabled). The
+        The ``enabled`` allowlist is the **union** of the user and project lists. The
         union is intentionally restrictive: a global allowlist set by the user
         also constrains plugins discovered from project paths, so a project
         cannot silently load plugins the user hasn't opted into. To allow a
         project's plugins under a user allowlist, add them to either list.
+
+        A layer that omits ``enabled`` adds no constraint; if both omit it the
+        allowlist is ``None`` ("all plugins"). ``enabled = []`` is an allowlist
+        with nothing in it, so ``[]`` is returned ("no plugins") unless the
+        other layer names some.
         """
         paths: list[Path] = []
-        enabled: list[str] = []
+        allowlists = [self.user.plugins.enabled]
+
+        def _resolve(path: Path) -> Path:
+            try:
+                return path.resolve()
+            except (OSError, RuntimeError, ValueError):
+                # Unresolvable configured path (symlink loop, over-long name,
+                # NUL byte): dedup on the raw path; discover_plugins skips it.
+                return path
 
         def _add_path(path: Path) -> None:
-            resolved = path.resolve()
-            if resolved not in {p.resolve() for p in paths}:
+            if _resolve(path) not in {_resolve(p) for p in paths}:
                 paths.append(path)
 
         # User-level plugins. Paths are expanduser-resolved; use absolute or
@@ -180,7 +191,6 @@ class Config:
         # location, which may differ from the default in tests/multi-profile).
         for path_str in self.user.plugins.paths:
             _add_path(Path(path_str).expanduser())
-        enabled.extend(self.user.plugins.enabled)
 
         # Project-level plugins (relative paths resolve against the workspace)
         if self.project and self.project.plugins:
@@ -189,11 +199,17 @@ class Config:
                 if not path.is_absolute() and self.project._workspace:
                     path = self.project._workspace / path
                 _add_path(path)
-            enabled.extend(self.project.plugins.enabled)
+            allowlists.append(self.project.plugins.enabled)
 
-        # Dedupe enabled, preserving order. Empty => None (all plugins enabled).
-        deduped_enabled = list(dict.fromkeys(enabled))
-        return paths, (deduped_enabled or None)
+        declared = [names for names in allowlists if names is not None]
+        if not declared:
+            return paths, None
+        # Union, deduped, preserving order.
+        return paths, list(dict.fromkeys(name for names in declared for name in names))
+
+    def plugins_disabled(self) -> bool:
+        """True if the effective allowlist is empty (``[plugins] enabled = []``)."""
+        return self.get_plugin_config()[1] == []
 
     def get_env(self, key: str, default: str | None = None) -> str | None:
         """Gets an environment variable, checks the config file if it's not set in the environment.

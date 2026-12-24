@@ -7,6 +7,16 @@ from xml.etree import ElementTree
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr
 
+from ._codeblock_fences import (
+    _EXEC_LANGS,
+    _JOINED_FENCE,
+    _is_glued_result_closer,
+    _is_tool_opener_line,
+    _is_valid_lang_tag,
+    _match_fence_opener,
+    _recover_repeated_closer,
+    _wide_fence_openers,
+)
 from .telemetry import trace_function
 
 
@@ -279,13 +289,13 @@ class _Heredoc:
 
 @dataclass
 class _CmdSub:
-    """A ``$(...)`` opened while a double quote was active.
+    """A ``$(...)`` opened outside single quotes.
 
-    ``depth`` counts parentheses still open in that substitution. ``quote`` is
-    restored when the depth returns to 0. ``continues_word`` records, for each
-    parenthesis opened inside the substitution, whether closing it continues
-    the current word (the ``(`` of a nested ``$(``) or starts a new one (a
-    grouping subshell).
+    ``depth`` counts parentheses still open in that substitution. ``quote``
+    (``"`` or ``""``) is restored when the depth returns to 0.
+    ``continues_word`` records, for each parenthesis opened inside the
+    substitution, whether closing it continues the current word (the ``(`` of
+    a nested ``$(``) or starts a new one (a grouping subshell).
     """
 
     depth: int
@@ -306,8 +316,8 @@ class _ShellFenceState:
     # An unclosed multiline ``${...}``/``$[...]``: (opener, depth). Its ``<<``
     # is a pattern or a shift, never a heredoc operator.
     expansion: tuple[str, int] | None = None
-    # ``$(...)`` opened inside double quotes. The body is shell, so a heredoc
-    # there is real and a ``"`` in that body does not close the outer string.
+    # ``$(...)`` opened unquoted or in double quotes. The body is shell, so a
+    # heredoc there is real and its ``"`` does not close the outer string.
     cmdsubs: list[_CmdSub] = field(default_factory=list)
     # posix: backslash escapes except inside single quotes.
     # powershell: backtick escapes except inside single quotes; backslash is literal.
@@ -376,12 +386,13 @@ class _ShellFenceState:
                     self.expansion = (line[i + 1], depth)
                     self.in_word = True
                     return
-            # ``$(...)`` inside double quotes is a command substitution, not
-            # quoted text. Scan it as shell so ``<<`` is a heredoc and a ``"``
-            # in its body cannot close the outer string (gptme/gptme#6021).
-            # ``$((`` stays quoted: ``<<`` there is an arithmetic shift.
+            # ``$(...)`` is a command substitution, not quoted text or a word
+            # boundary. Scan it as shell so ``<<`` is a heredoc and a ``"`` in
+            # its body cannot close the outer string (gptme/gptme#6021). Not
+            # ``$((``: ``<<`` there is an arithmetic shift.
             if (
-                self.quote == '"'
+                self.quote in ("", '"')
+                and not self.arithmetic_depth
                 and char == "$"
                 and line.startswith("$(", i)
                 and not line.startswith("$((", i)
@@ -448,8 +459,8 @@ class _ShellFenceState:
                 else:
                     frame.depth -= 1
                     if frame.depth == 0:
-                        # Back in the double-quoted word that opened this
-                        # substitution. ``"$(date)"#tag`` is still one word.
+                        # Back in the word that opened this substitution
+                        # (``"$(date)"#tag`` / ``$(date)#tag``): still one word.
                         self.quote = self.cmdsubs.pop().quote
                         self.in_word = True
                     else:
@@ -632,15 +643,6 @@ def _scan_ipython_triple_quote(
     return in_triple_double, in_triple_single, in_single, in_double
 
 
-def _is_valid_lang_tag(potential_lang: str) -> bool:
-    # A backtick in the info string means inline code, not an opener (#6022).
-    return (
-        bool(potential_lang)
-        and "`" not in potential_lang
-        and (potential_lang[0].isalnum() or potential_lang[0] in "_/.~")
-    )
-
-
 def _in_inline_code_span(before: str, after: str, may_continue: bool = False) -> bool:
     """True if ``before`` ends inside an inline code span that ``after`` closes.
 
@@ -689,32 +691,6 @@ def _is_thinking_lang(lang: str) -> bool:
     return first in ("thinking", "think")
 
 
-def _recover_repeated_closer(line: str, after_triple_closer: bool) -> str:
-    """Recognize a duplicated triple closer using only prior parser state."""
-    if after_triple_closer and re.match(r"^`{6}[^`\s]", line):
-        return line[3:]
-    return line
-
-
-# Languages where a bare fence at depth 1 is never a nested opener.
-# Shell/ipython have no triple-backtick syntax; the look-ahead heuristic
-# only produces false positives (swallowing prose + output blocks into
-# the command). See gptme/gptme#3697.
-_EXEC_LANGS = frozenset(
-    {
-        "shell",
-        "sh",
-        "bash",
-        "zsh",
-        "fish",
-        "ksh",
-        "nu",
-        "ps1",
-        "powershell",
-        "ipython",
-        "py",  # python tool block type, executed like ipython
-    }
-)
 # Quote tracking for languages whose fences can sit inside quoted strings.
 # POSIX shells use backslash escapes; PowerShell uses backtick; fish allows
 # \' inside single quotes. Applying POSIX rules to PowerShell/fish left a
@@ -795,22 +771,6 @@ def _shell_quoting(lang: str) -> str:
     return "posix"
 
 
-# A bare run cannot be both a closer and a tagged opener.
-_JOINED_FENCE = re.compile(r"^`{3,}[^`\s]")
-
-
-def _match_fence_opener(line: str) -> re.Match[str] | None:
-    """Match a backtick fence opener at the start of ``line``.
-
-    CommonMark forbids backticks in a backtick fence's info string, so a line
-    starting with inline code such as ```ls``` is prose, not an opener (#6022).
-    """
-    match = re.match(r"^(`{3,})", line)
-    if match and "`" in line[match.end() :]:
-        return None
-    return match
-
-
 def _line_fence_states(
     text: str, streaming: bool = False
 ) -> list[tuple[int, bool, str]]:
@@ -825,6 +785,9 @@ def _line_fence_states(
     language-tagged nested openers so thinking-tag checks agree with extraction.
     """
     lines = text.split("\n")
+    wide_openers = (
+        _wide_fence_openers(lines, streaming=streaming) if "``````" in text else set()
+    )
     outer_closer_scans: dict[int, tuple[dict[int, bool | None], list[bool | None]]] = {}
     # Suffix queries only need to know whether a tagged fence remains. Compute
     # its last position once rather than rescanning for every literal example.
@@ -859,7 +822,9 @@ def _line_fence_states(
     after_triple_closer = False
     for i, line in enumerate(lines):
         if depth == 0:
-            scan = _recover_repeated_closer(line, after_triple_closer)
+            scan = _recover_repeated_closer(
+                line, after_triple_closer and i not in wide_openers
+            )
             after_triple_closer = False
             fence_match = _match_fence_opener(scan)
             if fence_match:
@@ -884,6 +849,10 @@ def _line_fence_states(
         if depth == 1 and line.startswith("`" * fence_len):
             rest = line[fence_len:]
             if _JOINED_FENCE.match(rest):
+                # A confirmed wide block after a missing closer starts
+                # at the full width, not at the remaining three ticks.
+                if i in wide_openers:
+                    rest = line
                 rest_match = re.match(r"^(`{3,})", rest)
                 if not rest_match:
                     states.append((1, False, outer_lang))
@@ -917,11 +886,14 @@ def _line_fence_states(
         if line_fence_match:
             line_fence_len = len(line_fence_match.group(1))
             is_bare_fence = line.strip() == "`" * line_fence_len
+            is_glued_result = outer_lang in _EXEC_LANGS and _is_glued_result_closer(
+                line
+            )
             # Mirror extraction: exec-lang outer blocks accept a closer at
             # least as long as the opener; non-exec blocks keep exact width.
             # Only at depth 1: a longer bare fence inside a nested level closes
             # that level via the `depth > 1` branch below, as before.
-            is_outer_close = is_bare_fence and (
+            is_outer_close = (is_bare_fence or is_glued_result) and (
                 line_fence_len == fence_len
                 or (
                     outer_lang in _EXEC_LANGS
@@ -936,6 +908,9 @@ def _line_fence_states(
                 next_has_content = i + 1 < len(lines) and bool(lines[i + 1].strip())
                 next_is_fence = i + 1 < len(lines) and bool(
                     re.match(r"^`{3,}", lines[i + 1])
+                )
+                next_is_tool_opener = i + 1 < len(lines) and _is_tool_opener_line(
+                    lines[i + 1]
                 )
                 # Mirror extraction: a longer bare fence for an exec-lang block
                 # stays literal if ordinary content follows. A standalone
@@ -992,7 +967,7 @@ def _line_fence_states(
                     ):
                         if fence_len not in outer_closer_scans:
                             outer_closer_scans[fence_len] = _outer_closer_scan(
-                                lines, fence_len
+                                lines, fence_len, wide_openers
                             )
                         verdicts, suffix = outer_closer_scans[fence_len]
                         no_outer_closer_after = (
@@ -1138,6 +1113,7 @@ def _line_fence_states(
                     depth == 1
                     and streaming
                     and outer_lang not in _EXEC_LANGS
+                    and not next_is_tool_opener
                     and not (i + 1 < len(lines) - 1 and not lines[i + 1].strip())
                 ):
                     states.append((depth, True, outer_lang))
@@ -1242,11 +1218,11 @@ def _unclosed_standalone_after(
 
 def _outer_closer_index(lines: list[str]) -> dict[int, bool | None]:
     """Index outer-closer verdicts for tagged fence lines in linear time."""
-    return _outer_closer_scan(lines)[0]
+    return _outer_closer_scan(lines, 3, _wide_fence_openers(lines))[0]
 
 
 def _outer_closer_scan(
-    lines: list[str], outer_fence_len: int = 3
+    lines: list[str], outer_fence_len: int, wide_openers: set[int]
 ) -> tuple[dict[int, bool | None], list[bool | None]]:
     """Index outer-closer verdicts in linear time for one outer fence length.
 
@@ -1277,7 +1253,7 @@ def _outer_closer_scan(
         # Extraction splits a closer joined to the next opener ("``````shell")
         # into both: the line closes the open block, then opens a tagged one.
         rest = line[outer_fence_len:]
-        joined = bool(_JOINED_FENCE.match(rest))
+        joined = i not in wide_openers and bool(_JOINED_FENCE.match(rest))
         # Extraction also accepts a closer concatenated with a reasoning tag.
         # It closes the outer block but does not open another fenced block.
         thinking_close = rest.startswith(("<think>", "<thinking>"))
@@ -1286,7 +1262,12 @@ def _outer_closer_scan(
             # outer-width fence (or a joined closer) can continue the save.
             if len(fence.group(1)) == outer_fence_len or joined or thinking_close:
                 bare.add(i)
-            if openers:
+            # A bare triple inside a confirmed wide block must not end it
+            # early: a second literal triple would then look like an outer
+            # closer and pull intervening prose into the preceding save.
+            if openers and (
+                openers[-1] not in wide_openers or len(fence.group(1)) == 6
+            ):
                 matching[openers.pop()] = i
         if tag and (joined or _is_valid_lang_tag(tag)):
             openers.append(i)
@@ -1520,12 +1501,19 @@ def _extract_codeblocks(
         return
 
     lines = markdown.split("\n")
+    wide_openers = (
+        _wide_fence_openers(lines, streaming=streaming)
+        if "``````" in markdown
+        else set()
+    )
     outer_closer_scans: dict[int, tuple[dict[int, bool | None], list[bool | None]]] = {}
     i = 0
     after_triple_closer = False
 
     while i < len(lines):
-        line = _recover_repeated_closer(lines[i], after_triple_closer)
+        line = _recover_repeated_closer(
+            lines[i], after_triple_closer and i not in wide_openers
+        )
         after_triple_closer = False
 
         # Look for code block start (3+ backticks)
@@ -1580,7 +1568,10 @@ def _extract_codeblocks(
                             start=start_line,
                             fence="`" * fence_len,
                         )
-                        lines[i] = rest
+                        # Keep a confirmed wide opener intact when the
+                        # preceding block is missing its own closer.
+                        if i not in wide_openers:
+                            lines[i] = rest
                         reprocess_current_line = True
                         break
 
@@ -1623,6 +1614,12 @@ def _extract_codeblocks(
                     line_fence_len = len(line_fence_match.group(1))
                     # Check if this is a bare fence (only backticks on the line)
                     is_bare_fence = line.strip() == "`" * line_fence_len
+                    # 'Ran command' glued to a shell closer is trailing junk, not a
+                    # tag (#6520). In a save/patch body it may be file content, and
+                    # closing there would write a truncated file.
+                    is_glued_result = lang in _EXEC_LANGS and _is_glued_result_closer(
+                        line
+                    )
                     # For closing the outer block, need exact match of opening
                     # fence length, except for exec langs: a bare fence at depth
                     # 1 is never a nested opener there (shell/ipython have no
@@ -1631,7 +1628,7 @@ def _extract_codeblocks(
                     # blocks keep the exact-width rule so a longer bare fence in
                     # their body stays literal content.
                     # For inner nested blocks, any bare fence can close them.
-                    is_outer_close = is_bare_fence and (
+                    is_outer_close = (is_bare_fence or is_glued_result) and (
                         line_fence_len == fence_len
                         or (
                             lang in _EXEC_LANGS
@@ -1666,6 +1663,9 @@ def _extract_codeblocks(
                             next_is_blank = False
                         next_is_fence = has_next_line and bool(
                             re.match(r"^`{3,}", lines[i + 1])
+                        )
+                        next_is_tool_opener = has_next_line and _is_tool_opener_line(
+                            lines[i + 1]
                         )
 
                         # A bare fence *longer* than the opener is a closer for an
@@ -1781,7 +1781,9 @@ def _extract_codeblocks(
                                     #           bare fence at i IS the outer closer; yield now.
                                     if fence_len not in outer_closer_scans:
                                         outer_closer_scans[fence_len] = (
-                                            _outer_closer_scan(lines, fence_len)
+                                            _outer_closer_scan(
+                                                lines, fence_len, wide_openers
+                                            )
                                         )
                                     outer_has_closer = outer_closer_scans[fence_len][
                                         0
@@ -1847,7 +1849,9 @@ def _extract_codeblocks(
                                     # later bare closer exists, so this one is content.
                                     if fence_len not in outer_closer_scans:
                                         outer_closer_scans[fence_len] = (
-                                            _outer_closer_scan(lines, fence_len)
+                                            _outer_closer_scan(
+                                                lines, fence_len, wide_openers
+                                            )
                                         )
                                     if (
                                         not was_ambiguous
@@ -1903,10 +1907,9 @@ def _extract_codeblocks(
                                 i += 1
                                 break
                             # For non-exec langs: require blank line to confirm
-                            # closure (a bare fence could be the start of a
-                            # nested block that isn't finished yet).
-                            elif next_is_blank:
-                                # Blank line confirms this is a closing tag
+                            # closure, unless the next line is a gptme tool
+                            # fence (gptme/gptme#6520).
+                            elif next_is_blank or next_is_tool_opener:
                                 nesting_depth -= 1
                                 if nesting_depth == 0:
                                     yield Codeblock(

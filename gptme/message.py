@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr
 
@@ -21,7 +21,7 @@ from rich.syntax import Syntax
 from rich.text import Text
 from tomlkit._utils import escape_string
 from tomlkit.items import Item
-from typing_extensions import NotRequired, Self
+from typing_extensions import NotRequired, Required, Self
 
 from .codeblock import Codeblock
 from .constants import role_color
@@ -117,6 +117,20 @@ class ArtifactDescriptor(TypedDict, total=False):
     title: str  # optional human-readable title; defaults to basename/url
     mime_type: str  # optional MIME type
     tool: str  # producing tool name (provenance)
+
+
+class SourceDescriptor(TypedDict, total=False):
+    """Where a tool result's external context came from, for UIs.
+
+    Shown in previews, so it must never hold tool arguments or result content.
+    It records that context was retrieved, not that the answer relied on it.
+    """
+
+    provider: Required[str]  # recognizable origin, e.g. the MCP server name
+    label: Required[str]  # what kind of lookup ran, e.g. the tool's title
+    # True only when the tool declares itself read-only. Absent means the tool
+    # did not say, so a UI should not claim the call was purely a retrieval.
+    read_only: bool
 
 
 class PanelHint(TypedDict, total=False):
@@ -216,6 +230,13 @@ class CheckoutTrustMetadata(TypedDict):
     owner: int
 
 
+class SubagentCompletionMetadata(TypedDict):
+    """Identity and outcome of a subagent completion notice, for UIs."""
+
+    agent_id: str
+    status: str
+
+
 class MessageMetadata(TypedDict, total=False):
     """
     Metadata stored with each message.
@@ -250,6 +271,11 @@ class MessageMetadata(TypedDict, total=False):
     startup_agent_instructions: dict[str, str]
     # Provider-visible context, not a conversational turn or retrieval query.
     context_only: bool
+    # Set on a startup prompt message when the conversation was started without
+    # workspace context (``--no-workspace``, subagent ``context_window=0``).
+    no_workspace: bool
+    # Marks a persisted --persist pushback so later turns still see the instruction.
+    persist_pushback: bool
     model: str
     # Parser active when the assistant message was generated. Replay must not
     # infer executable syntax from examples in another tool format.
@@ -326,6 +352,9 @@ class MessageMetadata(TypedDict, total=False):
     # recovery treat the nudge as transparent, while a real user message that
     # merely quotes the nudge text remains a task boundary.
     harness_nudge: bool
+    # Set on the system message announcing a subagent's result, so clients can
+    # list subagents and their status without parsing the notice text.
+    subagent_completion: SubagentCompletionMetadata
     # Durable identity of a user prompt ("<timestamp isoformat>#<content
     # digest>#<ordinal among prompts sharing both>"). Assigned before the
     # prompt is first answered and kept on the message, so editing its text
@@ -355,8 +384,10 @@ class MessageMetadata(TypedDict, total=False):
     voice_call: dict[str, object]  # Voice call metadata (call_sid, source, etc.)
     artifacts: list[ArtifactDescriptor]  # tool/plugin-emitted artifact descriptors
     panel_hints: list[PanelHint]
+    sources: list[SourceDescriptor]  # external context this tool result holds
     tool: str  # tool that produced this result message
-    # "denied": policy blocked execution; "failed": the tool raised.
+    # "denied": the call did not run (policy block, user skip, aborted edit);
+    # "failed": the tool ran and raised or reported failure.
     # Structured signals, never inferred from text.
     tool_status: Literal["denied", "failed"]
     # which tool call produced this message: its index among the tool calls of
@@ -554,6 +585,13 @@ class Message:
     # Content shown only by the immediate text-terminal render. It is deliberately
     # not persisted, so resumed logs render the complete message content.
     terminal_display_content: str | None = None
+    # Row keys this version does not know (e.g. written by a newer gptme).
+    # Kept so a full transcript rewrite (undo, edit, fork, ...) writes them back
+    # instead of deleting them from rows the operation did not touch. They are
+    # bound to the content they were read with: once the content is edited
+    # they may describe stale data, so to_dict stops writing them.
+    unknown_fields: dict[str, Any] = field(default_factory=dict, repr=False)
+    _unknown_fields_content: str | None = field(default=None, repr=False)
 
     def __post_init__(self):
         assert isinstance(self.timestamp, datetime)
@@ -651,6 +689,9 @@ class Message:
             if isinstance(usage, dict):
                 meta_dict["usage"] = dict(usage)
             d["metadata"] = meta_dict
+        if self.unknown_fields and self._unknown_fields_content == self.content:
+            for key, value in self.unknown_fields.items():
+                d.setdefault(key, value)
         if keys:
             return {k: d[k] for k in keys if k in d}
         return d
@@ -845,6 +886,14 @@ def _strip_think_sig(content: str) -> str:
     return "".join(parts)
 
 
+def _escape_code_markup(code: str) -> str:
+    # Rich's escape handles tags like \[red], but its renderer also consumes
+    # one backslash before non-tags like \[0-9] or an unmatched bracket.
+    if r"\[" in code:
+        code = re.sub(r"\\\[(?![a-z#/@][^[]*?])", r"\\\\[", code)
+    return escape_markup(code)
+
+
 def format_msgs(
     msgs: list[Message],
     oneline: bool = False,
@@ -980,11 +1029,13 @@ def format_msgs(
                         # Escape label and newline together: escaping the label
                         # alone doubles a trailing backslash, which then renders.
                         lang_line = escape_markup(lang + "\n")
-                        block = f"[{fmt}]{lang_line}[/{fmt}]" + rich_to_str(
-                            Syntax(
-                                content.rstrip().replace("[", r"\["),
-                                lang,
-                            )
+                        # Escape the rendered code, not the source: markup escapes
+                        # must not affect syntax highlighting or line wrapping.
+                        rendered = rich_to_str(
+                            Syntax(content.rstrip(), lang), force_terminal=False
+                        )
+                        block = f"[{fmt}]{lang_line}[/{fmt}]" + _escape_code_markup(
+                            rendered
                         )
                     output += f"```{block.rstrip()}\n```"
 
@@ -1067,6 +1118,23 @@ def _clip_or_notice(text: str, *, max_chars: int, room: int) -> str:
     return clipped
 
 
+def _print_raw(text: str) -> None:
+    """Print without Rich, after Rich failed. Never raises.
+
+    Callers print while persisting messages, so an unprintable message must not
+    fail the operation that produced it.
+    """
+    try:
+        # Rich keeps text it failed to write and retries it on every later
+        # print, which would then fail too. Capturing discards it.
+        with console.capture():
+            pass
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(text.encode(encoding, "backslashreplace").decode(encoding))
+    except Exception:
+        logger.exception("Could not print message")
+
+
 def print_msg(
     msg: Message | list[Message],
     oneline: bool = False,
@@ -1133,7 +1201,7 @@ def print_msg(
         except Exception:
             # rich can throw errors, if so then print the raw message
             logger.exception("Error printing message")
-            print(s)
+            _print_raw(s)
         shown += 1
     # Only show the skip notice when printing a multi-message log (e.g. /log),
     # not when a single appended message happens to be hidden (spammy mid-reply).

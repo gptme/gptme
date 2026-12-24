@@ -9,6 +9,7 @@ import re
 import time
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from functools import lru_cache, wraps
+from itertools import takewhile
 from threading import Lock
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
@@ -34,7 +35,11 @@ from ._degeneration import (
     _degeneration_threshold,
     _RepetitionDetector,
 )
-from .constants import _MIN_RESPONSE_TOKENS, OPENROUTER_APP_HEADERS
+from .constants import (
+    _MIN_RESPONSE_TOKENS,
+    OPENROUTER_APP_HEADERS,
+    parse_api_timeout,
+)
 from .models import (
     OPENAI_COMPAT_PROVIDERS,
     CustomProvider,
@@ -64,6 +69,7 @@ from .provider_plugins import is_plugin_provider
 from .request_limits import (
     bounded_attempts,
     bounded_client,
+    request_budget_exhausted,
     reserve_request,
     strict_request_bounds_active,
 )
@@ -433,6 +439,58 @@ def _record_usage(
     return metadata
 
 
+# Models whose cut prompts were reported already, so that it is said once.
+_cut_prompt_reported: set[str] = set()
+# The most tokens each model's server has read at once.
+_most_tokens_read: dict[str, int] = {}
+
+
+def _warn_if_prompt_was_cut(
+    usage: Any,
+    provider: Provider,
+    model: str,
+    messages: list[Message],
+    tools_dict: Any,
+) -> None:
+    """Say so when a local server read less than gptme's own instructions.
+
+    Ollama cuts a prompt that exceeds its context window from the start, where the
+    instructions are, and answers what is left without an error. Its default window is
+    4096 tokens below 24 GB of VRAM; gptme's first message takes about 11000.
+    """
+    if provider != "local" and not is_custom_provider(provider):
+        return
+    read = _obj_get(usage, "prompt_tokens", None)
+    if not isinstance(read, int) or read <= 0 or model in _cut_prompt_reported:
+        return
+    from ..util.tokens import len_tokens  # fmt: skip
+
+    # Only what gptme wrote: the system messages before the conversation and the tool
+    # descriptions. Later system messages are tool output, in any language, and the
+    # server may count that very differently.
+    leading = list(takewhile(lambda m: m.role == "system", messages))
+    instructions = len_tokens(leading, model)
+    if tools_dict:
+        instructions += len_tokens(json.dumps(tools_dict, ensure_ascii=False), model)
+    # Ollama counts the whole prompt on every turn, but a server may leave out what it
+    # had cached. If it read enough before, its window is large enough.
+    most_read = max(read, _most_tokens_read.get(model, 0))
+    _most_tokens_read[model] = most_read
+    # The server counts with its own tokenizer, so leave some room.
+    if most_read >= 0.7 * instructions:
+        return
+    _cut_prompt_reported.add(model)
+    sent = instructions + len_tokens(messages[len(leading) :], model)
+    logger.warning(
+        "The model server read only %s of about %s tokens. It cut off the start, "
+        "where gptme's instructions are, so expect odd answers. Give the model a "
+        "context window of 32768 tokens or more. Ollama's default is 4096, see "
+        "https://docs.ollama.com/context-length",
+        f"{read:,}",
+        f"{round(sent, -2):,}",
+    )
+
+
 ALLOWED_FILE_EXTS = ["jpg", "jpeg", "png", "gif", "webp"]
 
 
@@ -638,12 +696,7 @@ def _init_openai_client(
 
     if timeout is None:
         timeout_str = config.get_env("LLM_API_TIMEOUT")
-        try:
-            timeout = float(timeout_str) if timeout_str else _UNSET_TIMEOUT
-        except ValueError as parse_err:
-            raise ValueError(
-                f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
-            ) from parse_err
+        timeout = parse_api_timeout(timeout_str, _UNSET_TIMEOUT)
 
     if provider == "azure":
         azure_endpoint = base_url or config.get_env_required("AZURE_OPENAI_ENDPOINT")
@@ -711,12 +764,7 @@ def init(provider: Provider, config: Config):
 
     timeout_str = config.get_env("LLM_API_TIMEOUT")
     timeout: float | _UnsetTimeout
-    try:
-        timeout = float(timeout_str) if timeout_str else _UNSET_TIMEOUT
-    except ValueError as parse_err:
-        raise ValueError(
-            f"Invalid LLM_API_TIMEOUT value: {timeout_str!r}. Must be a valid number."
-        ) from parse_err
+    timeout = parse_api_timeout(timeout_str, _UNSET_TIMEOUT)
 
     if provider == "openai":
         api_key = proxy_key or _get_provider_api_key(config, provider, "OPENAI_API_KEY")
@@ -1024,6 +1072,11 @@ def _handle_openai_transient_error(
         httpx = importlib.import_module("httpx")
     except ImportError:
         httpx = None
+    # openai 3 streams over httpx2, so mid-stream transport errors are httpx2's.
+    try:
+        httpx2 = importlib.import_module("httpx2")
+    except ImportError:
+        httpx2 = None
 
     # Allow tests to override max_retries via environment variable
     # This breaks out of the retry loop early to prevent test timeouts
@@ -1041,6 +1094,12 @@ def _handle_openai_transient_error(
                 f"Test max_retries={test_max_retries} reached (attempt {attempt + 1}), not retrying"
             )
             raise e
+
+    from .recovery import is_deterministic_request_error
+
+    # Malformed URL / illegal header: every retry fails the same way.
+    if is_deterministic_request_error(e):
+        raise e
 
     # Check if this is a transient error we should retry
     should_retry = False
@@ -1060,6 +1119,13 @@ def _handle_openai_transient_error(
         should_retry = True
     elif httpx is not None and isinstance(e, httpx.NetworkError | httpx.ProtocolError):
         # httpx transport/protocol errors (server disconnects mid-stream, incomplete reads)
+        should_retry = True
+    elif httpx2 is not None and isinstance(
+        e, httpx2.NetworkError | httpx2.ProtocolError | httpx2.TimeoutException
+    ):
+        # openai 3 streams over httpx2. Stalled streams surface as raw
+        # TimeoutExceptions (the SDK doesn't wrap body-iteration errors), and
+        # they were retried before they stopped being converted to httpx errors.
         should_retry = True
     elif isinstance(e, APIStatusError):
         # Retry on all 5xx server errors (transient)
@@ -1106,8 +1172,8 @@ def _handle_openai_transient_error(
                     logger.warning(
                         "OpenAI/OpenRouter 402 insufficient credits — the request "
                         "reservation exceeds available key budget. Lower the "
-                        "reservation by setting --max-tokens (or GPTME_MAX_TOKENS) "
-                        "to a value such as 16000, or top up / switch the key. "
+                        "reservation by setting --max-tokens (or GPTME_MAX_TOKENS), "
+                        "or top up / switch the key. "
                         "Detail: %s",
                         combined_error[:500],
                     )
@@ -1179,6 +1245,74 @@ def _handle_openai_transient_error(
         raise e
 
 
+# OpenRouter 402 body for a key that cannot cover the reservation:
+# "... You requested up to 65536 tokens, but can only afford 21845. ..."
+_AFFORDABLE_RE = re.compile(r"can only afford (\d+)")
+# Below this, a retry would only produce a reply that is cut off again.
+_MIN_AFFORDABLE_MAX_TOKENS = 1024
+
+
+def affordable_max_tokens(e: Exception, current: int | None) -> int | None:
+    """Return the affordable output size from an OpenRouter 402, if retrying helps.
+
+    OpenRouter reserves credits for the full ``max_tokens``. A partially spent
+    key rejects the request and names the size it can afford. Returns that
+    size when it is usable and smaller than ``current``; otherwise ``None``.
+    """
+    from openai import APIStatusError
+
+    if not isinstance(e, APIStatusError) or e.status_code != 402:
+        return None
+    match = _AFFORDABLE_RE.search(f"{e.body} {e}")
+    if not match:
+        return None
+    affordable = int(match.group(1))
+    if affordable < _MIN_AFFORDABLE_MAX_TOKENS:
+        return None
+    if current is not None and affordable >= current:
+        return None
+    return affordable
+
+
+def _retry_at_affordable_size(
+    e: Exception, kwargs: dict[str, Any], already_retried: bool
+) -> bool:
+    """Lower ``kwargs["max_tokens"]`` to the affordable size; True to retry.
+
+    The resend is a real provider request, so it counts against the reply's
+    recovery budget and any strict ``request_limits`` allowance, like other
+    corrected resends. When neither has a request left, the original 402 and
+    its diagnostic are raised instead of a budget-exceeded error. A bound
+    generation gate (Stop) aborts the resend by raising.
+
+    An explicit size (``--max-tokens`` or ``GPTME_MAX_TOKENS``, flagged as
+    ``max_tokens_explicit``) is not lowered: the 402 and its diagnostic
+    surface instead (gptme/gptme#6423).
+    """
+    from .recovery import check_generation_gate, recovery_request_available
+
+    if already_retried or "max_tokens" not in kwargs:
+        return False
+    if kwargs.get("max_tokens_explicit"):
+        return False
+    if request_budget_exhausted() or not recovery_request_available():
+        return False
+    affordable = affordable_max_tokens(e, kwargs["max_tokens"])
+    if affordable is None:
+        return False
+    # A Stop that landed while the first request was pending must not start
+    # another provider request (raises to abort, like the backoff waits).
+    check_generation_gate()
+    logger.warning(
+        "Key cannot afford max_tokens=%s; retrying once with max_tokens=%d. "
+        "Set GPTME_MAX_TOKENS to choose the size.",
+        kwargs["max_tokens"],
+        affordable,
+    )
+    kwargs["max_tokens"] = affordable
+    return True
+
+
 def retry_on_openai_error(
     max_retries: int | None = None, base_delay: float = DEFAULT_BASE_DELAY
 ):
@@ -1203,13 +1337,21 @@ def retry_on_openai_error(
             # interrupts pending retries after this point, every backoff wait
             # for this call aborts immediately (even attempts started later).
             generation = current_generation()
-            for attempt in range(attempts):
+            # The affordable-size retry is a corrected request, not a transient
+            # retry, so it does not use up an attempt.
+            attempt = 0
+            affordable_retried = False
+            while attempt < attempts:
                 try:
                     return func(*args, **kwargs)
                 except Exception as e:
+                    if _retry_at_affordable_size(e, kwargs, affordable_retried):
+                        affordable_retried = True
+                        continue
                     _handle_openai_transient_error(
                         e, attempt, attempts, base_delay, generation=generation
                     )
+                    attempt += 1
             # _handle_openai_transient_error raises on last attempt,
             # but guard against silent None return if logic changes
             raise RuntimeError("retry exhausted without raising")  # pragma: no cover
@@ -1242,7 +1384,10 @@ def retry_generator_on_openai_error(
             )
             # Capture the retry generation once per call (see retry_abort.py).
             generation = current_generation()
-            for attempt in range(attempts):
+            # See retry_on_openai_error: the affordable-size retry is free.
+            attempt = 0
+            affordable_retried = False
+            while attempt < attempts:
                 has_yielded = False
                 try:
                     gen = func(*args, **kwargs)
@@ -1260,9 +1405,13 @@ def retry_generator_on_openai_error(
                     if has_yielded:
                         # Can't retry after streaming has started - would cause duplicates
                         raise
+                    if _retry_at_affordable_size(e, kwargs, affordable_retried):
+                        affordable_retried = True
+                        continue
                     _handle_openai_transient_error(
                         e, attempt, attempts, base_delay, generation=generation
                     )
+                    attempt += 1
             # _handle_openai_transient_error raises on last attempt,
             # but guard against silent None return if logic changes
             raise RuntimeError("retry exhausted without raising")  # pragma: no cover
@@ -1349,9 +1498,12 @@ def chat(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    *,
+    max_tokens_explicit: bool = False,
 ) -> tuple[str, MessageMetadata | None]:
     # This will generate code and such, so we need appropriate temperature and top_p params
     # top_p controls diversity, temperature controls randomness
+    # max_tokens_explicit is read from kwargs by _retry_at_affordable_size.
 
     from . import _get_base_model, get_provider_from_model  # fmt: skip
     from .models import get_model  # fmt: skip
@@ -1406,8 +1558,8 @@ def chat(
         # Match the streaming path: an incomplete response (e.g. it hit the
         # output token limit) still counts usage but is not a success.
         incomplete = _obj_get(response, "status", None) == "incomplete"
+        details = _obj_get(response, "incomplete_details", None)
         if incomplete:
-            details = _obj_get(response, "incomplete_details", None)
             logger.warning(
                 "Responses API response ended incomplete (reason=%s); "
                 "output may be truncated",
@@ -1462,6 +1614,9 @@ def chat(
                     )
 
         if not output_chunks:
+            if incomplete and _obj_get(details, "reason", None) == "max_output_tokens":
+                # A reasoning model spent the whole budget on thinking.
+                raise EmptyResponseError("length")
             raise ValueError("Responses API returned no usable output items")
         separator = "\n"
         content = separator.join(
@@ -1565,6 +1720,7 @@ def chat(
         reasoning_effort=reasoning_effort,
         served_model=served_model_from(response),
     )
+    _warn_if_prompt_was_cut(response.usage, provider, model, messages, tools_dict)
     if not response.choices:
         raise ValueError("OpenAI API returned empty choices list")
     choice = response.choices[0]
@@ -1587,6 +1743,9 @@ def chat(
         result.append(f"<think>\n{reasoning_content}\n</think>\n")
     if choice.message.content:
         result.append(choice.message.content)
+    refusal = getattr(choice.message, "refusal", None)
+    if isinstance(refusal, str) and refusal:
+        result.append(refusal)
     thought_signatures: dict[str, str] = {}
     for tool_call in choice.message.tool_calls or []:
         assert isinstance(tool_call, ChatCompletionMessageToolCall)
@@ -1600,10 +1759,20 @@ def chat(
         metadata["thought_signatures"] = thought_signatures
 
     if not result:
-        raise ValueError(
-            f"LLM returned empty response (finish_reason={choice.finish_reason})"
-        )
+        raise EmptyResponseError(choice.finish_reason)
     return "\n".join(result), metadata
+
+
+class EmptyResponseError(ValueError):
+    """The provider returned no content, reasoning or tool calls.
+
+    ``finish_reason == "length"`` usually means a reasoning model spent the whole
+    ``max_tokens`` budget on thinking before writing an answer.
+    """
+
+    def __init__(self, finish_reason: str | None) -> None:
+        self.finish_reason = finish_reason
+        super().__init__(f"LLM returned empty response (finish_reason={finish_reason})")
 
 
 def _gemini_thought_signature(tool_call: Any) -> str | None:
@@ -2086,13 +2255,14 @@ def _reraise_openai_stream_iteration_error(
     when a provider sends a malformed SSE chunk. That is not an
     ``openai.APIError``, so wrapping it as ``ValueError`` would skip
     ``_handle_openai_transient_error`` and ``is_provider_error()`` — the
-    session still dies opaque. Preserve real SDK and httpx errors; convert
+    session still dies opaque. Preserve real SDK and httpx/httpx2 errors; convert
     the rest to ``httpx.RemoteProtocolError``.
     """
     from openai import OpenAIError  # fmt: skip
 
     httpx = importlib.import_module("httpx")
-    if isinstance(exc, OpenAIError | httpx.HTTPError):
+    httpx2 = importlib.import_module("httpx2")
+    if isinstance(exc, OpenAIError | httpx.HTTPError | httpx2.HTTPError):
         raise exc
     raise httpx.RemoteProtocolError(
         f"OpenAI stream iteration failed while parsing a chunk from "
@@ -2137,7 +2307,10 @@ def stream(
     max_tokens: int | None = None,
     temperature: float | None = None,
     top_p: float | None = None,
+    *,
+    max_tokens_explicit: bool = False,
 ) -> Generator[str, None, MessageMetadata | None]:
+    # max_tokens_explicit is read from kwargs by _retry_at_affordable_size.
     from . import get_provider_from_model  # fmt: skip
 
     provider = get_provider_from_model(model)
@@ -2240,17 +2413,22 @@ def _stream_with_client(
         optional_kwargs[_max_tokens_param_name(provider, api_model)] = max_tokens
     reasoning_effort = _resolve_reasoning_effort(provider, model_meta)
 
-    # Degeneration guard: detect repetition mid-stream and (when retry is
-    # enabled) retry once on a different OpenRouter subprovider.  Only active
-    # for OpenRouter backends; the guard is a no-op when the threshold env-var
-    # is set to 0/false/off.
+    # Degeneration guard: detect repetition mid-stream and abort the response
+    # (or, when retry is enabled on OpenRouter, retry once on a different
+    # subprovider).  Active for every OpenAI-compatible backend, including local
+    # servers, which can loop until max_tokens; a no-op when the threshold
+    # env-var is set to 0/false/off.
     degen_threshold = _degeneration_threshold()
-    _degen_enabled = degen_threshold is not None and _uses_openrouter_backend(
-        provider, model_meta
-    )
+    _degen_enabled = degen_threshold is not None
     # Retrying mid-stream is only safe when nothing has been emitted to the
     # caller yet; opt in with GPTME_DEGENERATION_RETRY=1.
-    _degen_retry_enabled = _degen_enabled and _degeneration_retry_enabled()
+    # Only OpenRouter can fail over to another subprovider, so only it may
+    # withhold the stream prefix for a retry.
+    _degen_retry_enabled = (
+        _degen_enabled
+        and _uses_openrouter_backend(provider, model_meta)
+        and _degeneration_retry_enabled()
+    )
     _degen_data: DegenerationData | None = None
     _ignored_providers: list[str] = []
 
@@ -2499,7 +2677,15 @@ def _stream_with_client(
                 # reasoning block before either, so content is not dropped and
                 # a tool call is not opened inside <think> (which would later
                 # splice "</think>" into its arguments).
-                if in_reasoning_block and (delta.content or delta.tool_calls):
+                raw_refusal = getattr(delta, "refusal", None)
+                refusal = (
+                    raw_refusal
+                    if isinstance(raw_refusal, str) and raw_refusal
+                    else None
+                )
+                if in_reasoning_block and (
+                    delta.content or refusal or delta.tool_calls
+                ):
                     yield from _emit("\n</think>\n\n")
                     in_reasoning_block = False
 
@@ -2508,6 +2694,12 @@ def _stream_with_client(
                         _degen_detected = True
                         break
                     yield from _emit(delta.content)
+
+                if refusal:
+                    if detector and detector.feed(refusal):
+                        _degen_detected = True
+                        break
+                    yield from _emit(refusal)
 
                 # Handle tool calls
                 if delta.tool_calls:
@@ -2570,6 +2762,9 @@ def _stream_with_client(
                     reasoning_effort=reasoning_effort,
                     served_model=served_model,
                     success=not stream_failed,
+                )
+                _warn_if_prompt_was_cut(
+                    last_usage, provider, model, messages, tools_dict
                 )
 
         if not _degen_detected and native_pending is not None:
@@ -3278,6 +3473,7 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
     proxy_key = config.get_env("LLM_PROXY_API_KEY")
     proxy_url = config.get_env("LLM_PROXY_URL")
 
+    proxied = bool(proxy_key and proxy_url)
     if proxy_key and proxy_url:
         # Use proxy for models endpoint
         # Strip /messages from proxy URL and replace with /models
@@ -3302,7 +3498,10 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
 
         # Convert raw models to ModelMeta objects
         raw_models = data.get("data", [])
-        return [openrouter_model_to_modelmeta(model) for model in raw_models]
+        return [
+            openrouter_model_to_modelmeta(model, proxied=proxied)
+            for model in raw_models
+        ]
     except requests.RequestException as e:
         logger.error(f"Failed to retrieve models from {provider}: {e}")
         raise
@@ -3417,8 +3616,13 @@ def _openai_compatible_model_to_modelmeta(
     )
 
 
-def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
-    """Convert OpenRouter model data to ModelMeta object."""
+def openrouter_model_to_modelmeta(
+    model_data: dict, *, proxied: bool = False
+) -> ModelMeta:
+    """Convert OpenRouter model data to ModelMeta object.
+
+    ``proxied`` marks data from the Supabase models proxy, which pre-prefixes IDs.
+    """
     pricing = model_data.get("pricing", {})
     price_input = float(pricing.get("prompt", 0)) * 1_000_000
     price_output = float(pricing.get("completion", 0)) * 1_000_000
@@ -3457,15 +3661,16 @@ def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
         modality = architecture.get("modality", "")
         input_side = modality.split("->")[0] if "->" in modality else ""
         vision = "image" in input_side
-    reasoning = "reasoning" in model_data.get("supported_parameters", [])
-    include_reasoning = "include_reasoning" in model_data.get(
-        "supported_parameters", []
-    )
+    parameters = model_data.get("supported_parameters") or []
 
-    # Strip redundant "openrouter/" prefix — the Supabase models proxy pre-prefixes
-    # IDs (e.g. "openrouter/anthropic/claude-3-5-sonnet"), but ModelMeta.full adds
-    # the provider prefix again, producing "openrouter/openrouter/...".
-    model_id = model_data.get("id", "").removeprefix("openrouter/")
+    # The Supabase models proxy pre-prefixes IDs (e.g.
+    # "openrouter/anthropic/claude-3-5-sonnet") and ModelMeta.full adds the
+    # provider prefix again, so strip it there. OpenRouter's own API has genuine
+    # IDs starting with "openrouter/" ("openrouter/free", "openrouter/auto"),
+    # which must be kept.
+    model_id = model_data.get("id", "")
+    if proxied:
+        model_id = model_id.removeprefix("openrouter/")
 
     return ModelMeta(
         provider="openrouter",
@@ -3475,7 +3680,9 @@ def openrouter_model_to_modelmeta(model_data: dict) -> ModelMeta:
         or (model_data.get("top_provider") or {}).get("max_completion_tokens"),
         supports_streaming=True,  # Most OpenRouter models support streaming
         supports_vision=vision,
-        supports_reasoning=reasoning and include_reasoning,
+        supports_reasoning="reasoning" in parameters
+        and "include_reasoning" in parameters,
+        supports_parallel_tool_calls="parallel_tool_calls" in parameters,
         price_input=price_input,
         price_output=price_output,
         price_cache_read=price_cache_read,

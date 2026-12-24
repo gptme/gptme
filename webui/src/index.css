@@ -28,7 +28,7 @@
     --code-background: 0 0% 13%;
     --codesnip: 0 0% 0%;
     --codesnip-background: 0 0% 90%;
-    --radius: 0.75rem;
+    --radius: 0.5rem;
   }
 
   .dark {
@@ -62,8 +62,9 @@
     @apply border-border;
   }
   body {
-    @apply bg-background text-sm text-foreground;
+    @apply bg-background text-[13px] leading-normal text-foreground;
     font-feature-settings: 'ss01', 'ss02', 'cv01', 'cv02', 'cv03';
+    letter-spacing: -0.011em;
   }
 }
 
@@ -72,51 +73,55 @@
 }
 
 .chat-message a {
-  @apply text-blue-300;
-
-  &:hover {
-    @apply text-blue-600;
-  }
+  @apply text-blue-700 underline-offset-2 hover:underline dark:text-blue-400;
 
   &:visited {
-    @apply text-purple-300;
-  }
-
-  &:visited:hover {
-    @apply text-purple-600;
+    @apply text-purple-700 dark:text-purple-400;
   }
 }
 
 .chat-message > p {
-  @apply py-0.5 text-sm leading-relaxed;
+  @apply py-0.5;
 }
 
-.role-system .chat-message > p {
-  @apply py-0.5 text-xs leading-relaxed;
+/* One message text scale for prose, lists and quotes, so replies that mix them
+   do not change size mid-message. Nested li/p content inherits from these. */
+.chat-message > p,
+.chat-message > ul,
+.chat-message > ol,
+.chat-message > blockquote {
+  @apply text-[0.9375rem] leading-[1.7];
+}
+
+.role-system .chat-message > p,
+.role-system .chat-message > ul,
+.role-system .chat-message > ol,
+.role-system .chat-message > blockquote {
+  @apply text-xs leading-relaxed;
 }
 
 .chat-message h1 {
-  @apply mt-6 border-b border-border pb-2 text-2xl font-bold;
+  @apply mb-2 mt-5 text-xl font-semibold tracking-tight;
 }
 
 .chat-message h2 {
-  @apply mb-2 mt-5 border-b border-border pb-1 text-xl font-bold;
+  @apply mb-1.5 mt-4 text-lg font-semibold tracking-tight;
 }
 
 .chat-message h3 {
-  @apply mb-2 mt-4 pb-1 text-lg font-bold;
+  @apply mb-1 mt-3.5 text-base font-semibold tracking-tight;
 }
 
 .chat-message h4 {
-  @apply mt-3 pb-2 text-base font-bold;
+  @apply mb-1 mt-3 text-[0.9375rem] font-semibold;
 }
 
 .chat-message h5 {
-  @apply mt-3 pb-2 text-sm font-bold;
+  @apply mb-1 mt-3 text-[0.9375rem] font-medium;
 }
 
 .chat-message h6 {
-  @apply mt-3 pb-2 text-xs font-bold;
+  @apply mb-1 mt-3 text-xs font-medium uppercase tracking-wide text-muted-foreground;
 }
 
 .chat-message details > pre {
@@ -131,6 +136,26 @@
 .chat-message details.tool-block .preview-content {
   @apply overflow-y-auto;
   max-height: min(60vh, 32rem);
+}
+
+/* Inline Preview tabs (TabbedCodeBlock) share the tool-block cap. A long
+   markdown preview scrolls inside it until the user expands it; the HTML
+   iframe is that tall and scrolls its own document (gptme/gptme#6581). */
+.inline-preview-capped {
+  @apply overflow-y-auto;
+  max-height: min(60vh, 32rem);
+}
+
+/* Expanded: lift the cap, including the tool-block one above, which would
+   otherwise outrank .inline-preview-capped's removal. */
+.chat-message details.tool-block .preview-content.inline-preview-expanded,
+.inline-preview-expanded {
+  max-height: none;
+  overflow-y: visible;
+}
+
+.inline-preview-frame {
+  height: min(60vh, 32rem);
 }
 
 /* The tool block currently shown in the side panel (gptme/gptme#5740). */
@@ -165,6 +190,14 @@
   @apply rounded-sm border-border px-[.4rem] py-1 text-[0.7rem] text-gray-900;
   color: hsl(var(--codesnip));
   background-color: hsl(var(--codesnip-background));
+  /* A long unbroken token (URL, path, command) wraps instead of widening the
+     message and its panel (gptme/gptme#6582). */
+  overflow-wrap: anywhere;
+}
+
+/* A file path that exists in the workspace: opens in the side panel */
+.chat-message .workspace-path-link {
+  @apply cursor-pointer rounded-sm underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
 }
 
 /* ToolPreview paints its own surface (shared with the approval/running cards);
@@ -225,11 +258,11 @@
 }
 
 .chat-message details {
-  @apply my-2 overflow-hidden rounded-md border border-border bg-white font-sans text-sm dark:border-stone-950 dark:bg-slate-900;
+  @apply my-2 overflow-hidden rounded-md border border-border font-sans text-sm dark:border-stone-950;
 }
 
 .chat-message details summary {
-  @apply flex cursor-pointer select-none list-none items-center gap-1.5 rounded-md bg-muted px-3 py-2 text-xs font-medium text-foreground/80 transition-colors;
+  @apply flex cursor-pointer select-none list-none items-center gap-1.5 rounded-md bg-muted px-2.5 py-1.5 text-xs font-medium text-foreground/80 transition-colors;
   /* higher-contrast label so the tool name / "Thinking" reads as an indicator */
 }
 
@@ -261,10 +294,6 @@
   @apply hover:ring hover:ring-inset hover:ring-ring;
 }
 
-.chat-message details[open] {
-  @apply hover:bg-secondary hover:text-secondary-foreground;
-}
-
 .chat-message details[type='thinking'][open] summary {
   @apply bg-transparent;
 }
@@ -282,7 +311,7 @@
 }
 
 .chat-message details[open] {
-  @apply rounded-lg border border-border;
+  @apply rounded-md;
 }
 
 .chat-message details[open] > summary {
@@ -309,24 +338,31 @@ details > details {
   @apply my-2 ml-5 list-decimal space-y-1;
 }
 
+/* Tables read as part of the answer: no grid or card, a clear header rule and
+ * subtle row separators. `display: block` + `fit-content` keeps narrow tables
+ * at their natural width, lets cells wrap to fit the message, and scrolls only
+ * the table (not the chat) when it still doesn't fit. Body rules use
+ * foreground (not --border): in .dark, --border is 13% on an 8% page, so
+ * border-border/60 composites to a 3-point lightness gap and disappears. */
 .chat-message table {
-  @apply my-3 w-full border-collapse overflow-hidden rounded-md border border-border text-sm;
-}
-
-.chat-message thead {
-  @apply bg-muted/50;
+  @apply my-3 block w-fit max-w-full border-collapse overflow-x-auto text-[0.8125rem] leading-snug;
 }
 
 .chat-message th {
-  @apply border border-border px-3 py-1.5 text-left text-xs font-semibold text-muted-foreground;
+  @apply border-b border-foreground/20 px-2.5 pb-1.5 pt-1 text-left align-bottom font-semibold;
 }
 
 .chat-message td {
-  @apply border border-border px-3 py-1.5;
+  @apply border-b border-foreground/15 px-2.5 py-1.5 align-top;
 }
 
-.chat-message tbody tr:hover {
-  @apply bg-muted/30;
+.chat-message th:first-child,
+.chat-message td:first-child {
+  @apply pl-0;
+}
+
+.chat-message tbody tr:last-child td {
+  @apply border-b-0;
 }
 
 /* Syntax highlighting colors */

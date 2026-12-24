@@ -513,6 +513,7 @@ class TestPluginRouting:
             patch("gptme.llm.llm_openai.clients", {"keyless": object()}),
         ):
             mock_config.return_value.user.providers = []
+            mock_config.return_value.plugins_disabled.return_value = False
             init_llm(CustomProvider("keyless"))
 
         # The keyless branch must actually run: plugin init with the "no-key"
@@ -573,6 +574,7 @@ class TestPluginRouting:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            max_tokens_explicit=False,
         )
 
     def test_stream_routes_plugin_provider_through_openai(self):
@@ -607,6 +609,7 @@ class TestPluginRouting:
             max_tokens=None,
             temperature=None,
             top_p=None,
+            max_tokens_explicit=False,
         )
 
 

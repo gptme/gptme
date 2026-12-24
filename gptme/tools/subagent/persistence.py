@@ -30,6 +30,7 @@ from typing import Any
 
 from .types import (
     TERMINAL_STATUSES,
+    ForkToolSchema,
     ReturnType,
     Subagent,
     _subagent_results,
@@ -107,6 +108,9 @@ def _dict_to_subagent(data: dict[str, Any]) -> Subagent:
             continue
         if key in _PATH_FIELDS and payload[key] is not None:
             payload[key] = Path(payload[key])
+    if payload.get("fork_tool_schema") is not None:
+        # JSON stores the tuple as a list.
+        payload["fork_tool_schema"] = ForkToolSchema(*payload["fork_tool_schema"])
     if "started_at" in payload:
         try:
             payload["started_at"] = float(payload["started_at"])

@@ -22,8 +22,10 @@ from ..dirs import get_logs_dir
 from ..llm.models import get_default_model
 from ..logmanager import LogManager
 from ..message import Message
+from ..prompt_queue import PromptQueueError, queue_prompt
 from ..prompts import get_prompt
 from ..tools import get_toolchain
+from ..util.content import is_message_command
 from . import a2a_peers
 from .a2a_proxy import endpoint_url
 from .a2a_reservations import PeerTaskStore
@@ -314,11 +316,42 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
     return session
 
 
+def _refuse_unrunnable_config(task_id: str) -> None:
+    """Refuse a resume whose saved config step() would refuse.
+
+    Checked before the message is appended and the failure sentinel cleared,
+    so the refusal leaves no unanswered turn behind and a retry after the
+    config is repaired does not send the message twice.
+    """
+    chat_config = ChatConfig.load_or_create(get_logs_dir() / task_id)
+    if chat_config._degraded is True or chat_config._logdir is None:
+        raise A2AError(
+            JSONRPC_INTERNAL_ERROR,
+            "Chat config is degraded or unreadable; repair config.toml before continuing",
+            reason="CONFIG_INVALID",
+            metadata={"taskId": task_id},
+        )
+
+
 def _append_task_message(task_id: str, user_text: str) -> ConversationSession:
     # Serialize with the server's step writers: a step holds a transcript
     # snapshot across generation, so this append and its write must not
     # interleave with the step's own reply commit.
     with SessionManager.conversation_lock(task_id):
+        # Refuse, like the v2 POST endpoint, when a turn is in flight: the
+        # step commits its reply after this row, so the follow-up would read
+        # as already answered (gptme/gptme#6047). Follow-ups the running turn
+        # can take were already queued as steers by _steer_running_turn.
+        if (
+            SessionManager.conversation_generating(task_id)
+            or SessionManager.conversation_executing_current_tools(task_id)
+            or SessionManager.command_is_active(task_id)
+        ):
+            raise A2AError(
+                JSONRPC_INTERNAL_ERROR,
+                "Cannot add a message while the task is generating",
+                reason="TASK_BUSY",
+            )
         manager = LogManager.load(task_id, lock=False)
         msg = Message("user", user_text)
         manager.append(msg)
@@ -335,6 +368,31 @@ def _append_task_message(task_id: str, user_text: str) -> ConversationSession:
         },
     )
     return session
+
+
+def _steer_running_turn(task_id: str, user_text: str) -> bool:
+    """Queue a follow-up for the turn generating on main; False if none is.
+
+    A message appended to the log while a step generates is never answered:
+    the step replies to its own snapshot and nothing starts another one
+    (gptme/gptme#6183). The steer queue is drained by that step. ACP sessions
+    run their own loop and never read it.
+    """
+    if is_message_command(user_text):
+        return False
+    with SessionManager.conversation_lock(task_id):
+        sessions = SessionManager.get_sessions_for_conversation(task_id)
+        if not any(
+            s.generating and s.generating_branch == "main" and not s.use_acp
+            for s in sessions
+        ):
+            return False
+        try:
+            queue_prompt(get_logs_dir() / task_id, user_text, steer=True)
+        except PromptQueueError:
+            logger.warning("A2A follow-up cannot be queued; appending it instead")
+            return False
+        return True
 
 
 def _resolve_model(chat_config: ChatConfig) -> str:
@@ -455,7 +513,7 @@ def _clear_failure_sentinel(task_id: str) -> None:
 def _start_task(task_id: str, session: ConversationSession) -> int:
     """Start a turn while admission is still serialized; return its event cursor."""
     logdir = get_logs_dir() / task_id
-    chat_config = ChatConfig.load_or_create(logdir, ChatConfig())
+    chat_config = ChatConfig.load_or_create(logdir)
     model = _resolve_model(chat_config)
     initial_event_count = session.events_count
 
@@ -790,6 +848,13 @@ def _handle_send_message(params: dict[str, Any]) -> dict[str, Any]:
                 reason="PEER_TASK_LIMIT",
             )
         try:
+            if resume and _steer_running_turn(task_id, user_text):
+                # The running turn picks the follow-up up at its next tool
+                # boundary, or starts a new step for it when the turn ends.
+                _clear_failure_sentinel(task_id)
+                return {"task": _task_from_conversation(task_id)}
+            if resume:
+                _refuse_unrunnable_config(task_id)
             session = (
                 _append_task_message(task_id, user_text)
                 if resume

@@ -477,7 +477,10 @@ def _make_v2_conversation(client: FlaskClient, name: str | None = None) -> dict:
     return {"conversation_id": convname, "session_id": data["session_id"]}
 
 
-def test_acp_step_emits_events(monkeypatch, client: FlaskClient, tmp_path):
+@pytest.mark.parametrize("stop", [False, True])
+def test_acp_step_emits_events(
+    monkeypatch, client: FlaskClient, tmp_path, stop: bool
+) -> None:
     """_acp_step() should emit generation_started + generation_complete events."""
     import gptme.server.acp_session_runtime as rt_mod
     import gptme.server.session_step as sessions_mod
@@ -514,12 +517,39 @@ def test_acp_step_emits_events(monkeypatch, client: FlaskClient, tmp_path):
         SessionManager._sessions["sid-evt"] = session
         SessionManager._conversation_sessions[conversation_id].add("sid-evt")
 
+    turns = []
+    names = []
+    monkeypatch.setattr(
+        sessions_mod, "_try_auto_name_and_notify", lambda *args: names.append(args[-1])
+    )
+    if stop:
+        from gptme.hooks import HookType
+        from gptme.tools.complete import SessionCompleteException
+
+        def trigger(kind, *args, **kwargs):
+            if kind == HookType.STEP_POST:
+                raise SessionCompleteException("done")
+            if kind == HookType.TURN_POST:
+                turns.append(kind)
+            return []
+
+        monkeypatch.setattr(sessions_mod, "get_hooks", lambda kind: [trigger])
+        monkeypatch.setattr(sessions_mod, "trigger_hook", trigger)
+
     try:
         _run(sessions_mod._acp_step(conversation_id, session, tmp_path))
 
         event_types = [e["type"] for e in session.events]
         assert "generation_started" in event_types
-        assert "generation_complete" in event_types
+        assert event_types.count("generation_complete") == 1
+        assert event_types.count("step_complete") == 1
+        assert event_types.index("generation_complete") < event_types.index(
+            "step_complete"
+        )
+        assert "error" not in event_types and session.last_error is None
+        if stop:
+            assert turns == [HookType.TURN_POST]
+            assert names == [conversation_id]
 
         # The ACP runtime should have been called with the user message
         assert len(created) == 1
@@ -972,6 +1002,36 @@ def test_start_acp_step_thread_propagates_contextvars(monkeypatch, tmp_path):
         "conversation_id": "conv-thread",
         "session_id": "sid-thread",
     }
+
+
+def test_start_acp_step_thread_does_not_inherit_loaded_agent_files(
+    monkeypatch, tmp_path
+):
+    """gptme/gptme#5982: the ACP worker must not share the request thread's set."""
+    import gptme.server.session_step as sessions_mod
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.server.api_v2_sessions import ConversationSession
+
+    seen: list[set[str] | None] = []
+    done = threading.Event()
+
+    async def _fake_acp_step(conversation_id, session, workspace, **_kwargs):
+        seen.append(_loaded_agent_files_var.get())
+        session.generating = False
+        session.generating_since = None
+        done.set()
+
+    monkeypatch.setattr(sessions_mod, "_acp_step", _fake_acp_step)
+    session = ConversationSession(id="sid-fresh", conversation_id="conv-fresh")
+
+    token = _loaded_agent_files_var.set({"/conversation-a/AGENTS.md"})
+    try:
+        sessions_mod._start_acp_step_thread("conv-fresh", session, tmp_path)
+        assert done.wait(timeout=2), "ACP thread did not complete"
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    assert seen == [None]
 
 
 def test_iter_text_from_acp_update_shapes():

@@ -184,6 +184,11 @@ def init_hooks(
         "cwd_awareness": lambda: __import__(
             "gptme.hooks.cwd_awareness", fromlist=["register"]
         ).register(),
+        # Interactive cut-off replies (#6382): `complete`, which handles them
+        # in non-interactive runs, is not loaded in interactive sessions.
+        "cut_off_reply": lambda: __import__(
+            "gptme.hooks.cut_off_reply", fromlist=["register"]
+        ).register(),
         "markdown_validation": lambda: __import__(
             "gptme.hooks.markdown_validation", fromlist=["register"]
         ).register(),

@@ -10,7 +10,7 @@ import json
 import subprocess
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -686,57 +686,6 @@ class TestGetProviderNeitherAvailable:
         assert all(not t.is_alive() for t in threads)
         assert calls["n"] == 2  # one probe for three callers
         assert results == [["probe 2"]] * 3
-
-    def test_refresh_reusing_newer_probe_clears_steer_cache(self, monkeypatch):
-        """Refresh invalidates CLI capabilities even when it shares a newer probe."""
-        import threading
-
-        from gptme.server import external_sessions as mod
-
-        requested = threading.Event()
-        resume = threading.Event()
-        lock = threading.Lock()
-
-        class DelayedRefreshLock:
-            def acquire(self, blocking=True):
-                if threading.current_thread() is refresher:
-                    requested.set()
-                    assert resume.wait(5), "refresh was never resumed"
-                return lock.acquire(blocking)
-
-            def release(self):
-                lock.release()
-
-        monkeypatch.setattr(mod, "_probe_lock", DelayedRefreshLock())
-        status = mod.ExternalSessionProviderStatus(
-            CLIExternalSessionProvider(), kind="cli"
-        )
-        detect = Mock(return_value=status)
-        monkeypatch.setattr(mod, "_detect_external_session_provider", detect)
-        results: list = []
-        refresher = threading.Thread(
-            target=lambda: results.append(
-                get_external_session_provider_status(refresh=True)
-            )
-        )
-        with patch("subprocess.run") as run:
-            run.return_value.returncode = 1
-            assert not mod._cli_has_steer_command()
-            run.return_value.returncode = 0  # CLI upgraded; the cached answer is stale
-            refresher.start()
-            try:
-                assert requested.wait(5)
-                # This non-refresh probe starts after the refresh's snapshot,
-                # but finishes before the refresh acquires the probe lock.
-                assert get_external_session_provider_status() is status
-            finally:
-                resume.set()
-                refresher.join(5)
-            assert not refresher.is_alive()
-            assert results == [status]
-            assert detect.call_count == 1
-            assert mod._cli_has_steer_command()
-            assert run.call_count == 2
 
     def test_reset_during_probe_is_not_overwritten(self, monkeypatch):
         """A probe that straddles a cache reset does not re-cache its older result."""

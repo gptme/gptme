@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from .message import Message, MessageMetadata
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,10 @@ except ImportError:  # pragma: no cover
 
 QUEUE_FILENAME = "prompt-queue.jsonl"
 LOCK_FILENAME = ".prompt-queue.lock"
+
+
+class PromptQueueError(ValueError):
+    """A prompt cannot be queued as written (e.g. it is not valid UTF-8)."""
 
 
 def get_prompt_queue_path(logdir: Path) -> Path:
@@ -138,28 +143,66 @@ def requeue_prompts(
         return 0
 
     queue_path = get_prompt_queue_path(logdir)
-    new_lines = [json.dumps(record) for record in records]
+    # Park what is encodable and report the rest afterwards: a drained batch is
+    # only on disk again once written, so one undeliverable record must not
+    # drop its valid siblings. JSON's ASCII escapes would otherwise hide
+    # surrogates, so check the UTF-8 encoding explicitly, as queue_prompt does.
+    deliverable: list[dict[str, Any]] = []
+    first_error: UnicodeEncodeError | None = None
+    for record in records:
+        try:
+            json.dumps(record, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError as error:
+            first_error = first_error or error
+        else:
+            deliverable.append(record)
+    new_lines = [json.dumps(record) for record in deliverable]
+    if new_lines:
+        _write_parked_lines(logdir, queue_path, new_lines, prepend)
+    if first_error is not None:
+        rejected = len(records) - len(deliverable)
+        # Same typed rejection as queue_prompt so HTTP callers get 400, not 500.
+        raise PromptQueueError(
+            f"Prompt content is not encodable as UTF-8 ({rejected} of "
+            f"{len(records)} rejected, {len(deliverable)} parked): {first_error}"
+        ) from first_error
+    return len(records)
+
+
+def _write_parked_lines(
+    logdir: Path, queue_path: Path, new_lines: list[str], prepend: bool
+) -> None:
     with _prompt_queue_lock(logdir):
         existing: list[str] = []
         if queue_path.exists():
             existing = [
                 line
-                for line in queue_path.read_text(encoding="utf-8").splitlines()
+                for line in queue_path.read_text(
+                    encoding="utf-8", errors="surrogateescape"
+                ).splitlines()
                 if line.strip()
             ]
         lines = new_lines + existing if prepend else existing + new_lines
-        # Publish only a complete replacement: ENOSPC during parking must not
-        # truncate prompts that were already durable. Keep the stable lock
-        # held across staging and rename so concurrent appenders stay ordered.
-        fd, name = tempfile.mkstemp(prefix=".prompt-queue-", dir=logdir)
-        staged = Path(name)
-        try:
-            os.close(fd)
-            staged.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            staged.replace(queue_path)
-        finally:
-            staged.unlink(missing_ok=True)
-    return len(records)
+        _replace_queue(logdir, queue_path, lines)
+
+
+def _replace_queue(logdir: Path, queue_path: Path, lines: list[str]) -> None:
+    """Publish only a complete replacement of the queue file.
+
+    ENOSPC while rewriting must not truncate prompts that were already durable.
+    The caller holds the queue lock across staging and rename so concurrent
+    appenders stay ordered.
+    """
+    fd, name = tempfile.mkstemp(prefix=".prompt-queue-", dir=logdir)
+    staged = Path(name)
+    try:
+        os.close(fd)
+        staged.write_text(
+            "\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape"
+        )
+        staged.replace(queue_path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def queue_prompt(
@@ -209,6 +252,15 @@ def queue_prompt(
     if peer_sender_logdir is not None:
         record["peer_sender_logdir"] = peer_sender_logdir
 
+    try:
+        json.dumps(record, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as error:
+        # JSON escapes such as "\\udcff" decode to lone surrogates, which strict
+        # UTF-8 encoding rejects. Reject the prompt here with a typed error so
+        # HTTP callers can answer 400 instead of surfacing an unhandled 500.
+        raise PromptQueueError(
+            f"Prompt content is not encodable as UTF-8: {error}"
+        ) from error
     with _prompt_queue_lock(logdir), queue_path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
 
@@ -232,6 +284,94 @@ def drain_steer_prompts(
     Regular prompts, other branches, and excess prompts remain queued.
     """
     return _drain_prompts(logdir, max_items, branch=branch, kind="steer")
+
+
+_stranded_steers: dict[tuple[str, str], list[Message]] = {}
+_stranded_steers_lock = threading.Lock()
+
+
+def _stranded_dir_key(logdir: Path) -> str:
+    """One key per conversation dir, whether reached through a symlink or not."""
+    return os.path.realpath(logdir)
+
+
+def _take_stranded_steers(logdir: Path, branch: str) -> list[Message]:
+    with _stranded_steers_lock:
+        return _stranded_steers.pop((_stranded_dir_key(logdir), branch), [])
+
+
+def has_stranded_steers(logdir: Path, branch: str) -> bool:
+    """Whether steers held in memory (a failed requeue) await delivery."""
+    with _stranded_steers_lock:
+        return bool(_stranded_steers.get((_stranded_dir_key(logdir), branch)))
+
+
+def discard_stranded_steers(logdir: Path) -> None:
+    """Forget in-memory steers for a deleted conversation (every branch)."""
+    with _stranded_steers_lock:
+        dir_key = _stranded_dir_key(logdir)
+        for key in [k for k in _stranded_steers if k[0] == dir_key]:
+            del _stranded_steers[key]
+
+
+def message_in_transcript(logdir: Path, branch: str, message: Message) -> bool:
+    """Whether ``message`` is already persisted in the branch transcript.
+
+    An append can raise after the transcript write succeeded (the event log or a
+    notification failed afterwards). Requeuing such a message would deliver it
+    twice. Any failure to read the transcript counts as "not persisted".
+    """
+    try:
+        from .logmanager import LogManager
+
+        manager = LogManager.load(logdir, branch=branch, lock=False)
+        return any(
+            m.role == message.role
+            and m.content == message.content
+            and m.timestamp == message.timestamp
+            for m in manager.log.messages
+        )
+    except Exception:
+        logger.exception("Could not check the transcript for a steer prompt")
+        return False
+
+
+def append_steer_prompts(
+    logdir: Path, append: Callable[[Message], object], *, branch: str = "main"
+) -> int:
+    """Drain steer prompts for branch and pass each to ``append``.
+
+    If ``append`` raises (e.g. the transcript write hits ENOSPC), the message it
+    failed on and every later one go back to the front of the queue before the
+    error propagates, so an accepted steer is never in neither place. A message
+    that the failed ``append`` had already persisted is not requeued, so it is
+    not delivered twice. If the requeue itself fails (the disk is still full),
+    the undelivered steers are kept in process memory and delivered first by the
+    next call for the same conversation branch.
+    """
+    # Drain first: if it raises, the in-memory steers stay held for the next call.
+    from_disk = drain_steer_prompts(logdir, branch=branch)
+    drained = _take_stranded_steers(logdir, branch) + from_disk
+    for index, message in enumerate(drained):
+        try:
+            append(message)
+        except BaseException:
+            undelivered = drained[index:]
+            if message_in_transcript(logdir, branch, message):
+                undelivered = drained[index + 1 :]
+            if undelivered:
+                try:
+                    requeue_prompts(logdir, undelivered, prepend=True)
+                except Exception:
+                    logger.exception(
+                        "Failed to requeue undelivered steer prompts; holding in memory"
+                    )
+                    with _stranded_steers_lock:
+                        _stranded_steers.setdefault(
+                            (_stranded_dir_key(logdir), branch), []
+                        )[0:0] = undelivered
+            raise
+    return len(drained)
 
 
 def drain_peer_prompts(logdir: Path, *, branch: str = "main") -> list[Message]:
@@ -258,7 +398,9 @@ def _drain_prompts(
         if not queue_path.exists():
             return []
 
-        lines = queue_path.read_text(encoding="utf-8").splitlines()
+        lines = queue_path.read_text(
+            encoding="utf-8", errors="surrogateescape"
+        ).splitlines()
         drained: list[Message] = []
         remaining: list[str] = []
         for line in lines:
@@ -269,7 +411,12 @@ def _drain_prompts(
                 continue
             try:
                 record = json.loads(line)
-            except json.JSONDecodeError:
+                # Lone surrogates make a line corrupt, so keep it rather than
+                # drain it. They come from undecodable bytes (surrogateescape
+                # read) or from JSON escapes such as "\udcff" in an ASCII line;
+                # encoding the decoded record catches both.
+                json.dumps(record, ensure_ascii=False).encode("utf-8")
+            except (ValueError, RecursionError):
                 logger.warning("Skipping malformed queued prompt in %s", queue_path)
                 remaining.append(line)
                 continue
@@ -300,7 +447,7 @@ def _drain_prompts(
             drained.append(message)
 
         if remaining:
-            queue_path.write_text("\n".join(remaining) + "\n", encoding="utf-8")
+            _replace_queue(logdir, queue_path, remaining)
         else:
             queue_path.unlink(missing_ok=True)
         return drained

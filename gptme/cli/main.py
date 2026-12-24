@@ -31,15 +31,9 @@ from ..dirs import get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
 from .completion import complete_model, complete_prompt, complete_tools
-from .fatal_error import (
-    EXIT_AUTH_ERROR as EXIT_AUTH_ERROR,
-)
-from .fatal_error import (
-    EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL,
-)
-from .fatal_error import (
-    EXIT_RATE_LIMIT as EXIT_RATE_LIMIT,
-)
+from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
+from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
+from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
     _classify_fatal_error,
     _format_fatal_error,
@@ -48,6 +42,8 @@ from .fatal_error import (
 from .fatal_error import (
     _is_conversation_lock_error as _is_conversation_lock_error,
 )
+from .named_resume import ensure_new_conversation, warn_named_resume
+from .persist_option import persist_option
 
 # NOTE: keep module-level imports of the wider gptme package out of this file.
 # Importing gptme.cli.main should stay cheap: `gptme --help`, `--version`, and
@@ -490,10 +486,11 @@ class WorkspacePath(click.ParamType):
         if value == "@log":
             return value
         path = Path(value).expanduser()
-        if not path.exists():
+        # os.path, not Path: returns False on OSError (ENAMETOOLONG) instead of raising
+        if not os.path.exists(path):
             self.fail(f"directory '{value}' does not exist.", param, ctx)
-        if not path.is_dir():
-            self.fail(f"'{value}' is not a directory.", param, ctx)
+        if not os.path.isdir(path) or not os.access(path, os.R_OK | os.X_OK):
+            self.fail(f"'{value}' is not a readable directory.", param, ctx)
         return str(path.resolve())
 
 
@@ -815,6 +812,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     is_flag=True,
     help="Load the most recent conversation in this workspace. Use --name ID to select one.",
 )
+@click.option("--new", is_flag=True, help="Fail if the --name conversation exists.")
 @click.option(
     "-y",
     "--no-confirm",
@@ -827,6 +825,12 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "non_interactive",
     is_flag=True,
     help="Non-interactive mode. Implies --no-confirm.",
+)
+@click.option(
+    "--stop-on-answer",
+    is_flag=True,
+    allow_from_autoenv=False,
+    help="With -n, accept a final text answer without asking for a separate complete call.",
 )
 @click.option(
     "--output-format",
@@ -935,7 +939,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "--context-budget",
     type=float,
     default=None,
-    help="Compaction threshold as a window fraction (0<x≤1) or absolute tokens (>1).",
+    help="Compaction threshold as a window fraction (0<x<=1) or absolute tokens (>1).",
 )
 @click.option(
     "--context",
@@ -956,7 +960,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "--no-workspace",
     "no_workspace",
     is_flag=True,
-    help="Skip all workspace context (prompt files and context_cmd). Tools and agent config are still included.",
+    help="Skip all workspace context (prompt files, context_cmd, and the dirty-tree diff). Tools and agent config are still included.",
 )
 @click.option(
     "--output-schema",
@@ -972,6 +976,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     envvar="GPTME_ALLOW_HOSTS",
     help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. Wildcard subdomains supported.",
 )
+@persist_option
 def main(
     ctx: click.Context,
     prompts: list[str],
@@ -986,12 +991,14 @@ def main(
     verbose: bool,
     no_confirm: bool,
     non_interactive: bool,
+    stop_on_answer: bool,
     output_format: str,
     show_hidden: bool,
     show_prompt_stats: bool,
     version: bool,
     version_json: bool,
     resume: bool,
+    new: bool,
     workspace: str | None,
     agent_path: str | None,
     profile: bool,
@@ -1235,6 +1242,7 @@ def main(
         get_prompt,
         get_prompt_stats,
     )
+    from ..prompts.workspace import mark_no_workspace
     from ..telemetry import init_telemetry, shutdown_telemetry
     from ..tools import init_tools
     from ..tools.mcp_adapter import close_mcp_clients
@@ -1289,6 +1297,9 @@ def main(
                 # subsequent logger.info calls (e.g. from init_telemetry) don't
                 # contaminate JSON stdout.
                 init_logging(verbose, stderr=True)
+
+    if stop_on_answer and interactive:
+        raise click.UsageError("--stop-on-answer requires --non-interactive (-n)")
 
     # add prompts to prompt-toolkit history (only useful, and only safe: it
     # creates a PromptSession that warns on non-TTY input, when interactive)
@@ -1441,6 +1452,9 @@ def main(
 
     logdir_preexisting = True
 
+    if resume and new:
+        raise click.UsageError("--new cannot be combined with --resume.")
+
     if resume:
         if workspace == "@log":
             resume_workspace_filter: Path | None = None
@@ -1463,7 +1477,7 @@ def main(
     ):
         logdir = pick_log()
     else:
-        logdir_preexisting = name != "random" and (get_logs_dir() / name).exists()
+        logdir_preexisting = ensure_new_conversation(get_logs_dir() / name, new=new)
         logdir = get_logdir(name)
         prompt_msgs = inject_stdin(prompt_msgs, piped_input)
 
@@ -1558,6 +1572,8 @@ def main(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
+    if is_existing_conversation and name != "random" and not resume:
+        warn_named_resume(logdir, config.chat.workspace, prompt_given=bool(prompt_msgs))
 
     # init telemetry with agent name and interactive mode
     agent_config = config.chat.agent_config
@@ -1685,6 +1701,8 @@ def main(
             initial_prompt=prompt_msgs[0].content if prompt_msgs else None,
             profile=selected_profile,
         )
+        if no_workspace:
+            initial_msgs = mark_no_workspace(initial_msgs)
 
     # register a handler for Ctrl-C
     set_interruptible()  # prepare, user should be able to Ctrl+C until user prompt ready
@@ -1719,6 +1737,7 @@ def main(
             output_schema_type,
             output_format,
             resume_msgs=resume_msgs,
+            stop_on_answer=stop_on_answer,
         )
         show_resume_hint_on_exit = True
     except click.ClickException:

@@ -9,6 +9,15 @@ A fancy web UI for [gptme][gptme].
 - **Multi-backend**: connect to multiple servers simultaneously and see all conversations in a unified view
 - Read bundled demo conversations without running gptme locally (useful for sharing)
 
+### Reviewing messages during a voice call
+
+With an operator-enabled sidecar, a proposed session message follows the call
+as you browse. Verify the operator, host, target and text before choosing
+**Queue message**. A queued note may not have been read yet. If the connection
+drops before confirmation, check the target session before retrying.
+
+![Voice message review panel with a synthetic target](docs/voice-session-review.png)
+
 ## Deployment Modes
 
 The web UI is used in several different configurations:

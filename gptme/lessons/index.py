@@ -14,6 +14,23 @@ from .parser import Lesson, LessonMetadata, has_frontmatter_fence, parse_lesson
 
 logger = logging.getLogger(__name__)
 
+
+def _try_resolve_dir(dir_str: str, source: str) -> Path | None:
+    """Resolve a user-configured directory, or warn and return None.
+
+    ``Path.resolve`` raises on symlink loops (RuntimeError), over-long names
+    (OSError ENAMETOOLONG) and NUL bytes (ValueError); one bad entry must not
+    abort lesson discovery.
+    """
+    from ..util.workspace import resolve_in_workspace
+
+    try:
+        return resolve_in_workspace(Path(dir_str))
+    except (OSError, RuntimeError, ValueError) as e:
+        logger.warning(f"{source}: ignoring unresolvable path {dir_str!r}: {e}")
+        return None
+
+
 # Module-level cache for parsed lessons
 # Key: lesson file path, Value: (mtime, parsed_lesson)
 _LESSON_CACHE: dict[Path, tuple[float, Lesson]] = {}
@@ -330,7 +347,7 @@ class LessonIndex:
         from pathlib import Path
 
         from ..config import get_config
-        from ..util.workspace import current_workspace, resolve_in_workspace
+        from ..util.workspace import current_workspace
 
         workspace = current_workspace()
         dirs = []
@@ -423,8 +440,10 @@ class LessonIndex:
             for dir_str in extra_dirs_env.split(":"):
                 dir_str = dir_str.strip()
                 if dir_str:
-                    extra_dir = resolve_in_workspace(Path(dir_str))
-                    if extra_dir.exists():
+                    extra_dir = _try_resolve_dir(dir_str, "GPTME_LESSONS_EXTRA_DIRS")
+                    if extra_dir is None:
+                        continue
+                    if os.path.exists(extra_dir):
                         dirs.append(extra_dir)
                         logger.debug(f"Added extra lesson dir from env: {extra_dir}")
                     else:
@@ -438,8 +457,8 @@ class LessonIndex:
         # User config lessons directories
         if config.user and config.user.lessons and config.user.lessons.dirs:
             for dir_str in config.user.lessons.dirs:
-                lesson_dir = resolve_in_workspace(Path(dir_str))
-                if lesson_dir.exists():
+                lesson_dir = _try_resolve_dir(dir_str, "[lessons] dirs")
+                if lesson_dir is not None and os.path.exists(lesson_dir):
                     dirs.append(lesson_dir)
 
         # Project config lessons directories
@@ -449,18 +468,24 @@ class LessonIndex:
                 # Make relative paths relative to config file location or cwd
                 if not lesson_dir.is_absolute():
                     lesson_dir = workspace / lesson_dir
-                if lesson_dir.exists():
+                if os.path.exists(lesson_dir):
                     dirs.append(lesson_dir)
 
-        # Plugin lesson directories (auto-discovered from [plugins].paths)
-        if config.project and config.project.plugins.paths:
-            from ..plugins import discover_plugins
+        # Plugin lesson directories (auto-discovered from user + project [plugins])
+        plugin_paths, enabled_plugins = config.get_plugin_config()
+        if plugin_paths:
+            from ..plugins import _enabled_matcher, discover_plugins
 
             plugin_paths = [
-                resolve_in_workspace(Path(p)) for p in config.project.plugins.paths
+                rp
+                for p in plugin_paths
+                if (rp := _try_resolve_dir(str(p), "[plugins] paths")) is not None
             ]
             plugins = discover_plugins(plugin_paths)
+            is_enabled = _enabled_matcher(enabled_plugins)
             for plugin in plugins:
+                if not is_enabled(plugin.name):
+                    continue
                 # Check for lessons/ directory in plugin
                 # For flat layout: lessons/ is directly in plugin.path
                 # For src/ layout: plugin.path is src/module/, so lessons/ is at project root
@@ -769,7 +794,7 @@ class LessonIndex:
 
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as e:
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
             logger.warning(f"Failed to read skill manifest {manifest_path}: {e}")
             return [], set()
 

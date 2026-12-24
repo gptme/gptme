@@ -45,8 +45,24 @@ Plugins can be configured at two levels:
        "./plugins",  # Project-local plugins
    ]
 
-   # Optional: only enable specific plugins (empty = all discovered)
+   # Optional: only enable specific plugins
+   # (omit to load all discovered plugins, [] to load none)
    enabled = ["my_plugin", "another_plugin"]
+
+.. note::
+
+   Leave ``enabled`` out to load **all** discovered plugins. ``enabled = []``
+   loads **none**. ``paths = []`` does not turn plugins off: plugins from
+   installed packages are still loaded.
+
+   The user and project lists are combined, so a trusted project that lists
+   plugins can load them even if your user config has ``enabled = []``.
+
+   Up to gptme 0.39, ``enabled = []`` meant all plugins, and gptme wrote
+   ``paths = []`` and ``enabled = []`` into new ``config.toml`` files
+   (``gptme-agent create`` did the same in ``gptme.toml``). If a config has those
+   lines, remove ``enabled`` to keep loading all plugins. While both lines are
+   present, gptme names the plugins it doesn't load at startup.
 
 Project-level plugin paths are relative to the workspace root.
 
@@ -737,6 +753,14 @@ The plugin registry merges three sources in order:
 
 If the same plugin name appears in multiple sources, folder plugins take precedence over entry-point plugins (to support editable installs where both are present). The ``plugins.enabled`` allowlist in ``gptme.toml`` can filter which plugins are loaded.
 
+.. rubric:: Pre-import Security Scan
+
+Before importing an entry-point or legacy provider plugin, gptme scans the installed package's source for high-confidence malicious patterns, such as reading SSH keys or writing to shell startup files. A package with a finding is skipped with a warning. ``gptme-doctor`` reports blocked plugins registered under ``gptme.plugins``, but does not check legacy-only providers registered under ``gptme.providers``.
+
+The scan has a fixed work budget per package. A package whose source is too large or too repetitive to inspect within it is skipped too. There is no setting to raise the budget or to trust a blocked package.
+
+Folder plugins are not scanned. A path in ``[plugins] paths`` is code you chose to load, so it gets the same trust as the rest of your configuration.
+
 .. rubric:: Factory Functions
 
 Entry points can reference either a ``GptmePlugin`` instance directly, or a callable (factory) that returns one:
@@ -793,7 +817,8 @@ Troubleshooting
 
 **Plugin not enabled:**
 
-- If using ``plugins.enabled`` allowlist, ensure plugin name is included
+- If using ``plugins.enabled`` allowlist, ensure plugin name is included (case and hyphen/underscore differences are ignored, so ``gptme_tts`` also enables the folder ``gptme-tts``)
+- If ``plugins.paths`` points directly at a ``src/``-layout project, list the package name (``gptme_warp_grep``), not the directory name (``gptme-warpgrep``)
 - Remove ``enabled`` list to load all discovered plugins
 
 **Entry-point plugin not found:**

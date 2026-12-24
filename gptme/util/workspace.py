@@ -99,6 +99,18 @@ def get_workspace_cwd() -> str | None:
     return workspace
 
 
+def get_session_workspace() -> Path | None:
+    """The fixed initial workspace of a server or subagent session.
+
+    ``None`` outside such a session (plain CLI use), where callers fall back to
+    ``dirs.get_workspace()``. Unlike :func:`get_workspace_cwd` it never follows
+    the shell's ``cd``.
+    """
+    if _workspace_cwd.get() is None:
+        return None
+    return get_sandbox_root()
+
+
 def current_workspace() -> Path:
     """The directory relative paths resolve against in the current context."""
     workspace = get_workspace_cwd()

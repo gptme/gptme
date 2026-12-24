@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import type { FC, ReactNode } from 'react';
 import {
   ChevronRight,
   ChevronDown,
@@ -11,7 +11,6 @@ import {
   PanelRightOpen,
 } from 'lucide-react';
 import type { ToolStepDetail } from '@/utils/stepGrouping';
-import { getToolCategory, CATEGORY_BORDER_ONLY } from '@/utils/toolCallParser';
 
 /** Map tool name to icon */
 function getStepIcon(tool: string): typeof Terminal {
@@ -51,6 +50,8 @@ interface Props {
   isSelected?: boolean;
   /** Rich per-step detail (from assistant codeblock parsing) */
   steps?: ToolStepDetail[];
+  /** Shown under the row while collapsed, e.g. thumbnails of viewed images */
+  children?: ReactNode;
 }
 
 export const CollapsedStepGroup: FC<Props> = ({
@@ -61,6 +62,7 @@ export const CollapsedStepGroup: FC<Props> = ({
   onOpenInPanel,
   isSelected,
   steps,
+  children,
 }) => {
   // When we have rich step data, render per-tool summaries
   const hasStepDetail = steps && steps.length > 0;
@@ -79,8 +81,8 @@ export const CollapsedStepGroup: FC<Props> = ({
           }}
           aria-pressed={isSelected}
           title={onOpenInPanel ? 'Open in side panel (Shift-click to expand inline)' : undefined}
-          className={`my-2 flex w-full items-center gap-2 rounded-md border bg-muted/30 px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/60 ${
-            isSelected ? 'border-primary/60 bg-muted/60 ring-1 ring-primary/40' : 'border-border/50'
+          className={`my-1 flex w-full items-center gap-2 rounded px-1 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            isSelected ? 'bg-muted/70 text-foreground' : ''
           }`}
         >
           {isExpanded ? (
@@ -95,23 +97,17 @@ export const CollapsedStepGroup: FC<Props> = ({
             {toolSummary}
           </span>
 
-          {/* Rich per-tool summary chips */}
+          {/* Per-tool summaries */}
           {hasStepDetail && (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
               {steps!.map((step, i) => {
-                const category = getToolCategory(step.tool);
-                const borderClass = CATEGORY_BORDER_ONLY[category];
                 const Icon = getStepIcon(step.tool);
                 return (
-                  <span
-                    key={i}
-                    className={`inline-flex items-center gap-1 rounded border bg-card/50 px-1.5 py-0.5 ${borderClass} border-l-2`}
-                    title={step.arg}
-                  >
-                    <Icon className="h-3 w-3 shrink-0" />
-                    <code className="text-[11px] font-medium">{step.tool}</code>
+                  <span key={i} className="inline-flex items-center gap-1" title={step.arg}>
+                    <Icon className="h-3 w-3 shrink-0 opacity-70" />
+                    <code className="text-[11px]">{step.tool}</code>
                     {step.arg && (
-                      <span className="max-w-[120px] truncate text-[10px] opacity-70">
+                      <span className="max-w-[160px] truncate text-[11px] opacity-60">
                         {step.arg}
                       </span>
                     )}
@@ -121,6 +117,7 @@ export const CollapsedStepGroup: FC<Props> = ({
             </div>
           )}
         </button>
+        {!isExpanded && children}
       </div>
     </div>
   );

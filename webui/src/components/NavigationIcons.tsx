@@ -30,7 +30,7 @@ export const NavigationIcons: FC<Props> = ({ navItems, activeTab, onTabSelect, c
                 variant={isActive ? 'secondary' : 'ghost'}
                 size="icon"
                 onClick={() => onTabSelect(item.id)}
-                className={cn('h-10 w-10', isActive && 'bg-secondary')}
+                className={cn('h-8 w-8', isActive && 'bg-secondary')}
                 aria-label={item.label}
               >
                 <Icon className="h-4 w-4" />

@@ -10,7 +10,7 @@ must:
 * queue a note that the tool response shows the model,
 * never re-run the command that killed the shell (it may have executed).
 
-A command timeout must kill the command's processes, not bash itself.
+Simple command timeouts retain Bash. Compound timeouts discard pending control flow.
 """
 
 import os
@@ -150,8 +150,12 @@ def test_close_racing_with_eof_does_not_restart_shell(shell):
     assert shell.process.poll() is not None
 
 
+@pytest.mark.parametrize("list_timeout", [False, True])
 def test_close_during_restart_is_terminal(
-    shell: ShellSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    list_timeout: bool,
+    shell: ShellSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A cancellation between recovery cleanup and spawn must prevent revival."""
     entered, release = threading.Event(), threading.Event()
@@ -166,6 +170,9 @@ def test_close_during_restart_is_terminal(
 
     def run_commands() -> None:
         try:
+            if list_timeout:
+                shell._abort_timed_out_list(None)
+                return
             shell.run(
                 f"exit 0\nprintf revived > {shlex.quote(str(marker))}", output=False
             )
@@ -186,6 +193,218 @@ def test_close_during_restart_is_terminal(
     assert shell.process.poll() is not None
     assert not marker.exists()
     assert errors == ["Shell session is closed"]
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+def test_close_on_first_unlock_after_timeout(
+    shell: ShellSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deliver SESSION_END as soon as the timeout path releases its lock."""
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+
+    status, out, _ = shell.run("(trap '' TERM; sleep 60 & echo $!)", output=False)
+    assert status == 0
+    pid = int(out)
+    lock = shell._lifecycle_lock
+
+    @contextmanager
+    def close_on_unlock() -> Iterator[None]:
+        with lock:
+            yield
+        monkeypatch.setattr(shell, "_lifecycle_lock", lock)
+        shell.close()
+
+    try:
+        assert os.getpgid(pid) == shell.process.pid
+        assert pid not in shell_module._snapshot_descendants(shell.process.pid)
+        monkeypatch.setattr(shell, "_lifecycle_lock", close_on_unlock())
+        shell._abort_timed_out_list(None)
+        assert shell._closed
+        for _ in range(100):
+            if not _process_is_running(pid):
+                break
+            time.sleep(0.01)
+        assert not _process_is_running(pid)
+    finally:
+        if _process_is_running(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+def test_close_during_restart_with_live_writer(
+    shell: ShellSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pause a drain between reads while SESSION_END closes the old shell."""
+    status, out, _ = shell.run(
+        "(while [ ! -e start ]; do sleep 0.05; done; "
+        "while :; do echo writing; sleep 0.05; done) & echo $!",
+        output=False,
+    )
+    assert status == 0
+    pid = int(out)
+    protected = shell_module._snapshot_descendants(shell.process.pid)
+    assert pid in protected
+    pipe = shell.process.stdout
+    assert pipe is not None
+    fd = pipe.fileno()
+    reading, release = threading.Event(), threading.Event()
+    reader: list[threading.Thread] = []
+    read = os.read
+
+    def pause_read(number: int, size: int) -> bytes:
+        data = read(number, size)
+        if number == fd and data and not reading.is_set():
+            reader.append(threading.current_thread())
+            reading.set()
+            assert release.wait(5)
+        return data
+
+    def close_during_setup() -> None:
+        (tmp_path / "start").touch()
+        assert reading.wait(5)
+        shell.close()
+        assert not pipe.closed
+
+    monkeypatch.setattr(os, "read", pause_read)
+    monkeypatch.setattr(shell, "_init", close_during_setup)
+    try:
+        shell._abort_timed_out_list(protected)
+    finally:
+        release.set()
+        for thread in reader:
+            thread.join(5)
+    assert pipe.closed
+    assert shell.consume_restart_notice() is None
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.parametrize("failed_init", [False, True])
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+def test_draining_group_cleanup(
+    shell: ShellSession, monkeypatch: pytest.MonkeyPatch, failed_init: bool
+) -> None:
+    """A reparented writer shares the old group but escapes the PID snapshot."""
+    status, out, _ = shell.run("(sleep 60 & echo $!)", output=False)
+    assert status == 0
+    pid = int(out)
+    original_init = shell._init
+
+    def interrupt_setup() -> None:
+        assert _process_is_running(pid)
+        if failed_init:
+            raise OSError("setup failed")
+        shell.close()
+
+    try:
+        assert os.getpgid(pid) == shell.process.pid
+        protected = shell_module._snapshot_descendants(shell.process.pid)
+        assert pid not in protected
+        monkeypatch.setattr(shell, "_init", interrupt_setup)
+        if failed_init:
+            with pytest.raises(OSError, match="setup failed"):
+                shell._abort_timed_out_list(protected)
+            monkeypatch.setattr(shell, "_init", original_init)
+            shell.restart()
+        else:
+            shell._abort_timed_out_list(protected)
+        for _ in range(100):
+            if not _process_is_running(pid):
+                break
+            time.sleep(0.01)
+        assert not _process_is_running(pid)
+    finally:
+        if _process_is_running(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize("during_setup", [True, False])
+def test_draining_group_after_spawn(
+    shell: ShellSession, monkeypatch: pytest.MonkeyPatch, during_setup: bool
+) -> None:
+    old_pid = shell.process.pid
+    status, out, _ = shell.run("(sleep 60 & echo $!)", output=False)
+    assert status == 0
+    pid = int(out)
+    entered = threading.Event()
+    release = threading.Event()
+    original_run = shell._run
+
+    def pause_setup(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return original_run(*args, **kwargs)
+
+    def restart() -> None:
+        try:
+            shell._abort_timed_out_list(None)
+        except RuntimeError as exc:
+            assert str(exc) == "Shell session is closed"
+
+    if during_setup:
+        monkeypatch.setattr(shell, "_run", pause_setup)
+    worker = threading.Thread(target=restart)
+    worker.start()
+    try:
+        if during_setup:
+            assert entered.wait(5)
+        else:
+            worker.join(5)
+            assert not worker.is_alive()
+        assert shell.process.pid != old_pid
+        assert os.getpgid(pid) == old_pid
+        assert _process_is_running(pid)
+        shell.close()
+        for _ in range(100):
+            if not _process_is_running(pid):
+                break
+            time.sleep(0.01)
+        assert not _process_is_running(pid)
+    finally:
+        release.set()
+        worker.join(5)
+        if _process_is_running(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("probe_error", [None, PermissionError])
+def test_draining_group_skips_reused_pid(
+    monkeypatch: pytest.MonkeyPatch, probe_error: type[OSError] | None
+) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell.process = Mock(pid=123)
+    shell._draining_pipes = True
+    shell._prior_pgids = {123}
+    probe = Mock(side_effect=probe_error)
+    killpg = Mock()
+    monkeypatch.setattr(os, "kill", probe)
+    monkeypatch.setattr(os, "killpg", killpg)
+    shell._close_process()
+    killpg.assert_not_called()
+    probe.assert_called_once_with(123, 0)
+
+
+@pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
+def test_draining_group_unavailable(
+    monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell.process = Mock(pid=123)
+    shell._draining_pipes = True
+    shell._prior_pgids = {123}
+    monkeypatch.setattr(os, "kill", Mock(side_effect=ProcessLookupError))
+    killpg = Mock(side_effect=error)
+    monkeypatch.setattr(os, "killpg", killpg)
+    shell._close_process(process_group=False)
+    killpg.assert_not_called()
+    shell._close_process()
+    killpg.assert_called_once_with(123, signal.SIGKILL)
+    shell.process.stdout.close.assert_not_called()
+    shell.process.stderr.close.assert_not_called()
 
 
 @pytest.mark.slow
@@ -293,6 +512,136 @@ def test_broken_pipe_partial_write_is_not_retried(shell, tmp_path, monkeypatch, 
     notice = shell.consume_restart_notice()
     assert notice and "during this command" in notice
     assert shell.run("echo ok", output=False)[1].strip() == "ok"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'a;b'",
+        "echo a\\;b",
+        "echo ok; # comment",
+        "sleep 30 | cat",
+        "cat <<EOF\na;b\nEOF",
+        "bash -c 'sleep 30; echo later'",
+    ],
+)
+def test_non_list_semicolons(command: str) -> None:
+    assert not shell_module._restart_on_timeout(command)
+
+
+def test_close_checks_old_job_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell._lifecycle_lock = threading.RLock()
+    shell._closed = False
+    shell._prior_jobs = {200: 1, 201: 2, 202: 3, 203: 4}
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        Mock(side_effect=["(job) S", "(job) S", "(job) Z", FileNotFoundError()]),
+    )
+    monkeypatch.setattr(shell_module, "_proc_start_ticks", Mock(side_effect=[1, 99, 1]))
+    cleanup = Mock()
+    kill = Mock()
+    monkeypatch.setattr(shell_module, "_kill_descendants", cleanup)
+    monkeypatch.setattr(shell_module.os, "kill", kill)
+    monkeypatch.setattr(shell, "_close_process", Mock())
+    shell.close()
+    cleanup.assert_called_once_with(200)
+    kill.assert_called_once_with(200, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_list_timeout_stops_interpreter_before_child_cleanup(
+    monkeypatch: pytest.MonkeyPatch, gone: bool
+) -> None:
+    shell = ShellSession.__new__(ShellSession)
+    shell._lifecycle_lock = threading.RLock()
+    shell._closed = False
+    shell._prior_jobs = {}
+    shell.process = Mock(pid=100)
+    events = Mock()
+    if gone:
+        events.signal.side_effect = ProcessLookupError
+    monkeypatch.setattr(shell_module.os, "kill", events.signal)
+    monkeypatch.setattr(shell_module, "_kill_descendants", events.cleanup)
+    monkeypatch.setattr(shell, "_retire_process", events.retire)
+    monkeypatch.setattr(shell, "_start_replacement", events.restart)
+    monkeypatch.setattr(shell_module.time, "time", lambda: 10.0)
+    result = shell._read_output_unix(
+        "sleep 30; touch marker",
+        False,
+        ["partial"],
+        ["err"],
+        None,
+        True,
+        "START_1",
+        "END_1",
+        8.0,
+        1.0,
+        protected_pids={200: 123},
+    )
+    assert result == (-124, "partial", "err")
+    expected = [call.signal(100, signal.SIGSTOP)]
+    if not gone:
+        expected.extend(
+            [call.cleanup(100, keep={200: 123}), call.signal(100, signal.SIGKILL)]
+        )
+    assert events.mock_calls == [
+        *expected,
+        call.retire(preserve_jobs=True),
+        call.restart(),
+    ]
+    notice = shell.consume_restart_notice() or ""
+    assert "shell options, traps and umask" in notice
+    shell._closed = True
+    shell._abort_timed_out_list(None)
+    events.restart.assert_called_once()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sleep 30; touch marker",
+        "{ sleep 30; touch marker; }",
+        "sleep 30 || touch marker",
+        "{\nsleep 30\ntouch marker\n}",
+        "for i in 1; do\nsleep 30\ntouch marker\ndone",
+        "for i in 1 2; do sleep 30; done",
+        "f() { sleep 30; touch marker; }; f",
+        "while :; do sleep 30; touch marker; break; done",
+    ],
+)
+def test_timeout_stops_list(shell: ShellSession, tmp_path: Path, command: str) -> None:
+    rc, _, _ = shell.run(command, output=False, timeout=0.5)
+    assert rc == -124
+    assert not (tmp_path / "marker").exists()
+    assert "list timed out" in (shell.consume_restart_notice() or "")
+    assert _state(shell)[:2] == (str(tmp_path), "alive")
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+def test_list_timeout_preserves_previous_job(
+    shell: ShellSession, tmp_path: Path
+) -> None:
+    rc, out, _ = shell.run("sleep 60 >/dev/null 2>&1 & echo $!", output=False)
+    assert rc == 0
+    job = int(out)
+    try:
+        rc, _, _ = shell.run("sleep 30; touch marker", output=False, timeout=0.5)
+        assert rc == -124
+        assert _process_is_running(job)
+        shell.close()
+        for _ in range(100):
+            if not _process_is_running(job):
+                break
+            time.sleep(0.01)
+        assert not _process_is_running(job)
+        assert not (tmp_path / "marker").exists()
+    finally:
+        if _process_is_running(job):
+            os.kill(job, signal.SIGTERM)
 
 
 @pytest.mark.slow
@@ -682,9 +1031,26 @@ def test_bwrap_timeout_keeps_shell_and_earlier_job(
 def _process_is_running(pid: int) -> bool:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # A process reaped between open() and read() raises ESRCH, not ENOENT.
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+def test_process_is_running_treats_esrch_from_stat_read_as_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process reaped between open() and read() raises ESRCH, not ENOENT."""
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args, **kwargs):
+        if self == Path(f"/proc/{os.getpid()}/stat"):
+            raise ProcessLookupError(3, "No such process")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert _process_is_running(os.getpid()) is False
 
 
 @pytest.mark.slow
@@ -719,7 +1085,7 @@ def test_timeout_preserves_earlier_background_job(
 @pytest.mark.slow
 @pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
 @pytest.mark.timeout(30)
-def test_timeout_retries_advancing_command_without_killing_earlier_job(
+def test_timeout_stops_advancing_command_without_killing_earlier_job(
     shell: ShellSession, tmp_path: Path
 ) -> None:
     bash_pid = shell.process.pid
@@ -730,8 +1096,7 @@ def test_timeout_retries_advancing_command_without_killing_earlier_job(
     assert rc == 0, (rc, out, err)
     earlier_pid = int(out)
 
-    # Each child ignores TERM, so the second iteration is not spawned until
-    # the first cleanup sends SIGKILL. It is still running at the grace deadline.
+    # Killing the TERM-resistant child must not start another iteration.
     rc, out, err = shell.run(
         """for iteration in first second; do
             printf '%s\\n' "$iteration"
@@ -741,10 +1106,10 @@ def test_timeout_retries_advancing_command_without_killing_earlier_job(
         timeout=1,
     )
 
-    assert (rc, out) == (-124, "first\nsecond"), err
+    assert (rc, out) == (-124, "first"), err
     assert _process_is_running(earlier_pid)
-    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
-    assert shell.consume_restart_notice() is None
+    assert shell.process.pid != bash_pid
+    assert "list timed out" in (shell.consume_restart_notice() or "")
 
 
 @pytest.mark.slow
@@ -765,8 +1130,15 @@ def test_timeout_cleans_up_background_jobs_from_any_line_of_the_same_call(
 
     assert rc == -124, (rc, out, err)
     assert not _process_is_running(int((tmp_path / "background.pid").read_text()))
-    assert _state(shell) == (str(tmp_path), "alive", bash_pid)
-    assert shell.consume_restart_notice() is None
+    if separator == " ":
+        # A same-line list is discarded as a unit. The snapshot restores
+        # exported state, while Bash control flow is deliberately lost.
+        assert _state(shell)[:2] == (str(tmp_path), "alive")
+        assert shell.process.pid != bash_pid
+        assert "list timed out" in (shell.consume_restart_notice() or "")
+    else:
+        assert _state(shell) == (str(tmp_path), "alive", bash_pid)
+        assert shell.consume_restart_notice() is None
 
 
 @pytest.mark.slow

@@ -131,7 +131,8 @@ def _detect_credentials_problems(config_root: Path | None) -> list[ConfigProblem
     path = (config_root or get_credentials_dir()) / STORED_CREDENTIALS_SOURCE
     quoted = shlex.quote(str(path))
     try:
-        text = path.read_text(encoding="utf-8")
+        # utf-8-sig: _load_credentials_doc accepts a BOM, so the audit must too.
+        text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return []
     except (OSError, UnicodeError) as exc:
@@ -233,7 +234,8 @@ def detect_config_problems(config_root: Path | None = None) -> list[ConfigProble
     try:
         # Read directly: Path.exists() suppresses permission errors on newer
         # Python versions, making an unreadable config look absent.
-        text = config_path.read_text(encoding="utf-8")
+        # utf-8-sig: the user-config loader (_read_config_text) accepts a BOM.
+        text = config_path.read_text(encoding="utf-8-sig")
         try:
             tomllib.loads(text)
         except tomllib.TOMLDecodeError:
@@ -311,7 +313,10 @@ def fix_providers_corruption(config_path: Path) -> Path:
     config_path = config_path.resolve(strict=True)
     original_stat = config_path.stat()
     original = config_path.read_bytes()
-    text = original.decode("utf-8")
+    # utf-8-sig: detect_config_problems strips a BOM before recognizing the
+    # corrupt block, so the repair must read the same view. Otherwise a BOM
+    # file is flagged as repairable and the repair can never match it.
+    text = original.decode("utf-8-sig")
     fixed_text = _repaired_providers_text(text)
     if fixed_text is None:
         raise ValueError("no safe providers repair recognized")

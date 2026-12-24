@@ -2,7 +2,7 @@
 
 from unittest.mock import Mock
 
-import httpx
+import httpx2
 import pytest
 from openai import AuthenticationError, NotFoundError, RateLimitError
 
@@ -51,8 +51,8 @@ def test_summary_error_policy(
     _configure(monkeypatch, "gemini/unavailable")
     error = error_type(
         "model unavailable",
-        response=httpx.Response(
-            status, request=httpx.Request("POST", "https://example.com")
+        response=httpx2.Response(
+            status, request=httpx2.Request("POST", "https://example.com")
         ),
         body=None,
     )
@@ -111,8 +111,8 @@ def test_no_retry_when_summary_is_main(monkeypatch) -> None:
         calls.append(args)
         raise NotFoundError(
             "missing",
-            response=httpx.Response(
-                404, request=httpx.Request("POST", "https://example.com")
+            response=httpx2.Response(
+                404, request=httpx2.Request("POST", "https://example.com")
             ),
             body=None,
         )
@@ -155,8 +155,8 @@ def test_provider_only_main_is_not_retried(monkeypatch) -> None:
         calls.append(args)
         raise NotFoundError(
             "missing",
-            response=httpx.Response(
-                404, request=httpx.Request("POST", "https://example.com")
+            response=httpx2.Response(
+                404, request=httpx2.Request("POST", "https://example.com")
             ),
             body=None,
         )

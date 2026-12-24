@@ -10,12 +10,14 @@ from gptme.tools import shell as shell_tool
 
 
 @pytest.mark.parametrize(
-    "mode", ["jobs", "empty", "bad-status", "bad-frame", "wait-error"]
+    "mode", ["jobs", "empty", "prior", "bad-status", "bad-frame", "wait-error"]
 )
 def test_worker_cleanup_reports_jobs_and_errors(
     monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     shell = MagicMock()
+    shell._closed = False
+    shell._live_prior_jobs.side_effect = [[321], [321], []] if mode == "prior" else [[]]
     shell.active_output.return_value = ("live", "live-error")
     process = MagicMock()
     job = MagicMock()
@@ -30,7 +32,7 @@ def test_worker_cleanup_reports_jobs_and_errors(
         if "builtin jobs -pr" in command:
             marker = re.search(r"GPTME_JOBS_[0-9a-f]+", command)
             assert marker is not None
-            pids = "" if mode == "empty" else "123 456"
+            pids = "" if mode in {"empty", "prior"} else "123 456"
             frame = f"{marker[0]}:{pids}:{marker[0]}"
             return (
                 1 if mode == "bad-status" else 0,
@@ -65,12 +67,14 @@ def test_worker_cleanup_reports_jobs_and_errors(
     assert "live" in stdout
     assert "diagnostic" in stderr
     process.finish.assert_called_once_with(
-        -1 if mode in {"bad-status", "bad-frame", "wait-error"} else 7
+        -1 if mode in {"prior", "bad-status", "bad-frame", "wait-error"} else 7
     )
     complete.assert_called_once()
     assert job._close_callback is None
     if mode == "wait-error":
         assert "wait failed" in complete.call_args.args[2]
+    elif mode == "prior":
+        assert "status unavailable" in complete.call_args.args[2]
     elif mode.startswith("bad-"):
         assert "enumeration failed" in complete.call_args.args[2]
     else:

@@ -14,6 +14,7 @@ HEAVY_TEST_JOBS = (
     "test-minimal",
     "test-py315",
     "test-windows",
+    "test-macos",
     "test-uv",
     "test-api",
 )
@@ -195,9 +196,10 @@ def test_draft_skip_does_not_drop_merge_queue_or_nightly() -> None:
         expr = _job_if(text, job_id)
         assert nightly in expr, job_id
         assert "github.event_name == 'merge_group'" in expr, job_id
-    # test-py315 is nightly-or-deps; test-windows and test-api are nightly or
-    # path-gated PRs. None run in the merge queue: do not add a Windows queue job.
-    for job_id in ("test-py315", "test-windows", "test-api"):
+    # test-py315 is nightly-or-deps; test-windows, test-macos and test-api are
+    # nightly or path-gated PRs. None run in the merge queue: do not add a
+    # Windows or macOS queue job.
+    for job_id in ("test-py315", "test-windows", "test-macos", "test-api"):
         expr = _job_if(text, job_id)
         assert nightly in expr, job_id
         assert "merge_group" not in expr, job_id

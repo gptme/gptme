@@ -1,17 +1,21 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   memo,
   type FC,
+  type ReactNode,
 } from 'react';
-import type { Message, MessageMetadata, StreamingMessage } from '@/types/conversation';
+import type { Message, StreamingMessage } from '@/types/conversation';
 import { MessageAvatar } from './MessageAvatar';
 import { useMessageChainType } from '@/utils/messageUtils';
 import { getApiErrorPresentation } from '@/utils/api';
 import { useApi } from '@/contexts/ApiContext';
+import { ViewedImageThumbnails } from './ViewedImageThumbnails';
+import { viewedImages } from '@/utils/viewedImages';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { ObservableHint, type Observable } from '@legendapp/state';
@@ -39,9 +43,10 @@ import {
   Square,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { ChatInput } from '@/components/ChatInput';
+import { useWorkspacePathLinks } from '@/hooks/useWorkspacePathLinks';
 import { workspaceNavigateTo$ } from '@/stores/workspaceExplorer';
 import {
   speakTextNow,
@@ -51,97 +56,7 @@ import {
   stopSpeaking,
 } from '@/utils/tts';
 import { rightSidebarActiveTab$, rightSidebarVisible$ } from '@/stores/sidebar';
-import { getRelativeTimeString } from '@/utils/time';
-
-function MessageMetaLabel({
-  timestamp,
-  metadata,
-}: {
-  timestamp?: string;
-  metadata?: MessageMetadata;
-}) {
-  const [, setTick] = useState(0);
-
-  useEffect(() => {
-    if (!timestamp) return;
-    const date = new Date(timestamp);
-    if (isNaN(date.getTime())) return;
-
-    // Only auto-refresh for recent messages (<1h old). Older messages change
-    // so slowly (hours → days) that per-minute updates are wasteful.
-    const ageMs = Date.now() - date.getTime();
-    if (ageMs > 60 * 60 * 1000) return;
-
-    const id = setInterval(() => setTick((t) => t + 1), 60_000);
-    return () => clearInterval(id);
-  }, [timestamp]);
-
-  if (!timestamp && !metadata) return null;
-
-  const date = timestamp ? new Date(timestamp) : null;
-  const isValidDate = date && !isNaN(date.getTime());
-
-  const relTime = isValidDate ? getRelativeTimeString(date) : null;
-  const fullTime = isValidDate
-    ? date.toLocaleString([], {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      })
-    : null;
-
-  const model = metadata?.model;
-  const resolvedModel = metadata?.resolved_model;
-  const cost = metadata?.cost;
-  const usage = metadata?.usage;
-
-  // Display the resolved model (actual subprovider) when it differs from the requested model
-  const displayModel = resolvedModel ?? model;
-
-  const parts: string[] = [];
-  if (displayModel) parts.push(displayModel);
-  if (relTime) parts.push(relTime);
-  const shortLabel = parts.join(' · ');
-  if (!shortLabel) return null;
-
-  const tooltipLines: string[] = [];
-  if (fullTime) tooltipLines.push(fullTime);
-  if (model) tooltipLines.push(`Model: ${model}`);
-  if (resolvedModel) tooltipLines.push(`Resolved via: ${resolvedModel}`);
-  if (cost != null) tooltipLines.push(`Cost: $${cost.toFixed(4)}`);
-  if (usage) {
-    if (usage.input_tokens)
-      tooltipLines.push(`Input: ${usage.input_tokens.toLocaleString()} tokens`);
-    if (usage.output_tokens)
-      tooltipLines.push(`Output: ${usage.output_tokens.toLocaleString()} tokens`);
-    if (usage.cache_read_tokens)
-      tooltipLines.push(`Cache read: ${usage.cache_read_tokens.toLocaleString()} tokens`);
-    if (usage.cache_creation_tokens)
-      tooltipLines.push(`Cache write: ${usage.cache_creation_tokens.toLocaleString()} tokens`);
-  }
-
-  return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <div className="flex select-none items-center whitespace-nowrap px-1.5 text-[10px] leading-4 text-muted-foreground/60">
-            {shortLabel}
-          </div>
-        </TooltipTrigger>
-        <TooltipContent side="bottom" className="max-w-xs">
-          <div className="space-y-0.5 text-xs">
-            {tooltipLines.map((line, i) => (
-              <div key={i}>{line}</div>
-            ))}
-          </div>
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  );
-}
+import { MessageMetaLabel } from './MessageMetaLabel';
 
 /**
  * System-message status classification.
@@ -236,6 +151,8 @@ export function isSystemSuccessContent(content: string | undefined): boolean {
   );
 }
 
+const EMPTY_KNOWN_CALL_IDS: ReadonlySet<string> = new Set();
+
 interface Props {
   message$: Observable<Message | StreamingMessage>;
   previousMessage$?: Observable<Message | undefined>;
@@ -248,6 +165,13 @@ interface Props {
    *  `Error:` system message, so this is the full tail and the helper skips
    *  consecutive system errors before deciding. */
   messagesAfterNextLog$?: Observable<Array<Message | StreamingMessage> | undefined>;
+  /** Serialized `call_id`s of the tool results immediately following this
+   *  message in the saved log (see `followingToolCallIdsKey`). A bare plugin
+   *  tool name (no `.`/`/`) is only recognized as a native tool call when a
+   *  following result carries the same id, so this must be supplied for every
+   *  message, not only the hidden-error rows above. A string rather than a Set
+   *  keeps the prop value-stable across parent renders so `memo` still works. */
+  knownCallIdsKey?: string;
   conversationId: string;
   serverId?: string;
   agentAvatarUrl?: string;
@@ -275,7 +199,98 @@ interface Props {
    * panel, so opening a block there doesn't replace the panel's own content.
    */
   inlineToolBlocks?: boolean;
+  /** Sidebar layout: no transcript gutters or viewport-based indentation. */
+  compact?: boolean;
+  /**
+   * Set when this is a tool result paired with its call (see `describeToolResult`):
+   * the output sits behind one summary row. Flat primitives keep `memo` effective.
+   */
+  resultTool?: string;
+  resultSummary?: string;
+  resultLines?: number;
+  resultFailed?: boolean;
+  resultDenied?: boolean;
+  /**
+   * Set on a result row so the side panel can carry the reader's open/closed
+   * choice across the plain-row → folded-unit transition. The key is a flat
+   * primitive, so `memo` stays effective.
+   */
+  resultOpenKey?: string;
+  onResultOpenChange?: (key: string, open: boolean) => void;
 }
+
+/**
+ * One summary row over a tool result paired with its call. It wraps the content
+ * `<Memo>` from outside: `Memo` ignores prop changes, so pairing that arrives
+ * after mount (step roles, a later call) must be read out here. The children
+ * stay mounted inside the closed `<details>`, so the result renders as before.
+ *
+ * A result that may pair later (`stable`) keeps the same element tree paired
+ * and unpaired: only classes and the summary change, so React keeps the
+ * content `<Memo>` (and any expanded inner block) mounted. Unpaired stable
+ * rows are open and `display: contents`, laying their children out as before.
+ */
+const ResultRow: FC<{
+  /** The message carries tool provenance, so pairing may still arrive. */
+  stable?: boolean;
+  tool?: string;
+  summary?: string;
+  lines?: number;
+  failed?: boolean;
+  denied?: boolean;
+  /** Report the reader's disclosure choice, so a later fold can keep it. */
+  openKey?: string;
+  onOpenChange?: (key: string, open: boolean) => void;
+  children: ReactNode;
+}> = ({
+  stable = false,
+  tool,
+  summary,
+  lines,
+  failed,
+  denied,
+  openKey,
+  onOpenChange,
+  children,
+}) => {
+  if (!stable && tool === undefined) return <>{children}</>;
+  const paired = tool !== undefined;
+  return (
+    <details
+      className={paired ? 'group/result min-w-0' : 'contents'}
+      data-tool-result-row={tool}
+      open={paired ? failed || denied || undefined : true}
+      onToggle={
+        paired && openKey !== undefined && onOpenChange
+          ? (event) => onOpenChange(openKey, event.currentTarget.open)
+          : undefined
+      }
+    >
+      {/* Unpaired, the summary stays as an empty hidden element: a `<details>` with
+          none makes Chromium paint its default "Details" label even under
+          `display: contents`. */}
+      <summary
+        className={
+          paired
+            ? 'flex min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground'
+            : 'hidden'
+        }
+      >
+        {paired && (
+          <>
+            <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-medium">{tool}</code>
+            <span className="truncate">{summary}</span>
+            <span className={`shrink-0 ${failed ? 'text-destructive' : ''}`}>
+              {failed ? 'failed · ' : denied ? 'not run · ' : '→ '}
+              {lines} line{lines === 1 ? '' : 's'}
+            </span>
+          </>
+        )}
+      </summary>
+      <div className={paired ? 'pt-2' : 'contents'}>{children}</div>
+    </details>
+  );
+};
 
 const ChatMessageComponent: FC<Props> = ({
   message$,
@@ -283,6 +298,7 @@ const ChatMessageComponent: FC<Props> = ({
   nextMessage$,
   nextLogMessage$,
   messagesAfterNextLog$,
+  knownCallIdsKey,
   conversationId,
   serverId,
   agentAvatarUrl,
@@ -298,6 +314,14 @@ const ChatMessageComponent: FC<Props> = ({
   hideAvatar,
   isToolResult,
   inlineToolBlocks,
+  compact = false,
+  resultTool,
+  resultSummary,
+  resultLines,
+  resultFailed,
+  resultDenied,
+  resultOpenKey,
+  onResultOpenChange,
 }) => {
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
@@ -331,6 +355,28 @@ const ChatMessageComponent: FC<Props> = ({
   const renderer$ = useObservable<CustomRenderer | null>(null);
   const parser$ = useObservable<smd.Parser | null>(null);
 
+  // Mirror the `knownCallIdsKey` prop into an observable: the effect body below
+  // reads `knownCallIds$.get()`, so it is re-run when a following tool result
+  // arrives after mount. The prop is a serialized key (not a Set) so that the
+  // fresh identity a parent creates per render does not defeat `memo`.
+  const knownCallIds = useMemo<ReadonlySet<string>>(
+    () =>
+      knownCallIdsKey ? new Set(JSON.parse(knownCallIdsKey) as string[]) : EMPTY_KNOWN_CALL_IDS,
+    [knownCallIdsKey]
+  );
+  const knownCallIds$ = useObservable<ReadonlySet<string>>(knownCallIds);
+  useEffect(() => {
+    knownCallIds$.set(knownCallIds);
+  }, [knownCallIds, knownCallIds$]);
+
+  const linkWorkspacePaths = useWorkspacePathLinks({
+    message$,
+    knownCallIds$,
+    contentRef,
+    conversationId,
+    serverId,
+  });
+
   // Callback ref: initializes the parser whenever the content div mounts.
   // This fires inside <Memo> when the div appears (e.g. after exiting edit mode),
   // unlike useEffect which only fires on outer component re-render.
@@ -352,10 +398,12 @@ const ChatMessageComponent: FC<Props> = ({
       if (!message) return;
       const existingContent = renderNativeToolCalls(
         message$.content.peek() || '',
-        'isComplete' in message && !message.isComplete
+        'isComplete' in message && !message.isComplete,
+        knownCallIds$.peek()
       );
       if (existingContent) {
         previousContent$.set('');
+        previousProcessed$.set('');
         // Preprocess to widen outer fences for nested code blocks (gptme convention)
         // before feeding to smd, which doesn't understand ```lang = opener nesting.
         const { processedContent } = processNestedCodeBlocks(existingContent);
@@ -365,28 +413,70 @@ const ChatMessageComponent: FC<Props> = ({
           renderer$.set(null);
           parser$.set(null);
         }
+        previousSource$.set(message$.content.peek() || '');
         previousContent$.set(existingContent);
+        previousProcessed$.set(processedContent);
       }
+      linkWorkspacePaths();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [settings.blocksDefaultOpen]
   );
 
   // Send any new content to the parser
+  const previousSource$ = useObservable(''); // message text behind previousContent$
   const previousContent$ = useObservable('');
-  useObserveEffect(message$.content, ({ value }) => {
+  const previousProcessed$ = useObservable('');
+  useObserveEffect(() => {
+    const value = message$.content.get();
     const message = message$.peek();
     if (!message) return;
-    const previousContent = previousContent$.get();
+    const knownCallIds = knownCallIds$.get();
+    const previousContent = previousContent$.peek();
     const content = renderNativeToolCalls(
       value || '',
-      'isComplete' in message && !message.isComplete
+      'isComplete' in message && !message.isComplete,
+      knownCallIds
     );
 
-    // If content was replaced (not appended), reinitialize the parser
-    if (content && !content.startsWith(previousContent) && previousContent.length > 0) {
+    // smd sees the nested-fence-widened text (gptme convention). Widening can
+    // rewrite an earlier opener line once a nested fence streams in, so the
+    // processed text is not always an append of what smd already has.
+    const { processedContent } = processNestedCodeBlocks(content);
+    const previousProcessed = previousProcessed$.peek();
+
+    // If content was replaced (not appended), or widening rewrote earlier
+    // fence lines, reinitialize the parser
+    if (
+      content &&
+      previousContent.length > 0 &&
+      (!content.startsWith(previousContent) || !processedContent.startsWith(previousProcessed))
+    ) {
+      // Appended tokens and parser-only rewrites keep the message text as a
+      // prefix; anything else (e.g. a regenerated answer) is a different reply.
+      const sameReply = (value || '').startsWith(previousSource$.peek());
       previousContent$.set('');
+      previousProcessed$.set('');
       if (contentRef.current) {
+        // A widening rebuild changes fence lines only, and a plugin call rewritten
+        // once its tool result arrives changes only the tail. Either way everything
+        // before the first changed line renders the same blocks again, so keep the
+        // user's open/collapsed choices for those instead of resetting to defaults.
+        // A replaced reply starts from defaults even if some lines match.
+        let stablePrefix = 0;
+        let openStates: boolean[] = [];
+        {
+          const limit = Math.min(previousProcessed.length, processedContent.length);
+          let diff = 0;
+          while (diff < limit && processedContent[diff] === previousProcessed[diff]) diff++;
+          stablePrefix = processedContent.lastIndexOf('\n', diff - 1) + 1;
+          if (sameReply && stablePrefix > 0) {
+            openStates = Array.from(
+              contentRef.current.querySelectorAll('details'),
+              (el) => el.open
+            );
+          }
+        }
         contentRef.current.innerHTML = '';
         const renderer = customRenderer(
           contentRef.current,
@@ -397,24 +487,52 @@ const ChatMessageComponent: FC<Props> = ({
         renderer$.set(ObservableHint.opaque(renderer));
         const newParser = smd.parser(renderer);
         parser$.set(ObservableHint.opaque(newParser));
-        // Preprocess nested code blocks before feeding to smd
-        const { processedContent } = processNestedCodeBlocks(content);
-        smd.parser_write(newParser, processedContent);
+        if (openStates.length > 0) {
+          smd.parser_write(newParser, processedContent.slice(0, stablePrefix));
+          const stable = contentRef.current.querySelectorAll('details');
+          stable.forEach((el, i) => {
+            if (i < openStates.length) el.open = openStates[i];
+          });
+          smd.parser_write(newParser, processedContent.slice(stablePrefix));
+          // Restore the blocks after the prefix by offset, not by index: a fence
+          // widening replaces an opener line in place (no new block), while a
+          // plugin call rewritten when its tool result arrives inserts a block at
+          // the change point. Count how many blocks were inserted there and shift
+          // the old states past them, so an inserted plugin block keeps its
+          // default instead of stealing a later block's open state.
+          const all = contentRef.current.querySelectorAll('details');
+          const inserted = Math.max(
+            0,
+            all.length - stable.length - (openStates.length - stable.length)
+          );
+          for (let i = stable.length; i < openStates.length; i++) {
+            const el = all[i + inserted];
+            if (el) el.open = openStates[i];
+          }
+        } else {
+          smd.parser_write(newParser, processedContent);
+        }
         if (!('isComplete' in message) || message.isComplete) {
           smd.parser_end(newParser);
           renderer$.set(null);
           parser$.set(null);
         }
+        previousSource$.set(value || '');
         previousContent$.set(content);
+        previousProcessed$.set(processedContent);
       }
       return;
     }
 
-    const newChars = content.slice(previousContent.length);
+    const newChars = processedContent.slice(previousProcessed.length);
+    // Keep the trackers when nothing was appended (e.g. content cleared to ''),
+    // so the next non-empty value is detected as a replacement and rebuilt.
     if (!newChars) return;
+    previousSource$.set(value || '');
     previousContent$.set(content);
+    previousProcessed$.set(processedContent);
     if (!contentRef.current) return;
-    const parser = parser$.get();
+    const parser = parser$.peek();
     if (!parser) return;
     smd.parser_write(parser, newChars);
   });
@@ -459,6 +577,18 @@ const ChatMessageComponent: FC<Props> = ({
 
   const renderFiles = () => {
     if (!message$.files.get()?.length) return null;
+
+    // An image the agent looked at is tool input, not output: keep it small.
+    const viewed = viewedImages(message$.get());
+    if (viewed.length > 0) {
+      return (
+        <ViewedImageThumbnails
+          images={viewed}
+          conversationId={conversationId}
+          serverId={serverId}
+        />
+      );
+    }
 
     return (
       <div className="mt-2 space-y-2">
@@ -559,6 +689,10 @@ const ChatMessageComponent: FC<Props> = ({
                             workspaceNavigateTo$.set({
                               path: explorerPath,
                               root: isAttachment ? 'attachments' : 'workspace',
+                              selectName: sanitizedPath.substring(
+                                sanitizedPath.lastIndexOf('/') + 1
+                              ),
+                              source: { conversationId, serverId },
                             });
                             rightSidebarVisible$.set(true);
                             rightSidebarActiveTab$.set('workspace');
@@ -720,7 +854,7 @@ const ChatMessageComponent: FC<Props> = ({
         if (message$.role.get() === undefined) return null;
         return (
           <div className={`role-${message$.role.get()} ${wrapperClasses$.get()}`}>
-            <div className="mx-auto max-w-3xl px-4">
+            <div className={compact ? 'min-w-0' : 'mx-auto max-w-3xl px-4'}>
               <div className="relative">
                 {!hideAvatar && (
                   // Render the avatar only on medium+ screens. On small screens, the avatar is hidden to save space.
@@ -744,7 +878,11 @@ const ChatMessageComponent: FC<Props> = ({
                 )}
 
                 <div
-                  className={`md:px-12 ${isToolResult ? 'md:ml-4 md:border-l-2 md:border-border/40' : ''}`}
+                  className={
+                    compact
+                      ? 'min-w-0'
+                      : `md:px-12 ${isToolResult ? 'md:ml-4 md:border-l-2 md:border-border/40' : ''}`
+                  }
                 >
                   <div
                     className={`group/message relative flex flex-col ${messageClasses$.get()}`}
@@ -909,49 +1047,60 @@ const ChatMessageComponent: FC<Props> = ({
                         />
                       ) : (
                         <>
-                          <Memo>
-                            {() => {
-                              const role = message$.role.get();
-                              const content = message$.content.get() ?? '';
-                              // Tool results may embed a third-party 402 body;
-                              // only a step-level error is a provider refusal.
-                              if (
-                                role === 'system' &&
-                                !hasToolProvenance(message$.get()) &&
-                                isSystemErrorContent(content)
-                              ) {
-                                const presentation = getApiErrorPresentation(content);
-                                if (presentation.details) {
-                                  return (
-                                    <div className="space-y-2 text-sm">
-                                      <p>{presentation.description}</p>
-                                      <details className="rounded border border-black/10 dark:border-white/20">
-                                        <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
-                                          Technical details
-                                        </summary>
-                                        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
-                                          {presentation.details}
-                                        </pre>
-                                      </details>
-                                    </div>
-                                  );
+                          <ResultRow
+                            stable={hasToolProvenance(message$.get())}
+                            tool={resultTool}
+                            summary={resultSummary}
+                            lines={resultLines}
+                            failed={resultFailed}
+                            denied={resultDenied}
+                            openKey={resultOpenKey}
+                            onOpenChange={onResultOpenChange}
+                          >
+                            <Memo>
+                              {() => {
+                                const role = message$.role.get();
+                                const content = message$.content.get() ?? '';
+                                // Tool results may embed a third-party 402 body;
+                                // only a step-level error is a provider refusal.
+                                if (
+                                  role === 'system' &&
+                                  !hasToolProvenance(message$.get()) &&
+                                  isSystemErrorContent(content)
+                                ) {
+                                  const presentation = getApiErrorPresentation(content);
+                                  if (presentation.details) {
+                                    return (
+                                      <div className="space-y-2 text-sm">
+                                        <p>{presentation.description}</p>
+                                        <details className="rounded border border-black/10 dark:border-white/20">
+                                          <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
+                                            Technical details
+                                          </summary>
+                                          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-black/10 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:border-white/20 dark:bg-white/10">
+                                            {presentation.details}
+                                          </pre>
+                                        </details>
+                                      </div>
+                                    );
+                                  }
                                 }
-                              }
 
-                              const isEmptyAssistantMessage = role === 'assistant' && !content;
+                                const isEmptyAssistantMessage = role === 'assistant' && !content;
 
-                              return (
-                                <div
-                                  ref={contentCallbackRef}
-                                  className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
-                                >
-                                  {isEmptyAssistantMessage && (
-                                    <span className="text-muted-foreground">Thinking...</span>
-                                  )}
-                                </div>
-                              );
-                            }}
-                          </Memo>
+                                return (
+                                  <div
+                                    ref={contentCallbackRef}
+                                    className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
+                                  >
+                                    {isEmptyAssistantMessage && (
+                                      <span className="text-muted-foreground">Thinking...</span>
+                                    )}
+                                  </div>
+                                );
+                              }}
+                            </Memo>
+                          </ResultRow>
                           {renderFiles()}
                         </>
                       )}

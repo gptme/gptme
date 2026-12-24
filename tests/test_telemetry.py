@@ -376,6 +376,18 @@ def test_calculate_llm_cost_resolves_anthropic_short_alias():
     assert alias_cost == pytest.approx(dated_cost)
 
 
+@pytest.mark.parametrize(
+    ("provider", "expected"), [("openai", 0.01), ("openai-subscription", 0.0)]
+)
+def test_gpt_6_1_sol_cached_input_cost(provider: str, expected: float) -> None:
+    """Sol cache reads cost $0.10/MTok on the API and zero extra on subscription."""
+    from gptme.telemetry import _calculate_llm_cost
+
+    assert _calculate_llm_cost(
+        provider, "gpt-6.1-sol", cache_read_tokens=100_000
+    ) == pytest.approx(expected)
+
+
 @pytest.mark.parametrize("model", ["claude-fable-5-1", "claude-fable-5-1-20260901"])
 def test_calculate_llm_cost_fable51_cache_read_price(model: str):
     """Fable 5.1 reads cached input at $0.25/MTok, with unchanged writes."""

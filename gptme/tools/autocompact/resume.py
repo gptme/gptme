@@ -38,6 +38,17 @@ _RESULT_STUBS_PREFIX = (
     "Tool results dropped from the active context remain in the lossless master log."
 )
 
+_RESULT_STUBS_RECALL = "Recall one by its stable ID:"
+_RESULT_STUBS_NO_RECALL = (
+    "The recall tool is not loaded. Ask the user to enable it with "
+    "/tools load recall before requesting saved output."
+)
+_LEGACY_RESULT_STUBS_RE = re.compile(
+    rf"{re.escape(_RESULT_STUBS_PREFIX)} "
+    rf"(?:{re.escape(_RESULT_STUBS_RECALL)}|{re.escape(_RESULT_STUBS_NO_RECALL)})"
+    r"(?:\n\[result #\d+, [\d,]+ tokens\](?: — recall_result\(\d+\))?)+\s*"
+)
+
 # Intro line of a compacted view. It precedes the checkpoint message, so a
 # later re-compaction can recognise the earlier checkpoint in the log.
 _CHECKPOINT_INTRO_PREFIX = "Previous conversation resumed from"
@@ -102,7 +113,11 @@ the structured checkpoint and no further tool calls.
 
 
 def _checkpoint_fits(messages: list[Message], model: Any) -> bool:
-    """Request fit is independent of the operator's compaction trigger budget."""
+    """Request fit is independent of the operator's compaction trigger budget.
+
+    Must never accept more than ``get_request_input_limit`` allows, or
+    ``limit_log`` would trim the history before the checkpoint sees it.
+    """
     from ...config import get_config
 
     cfg = get_config()
@@ -570,7 +585,13 @@ def _is_result_stubs_message(msg: Message) -> bool:
         return False
     if msg.metadata and msg.metadata.get("result_stubs"):
         return True
-    return msg.content.startswith(_RESULT_STUBS_PREFIX)
+    # Views written before catalogs were tagged. Match the whole generated
+    # shape, not the first sentence: tool output can quote that sentence. A
+    # message with a call_id is always a tool result, and dropping it would
+    # orphan its call.
+    return (
+        not msg.call_id and _LEGACY_RESULT_STUBS_RE.fullmatch(msg.content) is not None
+    )
 
 
 def _is_compaction_artifact(msg: Message) -> bool:
@@ -1050,14 +1071,9 @@ def _build_dropped_result_stubs(
 
     if not lines:
         return None
-    instructions = (
-        "Recall one by its stable ID:"
-        if recall_available
-        else "The recall tool is not loaded. Ask the user to enable it with "
-        "/tools load recall before requesting saved output."
-    )
+    instructions = _RESULT_STUBS_RECALL if recall_available else _RESULT_STUBS_NO_RECALL
     content = f"{_RESULT_STUBS_PREFIX} {instructions}\n" + "\n".join(lines)
-    return Message("system", content)
+    return Message("system", content, metadata=MessageMetadata(result_stubs=True))
 
 
 _TRUNCATION_MARK = "\n\n[... middle truncated to fit context budget ...]\n\n"
@@ -1325,6 +1341,31 @@ def _apply_native_compaction(
     return True
 
 
+def _summary_without_attachments(messages: list[Message]) -> list[Message]:
+    """Project history to text without reading or encoding binary attachments.
+
+    Compaction needs the observations already recorded in the transcript, not
+    another vision pass over every screenshot. prepare_messages has already
+    embedded readable text attachments in content; project the remaining files.
+    Token budgets do not bound the base64 payload size. Keep paths explicit so
+    the resumed agent can reopen an attachment if needed; never mutate the
+    original or retained history.
+    """
+    return [
+        msg.replace(
+            content=msg.content
+            + "\n\n[Attachments not included in compaction request; "
+            "use recorded observations or reopen these files if needed:]\n"
+            + "\n".join(f"- {path}" for path in msg.files),
+            files=[],
+            file_hashes={},
+        )
+        if msg.files
+        else msg
+        for msg in messages
+    ]
+
+
 def _resume_via_llm(
     manager: "LogManager",
     msgs: list[Message],
@@ -1424,6 +1465,17 @@ def _resume_via_llm(
     _chunks_used: list[bool] = [False]
 
     if checkpoint_response is None:
+        attachment_count = sum(len(msg.files) for msg in prepared_msgs)
+        if attachment_count:
+            prepared_msgs = _summary_without_attachments(prepared_msgs)
+            yield Message(
+                "system",
+                f"Compaction summarizes text and references for {attachment_count} "
+                "attachment(s); binary contents are not sent. "
+                "Original attachments remain in the conversation on disk.",
+                hide=use_view_branch,
+                ui_only=True,
+            )
         # Manual or overflow path: ask directly without tools. In-window
         # automatic compaction supplies a normal-turn checkpoint instead.
         legacy_prompt = build_checkpoint_prompt(compact_instructions)
@@ -1544,7 +1596,7 @@ def _resume_via_llm(
     if manager.logdir:
         resume_path = manager.logdir / "RESUME.md"
         try:
-            with open(resume_path, "w") as f:
+            with open(resume_path, "w", encoding="utf-8") as f:
                 f.write(resume_content)
             logger.info(f"Saved resume to {resume_path}")
         except Exception as e:

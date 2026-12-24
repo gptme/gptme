@@ -48,4 +48,19 @@ describe('CollapsedStepGroup', () => {
     render(<CollapsedStepGroup {...base} onToggle={jest.fn()} isSelected />);
     expect(screen.getByRole('button')).toHaveAttribute('aria-pressed', 'true');
   });
+
+  it('shows previews only while collapsed', () => {
+    const { rerender } = render(
+      <CollapsedStepGroup {...base} onToggle={jest.fn()}>
+        <span>preview</span>
+      </CollapsedStepGroup>
+    );
+    expect(screen.getByText('preview')).toBeInTheDocument();
+    rerender(
+      <CollapsedStepGroup {...base} isExpanded onToggle={jest.fn()}>
+        <span>preview</span>
+      </CollapsedStepGroup>
+    );
+    expect(screen.queryByText('preview')).not.toBeInTheDocument();
+  });
 });

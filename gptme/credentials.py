@@ -47,7 +47,7 @@ def _load_credentials_doc(path: Path | None = None, *, strict: bool = False):
     try:
         if not path.exists():
             return tomlkit.document()
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             return tomlkit.load(f)
     except OSError as e:
         if strict:

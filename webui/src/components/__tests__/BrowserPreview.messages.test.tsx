@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BrowserPreview } from '../BrowserPreview';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { rightSidebarBrowserUrl$ } from '@/stores/sidebar';
 
 function mount() {
   render(
@@ -117,4 +118,52 @@ it('still clears messages and accepts new messages after refresh', () => {
     .contentWindow!;
   post({ type: 'console', level: 'log', args: ['after refresh'] }, refreshedSource);
   expect(screen.getByText('after refresh')).toBeInTheDocument();
+});
+
+it('reloads the frame when the launcher re-opens the URL it is already showing', () => {
+  rightSidebarBrowserUrl$.set('http://localhost:3000/');
+  mount();
+  const first = screen.getByTitle('Browser Preview') as HTMLIFrameElement;
+  expect(first).toHaveAttribute('src', 'http://localhost:3000/');
+  post({ type: 'console', level: 'error', args: ['stale error'] }, first.contentWindow);
+  expect(screen.getByText('stale error')).toBeInTheDocument();
+
+  // The user followed a link inside the frame, then enters the same URL again.
+  act(() => {
+    rightSidebarBrowserUrl$.set('http://localhost:3000/');
+  });
+  const second = screen.getByTitle('Browser Preview');
+  expect(second).not.toBe(first);
+  expect(second).toHaveAttribute('src', 'http://localhost:3000/');
+  expect(rightSidebarBrowserUrl$.get()).toBeNull();
+  expect(screen.queryByText('stale error')).not.toBeInTheDocument();
+});
+
+it('loads a launcher-opened URL once on first mount instead of reloading the fresh frame', () => {
+  rightSidebarBrowserUrl$.set('http://localhost:3000/');
+  // React attaches every iframe it creates with one of these; a replacement frame is a second one.
+  const attached = new Set<Node>();
+  const { appendChild, insertBefore } = Node.prototype;
+  const track = (node: Node) => {
+    if (node instanceof HTMLIFrameElement) attached.add(node);
+    else if (node instanceof Element)
+      node.querySelectorAll('iframe').forEach((f) => attached.add(f));
+  };
+  jest.spyOn(Node.prototype, 'appendChild').mockImplementation(function (this: Node, node: Node) {
+    track(node);
+    return appendChild.call(this, node);
+  });
+  jest.spyOn(Node.prototype, 'insertBefore').mockImplementation(function (
+    this: Node,
+    node: Node,
+    ref: Node | null
+  ) {
+    track(node);
+    return insertBefore.call(this, node, ref);
+  });
+
+  mount();
+
+  expect(attached.size).toBe(1);
+  expect(rightSidebarBrowserUrl$.get()).toBeNull();
 });

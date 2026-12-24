@@ -587,6 +587,50 @@ def test_initial_config_data_is_sparse_for_local_and_runtime_layers(
     assert user_mod._initial_config_data(str(main)) == {}
 
 
+def test_initial_config_omits_dataclass_defaults_that_shadow_runtime(
+    tmp_path: Path,
+) -> None:
+    """A fresh config.toml must not dump dataclass defaults (empty lists, context).
+
+    Writing [plugins] enabled = [], [hooks] scripts = [], or
+    [context.selector] llm_model = ... into a fresh config.toml silently
+    wipes out an operator config.runtime.toml added later and freezes users
+    on old code defaults.
+    """
+    main = tmp_path / "config.toml"
+    # First run creates config.toml before any runtime layer exists.
+    user_mod.load_user_config(str(main))
+    raw = tomlkit.loads(main.read_text(encoding="utf-8")).unwrap()
+    for section in (
+        "plugins",
+        "hooks",
+        "context",
+        "models",
+        "providers",
+        "settings",
+        "tui",
+        "plugin",
+        "env",
+    ):
+        assert section not in raw, (
+            f"unexpected dataclass default section {section!r} in fresh config.toml"
+        )
+    assert "files" not in raw.get("prompt", {})
+
+    # Adding config.runtime.toml later must take effect for operator settings.
+    runtime = user_mod.get_user_config_runtime_path(str(main))
+    runtime.write_text(
+        '[plugins]\nenabled = ["corp_plugin"]\n'
+        '[hooks]\nscripts = [{event = "session.start", command = "echo hi"}]\n'
+        "[context]\nenabled = true\n",
+        encoding="utf-8",
+    )
+    loaded = user_mod.load_user_config(str(main))
+    assert loaded.plugins.enabled == ["corp_plugin"]
+    assert len(loaded.hooks.scripts) == 1
+    assert loaded.context.enabled is True
+
+
 @posix_only
 @pytest.mark.parametrize("final_mode", [0o600, 0o640, 0o644])
 def test_staging_file_is_owner_only_until_written(
@@ -1438,8 +1482,24 @@ def test_onboard_confirms_before_shadowing_user_env_model(
     assert "openai/new" in ask.call_args.args[0]
 
 
+@pytest.mark.parametrize(
+    ("invalid", "message"),
+    [
+        (
+            '[hooks]\nscripts = [{event = "bogus", command = "x"}]\n',
+            "unsupported hooks.scripts event",
+        ),
+        ("[user]\nname = 5\n", "user.name must be a string"),
+        # Text that Rich would read as markup is shown as written.
+        (
+            '[hooks]\nscripts = [{event = "[/red]", command = "x"}]\n',
+            "unsupported hooks.scripts event '[/red]'",
+        ),
+        ("plugins = 5\n", "[plugins] should be a table"),
+    ],
+)
 def test_onboard_recovery_reports_a_config_that_is_still_invalid(
-    config_file: Path, capsys: pytest.CaptureFixture[str]
+    config_file: Path, capsys: pytest.CaptureFixture[str], invalid: str, message: str
 ) -> None:
     """After moving a corrupt file, a surviving invalid config must not crash.
 
@@ -1451,10 +1511,7 @@ def test_onboard_recovery_reports_a_config_that_is_still_invalid(
     from gptme.cli import onboard
 
     local = config_file.with_name("config.local.toml")
-    local.write_text(
-        '[hooks]\nscripts = [{event = "bogus", command = "x"}]\n',
-        encoding="utf-8",
-    )
+    local.write_text(invalid, encoding="utf-8")
     config_file.write_text('[models\ndefault = "broken"\n', encoding="utf-8")
 
     with (
@@ -1473,9 +1530,10 @@ def test_onboard_recovery_reports_a_config_that_is_still_invalid(
 
     assert result is None
     save.assert_not_called()
-    out = capsys.readouterr().out.replace("\n", "")
-    assert "still invalid" in out
-    assert "unsupported hooks.scripts event" in out
+    # Rich wraps at the console width, so compare without whitespace.
+    out = "".join(capsys.readouterr().out.split())
+    assert "stillinvalid" in out
+    assert message.replace(" ", "") in out
     assert list(config_file.parent.glob("config.toml.corrupt-*"))
 
 

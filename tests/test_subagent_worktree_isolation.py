@@ -553,9 +553,13 @@ def test_acp_cleanup_patches_branch_onto_cached_result(tmp_path, monkeypatch):
         async def __aexit__(self, exc_type, exc, tb):
             return None
 
-        async def run(self, prompt, cwd=None):
+        async def new_session(self, cwd):
+            self.cwd = cwd
+            return "session-1"
+
+        async def prompt(self, session_id, message):
             # Simulate the agent leaving uncommitted work in its worktree.
-            (Path(cwd) / "output.txt").write_text("acp agent result\n")
+            (Path(self.cwd) / "output.txt").write_text("acp agent result\n")
             return FakeRunResult()
 
     monkeypatch.setattr(acp_client, "GptmeAcpClient", FakeAcpClient)

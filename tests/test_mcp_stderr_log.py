@@ -3,6 +3,7 @@
 import io
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -161,6 +162,56 @@ def test_failing_log_writes_still_drain(
     errlog.writer.write("x" * (256 * 1024))
     errlog.writer.flush()
     _drain(errlog)
+
+
+@pytest.mark.timeout(15)
+@pytest.mark.parametrize("close_at", ["stale", "size", "eof"])
+def test_log_close_failure_keeps_draining(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch, close_at: str
+) -> None:
+    """A failed flush during close must not leave the pump using a closed file."""
+    header_written = threading.Event()
+    state_dir.mkdir(parents=True)
+    log = state_dir / "close-error.log"
+
+    class CloseError(io.BufferedWriter):
+        def flush(self) -> None:
+            super().flush()
+            header_written.set()
+
+        def close(self) -> None:
+            super().close()
+            raise OSError(28, "No space left on device")
+
+    first_log = CloseError(io.FileIO(log, "ab"))
+    real_open = _StdioServerErrlog._open
+    opens = 0
+
+    def open_log(self: _StdioServerErrlog) -> Any:
+        nonlocal opens
+        opens += 1
+        return first_log if opens == 1 else real_open(self)
+
+    monkeypatch.setattr(_StdioServerErrlog, "_open", open_log)
+    monkeypatch.setattr(mcp_client, "_STDERR_READ_CHUNK_BYTES", 32)
+    if close_at == "size":
+        monkeypatch.setattr(mcp_client, "MCP_STDERR_LOG_MAX_BYTES", 200)
+    errlog = _StdioServerErrlog("close-error")
+    try:
+        assert header_written.wait(timeout=5)
+        if close_at == "stale":
+            log.replace(state_dir / "close-error.log.1")
+        if close_at != "eof":
+            # Actual pipe input, well beyond its capacity: a stopped pump
+            # produces BrokenPipeError or blocks the server's next write.
+            errlog.writer.write("x" * (256 * 1024) + "last diagnostic\n")
+            errlog.writer.flush()
+    finally:
+        _drain(errlog)
+    assert first_log.closed
+    assert errlog._reader.closed
+    if close_at != "eof":
+        assert "last diagnostic" in log.read_text()
 
 
 def test_follows_log_rotated_by_another_session(state_dir: Path) -> None:

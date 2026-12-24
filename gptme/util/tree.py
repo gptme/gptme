@@ -39,7 +39,14 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
 
     # git and tree --gitignore require a git repo; ls works anywhere
     git_methods: dict[TreeMethod, list[str]] = {
-        "git": [*git_inspect_cmd(), "ls-files", "--exclude-standard"],
+        "git": [
+            *git_inspect_cmd(),
+            # keep non-ASCII names readable instead of octal-escaped
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "--exclude-standard",
+        ],
         "tree": ["tree", "-fi", "--gitignore", "."],
     }
     non_git_methods: dict[TreeMethod, list[str]] = {
@@ -67,6 +74,8 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
                 cwd=workspace,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
             )
             if result.returncode != 0:
@@ -101,9 +110,9 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
 
 def _reduce_tree_output_by_depth(output: str, budget: int = 20000) -> str | None:
     """Reduce tree output by progressively filtering deeper paths until under budget."""
-    lines = output.splitlines()
-    if not lines:
+    if not output:
         return output
+    lines = output.removesuffix("\n").split("\n")
 
     # Find the current maximum depth
     max_depth = max(line.count("/") for line in lines)

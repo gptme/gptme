@@ -5,6 +5,7 @@ import copy
 from unittest.mock import Mock
 
 import httpx
+import httpx2
 import pytest
 import requests
 
@@ -232,21 +233,21 @@ def test_openai_429_retries_only_transient_errors(
 
     from gptme.llm import llm_openai
 
-    sent: list[httpx.Request] = []
+    sent: list[httpx2.Request] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
-        return httpx.Response(429, json={"error": body})
+        return httpx2.Response(429, json={"error": body})
 
     monkeypatch.setattr(llm_openai, "get_max_retries", lambda: 3)
     monkeypatch.setattr(llm_openai, "backoff_wait", lambda *args: False)
     messages = [Message("user", "hi")]
-    transport = httpx.MockTransport(respond)
+    transport = httpx2.MockTransport(respond)
     with OpenAI(
         api_key="offline",
         base_url="https://offline.invalid/v1",
         max_retries=0,
-        http_client=httpx.Client(transport=transport),
+        http_client=httpx2.Client(transport=transport),
     ) as client:
         monkeypatch.setitem(llm_openai.clients, "openai", client)
         with pytest.raises(RateLimitError) as caught:

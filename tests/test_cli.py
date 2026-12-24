@@ -2760,3 +2760,69 @@ def test_resume_reapplies_agent_profile(
     assert seen["initial_msgs"] == []
     assert seen["resume_msgs"] is not None
     assert seen["resume_msgs"][0].content.startswith("# Agent Profile: explorer")
+
+
+def test_stop_on_answer_requires_non_interactive(runner: CliRunner) -> None:
+    result = runner.invoke(
+        cli.main,
+        ["--stop-on-answer", "hello"],
+        input="context",
+        env={"PYTEST_CURRENT_TEST": None},
+    )
+    assert result.exit_code == 2
+    assert "--stop-on-answer requires --non-interactive" in result.output
+
+
+def test_stop_on_answer_env_allows_version(runner: CliRunner) -> None:
+    result = runner.invoke(cli.main, ["--version"], env={"GPTME_STOP_ON_ANSWER": "1"})
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_stop_on_answer_auto_noninteractive(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    seen = []
+
+    def fake_chat(*args: Any, **kwargs: Any) -> None:
+        seen.append(kwargs["stop_on_answer"])
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    result = runner.invoke(
+        cli.main,
+        [*(["--stop-on-answer"] if explicit else []), "hello"],
+        env={"PYTEST_CURRENT_TEST": None, "GPTME_STOP_ON_ANSWER": "1"},
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert seen == [explicit]
+
+
+LONG_COMPONENTS = [
+    pytest.param("a" * 256, id="ascii-256"),
+    pytest.param("é" * 128, id="utf8-256-bytes"),
+]
+
+
+@pytest.mark.parametrize("component", LONG_COMPONENTS)
+def test_workspace_over_long_component_is_usage_error(tmp_path: Path, component: str):
+    """A >255-byte path component must fail like any missing directory (exit 2,
+    no OSError traceback from Path.exists)."""
+    result = CliRunner().invoke(
+        cli.main, ["-n", "-w", str(tmp_path / component), "hi"], catch_exceptions=True
+    )
+    assert result.exit_code == 2, result.output
+    assert not isinstance(result.exception, OSError)
+    assert "does not exist" in result.output
+
+
+@pytest.mark.parametrize("component", LONG_COMPONENTS)
+def test_capabilities_workspace_missing_or_over_long_is_usage_error(
+    tmp_path: Path, component: str
+):
+    for ws in (tmp_path / component, tmp_path / "missing"):
+        result = CliRunner().invoke(capabilities, ["--workspace", str(ws)])
+        assert result.exit_code == 2, result.output
+        assert not isinstance(result.exception, OSError)
+        assert "does not exist" in result.output

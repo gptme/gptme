@@ -5,6 +5,8 @@ export interface NativeToolCall {
   start: number;
   end: number;
   tool: string;
+  /** The `call_id` in the header; the matching tool result carries the same id. */
+  callId: string;
   json: string;
   complete: boolean;
 }
@@ -21,8 +23,44 @@ const NATIVE_HEADER = /^@([^\r\n]+?)\(([\w.:-]+)\):[ \t]*(?=\{)/gm;
 const PARTIAL_NATIVE_HEADER =
   /(^|\n)@(?:[^\r\n]*\([\w.:-]*\)?:?[ \t]*|[\w./:-]*\.[\w./:-]*|[\w.-]*)$/;
 
+/**
+ * Collect tool-result `call_id`s from the consecutive system messages after a
+ * turn, starting at `start`. Taking the array plus an offset avoids copying the
+ * conversation tail for every row (which is O(n²) across a full log).
+ */
+export function followingToolCallIds(
+  messages: ReadonlyArray<{ role?: string; call_id?: string } | undefined>,
+  start = 0
+): Set<string> {
+  const ids = new Set<string>();
+  for (let i = start; i < messages.length; i++) {
+    const msg = messages[i];
+    if (!msg) continue;
+    if (msg.role !== 'system') break;
+    if (msg.call_id) ids.add(msg.call_id);
+  }
+  return ids;
+}
+
+/**
+ * Stable, memo-friendly key for `followingToolCallIds`. `ChatMessage` is
+ * `memo`ized, so a fresh Set identity per parent render would defeat its prop
+ * comparison; this serialized key compares by value and stays identical while
+ * the ids do. Empty when there are no following tool results.
+ */
+export function followingToolCallIdsKey(
+  messages: ReadonlyArray<{ role?: string; call_id?: string } | undefined>,
+  start = 0
+): string {
+  const ids = followingToolCallIds(messages, start);
+  return ids.size === 0 ? '' : JSON.stringify(Array.from(ids).sort());
+}
+
 /** Native transcript syntax, excluding literal examples inside fenced blocks. */
-export function nativeToolCalls(content: string): NativeToolCall[] {
+export function nativeToolCalls(
+  content: string,
+  knownCallIds?: ReadonlySet<string>
+): NativeToolCall[] {
   const fences = scanMarkdownFences(content).filter((fence) => fence.depth === 0);
   const header = new RegExp(NATIVE_HEADER.source, NATIVE_HEADER.flags);
   const calls: NativeToolCall[] = [];
@@ -30,8 +68,10 @@ export function nativeToolCalls(content: string): NativeToolCall[] {
   while ((match = header.exec(content))) {
     if (fences.some((fence) => match!.index >= fence.start && match!.index < fence.end)) continue;
     // Prose like `@mention(bob): {"text":"hi"}` matches the syntax; MCP names
-    // keep working via dots/slashes (`server.tool`, `docs/team.search`).
-    if (!isNativeToolName(match[1])) continue;
+    // keep working via dots/slashes (`server.tool`, `docs/team.search`), and
+    // plugin tools without dots/slashes match when a later tool result carries
+    // the same `call_id`.
+    if (!isNativeToolName(match[1]) && !knownCallIds?.has(match[2])) continue;
     const start = header.lastIndex;
     let depth = 0;
     let quoted = false;
@@ -56,6 +96,7 @@ export function nativeToolCalls(content: string): NativeToolCall[] {
       start: match.index,
       end,
       tool: match[1],
+      callId: match[2],
       json: content.slice(start, end),
       complete,
     });
@@ -65,7 +106,11 @@ export function nativeToolCalls(content: string): NativeToolCall[] {
 }
 
 /** Render-only conversion. Never alter the stored transcript or executed args. */
-export function renderNativeToolCalls(content: string, streaming = false): string {
+export function renderNativeToolCalls(
+  content: string,
+  streaming = false,
+  knownCallIds?: ReadonlySet<string>
+): string {
   if (streaming) {
     // The backend can flush a header before its opening JSON brace arrives.
     // Hold this suffix out of prose instead of flashing a long call ID.
@@ -76,7 +121,7 @@ export function renderNativeToolCalls(content: string, streaming = false): strin
   }
   let output = '';
   let offset = 0;
-  for (const call of nativeToolCalls(content)) {
+  for (const call of nativeToolCalls(content, knownCallIds)) {
     output += content.slice(offset, call.start);
     // A payload can contain arbitrary backticks (file contents, patches, etc.).
     const runs = call.json.match(/`+/g) ?? [];
