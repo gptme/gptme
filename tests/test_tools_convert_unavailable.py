@@ -114,3 +114,18 @@ def test_documents_python_docx_cannot_read_need_libreoffice(
     assert result.error is not None
     assert "Install LibreOffice" in result.error
     assert "python-docx" not in result.error
+
+
+def test_unknown_file_type_is_not_called_unsupported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _bare_system(monkeypatch)
+    src = tmp_path / "upload"
+    src.write_bytes(PNG)
+
+    result = convert.convert_file(src, tmp_path / "out.jpg")
+
+    assert result.error is not None
+    assert "file extension" in result.error
+    assert "python-magic" in result.error
+    assert "not supported" not in result.error

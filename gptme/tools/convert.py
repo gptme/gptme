@@ -1237,6 +1237,11 @@ def _no_converter_error(src: Path, src_mime: str, dest_ext: str) -> str:
             f"{prefix} convert does no OCR, so it cannot read text from a picture: "
             "look at it with `view_image` (vision tool) instead."
         )
+    if src_mime == "application/octet-stream" and not get_availability().python_magic:
+        return (
+            f"{prefix} The type of {src.name} is unknown: give it its usual file "
+            "extension, or install the `python-magic` Python package."
+        )
     return f"{prefix} This conversion is not supported."
 
 
