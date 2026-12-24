@@ -1720,7 +1720,7 @@ def main(
     _freeze_startup_heap(interactive=config.chat.interactive)
 
     try:
-        chat(
+        interrupted = chat(
             prompt_msgs,
             initial_msgs,
             logdir,
@@ -1740,11 +1740,12 @@ def main(
             stop_on_answer=stop_on_answer,
         )
         show_resume_hint_on_exit = True
+        if interrupted:
+            sys.exit(130)  # 128 + SIGINT, like a shell; the resume hint still prints
     except click.ClickException:
         raise  # let Click handle proper exit code (2 for UsageError)
     except UnreadableConversationError as e:
-        # Do not append a terminal-error row to a transcript we cannot read.
-        # That row would make it appear resumable on the next attempt.
+        # A terminal-error row would make an unreadable transcript look resumable.
         raise click.ClickException(str(e)) from e
     except (RuntimeError, Exception) as e:
         logger.error("Fatal error occurred")
@@ -1756,7 +1757,6 @@ def main(
             tb = traceback.extract_tb(sys.exc_info()[2])
 
             # Get actual gptme package directory
-
             gptme_dir = Path(gptme.__file__).parent.resolve()
 
             # Filter for frames actually in gptme source code

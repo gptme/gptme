@@ -60,6 +60,7 @@ Exit Codes
 - ``0``: Task completed successfully
 - ``1``: Task failed (error during execution)
 - ``2``: Invalid arguments
+- ``130``: Stopped with Ctrl-C (SIGINT) in a non-interactive run
 
 
 CI/CD Integration

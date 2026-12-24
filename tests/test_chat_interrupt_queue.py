@@ -265,3 +265,79 @@ def test_noninteractive_interrupt_ignores_a_prompt_arriving_after_flush(
     # Still queued for a resume; this run did not generate for it.
     held = drain_prompt_queue(manager.logdir, max_items=10)
     assert [m.content for m in held] == ["late steer"]
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_run_chat_loop_reports_a_headless_interrupt(tmp_path, monkeypatch, interactive):
+    """Only a non-interactive run stopped by Ctrl-C reports it (exit 130 in main)."""
+    clear_hooks()
+    manager = LogManager([], logdir=tmp_path / "log", lock=False)
+
+    def interrupted_turn(*_a, **_kw):
+        raise KeyboardInterrupt
+
+    def exit_prompt():
+        raise EOFError
+
+    monkeypatch.setattr(chat, "_process_message_conversation", interrupted_turn)
+    monkeypatch.setattr(chat, "prompt_user", exit_prompt)
+    monkeypatch.setattr(chat, "_deliver_idle_notifications", lambda *_a, **_kw: False)
+    result = chat._run_chat_loop(
+        manager,
+        [Message("user", "first")],
+        False,
+        interactive=interactive,
+        logdir=manager.logdir,
+    )
+    assert result is (not interactive)
+    assert manager.log.messages[-1].content == INTERRUPT_CONTENT
+
+
+def test_run_chat_loop_reports_a_headless_interrupt_during_a_tool(
+    tmp_path, monkeypatch
+):
+    """Ctrl-C in a running command ends the turn with an interrupt note instead."""
+    clear_hooks()
+    manager = LogManager([], logdir=tmp_path / "log", lock=False)
+
+    def interrupted_tool_turn(mgr, *_a, **_kw):
+        mgr.append(Message("system", INTERRUPT_CONTENT))
+        return True
+
+    monkeypatch.setattr(chat, "_process_message_conversation", interrupted_tool_turn)
+    result = chat._run_chat_loop(
+        manager, [Message("user", "first")], False, interactive=False
+    )
+    assert result is True
+
+
+def test_run_chat_loop_reports_no_interrupt_for_a_finished_run(tmp_path, monkeypatch):
+    clear_hooks()
+    manager = LogManager([], logdir=tmp_path / "log", lock=False)
+    monkeypatch.setattr(chat, "_process_message_conversation", lambda *_a, **_kw: True)
+    result = chat._run_chat_loop(
+        manager, [Message("user", "first")], False, interactive=False
+    )
+    assert result is False
+
+
+@pytest.mark.parametrize(("interrupted", "code"), [(True, 130), (False, 0)])
+def test_cli_exits_130_after_a_headless_interrupt(
+    tmp_path, monkeypatch, interrupted, code
+):
+    import importlib
+
+    from click.testing import CliRunner
+
+    import gptme.cli.main as cli
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(
+        importlib.import_module("gptme.chat"), "chat", lambda *_a, **_kw: interrupted
+    )
+    result = CliRunner().invoke(
+        cli.main, ["--non-interactive", "hello"], catch_exceptions=False
+    )
+    assert result.exit_code == code

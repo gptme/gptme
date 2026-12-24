@@ -334,9 +334,9 @@ def chat(
     output_format: str = "text",
     resume_msgs: list[Message] | None = None,
     stop_on_answer: bool = False,
-) -> None:
+) -> bool:
     """
-    Run the chat loop.
+    Run the chat loop. Returns True if a non-interactive run was interrupted.
 
     prompt_msgs: list of messages to execute in sequence.
     initial_msgs: list of history messages.
@@ -468,8 +468,7 @@ def chat(
         # Convert prompt_msgs to a queue for unified handling
         prompt_queue = list(prompt_msgs)
 
-        # main loop
-        _run_chat_loop(
+        interrupted = _run_chat_loop(
             manager,
             prompt_queue,
             stream,
@@ -484,6 +483,7 @@ def chat(
         # Includes session-end hook messages. A successful return is the
         # acknowledgement; previously streamed tokens are only provisional.
         manager.write(sync=True)
+        return interrupted
     except SessionCompleteException as e:
         # Trigger session end hooks
         if session_end_msgs := trigger_hook(
@@ -496,12 +496,8 @@ def chat(
             console.log(f"Autonomous mode: {e}. Exiting.")
     finally:
         skill_lifecycle.close()
-        # Safety-net sentinel write.  The primary writes happen inside
-        # _run_chat_loop at the actual break/raise points so the window between
-        # the final _drain_external_prompt_queue() call and the sentinel being
-        # visible is just a few bytecode instructions.  This finally block
-        # catches any exit path we didn't explicitly handle (exceptions, etc.).
-        # touch() is idempotent so double-writing is harmless.
+        # Safety-net sentinel write for exit paths not handled at the break/raise
+        # points inside _run_chat_loop. touch() is idempotent.
         if logdir is not None:
             (logdir / "prompt-queue-closed").touch()
         # Restore the caller's format so nested chat() calls (inline subagents)
@@ -514,6 +510,7 @@ def chat(
         # would not see the parent total across threads.
         _session_tokens.set(_prev_tokens)
         _idle_autowake_blocked.reset(idle_block_token)
+    return False
 
 
 def _run_chat_loop(
@@ -527,11 +524,11 @@ def _run_chat_loop(
     logdir=None,
     output_schema=None,
     stop_on_answer: bool = False,
-):
+) -> bool:
     """Main chat loop - extracted to allow clean exception handling."""
     headless_token = _headless_run.set(not interactive)
     try:
-        _run_chat_loop_inner(
+        return _run_chat_loop_inner(
             manager,
             prompt_queue,
             stream,
@@ -558,11 +555,12 @@ def _run_chat_loop_inner(
     logdir=None,
     output_schema=None,
     stop_on_answer: bool = False,
-):
+) -> bool:
     # After an exhausted interactive provider failure, skip drain/consume until
     # the user submits a normal (non-command) message. Slash commands must not
     # immediately retry parked work under a fresh budget.
     hold_queued_prompts = False
+    interrupted = False  # a headless run stopped by Ctrl-C exits 130 (main)
     parked_waiting = False
     # One bounded closing window per session for owned subagents still
     # running when a non-interactive prompt queue is exhausted.
@@ -609,8 +607,8 @@ def _run_chat_loop_inner(
                         # the user's next message.
                         _flush_queued_prompts(manager, prompt_queue)
                         if not interactive:
-                            # No user will speak again: stop before the exit
-                            # drain re-consumes a late prompt.
+                            # No user will speak again: stop before the exit drain.
+                            interrupted = True
                             break
                         hold_queued_prompts = True
                         parked_waiting = True
@@ -842,6 +840,7 @@ def _run_chat_loop_inner(
             if not interactive:
                 # A headless run has no next user message: stop now, or the
                 # exit drain generates again for a late prompt.
+                interrupted = True
                 break
             hold_queued_prompts = True
             parked_waiting = True
@@ -892,6 +891,7 @@ def _run_chat_loop_inner(
     ):
         for msg in session_end_msgs:
             manager.append(msg)
+    return interrupted
 
 
 def _park_remaining_prompts(
