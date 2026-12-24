@@ -114,6 +114,19 @@ def test_second_save_in_the_same_reply_is_refused_too(existing):
     assert denials([*messages, CALL]) == []
 
 
+@pytest.mark.parametrize("paths", [("a/{}", "{}"), ("{}", "a/{}")])
+def test_same_name_in_two_folders_in_the_same_reply(existing, paths):
+    """The refusal of the first names the second, but was not read yet."""
+    (existing.parent / "a").mkdir()
+    (existing.parent / "a" / existing.name).write_text("also the user's\n")
+    first, second = (path.format(existing.name) for path in paths)
+    calls = "\n".join(f"```save {path}\nnew\n```" for path in (first, second))
+    messages = [Message("user", "fix pages.py"), Message("assistant", calls)]
+    (reason,) = denials(messages, first)
+    messages.append(Message("system", f"Tool execution denied: {reason}"))
+    assert denials(messages, second)
+
+
 @pytest.mark.parametrize("saves", [1, 2])
 def test_the_next_reply_goes_through_in_the_terminal(existing, saves):
     """The terminal passes the log from before the reply whose tools run now."""

@@ -40,6 +40,9 @@ _READ_COMMAND = re.compile(
 # The file a command replaced with ``>``. ``>>`` adds to a file that may be the user's.
 _WRITTEN_FILE = re.compile(r"(?<![>&\d])>[ \t]*['\"]?([^\s|;&<>()'\"`]+)")
 
+_REFUSAL = " already exists and has not come up in this conversation. "
+_REFUSED_FILE = re.compile(rf"(?:{re.escape(TOOL_DENIAL_PREFIX)}|; )(.+?){_REFUSAL}")
+
 
 def register() -> None:
     register_hook(
@@ -79,11 +82,11 @@ def _mentions(messages: "list[Message]", path: Path, target: Path) -> bool:
     )
 
 
-def _unread_refusals(log: "list[Message]", path: Path) -> "list[Message]":
-    """Refusals to save ``path`` that the model has not read yet.
+def _unread_refusals(log: "list[Message]", name: str) -> "list[Message]":
+    """Refusals to save a file called ``name`` that the model has not read yet.
 
-    When one reply saves the same file twice, the second save runs before the
-    model sees the first refusal. The server's log then has the running reply;
+    When one reply saves two files of that name, or one twice, the second save
+    runs before the model sees the first refusal. The server's log then has the running reply;
     the terminal's log ends before it. So a refusal after the last reply in the
     log is unread only while that reply still has a save without an answer.
     """
@@ -96,13 +99,13 @@ def _unread_refusals(log: "list[Message]", path: Path) -> "list[Message]":
         msg
         for msg in log[last + 1 :]
         if msg.content.startswith(TOOL_DENIAL_PREFIX)
-        and f"{path} already exists" in msg.content
+        and any(PurePath(p).name == name for p in _REFUSED_FILE.findall(msg.content))
     ]
     saves = 0
     for use in ToolUse.iter_from_content(log[last].content):
         try:
-            saves += use.tool == "save" and path == get_path(
-                use.content, use.args, use.kwargs
+            saves += use.tool == "save" and name == (
+                get_path(use.content, use.args, use.kwargs).name
             )
         except ValueError:
             continue  # a save without a path is answered with its own error
@@ -127,7 +130,7 @@ def unseen_overwrite_hook(
     except (OSError, ValueError, RuntimeError):
         return  # save reports an unusable path itself
 
-    unread = {id(msg) for msg in _unread_refusals(list(data.log), path)}
+    unread = {id(msg) for msg in _unread_refusals(list(data.log), path.name)}
     messages = [
         msg for msg in data.log if msg.role != "assistant" and id(msg) not in unread
     ]
@@ -142,7 +145,7 @@ def unseen_overwrite_hook(
         return
 
     data.deny(
-        f"{path} already exists and has not come up in this conversation. "
+        f"{path}{_REFUSAL}"
         "Nothing was written. If you want a new file, use another name. If you "
         "mean to replace this one, read it first and then save again."
     )
