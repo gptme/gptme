@@ -155,9 +155,11 @@ def get_logs_dir(*, create: bool = True) -> Path:
     if logs_home := _get_env_path("GPTME_LOGS_HOME"):
         try:
             path = Path(logs_home).expanduser()
-        except RuntimeError as e:  # ``~user`` that does not exist
+        except RuntimeError as e:  # unknown ``~user``, or ``~`` without a home
+            own_home = Path(logs_home).parts[0] == "~"
+            reason = "your home directory is unknown" if own_home else "no such user"
             raise LogsDirError(
-                f"Cannot expand GPTME_LOGS_HOME={logs_home}: no such user."
+                f"Cannot expand GPTME_LOGS_HOME={logs_home}: {reason}."
             ) from e
     else:
         path = get_data_dir() / "logs"

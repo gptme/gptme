@@ -90,6 +90,10 @@ def reserve_json_stdout(until_exit: bool = True) -> Iterator[None]:
 
     if owns_fd:
         stdout.flush()
+        # Started with stderr closed (``2>&-``), fd 2 is free or some other file.
+        # Opened before the dup, which would otherwise take fd 2.
+        stderr_closed = sys.__stderr__ is None
+        target = os.open(os.devnull, os.O_WRONLY) if stderr_closed else 2
         _real_stdout_fd = os.dup(1)
         _json_stdout = open(
             _real_stdout_fd,
@@ -98,7 +102,9 @@ def reserve_json_stdout(until_exit: bool = True) -> Iterator[None]:
             errors=stdout.errors,
             closefd=False,
         )
-        os.dup2(2, 1)
+        os.dup2(target, 1)
+        if stderr_closed:
+            os.close(target)
         line_buffering = getattr(stdout, "line_buffering", False)
         if isinstance(stdout, io.TextIOWrapper):
             stdout.reconfigure(line_buffering=True)  # keep order with stderr

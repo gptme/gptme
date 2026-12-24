@@ -99,6 +99,29 @@ print("after")
     assert result.stderr.splitlines() == ["python", "child", "after", "exit handler"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="closes fd 2 in the child")
+def test_only_events_reach_stdout_when_stderr_is_closed(tmp_path: Path):
+    """``2>&-``: a copy of stdout must not land on fd 2 and become the target."""
+    script = """
+import os
+from gptme.util.stdio import json_stdout, reserve_json_stdout
+
+with reserve_json_stdout():
+    print("printed")
+    os.system("echo from a child")
+    print("event", file=json_stdout(), flush=True)
+"""
+    result = subprocess.run(
+        ["sh", "-c", 'exec "$0" -c "$1" 2>&-', sys.executable, script],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert result.stdout == "event\n"
+
+
 def test_embedder_with_fd_1_gets_stdout_back(tmp_path: Path):
     """``main(..., standalone_mode=False)`` returns to a host that still prints."""
     result = run_code(

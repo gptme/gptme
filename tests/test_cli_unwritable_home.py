@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from gptme.dirs import LogsDirError, get_logs_dir
+
 MAIN = ["-m", "gptme", "-n", "-m", "mock/echo", "hi"]
 UTIL = ["-m", "gptme.cli.util", "chats", "list"]
 RESUME = ["-c", "from gptme.cli.cmd_resume import resume; resume()", "--list"]
@@ -99,10 +101,27 @@ def test_logs_home_of_an_unknown_user(tmp_path: Path, args: list[str]):
     _assert_one_error_line(result, Path(logs_home))
 
 
+def test_logs_home_below_an_unknown_home(monkeypatch: pytest.MonkeyPatch):
+    """A container user without HOME or a passwd entry did not misspell a name."""
+
+    def no_home(self: Path) -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "expanduser", no_home)
+    monkeypatch.setenv("GPTME_LOGS_HOME", "~/logs")
+    with pytest.raises(LogsDirError, match="your home directory is unknown"):
+        get_logs_dir()
+
+
 def test_file_in_place_of_a_conversation(tmp_path: Path):
     """The logs directory is fine, so the error must not suggest moving it."""
     (tmp_path / "x").touch()
-    result = _run([*MAIN, "--name", "x"], tmp_path, GPTME_LOGS_HOME=str(tmp_path))
+    result = _run(
+        [*MAIN, "--name", "x"],
+        tmp_path,
+        HOME=str(tmp_path / "home"),
+        GPTME_LOGS_HOME=str(tmp_path),
+    )
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
     assert "Traceback" not in output
