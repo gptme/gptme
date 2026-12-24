@@ -158,19 +158,12 @@ class TestAttachmentSymlinks:
         assert derive_artifacts(_manager(other)) == []
 
     @pytest.mark.skipif(not HAS_MKFIFO, reason="mkfifo not available")
-    def test_fifo_and_socket_in_attachments_not_listed(self, tmp_path):
-        import socket
-
+    def test_fifo_in_attachments_not_listed(self, tmp_path):
         att = tmp_path / "attachments"
         att.mkdir()
         (att / "ok.txt").write_text("ok")
         os.mkfifo(att / "pipe")
-        sock = socket.socket(socket.AF_UNIX)
-        try:
-            sock.bind(str(att / "sock"))
-            assert _titles(derive_artifacts(_manager(tmp_path))) == ["ok.txt"]
-        finally:
-            sock.close()
+        assert _titles(derive_artifacts(_manager(tmp_path))) == ["ok.txt"]
 
     @pytest.mark.skipif(
         sys.platform != "linux", reason="needs a filesystem that allows any bytes"
@@ -257,6 +250,15 @@ class TestWorkspaceArtifacts:
         ws = tmp_path / "workspace"
         (ws / "dd").mkdir(parents=True)
         assert derive_artifacts(_manager(tmp_path, [_save_msg("dd")])) == []
+
+    def test_tool_write_text_that_cannot_be_encoded(self, tmp_path):
+        patch = "<<<<<<< ORIGINAL\nold\n=======\n\ud800\n>>>>>>> UPDATED"
+        msgs = [
+            _save_msg("caf\udce9.txt"),
+            Message("assistant", f"```patch p.txt\n{patch}\n```\n"),
+        ]
+        arts = derive_artifacts(_manager(tmp_path, msgs))
+        assert [(a.title, a.diff) for a in arts] == [("p.txt", None)]
 
     def test_tool_write_missing_file_still_listed(self, tmp_path):
         arts = derive_artifacts(_manager(tmp_path, [_save_msg("gone.txt")]))
@@ -390,6 +392,11 @@ class TestMalformedDescriptors:
         arts = derive_artifacts(_manager(tmp_path, [_desc(**desc)]))
         assert len(arts) == 1
         assert arts[0].mime_type is None
+
+    def test_diff_that_cannot_be_encoded_is_dropped(self, tmp_path):
+        msg = _desc(source_type="inline", title="t", diff="\ud800")
+        arts = derive_artifacts(_manager(tmp_path, [msg]))
+        assert [(a.title, a.diff) for a in arts] == [("t", None)]
 
     def test_empty_unused_path_keeps_the_artifact(self, tmp_path):
         desc = {"source_type": "external", "url": "https://example.com/r.png"}

@@ -386,7 +386,7 @@ def _artifact_from_descriptor(
         ),
         preview=ArtifactPreview(type=_PREVIEW_FOR_KIND.get(kind, "none")),
         actions=actions,
-        diff=desc["diff"] if isinstance(desc.get("diff"), str) else None,
+        diff=desc["diff"] if _is_text(desc.get("diff")) else None,
     )
 
 
@@ -634,7 +634,7 @@ def _artifacts_from_tool_writes(
             continue
         for write in _iter_file_writes(msg.content):
             relpath = _normalize_workspace_path(write.raw_path, workspace)
-            if not relpath:
+            if not relpath or not _is_text(relpath):
                 continue
             ts = msg.timestamp
             if ts.tzinfo is None:
@@ -648,13 +648,13 @@ def _artifacts_from_tool_writes(
                     "created": created,
                     "message_index": idx,  # first touch (kept across writes)
                     "created_at": ts.isoformat(),  # touch time; updated on later writes
-                    "diff": diff,
+                    "diff": diff if _is_text(diff) else None,
                 }
             else:
                 entry["created"] = entry["created"] or created
                 entry["tool"] = write.tool  # most recent operation
                 entry["created_at"] = ts.isoformat()  # most recent touch
-                if diff is not None:
+                if _is_text(diff):
                     entry["diff"] = diff  # keep most recent derivable diff
 
     out: list[Artifact] = []
