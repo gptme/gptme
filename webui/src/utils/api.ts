@@ -116,6 +116,9 @@ function currentLogRevision(conversationId: string): number {
   return conversations$.get(conversationId)?.logRevision.get() ?? 0;
 }
 
+/** The server pings every 15 s; three missed pings mean the connection is dead. */
+const EVENT_STREAM_SILENCE_MS = 45_000;
+
 /**
  * Verbose event-stream logging (keep-alive pings). Enable from the browser
  * console with `localStorage.setItem('gptme:debug-events', '1')`.
@@ -805,8 +808,10 @@ export class ApiClient {
   public userInfo$: Observable<UserInfo | null> = observable<UserInfo | null>(null);
   private eventSources: Map<string, EventSource> = new Map(); // Map conversation IDs to EventSource instances
   private eventCursors = new Map<string, string>();
-  private eventStreamTimers: Map<string, { reconnectTimer?: number; sessionIdTimeout?: number }> =
-    new Map();
+  private eventStreamTimers = new Map<
+    string,
+    { reconnectTimer?: number; sessionIdTimeout?: number; silenceTimer?: number }
+  >();
   // Callbacks of every stream the app still wants open, so a stream that died
   // (reconnect budget exhausted, e.g. during a server/proxy outage) can be
   // re-opened later without the component re-subscribing. Cleared only by the
@@ -1676,8 +1681,21 @@ export class ApiClient {
       isConnected = true;
     };
 
+    // A connection can die without an error (laptop sleep, network change, a
+    // proxy that dropped it): the browser keeps waiting and the chat looks idle.
+    const watchForSilence = () => {
+      const timers = this.eventStreamTimers.get(conversationId);
+      window.clearTimeout(timers?.silenceTimer);
+      const silenceTimer = window.setTimeout(() => {
+        console.warn(`[ApiClient] Event stream for ${conversationId} went silent, reconnecting`);
+        handleStreamError(true);
+      }, EVENT_STREAM_SILENCE_MS);
+      this.eventStreamTimers.set(conversationId, { ...timers, silenceTimer });
+    };
+
     eventSource.onmessage = (event) => {
       if (!isCurrentEventSource()) return;
+      watchForSilence();
       try {
         const data = JSON.parse(event.data);
         if (typeof data.event_cursor === 'string') {
@@ -1869,8 +1887,9 @@ export class ApiClient {
       }
     };
 
-    eventSource.onerror = (_error) => {
+    const handleStreamError = (wentSilent = false) => {
       if (!isCurrentEventSource()) return;
+      window.clearTimeout(this.eventStreamTimers.get(conversationId)?.silenceTimer);
       console.error(`[ApiClient] Event stream error for ${conversationId}:`);
 
       // Clear the session ID timeout
@@ -1905,7 +1924,8 @@ export class ApiClient {
       // skipSseToken=false — there is no JWT exposure risk in the cross-origin path.
       const nextSkipSse =
         skipSseToken || // already bypassing — keep it bypassed
-        (this.sseToken !== null && this.authCookieSet); // only bypass when cookie auth is available
+        // Silence says nothing about credentials: the stream had been accepted.
+        (!wentSilent && this.sseToken !== null && this.authCookieSet); // only bypass when cookie auth is available
       if (nextSkipSse && !skipSseToken && this.sseToken !== null) {
         console.warn(
           '[ApiClient] SSE token bypassed for reconnect (may be expired or connection issue). ' +
@@ -1958,6 +1978,7 @@ export class ApiClient {
         );
       }
     };
+    eventSource.onerror = () => handleStreamError();
   }
 
   /** The app no longer wants events for this conversation. */
@@ -1987,6 +2008,7 @@ export class ApiClient {
     if (timers?.sessionIdTimeout !== undefined) {
       window.clearTimeout(timers.sessionIdTimeout);
     }
+    window.clearTimeout(timers?.silenceTimer);
     this.eventStreamTimers.delete(conversationId);
 
     if (this.eventSources.has(conversationId)) {
@@ -2107,7 +2129,9 @@ export class ApiClient {
     options?: { detached?: boolean; signal?: AbortSignal }
   ): Promise<ConversationResponse> {
     if (!this.isConnected) {
-      throw new ApiClientError('Not connected to API');
+      throw new ApiClientError(
+        `Not connected to ${this.baseUrl}. Check that the server runs at this address.`
+      );
     }
     try {
       let url = `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`;
