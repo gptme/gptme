@@ -457,14 +457,16 @@ def _plain_metadata_dict(meta: object) -> dict:
     return native
 
 
-def _migrate_metadata(meta: dict) -> MessageMetadata:
+def _migrate_metadata(meta: dict, *, from_json: bool = False) -> MessageMetadata:
     """Migrate flat token format to nested ``usage`` format.
 
     Old format had token fields at the top level alongside ``model`` and ``cost``.
     New format nests them under ``usage``.  This function detects the old format
     and converts it, allowing transparent deserialization of old logs.
     """
-    meta = _plain_metadata_dict(meta)
+    # json.loads output holds no tomlkit values, so skip the recursive conversion
+    if not (from_json and isinstance(meta, dict)):
+        meta = _plain_metadata_dict(meta)
     # Already migrated (or new format)
     if "usage" in meta or not any(k in meta for k in _TOKEN_KEYS):
         return MessageMetadata(**meta)
