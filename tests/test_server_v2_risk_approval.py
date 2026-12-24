@@ -486,6 +486,7 @@ def test_rerun_assesses_against_the_requested_branch_directory(
     assert {t.branch for t in session.pending_tools.values()} == {"feature"}
     if started_kwargs:
         assert started_kwargs[0].get("branch") == "feature"
+        assert session.generating_branch == "feature"
 
 
 @pytest.mark.parametrize("initially_auto", [False, True])

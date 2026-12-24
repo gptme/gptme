@@ -14,6 +14,20 @@ from urllib.parse import quote as urlquote
 _sigterm_received = False
 
 
+def _write_stderr_best_effort(message: bytes) -> None:
+    """Write straight to fd 2, ignoring a closed or broken stderr.
+
+    When the parent that read our stderr is gone, ``os.write`` raises
+    ``BrokenPipeError``.  Raised from a signal handler it would replace the
+    ``KeyboardInterrupt`` that starts the graceful shutdown, and a broad
+    ``except OSError`` in the main thread could swallow it.
+    """
+    try:
+        os.write(2, message)
+    except OSError:
+        pass
+
+
 # Install a minimal SIGTERM handler at module level — before the slow
 # gptme/Flask imports that follow — so SIGTERM during startup produces
 # diagnostic output rather than silently terminating the process
@@ -29,7 +43,9 @@ def _startup_sigterm_handler(signum: int, frame: object) -> None:
     _sigterm_received = True
     # os.write() goes directly to the fd without Python's BufferedWriter, so
     # it is safe to call from a signal handler (POSIX async-signal-safe).
-    os.write(2, b"Received SIGTERM during startup, shutting down gracefully\n")
+    _write_stderr_best_effort(
+        b"Received SIGTERM during startup, shutting down gracefully\n"
+    )
     raise KeyboardInterrupt
 
 
@@ -145,10 +161,16 @@ def _start_parent_death_watcher(
         while True:
             time.sleep(poll_interval)
             if not _pid_alive(initial_pid):
-                logger.warning(
-                    "Watched PID %d is gone, shutting down gptme-server",
-                    initial_pid,
-                )
+                try:
+                    logger.warning(
+                        "Watched PID %d is gone, shutting down gptme-server",
+                        initial_pid,
+                    )
+                except BaseException:
+                    # When the dead parent was reading our stdout (the Tauri
+                    # sidecar pipe), Rich turns BrokenPipeError into
+                    # SystemExit, which would end this thread before the kill.
+                    pass
                 # Send SIGTERM to ourselves so Flask's signal handlers run and
                 # the `finally: shutdown_telemetry()` block fires.
                 os.kill(os.getpid(), signal.SIGTERM)
@@ -196,7 +218,7 @@ def _install_sigterm_handler() -> None:
         # BufferedWriter, which raises RuntimeError on reentrant calls
         # (gptme/gptme#3589).  logger.info() is NOT safe in signal handlers
         # (acquires locks, uses buffered I/O) so we omit it here.
-        os.write(2, b"Received SIGTERM, shutting down gracefully\n")
+        _write_stderr_best_effort(b"Received SIGTERM, shutting down gracefully\n")
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, _handle_sigterm)
