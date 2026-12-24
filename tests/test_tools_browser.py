@@ -68,6 +68,87 @@ def test_search_falls_back_when_perplexity_raises(monkeypatch):
     assert search("x") == "google ok"
 
 
+def _perplexity_answer(monkeypatch, content, *, annotations=None, **top_level):
+    """Run search_perplexity against a canned response parsed by the real SDK."""
+    from unittest.mock import patch
+
+    from openai.resources.chat.completions import Completions
+    from openai.types.chat import ChatCompletion
+
+    from gptme.tools._browser_perplexity import search_perplexity
+
+    message = {"role": "assistant", "content": content}
+    if annotations is not None:
+        message["annotations"] = annotations
+    response = ChatCompletion.construct(
+        id="x",
+        object="chat.completion",
+        created=0,
+        model="sonar-pro",
+        choices=[{"index": 0, "finish_reason": "stop", "message": message}],
+        **top_level,
+    )
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "test-key")
+    with patch.object(Completions, "create", return_value=response):
+        return search_perplexity("x")
+
+
+def _url_citation(title, url):
+    return {
+        "type": "url_citation",
+        "url_citation": {"title": title, "url": url, "start_index": 0, "end_index": 0},
+    }
+
+
+def test_perplexity_links_cited_openrouter_annotations(monkeypatch):
+    """[n] is a 1-based index into the annotations; uncited pages are left out."""
+    result = _perplexity_answer(
+        monkeypatch,
+        "Alpha.[1] Gamma.[3]",
+        annotations=[
+            _url_citation("A\n page", "https://a.example"),
+            _url_citation("B", "https://b.example"),
+            _url_citation("C", "https://c.example"),
+        ],
+    )
+    assert result == (
+        "Alpha.[1] Gamma.[3]\n\nSources:\n"
+        "[1] A page - https://a.example\n"
+        "[3] C - https://c.example"
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "line"),
+    [
+        (
+            {
+                "search_results": [{"title": "A", "url": "https://a.example"}],
+                "citations": ["https://a.example"],
+            },
+            "[1] A - https://a.example",
+        ),
+        ({"citations": ["https://a.example"]}, "[1] https://a.example"),
+    ],
+)
+def test_perplexity_links_native_api_sources(monkeypatch, fields, line):
+    result = _perplexity_answer(monkeypatch, "Alpha.[1]", **fields)
+    assert result == f"Alpha.[1]\n\nSources:\n{line}"
+
+
+def test_perplexity_lists_all_sources_without_usable_markers(monkeypatch):
+    result = _perplexity_answer(
+        monkeypatch,
+        "Alpha.[*] Beta.[9]",
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result.endswith("[1] https://a.example\n[2] https://b.example")
+
+
+def test_perplexity_answer_without_sources_is_unchanged(monkeypatch):
+    assert _perplexity_answer(monkeypatch, "Alpha.[1]") == "Alpha.[1]"
+
+
 # ── URL type detection ────────────────────────────────────────────────
 
 
