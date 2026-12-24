@@ -104,6 +104,10 @@ def test_runners_feeding_a_shell_or_printing_env_are_refused(command):
         "echo hi | bash ${S:-./deploy.sh}",
         "echo hi | bash ${S:?unset}",
         "echo hi | bash ../de[^v]x/run.sh",
+        # A glob does not cross `/`, so these cannot expand to stdin.
+        "echo hi | bash d*",
+        "echo hi | bash dev?stdin",
+        "echo hi | bash ../*",
     ],
 )
 def test_runners_running_non_shells_are_allowed(command):

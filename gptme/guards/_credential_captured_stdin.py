@@ -6,7 +6,6 @@ substitutions that copy the stdin a command inherited through ``cat``/``tac``/
 check decides whether the marker became code.
 """
 
-import fnmatch
 import posixpath
 import re
 import shlex
@@ -698,19 +697,29 @@ def _brace_choices(word: str, limit: int = 64) -> list[str]:
     return choices
 
 
+def _glob_regex(pattern: str) -> str:
+    """A glob as a regex: `*` and `?` stop at `/`, an expansion (NUL) does not."""
+    wild = {"*": "[^/]*", "?": "[^/]", "\0": ".*"}
+    return "".join(wild.get(c, re.escape(c)) for c in pattern)
+
+
 def glob_may_name_path(word: str, paths: Iterable[str]) -> bool:
     """True when some brace choice of ``word``, globbed from `/`, can match a path.
 
     ``../{scripts,tools}/stdin`` is two paths and neither names stdin; one ``*``
     for the group would match ``/dev/stdin`` and refuse a harmless script.
-    ``../dev/$S`` can be stdin, so parameter expansions count as ``*``.
+    ``../dev/$S`` can be stdin, so a parameter expansion can be any text.
     """
     if default := _DEFAULTED.fullmatch(word):
         return glob_may_name_path(default.group(1), paths)
     if _EXPANSION.fullmatch(word):
         return False  # a script named by a variable (`"$SCRIPT"`) stays allowed
-    while (flat := _EXPANSION.sub("*", word)) != word:  # innermost first
+    while (flat := _EXPANSION.sub("\0", word)) != word:  # innermost first
         word = flat
     choices = _brace_choices(_BRACKET.sub("?", word))
     patterns = [posixpath.normpath("/" + c.lstrip("/")) for c in choices]
-    return any(fnmatch.fnmatchcase(path, pat) for pat in patterns for path in paths)
+    return any(
+        re.fullmatch(_glob_regex(pattern), path)
+        for pattern in patterns
+        for path in paths
+    )
