@@ -4860,6 +4860,7 @@ def test_rejected_mcp_override_still_disables_the_server(
         f'[[mcp.servers]]\nname = "a"\nenabled = false\n{extra}\n'
     )
 
+    config: UserConfig | ProjectConfig | None
     if layer == "user":
         config = load_user_config(str(main))
     else:
