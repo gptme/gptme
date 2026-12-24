@@ -657,6 +657,9 @@ def test_message_conversion_tool_response_with_image_no_vision():
             "Non-vision model should not generate follow-up image message"
         )
         assert messages_dicts[2]["role"] == "tool"
+        # The model must learn that the picture did not arrive.
+        assert "doesn't support viewing" in str(messages_dicts[2]["content"])
+        assert str(image_path) in str(messages_dicts[2]["content"])
     finally:
         image_path.unlink(missing_ok=True)
 

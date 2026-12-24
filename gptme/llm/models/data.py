@@ -60,6 +60,7 @@ PARALLEL_TOOL_CALL_EXCEPTIONS: frozenset[str] = frozenset(
         "gemini-2.0-flash-lite",
         "gemini-2.0-flash-thinking-exp-01-21",
         "gemini-2.5-flash-lite",
+        "gemini-3.5-flash-lite",
         # xAI — grok-2 vision is an older model predating parallel tool-call docs
         "grok-2-vision-1212",
     }
@@ -365,6 +366,17 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
+        # Pricing and limits from the pricing and model pages, 2026-12-24.
+        "gemini-3.5-flash-lite": {
+            "context": 1_048_576,
+            "max_output": 65_536,
+            "price_input": 0.30,
+            "price_output": 2.50,
+            "price_cache_read": 0.03,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "preferred_edit_format": "diff",
+        },
         "gemini-3.1-pro-preview": {
             "context": 1_000_000,
             "max_output": 64_000,
@@ -425,6 +437,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 8192,
             "price_input": 0.075,
             "price_output": 0.30,
+            "supports_vision": True,
             "preferred_edit_format": "whole",
         },
         "gemini-2.5-flash-preview-04-17": {

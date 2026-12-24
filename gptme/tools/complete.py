@@ -598,6 +598,10 @@ def _complete_hook(
             owner = _owning_manager(messages, kwargs.get("manager"))
             history = _history_messages(messages, owner)
             episode = current_episode(history)
+            from ..util.final_answer import (
+                count_answer_pushbacks,
+                missing_answer_pushback,
+            )
             from ..util.persist import (
                 already_pushed_back,
                 count_pushbacks,
@@ -625,6 +629,14 @@ def _complete_hook(
                     # continues the session.
                     if not already_pushed_back(messages, prepared=True):
                         yield pushback
+                    return
+                ask = missing_answer_pushback(episode)
+                if ask is not None:
+                    logger.info("No answer for the user yet; pushing back on complete")
+                    if ask not in episode:
+                        owner.append(ask)
+                    if not any(ask.content in m.content for m in messages):
+                        yield ask
                     return
             # Run completion verification if configured or safely inferred.
             verify_cfg = _select_verify_command(messages, workspace)
@@ -773,9 +785,13 @@ def _complete_hook(
                 )
                 # Subtract 1 to exclude the current attempt's own marker
                 # (already present before GENERATION_PRE fires), and every
-                # complete that --persist pushed back: it never ran verification.
+                # complete that was pushed back: it never ran verification.
                 prior_attempts = max(
-                    0, _episode_count - 1 - count_pushbacks(_verify_episode)
+                    0,
+                    _episode_count
+                    - 1
+                    - count_pushbacks(_verify_episode)
+                    - count_answer_pushbacks(_verify_episode),
                 )
                 if prior_attempts < max_retries:
                     try:

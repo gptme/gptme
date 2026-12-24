@@ -1,0 +1,118 @@
+"""A headless run must not end before the user was told something."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from gptme.logmanager import LogManager
+from gptme.message import Message
+from gptme.tools import init_tools
+from gptme.tools.complete import (
+    _TASK_COMPLETE_MSG,
+    SessionCompleteException,
+    complete_hook,
+)
+from gptme.util.final_answer import count_answer_pushbacks
+
+SHELL = '@shell(call_1): {"command": "echo 1540.37"}'
+COMPLETE = "@complete(call_2): {}"
+WORKED = [("assistant", SHELL), ("system", "1540.37")]
+
+
+@pytest.fixture
+def run(monkeypatch, tmp_path):
+    """Run the hook on a transcript; return (manager, whether the run ended)."""
+    from gptme.tools.base import get_tool_format, set_tool_format
+
+    before = get_tool_format()
+    init_tools(allowlist=["complete", "shell"])
+    set_tool_format("tool")
+    for var in ("GPTME_PERSIST", "GPTME_SUBAGENT_AGENT_ID", "GPTME_VERIFY_COMPLETION"):
+        monkeypatch.delenv(var, raising=False)
+    chat = SimpleNamespace(interactive=False)
+    monkeypatch.setattr("gptme.tools.complete._effective_chat", lambda manager: chat)
+
+    def _run(turns, manager=None, interactive=False):
+        chat.interactive = interactive
+        manager = manager or LogManager(logdir=tmp_path / "log", lock=False)
+        for role, content in turns:
+            manager.append(Message(role, content, quiet=True))
+        try:
+            list(complete_hook(manager.log.messages, tmp_path, manager=manager))
+        except SessionCompleteException:
+            return manager, True
+        return manager, False
+
+    yield _run
+    set_tool_format(before)
+
+
+ASK = ("user", "How much do I have to pay?")
+END = [("assistant", COMPLETE), ("system", _TASK_COMPLETE_MSG)]
+
+
+def test_silent_complete_is_asked_for_the_answer_once(run):
+    manager, ended = run([ASK, *WORKED, *END])
+    assert not ended
+    assert "written nothing to the user" in manager.log.messages[-1].content
+
+    # The same call again (a retried request) gets the same reply, not a second one.
+    _, ended = run([], manager)
+    assert not ended
+    assert count_answer_pushbacks(manager.log.messages) == 1
+
+    # A model that stays silent still gets to end.
+    _, ended = run(END, manager)
+    assert ended
+
+
+def test_answer_after_the_pushback_ends_the_run(run):
+    manager, _ = run([ASK, *WORKED, *END])
+    turn = [("assistant", f"You have to pay 1540.37.\n{COMPLETE}"), END[1]]
+    _, ended = run(turn, manager)
+    assert ended
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        [*WORKED, ("assistant", f"You have to pay 1540.37.\n\n{COMPLETE}"), END[1]],
+        # The answer first, then a bare call.
+        [*WORKED, ("assistant", "You have to pay 1540.37."), *END],
+        # Nothing was done, so there is nothing to report.
+        END,
+        [*WORKED, ("assistant", '@complete(call_2): {"result": "1540.37"}'), END[1]],
+    ],
+)
+def test_no_pushback_when_the_user_has_the_answer(run, turns):
+    manager, ended = run([ASK, *turns])
+    assert ended
+    assert not count_answer_pushbacks(manager.log.messages)
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        f"Let me look at the files.\n{SHELL}",
+        f"<think>The total is 1540.37</think>\n{SHELL}",
+    ],
+)
+def test_announcing_work_is_not_an_answer(run, first):
+    end = ("assistant", f"<think>All done, 1540.37.</think>\n{COMPLETE}")
+    _, ended = run([ASK, ("assistant", first), WORKED[1], end, END[1]])
+    assert not ended
+
+
+def test_interactive_runs_are_not_asked(run):
+    assert run([ASK, *WORKED, *END], interactive=True)[1]
+
+
+def test_subagents_are_not_asked(run, monkeypatch):
+    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "child")
+    assert run([ASK, *WORKED, *END])[1]
+
+
+def test_an_earlier_request_does_not_use_up_the_pushback(run):
+    manager, _ = run([ASK, *WORKED, *END])
+    _, ended = run([("user", "And next month?"), *WORKED, *END], manager)
+    assert not ended

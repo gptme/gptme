@@ -3218,6 +3218,16 @@ def _process_msgs(
             text = msg.get("content")
             if not isinstance(text, list):
                 msg["content"] = [{"type": "text", "text": text}]
+            if files and not model.supports_vision:
+                # The tool said "Viewing image". Without this the model waits for
+                # a picture that never comes, or looks for another way to read it.
+                names = ", ".join(str(f) for f in files)
+                msg["content"].append(
+                    {
+                        "type": "text",
+                        "text": f"[WARNING: Model doesn't support viewing file: {names}]",
+                    }
+                )
             yield msg
 
             # Forward any images as a follow-up user message
