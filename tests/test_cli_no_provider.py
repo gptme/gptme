@@ -48,3 +48,58 @@ def test_missing_provider_keeps_the_traceback_with_verbose(tmp_path: Path):
     assert result.returncode == 1, output
     assert "Fatal error occurred" in output
     assert "Traceback" in output
+
+
+def test_log_fatal_error_prints_only_the_setup_steps_for_no_provider(caplog):
+    from gptme.cli.fatal_error import _log_fatal_error
+    from gptme.init import NoProviderError
+
+    with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
+        _log_fatal_error(
+            NoProviderError("No provider configured. Run gptme-onboard"), verbose=False
+        )
+
+    assert [r.getMessage() for r in caplog.records] == [
+        "No provider configured. Run gptme-onboard"
+    ]
+
+
+def test_log_fatal_error_verbose_keeps_the_traceback(caplog):
+    from gptme.cli.fatal_error import _log_fatal_error
+    from gptme.init import NoProviderError
+
+    with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
+        _log_fatal_error(NoProviderError("No provider configured"), verbose=True)
+
+    assert caplog.records[0].getMessage() == "Fatal error occurred"
+    assert caplog.records[1].exc_info is not None
+
+
+def test_log_fatal_error_names_the_last_gptme_frame(caplog):
+    import gptme
+    from gptme.cli.fatal_error import _log_fatal_error
+
+    # Raise from a frame whose file lives in the gptme package, as a real fatal error would.
+    gptme_file = Path(gptme.__file__).parent / "cli" / "frame_under_test.py"
+    try:
+        exec(compile("raise RuntimeError('boom')", str(gptme_file), "exec"))
+    except RuntimeError as e:
+        error = e
+
+    with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
+        _log_fatal_error(error, verbose=False)
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages[0] == "Fatal error occurred"
+    assert messages[1] == "boom"
+    assert messages[2] == f"  at {gptme_file}:1 in <module>"
+
+
+def test_log_fatal_error_without_gptme_frames_omits_the_location(caplog):
+    from gptme.cli.fatal_error import _log_fatal_error
+
+    with caplog.at_level("ERROR", logger="gptme.cli.fatal_error"):
+        _log_fatal_error(RuntimeError("boom"), verbose=False)
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages == ["Fatal error occurred", "boom"]
