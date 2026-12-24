@@ -1,0 +1,21 @@
+
+--- Start of generation ---
+[08:27:55] Using model: openai/gpt-4o                                           
+           Using logdir:                                                        
+           ~/.local/share/gptme/logs/2026-12-24-gptme-evals-openai--gpt-4o-tool-
+           cc536caf                                                             
+           Using workspace:                                                     
+           ~/.local/share/gptme/logs/2026-12-24-gptme-evals-openai--gpt-4o-tool-
+           cc536caf/workspace                                                   
+Skipped 5 hidden system messages (/log --hidden to show)
+User: write a script hello.py which prints "Hello, world!"
+Assistant: Thinking...                                                                                Assistant: 
+
+@save(call_lUsQVjbzi21vIXYzlC8XnAnW):
+arguments: {"path": "hello.py"}
+print("Hello, world!")
+                                                                                System: ✅ Saved to hello.py
+Assistant: Thinking...                                                                                Assistant: 
+The script `hello.py` has been created. It prints "Hello, world!" when executed.                                                                                [08:28:01] Session: $0.01 | 2 turns | 2k context | 49% cached                   
+--- Finished generation ---
+
