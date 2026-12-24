@@ -8,8 +8,8 @@ then often delete "their" scratch file, and the user's file is gone.
 The first ``save`` over an existing file that neither the user nor a tool result
 has mentioned is refused. The model's own words don't count: "I'll write a quick
 test_pages.py" doesn't show that it knows the file is there. The refusal names
-the file, so a second ``save`` goes through: this costs one step and never blocks
-a deliberate overwrite.
+the file, so a ``save`` in a later reply goes through: this costs one step and
+never blocks a deliberate overwrite.
 """
 
 import logging
@@ -18,6 +18,7 @@ from pathlib import PurePath
 from typing import TYPE_CHECKING
 
 from . import HookType, register_hook
+from ._policy_block import TOOL_DENIAL_PREFIX
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -74,7 +75,17 @@ def unseen_overwrite_hook(
     if tool_use is None or tool_use.tool != "save" or data.log is None:
         return
 
-    messages = [msg for msg in data.log if msg.role != "assistant"]
+    # A refusal after the last reply is not a mention yet: when one reply saves
+    # the same file twice, the model has not read the first refusal.
+    last_reply = max(
+        (i for i, msg in enumerate(data.log) if msg.role == "assistant"), default=-1
+    )
+    messages = [
+        msg
+        for i, msg in enumerate(data.log)
+        if msg.role != "assistant"
+        and not (i > last_reply and msg.content.startswith(TOOL_DENIAL_PREFIX))
+    ]
     # A log starts with gptme's own instructions, whose examples use names such
     # as hello.py. The project's files come in later messages.
     if messages and data.log[0].role == "system":

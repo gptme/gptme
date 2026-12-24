@@ -88,6 +88,15 @@ def test_save_after_another_tool_in_the_same_reply(existing):
     assert denials([Message("user", "fix pages.py"), reply, result])
 
 
+def test_second_save_in_the_same_reply_is_refused_too(existing):
+    """The model has not read the first refusal when its second save runs."""
+    messages = [Message("user", "fix pages.py"), CALL]
+    (reason,) = denials(messages)
+    messages.append(Message("system", f"Tool execution denied: {reason}"))
+    assert denials(messages)
+    assert denials([*messages, CALL]) == []
+
+
 def test_part_of_another_name_is_not_a_mention(existing):
     text = "see my_test_pages.py, test_pages.python and test_pages.py.bak"
     assert denials([Message("user", text), CALL])

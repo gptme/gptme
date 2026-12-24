@@ -140,7 +140,7 @@ def _closest_lines(content: str, original: str) -> str:
 
     where = f"The closest match is lines {start + 1}-{stop}"
     if only_blank_lines_differ:
-        where += ", where only the blank lines differ"
+        where += ", where only the blank lines (or spaces on them) differ"
     text = "\n".join(lines[start:stop])
     if len(text) > _MAX_HINT_CHARS:
         return f"{where}."

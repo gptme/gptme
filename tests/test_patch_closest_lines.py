@@ -23,7 +23,10 @@ def error(original: str, content: str) -> str:
 def test_only_blank_lines_differ(original, actual):
     message = error(original, f"first line\n{actual}\nlast line\n")
     stop = 2 + actual.count("\n")
-    assert f"lines 2-{stop}, where only the blank lines differ:" in message
+    assert (
+        f"lines 2-{stop}, where only the blank lines (or spaces on them) differ:"
+        in message
+    )
     assert f"original\n{actual}\n```" in message
     assert "first line" not in message
     assert "last line" not in message
@@ -52,7 +55,9 @@ def test_no_hint_without_a_known_line(original):
 def test_long_match_names_the_lines_only():
     long = "x" * 3000
     message = error(f"start\n{long}", f"start\n\n{long}\n")
-    assert "lines 1-3, where only the blank lines differ." in message
+    assert (
+        "lines 1-3, where only the blank lines (or spaces on them) differ." in message
+    )
     assert long not in message
 
 
