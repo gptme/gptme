@@ -53,6 +53,7 @@ from .mcp_adapter import (
 )
 
 if TYPE_CHECKING:
+    from ..commands.base import CommandContext
     from ..mcp.registry import RegistryResolution
 
 logger = getLogger(__name__)
@@ -804,6 +805,34 @@ def examples(tool_format: str) -> str:
     )
 
 
+_USAGE = """Usage: /mcp <command>
+
+  list                    Loaded servers, and servers that can be loaded
+  search [query]          Find servers in the registry
+  info <server>           Show a server's details
+  load <server>           Load a server into this conversation
+  unload <server>         Unload a server
+
+Also: resources list|read, templates list, prompts list|get, roots list|add|remove"""
+
+
+def _cmd_mcp(ctx: "CommandContext") -> Generator[Message, None, None]:
+    """Manage MCP servers: list, search, info, load, unload"""
+    args = ctx.args
+    if not args:
+        yield Message("system", _USAGE, metadata={"command_output": True})
+        return
+
+    call = ToolUse("mcp", [], ctx.full_args, _human_approved=ctx.from_user)
+    # The person asked to see these, so the model has nothing to reply to.
+    # They stay in the log, so the next prompt can refer to them.
+    shows_only = args[0] in ("list", "info", "search") or args[1:2] == ["list"]
+    for msg in call.execute(log=ctx.manager.log, workspace=ctx.manager.workspace):
+        if shows_only:
+            msg = msg.replace(metadata={**(msg.metadata or {}), "command_output": True})
+        yield msg
+
+
 def _cmd_mcp_search(query: str = "", registry: str = "all", limit: int = 10) -> str:
     """Search for MCP servers.
 
@@ -971,9 +1000,10 @@ Other commands:
             0,
         ),
     },
-    # These multi-word names supply help/completion metadata. handle_cmd looks
-    # up only the first word, so typed /mcp commands use execute_mcp instead.
+    # handle_cmd looks up only the first word, so "mcp" runs every typed /mcp
+    # command. The multi-word names supply help/completion metadata.
     commands={
+        "mcp": _cmd_mcp,
         "mcp search": _cmd_mcp_search,
         "mcp info": _cmd_mcp_info,
         "mcp list": _cmd_mcp_list,

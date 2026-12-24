@@ -295,6 +295,9 @@ The ``mcp`` tool provides the following slash-commands:
 - ``/mcp unload <server-name>``: Unload a previously loaded MCP server
 - ``/mcp list``: List all currently configured and loaded MCP servers
 
+``list``, ``info`` and ``search`` show their result and return to the prompt. The
+model sees the result with your next message.
+
 When a registry remote needs a manual URL or HTTP headers, use its full
 registry ID (for example, ``io.github.example/server``) with the JSON load
 override. Provide each required header that has no applicable default. Header

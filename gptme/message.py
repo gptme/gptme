@@ -330,6 +330,10 @@ class MessageMetadata(TypedDict, total=False):
     result_stubs: bool
     # Written by the CLI when GPTME_MAX_STEPS ends a turn; never inferred from text.
     max_steps_stop: bool
+
+    # Output of a slash command that only shows something: ask for input after
+    # it instead of having the model reply to it.
+    command_output: bool
     # Complete hook accepted a stop after verification (not the tool ack).
     session_stop_outcome: str
     # Provider cut the response off (Responses `response.incomplete`, Chat

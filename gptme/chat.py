@@ -1411,7 +1411,7 @@ def _should_prompt_for_input(log: Log) -> bool:
             and (
                 msg.content in (INTERRUPT_CONTENT, DECLINED_CONTENT)
                 or msg.content.startswith(LLM_REQUEST_FAILED_PREFIX)
-                or (msg.metadata or {}).get("max_steps_stop") is True
+                or {"max_steps_stop", "command_output"} & (msg.metadata or {}).keys()
                 or (msg.ui_only and "session_stop_outcome" in (msg.metadata or {}))
             )
         ):

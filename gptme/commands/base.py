@@ -27,6 +27,8 @@ class CommandContext:
     args: list[str]
     full_args: str
     manager: "LogManager"
+    # a person entered the command, see handle_cmd()
+    from_user: bool = False
 
 
 # Original handler type (before decoration)
@@ -335,7 +337,9 @@ def handle_cmd(
                 print(msg)
             return
         handler = _command_registry[name]
-        ctx = CommandContext(args=args, full_args=full_args, manager=manager)
+        ctx = CommandContext(
+            args=args, full_args=full_args, manager=manager, from_user=from_user
+        )
         if is_output_json():
             yield from _yield_json_command_output(handler, ctx)
             return
