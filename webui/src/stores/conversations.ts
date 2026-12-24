@@ -420,15 +420,25 @@ export function dropAnnouncedTool(id: string, toolId: string) {
   }
 }
 
-/** Another viewer answered this approval: no card, but it may still start. */
-export function settleAnnouncedTool(id: string, toolId: string) {
+// Approvals answered here or by another viewer, by tool id: a tool skipped here
+// may already run because another viewer approved it. Kept apart from
+// announcedTools, which holds only what the server still waits on: after a Skip
+// no start follows, and a leftover there would keep the turn from settling.
+const answeredTools = new Map<string, ToolUse>();
+
+/** Drop an answered approval, but remember its tool in case it starts anyway. */
+export function markAnswered(id: string, toolId: string, tooluse: ToolUse) {
+  dropAnnouncedTool(id, toolId);
+  answeredTools.set(toolId, tooluse);
+}
+
+/** Take the tool-use of a tool that starts now, if this page knows it. */
+export function takeStartingTool(id: string, toolId: string): ToolUse | undefined {
   const tools = conversations$.get(id)?.announcedTools?.peek() ?? [];
-  if (tools.some((tool) => tool.id === toolId)) {
-    setAnnouncedTools(
-      id,
-      tools.map((tool) => (tool.id === toolId ? { ...tool, auto: true } : tool))
-    );
-  }
+  const tooluse = tools.find((tool) => tool.id === toolId)?.tooluse ?? answeredTools.get(toolId);
+  dropAnnouncedTool(id, toolId);
+  answeredTools.delete(toolId);
+  return tooluse;
 }
 
 export function setPendingElicitation(id: string, elicitation: PendingElicitation | null) {

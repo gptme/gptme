@@ -19,8 +19,8 @@ import {
   setConnectionStatus,
   setPendingTool,
   setAnnouncedTools,
-  settleAnnouncedTool,
-  dropAnnouncedTool,
+  markAnswered,
+  takeStartingTool,
   showNextApproval,
   setPendingElicitation,
   setExecutingTool,
@@ -738,21 +738,18 @@ export function useConversation(conversationId: string, serverId?: string) {
               // Move the tool to executing state. A confirmed tool is the shown
               // card; an auto-confirmed one was only announced (no card).
               const pendingTool = conversation$?.pendingTool.get();
-              const announced = conversation$?.announcedTools
-                ?.peek()
-                ?.find((tool) => tool.id === toolId);
-              dropAnnouncedTool(conversationId, toolId);
+              const starting = takeStartingTool(conversationId, toolId);
               if (pendingTool && pendingTool.id === toolId) {
                 // Move from pending to executing (generating stays false - tools can't be interrupted)
                 setPendingTool(conversationId, null, null);
                 setExecutingTool(conversationId, toolId, pendingTool.tooluse, Date.now());
-              } else if (announced) {
+              } else if (starting) {
                 // Leave any other card up: it still awaits the user. The view
                 // has one execution slot; a running tool keeps it.
                 if (!conversation$?.executingTool.peek() || reconcileExecution) {
-                  setExecutingTool(conversationId, toolId, { ...announced.tooluse }, Date.now());
+                  setExecutingTool(conversationId, toolId, { ...starting }, Date.now());
                 } else {
-                  runningSiblingsRef.current.set(toolId, announced.tooluse.tool);
+                  runningSiblingsRef.current.set(toolId, starting.tool);
                 }
               } else {
                 console.warn(
@@ -1481,7 +1478,7 @@ export function useConversation(conversationId: string, serverId?: string) {
       setGenerating(conversationId, true);
       setPendingTool(conversationId, null, null);
       // A sibling finishing meanwhile must not show this card again.
-      dropAnnouncedTool(conversationId, pendingTool.id);
+      markAnswered(conversationId, pendingTool.id, { ...pendingTool.tooluse });
     }
     const confirmedToolId = pendingTool.id;
     // A copy: the store merges the next card into this object in place.
@@ -1532,9 +1529,9 @@ export function useConversation(conversationId: string, serverId?: string) {
             options?.decision
           );
         }
-        // Another viewer answered first. Its tool_executing may still be on the
-        // way, so keep the tool as one that needs no answer here.
-        if (alreadyHandled) settleAnnouncedTool(conversationId, confirmedToolId);
+        if (alreadyHandled) {
+          markAnswered(conversationId, confirmedToolId, skippedTool.tooluse);
+        }
         if (!isCurrent()) {
           // Sibling events invalidate the HTTP snapshot, not the turn. A
           // duplicate receipt still proves this exact approval is gone.

@@ -1373,22 +1373,45 @@ describe('useConversation', () => {
     expect(conv$.pendingTool.get()?.id).toBe('b');
   });
 
-  it('shows a tool another tab approved first as running', async () => {
+  it('shows a tool another tab started while Skip is in flight', async () => {
+    primaryClient.getSessions = jest.fn().mockResolvedValue([]);
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
-    const conv$ = conversations$.get('chat-placeholder')!;
     act(() => eventHandlers!.onToolPending!('tool', { tool: 'shell', content: 'pwd' }, false));
-    // The "already handled" answer can arrive before the tool's start event.
-    confirmToolApi.mockResolvedValueOnce(duplicate);
-    await act(async () => {
-      await result.current.confirmTool('confirm');
+    confirmToolApi.mockImplementationOnce(async () => {
+      eventHandlers!.onToolExecuting!('tool');
+      return duplicate;
     });
-    expect(conv$.pendingTool.get()).toBeNull();
-    act(() => eventHandlers!.onToolExecuting!('tool'));
+    await act(async () => {
+      await result.current.confirmTool('skip');
+    });
+    const conv$ = conversations$.get('chat-placeholder')!;
     expect(conv$.executingTool.get()).toMatchObject({ id: 'tool', tooluse: { content: 'pwd' } });
     expect(conv$.pendingTool.get()).toBeNull();
-    expect(conv$.announcedTools!.get()).toEqual([]);
   });
+
+  it.each(['confirm', 'skip'] as const)(
+    'shows a tool another tab started, after %s here',
+    async (action) => {
+      primaryClient.getSessions = jest.fn().mockResolvedValue([]);
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const conv$ = conversations$.get('chat-placeholder')!;
+      act(() => eventHandlers!.onToolPending!('tool', { tool: 'shell', content: 'pwd' }, false));
+      // The "already handled" answer can arrive before the tool's start event.
+      confirmToolApi.mockResolvedValueOnce(duplicate);
+      await act(async () => {
+        await result.current.confirmTool(action);
+      });
+      expect(conv$.pendingTool.get()).toBeNull();
+      // Nothing is left to wait for if the other tab chose Skip and no start follows.
+      expect(conv$.announcedTools!.get()).toEqual([]);
+      act(() => eventHandlers!.onToolExecuting!('tool'));
+      expect(conv$.executingTool.get()).toMatchObject({ id: 'tool', tooluse: { content: 'pwd' } });
+      expect(conv$.pendingTool.get()).toBeNull();
+      expect(conv$.announcedTools!.get()).toEqual([]);
+    }
+  );
 
   it('clears a duplicate approval without clearing a newer pending tool', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));

@@ -1679,7 +1679,7 @@ export class ApiClient {
       window.clearTimeout(timers?.silenceTimer);
       const silenceTimer = window.setTimeout(() => {
         console.warn(`[ApiClient] Event stream for ${conversationId} went silent, reconnecting`);
-        handleStreamError();
+        handleStreamError(true);
       }, EVENT_STREAM_SILENCE_MS);
       this.eventStreamTimers.set(conversationId, { ...timers, silenceTimer });
     };
@@ -1878,7 +1878,7 @@ export class ApiClient {
       }
     };
 
-    const handleStreamError = () => {
+    const handleStreamError = (wentSilent = false) => {
       if (!isCurrentEventSource()) return;
       window.clearTimeout(this.eventStreamTimers.get(conversationId)?.silenceTimer);
       console.error(`[ApiClient] Event stream error for ${conversationId}:`);
@@ -1915,7 +1915,8 @@ export class ApiClient {
       // skipSseToken=false — there is no JWT exposure risk in the cross-origin path.
       const nextSkipSse =
         skipSseToken || // already bypassing — keep it bypassed
-        (this.sseToken !== null && this.authCookieSet); // only bypass when cookie auth is available
+        // Silence says nothing about credentials: the stream had been accepted.
+        (!wentSilent && this.sseToken !== null && this.authCookieSet); // only bypass when cookie auth is available
       if (nextSkipSse && !skipSseToken && this.sseToken !== null) {
         console.warn(
           '[ApiClient] SSE token bypassed for reconnect (may be expired or connection issue). ' +
@@ -1968,7 +1969,7 @@ export class ApiClient {
         );
       }
     };
-    eventSource.onerror = handleStreamError;
+    eventSource.onerror = () => handleStreamError();
   }
 
   /** The app no longer wants events for this conversation. */
