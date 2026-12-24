@@ -14,7 +14,10 @@ from gptme.tools import init_tools
 def _model_calls(tmp_path, *commands: str) -> tuple[int, list[Message]]:
     """Type ``commands`` after a finished turn, then exit; count model turns."""
     chat = sys.modules["gptme.chat"]
-    init_tools(["shell", "mcp", "lessons", "autocompact", "precommit"])
+    # /pre-commit is only registered where a runner is installed; the tests
+    # that reach it mock the run itself.
+    with patch("gptme.tools.precommit.get_precommit_runner", return_value="pre-commit"):
+        init_tools(["shell", "mcp", "lessons", "autocompact", "precommit"])
     manager = LogManager(
         [Message("user", "hello"), Message("assistant", "hi")],
         logdir=tmp_path / "conversation",
