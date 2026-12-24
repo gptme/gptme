@@ -1,0 +1,115 @@
+"""Long command output must not flood the user's terminal."""
+
+import io
+import re
+from pathlib import Path
+
+import pytest
+
+from gptme.tools.shell import ShellSession, execute_shell_impl
+from gptme.tools.shell_echo import (
+    MAX_ECHO_CHARS,
+    MAX_ECHO_LINE_CHARS,
+    TAIL_CHARS,
+    TerminalEcho,
+)
+
+
+class Tty(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def _tty(monkeypatch: pytest.MonkeyPatch) -> Tty:
+    # Not a fixture: pytest replaces sys.stdout again between setup and the test.
+    stream = Tty()
+    monkeypatch.setattr("sys.stdout", stream)
+    return stream
+
+
+def test_short_output_is_echoed_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    tty = _tty(monkeypatch)
+    echo = TerminalEcho()
+    text = "building\r 50%\r100%\r\nok\n" * 20 + "no newline"
+    for i in range(0, len(text), 7):
+        echo.write(text[i : i + 7], tty)
+    echo.finish()
+    assert tty.getvalue() == text
+
+
+def test_long_output_stops_at_a_line_end_and_shows_its_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tty = _tty(monkeypatch)
+    echo = TerminalEcho()
+    text = "".join(f"line {i}\n" for i in range(100_000))
+    for i in range(0, len(text), 65536):
+        echo.write(text[i : i + 65536], tty)
+    echo.finish()
+
+    shown = tty.getvalue()
+    head, _, end = shown.partition("\033[0m[gptme] Long output")
+    assert text.startswith(head) and head.endswith("\n")
+    assert MAX_ECHO_CHARS - 20 < len(head) <= MAX_ECHO_CHARS
+    assert "line 99990\n" in end and "line 99999\n" in end
+    assert "line 99989\n" not in end
+    assert f"({len(text) / 1e6:.1f} MB in total)" in end
+    assert shown.count("[gptme]") == 2
+
+
+def test_one_very_long_line_is_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    tty = _tty(monkeypatch)
+    echo = TerminalEcho()
+    echo.write("x" * 5_000_000 + "\n", tty)
+    echo.finish()
+    assert len(tty.getvalue()) < MAX_ECHO_LINE_CHARS + TAIL_CHARS + 300
+
+
+def test_output_continues_after_a_long_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    tty = _tty(monkeypatch)
+    echo = TerminalEcho()
+    for chunk in ("a\n" + "x" * 8000, "x" * 8000, "x\ndone\n"):
+        echo.write(chunk, tty)
+    echo.finish()
+    shown = tty.getvalue()
+    assert shown.count("x") == MAX_ECHO_LINE_CHARS
+    assert shown.count("rest of this long line not shown") == 1
+    assert shown.endswith("\ndone\n")
+
+
+def test_redirected_output_is_copied_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = io.StringIO()
+    monkeypatch.setattr("sys.stdout", stream)
+    echo = TerminalEcho()
+    echo.write("x" * 1_000_000, stream)
+    echo.finish()
+    assert stream.getvalue() == "x" * 1_000_000
+
+
+@pytest.mark.parametrize("foreground_timeout", ["0", "60"])
+def test_shell_tool_limits_the_terminal_not_the_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, foreground_timeout: str
+) -> None:
+    """Both ways of running a command: echoed live, and printed when it is done."""
+    tty = _tty(monkeypatch)
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", foreground_timeout)
+    messages = list(execute_shell_impl("seq 1 200000", tmp_path))
+    shown = tty.getvalue()
+    assert len(shown) < MAX_ECHO_CHARS + 3000
+    assert "\n200000\n" in shown
+    assert "200000" in messages[0].content
+    summary = messages[0].terminal_display_content
+    assert isinstance(summary, str)
+    saved = re.search(r"Full output: `(.+)`", summary)
+    assert saved and Path(saved[1]).read_text().split()[-1] == "200000"
+
+
+def test_run_returns_everything(monkeypatch: pytest.MonkeyPatch) -> None:
+    _tty(monkeypatch)
+    shell = ShellSession()
+    try:
+        code, stdout, _ = shell.run("seq 1 200000")
+    finally:
+        shell.close()
+    assert code == 0
+    assert stdout.split() == [str(i) for i in range(1, 200001)]
