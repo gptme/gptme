@@ -11,6 +11,7 @@ from gptme.tools import convert
 
 if TYPE_CHECKING:
     from pathlib import Path
+from types import SimpleNamespace
 
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06"
 
@@ -134,3 +135,23 @@ def test_unknown_file_type_is_not_called_unsupported(
     assert "file extension" in result.error
     assert "python-magic" in result.error
     assert "not supported" not in result.error
+
+
+@pytest.mark.parametrize("name", ["data.bin", "blob"])
+def test_no_extension_advice_when_it_cannot_help(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
+) -> None:
+    """The file has an extension, or libmagic read it and did not know it."""
+    _bare_system(monkeypatch)
+    if name == "blob":
+        monkeypatch.setattr(convert.get_availability(), "python_magic", True)
+        magic = SimpleNamespace(from_file=lambda *_, **__: "application/octet-stream")
+        monkeypatch.setitem(sys.modules, "magic", magic)
+    src = tmp_path / name
+    src.write_bytes(b"\x00\x01\x02")
+
+    result = convert.convert_file(src, tmp_path / "out.jpg")
+
+    assert result.error is not None
+    assert "not supported" in result.error
+    assert "python-magic" not in result.error

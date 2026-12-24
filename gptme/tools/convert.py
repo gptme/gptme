@@ -1192,8 +1192,8 @@ _CONVERTERS: list[Converter] = [
 ]
 
 
-def _detect_mime(path: Path) -> str:
-    """Detect MIME type via python-magic or mimetypes fallback."""
+def _content_mime(path: Path) -> str | None:
+    """MIME type from the content; None without a working python-magic."""
     if get_availability().python_magic:
         try:
             import magic
@@ -1201,6 +1201,13 @@ def _detect_mime(path: Path) -> str:
             return magic.from_file(str(path), mime=True) or ""
         except Exception:
             pass
+    return None
+
+
+def _detect_mime(path: Path) -> str:
+    """Detect MIME type via python-magic or mimetypes fallback."""
+    if (content_mime := _content_mime(path)) is not None:
+        return content_mime
     mime, _ = mimetypes.guess_type(str(path))
     return mime or "application/octet-stream"
 
@@ -1237,7 +1244,7 @@ def _no_converter_error(src: Path, src_mime: str, dest_ext: str) -> str:
             f"{prefix} convert does no OCR, so it cannot read text from a picture: "
             "look at it with `view_image` (vision tool) instead."
         )
-    if src_mime == "application/octet-stream":
+    if not src.suffix and _content_mime(src) is None:
         return (
             f"{prefix} The type of {src.name} is unknown. Give it its usual file "
             "extension; to detect types without one, `python-magic` and libmagic "
