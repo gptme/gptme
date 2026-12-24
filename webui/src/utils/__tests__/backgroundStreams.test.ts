@@ -2,6 +2,7 @@ import {
   conversations$,
   initConversation,
   setConnected,
+  setConnectionStatus,
   setGenerating,
   setPendingTool,
 } from '@/stores/conversations';
@@ -27,70 +28,124 @@ describe('backgroundStreams', () => {
     closeEventStream.mockClear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     // The module's state outlives a test: empty it through its own timer.
     conversations$.set(new Map());
     leave.splice(0).forEach((hide) => hide());
-    jest.advanceTimersByTime(10_000);
+    await jest.advanceTimersByTimeAsync(10_000);
     jest.useRealTimers();
   });
 
-  it('closes the stream of an idle chat that left the screen', () => {
+  it('closes the stream of an idle chat that left the screen', async () => {
     const hide = show('a');
-    jest.advanceTimersByTime(60_000);
+    await jest.advanceTimersByTimeAsync(60_000);
     expect(connected('a')).toBe(true);
 
     hide();
     leave.length = 0;
-    jest.advanceTimersByTime(5_000);
+    await jest.advanceTimersByTimeAsync(5_000);
     expect(closeEventStream).toHaveBeenCalledTimes(1);
     expect(closeEventStream).toHaveBeenCalledWith('a');
     expect(connected('a')).toBe(false);
     expect(jest.getTimerCount()).toBe(0);
   });
 
-  it('keeps a running chat connected, also between two steps, until it is done', () => {
+  it('keeps a running chat connected, also between two steps, until it is done', async () => {
     const hide = show('a');
     setGenerating('a', true);
     hide();
     leave.length = 0;
     for (let step = 0; step < 5; step++) {
-      jest.advanceTimersByTime(5_000);
+      await jest.advanceTimersByTimeAsync(5_000);
       setGenerating('a', false);
-      jest.advanceTimersByTime(1_500);
+      await jest.advanceTimersByTimeAsync(1_500);
       setGenerating('a', true);
     }
     expect(connected('a')).toBe(true);
 
     setGenerating('a', false);
-    jest.advanceTimersByTime(5_000);
+    await jest.advanceTimersByTimeAsync(5_000);
     expect(connected('a')).toBe(false);
   });
 
-  it('keeps a chat connected while an approval waits', () => {
+  it('keeps a chat connected while an approval waits', async () => {
     const hide = show('a');
     setPendingTool('a', 'tool', { tool: 'shell', args: [], content: 'ls' });
     hide();
     leave.length = 0;
-    jest.advanceTimersByTime(60_000);
+    await jest.advanceTimersByTimeAsync(60_000);
     expect(connected('a')).toBe(true);
   });
 
-  it('keeps a chat that is still in another pane, or came back in time', () => {
+  it('keeps a chat whose connection dropped during its turn', async () => {
+    const hide = show('a');
+    hide();
+    leave.length = 0;
+    setConnectionStatus('a', 'reconnecting');
+    await jest.advanceTimersByTimeAsync(60_000);
+    // Reconnecting gave up for now; api.ts retries it slowly.
+    conversations$.get('a')!.disconnectedGenerationPrompt.set('prompt');
+    setConnectionStatus('a', 'disconnected');
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(closeEventStream).not.toHaveBeenCalled();
+
+    conversations$.get('a')!.disconnectedGenerationPrompt.set(undefined);
+    setConnected('a', true);
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(closeEventStream).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a chat that is still in another pane, or came back in time', async () => {
     const hideLeft = show('a');
     show('a');
     hideLeft();
     const hideB = show('b');
     hideB();
-    jest.advanceTimersByTime(1_500);
+    await jest.advanceTimersByTimeAsync(1_500);
     show('b');
     leave.splice(leave.indexOf(hideLeft), 1);
     leave.splice(leave.indexOf(hideB), 1);
-    jest.advanceTimersByTime(60_000);
+    await jest.advanceTimersByTimeAsync(60_000);
     expect(closeEventStream).not.toHaveBeenCalled();
   });
 
-  it('closes the oldest busy background chat over the limit, never one on screen', () => {
+  it('keeps idle chats connected until the tabs together hold too many streams', async () => {
+    // Another tab's streams, next to the locks this tab takes.
+    let elsewhere = 1;
+    const held = new Set<object>();
+    const locks = {
+      request: async (_name: string, _options: object, callback: () => Promise<void>) => {
+        const lock = {};
+        held.add(lock);
+        await callback();
+        held.delete(lock);
+      },
+      query: async () => ({
+        held: Array.from({ length: held.size + elsewhere }, () => ({ name: 'gptme-event-stream' })),
+      }),
+    };
+    Object.defineProperty(navigator, 'locks', { value: locks, configurable: true });
+    try {
+      show('a')();
+      show('b')();
+      show('c');
+      leave.splice(0, 2);
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(closeEventStream).not.toHaveBeenCalled();
+
+      elsewhere = 2;
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(closeEventStream.mock.calls).toEqual([['a']]);
+      elsewhere = 5;
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(closeEventStream.mock.calls).toEqual([['a'], ['b']]);
+      expect(connected('c')).toBe(true);
+    } finally {
+      Reflect.deleteProperty(navigator, 'locks');
+    }
+  });
+
+  it('closes the oldest busy background chat over the limit, never one on screen', async () => {
     for (const id of ['shown', 'old', 'new']) {
       const hide = show(id);
       setGenerating(id, true);
