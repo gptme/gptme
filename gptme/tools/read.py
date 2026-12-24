@@ -263,6 +263,20 @@ def _read_line_range(
     return selected, total, False, True, has_invalid_utf8
 
 
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+
+
+def _image_hint(path: Path) -> str:
+    """Point at the vision tool when a picture is read as text and vision is loaded."""
+    if path.suffix.lower() not in _IMAGE_SUFFIXES:
+        return ""
+    from . import has_tool
+
+    if not has_tool("vision"):
+        return ""
+    return " (an image: look at it with `view_image` from the vision tool)"
+
+
 def _current_logdir() -> Path | None:
     from ..logmanager import LogManager
 
@@ -378,7 +392,7 @@ def _read_one(
             lines = content.splitlines()
             total_lines = len(lines)
     except UnicodeDecodeError:
-        yield Message("system", f"Cannot read binary file: {path}")
+        yield Message("system", f"Cannot read binary file: {path}{_image_hint(path)}")
         return
     except PermissionError:
         yield Message("system", f"Permission denied: {path}")
