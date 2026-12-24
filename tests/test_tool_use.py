@@ -416,3 +416,11 @@ def test_streamed_shell_heredoc_waits_for_closing_fence(
         assert [call.content for call in calls] == (
             [shell] if end == len(lines) else []
         ), repr(prefix)
+
+
+def test_markdown_parse_of_fence_free_reply_with_reasoning():
+    # Inline code spans never add up to two fences, so there is nothing to find.
+    init_tools(None)
+    reply = "<think>\nuse `foo` and ``bar``\n</think>\n\nDone with `x`.\n"
+    for streaming in (False, True):
+        assert not list(ToolUse.iter_from_content(reply, streaming=streaming))

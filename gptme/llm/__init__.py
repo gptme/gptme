@@ -65,15 +65,21 @@ def _may_complete_tooluse(output: str, char: str) -> bool:
     """Cheap pre-check before re-parsing the whole reply for a runnable tool use.
 
     In markdown format a streamed tool call can only become complete when a
-    fence line or a blank line has just been finished, so re-parsing the whole
-    reply on every other newline (quadratic in line count) is wasted work.
-    Other formats are always checked.
+    fence line has just been finished, or when a blank line follows a fence
+    line (a block may need that blank line to be confirmed). Re-parsing the
+    whole reply on every other newline (quadratic in line count) is wasted
+    work. Other formats are always checked.
     """
     if char != "\n" or get_tool_format() != "markdown":
         return True
+    fences = ("```", "~~~")
     end = len(output) - 1  # index of the newline just appended
     last = output[output.rfind("\n", 0, end) + 1 : end].lstrip()
-    return not last or last.startswith(("```", "~~~"))
+    if last:
+        return last.startswith(fences)
+    # Blank line: it can only confirm a fence line, past any earlier blanks.
+    body = output.rstrip()
+    return body[body.rfind("\n") + 1 :].lstrip().startswith(fences)
 
 
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
