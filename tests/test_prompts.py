@@ -45,8 +45,8 @@ def test_get_prompt_short():
     # then to 4600 for the memory tool's type and remember/skip guidance,
     # and to 5100 for feedback's report instructions and optional dev tools,
     # then to 5250 for #6520 (do not invent Ran command / command output),
-    # and to 5250 for compact failure-honesty guidance (#6490)
-    assert 400 < len_tokens(combined_content, "gpt-4") < 5250 + user_config_size
+    # and to 5350 for compact failure-honesty guidance (#6490)
+    assert 400 < len_tokens(combined_content, "gpt-4") < 5350 + user_config_size
 
 
 def test_get_prompt_custom():
