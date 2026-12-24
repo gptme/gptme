@@ -10,7 +10,8 @@ from markdownify import ATX, MarkdownConverter
 class _Converter(MarkdownConverter):
     def convert_pre(self, el: Any, text: str, parent_tags: set[str]) -> str:
         if parent_tags & {"td", "th"}:
-            return _inline_code(text.strip())
+            # Keep the indentation: code viewers put each line in a cell of its own.
+            return _inline_code(text.strip("\n"))
         # Code that contains a fence needs a longer one around it.
         fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`{3,}", text))])
         code = text.strip("\n")
@@ -26,7 +27,7 @@ class _Converter(MarkdownConverter):
 
 def _inline_code(code: str) -> str:
     """One line of code for a table cell, where a fence would become part of the code."""
-    if not code:
+    if not code.strip():
         return ""
     # Backticks inside need a longer run around them, and a space at the edges.
     ticks = "`" * (1 + max(map(len, re.findall("`+", code)), default=0))

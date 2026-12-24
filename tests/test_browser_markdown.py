@@ -80,6 +80,8 @@ def test_code_in_a_table_keeps_its_lines():
         ("a | b", r"`a \| b`"),
         ("echo `date`", "`` echo `date` ``"),
         ("a `b` c", "``a `b` c``"),
+        ("    return x", "`    return x`"),
+        ("\tls", "`\tls`"),
     ],
 )
 def test_one_line_of_code_in_a_cell_has_no_language_in_it(code, cell):
