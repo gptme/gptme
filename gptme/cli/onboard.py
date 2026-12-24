@@ -33,6 +33,7 @@ from ..config.user import (
     get_user_config_paths,
 )
 from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
+from ..util.stdio import allow_unencodable_stdout
 
 # NOTE: gptme.llm (providers/models/validate) is imported inside the functions
 # that need it: it costs ~100+ ms and `gptme-onboard --help` does not use it.
@@ -624,6 +625,7 @@ def main(check: bool = False, verbose: bool = False) -> None:
     - Create initial configuration
     - Test connectivity
     """
+    allow_unencodable_stdout()
     if verbose:
         logging.basicConfig(level=logging.DEBUG)
 

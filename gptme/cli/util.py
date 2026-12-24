@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 import click
 
 from ..util.git_cmd import GIT_CMD
+from ..util.stdio import allow_unencodable_stdout
 
 if TYPE_CHECKING:
     from click.shell_completion import CompletionItem
@@ -233,6 +234,7 @@ if _parent_prog := os.environ.get("GPTME_PARENT_PROG"):
 @click.option("-v", "--verbose", is_flag=True, help="Enable verbose output.")
 def main(verbose: bool = False):
     """Utility commands for gptme."""
+    allow_unencodable_stdout()
 
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
