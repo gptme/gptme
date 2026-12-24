@@ -550,6 +550,7 @@ out of it.
 .. code-block:: console
 
    $ gptme-util hooks install --global
+   $ gptme-util hooks install --codex     # Codex: ~/.codex/hooks.json; then approve with /hooks
    $ gptme-util hooks status
 
 Do not add a ``memory match`` hook on top of it: both would inject the same
@@ -613,27 +614,10 @@ second ``UserPromptSubmit`` hook next to ``memory recall``; with
 Codex / AGENTS.md integration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-**Hook.** Codex runs the same hook as Claude Code: it sends the same JSON on
-stdin and reads the same ``additionalContext`` answer. ``gptme-util hooks
-install`` does not write Codex's configuration yet, so put this in
-``~/.codex/hooks.json``, then review and approve it with ``/hooks`` in Codex:
-
-.. code-block:: json
-
-   {
-     "hooks": {
-       "UserPromptSubmit": [
-         {
-           "hooks": [
-             {"type": "command", "command": "gptme-util hooks run", "timeout": 10}
-           ]
-         }
-       ]
-     }
-   }
-
-The hook delivers memories that have keywords (and lessons) when a prompt matches
-them. ``codex exec`` skips hooks you have not approved.
+**Hook.** ``gptme-util hooks install --codex`` installs the same hooks for Codex, into
+``~/.codex/hooks.json``; approve them with ``/hooks`` in Codex. The hook delivers
+memories that have keywords (and lessons) when a prompt matches them. ``codex exec``
+skips hooks you have not approved.
 
 **Instructions.** Everything else, saving included, is driven by instructions in
 ``AGENTS.md``. The gptme repository's own ``AGENTS.md`` already contains a
