@@ -4839,3 +4839,58 @@ def test_tui_option_like_prompt_text_is_preserved(args, prompts):
 
     with tui_main.main.make_context("gptme-tui", args) as ctx:
         assert ctx.params["prompts"] == prompts
+
+
+def test_summarize_says_when_a_command_failed():
+    failed = "Ran command: `make`\n\n```stdout\nboom\n```\nReturn code: 2\n"
+    assert "failed, code 2" in _summarize(failed)
+    # the output of a command that worked may hold the same words
+    fine = "Ran command: `cat log`\n\n```stdout\nReturn code: 2\n```"
+    assert "failed" not in _summarize(fine)
+
+
+@pytest.mark.asyncio
+async def test_user_message_keeps_its_line_breaks(tmp_path):
+    from textual.widgets._markdown import MarkdownParagraph
+
+    app = GptmeApp(
+        make_manager(tmp_path, [Message("user", "one\ntwo\nthree")]),
+        workspace=tmp_path,
+    )
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app.wait_rendered()
+        await pilot.pause()
+        assert app.query_one(MarkdownParagraph).size.height == 3
+
+
+def test_user_message_keeps_its_line_breaks_inline():
+    from rich.console import Console
+
+    console = Console(width=80)
+    with console.capture() as capture:
+        console.print(*renderables_for_message(Message("user", "one\ntwo\nthree")))
+    lines = [line.strip() for line in capture.get().splitlines()]
+    assert lines[1:4] == ["one", "two", "three"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("width", "rows"), [(120, 1), (80, 2), (40, 2)])
+async def test_status_row_fits_the_width(tmp_path, width, rows):
+    """The hints must not squeeze the status into a narrow column."""
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    async with app.run_test(size=(width, 24)) as pilot:
+        await pilot.pause()
+        app.query_one("#status", Static).update(
+            "ollama/ok | last input 3k/128k (2%); log ~7k | awaiting confirmation"
+        )
+        await pilot.pause()
+        assert app.query_one("#status-row").size.height == rows
+        assert app.query_one("#keys").display is (width >= 52)
+
+
+def test_waiting_tool_does_not_claim_to_run():
+    from gptme.tools import ToolUse
+    from gptme.tui.app import _RunningTool
+
+    running = _RunningTool.from_tool_use(ToolUse("save", ["a.py"], "print(1)"))
+    assert running.render_waiting().plain.startswith("Waiting for your approval")

@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, TypeVar, cast
 from uuid import uuid4
 
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
 from rich.cells import cell_len, set_cell_size
 from rich.console import Console as RichConsole
 from rich.control import Control
@@ -201,7 +203,13 @@ def _summarize(content: str, maxlen: int = SUMMARY_MAXLEN) -> str:
     if len(first) > maxlen:
         first = first[: maxlen - 1] + "…"
     n = len(lines)
-    return f"{first} ({n} line{'s' if n != 1 else ''})"
+    failed = ""
+    if content.lstrip().startswith("Ran "):
+        # after the output, so a command that prints this text doesn't count
+        after_output = content.rpartition("```")[2]
+        if m := re.search(r"^Return code: (-?\d+)$", after_output, re.MULTILINE):
+            failed = f"failed, code {m.group(1)}, "
+    return f"{first} ({failed}{n} line{'s' if n != 1 else ''})"
 
 
 _THINK_RE = re.compile(
@@ -921,6 +929,30 @@ class ChatScroll(VerticalScroll):
         return Size(size.width, self._arranged_height + self.scrollbar_size_horizontal)
 
 
+def _keep_line_breaks(tokens: list[Token]) -> list[Token]:
+    """Show the line breaks the user typed or pasted; Markdown joins the lines."""
+    for token in tokens:
+        for child in token.children or ():
+            if child.type == "softbreak":
+                child.type = "hardbreak"
+    return tokens
+
+
+class _UserMarkdownIt(MarkdownIt):
+    def parse(self, src, env=None):
+        return _keep_line_breaks(super().parse(src, env))
+
+
+def _user_parser() -> MarkdownIt:
+    return _UserMarkdownIt("gfm-like")  # what Textual's Markdown uses
+
+
+def _user_rich_markdown(content: str) -> RichMarkdown:
+    markdown = RichMarkdown(content)
+    _keep_line_breaks(markdown.parsed)
+    return markdown
+
+
 class ChatMarkdown(Markdown):
     """Markdown that tells when its first render is done.
 
@@ -953,7 +985,7 @@ class UserMessage(Vertical):
         if "queued" in self.classes:
             label += " (queued)"
         yield Static(Text(label), classes="role")
-        yield ChatMarkdown(self.content)
+        yield ChatMarkdown(self.content, parser_factory=_user_parser)
 
     def on_mount(self) -> None:
         _apply_role_color(self, "user")
@@ -1442,6 +1474,14 @@ class _RunningTool:
             text.append(f"  {self.summary}")
         return text
 
+    def render_waiting(self) -> Text:
+        """As render(), while the confirmation dialog is open."""
+        text = Text(no_wrap=True, overflow="ellipsis")
+        text.append(f"Waiting for your approval to run {self.tool}", style="bold")
+        if self.summary:
+            text.append(f"  {self.summary}")
+        return text
+
     def render_finished(self, verb: str = "Ran") -> Text:
         """As render(), once done."""
         text = Text(no_wrap=True, overflow="ellipsis")
@@ -1580,7 +1620,7 @@ def renderables_for_message(
                 _role_label("user"),
                 style=f"bold {configured_role_color('user') or 'green'}",
             ),
-            Padding(RichMarkdown(content), (0, 0, 0, 2)),
+            Padding(_user_rich_markdown(content), (0, 0, 0, 2)),
             Text(),
         ]
     if msg.role == "assistant":
@@ -3049,6 +3089,9 @@ class GptmeApp(App):
 
     TITLE = "gptme"
 
+    # the status line and the key hints share a row only when both fit
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (52, "-medium"), (110, "-wide")]
+
     CSS = """
     Screen {
         background: ansi_default;
@@ -3286,6 +3329,16 @@ class GptmeApp(App):
     }
     #keys {
         width: auto;
+    }
+    /* no room side by side: the hints go below, then away */
+    .-medium #status-row, .-narrow #status-row {
+        layout: vertical;
+    }
+    .-medium #status, .-narrow #status {
+        width: 100%;
+    }
+    .-narrow #keys {
+        display: none;
     }
     /* dialogs sit above the composer over a see-through screen, so the
        conversation they are about stays visible (after the Screen rule) */
@@ -5151,7 +5204,8 @@ class GptmeApp(App):
     def _tick_running_tool(self) -> None:
         if (running := self._running_tool) is None:
             return
-        text = running.render()
+        waiting = self.state == "awaiting confirmation"
+        text = running.render_waiting() if waiting else running.render()
         if self.inline:
             self.query_one("#live", Static).update(text)
         elif self._tool_placeholder is not None:
@@ -5757,6 +5811,7 @@ class GptmeApp(App):
 
         def show() -> None:
             self._set_state("awaiting confirmation")
+            self._tick_running_tool()
 
             def on_result(r: ConfirmationResult | None) -> None:
                 result["r"] = r or ConfirmationResult.skip("Dialog dismissed")
