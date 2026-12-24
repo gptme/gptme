@@ -593,8 +593,7 @@ def load_user_config(path: str | None = None) -> UserConfig:
 
 def _serialize_user_config(config: UserConfig) -> dict[str, Any]:
     """Serialize model overrides using their public TOML table shape."""
-    data = asdict(config)
-    data["context"].pop("_enabled_declared", None)
+    data = asdict(config, dict_factory=lambda kv: {k: v for k, v in kv if k[0] != "_"})
     if config.mcp is not None:
         data["mcp"] = config.mcp.to_dict()
     model_data = data["models"]
