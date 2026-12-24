@@ -545,6 +545,35 @@ def test_failed_load_rolls_back_the_client_and_its_owner(
     assert "revokable_dyn_mcp" not in _project_mcp_servers
 
 
+def test_failed_load_restores_the_owner_record_it_replaced(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Rolling back a load puts back the configured client's owner, not the failed one's."""
+    ws_a = isolated_env / "ws_a"
+    ws_a.mkdir()
+    _write_demo_plugin(ws_a)
+    _write_project_toml(ws_a)
+    ws_b = isolated_env / "ws_b"
+    ws_b.mkdir()
+    monkeypatch.setitem(_project_mcp_servers, "revokable_dyn_mcp", ws_b)
+    monkeypatch.setattr(
+        "gptme.mcp.client.MCPClient",
+        lambda config=None, *a, **kw: _make_fake_mcp_client(
+            "revokable_dyn_mcp", config
+        ),
+    )
+    monkeypatch.setattr(
+        "gptme.tools.extend_tools_cache",
+        MagicMock(side_effect=RuntimeError("boom")),
+    )
+    _trust_workspace(ws_a)
+    set_config(Config.from_workspace(ws_a))
+
+    assert "boom" in load_mcp_server("revokable_dyn_mcp")
+    assert "revokable_dyn_mcp" not in _dynamic_servers
+    assert _project_mcp_servers["revokable_dyn_mcp"] is ws_b
+
+
 def test_session_lookup_keeps_the_owner_check_when_unload_races_it(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ):

@@ -10,6 +10,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
+    from pathlib import Path
 
     import mcp.types as mcp_types
 
@@ -1210,6 +1211,7 @@ def load_mcp_server(
     set_config(config)
 
     client: MCPClient | None = None
+    owners: tuple[Path | None, Path | None] = (None, None)
     try:
         from ..mcp.client import MCPClient
 
@@ -1235,7 +1237,7 @@ def load_mcp_server(
         with publish_lock:
             load_workspace.record(name)
             _dynamic_servers[name] = client
-            record_project_mcp_server(config, name, layer, project_dir)
+            owners = record_project_mcp_server(config, name, layer, project_dir)
         if from_import:
             # Only after a successful connect: a failed load rolls the entry
             # back, and the name must not stay marked for a later definition.
@@ -1292,7 +1294,7 @@ def load_mcp_server(
     except Exception as e:
         # Roll back everything the attempt may have published
         if client is not None:
-            withdraw_client(_dynamic_servers, name, client, _mcp_clients)
+            withdraw_client(_dynamic_servers, name, client, owners)
             try:
                 client.close()
             except Exception:

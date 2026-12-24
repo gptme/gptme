@@ -64,17 +64,20 @@ def _owner_for(
 
 def record_project_mcp_server(
     config: Config, name: str, layer: MCPConfig | None, project_dir: Path | None
-) -> None:
+) -> tuple[Path | None, Path | None]:
     """Remember which workspace's project config defined server *name*.
 
     ``project_dir`` covers a project ``.mcp.json`` import, which is not part of
-    the ``gptme.toml`` layer.
+    the ``gptme.toml`` layer. Returns ``(replaced, recorded)`` owners, which
+    :func:`withdraw_client` needs to undo the record.
     """
+    replaced = _project_mcp_servers.get(name)
     owner = _owner_for(config, layer, project_dir)
     if owner is not None:
         _project_mcp_servers[name] = owner
     else:
         _project_mcp_servers.pop(name, None)
+    return replaced, owner
 
 
 def publish_client(
@@ -99,18 +102,28 @@ def publish_client(
 
 
 def withdraw_client(
-    clients: dict[str, Any], name: str, client: Any, config_clients: dict[str, Any]
+    clients: dict[str, Any],
+    name: str,
+    client: Any,
+    owners: tuple[Path | None, Path | None],
 ) -> None:
-    """Undo a publication: drop *client* and its owner together.
+    """Undo a publication: drop *client* and put back the owner record it replaced.
 
-    The owner record is shared by name, so it stays while a configured client
-    uses that name.
+    *owners* is what :func:`record_project_mcp_server` returned. The record is
+    shared by name with any configured client, so it is swapped back rather
+    than kept or dropped. A record somebody changed since is left alone.
     """
+    previous_owner, published_owner = owners
     with publish_lock:
-        if clients.get(name) is client:
-            del clients[name]
-            if name not in config_clients:
-                _project_mcp_servers.pop(name, None)
+        if clients.get(name) is not client:
+            return
+        del clients[name]
+        if _project_mcp_servers.get(name) is not published_owner:
+            return
+        if previous_owner is None:
+            _project_mcp_servers.pop(name, None)
+        else:
+            _project_mcp_servers[name] = previous_owner
 
 
 def live_client_reusable(
