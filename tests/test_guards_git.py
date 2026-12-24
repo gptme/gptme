@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,7 +25,6 @@ guard = SimpleNamespace(
     detect=_reason,
     is_shared_checkout=git.is_shared_checkout,
     shares_stash_stack=git.shares_stash_stack,
-    broad_staging_guarded=git.broad_staging_guarded,
     autostash_enabled=git.autostash_enabled,
     UNKNOWN_DIR=git.UNKNOWN_DIR,
     evaluate_hook=lambda payload: respond("claude", payload),
@@ -40,7 +40,6 @@ def detect(
     cwd: Path = SHARED,
     *,
     worktrees: bool = False,
-    broad_staging: bool = False,
 ):
     return guard.detect(
         command,
@@ -48,7 +47,6 @@ def detect(
         shared_checkout=lambda p: SHARED in (p, *p.parents),
         stash_stack_shared=lambda p: worktrees,
         autostash=lambda p, sub: False,
-        broad_staging=lambda p: broad_staging,
     )
 
 
@@ -201,55 +199,6 @@ def test_unmarked_repo_is_not_guarded():
     assert detect("git add -A", cwd=OTHER) is None
 
 
-@pytest.mark.parametrize(
-    "command",
-    ["git add -A", "git add .", "git add --all", "git add -u", "git commit -am wip"],
-)
-def test_broad_staging_is_denied_in_any_repo(command):
-    reason = detect(command, cwd=OTHER, broad_staging=True)
-    assert reason is not None and "stages everything" in reason
-    # Whole-tree rules other than staging stay scoped to shared checkouts.
-    assert detect("git reset --hard", cwd=OTHER, broad_staging=True) is None
-    assert detect("git add src/a.py", cwd=OTHER, broad_staging=True) is None
-    assert detect("git commit -m x -- src/a.py", cwd=OTHER, broad_staging=True) is None
-
-
-def test_broad_staging_in_an_unknown_dir_fails_closed_from_a_repo():
-    reason = detect('cd "$X" && git add -A', cwd=OTHER, broad_staging=True)
-    assert reason is not None and "cannot tell" in reason
-    assert detect('cd "$X" && git add -A', cwd=OTHER) is None
-
-
-def test_broad_staging_predicate(tmp_path, monkeypatch):
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    assert guard.broad_staging_guarded(tmp_path) is False  # not a repo
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git("init", "-q", cwd=repo)
-    # No commits yet: `git init && git add .` is the initial import.
-    assert guard.broad_staging_guarded(repo) is False
-    assert guard.detect("git add .", repo) is None
-    _git(
-        "-c",
-        "user.email=t@t",
-        "-c",
-        "user.name=t",
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        "init",
-        cwd=repo,
-    )
-    assert guard.broad_staging_guarded(repo) is True
-    assert guard.broad_staging_guarded(repo / "not-yet-created") is True
-    assert guard.detect("git add -A", repo) is not None
-    _git("config", "safety.allowBroadStaging", "true", cwd=repo)
-    assert guard.broad_staging_guarded(repo) is False
-    assert guard.detect("git add -A", repo) is None
-
-
 def _repo_with_history(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -269,126 +218,15 @@ def _repo_with_history(tmp_path: Path) -> Path:
     return repo
 
 
-def test_orphan_branch_in_a_repo_with_history_is_guarded(tmp_path, monkeypatch):
-    # HEAD is unborn, but the repo has history: not an initial import.
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    repo = _repo_with_history(tmp_path)
-    _git("checkout", "-q", "--orphan", "x", cwd=repo)
-    assert guard.broad_staging_guarded(repo) is True
-
-
-def test_corrupt_ref_fails_closed(tmp_path, monkeypatch):
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    repo = _repo_with_history(tmp_path)
-    (repo / ".git" / "refs" / "heads" / "main").write_text("")
-    assert guard.broad_staging_guarded(repo) is True
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "git init && git add -A",
-        "git init; git add -u",
-        "git init && git commit -a -m x",
-        "git init --help && git add -A",
-    ],
-)
-@pytest.mark.parametrize("shared", [False, True])
-def test_git_init_in_an_existing_repo_is_not_fresh(
-    tmp_path, monkeypatch, command, shared
-):
-    # Re-initializing an existing repo must not switch the rule off.
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    repo = _repo_with_history(tmp_path)
-    if shared:
-        _git("config", "safety.sharedCheckout", "true", cwd=repo)
-    assert guard.detect(command, repo) is not None
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "git rev-parse --git-dir || git init; git add -A",
-        "git status || git init; git commit -am x",
-        "if ! git rev-parse; then git init; fi; git add -A",
-        "git init --separate-git-dir=../.git && git add -A",
-        "git init && git add -A",
-    ],
-)
-def test_init_in_an_existing_subdir_of_a_repo_is_not_fresh(
-    tmp_path, monkeypatch, command
-):
-    # The init may never run, and then the add stages the outer repo.
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    repo = _repo_with_history(tmp_path)
-    sub = repo / "sub"
-    sub.mkdir()
-    assert guard.detect(command, sub) is not None
-
-
-def test_git_init_of_a_new_dir_from_a_real_repo_is_fresh(tmp_path, monkeypatch):
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    repo = _repo_with_history(tmp_path)
-    new = tmp_path / "new"
-    assert (
-        guard.detect(f"mkdir {new} && cd {new} && git init && git add .", repo) is None
-    )
-    assert guard.detect(f"git init {new} && git -C {new} add -A", repo) is None
-    # A nested repo created by this same command, inside the outer one.
-    nested = repo / "nested"
-    assert (
-        guard.detect(f"mkdir {nested} && cd {nested} && git init && git add -A", repo)
-        is None
-    )
-
-
 def test_commit_dash_n_is_no_verify_not_dry_run():
-    assert detect("git commit -n -a -m x", cwd=OTHER, broad_staging=True) is not None
-
-
-def test_deny_message_does_not_advertise_the_opt_out():
-    reason = detect("git add -A", cwd=OTHER, broad_staging=True)
-    assert reason is not None and "allowBroadStaging" not in reason
+    assert detect("git commit -n -a -m x", cwd=SHARED) is not None
 
 
 @pytest.mark.parametrize(
     "command", ["git add -n .", "git add --dry-run -A", "git commit --dry-run -a"]
 )
 def test_dry_run_add_is_allowed(command):
-    assert detect(command, cwd=OTHER, broad_staging=True) is None
-
-
-def test_git_init_in_the_same_command_allows_the_initial_import():
-    new = OTHER / "new"
-    assert (
-        detect(
-            f"mkdir {new} && cd {new} && git init && git add .",
-            cwd=OTHER,
-            broad_staging=True,
-        )
-        is None
-    )
-    assert (
-        detect(
-            f"git init {new} && cd {new} && git add -A", cwd=OTHER, broad_staging=True
-        )
-        is None
-    )
-    # With `;` the add may run in the starting repo too (if the cd failed).
-    assert (
-        detect(f"cd {new}; git init; git add .", cwd=OTHER, broad_staging=True)
-        is not None
-    )
-    # A fresh repo elsewhere doesn't exempt this one.
-    assert (
-        detect(f"git init {new} && git add -A", cwd=OTHER, broad_staging=True)
-        is not None
-    )
+    assert detect(command, cwd=SHARED) is None
 
 
 def test_git_dash_c_targets_the_named_repo():
@@ -452,13 +290,11 @@ def test_skipped_cd_and_subshell_separators_keep_the_shared_target(
 )
 def test_whole_tree_commit_pathspec_is_broad(command: str) -> None:
     assert detect(command, SHARED) is not None
-    assert detect(command, OTHER, broad_staging=True) is not None
     assert detect(command, OTHER) is None
     assert (
         detect(
             command.replace("git commit", "git commit --dry-run", 1),
-            OTHER,
-            broad_staging=True,
+            SHARED,
         )
         is None
     )
@@ -473,9 +309,8 @@ def test_commit_parent_pathspec_is_broad_from_a_subdirectory(tmp_path: Path) -> 
         git.detect(
             "git commit -m wip -- ..",
             sub,
-            shared_checkout=lambda p: False,
+            shared_checkout=lambda p: True,
             stash_stack_shared=lambda p: False,
-            broad_staging=lambda p: True,
             autostash=lambda p, subcommand: False,
         )
         is not None
@@ -490,29 +325,8 @@ def test_commit_parent_pathspec_is_broad_from_a_subdirectory(tmp_path: Path) -> 
         "if true; then if false; then :; elif true; then :; fi; fi",
     ],
 )
-def test_finished_elif_chain_does_not_taint_later_export(branches: str) -> None:
-    assert (
-        detect(
-            f"{branches}; export GIT_DIR=/repo/other/.git; "
-            "export GIT_WORK_TREE=/repo/other; git reset --hard",
-            SHARED,
-        )
-        is None
-    )
-
-
-def test_initial_import_exemption_ends_after_commit(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    new = tmp_path / "new"
-    command = (
-        f"git init {new} && git -C {new} commit --allow-empty -m init"
-        f" && git -C {new} add -A"
-    )
-    assert git.detect(command, tmp_path) is not None
-    assert git.detect(f"git init {new} && git -C {new} add -A", tmp_path) is None
+def test_finished_elif_chain_does_not_taint_later_cd(branches: str) -> None:
+    assert detect(f"{branches}; cd /repo/other && git reset --hard", SHARED) is None
 
 
 def test_failed_cd_then_semicolon_checks_cwd_too():
@@ -791,7 +605,6 @@ def test_real_repo_predicates(tmp_path, monkeypatch):
             shared_checkout=lambda p: False,
             stash_stack_shared=git.shares_stash_stack,
             autostash=lambda p, sub: False,
-            broad_staging=lambda p: False,
         )
         is not None
     )
@@ -895,7 +708,7 @@ def test_arithmetic_shift_does_not_hide_broad_staging_in_an_ordinary_repo():
     # `<< (2)` is a shift, not a heredoc header: tokenizing must not fail, or
     # the broad-staging rule is skipped for the rest of the line.
     command = "echo $((1 << (2))); git add -A"
-    assert detect(command, cwd=OTHER, broad_staging=True) is not None
+    assert detect(command, cwd=SHARED) is not None
 
 
 def test_add_all_with_pathspecs_is_scoped():
@@ -942,7 +755,7 @@ def test_wrappers_and_pathspec_files_are_followed(command):
     ["git add --pathspec-from-file=p", "git commit --pathspec-from-file=p"],
 )
 def test_staging_from_a_pathspec_file_is_broad(command):
-    assert detect(command, OTHER, broad_staging=True)
+    assert detect(command, SHARED)
 
 
 @pytest.mark.parametrize("name", ["GIT_DIR", "GIT_WORK_TREE"])
@@ -954,7 +767,6 @@ def test_inherited_repo_environment_selects_the_checkout(name):
         shared_checkout=lambda p: SHARED in (p, *p.parents),
         stash_stack_shared=lambda p: False,
         autostash=lambda p, sub: False,
-        broad_staging=lambda p: False,
     )
     assert found
 
@@ -978,15 +790,14 @@ def test_review_git_target_and_pathspec_regressions(command: str) -> None:
 
 @pytest.mark.parametrize("option", ["--u", "--up", "--upd", "--upda", "--updat"])
 def test_abbreviated_update_is_broad(option: str) -> None:
-    assert detect(f"git add {option}", OTHER, broad_staging=True)
-    assert detect(f"git add {option} owned.py", OTHER, broad_staging=True) is None
+    assert detect(f"git add {option}", SHARED)
+    assert detect(f"git add {option} owned.py", SHARED) is None
 
 
 @pytest.mark.parametrize(
     "command",
     [
         'git add -A "$PATHS"',
-        'git restore "$PATHS"',
         "git clean --for -d",
         "git checkout --for",
         "git switch --discard feature",
@@ -1006,7 +817,6 @@ def test_failed_cd_classifies_paths_against_every_possible_repo(tmp_path: Path) 
         sub,
         shared_checkout=lambda p: p == sub,
         stash_stack_shared=lambda p: False,
-        broad_staging=lambda p: False,
         autostash=lambda p, subcommand: False,
     )
     assert found
@@ -1058,7 +868,6 @@ def test_removed_repo_variables_no_longer_select_the_repository(command):
         shared_checkout=lambda p: SHARED in (p, *p.parents),
         stash_stack_shared=lambda p: False,
         autostash=lambda p, sub: False,
-        broad_staging=lambda p: False,
     )
     assert found, command
 
@@ -1069,7 +878,6 @@ def test_unset_of_a_variable_name_after_a_literal_export_fails_closed():
     exported = f"export GIT_DIR={OTHER}/.git GIT_WORK_TREE={OTHER}; "
     assert detect(exported + 'unset "$a" "$b"; git reset --hard') is not None
     assert detect(exported + "unset GIT_DIR GIT_WORK_TREE; git reset --hard")
-    assert detect(exported + "git reset --hard") is None
 
 
 def test_inherited_repo_variable_still_applies_when_not_removed():
@@ -1080,7 +888,6 @@ def test_inherited_repo_variable_still_applies_when_not_removed():
         shared_checkout=lambda p: SHARED in (p, *p.parents),
         stash_stack_shared=lambda p: False,
         autostash=lambda p, sub: False,
-        broad_staging=lambda p: False,
     )
     assert found is None
     # Removed in a subshell only: the outer command keeps the variable.
@@ -1091,7 +898,6 @@ def test_inherited_repo_variable_still_applies_when_not_removed():
         shared_checkout=lambda p: SHARED in (p, *p.parents),
         stash_stack_shared=lambda p: False,
         autostash=lambda p, sub: False,
-        broad_staging=lambda p: False,
     )
     assert found is None
 
@@ -1105,7 +911,7 @@ def test_inherited_repo_variable_still_applies_when_not_removed():
     ],
 )
 def test_pathspec_from_file_text_outside_options_is_not_broad(command):
-    assert detect(command, OTHER, broad_staging=True) is None
+    assert detect(command, SHARED) is None
 
 
 @pytest.mark.parametrize(
@@ -1139,7 +945,6 @@ def test_assignment_of_an_exported_repo_var_is_unverifiable():
         shared_checkout=lambda p: SHARED in (p, *p.parents),
         stash_stack_shared=lambda p: False,
         autostash=lambda p, sub: False,
-        broad_staging=lambda p: False,
     )
     assert inherited is not None
     assert "cannot tell which repository" in inherited[1]
@@ -1156,26 +961,24 @@ def test_attached_config_value_is_read():
         shared_checkout=lambda p: SHARED in (p, *p.parents),
         stash_stack_shared=lambda p: False,
         autostash=lambda p, sub: False,
-        broad_staging=lambda p: False,
     )
     assert found
 
 
 @pytest.mark.parametrize("command", ["git add --al", "git add --a"])
 def test_add_all_abbreviation_is_broad(command):
-    assert detect(command, OTHER, broad_staging=True) is not None
+    assert detect(command, SHARED) is not None
 
 
 def test_pathspec_from_file_as_an_option_value_is_not_broad():
     assert (
         detect(
             "git commit -m '--pathspec-from-file=x' -- owned.py",
-            OTHER,
-            broad_staging=True,
+            SHARED,
         )
         is None
     )
-    assert detect("git commit --pathspec-from-file=p", OTHER, broad_staging=True)
+    assert detect("git commit --pathspec-from-file=p", SHARED)
 
 
 @pytest.mark.parametrize(
@@ -1218,7 +1021,6 @@ def test_unset_f_does_not_drop_an_inherited_repo_variable():
         shared_checkout=lambda p: SHARED in (p, *p.parents),
         stash_stack_shared=lambda p: False,
         autostash=lambda p, sub: False,
-        broad_staging=lambda p: False,
     )
     assert found is not None
 
@@ -1286,7 +1088,6 @@ def test_unverifiable_pull_fails_closed_unless_autostash_is_off():
             shared_checkout=lambda p: SHARED in (p, *p.parents),
             stash_stack_shared=lambda p: False,
             autostash=lambda p, sub: autostash_on,
-            broad_staging=lambda p: False,
         )
 
     assert run("false && export GIT_DIR=/x; git pull --rebase") is not None
@@ -1302,7 +1103,6 @@ def test_autostash_disabled_by_command_config_skips_the_config_query():
             shared_checkout=lambda p: SHARED in (p, *p.parents),
             stash_stack_shared=lambda p: False,
             autostash=lambda p, sub: True,
-            broad_staging=lambda p: False,
         )
 
     assert run("git -c rebase.autoStash=false pull --rebase") is None
@@ -1324,7 +1124,6 @@ def test_pipeline_export_does_not_escape_subshell() -> None:
             shared_checkout=lambda p: SHARED in (p, *p.parents),
             stash_stack_shared=lambda p: False,
             autostash=lambda p, sub: False,
-            broad_staging=lambda p: False,
         )
 
     assert run("export GIT_DIR=/repo/other/.git | cat; git reset --hard") is not None
@@ -1342,7 +1141,6 @@ def test_scoped_git_add_variable_allowed_without_broad_flag() -> None:
             shared_checkout=lambda p: False,
             stash_stack_shared=lambda p: False,
             autostash=lambda p, sub: False,
-            broad_staging=lambda p: True,
         )
         is None
     )
@@ -1375,22 +1173,6 @@ def test_abbreviated_commit_option_values_are_not_paths(option, value) -> None:
     assert detect(f"git commit {option} {value} -- .", SHARED) is not None
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_in_command_commit_respects_global_broad_staging_setting(
-    tmp_path: Path, monkeypatch, enabled: bool
-) -> None:
-    config = tmp_path / "gitconfig"
-    config.write_text(f"[safety]\nallowBroadStaging = {str(enabled).lower()}\n")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    new = tmp_path / "new"
-    command = (
-        f"git init {new} && git -C {new} commit --allow-empty -m init"
-        f" && git -C {new} add -A"
-    )
-    assert (git.detect(command, tmp_path) is None) is enabled
-
-
 @pytest.mark.parametrize("wrapper", ["sudo", "doas"])
 def test_privilege_wrapper_repo_environment_is_unverifiable(wrapper: str) -> None:
     found = git.detect(
@@ -1398,7 +1180,6 @@ def test_privilege_wrapper_repo_environment_is_unverifiable(wrapper: str) -> Non
         SHARED,
         shared_checkout=lambda p: p == SHARED,
         stash_stack_shared=lambda p: False,
-        broad_staging=lambda p: False,
     )
     assert found is not None
 
@@ -1447,3 +1228,71 @@ def test_env_split_string_check_allows_other_commands(command: str) -> None:
 @pytest.mark.parametrize("skipped", ["X=1", "env -S 'ls -la'"])
 def test_failed_cd_fallback_survives_a_commandless_segment(skipped: str) -> None:
     assert detect(f"cd /repo/other && {skipped}; git reset --hard") is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git stage -A",
+        "git stage .",
+        "git stage -u",
+        "git --attr-source HEAD reset --hard",
+        "git --attr-source=HEAD reset --hard",
+    ],
+)
+def test_stage_alias_and_attr_source_do_not_bypass(command: str) -> None:
+    assert detect(command, SHARED)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'git commit -m fix -- "$f"',
+        "git commit -m msg $(git diff --name-only)",
+        'git checkout "$BRANCH"',
+        'git checkout -- "$f"',
+        'git restore "$f"',
+        'git reset -- "$f"',
+        'git add "$f"',
+    ],
+)
+def test_variable_path_is_not_the_whole_tree(command: str) -> None:
+    assert detect(command, SHARED) is None
+    assert detect(command, OTHER) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "export GIT_DIR=/repo/other/.git; git reset --hard",
+        "declare -x GIT_DIR=/repo/shared/.git; git reset --hard",
+        "typeset -x GIT_WORK_TREE=/repo/shared; git checkout -f",
+        "unset GIT_DIR; git reset --hard",
+        'export "$NAME"; git reset --hard',
+        "set -a; GIT_DIR=/repo/shared/.git; git checkout -f",
+        "set -o allexport; GIT_DIR=/repo/shared/.git; git stash",
+        "source ./env GIT_DIR; git reset --hard",
+    ],
+)
+def test_shell_changes_to_repo_env_are_unverifiable(command: str) -> None:
+    reason = detect(command, OTHER)
+    assert reason is not None and "cannot tell" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'export PATH="$HOME/bin:$PATH"; git reset --hard',
+        "source .venv/bin/activate && git reset --hard",
+        "set -euo pipefail; git reset --hard",
+        "(export GIT_DIR=/repo/shared/.git); git reset --hard",
+    ],
+)
+def test_unrelated_shell_state_stays_verifiable(command: str) -> None:
+    assert detect(command, OTHER) is None
+
+
+def test_long_untokenizable_command_is_checked_quickly() -> None:
+    started = time.monotonic()
+    assert detect("git " * 20000 + "'", SHARED) is None
+    assert time.monotonic() - started < 2

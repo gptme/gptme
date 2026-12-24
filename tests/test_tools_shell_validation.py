@@ -441,6 +441,24 @@ class TestIsDenylisted:
         denied, _, _ = is_denylisted("git add --all")
         assert denied
 
+    def test_git_add_bulk_spellings_denied(self):
+        for cmd in (
+            "git stage -A",
+            "git stage .",
+            "git add -u",
+            "git add --update && git commit",
+            "git add :/",
+            "git add -u .",
+            "git add -u 2>&1",
+        ):
+            denied, _, matched = is_denylisted(cmd)
+            assert denied, (cmd, matched)
+
+    def test_git_add_scoped_spellings_ok(self):
+        for cmd in ("git add -u src/a.py", "git add :/src", "git stage file.py"):
+            denied, _, matched = is_denylisted(cmd)
+            assert not denied, (cmd, matched)
+
     def test_git_commit_all(self):
         denied, _, _ = is_denylisted("git commit -a")
         assert denied

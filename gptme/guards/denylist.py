@@ -29,9 +29,10 @@ deny_groups = [
             # `)` is data, not a delimiter — `is_denylisted()` skips it.
             # `-a` must be the first short-option letter so `-am` is
             # denied but `-ma` / `-mabc` (message values) are not.
-            r"git\s+add\s+\.(?:\s|$|[;&|)])",  # Match 'git add .' but not '.gitignore'
-            r"git\s+add\s+-A(?:\s|$|[;&|)])",
-            r"git\s+add\s+--all(?:\s|$|[;&|)])",
+            # `stage` is git's alias for `add`. `:/` is the tree from its root.
+            r"git\s+(?:add|stage)\s+(?:(?:-u|--update)\s+)?(?:\.|:/)(?:\s|$|[;&|)])",  # not '.gitignore' or ':/src'
+            r"git\s+(?:add|stage)\s+(?:-A|--all)(?:\s|$|[;&|)])",
+            r"git\s+(?:add|stage)\s+(?:-u|--update)(?=[ \t]*(?:$|[;&|)\n#]|\d*[<>]))",  # `-u <path>` is scoped
             r"git\s+commit\s+-a[a-zA-Z]*(?:\s|$|[;&|)])",  # -a / -am, not -ma / --amend
             r"git\s+commit\s+--all(?:\s|$|[;&|)])",
         ],

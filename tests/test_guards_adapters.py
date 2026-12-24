@@ -113,17 +113,15 @@ def test_unrelated_or_malformed_payload_is_left_alone(fmt, payload):
 def test_cwd_from_payload_selects_the_repo(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    git = ["git", "-C", str(tmp_path)]
     subprocess.run([*git, "init", "-q"], check=True)
-    payload = _payload("claude", "git add -u", tmp_path)
-    assert adapters.respond("claude", payload) is None  # unborn repo
-    subprocess.run([*git, "commit", "-qm", "x", "--allow-empty"], check=True)
+    payload = _payload("claude", "git checkout -f", tmp_path)
+    assert adapters.respond("claude", payload) is None
+    subprocess.run([*git, "config", "safety.sharedCheckout", "true"], check=True)
     response = adapters.respond("claude", payload)
     assert response is not None
     reason = response["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "[rule: git-broad-staging]" in reason
-    subprocess.run([*git, "config", "safety.allowBroadStaging", "true"], check=True)
-    assert adapters.respond("claude", payload) is None
+    assert "[rule: git-shared-checkout]" in reason
 
 
 def test_ask_becomes_deny_for_codex(monkeypatch):

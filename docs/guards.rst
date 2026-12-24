@@ -20,10 +20,6 @@ Rules
      - ``tmux kill-server`` without ``-L``/``-S`` (or with one that still reaches
        your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
        help, because ``$TMUX`` takes precedence over it.
-   * - ``git-broad-staging``
-     - ``git add -A``/``-u``/``.`` and ``git commit -a`` in every repo with at
-       least one commit. Opt a repo out with
-       ``git config safety.allowBroadStaging true``.
    * - ``git-shared-checkout``
      - Whole-tree operations (``stash``, ``reset``, ``reset --hard``,
        ``clean -f``, ``checkout .``, ...) in repos with
@@ -32,10 +28,10 @@ Rules
      - Writes to the stash stack in a repo with linked worktrees.
    * - ``git-unverifiable``
      - Guarded git commands whose target directory or syntax cannot be determined,
-       including ``GIT_DIR``/``GIT_WORK_TREE`` set by a variable, wrapper, or a
-       conditional/name-only export. Literal ``export GIT_DIR=/path``, prefix
-       ``GIT_DIR=/path git ...``, and ``git --git-dir=/path`` are followed.
-       ``env -S`` / ``--split-string`` around git is also denied.
+       including after ``export``, ``unset``, ``declare``, ``source`` or ``set -a``
+       touches ``GIT_DIR``/``GIT_WORK_TREE``. A prefix ``GIT_DIR=/path git ...``
+       and ``git --git-dir=/path`` are followed. ``env -S`` / ``--split-string``
+       around git is also denied.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
@@ -43,7 +39,8 @@ Rules
 
 The git rules catch accidental commands in their usual spellings. They are not a
 sandbox: git run through ``bash -c``, ``eval``, a variable command name
-(``$g reset``) or ``$'...'`` quoting is not recognised.
+(``$g reset``) or ``$'...'`` quoting is not recognised. A path held in a
+variable (``git checkout -- "$f"``) is treated as one path, not the whole tree.
 
 Inside gptme
 ------------

@@ -4,19 +4,19 @@ Ported from gptme-contrib's ``shared-checkout-git-guard.py``.
 
 * **Shared checkouts** (``git config safety.sharedCheckout true``): whole-tree
   operations are denied.
-* **Any repo**: broad staging (``add -A``/``-u``/``.``, ``commit -a``) is denied,
-  except in a repo with no commits yet, or with
-  ``git config safety.allowBroadStaging true``.
 * **Any repo with linked worktrees**: writes to the shared stash stack are denied.
+
+Broad staging in any repository (``git add -A``, ``commit -a``) is the
+``shell-denylist`` rule's job.
 
 ``cd``/``pushd`` are followed; a directory that cannot be determined
 (``cd "$DIR"``) fails closed where a rule applies.
 
 Repo-env (``GIT_DIR`` / ``GIT_WORK_TREE``) is taken from the inherited
-environment, a prefix assignment on the git command, ``env``/``--git-dir``,
-or an unconditional literal ``export NAME=/path``. Conditional, name-only,
-unresolvable, backgrounded, or already-exported bare assignments are not
-modelled: a later destructive git command is denied as unverifiable.
+environment, a prefix assignment on the git command and ``env``/``--git-dir``.
+Shell state is not modelled: once ``export``, ``unset``, ``declare``, ``source``
+or ``set -a`` touches those variables, a later destructive git command is denied
+as unverifiable.
 """
 
 from __future__ import annotations
@@ -32,7 +32,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
 SHARED_CHECKOUT = "git-shared-checkout"
-BROAD_STAGING = "git-broad-staging"
 STASH_STACK = "git-shared-stash"
 UNPARSED = "git-unverifiable"
 
@@ -62,8 +61,10 @@ _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 _KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{"}
 _QUOTING = str.maketrans("", "", "'\"\\")
 
-
 _REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE")
+_REPO_ENV_RE = re.compile(r"GIT_(?:DIR|WORK_TREE)")
+# Builtins that change which variables a later git command sees.
+_DECLARATIONS = {"export", "unset", "declare", "typeset", "readonly", "local"}
 
 
 def _query_env() -> dict[str, str]:
@@ -138,68 +139,6 @@ def is_shared_checkout(cwd: Path) -> bool:
     if result.returncode == 1:  # the key is unset
         return False
     return result.returncode != 0 or result.stdout.strip() == "true"
-
-
-def broad_staging_guarded(cwd: Path) -> bool:
-    """True when broad staging at *cwd* should be denied.
-
-    That is any repo, except one with no commits yet (``git init && git add .``
-    is the initial import) or one that set ``safety.allowBroadStaging true``.
-    """
-    import subprocess  # lazy: most commands never ask git
-
-    if _git_dir_marker(cwd) is None:
-        return False
-    where = str(_existing(cwd))
-    try:
-        opt_out = subprocess.run(
-            ["git", "-C", where, "config", "--bool", "safety.allowBroadStaging"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-            env=_query_env(),
-        )
-        # Any commit reachable from any ref (HEAD included)? A corrupt or
-        # dangling ref makes this fail, which must not read as "no commits".
-        commits = subprocess.run(
-            ["git", "-C", where, "rev-list", "-n", "1", "--all"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-            env=_query_env(),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return True  # inside a repo but can't ask git: fail closed
-    if opt_out.returncode == 0 and opt_out.stdout.strip() == "true":
-        return False
-    no_commits = commits.returncode == 0 and not commits.stdout.strip()
-    return not no_commits
-
-
-def broad_staging_allowed(cwd: Path) -> bool:
-    """Explicit config opt-out, including for a repo not created on disk yet."""
-    import subprocess
-
-    try:
-        result = subprocess.run(
-            [
-                "git",
-                f"--git-dir={cwd / '.git'}",
-                "config",
-                "--bool",
-                "safety.allowBroadStaging",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-            env=_query_env(),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0 and result.stdout.strip() == "true"
 
 
 def autostash_enabled(cwd: Path, subcommand: str) -> bool:
@@ -436,6 +375,7 @@ def _git_invocation(
             "--namespace",
             "--config-env",
             "--super-prefix",
+            "--attr-source",
         ):
             value = argv[i + 1] if i + 1 < len(argv) else ""
             if arg == "-C":
@@ -537,7 +477,7 @@ def _whole_tree(
     paths: list[str],
     base: Path | None = None,
     *,
-    conservative_unresolvable: bool = True,
+    unresolvable_is_broad: bool = False,
 ) -> bool:
     """Whether a pathspec covers the whole tree: `.`, `:/`, ..., or (from
     *base*) a path that resolves to the repository root or above it.
@@ -548,7 +488,7 @@ def _whole_tree(
     if any(
         path in _WHOLE_TREE
         or path.startswith(":")
-        or (conservative_unresolvable and _unresolvable(path))
+        or (unresolvable_is_broad and _unresolvable(path))
         or _all_glob(path)
         for path in paths
     ):
@@ -568,11 +508,8 @@ def _whole_tree(
     return False
 
 
-# Rules that apply in every repo (see broad_staging_guarded), not only in
-# shared checkouts.
 _BROAD_STAGING_ADD = "git add -A / -u / . (broad staging)"
 _BROAD_STAGING_COMMIT = "git commit -a (broad staging)"
-_BROAD_STAGING = {_BROAD_STAGING_ADD, _BROAD_STAGING_COMMIT}
 
 
 _AUTOSTASH_CONFIG_RE = re.compile(
@@ -669,6 +606,8 @@ def _classify(
     """``(shared-checkout rule it breaks, whether it writes the stash stack)``."""
     # Git accepts unambiguous prefixes of long options. Only parsed options
     # count: an option's value (`-m '...'`) or a path after `--` doesn't.
+    if sub == "stage":
+        sub = "add"
     if sub in _ARITY and any(
         _is_pathspec_from_file(flag) for flag in _split_args(args, *_ARITY[sub])[0]
     ):
@@ -747,7 +686,7 @@ def _classify(
         update = any("--update".startswith(flag) for flag in longs) or "u" in shorts
         broad_flag = every or "A" in shorts or update
         if (broad_flag and not paths) or _whole_tree(
-            paths, base, conservative_unresolvable=broad_flag
+            paths, base, unresolvable_is_broad=broad_flag
         ):
             return _BROAD_STAGING_ADD, False
         return None, False
@@ -783,15 +722,6 @@ def _shared_reason(rule: str, target: Path) -> str:
     )
 
 
-def _staging_reason(rule: str, target: Path) -> str:
-    return (
-        f"Blocked `{rule}` in {target}: it stages everything in the tree, "
-        "including other sessions' edits, generated files and anything "
-        "secret that isn't ignored. Stage the paths you changed "
-        "(`git add <paths>`, `git commit <paths>`)."
-    )
-
-
 def _stack_reason(target: Path) -> str:
     return (
         f"Blocked `git stash` in a repo with linked worktrees ({target}): all "
@@ -814,97 +744,50 @@ def _unknown_reason(rule: str) -> str:
 
 def _unverified_env_reason(rule: str) -> str:
     return (
-        f"Blocked `{rule}`: GIT_DIR or GIT_WORK_TREE is set by a shell variable, "
-        "wrapper, or a conditional/name-only export, so the guard cannot tell "
-        "which repository it targets (fail closed). Use a literal "
-        "`export GIT_DIR=/path; git ...`, `GIT_DIR=/path git ...`, or "
+        f"Blocked `{rule}`: GIT_DIR or GIT_WORK_TREE is changed by the shell, a "
+        "shell variable or a wrapper, so the guard cannot tell which repository "
+        "it targets (fail closed). Use `GIT_DIR=/path git ...` or "
         "`git --git-dir=/path ...`."
     )
 
 
-def _repo_assignment(word: str) -> tuple[str, str] | None:
-    matched = _ASSIGNMENT_RE.match(word)
-    if matched and matched.group(1) in _REPO_ENV:
-        return matched.group(1), matched.group(2)
-    return None
+def _changes_repo_env(argv: list[str]) -> bool:
+    """True when *argv* may change the repo variables a later git command sees.
 
-
-def _touches_repo_env(argv: list[str]) -> bool:
-    for word in argv[1:]:
-        if word.startswith("-"):
-            continue
-        if _repo_assignment(word) or word in _REPO_ENV:
-            return True
-        if _ASSIGNMENT_RE.match(word):
-            continue
-        if _unresolvable(word):
-            return True
-    return False
-
-
-def _unsupported_export_option(argv: list[str]) -> bool:
-    """True for ``export``/``unset`` options other than the variable forms.
-
-    ``export -f`` / ``unset -f`` act on functions, not variables, and ``-p`` /
-    ``unset -n`` change what the operands mean. Only ``export [-n]`` and
-    ``unset [-v]`` are modelled; every other form is unverifiable.
+    Any mention of them counts. So does an operand whose name is only known at
+    run time (``export "$X"``).
     """
-    allowed = "v" if argv[0] == "unset" else "n"
-    for word in argv[1:]:
-        if word == "--" or not word.startswith("-") or word == "-":
-            break
-        if set(word[1:]) - set(allowed):
-            return True
-    return False
+    head = argv[0]
+    if head not in _DECLARATIONS and head not in ("source", "."):
+        return False
+    return any(
+        _REPO_ENV_RE.search(word)
+        or (
+            head in _DECLARATIONS
+            and _unresolvable(word)
+            and not _ASSIGNMENT_RE.match(word)
+        )
+        for word in argv[1:]
+    )
 
 
-def _export_repo_unverifiable(argv: list[str]) -> bool:
-    """True when export/unset of a repo var cannot be applied without a shell model.
-
-    Name-only ``export GIT_DIR`` would need prior shell assignments.
-    Unresolvable values (``$VAR``, backticks) cannot be followed.
-    ``export "$X"`` / ``unset "$X"`` could name GIT_DIR.
-    """
-    remove = argv[0] == "unset" or "-n" in argv[1:]
-    if _unsupported_export_option(argv):
-        return True
-    for word in argv[1:]:
-        if word.startswith("-"):
-            continue
-        assignment = _ASSIGNMENT_RE.match(word)
-        if assignment:
-            name, value = assignment.group(1), assignment.group(2)
-            if name in _REPO_ENV and _unresolvable(value):
-                return True
-            continue
-        if _unresolvable(word):
-            return True
-        if word in _REPO_ENV and not remove:
-            return True
-    return False
+def _sets_allexport(argv: list[str]) -> bool:
+    """``set -a`` / ``set -o allexport``: later assignments reach git."""
+    return argv[0] == "set" and (
+        "allexport" in argv or any(a.startswith("-") and "a" in a[1:] for a in argv[1:])
+    )
 
 
-def _apply_repo_export(argv: list[str], state: dict[str, str]) -> None:
-    """Apply an unconditional literal ``export``/``unset`` of repo env vars."""
-    remove = argv[0] == "unset" or "-n" in argv[1:]
-    for word in argv[1:]:
-        if word.startswith("-"):
-            continue
-        assigned = _repo_assignment(word)
-        if assigned:
-            name, value = assigned
-            if remove:
-                state.pop(name, None)
-            else:
-                state[name] = value
-        elif word in _REPO_ENV and remove:
-            state.pop(word, None)
-
-
+# Two patterns, not ``git.*verb``: that backtracks quadratically on long input.
+_GIT_WORD = re.compile(r"\bgit\b")
 _DESTRUCTIVE_WORDS = re.compile(
-    r"\bgit\b.*\b(stash|reset|clean|checkout|switch|restore|add|commit|pull|rebase|merge)\b",
-    re.DOTALL,
+    r"\b(stash|reset|clean|checkout|switch|restore|add|stage|commit|pull|rebase|merge)\b"
 )
+
+
+def _may_be_destructive(command: str) -> bool:
+    git = _GIT_WORD.search(command)
+    return git is not None and _DESTRUCTIVE_WORDS.search(command, git.end()) is not None
 
 
 def detect(
@@ -915,8 +798,6 @@ def detect(
     shared_checkout: Callable[[Path], bool] = is_shared_checkout,
     stash_stack_shared: Callable[[Path], bool] = shares_stash_stack,
     autostash: Callable[[Path, str], bool] = autostash_enabled,
-    broad_staging: Callable[[Path], bool] = broad_staging_guarded,
-    allow_broad_staging: Callable[[Path], bool] = broad_staging_allowed,
 ) -> tuple[str, str] | None:
     """Return ``(rule id, reason)`` if *command* (run in *cwd*) must be denied.
 
@@ -926,7 +807,7 @@ def detect(
     if tokens is None:
         # Only where the guard applies: unmarked repos keep their contract.
         guarded = shared_checkout(cwd) or stash_stack_shared(cwd)
-        if guarded and _DESTRUCTIVE_WORDS.search(command):
+        if guarded and _may_be_destructive(command):
             return UNPARSED, (
                 "Blocked: the command could not be tokenized (unbalanced "
                 "quotes?), so the guard cannot check its git invocations."
@@ -936,24 +817,17 @@ def detect(
     # Directories to fall back to if a `cd X && ...` chain is broken by a
     # later `;`, `||`, `|` or `&` (the rest then runs where the cd failed).
     fallback: list[Path] = []
-    # Subshell snapshots: directory stack, repo env, unverifiable, block depth.
-    scopes: list[
-        tuple[list[Path], list[Path], dict[str, str], bool, int, list[list[Path]]]
-    ] = []
+    # Subshell snapshots: directory stack, unverifiable, allexport, block depth.
+    scopes: list[tuple[list[Path], list[Path], bool, bool, int, list[list[Path]]]] = []
     env_state = {k: v for k, v in (env or {}).items() if k in _REPO_ENV}
-    # Conditional / name-only / unresolvable repo-env changes are not modelled.
+    # Shell changes to the repo env are not modelled, only noticed.
     unverifiable = False
+    allexport = False
     previous = ""  # separator before the current command
     dir_stack: list[list[Path]] = []  # pushd/popd
     # Every known directory the command passes through: an unresolvable
     # path reached from any of them may be inside it.
     seen: set[Path] = {cwd}
-    # Repos created by `git init` earlier in this command (only when the init
-    # ran in a single known directory): their initial import may stage broadly.
-    fresh: set[Path] = set()
-    # Repos created and then potentially committed earlier in this string do
-    # not exist on disk yet, so the real broad-staging predicate cannot see them.
-    committed: set[Path] = set()
     # Count compound statements, not their ``then``/``do`` bodies: an ``elif``
     # has another ``then`` but still only one matching ``fi``.
     block_depth = 0
@@ -962,7 +836,7 @@ def detect(
         # candidates and then claim a destructive command has a known target.
         # Collapse to uncertainty for read-only commands; fail closed otherwise.
         if len(dirs) > 32 or len(fallback) > 32:
-            if _DESTRUCTIVE_WORDS.search(command):
+            if _may_be_destructive(command):
                 return UNPARSED, (
                     "Blocked: too many possible working directories to verify "
                     "the git targets. Split the command into smaller steps."
@@ -973,8 +847,8 @@ def detect(
                 (
                     list(dirs),
                     list(fallback),
-                    dict(env_state),
                     unverifiable,
+                    allexport,
                     block_depth,
                     list(dir_stack),
                 )
@@ -982,7 +856,7 @@ def detect(
             continue
         if kind == ")":
             if scopes:
-                dirs, fallback, env_state, unverifiable, block_depth, dir_stack = (
+                dirs, fallback, unverifiable, allexport, block_depth, dir_stack = (
                     scopes.pop()
                 )
             previous = separator
@@ -1006,7 +880,6 @@ def detect(
         )
         skipped_cd = previous == "||" or block_depth > 0
         in_pipeline = previous == "|" or separator == "|"
-        backgrounded = separator == "&"
         previous = separator
         privilege_wrapper = any(
             os.path.basename(word) in ("sudo", "doas") for word in argv
@@ -1028,26 +901,16 @@ def detect(
             k in _REPO_ENV and _unresolvable(v) for k, v in prefix_env.items()
         ):
             unverifiable = True
-        if argv and argv[0] in ("export", "unset") and _touches_repo_env(argv):
-            if (
-                conditional
-                or in_pipeline
-                or backgrounded
-                or _export_repo_unverifiable(argv)
-            ):
-                unverifiable = True
-            else:
-                _apply_repo_export(argv, env_state)
-            argv = []
-        elif not argv:
-            # Bare `GIT_DIR=x;` is a shell assignment. Unexported, git does not
-            # see it (`GIT_DIR=x git ...` is a prefix in prefix_env). Once the
-            # name is already exported, bash updates it; `env GIT_DIR=x;` does
-            # not. Do not model that split: fail closed.
-            if any(name in _REPO_ENV and name in env_state for name in prefix_env):
-                unverifiable = True
-            # No `continue`: the separator below must still restore the
-            # directory a failed `cd X && NAME=v;` leaves the shell in.
+        if argv:
+            unverifiable = unverifiable or _changes_repo_env(argv)
+            allexport = allexport or _sets_allexport(argv)
+        elif any(
+            name in _REPO_ENV and (name in env_state or allexport)
+            for name in prefix_env
+        ):
+            # Bare `GIT_DIR=x;` reaches git only if the name is exported. Then
+            # bash updates it, which this guard does not model: fail closed.
+            unverifiable = True
         if argv:
             word = argv[0]
             if word == "pushd":
@@ -1087,36 +950,6 @@ def detect(
                 targets, sub, args, configs = _git_invocation(
                     argv, here, {**inherited, **prefix_env}, seen
                 )
-                base = next((t for t in targets if t != UNKNOWN_DIR), None)
-                if sub == "init" and len(targets) == 1 and base is not None:
-                    init_longs, init_dirs, init_shorts = _split_args(
-                        args,
-                        "b",
-                        (
-                            "--initial-branch",
-                            "--template",
-                            "--separate-git-dir",
-                            "--object-format",
-                            "--ref-format",
-                        ),
-                    )
-                    created = _resolve(init_dirs[0], base) if init_dirs else base
-                    # Re-running init in an existing repo is a harmless no-op,
-                    # so only a directory without a `.git` yet becomes fresh.
-                    # An existing directory inside a guarded repo doesn't
-                    # either: the init may never run (`git rev-parse ||
-                    # git init`), and then the add goes to the outer repo.
-                    if (
-                        created != UNKNOWN_DIR
-                        and "--help" not in init_longs
-                        and "h" not in init_shorts
-                        and not os.path.lexists(created / ".git")
-                        and not (
-                            created.is_dir()
-                            and (shared_checkout(created) or broad_staging(created))
-                        )
-                    ):
-                        fresh.add(created)
                 # A failed cd can leave several possible repositories. A
                 # relative path may cover the whole tree in any one of them.
                 classifications = [
@@ -1125,17 +958,6 @@ def detect(
                 ]
                 rule = next((r for r, _ in classifications if r), None)
                 stack_write = any(writes for _, writes in classifications)
-                if (
-                    rule in _BROAD_STAGING
-                    and targets
-                    and set(targets) <= fresh - committed
-                ):
-                    rule = None
-                if (
-                    sub == "commit"
-                    and "--dry-run" not in _split_args(args, *_ARITY["commit"])[0]
-                ):
-                    committed.update(set(targets) & fresh)
                 if (
                     rule is None
                     and sub in ("pull", "rebase", "merge")
@@ -1167,15 +989,12 @@ def detect(
                     name = rule or "git stash"
                     if unverifiable:
                         return UNPARSED, _unverified_env_reason(name)
-                    staging = rule in _BROAD_STAGING
                     if UNKNOWN_DIR in targets:
                         # Fail closed where the guard applies (from any
                         # directory it was reached from); an unmarked repo
                         # keeps its contract (`cd "$X"` idioms work).
                         if any(
-                            shared_checkout(d)
-                            or stash_stack_shared(d)
-                            or (staging and broad_staging(d))
+                            shared_checkout(d) or stash_stack_shared(d)
                             for d in sorted(seen)
                         ):
                             return UNPARSED, _unknown_reason(name)
@@ -1184,14 +1003,6 @@ def detect(
                         for target in targets:
                             if shared_checkout(target):
                                 return SHARED_CHECKOUT, _shared_reason(rule, target)
-                            if staging and (
-                                (
-                                    target in committed
-                                    and not allow_broad_staging(target)
-                                )
-                                or broad_staging(target)
-                            ):
-                                return BROAD_STAGING, _staging_reason(rule, target)
                     if stack_write:
                         for target in targets:
                             if stash_stack_shared(target):
