@@ -108,7 +108,6 @@ def test_answer_after_the_pushback_ends_the_run(run):
             ("user", "<system>No tool call detected in last message.</system>"),
             *END,
         ],
-        [*WORKED, ("assistant", '@complete(call_2): {"result": "1540.37"}'), END[1]],
     ],
 )
 def test_no_pushback_when_the_user_has_the_answer(run, turns):
@@ -128,6 +127,13 @@ def test_announcing_work_is_not_an_answer(run, first):
     end = ("assistant", f"<think>All done, 1540.37.</think>\n{COMPLETE}")
     _, ended = run([ASK, ("assistant", first), WORKED[1], end, END[1]])
     assert not ended
+
+
+def test_a_result_only_a_parent_agent_reads_is_not_an_answer(run):
+    end = ("assistant", '@complete(call_2): {"result": "1540.37"}')
+    manager, ended = run([ASK, *WORKED, end, END[1]])
+    assert not ended
+    assert count_answer_pushbacks(manager.log.messages) == 1
 
 
 def test_interactive_runs_are_not_asked(run):

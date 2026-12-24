@@ -55,9 +55,8 @@ def _has_answer(episode: list[Message]) -> bool:
             continue
         calls = list(ToolUse.iter_from_content(m.content))
         completes = [c for c in calls if c.tool == "complete"]
-        if any((c.kwargs or {}).get("result") for c in completes):
-            return True
         works = len(calls) > len(completes)
+        # A `result` in the call is no answer: only a parent agent reads it.
         if (completes or not works) and _prose(m.content):
             return True
         if works:
