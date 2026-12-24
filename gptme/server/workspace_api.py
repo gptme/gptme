@@ -128,7 +128,16 @@ class WorkspaceFile:
     @property
     def relative_path(self) -> str:
         """Get path relative to workspace."""
-        return str(self.path.relative_to(self.workspace))
+        try:
+            return str(self.path.relative_to(self.workspace))
+        except ValueError:
+            try:
+                resolved_ws = self.workspace.resolve()
+            except (OSError, RuntimeError) as e:
+                raise ValueError(
+                    f"Workspace path cannot be resolved: {self.workspace}"
+                ) from e
+            return str(self.path.relative_to(resolved_ws))
 
     @property
     def mime_type(self) -> str | None:
@@ -140,19 +149,40 @@ class WorkspaceFile:
     @property
     def is_text(self) -> bool:
         """Check if file is a text file."""
+        try:
+            st = self.path.stat()
+        except OSError:
+            return False
+        if not S_ISREG(st.st_mode):
+            return False
         if self.mime_type and (
             self.mime_type.startswith("text/") or self.mime_type == "application/json"
         ):
             return True
 
-        # Check if file is a text file by reading the first few bytes
+        # Check if file is a text file by reading the first few bytes.
+        # Open with O_NONBLOCK and verify fstat(S_ISREG) so a FIFO swapped in
+        # between stat() and open() cannot block the worker.
         try:
-            with open(self.path, "rb") as f:
+            fd = os.open(
+                self.path,
+                os.O_RDONLY | getattr(os, "O_NONBLOCK", 0),
+            )
+        except OSError:
+            return False
+        try:
+            if not S_ISREG(os.fstat(fd).st_mode):
+                return False
+            with os.fdopen(fd, "rb") as f:
+                fd = -1
                 content = f.read(1024)
                 content.decode("utf-8")
             return True
         except (UnicodeDecodeError, OSError):
             return False
+        finally:
+            if fd >= 0:
+                os.close(fd)
 
     def to_dict(self, stat: os.stat_result | None = None) -> FileType:
         """Convert to dictionary representation.
@@ -163,6 +193,10 @@ class WorkspaceFile:
         if stat is None:
             stat = self.path.stat()
         is_dir = S_ISDIR(stat.st_mode)
+        if not is_dir and not S_ISREG(stat.st_mode):
+            raise ValueError(
+                f"Path is neither a regular file nor a directory: {self.path}"
+            )
         return {
             "name": self.path.name,
             "path": self.relative_path,
@@ -455,7 +489,17 @@ def list_directory(
     Returns:
         List of file metadata
     """
-    if not path.is_dir():
+    try:
+        real_workspace = workspace.resolve(strict=True)
+        real_path = path.resolve(strict=True)
+    except (OSError, RuntimeError) as e:
+        raise ValueError(f"Path cannot be resolved: {path} ({e})") from e
+
+    if not real_path.is_relative_to(real_workspace):
+        raise ValueError(
+            f"Path escapes workspace: '{path}' resolves outside '{workspace}'"
+        )
+    if not real_path.is_dir():
         raise ValueError(f"Path is not a directory: {path}")
 
     files = []
@@ -464,11 +508,25 @@ def list_directory(
         if not show_hidden and wfile.is_hidden:
             continue
         try:
-            files.append(wfile.to_dict())
-        except OSError:
-            # Dangling (ENOENT), looping (ELOOP) or unreadable (EACCES) symlinks:
-            # skip the entry instead of failing the whole listing.
+            resolved_item = item.resolve(strict=True)
+        except (OSError, RuntimeError):
+            # Dangling (ENOENT), looping (ELOOP/RuntimeError) or unreadable
+            # (EACCES) symlinks: skip the entry instead of failing the listing.
             continue
+        if not resolved_item.is_relative_to(real_workspace):
+            # Skip symlinks pointing outside the workspace so we do not
+            # disclose existence, size, or mtime of outside targets.
+            continue
+        try:
+            # lstat the already-resolved target so a swap to a symlink after
+            # resolve() yields S_ISLNK and is skipped rather than followed.
+            st = os.lstat(resolved_item)
+        except OSError:
+            continue
+        if not (S_ISDIR(st.st_mode) or S_ISREG(st.st_mode)):
+            # Skip non-regular entries (FIFOs, Unix sockets, device nodes).
+            continue
+        files.append(wfile.to_dict(st))
 
     return sorted(files, key=lambda f: (f["type"] == "file", f["name"].lower()))
 
