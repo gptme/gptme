@@ -253,6 +253,34 @@ def test_print_msg_highlight_preserves_codeblocks(
     assert rendered.get_style_at_offset(console, rendered.plain.index(lang)).underline
 
 
+@pytest.mark.parametrize("oneline", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        r"C:\new\[0]",
+        r"\[0-9] \[A-Z] \\[red] \[",
+        r"keep \[red]tags\[/red] literal",
+        "[bold]literal[/bold]",
+    ],
+)
+def test_print_msg_highlight_preserves_prose(
+    monkeypatch: pytest.MonkeyPatch, text: str, oneline: bool
+) -> None:
+    """Replayed prose must equal the stored text, backslashes included."""
+    from rich.console import Console
+    from rich.text import Text
+
+    from gptme.message import print_msg
+
+    captured = StringIO()
+    console = Console(file=captured, force_terminal=True, no_color=False, width=200)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("gptme.message.console", console)
+
+    print_msg(Message("assistant", f"see {text} here"), oneline=oneline, highlight=True)
+    assert f"see {text} here" in Text.from_ansi(captured.getvalue()).plain
+
+
 def test_format_msgs_strips_think_sig():
     """Test that think-sig comments are stripped but think blocks remain."""
     from gptme.message import Message, format_msgs
