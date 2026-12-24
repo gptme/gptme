@@ -176,6 +176,8 @@ def require_workspace_exists(workspace: Path) -> None:
 
 # Stand-in marking a saved value from_logdir removed (see ChatConfig._preserved).
 _DROPPED = object()
+# Highest accepted value of the sampling settings; the lowest is 0.
+_SAMPLING_MAX = {"temperature": 2.0, "top_p": 1.0}
 # Top-level config.toml sections ChatConfig serializes (and may delete).
 _OWNED_SECTIONS = frozenset({"chat", "env", "mcp"})
 
@@ -382,7 +384,7 @@ class ChatConfig:
 
         # Type-validate numeric fields so wrong-type values raise ValueError here
         # (at the API boundary) instead of silently storing bad types that crash later.
-        for field_name in ("temperature", "top_p"):
+        for field_name in _SAMPLING_MAX:
             val = chat_data.get(field_name)
             # bool is an int subclass, and NaN/inf pass isinstance: both used to
             # save with 200 and only fail later in the provider call.
@@ -399,7 +401,7 @@ class ChatConfig:
                     finite = False
                 if not finite:
                     raise ValueError(f"chat.{field_name} must be finite")
-                upper = 2.0 if field_name == "temperature" else 1.0
+                upper = _SAMPLING_MAX[field_name]
                 if val < 0.0 or val > upper:
                     raise ValueError(
                         f"chat.{field_name} must be in [0.0, {upper}], got {val}"
@@ -644,6 +646,18 @@ class ChatConfig:
                     )
                     chat.pop("tool_format", None)
                     preserved[("chat", "tool_format")] = _DROPPED
+                # The settings used to save any number here. Use the default, so
+                # that the conversation still runs and its settings can be saved.
+                for key, upper in _SAMPLING_MAX.items():
+                    val = chat.get(key)
+                    if type(val) in (int, float) and not 0 <= val <= upper:
+                        logger.warning(
+                            "Saved %s in %s is out of range; using the default",
+                            key,
+                            path,
+                        )
+                        del chat[key]
+                        preserved[("chat", key)] = _DROPPED
             # Not preserved: a later save writes the boolean in effect. Keeping
             # the bad string would also keep it after an explicit ``false``.
             _disable_malformed_mcp_flags(

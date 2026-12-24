@@ -269,12 +269,15 @@ def test_rerun_put_and_patch_invalid_project_toml_return_400(tmp_path, step_clie
         ("top_p", 1.1),
     ],
 )
-def test_chat_config_rejects_out_of_range_sampling_params(
+def test_out_of_range_sampling_params_are_rejected_when_set_but_repaired_when_saved(
     tmp_path, step_client, field: str, bad_value: float
 ):
+    # Setting a bad value through the API is still an error ...
     with pytest.raises(ValueError, match=field):
         ChatConfig.from_dict({"chat": {field: bad_value}})
 
+    # ... but one already saved in a conversation's config.toml no longer blocks
+    # it: the default is used, and the conversation can run and be fixed.
     client, headers, _, make_conv = step_client
     ws = tmp_path / f"ws_{field}_{bad_value}"
     ws.mkdir()
@@ -284,14 +287,22 @@ def test_chat_config_rejects_out_of_range_sampling_params(
         ws,
         config_toml=f'[chat]\nworkspace = "{ws}"\nmodel = "openai/gpt-4o"\n{field} = {bad_value}\n',
     )
-    before = _line_count(logdir)
-    resp = client.post(
-        f"/api/v2/conversations/{conv_id}/step",
-        json={"session_id": sid, "model": "openai/gpt-4o"},
-        headers=headers,
-    )
-    assert resp.status_code == 400
-    assert _line_count(logdir) == before
+    assert getattr(ChatConfig.from_logdir(logdir), field) is None
+
+    def start_worker(**kwargs):
+        # Stand-in for the generation thread: report progress like a real start.
+        SessionManager.add_event(conv_id, {"type": "generation_progress", "token": ""})
+
+    with patch(
+        "gptme.server.api_v2_sessions._start_step_thread", side_effect=start_worker
+    ) as started:
+        resp = client.post(
+            f"/api/v2/conversations/{conv_id}/step",
+            json={"session_id": sid, "model": "openai/gpt-4o"},
+            headers=headers,
+        )
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    started.assert_called_once()
 
 
 def test_step_allows_mcp_and_glob_tool_names_without_false_400(tmp_path, step_client):
