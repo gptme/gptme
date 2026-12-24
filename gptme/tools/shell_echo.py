@@ -77,14 +77,14 @@ class TerminalEcho:
         """Return what to show of ``piece``, a line or a part of one."""
         room = max(MAX_ECHO_LINE_CHARS - state.line, 0)
         already_cut = state.line > MAX_ECHO_LINE_CHARS
-        ended = piece.endswith(("\n", "\r"))
-        state.line = 0 if ended else state.line + len(piece)
-        if len(piece) <= room and not already_cut:
+        body = piece.rstrip("\r\n")
+        end = piece[len(body) :]
+        state.line = 0 if end else state.line + len(body)
+        if already_cut:
+            return end
+        if len(body) <= room:
             return piece
-        shown = ""
-        if not already_cut:
-            shown = piece[:room] + "\033[0m [rest of this long line not shown]"
-        return shown + piece[-1] if ended else shown
+        return body[:room] + "\033[0m [rest of this long line not shown]" + end
 
     def _print(self, text: str, stream: IO[str]) -> None:
         if text:

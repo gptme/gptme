@@ -65,6 +65,17 @@ def test_one_very_long_line_is_cut(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(tty.getvalue()) < MAX_ECHO_LINE_CHARS + 100
 
 
+@pytest.mark.parametrize("end", ["\n", "\r\n"])
+def test_a_line_that_just_fits_is_not_marked(end: str) -> None:
+    text = "x" * MAX_ECHO_LINE_CHARS + end
+    for chunks in ([text], [text[:-1], text[-1]]):
+        tty = Tty()
+        echo = TerminalEcho()
+        for chunk in chunks:
+            echo.write(chunk, tty)
+        assert tty.getvalue() == text
+
+
 def test_output_continues_after_a_long_line(monkeypatch: pytest.MonkeyPatch) -> None:
     tty = _tty(monkeypatch)
     echo = TerminalEcho()
