@@ -13,7 +13,7 @@ from gptme.prompts import (
     prompt_tools,
     prompt_user,
 )
-from gptme.tools import ToolFormat, ToolSpec, clear_tools, init_tools
+from gptme.tools import ToolFormat, ToolSpec, clear_tools, get_tools, init_tools
 
 
 @pytest.mark.parametrize(
@@ -162,6 +162,27 @@ def test_prompt_tools_no_model_includes_examples():
         prompt_tools(tools, "tool", examples=True, model=None)
     ).content
     assert "### Examples" in prompt_no_model
+
+
+def test_prompt_tools_renders_the_same_without_loaded_tools(monkeypatch):
+    """A server request thread builds the prompt with no tools loaded.
+
+    Native examples used to lose their arguments there (`@shell: {}`), and
+    `{% if tools: X %}` sections were kept whether or not X was described.
+    """
+    monkeypatch.setattr("gptme.tools.python.registered_functions", {})
+    clear_tools()
+    tools = init_tools(allowlist=["shell", "save", "patch", "ipython", "vision"])
+    loaded = next(prompt_tools(tools, "tool")).content
+
+    clear_tools()
+    unloaded = next(prompt_tools(tools, "tool")).content
+    assert get_tools() == []
+
+    assert unloaded == loaded
+    assert '"command": "ls"' in unloaded
+    assert "@shell: {}" not in unloaded
+    assert "@save: {}" not in unloaded
 
 
 def test_prompt_tools_reasoning_model_respects_explicit_no_examples():

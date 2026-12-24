@@ -6,6 +6,7 @@ import logging
 import pkgutil
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
@@ -131,6 +132,18 @@ def _get_loaded_tools() -> list[ToolSpec]:
         tools = []
         _loaded_tools_var.set(tools)
     return tools
+
+
+@contextmanager
+def tools_loaded_as(tools: list[ToolSpec]) -> Generator[None, None, None]:
+    """Treat ``tools`` as the loaded tools in this context, without initializing them."""
+    loaded = _loaded_tools_var.set(list(tools))
+    initialized = _tools_initialized_var.set(True)
+    try:
+        yield
+    finally:
+        _tools_initialized_var.reset(initialized)
+        _loaded_tools_var.reset(loaded)
 
 
 def _get_available_tools_cache() -> list[ToolSpec] | None:
