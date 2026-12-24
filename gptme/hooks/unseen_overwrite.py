@@ -5,9 +5,11 @@ A model that wants a scratch file picks an obvious name, such as
 replaced it and the only sign was "(overwritten)" in the result. Cheap models
 then often delete "their" scratch file, and the user's file is gone.
 
-The first ``save`` over an existing file that nothing in the conversation has
-mentioned is refused. The refusal names the file, so a second ``save`` goes
-through: this costs one step and never blocks a deliberate overwrite.
+The first ``save`` over an existing file that neither the user nor a tool result
+has mentioned is refused. The model's own words don't count: "I'll write a quick
+test_pages.py" doesn't show that it knows the file is there. The refusal names
+the file, so a second ``save`` goes through: this costs one step and never blocks
+a deliberate overwrite.
 """
 
 import logging
@@ -55,10 +57,7 @@ def unseen_overwrite_hook(
     if tool_use is None or tool_use.tool != "save" or data.log is None:
         return
 
-    messages = list(data.log)
-    # The reply that makes this call names the file itself.
-    while messages and messages[-1].role == "assistant":
-        messages.pop()
+    messages = [msg for msg in data.log if msg.role != "assistant"]
     if not messages:
         return
 

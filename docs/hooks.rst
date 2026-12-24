@@ -384,9 +384,9 @@ scope-escape, write-storm and novel-host blocks reach every tool, including
 block budget counts them through the ``Tool execution denied:`` wrapper.
 
 The ``unseen_overwrite`` hook (priority 100) refuses the first ``save`` over an
-existing file that the conversation has not mentioned, so that a scratch file
-cannot replace a file the model does not know about. A second ``save`` goes
-through. ``disable_hook("unseen_overwrite")`` turns it off.
+existing file that neither the user nor a tool result has mentioned, so that a
+scratch file cannot replace a file the model does not know about. A second
+``save`` goes through. ``disable_hook("unseen_overwrite")`` turns it off.
 
 .. _guardrails-hook:
 

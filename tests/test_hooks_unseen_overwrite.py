@@ -50,6 +50,19 @@ def test_known_file_can_be_replaced(existing, earlier):
     assert denials([earlier, Message("user", "go on"), CALL]) == []
 
 
+def test_the_models_own_words_are_not_a_mention(existing):
+    plan = Message("assistant", "I'll check it with a quick test_pages.py")
+    result = Message("system", "Ran command: `ls docs`\nindex.md")
+    assert denials([Message("user", "fix pages.py"), plan, result, CALL])
+
+
+def test_save_after_another_tool_in_the_same_reply(existing):
+    """The server appends the first tool's result before it runs the next one."""
+    reply = Message("assistant", f"```shell\nls docs\n```\n{CALL.content}")
+    result = Message("system", "Ran command: `ls docs`\nindex.md")
+    assert denials([Message("user", "fix pages.py"), reply, result])
+
+
 def test_part_of_another_name_is_not_a_mention(existing):
     text = "see my_test_pages.py and test_pages.python"
     assert denials([Message("user", text), CALL])
@@ -78,13 +91,21 @@ def test_without_a_conversation_nothing_is_refused(existing):
     assert not data.denied
 
 
-def test_refused_call_does_not_touch_the_file(existing):
-    """Through ToolUse.execute, with the hook as registered by default."""
-    from gptme.hooks import init_hooks
-    from gptme.tools import init_tools
+@pytest.fixture
+def only_this_hook():
+    from gptme.hooks import clear_hooks, init_hooks
+    from gptme.tools import clear_tools, init_tools
 
+    clear_hooks()
     init_tools(["save"])
-    init_hooks()
+    init_hooks(allowlist=["unseen_overwrite"])
+    yield
+    clear_hooks()
+    clear_tools()
+
+
+def test_refused_call_does_not_touch_the_file(existing, only_this_hook):
+    """Through ToolUse.execute, with the hook registered by name."""
     log = Log([Message("user", "fix pages.py"), CALL])
     results = list(ToolUse("save", ["test_pages.py"], "new").execute(log))
     assert "already exists" in results[-1].content
