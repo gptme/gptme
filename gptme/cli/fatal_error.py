@@ -39,17 +39,18 @@ def _refuse_unreachable_cwd() -> None:
 
 
 class ReportUnreachableCwd(click.Command):
-    """Refuse to start in a cwd under a non-searchable parent.
+    """Refuse to run a command in a cwd under a non-searchable parent.
 
     Every absolute-path probe there fails, and gptme makes hundreds. Python
     3.14+ ``Path.exists()`` and ``os.path.exists`` report the failure as a
-    missing file rather than raising, so checking once before option parsing
-    (which probes ``--workspace``) is the only reliable place.
+    missing file rather than raising, so check once before the command runs.
+    ``--help``, completion and ``--version`` never touch the cwd and still work.
     """
 
-    def make_context(self, *args: Any, **kwargs: Any) -> click.Context:
-        _refuse_unreachable_cwd()
-        return super().make_context(*args, **kwargs)
+    def invoke(self, ctx: click.Context) -> Any:
+        if not (ctx.params.get("version") or ctx.params.get("version_json")):
+            _refuse_unreachable_cwd()
+        return super().invoke(ctx)
 
 
 def _is_conversation_lock_error(e: BaseException) -> bool:

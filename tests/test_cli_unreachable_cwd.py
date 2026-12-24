@@ -51,20 +51,36 @@ def test_main_command_reports_unreachable_cwd(locked_cwd: Path):
     assert not isinstance(result.exception, PermissionError)
 
 
-def test_workspace_option_reports_unreachable_cwd(locked_cwd: Path):
-    """--workspace converts the path before invoke(); that must be covered too.
+def test_workspace_option_fails_without_traceback(locked_cwd: Path):
+    """--workspace is checked while parsing, before the cwd check runs.
 
-    Uses the absolute path a real caller passes (``gptme --workspace "$PWD"``),
-    which is probed with Path.exists() during option parsing.
+    Uses the absolute path a real caller passes (``gptme --workspace "$PWD"``).
+    It cannot be stat'ed, so option parsing rejects it as a usage error.
     """
     from gptme.cli.main import main
 
     result = CliRunner().invoke(
         main, ["-n", "--non-interactive", "--workspace", str(locked_cwd), "hi"]
     )
-    assert result.exit_code == 1, result.output
-    assert "Cannot access the current directory" in result.output
+    assert result.exit_code == 2, result.output
     assert not isinstance(result.exception, PermissionError)
+
+
+@pytest.mark.parametrize("args", [["--version"], ["--version-json"], ["--help"]])
+def test_cwd_free_options_still_work(locked_cwd: Path, args: list[str]):
+    """Options that never touch the cwd work there, as they do on master."""
+    from gptme.cli.main import main
+
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    assert "Cannot access the current directory" not in result.output
+
+
+def test_util_help_still_works(locked_cwd: Path):
+    from gptme.cli.util import main
+
+    result = CliRunner().invoke(main, ["--help"])
+    assert result.exit_code == 0, result.output
 
 
 def test_deleted_cwd_is_not_reported_as_unreachable(
