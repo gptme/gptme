@@ -38,6 +38,7 @@ from ..tools.mcp_adapter import create_mcp_tools
 from ..util.auto_naming import generate_conversation_id
 from ..util.context import md_codeblock
 from ..util.install import get_extras_install_command
+from . import reopen
 from .adapter import (
     acp_content_to_gptme_message,
     gptme_message_to_acp_content,
@@ -420,6 +421,10 @@ class GptmeAgent:
         # Do not reload another LogManager/session until both owners finish.
         self._draining_sessions: set[str] = set()
         self._closing_sessions: set[str] = set()
+        # The client's MCP servers per session, and what stopped sessions need
+        # to continue with the next prompt (see reopen.py).
+        self._session_mcp_servers: dict[str, list[Any] | None] = {}
+        self._stopped_sessions: dict[str, reopen.StoppedSession] = {}
 
     def _session_is_finishing(self, session_id: str) -> bool:
         """Whether a cancelled conversation still has a writer or cleanup owner."""
@@ -1079,6 +1084,12 @@ class GptmeAgent:
                 "Install with: " + get_extras_install_command("acp")
             )
 
+        if cwd and not os.path.isdir(cwd):
+            # Tools would silently run in the folder the agent was started in.
+            from acp import RequestError
+
+            raise RequestError(-32602, f"The folder {cwd} does not exist")
+
         # Re-set ContextVars that may be missing in this task's context.
         # ACP framework may dispatch each RPC method in a separate asyncio task,
         # so ContextVars set during initialize() aren't visible here.
@@ -1099,6 +1110,7 @@ class GptmeAgent:
         logdir = logs_dir / session_id
         self._session_tools[session_id] = requested_session_tools
         self._session_mcp_clients[session_id] = session_clients
+        self._session_mcp_servers[session_id] = mcp_servers
         self._session_models[session_id] = session_model
 
         # Apply session model to context for this task
@@ -1473,6 +1485,12 @@ class GptmeAgent:
                 )
             # Clear the error so the user can retry after fixing their config
             self._init_error = None
+            _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
+            return _PromptResponse(stop_reason="cancelled")
+
+        if session_id in self._stopped_sessions and not await reopen.reopen(
+            self, session_id
+        ):
             _PromptResponse = _check_acp_import(PromptResponse, "PromptResponse")
             return _PromptResponse(stop_reason="cancelled")
 
@@ -2210,34 +2228,43 @@ class GptmeAgent:
         async with lock:
             if session_id in self._active_turns or session_id in self._active_commands:
                 return None
-            already_loaded = self._registry.get(session_id) is not None
-            try:
-                return await self._load_session(session_id, cwd, mcp_servers)
-            except (Exception, asyncio.CancelledError):
-                # A failed disk restore never opened a usable session. Roll
-                # back its state and clients, but preserve an existing session
-                # when only its replay failed so the client can retry it.
-                if not already_loaded:
-                    self._closing_sessions.add(session_id)
-                raise
-            finally:
-                # cancel() must not wait for an executor still connecting a
-                # server. This load keeps ownership and closes late clients.
-                if session_id in self._closing_sessions:
-                    clients = list(
-                        self._session_mcp_clients.get(session_id, {}).values()
-                    )
-                    try:
-                        await self._close_mcp_clients(clients)
-                    finally:
-                        self._cleanup_session(session_id)
-                        self._closing_sessions.discard(session_id)
+            return await self._load_locked(session_id, cwd, mcp_servers)
+
+    async def _load_locked(
+        self,
+        session_id: str,
+        cwd: str | None,
+        mcp_servers: list[Any] | None,
+        replay: bool = True,
+    ) -> Any:
+        """Run _load_session() and clean up after a failure. Needs the load lock."""
+        already_loaded = self._registry.get(session_id) is not None
+        try:
+            return await self._load_session(session_id, cwd, mcp_servers, replay)
+        except (Exception, asyncio.CancelledError):
+            # A failed disk restore never opened a usable session. Roll
+            # back its state and clients, but preserve an existing session
+            # when only its replay failed so the client can retry it.
+            if not already_loaded:
+                self._closing_sessions.add(session_id)
+            raise
+        finally:
+            # cancel() must not wait for an executor still connecting a
+            # server. This load keeps ownership and closes late clients.
+            if session_id in self._closing_sessions:
+                clients = list(self._session_mcp_clients.get(session_id, {}).values())
+                try:
+                    await self._close_mcp_clients(clients)
+                finally:
+                    self._cleanup_session(session_id)
+                    self._closing_sessions.discard(session_id)
 
     async def _load_session(
         self,
         session_id: str,
         cwd: str | None,
         mcp_servers: list[Any] | None,
+        replay: bool = True,
     ) -> Any:
         """Restore and replay a session while holding its load lock."""
         if self._session_is_finishing(session_id):
@@ -2317,9 +2344,13 @@ class GptmeAgent:
         self._registry.create(
             session_id, log=log, cwd=str(Path(cwd).resolve()) if cwd else None
         )
+        self._session_mcp_servers[session_id] = mcp_servers
+        self._stopped_sessions.pop(session_id, None)
         logger.info(
             f"load_session: restored {session_id[:16]} ({len(log.log)} messages)"
         )
+        if not replay:  # the client still shows the conversation
+            return None
         await self._replay_history(session_id, log)
         if session_id in self._closing_sessions:
             return None
@@ -2418,6 +2449,7 @@ class GptmeAgent:
         self._last_chunk_role.pop(session_id, None)
         self._session_tools.pop(session_id, None)
         self._session_tool_prompts.pop(session_id, None)
+        self._session_mcp_servers.pop(session_id, None)
         clients = list(self._session_mcp_clients.pop(session_id, {}).values())
         self._session_modes.pop(session_id, None)
         self._tool_calls.pop(session_id, None)
@@ -2457,10 +2489,13 @@ class GptmeAgent:
     ) -> None:
         """Cancel an ongoing operation and clean up session state.
 
+        The next prompt opens the conversation again (see reopen.py).
+
         Args:
             session_id: Session to cancel
         """
         logger.info("Cancelling session %s", session_id)
+        reopen.remember(self, session_id)
         if session_id in self._closing_sessions:
             return
         self._closing_sessions.add(session_id)

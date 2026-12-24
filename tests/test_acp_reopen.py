@@ -1,0 +1,180 @@
+"""The conversation goes on after the client stopped a turn (gptme/acp/reopen.py)."""
+
+import asyncio
+import importlib
+import threading
+import time
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+pytest.importorskip("acp")
+
+from gptme.acp.agent import GptmeAgent
+from gptme.message import Message
+
+
+@pytest.fixture
+def agent(tmp_path, monkeypatch):
+    (tmp_path / "logs").mkdir()
+    monkeypatch.setattr("gptme.acp.agent.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("gptme.acp.agent._CANCEL_GRACE_S", 0.2)
+    agent = GptmeAgent()
+    agent._conn = MagicMock()
+    agent._conn.session_update = AsyncMock()
+    agent._model = "local/test"
+    agent._tools = []
+    return agent
+
+
+@pytest.fixture
+def chat(monkeypatch):
+    """Answer each prompt; "slow" blocks until `release` is set."""
+    seen: list[list[str]] = []
+    release = threading.Event()
+
+    def step(log, on_token=None, **kwargs):
+        seen.append([m.content for m in log if m.role == "user"])
+        if seen[-1][-1] == "slow":
+            release.wait(10)
+        return iter([Message("assistant", "answer")])
+
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", step)
+    return MagicMock(seen=seen, release=release)
+
+
+def _prompt(agent, sid, text):
+    return agent.prompt(prompt=[{"type": "text", "text": text}], session_id=sid)
+
+
+async def _stop_while_slow(agent, chat, sid):
+    task = asyncio.create_task(_prompt(agent, sid, "slow"))
+    while not chat.seen or chat.seen[-1][-1] != "slow":
+        assert not task.done()
+        await asyncio.sleep(0.01)
+    await agent.cancel(session_id=sid)
+    return (await asyncio.wait_for(task, 5)).stop_reason
+
+
+def _sent(agent) -> str:
+    updates = [c.kwargs["update"] for c in agent._conn.session_update.call_args_list]
+    return "\n".join(
+        getattr(getattr(u, "content", None), "text", "") or "" for u in updates
+    )
+
+
+def test_next_prompt_after_stop_continues(agent, chat, tmp_path):
+    async def scenario():
+        sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+        await agent.set_session_mode(mode_id="auto", session_id=sid)
+        agent._permission_policies[sid] = {"execute": "allow"}
+        agent._session_models[sid] = "local/other"
+        assert (await _prompt(agent, sid, "first")).stop_reason == "end_turn"
+        assert await _stop_while_slow(agent, chat, sid) == "cancelled"
+        chat.release.set()
+        agent._conn.session_update.reset_mock()
+        result = await asyncio.wait_for(_prompt(agent, sid, "next"), 5)
+        return sid, result
+
+    sid, result = asyncio.run(scenario())
+    assert result.stop_reason == "end_turn"
+    assert chat.seen[-1] == ["first", "slow", "next"]
+    assert agent._registry.get(sid).cwd == str(tmp_path)
+    assert agent._session_modes[sid] == "auto"
+    assert agent._permission_policies[sid] == {"execute": "allow"}
+    assert agent._session_models[sid] == "local/other"
+    # The client still shows the thread: nothing is sent to it again.
+    assert "first" not in _sent(agent)
+    assert not agent._stopped_sessions
+
+
+def test_stop_that_arrives_after_the_turn(agent, chat, tmp_path):
+    async def scenario():
+        sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+        await _prompt(agent, sid, "first")
+        await agent.cancel(session_id=sid)
+        await agent.cancel(session_id=sid)
+        return await _prompt(agent, sid, "next")
+
+    assert asyncio.run(scenario()).stop_reason == "end_turn"
+    assert chat.seen[-1] == ["first", "next"]
+
+
+def test_mcp_servers_are_connected_again(agent, chat, tmp_path, monkeypatch):
+    connected = []
+
+    async def create(servers):
+        connected.append(servers)
+        return [], {"notes": MagicMock()}
+
+    monkeypatch.setattr(agent, "_create_session_mcp_tools", create)
+    servers = [MagicMock()]
+
+    async def scenario():
+        new = await agent.new_session(cwd=str(tmp_path), mcp_servers=servers)
+        sid = new.session_id
+        await _prompt(agent, sid, "first")
+        await agent.cancel(session_id=sid)
+        await _prompt(agent, sid, "next")
+        return sid
+
+    sid = asyncio.run(scenario())
+    assert connected == [servers, servers]
+    assert "notes" in agent._session_mcp_clients[sid]
+
+
+def test_waits_for_the_stopped_command(agent, chat, tmp_path, monkeypatch):
+    monkeypatch.setattr("gptme.acp.reopen._TELL_AFTER_S", 0.1)
+
+    async def scenario():
+        sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+        await _stop_while_slow(agent, chat, sid)
+        waiting = asyncio.create_task(_prompt(agent, sid, "next"))
+        await asyncio.sleep(0.3)
+        assert not waiting.done()
+        assert "Waiting for the stopped command" in _sent(agent)
+        chat.release.set()
+        return await asyncio.wait_for(waiting, 5)
+
+    assert asyncio.run(scenario()).stop_reason == "end_turn"
+    assert chat.seen[-1] == ["slow", "next"]
+
+
+def test_stop_also_ends_the_wait(agent, chat, tmp_path):
+    async def scenario():
+        sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+        await _stop_while_slow(agent, chat, sid)
+        waiting = asyncio.create_task(_prompt(agent, sid, "next"))
+        await asyncio.sleep(0.1)
+        await agent.cancel(session_id=sid)
+        started = time.monotonic()
+        chat.release.set()
+        stopped = await asyncio.wait_for(waiting, 5)
+        assert time.monotonic() - started < 3
+        return stopped, await asyncio.wait_for(_prompt(agent, sid, "last"), 5)
+
+    stopped, last = asyncio.run(scenario())
+    assert stopped.stop_reason == "cancelled"
+    assert last.stop_reason == "end_turn"
+    assert chat.seen[-1] == ["slow", "last"]
+
+
+def test_says_why_it_cannot_continue(agent, chat, tmp_path):
+    async def scenario():
+        sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+        await _prompt(agent, sid, "first")
+        await agent.cancel(session_id=sid)
+        (tmp_path / "logs" / sid / "conversation.jsonl").unlink()
+        return await _prompt(agent, sid, "next")
+
+    assert asyncio.run(scenario()).stop_reason == "cancelled"
+    assert "could not be continued" in _sent(agent)
+
+
+def test_new_session_in_a_missing_folder(agent, tmp_path):
+    from acp import RequestError
+
+    missing = Path(tmp_path) / "gone"
+    with pytest.raises(RequestError, match="does not exist"):
+        asyncio.run(agent.new_session(cwd=str(missing), mcp_servers=[]))
