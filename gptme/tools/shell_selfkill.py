@@ -547,7 +547,7 @@ def _kill_parsers(
     ``FOO=1 time`` run GNU time), ``sudo -i``/``-s`` run a shell whose builtin
     takes over, and a ``command`` reached through an exec is the
     ``/usr/bin/command`` shell script. A spelling that is not a path
-    (``k?ll``, ``${X}kill``, ``\kill``) may resolve to a bare ``kill``, so it
+    (``k?ll``, ``${X}kill``, ``\\kill``) may resolve to a bare ``kill``, so it
     keeps whatever the wrappers allow and adds the binary. The caller refuses if
     either reading hits gptme.
     """

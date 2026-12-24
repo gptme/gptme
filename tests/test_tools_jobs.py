@@ -405,6 +405,8 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         # (greptile on gptme/gptme#6899).
         "/bin/kill -q 0 2",
         "/bin/kill --queue 0 2",
+        "env kill --queue 0 2",
+        "time kill --queue 0 2",
         "/bin/kill -q 0 2 4242",
         # A spelling that resolves to a bare `kill` can be the builtin, so it is
         # read with both parsers: bash stops at `-9` and signals PID 2
@@ -415,6 +417,7 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         # gptme/gptme#6899).
         "${X:+/bin/}kill -9 --signal 2",
         "${X-/bin/}kill -9 -q 2",
+        "$(:||echo /)kill -9 --signal 2",
         # An unresolved value slot may split into more words, so the literal
         # options behind it cannot be skipped as values (bob-ai-review and
         # greptile on gptme/gptme#6899).
