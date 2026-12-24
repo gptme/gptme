@@ -738,7 +738,11 @@ def _setup_openai_subscription() -> tuple[str, str]:
         "[dim]This uses your existing Plus/Pro subscription; no API key is needed.[/dim]\n"
     )
     # Same flow as `gptme-auth openai-subscription`: device code login over SSH.
-    openai_subscription_login()
+    try:
+        openai_subscription_login()
+    except SystemExit as e:
+        # The command exits after printing the reason; setup goes on.
+        raise RuntimeError("ChatGPT sign-in did not finish") from e
     provider = "openai-subscription"
     model = f"{provider}/{get_recommended_model('openai-subscription')}"
     set_config_value("models.default", model)

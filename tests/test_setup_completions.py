@@ -100,6 +100,21 @@ def test_setup_openai_subscription_uses_device_login_over_ssh(monkeypatch):
     browser_login.assert_not_called()
 
 
+def test_setup_openai_subscription_survives_a_failed_device_login(monkeypatch):
+    """The command exits on an expired code; setup must report it and go on."""
+
+    def expired(no_browser):
+        raise SystemExit(1)
+
+    monkeypatch.setattr("gptme.cli.auth._is_headless", lambda: True)
+    monkeypatch.setattr("gptme.cli.auth._openai_subscription_device_login", expired)
+    save = MagicMock()
+    monkeypatch.setattr("gptme.cli.setup.set_config_value", save)
+    with pytest.raises(RuntimeError, match="did not finish"):
+        _setup_openai_subscription()
+    save.assert_not_called()
+
+
 def test_setup_grok_subscription_persists_default_model(monkeypatch):
     authenticate = MagicMock()
     set_value = MagicMock()
