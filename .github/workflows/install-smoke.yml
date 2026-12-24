@@ -1,0 +1,82 @@
+name: Install smoke
+
+# Clean-room check of the install a new user does: the README/website commands
+# on fresh hosted runners, against the latest gptme on PyPI (not this checkout).
+# A red row means a first-try install is broken on that OS for that method.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"  # nightly, 04:17 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/install-smoke.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.method }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        method: [pipx, uv]
+    env:
+      # A first-time user has no provider configured. PYTHONUTF8 is deliberately
+      # not set: a new Windows user does not have UTF-8 mode, and forcing it
+      # would hide the cp1252 crashes this job exists to catch.
+      OPENAI_API_KEY: ""
+      ANTHROPIC_API_KEY: ""
+      OPENROUTER_API_KEY: ""
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # No checkout: the point is the published package, not this tree.
+      - name: Set up uv
+        if: matrix.method == 'uv'
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install (pipx install gptme)
+        if: matrix.method == 'pipx'
+        run: |
+          pipx --version
+          pipx install gptme
+          # Hosted images preset PIPX_BIN_DIR (already on PATH on Linux and
+          # Windows), so the shim does not land in ~/.local/bin there. Put the
+          # directory pipx actually used on PATH, as a native path.
+          echo "$(pipx environment --value PIPX_BIN_DIR)" >> "$GITHUB_PATH"
+
+      - name: Install (uv tool install gptme)
+        if: matrix.method == 'uv'
+        run: |
+          uv --version
+          uv tool install gptme
+          uv tool update-shell || true
+          echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
+
+      - name: gptme on PATH
+        # Gates on every OS, including Windows PR runs: it is the first command
+        # to use the PATH entry the install step wrote, so "command not found"
+        # must not be hidden by the tolerated cp1252 failure below.
+        run: gptme --version
+
+      - name: First run without an API key
+        # Published 0.39.0 crashes `gptme --help` on Windows (cp1252, fixed in
+        # #6933). A PR cannot change what is on PyPI, so report it on PR runs;
+        # the nightly run fails until a release includes the fix.
+        continue-on-error: ${{ github.event_name == 'pull_request' && matrix.os == 'windows-latest' }}
+        run: |
+          set -x
+          gptme --help > /dev/null
+          gptme-util --help > /dev/null
+
+      - name: gptme-doctor (informational)
+        # Without a provider the doctor is expected to report missing keys;
+        # print its output for the record but judge the install by the steps above.
+        continue-on-error: true
+        run: gptme-doctor
