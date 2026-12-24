@@ -16,7 +16,9 @@
         "title": "gptme",
         "width": 800,
         "height": 600,
-        "create": false
+        "create": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ],
     "security": {

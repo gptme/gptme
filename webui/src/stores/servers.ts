@@ -6,6 +6,7 @@ import {
   type ServerRegistry,
 } from '@/types/servers';
 import { isImplicitLocalServer } from '@/utils/localServer';
+import { mountPath } from '@/utils/basePath';
 
 const STORAGE_KEY = 'gptme_servers';
 
@@ -40,10 +41,20 @@ export function getBundledLoopbackOrigin(
     const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
     if (!isLoopback) return null;
     if (DEV_SERVER_PORTS.has(parsed.port)) return null;
+    // Mount point is applied by same-origin discovery, which clears credentials
+    // that belonged to a different server; do not retarget saved entries here.
     return parsed.origin;
   } catch {
     return null;
   }
+}
+
+/** URL of the bundled server on loopback, including the mount point when served
+ * under a sub-path. Use this where the server itself is meant (a fresh install's
+ * Local preset, token-only links): it must hold even if discovery failed. */
+export function getBundledServerUrl(pageOrigin?: string, base?: string): string | null {
+  const origin = getBundledLoopbackOrigin(pageOrigin);
+  return origin && `${origin}${mountPath(base)}`;
 }
 
 /** Point the stock Local 5700 preset at the bundled UI origin when they differ.
@@ -53,12 +64,16 @@ export function getBundledLoopbackOrigin(
  * still be found and updated when the server restarts on a new port. */
 export function retargetPresetLocalToBundledOrigin(
   registry: ServerRegistry,
-  pageOrigin?: string
+  pageOrigin?: string,
+  base?: string
 ): void {
+  // Under a sub-path the saved entry may already be the mounted server; same-origin
+  // discovery owns that case and clears credentials that belonged to another server.
+  if (mountPath(base)) return;
   const origin = getBundledLoopbackOrigin(pageOrigin);
   if (!origin) return;
   const preset = registry.servers.find((s) => {
-    if (!s.isPreset) return false;
+    if (!s.isPreset || isOtherDeployment(s, origin)) return false;
     try {
       const hostname = new URL(s.baseUrl).hostname;
       return ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
@@ -75,13 +90,15 @@ export function retargetPresetLocalToBundledOrigin(
  * or attach a token belonging to one of the configured servers. */
 export async function probeSameOriginServer(
   pageOrigin: string = window.location.origin,
-  fetcher: typeof fetch = fetch
+  fetcher: typeof fetch = fetch,
+  base?: string
 ): Promise<string | null> {
   let origin: string;
   try {
     const parsed = new URL(pageOrigin);
     if (!['http:', 'https:'].includes(parsed.protocol)) return null;
-    origin = parsed.origin;
+    // Served under a sub-path (`/chat/`): the API lives under the same prefix.
+    origin = `${parsed.origin}${mountPath(base)}`;
   } catch {
     return null;
   }
@@ -121,7 +138,7 @@ export function adoptSameOriginServer(
 ): void {
   const explicitDestination = new URLSearchParams(hash).get('baseUrl');
   const preset = registry.servers.find((s) => {
-    if (!s.isPreset) return false;
+    if (!s.isPreset || isOtherDeployment(s, origin)) return false;
     // An explicit link still owns its saved entry and origin-bound credentials.
     // Create a separate serving entry rather than retargeting/removing that one.
     if (explicitDestination && normalizeUrl(s.baseUrl) === normalizeUrl(explicitDestination)) {
@@ -137,6 +154,12 @@ export function adoptSameOriginServer(
     }
   });
   const existing = registry.servers.find((s) => normalizeUrl(s.baseUrl) === normalizeUrl(origin));
+  // Deployments at `/` and under sub-paths of one origin share this registry. A
+  // selected entry for one of them follows whichever one serves the page. Keep the
+  // other entries and their tokens: those servers may still be running.
+  const siblingSelected = registry.servers.some(
+    (s) => s.id === registry.activeServerId && isDeploymentEntry(s, origin)
+  );
   const target = existing ??
     preset ?? {
       id: generateServerId(),
@@ -148,13 +171,14 @@ export function adoptSameOriginServer(
       lastUsedAt: Date.now(),
     };
   if (!existing && !preset) registry.servers.push(target);
-  const wasDefault = registry.activeServerId === preset?.id;
+  const wasDefault = siblingSelected || registry.activeServerId === preset?.id;
   if (normalizeUrl(target.baseUrl) !== normalizeUrl(origin)) {
     target.authToken = null;
     target.useAuthToken = false;
     target.sseToken = null;
   }
   target.baseUrl = origin;
+  target.isPageServer = true;
   if (!existing || target.isPreset) target.name = new URL(origin).host;
   if (!existing) target.isPreset = true;
   if (preset && preset.id !== target.id) {
@@ -261,7 +285,7 @@ export function migrateTauriOriginPreset(registry: ServerRegistry): void {
 }
 
 function migrateFromLegacy(): ServerRegistry {
-  let baseUrl = getBundledLoopbackOrigin() || DEFAULT_SERVER_CONFIG.baseUrl;
+  let baseUrl = getBundledServerUrl() || DEFAULT_SERVER_CONFIG.baseUrl;
   let authToken: string | null = null;
   let useAuthToken = false;
 
@@ -315,6 +339,50 @@ function persistRegistry(registry: ServerRegistry) {
   }
 }
 
+function urlOrigin(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether an entry stands for a gptme deployment on the page's origin, as
+ *  opposed to a server elsewhere or one the user added and never served from. */
+function isDeploymentEntry(server: ServerConfig, pageUrl: string): boolean {
+  return (
+    Boolean(server.isPreset || server.isPageServer) &&
+    urlOrigin(server.baseUrl) === urlOrigin(pageUrl)
+  );
+}
+
+/** An entry that served the page from another path on this origin. That server
+ *  may still be running, so it is never retargeted or dropped. */
+function isOtherDeployment(server: ServerConfig, pageUrl: string): boolean {
+  return (
+    Boolean(server.isPageServer) &&
+    urlOrigin(server.baseUrl) === urlOrigin(pageUrl) &&
+    normalizeUrl(server.baseUrl) !== normalizeUrl(pageUrl)
+  );
+}
+
+/** Another tab's startup makes its own deployment the shared default. A tab
+ *  served by a different deployment on this origin keeps its own selected. */
+function keepPageServerSelected(incoming: ServerRegistry): void {
+  const pageServer = sameOriginServer$.peek();
+  if (!pageServer) return;
+  const servesThisPage = (s: ServerConfig) => normalizeUrl(s.baseUrl) === normalizeUrl(pageServer);
+  const { activeServerId, connectedServerIds } = serverRegistry$.peek();
+  const next = incoming.servers.find((s) => s.id === incoming.activeServerId);
+  if (!next || servesThisPage(next) || !isDeploymentEntry(next, pageServer)) return;
+  if (!incoming.servers.some((s) => s.id === activeServerId && servesThisPage(s))) return;
+  incoming.activeServerId = activeServerId;
+  // Nor should this tab start connecting to that deployment as a secondary server.
+  if (!connectedServerIds.includes(next.id)) {
+    incoming.connectedServerIds = incoming.connectedServerIds?.filter((id) => id !== next.id);
+  }
+}
+
 /** Normalize URL for duplicate detection: lowercase, strip trailing slash */
 function normalizeUrl(url: string): string {
   return url.toLowerCase().replace(/\/+$/, '');
@@ -344,6 +412,7 @@ if (typeof window !== 'undefined') {
       try {
         const parsed = JSON.parse(event.newValue) as ServerRegistry;
         if (parsed.servers?.length > 0) {
+          keepPageServerSelected(parsed);
           _syncingFromStorage = true;
           serverRegistry$.set(normalizeRegistry(parsed));
           _syncingFromStorage = false;
@@ -473,6 +542,10 @@ export function updateServer(
   // chosen by the user, so keep it listed instead of hiding it again.
   if (!isImplicitLocalServer(current) && isImplicitLocalServer(next)) {
     next.isPreset = false;
+  }
+  // The marker belongs to the URL that was discovered, not to the entry.
+  if (next.isPageServer && normalizeUrl(next.baseUrl) !== normalizeUrl(current.baseUrl)) {
+    next.isPageServer = false;
   }
   serverRegistry$.servers[idx].set(next);
 }

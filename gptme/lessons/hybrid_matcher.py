@@ -6,9 +6,13 @@ import logging
 import math
 import os
 import re
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from gptme.util.keyword_matching import PromptKeywordMatcher
 
 from .matcher import (
     LessonMatcher,
@@ -16,7 +20,7 @@ from .matcher import (
     MatchResult,
     _match_keyword,
     _RealpathResolver,
-    _skill_name_pattern,
+    _skill_name_mentioned,
 )
 from .parser import Lesson
 
@@ -177,6 +181,7 @@ def _build_bm25_index(lessons: list["Lesson"]) -> dict:
             df[term] = df.get(term, 0) + 1
 
     return {
+        "lessons": list(lessons),
         "corpus": corpus,
         "doc_sets": doc_sets,
         "df": df,
@@ -185,11 +190,18 @@ def _build_bm25_index(lessons: list["Lesson"]) -> dict:
     }
 
 
-def _bm25_score(query_terms: list[str], doc_terms: list[str], index: dict) -> float:
+def _bm25_score(
+    query_terms: Sequence[str] | Mapping[str, int],
+    doc_terms: list[str],
+    index: dict,
+) -> float:
     """Compute BM25 score for query_terms against a document's term list.
 
     Uses sublinear query-term frequency weighting (``1 + log(qtf)``) so long
     prompts that repeat common terms do not inflate raw scores linearly.
+
+    ``query_terms`` may be a token list or a precomputed ``Counter`` of it. Only the
+    document's vocabulary is iterated, so cost does not scale with prompt length.
     """
     k1, b = _BM25_K1, _BM25_B
     N, avg_dl = index["N"], index["avg_dl"]
@@ -197,30 +209,24 @@ def _bm25_score(query_terms: list[str], doc_terms: list[str], index: dict) -> fl
     if not dl or not query_terms:
         return 0.0
 
-    tf: dict[str, int] = {}
-    for term in doc_terms:
-        tf[term] = tf.get(term, 0) + 1
-
-    qtf: dict[str, int] = {}
-    for term in query_terms:
-        if term in tf:
-            qtf[term] = qtf.get(term, 0) + 1
-
-    if not qtf:
-        return 0.0
+    qtf = query_terms if isinstance(query_terms, Mapping) else Counter(query_terms)
 
     df = index["df"]
-    score = 0.0
+    parts: list[float] = []
     denom_base = k1 * (1 - b + b * dl / max(avg_dl, 1))
-    for term, q_count in qtf.items():
-        tf_td = tf[term]
+    for term, tf_td in Counter(doc_terms).items():
+        q_count = qtf.get(term)
+        if not q_count:
+            continue
         df_t = df.get(term, 0)
         idf = math.log((N - df_t + 0.5) / (df_t + 0.5) + 1)
         tf_norm = (tf_td * (k1 + 1)) / (tf_td + denom_base)
         q_weight = 1.0 + math.log(q_count)
-        score += q_weight * idf * tf_norm
+        parts.append(q_weight * idf * tf_norm)
 
-    return score
+    # fsum is order-independent, so lessons with the same terms in
+    # another order tie exactly.
+    return math.fsum(parts)
 
 
 def _bm25_min_z(n_nonzero: int) -> float:
@@ -466,10 +472,9 @@ class HybridLessonMatcher(LessonMatcher):
         self._lesson_embed_cache: dict[str, Any] = {}
 
         # BM25 index cache — used as semantic fallback when embeddings are
-        # unavailable.  Keyed on the tuple of lesson paths so it rebuilds
-        # automatically when the lesson set changes.
+        # unavailable.  Holds the lessons it was built from, so it rebuilds
+        # automatically when the lesson set or a lesson's content changes.
         self._bm25_index: dict | None = None
-        self._bm25_index_key: tuple[str, ...] = ()
 
     def match(
         self, lessons: list[Lesson], context: MatchContext, threshold: float = 0.0
@@ -523,12 +528,15 @@ class HybridLessonMatcher(LessonMatcher):
         return filtered[: self.config.max_lessons]
 
     def _get_bm25_index(self, lessons: list[Lesson]) -> dict:
-        """Return a cached BM25 index, rebuilding when the lesson set changes."""
-        key = tuple(str(lesson.path) for lesson in lessons)
-        if self._bm25_index is None or key != self._bm25_index_key:
-            self._bm25_index = _build_bm25_index(lessons)
-            self._bm25_index_key = key
-        return self._bm25_index
+        """Return a cached BM25 index, rebuilding when the lessons change.
+
+        Works on a local reference: sessions on other threads may share this
+        matcher and replace the cached index at any time.
+        """
+        index = self._bm25_index
+        if index is None or index["lessons"] != lessons:
+            index = self._bm25_index = _build_bm25_index(lessons)
+        return index
 
     def _match_with_bm25(
         self,
@@ -544,11 +552,12 @@ class HybridLessonMatcher(LessonMatcher):
         """
         index = self._get_bm25_index(lessons)
         query_terms = _tokenize_bm25(context.message)
-        query_term_set = frozenset(query_terms)
+        query_counts = Counter(query_terms)  # count once per query, not per lesson
+        query_term_set = frozenset(query_counts)
 
         # Compute all BM25 scores up-front (z-gate is per-query, not per-lesson)
         bm_scores: list[float] = [
-            _bm25_score(query_terms, doc_terms, index) for doc_terms in index["corpus"]
+            _bm25_score(query_counts, doc_terms, index) for doc_terms in index["corpus"]
         ]
         bm_zs = _bm25_zscores(bm_scores)
         bm_n_nonzero = sum(1 for s in bm_scores if s > 0)
@@ -568,6 +577,9 @@ class HybridLessonMatcher(LessonMatcher):
         realpath = _RealpathResolver()
         results: list[MatchResult] = []
         message_lower = context.message.lower()
+        keyword_matches = PromptKeywordMatcher(
+            message_lower, sum(len(le.metadata.keywords) for le in lessons)
+        )
 
         for i, lesson in enumerate(lessons):
             resolved = realpath(lesson.path)
@@ -579,7 +591,7 @@ class HybridLessonMatcher(LessonMatcher):
             matched_by: list[str] = []
 
             for keyword in lesson.metadata.keywords:
-                if _match_keyword(keyword, message_lower):
+                if keyword_matches(keyword):
                     score += 1.0
                     matched_by.append(f"keyword:{keyword}")
 
@@ -592,9 +604,9 @@ class HybridLessonMatcher(LessonMatcher):
 
             # Skill name matching (Anthropic format) — parity with LessonMatcher.match:
             # word boundaries, never a raw substring ("end" must not fire on "send").
-            if lesson.metadata.name and _skill_name_pattern(
-                lesson.metadata.name
-            ).search(message_lower):
+            if lesson.metadata.name and _skill_name_mentioned(
+                lesson.metadata.name, message_lower
+            ):
                 score += 1.5
                 matched_by.append(f"skill:{lesson.metadata.name}")
 

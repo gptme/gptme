@@ -1,14 +1,23 @@
-import { type FC, type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type FC, type ReactNode, useEffect, useId, useMemo, useState } from 'react';
 import { use$ } from '@legendapp/state/react';
-import { Bot, ExternalLink, Globe, Layers, Package, Search } from 'lucide-react';
+import {
+  Bot,
+  ChevronRight,
+  Database,
+  ExternalLink,
+  Globe,
+  Layers,
+  Package,
+  Search,
+} from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { conversations$ } from '@/stores/conversations';
 import {
   openArtifactsPanel,
-  openStepInPanel,
+  openMessageInPanel,
+  openSubagentsPanel,
   rightSidebarActiveTab$,
   rightSidebarVisible$,
-  stepGroupMembers$,
 } from '@/stores/sidebar';
 import type { Artifact } from '@/types/artifact';
 import type { Message } from '@/types/conversation';
@@ -17,6 +26,8 @@ import {
   buildConversationSummary,
   latestRun,
   SUBAGENT_STATUS_LABELS,
+  type ConversationSummaryData,
+  type ProviderSummary,
   type SourceSummary,
   type SubagentSummary,
 } from '@/utils/conversationSummary';
@@ -28,25 +39,6 @@ interface Props {
   conversationId: string;
   /** Server that owns the conversation; defaults to the primary server. */
   serverId?: string;
-}
-
-/**
- * Open the step that contains a message, so the reader sees the call and its
- * result in the workspace without the chat scrolling. Falls back to the tool
- * activity panel when the message is not part of a collapsed step.
- */
-function openMessageInPanel(conversationId: string, messageIndex: number | null) {
-  const groups = stepGroupMembers$[conversationId]?.peek() ?? {};
-  const groupId =
-    messageIndex === null
-      ? undefined
-      : Object.entries(groups).find(([, members]) => members.includes(messageIndex))?.[0];
-  if (groupId !== undefined) {
-    openStepInPanel(conversationId, Number(groupId));
-  } else {
-    rightSidebarVisible$.set(true);
-    rightSidebarActiveTab$.set('tools');
-  }
 }
 
 const Section: FC<{
@@ -151,6 +143,73 @@ function sourceLabel(source: SourceSummary): string {
   }
 }
 
+/** One provider, expandable to its lookups and the turn that asked for each. */
+const ProviderGroup: FC<{
+  group: ProviderSummary;
+  onSelect: (messageIndex: number) => void;
+}> = ({ group, onSelect }) => {
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={listId}
+        onClick={() => setExpanded((value) => !value)}
+        data-testid="conversation-summary-provider"
+        className="flex w-full items-center gap-2 rounded px-1 py-1 text-left text-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+      >
+        <ChevronRight
+          className={cn(
+            'h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform',
+            expanded && 'rotate-90'
+          )}
+        />
+        <span className="min-w-0 flex-1 truncate">{group.provider}</span>
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+          {group.count} {group.count === 1 ? 'call' : 'calls'}
+        </span>
+        <Database className="mx-1 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      </button>
+      <ul id={listId} hidden={!expanded} className="mb-1 ml-5">
+        {group.lookups.map((lookup) => (
+          <li key={lookup.label}>
+            <button
+              type="button"
+              onClick={() => onSelect(lookup.lastIndex)}
+              data-testid="conversation-summary-lookup"
+              className="block w-full rounded px-1 py-1 text-left hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+            >
+              <span className="flex items-baseline gap-2 text-sm">
+                <span className="min-w-0 flex-1 truncate">{lookup.label}</span>
+                {lookup.count > 1 && (
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                    ×{lookup.count}
+                  </span>
+                )}
+              </span>
+              {lookup.requestedBy && (
+                <span className="block truncate text-xs text-muted-foreground">
+                  Asked in “{lookup.requestedBy}”
+                </span>
+              )}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+};
+
+function sourcesStatus(summary: ConversationSummaryData | null): string | undefined {
+  if (!summary || summary.sources.length + summary.providers.length === 0) return undefined;
+  // A tool that never declared itself read-only may have done more than look up.
+  return summary.providers.every((group) => group.readOnly)
+    ? 'Retrieved, not cited'
+    : 'Used, not cited';
+}
+
 function safeHttpUrl(value: string): string | null {
   try {
     const url = new URL(value);
@@ -208,7 +267,7 @@ export const ConversationSummary: FC<Props> = ({ conversationId, serverId }) => 
       <PopoverContent
         side="left"
         align="start"
-        className="w-80 divide-y p-3"
+        className="max-h-[var(--radix-popover-content-available-height)] w-80 divide-y overflow-y-auto p-3"
         data-testid="conversation-summary"
       >
         <Section
@@ -256,12 +315,7 @@ export const ConversationSummary: FC<Props> = ({ conversationId, serverId }) => 
               label={agent.agentId}
               detail={subagentDetail(agent)}
               testId="conversation-summary-subagent"
-              onSelect={() =>
-                select(() => {
-                  const run = latestRun(agent);
-                  openMessageInPanel(conversationId, run.spawnIndex ?? run.completionIndex);
-                })
-              }
+              onSelect={() => select(() => openSubagentsPanel(conversationId, agent.agentId))}
             />
           ))}
         </Section>
@@ -269,10 +323,19 @@ export const ConversationSummary: FC<Props> = ({ conversationId, serverId }) => 
         <Section
           icon={<Globe className="h-3.5 w-3.5" />}
           title="Sources"
-          count={summary?.sources.length ?? null}
-          status={summary && summary.sources.length > 0 ? 'Retrieved, not cited' : undefined}
+          count={summary ? summary.sources.length + summary.providers.length : null}
+          status={sourcesStatus(summary)}
         >
-          {summary?.sources.length === 0 && <Empty>No web sources in loaded messages</Empty>}
+          {summary && summary.sources.length + summary.providers.length === 0 && (
+            <Empty>No sources in loaded messages</Empty>
+          )}
+          {summary?.providers.map((group) => (
+            <ProviderGroup
+              key={group.provider}
+              group={group}
+              onSelect={(index) => select(() => openMessageInPanel(conversationId, index))}
+            />
+          ))}
           {summary?.sources.slice(0, RECENT_LIMIT).map((source) => {
             const href = source.kind === 'url' ? safeHttpUrl(source.value) : null;
             return (

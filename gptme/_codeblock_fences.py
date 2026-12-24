@@ -39,9 +39,55 @@ _EXEC_LANGS = frozenset(
     }
 )
 
+# gptme tool tags that start a new call. A following fence with one of these
+# confirms that a non-exec block (save/patch) closed, even without a blank
+# line (gptme/gptme#6520). Documentation langs (python, bash, json, text)
+# stay nested examples inside the file body.
+_TOOL_OPENER_LANGS = frozenset(
+    {
+        "shell",
+        "ipython",
+        "py",
+        "save",
+        "append",
+        "patch",
+        "patch_many",
+        "read",
+        "morph",
+        "hashline_edit",
+        "tmux",
+        "complete",
+    }
+)
+
+# gptme's own shell-result framing. If the model writes this in a reply, the
+# text is not a real tool result (gptme/gptme#6520).
+_RAN_COMMAND_PREFIXES = ("Ran command:", "Ran allowlisted command:")
+
 
 # A bare run cannot be both a closer and a tagged opener.
 _JOINED_FENCE = re.compile(r"^`{3,}[^`\s]")
+
+
+def _is_tool_opener_line(line: str) -> bool:
+    """True if ``line`` opens a gptme tool block (```shell, ```save path, …)."""
+    match = _match_fence_opener(line)
+    if not match:
+        return False
+    tag = line[match.end() :].strip().split(" ", 1)[0]
+    return tag in _TOOL_OPENER_LANGS
+
+
+def _is_glued_result_closer(line: str) -> bool:
+    """True if a fence has gptme's 'Ran command' framing glued onto it.
+
+    That line is a closer with trailing junk, not a language-tagged opener.
+    """
+    match = re.match(r"^(`{3,})", line)
+    if not match:
+        return False
+    rest = line[match.end() :].lstrip()
+    return rest.startswith(_RAN_COMMAND_PREFIXES)
 
 
 def _match_fence_opener(line: str) -> re.Match[str] | None:

@@ -39,7 +39,7 @@ def test_resume_never_sends_image_payloads(tmp_path, monkeypatch):
     model = get_model("openai/gpt-4o")
     for target in (
         "gptme.tools.autocompact.resume.get_default_model",
-        "gptme.util.reduce.get_default_model",
+        "gptme.llm.models.get_default_model",
     ):
         monkeypatch.setattr(target, lambda: model)
     image = tmp_path / "screenshot.png"

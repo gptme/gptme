@@ -923,6 +923,58 @@ def test_reply_stream_on_token_break_on_tooluse(monkeypatch):
     assert len(collected) < len(tool_block)
 
 
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        pytest.param(
+            ["```save clips.py\nprint(1)\n```\n", "```shell\n", "python -m unittest\n"],
+            ("save", "print(1)"),
+            id="save-then-shell-without-blank-line",
+        ),
+        pytest.param(
+            ["```shell\necho hi\n", "```Ran command: `echo hi`\n"],
+            ("shell", "echo hi"),
+            id="ran-command-glued-to-closer",
+        ),
+    ],
+)
+def test_reply_stream_stops_before_invented_output(monkeypatch, chunks, expected):
+    """The call is recognised in time, so invented output is never read (#6520)."""
+    from gptme.llm import _reply_stream, _StreamWithMetadata
+    from gptme.message import Message
+    from gptme.tools import init_tools
+    from gptme.tools.base import ToolUse
+
+    init_tools(["save", "shell"])
+    invented = "\nRan 10 tests in 0.002s\n\nOK\nAll 10 tests pass.\n"
+
+    def _gen():
+        yield from [*chunks, invented]
+
+    monkeypatch.setattr(
+        "gptme.llm._stream",
+        lambda *args, **kwargs: _StreamWithMetadata(_gen(), "test/model"),
+    )
+
+    collected: list[str] = []
+    result = _reply_stream(
+        messages=[Message("user", "hi")],
+        model="test/model",
+        tools=None,
+        on_token=collected.append,
+        break_on_tooluse=True,
+    )
+
+    assert "10 tests" not in result.content
+    assert "10 tests" not in "".join(collected)
+    tool_uses = [
+        (tu.tool, tu.content)
+        for tu in ToolUse.iter_from_content(result.content, "markdown", streaming=True)
+        if tu.is_runnable
+    ]
+    assert tool_uses == [expected]
+
+
 def test_reply_stream_on_token_break_on_tooluse_tool_format_without_newline(
     monkeypatch,
 ):

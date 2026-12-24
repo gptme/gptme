@@ -21,14 +21,14 @@ def _unquote(token: str) -> str:
     return token
 
 
-def _split_editor(editor: str) -> list[str]:
-    """Split the EDITOR value into argv, respecting the platform's path syntax."""
+def split_command(command: str) -> list[str]:
+    """Split a command into argv, respecting the platform's path syntax."""
     if os.name == "nt":
         # POSIX-mode shlex treats backslashes as escapes and would mangle
         # Windows paths like C:\tools\edit.exe. Non-POSIX splitting preserves
         # them but keeps quote characters in the tokens, so unwrap the pair.
-        return [_unquote(token) for token in shlex.split(editor, posix=False)]
-    return shlex.split(editor)
+        return [_unquote(token) for token in shlex.split(command, posix=False)]
+    return shlex.split(command)
 
 
 def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
@@ -50,7 +50,7 @@ def edit_text_with_editor(initial_text: str, ext: str | None = None) -> str:
         editor = os.environ.get("EDITOR", "nano")
 
         # Open the file in the user's editor.
-        command = [*_split_editor(editor), temp_filename]
+        command = [*split_command(editor), temp_filename]
         logger.debug("Running editor: %s", command)
         p = subprocess.run(command, check=False)
         # now, we wait

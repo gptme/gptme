@@ -118,6 +118,8 @@ export const closeAllRightSidebarTabs = () => {
 export const selectedStep$ = observable<{ conversationId: string; groupId: number } | null>(null);
 /** Per-conversation `groupId -> absolute message indices`, published by ConversationContent. */
 export const stepGroupMembers$ = observable<Record<string, Record<number, number[]>>>({});
+/** Final replies for those groups, using the same visibility rules as the transcript. */
+export const stepGroupResponses$ = observable<Record<string, Record<number, number>>>({});
 
 /**
  * A single tool block (tool-use / tool output) currently shown in the "step" panel.
@@ -154,6 +156,7 @@ export const retainStepGroupView = (conversationId: string) => {
       queueMicrotask(() => {
         if (stepGroupViews.has(conversationId)) return;
         stepGroupMembers$[conversationId].delete();
+        stepGroupResponses$[conversationId].delete();
         if (selectedToolBlock$.peek()?.conversationId === conversationId) {
           selectedToolBlock$.set(null);
         }
@@ -208,6 +211,37 @@ export const openArtifactsPanel = (conversationId: string, artifactId?: string) 
   artifactFocus$.set(artifactId ? { conversationId, artifactId } : null);
   rightSidebarVisible$.set(true);
   rightSidebarActiveTab$.set('artifacts');
+};
+
+/**
+ * Open the step that contains a message, so the reader sees the call and its
+ * result in the workspace without the chat scrolling. Falls back to the tool
+ * activity panel when the message is not part of a collapsed step.
+ */
+export const openMessageInPanel = (conversationId: string, messageIndex: number | null) => {
+  const groups = stepGroupMembers$[conversationId]?.peek() ?? {};
+  const groupId =
+    messageIndex === null
+      ? undefined
+      : Object.entries(groups).find(([, members]) => members.includes(messageIndex))?.[0];
+  if (groupId !== undefined) {
+    openStepInPanel(conversationId, Number(groupId));
+  } else {
+    rightSidebarVisible$.set(true);
+    rightSidebarActiveTab$.set('tools');
+  }
+};
+
+/** Agent whose runs the Subagents panel shows; null shows the list. */
+export const selectedSubagent$ = observable<{ conversationId: string; agentId: string } | null>(
+  null
+);
+
+/** Open the Subagents panel, optionally drilled into one agent. */
+export const openSubagentsPanel = (conversationId: string, agentId?: string) => {
+  selectedSubagent$.set(agentId ? { conversationId, agentId } : null);
+  rightSidebarVisible$.set(true);
+  rightSidebarActiveTab$.set('subagents');
 };
 
 // Workspace selection is shared by Tasks/Sessions/chat via useWorkspaceSelection.

@@ -12,15 +12,17 @@ Server session_step uses its own stream loop and is not covered by this boundary
 import logging
 import math
 import os
+import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
+from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
 
 import httpx
-import requests
 
 from .retry_abort import backoff_wait, current_generation
 from .retry_policy import (
@@ -29,6 +31,9 @@ from .retry_policy import (
     is_quota_exhausted,
     retry_delay_for_error,
 )
+
+if TYPE_CHECKING:
+    from ..message import MessageMetadata
 
 logger = logging.getLogger(__name__)
 DEFAULT_RECOVERY_SECONDS = 600.0
@@ -48,6 +53,62 @@ _TRANSIENT_STREAM_CODES = {
     "temporarily_unavailable",
     "timeout",
 }
+
+
+class EmptyStreamError(httpx.RemoteProtocolError):
+    """A provider stream ended normally without producing any assistant output.
+
+    Subclasses ``RemoteProtocolError`` so it takes the same provider-error
+    recovery path as an explicit stream failure (see ``ResponsesStreamError``)
+    instead of being persisted as an empty assistant turn that the no-tool
+    nudge then treats as a completed reply.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        metadata: "MessageMetadata | None",
+        *,
+        received_output: bool = False,
+    ):
+        self.model = model
+        self.metadata = metadata
+        # e.g. Gemini's MALFORMED_RESPONSE: deterministic for the same request,
+        # so not worth replaying (see recovery.is_transient_provider_error)
+        self.native_finish_reason = (metadata or {}).get("native_finish_reason")
+        # Responses API `response.incomplete`: the provider cut the reply off.
+        self.incomplete = bool((metadata or {}).get("incomplete"))
+        usage = (metadata or {}).get("usage")
+        # The provider billed visible (non-reasoning) output that never reached
+        # the stream: the zero-chunk glitch, not the model choosing silence.
+        # `received_output` guards the converse: a reply that streamed text which
+        # strips to nothing (e.g. a billed trailing newline) did arrive, so
+        # replaying it only repeats the same blank answer.
+        output_tokens = (usage or {}).get("output_tokens")
+        reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
+        self.lost_output = (
+            not received_output
+            and isinstance(output_tokens, int)
+            and output_tokens - reasoning_tokens > 0
+        )
+        detail = f" (usage: {usage})" if usage else ""
+        if self.native_finish_reason:
+            detail += (
+                f"; provider finish reason {self.native_finish_reason}: the model's"
+                " response could not be parsed, likely a malformed tool call"
+            )
+        super().__init__(
+            f"Provider stream for {model} ended without any output{detail}"
+        )
+
+    @property
+    def normal_finish(self) -> bool:
+        """Whether the provider finished normally (the model chose to say nothing)."""
+        return (
+            not self.native_finish_reason
+            and not self.incomplete
+            and not self.lost_output
+        )
 
 
 @dataclass
@@ -334,20 +395,160 @@ def _transient_openai_stream_error(error: BaseException) -> bool:
     )
 
 
+# Request-construction failures: replaying the identical request cannot succeed.
+# Matched by class name + module root so it covers httpx, httpx2 (Anthropic) and h11.
+_DETERMINISTIC_REQUEST_ERRORS = frozenset({"UnsupportedProtocol", "InvalidURL"})
+# h11 raises LocalProtocolError for request-construction failures (an API key with
+# a trailing newline) *and* for connection-state violations such as "Can't send
+# data when our state is ERROR" on a reused keep-alive connection, which a fresh
+# attempt can recover from. Only the header-validation form is deterministic.
+_DETERMINISTIC_LOCAL_PROTOCOL_HINTS = ("illegal header name", "illegal header value")
+_TRANSPORT_MODULE_ROOTS = frozenset({"httpx", "httpx2", "h11"})
+
+
+def is_deterministic_request_error(error: BaseException) -> bool:
+    """True if *error* or a cause is a malformed-URL/header failure (bad scheme,
+    bad base URL, API key containing a newline) that every retry would repeat."""
+    seen: set[int] = set()
+    err: BaseException | None = error
+    while err is not None and id(err) not in seen:
+        seen.add(id(err))
+        for cls in type(err).__mro__:
+            if (cls.__module__ or "").split(".", 1)[0] not in _TRANSPORT_MODULE_ROOTS:
+                continue
+            if cls.__name__ in _DETERMINISTIC_REQUEST_ERRORS:
+                return True
+            if cls.__name__ == "LocalProtocolError" and any(
+                hint in str(err).lower() for hint in _DETERMINISTIC_LOCAL_PROTOCOL_HINTS
+            ):
+                return True
+        err = err.__cause__ or err.__context__
+    return False
+
+
+def _netloc(host: str, port: int | None) -> str:
+    netloc = f"[{host}]" if ":" in host else host
+    return f"{netloc}:{port}" if port is not None else netloc
+
+
+def _environment_proxy(scheme: str, host: str) -> str | None:
+    """The proxy the HTTP client takes from the environment, without credentials."""
+    proxies = getproxies()
+    proxy = proxies.get(scheme) or proxies.get("all")
+    if not proxy or proxy_bypass(host):
+        return None
+    try:
+        parts = urlsplit(proxy if "://" in proxy else f"http://{proxy}")
+        if not parts.hostname:
+            return None
+        return f"{parts.scheme}://{_netloc(parts.hostname, parts.port)}"
+    except ValueError:  # e.g. a port that is not a number
+        return None
+
+
+def describe_connection_failure(error: BaseException) -> str | None:
+    """Say which server could not be reached and why, or None for other errors.
+
+    The SDKs report every failed connection as a bare "Connection error." and
+    keep the reason in the cause chain. Only scheme, host and port of the URL
+    are named: the rest can carry credentials. Behind a proxy it is the proxy
+    that may be down, so that is named too.
+    """
+    if not any(c.__name__ == "APIConnectionError" for c in type(error).__mro__):
+        return None
+    seen: set[int] = set()
+    err: BaseException | None = error
+    while err is not None and id(err) not in seen:
+        seen.add(id(err))
+        if any(
+            c.__name__ == "ConnectError"
+            and (c.__module__ or "").split(".", 1)[0] in _TRANSPORT_MODULE_ROOTS
+            for c in type(err).__mro__
+        ):
+            break
+        err = err.__cause__ or err.__context__
+    else:
+        return None
+    url = getattr(getattr(error, "request", None), "url", None)
+    if url is None or not url.host:
+        return None
+    host = str(url.host)
+    proxy = _environment_proxy(url.scheme, host)
+    reason = re.sub(r"^\[Errno -?\d+\] ", "", str(err)).strip()
+    text = f"Could not connect to {url.scheme}://{_netloc(host, url.port)}"
+    if proxy:
+        text += f" through the proxy {proxy}"
+    if reason:
+        text += f" ({reason})"
+    if not proxy and host in ("localhost", "127.0.0.1", "::1"):
+        text += ". Is the local server running?"
+    return text
+
+
+def _reason_in_body(body: object) -> str | None:
+    """The provider's sentence in an error body, whatever shape it comes in.
+
+    OpenAI's ``{"message": ...}``, a list of those (Gemini), a plain string
+    (LM Studio), ``{"detail": ...}`` (FastAPI). HTML pages are no reason.
+    """
+    if isinstance(body, str):
+        text = " ".join(body.split())
+        if not text or text.startswith("<"):
+            return None
+        return text if len(text) <= 400 else text[:399] + "…"
+    if isinstance(body, dict):
+        values = [body.get(key) for key in ("message", "error", "detail", "msg")]
+    elif isinstance(body, list):
+        values = body
+    else:
+        return None
+    return next(
+        (reason for value in values if (reason := _reason_in_body(value))), None
+    )
+
+
+def restore_provider_reason(error: BaseException) -> None:
+    """Put the provider's reason back into an error that says only its status.
+
+    openai 3 builds the text from ``error.message`` alone, so every other body
+    shape leaves a bare "Error code: 400" for the user.
+    """
+    status = getattr(error, "status_code", None)
+    if status is None or str(error) != f"Error code: {status}":
+        return
+    if reason := _reason_in_body(getattr(error, "body", None)):
+        text = f"{error} - {reason}"
+        error.args = (text, *error.args[1:])
+        if hasattr(error, "message"):
+            error.message = text
+
+
+def describe_failed_attempt(error: BaseException) -> str | None:
+    """Why the provider could not be reached or refused, or None if unknown."""
+    if reason := describe_connection_failure(error):
+        return reason
+    status = getattr(error, "status_code", None)
+    reason = _reason_in_body(getattr(error, "body", None))
+    return f"Error code: {status} - {reason}" if status and reason else None
+
+
 def is_transient_provider_error(error: BaseException) -> bool:
     """Allowlist actual tagged transport/status failures, not arbitrary SDK errors."""
     if not getattr(error, "_gptme_from_llm_reply", False):
         return False
     if getattr(error, "_gptme_generation_chunk_hook_emitted", False):
         return False
+    if is_deterministic_request_error(error):
+        return False
+    # Not at module level: gptme.chat loads this module for EmptyStreamError.
+    import requests
+
     # These are HTTP-200 application errors disguised as RemoteProtocolError.
     # Only explicitly transient codes are replayable, never unknown/permanent ones.
     from .openai_responses import ResponsesStreamError
 
     if isinstance(error, ResponsesStreamError):
         return error.code in _TRANSIENT_STREAM_CODES
-    from . import EmptyStreamError  # fmt: skip
-
     if isinstance(error, EmptyStreamError) and not error.normal_finish:
         # Malformed native finish, Responses `incomplete`, or billed-but-unreceived
         # output: replaying the same request re-bills and repeats the cut-off.
@@ -401,7 +602,7 @@ def is_transient_provider_error(error: BaseException) -> bool:
     status = getattr(error, "status_code", None)
     if status is None:
         status = getattr(getattr(error, "response", None), "status_code", None)
-    if status == 429 and "openai" in modules and is_quota_exhausted(error):
+    if status == 429 and is_quota_exhausted(error):
         return False
     if status == 200 and "anthropic" in modules:
         # The Anthropic SDK raises a mid-stream SSE ``error`` event as an
@@ -486,13 +687,15 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     delay,
                     bool(getattr(error, "_gptme_llm_reply_output_emitted", False)),
                 )
+                reason = describe_failed_attempt(error)
                 logger.warning(
-                    "Discarding %sLLM attempt %d/%d after %s; retrying in %.1fs",
+                    "Discarding %sLLM attempt %d/%d after %s; retrying in %.1fs%s",
                     "partial " if notice.partial_output else "failed ",
                     notice.attempt,
                     notice.max_attempts,
                     type(error).__name__,
                     delay,
+                    f". {reason}" if reason else "",
                 )
                 callback = _notification.get()
                 if callback is not None:

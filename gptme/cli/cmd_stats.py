@@ -110,8 +110,10 @@ def gather_global_stats(
     model_map: dict[str, ModelStats] = {}
 
     for conv in get_conversations(detail=True, include_test=include_test):
+        # Conversations are sorted newest-first by modification time.
+        # When filtering by --days, stop once we pass the cutoff.
         if cutoff_timestamp is not None and conv.modified < cutoff_timestamp:
-            continue
+            break
 
         summary.total_sessions += 1
         summary.total_cost += conv.total_cost

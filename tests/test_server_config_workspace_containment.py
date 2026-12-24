@@ -9,6 +9,7 @@
   workspace that escapes the conversation's logdir is rejected with 400.
 """
 
+import os
 import shutil
 from pathlib import Path
 from uuid import uuid4
@@ -190,6 +191,65 @@ class TestPatchWorkspaceContainment:
         assert after.get("chat", {}).get("workspace") == orig_workspace
 
 
+class TestPatchWorkspaceComponentLength:
+    """PATCH must apply the same NAME_MAX component guard as PUT.
+
+    A component longer than NAME_MAX makes every later stat() raise
+    ENAMETOOLONG, and Path.exists() does not swallow that. Keeping the path
+    inside the logdir passes containment, so the guard has to run on its own.
+    """
+
+    def test_overlong_component_patch_is_rejected(self, client: FlaskClient):
+        cid = _conv_id()
+        resp = client.put(f"/api/v2/conversations/{cid}", json={"prompt": "none"})
+        assert resp.status_code == 200
+
+        logdir = client.get(f"/api/v2/conversations/{cid}").get_json()["logdir"]
+        overlong = str(Path(logdir) / ("w" * 256))
+        resp = client.patch(
+            f"/api/v2/conversations/{cid}/config",
+            json={"chat": {"workspace": overlong}},
+        )
+        assert resp.status_code == 400, (
+            f"PATCH with a 256-byte path component returned {resp.status_code}"
+        )
+        assert "config.chat.workspace" in resp.get_json()["error"]
+
+    def test_overlong_component_patch_leaves_config_unchanged(
+        self, client: FlaskClient
+    ):
+        cid = _conv_id()
+        resp = client.put(f"/api/v2/conversations/{cid}", json={"prompt": "none"})
+        assert resp.status_code == 200
+        before = client.get(f"/api/v2/conversations/{cid}/config").get_json()
+
+        logdir = client.get(f"/api/v2/conversations/{cid}").get_json()["logdir"]
+        resp = client.patch(
+            f"/api/v2/conversations/{cid}/config",
+            json={"chat": {"workspace": str(Path(logdir) / ("w" * 256))}},
+        )
+        assert resp.status_code == 400
+
+        after = client.get(f"/api/v2/conversations/{cid}/config").get_json()
+        assert after["chat"]["workspace"] == before["chat"]["workspace"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX filesystem bytes")
+@pytest.mark.parametrize(("size", "status"), [(100, 404), (255, 404), (256, 400)])
+def test_patch_workspace_counts_filesystem_bytes(
+    client: FlaskClient, tmp_path: Path, size: int, status: int
+):
+    """Valid non-UTF-8 names pass validation; an oversized name still fails."""
+    workspace = tmp_path / os.fsdecode(b"\xe9" * size)
+    if size <= 255:
+        workspace.mkdir()
+    response = client.patch(
+        f"/api/v2/conversations/{_conv_id()}/config",
+        json={"chat": {"workspace": str(workspace)}},
+    )
+    assert response.status_code == status, response.get_json()
+
+
 class TestPatchWithoutWorkspaceKey:
     """Regression: PATCH without 'workspace' key on conversation with
     externally-set workspace should succeed (not block config updates).
@@ -242,6 +302,34 @@ class TestPatchWithoutWorkspaceKey:
 
         # Cleanup
         shutil.rmtree(external_ws, ignore_errors=True)
+
+    def test_patch_without_workspace_keeps_saved_workspace_without_link(
+        self, client: FlaskClient, tmp_path: Path
+    ):
+        """The saved workspace survives when logdir/workspace does not exist
+        (Windows without symlinks), instead of being reset to the logdir."""
+        external = tmp_path / "project"
+        external.mkdir()
+        cid = _conv_id()
+        resp = client.put(
+            f"/api/v2/conversations/{cid}",
+            json={
+                "prompt": "none",
+                "config": {"chat": {"workspace": str(external)}},
+            },
+        )
+        assert resp.status_code == 200
+        logdir = get_logs_dir() / cid
+        (logdir / "workspace").unlink()
+
+        resp = client.patch(
+            f"/api/v2/conversations/{cid}/config", json={"chat": {"name": "renamed"}}
+        )
+        assert resp.status_code == 200, resp.get_json()
+
+        saved = ChatConfig.from_logdir(logdir, create_workspace=False)
+        assert saved.name == "renamed"
+        assert saved.workspace == external.resolve()
 
 
 class TestConfiglessConversationWorkspace:

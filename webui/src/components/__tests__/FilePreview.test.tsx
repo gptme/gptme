@@ -22,15 +22,9 @@ jest.mock('@/components/CodeDisplay', () => ({
   ),
 }));
 
-// Mock MarkdownPreviewTabs
-jest.mock('../workspace/MarkdownPreviewTabs', () => ({
-  MarkdownPreviewTabs: ({ content }: { content: string }) => (
-    <div data-testid="markdown-preview">{content}</div>
-  ),
-}));
-
 // Mock lucide-react icons
 jest.mock('lucide-react', () => ({
+  ...jest.requireActual('lucide-react'),
   Download: () => <span data-testid="download-icon">Download</span>,
   Loader2: ({ className }: { className: string }) => (
     <span data-testid="loader" className={className}>
@@ -149,10 +143,57 @@ describe('FilePreview', () => {
     render(<FilePreview file={markdownFile} conversationId={conversationId} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('markdown-preview')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Hello' })).toBeInTheDocument();
     });
 
-    expect(screen.getByTestId('markdown-preview')).toHaveTextContent('# Hello');
+    // The panel opens on the rendered preview; the source stays one tab away.
+    expect(screen.getByRole('tab', { name: /preview/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('code-display')).toHaveTextContent('# Hello');
+  });
+
+  it('renders an HTML file as a static sandboxed preview (gptme/gptme#6581)', async () => {
+    mockPreviewFile.mockResolvedValue({
+      type: 'text',
+      content: '<script>alert(1)</script><h1>Life</h1>',
+    });
+
+    render(
+      <FilePreview
+        file={{ ...textFile, name: 'game_of_life.html', mime_type: 'text/html' }}
+        conversationId={conversationId}
+      />
+    );
+
+    const frame = await screen.findByTitle('HTML Preview');
+    expect(frame.getAttribute('sandbox')).toBe('');
+    expect(frame.getAttribute('srcdoc')).toContain('Content-Security-Policy');
+    expect(screen.getByRole('button', { name: /run scripts/i })).toBeInTheDocument();
+  });
+
+  it('says when the server sent only the start of the file', async () => {
+    mockPreviewFile.mockResolvedValue({
+      type: 'text',
+      content: 'x = 1',
+      truncated: true,
+      total_size: 2 * 1024 * 1024,
+    });
+
+    render(<FilePreview file={textFile} conversationId={conversationId} />);
+
+    expect(await screen.findByText(/only the start of this file/i)).toHaveTextContent(
+      '2048.0 KB in total'
+    );
+  });
+
+  it('shows no truncation notice for a complete file', async () => {
+    mockPreviewFile.mockResolvedValue({ type: 'text', content: 'x = 1' });
+
+    render(<FilePreview file={textFile} conversationId={conversationId} />);
+
+    await screen.findByTestId('code-display');
+    expect(screen.queryByText(/only the start of this file/i)).not.toBeInTheDocument();
+    // Plain code gets no tab bar: there is nothing to preview.
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
   });
 
   it('renders image preview', async () => {
@@ -299,9 +340,10 @@ describe('FilePreview', () => {
 
     render(<FilePreview file={mdFile} conversationId={conversationId} />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId('markdown-preview')).toBeInTheDocument();
-    });
+    expect(await screen.findByRole('tab', { name: /preview/i })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
   });
 
   describe('3D model preview', () => {

@@ -321,3 +321,48 @@ def test_stats_json_documents_cache_subset_relationship():
     tokens = d["total_tokens"]
     assert tokens["total"] == tokens["input"] + tokens["output"]
     assert tokens["cache_read"] <= tokens["input"]
+
+
+def test_gather_global_stats_days_stops_at_cutoff(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Bounded --days scans must stop once mtime drops below the cutoff."""
+    import gptme.logmanager.conversations as convs_mod
+
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+
+    _create_mock_conversation(
+        tmp_path,
+        conv_id="recent-1",
+        model="openai/gpt-4o",
+        cost=0.05,
+        input_tokens=100,
+        output_tokens=50,
+        modified_offset_seconds=-3600,
+    )
+    for i in range(5):
+        _create_mock_conversation(
+            tmp_path,
+            conv_id=f"old-{i}",
+            model="openai/gpt-4o",
+            cost=0.10,
+            input_tokens=1000,
+            output_tokens=200,
+            modified_offset_seconds=-(10 + i) * 86400,
+        )
+
+    scanned: list[str] = []
+    orig_meta = convs_mod._meta_from_file
+
+    def counting_meta(conv_fn: Path, *, detail: bool = True):
+        scanned.append(conv_fn.parent.name)
+        return orig_meta(conv_fn, detail=detail)
+
+    monkeypatch.setattr(convs_mod, "_meta_from_file", counting_meta)
+
+    summary = gather_global_stats(days=7)
+    assert summary.total_sessions == 1
+    assert abs(summary.total_cost - 0.05) < 1e-6
+    # Stops on the first log older than the cutoff (1 recent + 1 old sentinel),
+    # instead of full-scanning all 5 old logs.
+    assert len(scanned) == 2

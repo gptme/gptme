@@ -22,12 +22,43 @@ from .context_cmd import get_project_context_cmd_output
 
 _HASH_PREFIX = "ch:"
 _MEMORY_BUDGET_BYTES = 64 * 1024  # 64 KB cap to avoid consuming excessive prompt budget
+# Instruction files are loaded verbatim. Above this size, warn so a later
+# context-limit error can be traced to the file that caused it.
+_LARGE_INSTRUCTION_FILE_BYTES = 256 * 1024
+_MEMORY_PROMPT_BUDGET_ENV = "GPTME_MEMORY_PROMPT_BUDGET"
 
 if TYPE_CHECKING:
     from ..message import MessageMetadata
     from ..util.uri import FilePath
 
 logger = logging.getLogger(__name__)
+
+
+def _memory_prompt_budget() -> int:
+    """Byte budget for the always-on Persistent Memory view.
+
+    ``GPTME_MEMORY_PROMPT_BUDGET`` can only lower the built-in cap: a launcher
+    running short, narrow sessions can shrink the view or turn it off with
+    ``0``. Memory roots, the memory tool and recall are unaffected. A
+    non-integer or negative value warns and keeps the default.
+    """
+    raw = os.environ.get(_MEMORY_PROMPT_BUDGET_ENV, "").strip()
+    if not raw:
+        return _MEMORY_BUDGET_BYTES
+    try:
+        budget = int(raw)
+    except ValueError:
+        budget = -1
+    if budget < 0:
+        logger.warning(
+            "%s=%r is not a non-negative integer, using default %d",
+            _MEMORY_PROMPT_BUDGET_ENV,
+            raw,
+            _MEMORY_BUDGET_BYTES,
+        )
+        return _MEMORY_BUDGET_BYTES
+    return min(budget, _MEMORY_BUDGET_BYTES)
+
 
 # Canonical checkout root and the UID vouched for within it.
 CheckoutTrust = tuple[Path, int]
@@ -262,10 +293,10 @@ def resolve_prompt_file_paths(
             p = config_dir / entry
         try:
             resolved = p.resolve()
-        except OSError:
-            # If resolve fails (e.g., path doesn't exist yet), keep as-is
+        except (OSError, RuntimeError, ValueError):
+            # If resolve fails (e.g., symlink loop, over-long name, NUL byte), keep as-is
             resolved = p
-        if not resolved.exists():
+        if not os.path.exists(resolved):
             logger.debug(f"User-configured file not found: {resolved}")
             continue
         pairs.append((p, resolved))
@@ -460,6 +491,7 @@ def read_agent_file(
     workspace: Path | None = None,
     *,
     checkout: CheckoutTrust | None = None,
+    warn_large: bool = True,
 ) -> str:
     """Validate and read discovered instructions without reopening a mutable path.
 
@@ -467,6 +499,10 @@ def read_agent_file(
     component with no-follow descriptors. Compare the selected entries before
     and after validation/opening; changed links or files fail closed. Callers
     embed the returned text, never a pathname for a later attachment read.
+
+    ``warn_large`` logs the oversize warning at read time. Callers that may skip
+    the file afterwards (per-event budget) pass False and call
+    ``warn_if_large_instruction_file`` once they commit to including it.
     """
     entries = _agent_file_entries(agent_file)
     selected = [entry.lstat() for entry in entries]
@@ -487,20 +523,42 @@ def read_agent_file(
 
     if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
         # Search permission suffices for ancestors; do not require listing them.
+        has_o_path = hasattr(os, "O_PATH")
         directory_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY
+        remainder: list[str] = []
         directory = os.open(target.anchor, directory_flags)
         try:
-            for part in target.parts[1:-1]:
-                child = os.open(
-                    part,
-                    directory_flags | os.O_NOFOLLOW,
-                    dir_fd=directory,
-                )
+            parts = target.parts[1:-1]
+            for index, part in enumerate(parts):
+                try:
+                    child = os.open(
+                        part,
+                        directory_flags | os.O_NOFOLLOW,
+                        dir_fd=directory,
+                    )
+                except PermissionError:
+                    if has_o_path:
+                        raise
+                    # Without O_PATH (macOS/BSD) a directory descriptor needs
+                    # read permission, so a search-only (0711) ancestor fails.
+                    # Open the rest relative to the last descriptor: macOS
+                    # O_NOFOLLOW_ANY rejects symlinks in every remaining
+                    # component. Where that flag is absent the join follows an
+                    # intermediate symlink, so the read may traverse it; a
+                    # substituted file is still refused, because the opened
+                    # descriptor's (dev, ino, uid) must match the validated
+                    # target and every selected entry must be unchanged.
+                    remainder = list(parts[index:])
+                    break
                 os.close(directory)
                 directory = child
+            # O_NOFOLLOW_ANY subsumes O_NOFOLLOW; macOS rejects the pair (EINVAL).
+            nofollow = os.O_NOFOLLOW
+            if remainder:
+                nofollow = getattr(os, "O_NOFOLLOW_ANY", nofollow)
             fd = os.open(
-                target.name,
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                os.path.join(*remainder, target.name),
+                os.O_RDONLY | nofollow | os.O_NONBLOCK,
                 dir_fd=directory,
             )
         finally:
@@ -519,7 +577,20 @@ def read_agent_file(
             or not unchanged()
         ):
             raise OSError(f"Instruction file changed during validation: {agent_file}")
-        return _decode_instruction_bytes(stream.read())
+        data = stream.read()
+        if warn_large:
+            warn_if_large_instruction_file(agent_file, len(data))
+        return _decode_instruction_bytes(data)
+
+
+def warn_if_large_instruction_file(path: Path, size: int) -> None:
+    if size > _LARGE_INSTRUCTION_FILE_BYTES:
+        logger.warning(
+            "Agent instruction file %s is %d KB; it is loaded verbatim into the "
+            "system prompt and may exceed the model's context window",
+            path,
+            size // 1024,
+        )
 
 
 def _decode_instruction_bytes(data: bytes, *, strict: bool = False) -> str:
@@ -605,6 +676,27 @@ def _recorded_checkout_trust(
         ):
             return msg.metadata["checkout_trust"]
     return None
+
+
+def mark_no_workspace(messages: list[Message]) -> list[Message]:
+    """Record that the conversation was started without workspace context.
+
+    Stored as metadata on the first startup message, so hooks that would add
+    workspace content can still tell after a resume (gptme/gptme#6641).
+    """
+    if not messages:
+        return messages
+    first = messages[0]
+    metadata: MessageMetadata = {**(first.metadata or {}), "no_workspace": True}
+    return [first.replace(metadata=metadata), *messages[1:]]
+
+
+def has_no_workspace(messages: Iterable[Message]) -> bool:
+    """Whether :func:`mark_no_workspace` marked this conversation."""
+    return any(
+        msg.role == "system" and bool(msg.metadata and msg.metadata.get("no_workspace"))
+        for msg in messages
+    )
 
 
 def _checkout_for_workspace(
@@ -794,6 +886,7 @@ def prompt_workspace(
                 data = user_file.read_bytes()
             except OSError:
                 continue
+            warn_if_large_instruction_file(user_file, len(data))
             try:
                 # Same order as the attachment reader: UTF-8, then locale.
                 user_hash = _content_hash(_decode_instruction_bytes(data, strict=True))
@@ -818,36 +911,44 @@ def prompt_workspace(
 
     # 2. Walk from home down to workspace, loading any AGENT_FILES found
     #    Uses find_agent_files_in_tree() -- shared with the agents_md_inject hook
-    #    Skipped when include_user_context=False: eval workspaces often live under
-    #    ~/.local/share/gptme/, so without this guard ~/AGENTS.md would still leak.
-    if include_user_context:
-        checkout = (
-            _trusted_checkout(workspace)
-            if checkout_trust is None
-            else _checkout_for_workspace(checkout_trust, workspace)
-        )
-        for agent_file in find_agent_files_in_tree(
-            workspace_resolved,
-            exclude=seen_paths,
-            checkout=checkout,
-            discovery_aliases=instruction_aliases,
+    #    With include_user_context=False only files inside the workspace load:
+    #    eval workspaces often live under ~/.local/share/gptme/, so the walk would
+    #    otherwise leak ~/AGENTS.md, but the workspace's own AGENTS.md is the task's.
+    checkout = (
+        _trusted_checkout(workspace)
+        if checkout_trust is None
+        else _checkout_for_workspace(checkout_trust, workspace)
+    )
+    for agent_file in find_agent_files_in_tree(
+        workspace_resolved,
+        exclude=seen_paths,
+        checkout=checkout,
+        discovery_aliases=instruction_aliases,
+    ):
+        if not include_user_context and (
+            not agent_file.resolve().is_relative_to(workspace_resolved)
+            # a workspace that is the home dir: ~/AGENTS.md is the user's file.
+            # Not keyed on the discovered path's scope: a ~/AGENTS.md link into
+            # the workspace is the only path discovery returns for that target.
+            or workspace_resolved == Path.home().resolve()
         ):
-            try:
-                content = read_agent_file(agent_file, checkout=checkout)
-            except (OSError, UnicodeError) as exc:
-                logger.warning("Could not read agent file %s: %s", agent_file, exc)
-                continue
-            resolved = str(agent_file.resolve())
-            if resolved in seen_paths:
-                continue
-            content_hash = _content_hash(content)
-            agent_files.append(agent_file)
-            captured_instructions[agent_file] = content
-            captured_sources[resolved] = content_hash
-            seen_paths.add(resolved)
-            loaded_agent_files.add(resolved)
-            loaded_agent_files.add(f"{_HASH_PREFIX}{content_hash}")
-            logger.debug(f"Loaded agent file from tree: {agent_file}")
+            continue  # an ancestor's file, such as ~/AGENTS.md
+        try:
+            content = read_agent_file(agent_file, checkout=checkout)
+        except (OSError, UnicodeError) as exc:
+            logger.warning("Could not read agent file %s: %s", agent_file, exc)
+            continue
+        resolved = str(agent_file.resolve())
+        if resolved in seen_paths:
+            continue
+        content_hash = _content_hash(content)
+        agent_files.append(agent_file)
+        captured_instructions[agent_file] = content
+        captured_sources[resolved] = content_hash
+        seen_paths.add(resolved)
+        loaded_agent_files.add(resolved)
+        loaded_agent_files.add(f"{_HASH_PREFIX}{content_hash}")
+        logger.debug(f"Loaded agent file from tree: {agent_file}")
 
     # Determine which additional file patterns to use (from config or defaults)
     if project is None or project.files is None:
@@ -897,6 +998,8 @@ def prompt_workspace(
                     logger.warning(
                         f"Skipping file outside workspace: {f} (from glob '{fileglob}')"
                     )
+                except (OSError, RuntimeError) as e:
+                    logger.warning(f"Skipping unresolvable file {f}: {e}")
         else:
             # Only warn for explicitly configured files, not defaults
             if project and project.files is not None:
@@ -1080,13 +1183,14 @@ def prompt_workspace(
     # Load persistent memories from all layered roots (project, CC, agent, user).
     # This makes memories written by any harness (gptme, Claude Code, Codex) visible
     # in gptme sessions — the cross-harness read path for #3625.
-    if include_user_context:
+    memory_budget = _memory_prompt_budget() if include_user_context else 0
+    if memory_budget > 0:
         try:
             roots = resolve_roots(workspace_resolved)
             existing_roots = [r for r in roots if r.exists]
             if existing_roots:
                 parts: list[str] = []
-                remaining = _MEMORY_BUDGET_BYTES
+                remaining = memory_budget
                 for root in existing_roots:
                     # Separators count against the shared prompt budget too.
                     separator_bytes = 2 if parts else 0

@@ -1336,6 +1336,34 @@ def _execute_convert(
         "yes",
     )
 
+    if not dry_run:
+        # convert writes `dest`, so ask first, like `save` does. A dry run
+        # writes nothing and needs no confirmation.
+        from ..hooks import ConfirmAction, get_confirmation
+
+        # The write lands on the resolved target (Converter.convert resolves
+        # `dest`), so name that, not a symlink that points elsewhere.
+        try:
+            target = dest.resolve()
+            exists = target.exists()
+        except (OSError, RuntimeError):
+            # Symlink loop or an unreadable parent: let convert_file report it
+            # as a normal tool message rather than crashing here.
+            target, exists = dest, False
+        action = "Overwrite" if exists else "Write"
+        where = f"{dest} -> {target}" if target != dest else f"{dest}"
+        confirm = get_confirmation(
+            preview=f"Convert {src}\n{action} {where}",
+            workspace=current_workspace(),
+            default_confirm=True,
+        )
+        if confirm.action != ConfirmAction.CONFIRM:
+            return Message(
+                "system",
+                confirm.message or "Conversion aborted: user chose not to run.",
+                metadata={"tool_status": "denied"},
+            )
+
     try:
         result = convert_file(src, dest, quality=quality, dry_run=dry_run)
     except OSError as exc:

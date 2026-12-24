@@ -2,8 +2,10 @@
 Utility package for gptme.
 """
 
+import errno
 import functools
 import logging
+import os
 import re
 import shutil
 import textwrap
@@ -217,6 +219,18 @@ def document_prompt_function(*args, **kwargs):
         return func
 
     return decorator
+
+
+def resolve_path(path: str | Path) -> Path:
+    """Resolve a path, reporting a symlink loop as OSError(ELOOP), not RuntimeError.
+
+    Only Python < 3.13 raises (RuntimeError) for a loop. Later versions return the
+    path, and the caller's next filesystem call raises OSError(ELOOP).
+    """
+    try:
+        return Path(path).resolve()
+    except RuntimeError as exc:
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path)) from exc
 
 
 def path_with_tilde(path: Path) -> Path:

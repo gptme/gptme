@@ -1153,3 +1153,38 @@ class TestReadSecretPathSeam:
         unregister_hook("guardrails", HookType.TOOL_CONFIRM)
 
         assert is_guardrail_active()
+
+
+class TestGuardrailHookWatch:
+    """``watch run/until/stream`` runs a shell command, so shell rules apply."""
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "run cat ~/.ssh/id_rsa",
+            "until cat ~/.ssh/id_rsa --every 30s",
+            "stream tail -f ~/.ssh/id_rsa",
+            "run git push -f origin master",
+        ],
+    )
+    def test_blocked_command(self, monkeypatch, content):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        result = guardrail_hook(_make_tool_use("watch", content), preview=content)
+        assert result is not None
+        assert result.action == ConfirmAction.SKIP
+
+    def test_structured_call_blocked(self, monkeypatch):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use("watch", "", kwargs={"content": "run rm -rf /"})
+        result = guardrail_hook(tool_use)
+        assert result is not None
+        assert result.action == ConfirmAction.SKIP
+
+    @pytest.mark.parametrize(
+        "content",
+        ["run gh pr checks 42", "timer 10m cat ~/.ssh/id_rsa", "list"],
+    )
+    def test_allowed(self, monkeypatch, content):
+        monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+        tool_use = _make_tool_use("watch", content)
+        assert guardrail_hook(tool_use, preview=content) is None

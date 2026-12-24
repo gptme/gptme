@@ -18,6 +18,7 @@ then 60s per attempt), so a short upstream outage does not kill a long
 autonomous session. Override with ``GPTME_LLM_MAX_RETRIES``.
 """
 
+import json
 import logging
 import math
 from datetime import datetime, timezone
@@ -38,13 +39,38 @@ DEFAULT_BASE_DELAY = 1.0
 MAX_RETRY_DELAY = 60.0
 
 
-def is_quota_exhausted(error: BaseException) -> bool:
-    """Check the OpenAI SDK error body for a permanent billing quota error."""
+# Permanent quota errors: retrying cannot succeed before the quota resets
+# (hours away for a plan cap). ``insufficient_quota`` is the OpenAI API billing
+# error; ``usage_limit_reached`` is the ChatGPT-plan cap from the Codex backend.
+_QUOTA_EXHAUSTED_CODES = frozenset({"insufficient_quota", "usage_limit_reached"})
+
+
+def _error_body(error: BaseException) -> Any:
+    """The provider's JSON error body: SDK ``.body``, else a requests response."""
     body = getattr(error, "body", None)
+    if body is not None:
+        return body
+    # openai-subscription raises requests.HTTPError carrying the raw response.
+    try:
+        # httpx raises ResponseNotRead on an unread streamed body.
+        text = getattr(getattr(error, "response", None), "text", None)
+    except Exception:
+        return None
+    if not isinstance(text, str):
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def is_quota_exhausted(error: BaseException) -> bool:
+    """Check the provider error body for a permanent quota error."""
+    body = _error_body(error)
     if not isinstance(body, dict):
         return False
     return any(
-        payload.get(key) == "insufficient_quota"
+        isinstance(value := payload.get(key), str) and value in _QUOTA_EXHAUSTED_CODES
         for payload in (body, body.get("error"))
         if isinstance(payload, dict)
         for key in ("code", "type")

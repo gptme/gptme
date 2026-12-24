@@ -6372,7 +6372,6 @@ def test_resume_via_llm_chunks_history_larger_than_window(
     )
     for target in (
         "gptme.tools.autocompact.resume.get_default_model",
-        "gptme.util.reduce.get_default_model",
         "gptme.llm.models.get_default_model",
     ):
         monkeypatch.setattr(target, lambda: small)

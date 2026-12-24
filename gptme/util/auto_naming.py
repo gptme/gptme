@@ -327,8 +327,12 @@ def try_auto_name(
                     if current.name:
                         logger.debug("Conversation was named concurrently; keeping it")
                         return None
-                    config.name = display_name
-                    config.save()
+                    # Write only the name. The caller read its config before the
+                    # LLM call, so saving that copy would revert any setting
+                    # changed since (model, tools, ...).
+                    current.name = display_name
+                    current.save()
+                config.name = display_name
             else:
                 config.name = display_name
                 config.save()

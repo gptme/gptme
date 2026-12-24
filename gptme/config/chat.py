@@ -7,6 +7,7 @@ tool configuration, workspace paths, and agent settings.
 import copy
 import importlib
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -48,6 +49,7 @@ from ..util import path_with_tilde
 from .models import (
     AgentConfig,
     MCPConfig,
+    _disable_malformed_mcp_flags,
     _drop_malformed_env_entries,
     _stringify_env,
     mcp_dict_has_secret_values,
@@ -66,6 +68,28 @@ if TYPE_CHECKING:
     from ..tools.base import ToolFormat
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_workspace(path: Path) -> Path:
+    """Resolve *path*, keeping the components from a symlink loop onward as given.
+
+    ``Path.resolve()`` does this from Python 3.13; before, it raises RuntimeError.
+    The loop may be in any component, so resolve the nearest ancestor that can be.
+    """
+    try:
+        return path.resolve()
+    except RuntimeError:
+        tail = [path.name]
+        parent = path.parent
+        while True:
+            try:
+                base = parent.resolve()
+            except RuntimeError:
+                tail.append(parent.name)
+                parent = parent.parent
+                continue
+            return base.joinpath(*reversed(tail))
+
 
 try:
     fcntl: Any = importlib.import_module("fcntl")
@@ -106,7 +130,14 @@ def _coerce_config_path(value: object, field_name: str) -> Path:
     """Convert a JSON-provided path value to a resolved Path."""
     if not isinstance(value, str | os.PathLike):
         raise ValueError(f"chat.{field_name} must be a string path")
-    return Path(value).expanduser().resolve()
+    return _resolve_workspace(Path(value).expanduser())
+
+
+def _valid_allow_hosts(value: object) -> bool:
+    """None (unrestricted) or a list of host-pattern strings."""
+    return value is None or (
+        isinstance(value, list) and all(isinstance(h, str) for h in value)
+    )
 
 
 def ensure_workspace_dir(workspace: Path) -> None:
@@ -197,6 +228,9 @@ class ChatConfig:
     # Empty string explicitly restores inheritance; None means no PATCH override.
     reasoning_effort: str | None = None
     tools: list[str] | None = None
+    # True only when the CLI added watch as an interactive default. Saved lists
+    # without this provenance are explicit; never infer intent from their shape.
+    implicit_watch: bool = False
     tool_format: "ToolFormat | None" = None
     stream: bool = True
     interactive: bool = True
@@ -277,7 +311,7 @@ class ChatConfig:
             if workspace_value == "@log":
                 if not _logdir:
                     raise ValueError("Cannot use '@log' workspace without logdir")
-                chat_data["workspace"] = (_logdir / "workspace").resolve()
+                chat_data["workspace"] = _resolve_workspace(_logdir / "workspace")
                 if create_workspace:
                     # Same tolerance as the no-config branch below: a workspace
                     # dir we cannot create (permissions, ENOSPC) is an
@@ -342,9 +376,41 @@ class ChatConfig:
         # (at the API boundary) instead of silently storing bad types that crash later.
         for field_name in ("temperature", "top_p"):
             val = chat_data.get(field_name)
-            if val is not None and not isinstance(val, int | float):
+            # bool is an int subclass, and NaN/inf pass isinstance: both used to
+            # save with 200 and only fail later in the provider call.
+            if val is not None and (
+                not isinstance(val, int | float) or isinstance(val, bool)
+            ):
                 raise ValueError(
                     f"chat.{field_name} must be a number, got {type(val).__name__}"
+                )
+            if val is not None:
+                try:
+                    finite = math.isfinite(val)
+                except OverflowError:  # int too large for a float
+                    finite = False
+                if not finite:
+                    raise ValueError(f"chat.{field_name} must be finite")
+        # Same for non-numeric scalars: a hand-edited `tools = "shell"` or
+        # `model = 5` used to load as-is and then crash later (iterating the
+        # string as tool names "s", "h", ...; AttributeError on an int model).
+        tools_val = chat_data.get("tools")
+        if tools_val is not None and (
+            not isinstance(tools_val, list)
+            or not all(isinstance(t, str) for t in tools_val)
+        ):
+            raise ValueError("chat.tools must be a list of strings")
+        for field_name in ("name", "model"):
+            val = chat_data.get(field_name)
+            if val is not None and not isinstance(val, str):
+                raise ValueError(
+                    f"chat.{field_name} must be a string, got {type(val).__name__}"
+                )
+        for field_name in ("stream", "interactive", "no_confirm"):
+            val = chat_data.get(field_name)
+            if val is not None and not isinstance(val, bool):
+                raise ValueError(
+                    f"chat.{field_name} must be a boolean, got {type(val).__name__}"
                 )
         effort = chat_data.get("reasoning_effort")
         if effort is not None and (
@@ -371,6 +437,10 @@ class ChatConfig:
             chat_data["context_budget"] = parse_context_budget(
                 context_budget, "chat.context_budget"
             )
+        if "implicit_watch" in chat_data and not isinstance(
+            chat_data["implicit_watch"], bool
+        ):
+            raise ValueError("chat.implicit_watch must be a boolean")
         watch_autowake_val = chat_data.get("watch_autowake")
         if watch_autowake_val is not None and not isinstance(watch_autowake_val, bool):
             raise ValueError(
@@ -392,6 +462,16 @@ class ChatConfig:
             raise ValueError(
                 f"chat.max_tokens must be an integer, got {type(max_tokens_val).__name__}"
             )
+        # The LLM layer rejects max_tokens <= 0 only at generation time, which
+        # surfaced a saved bad value as a 500 from /step.
+        if max_tokens_val is not None and max_tokens_val <= 0:
+            raise ValueError(
+                f"chat.max_tokens must be a positive integer, got {max_tokens_val}"
+            )
+
+        # A string would be iterated as single-character host patterns.
+        if not _valid_allow_hosts(chat_data.get("allow_hosts")):
+            raise ValueError("chat.allow_hosts must be a list of strings or null")
 
         # Check for unknown keys
         if config_data:
@@ -488,7 +568,7 @@ class ChatConfig:
                         f"Could not create workspace dir {workspace} (permission denied); "
                         "log dir may be owned by another user"
                     )
-            return cls(_logdir=path, workspace=workspace.resolve())
+            return cls(_logdir=path, workspace=_resolve_workspace(workspace))
         try:
             # `_read_config_text` decodes as UTF-8 per the TOML spec, with a
             # fallback for configs an older gptme wrote in the platform encoding.
@@ -519,6 +599,29 @@ class ChatConfig:
                     logger.warning("Unknown saved approval policy in %s; asking", path)
                     chat["approval_policy"] = "ask"
                     preserved[("chat", "approval_policy")] = "ask"
+                # Dropping an unreadable allowlist (the generic recovery below)
+                # would leave None, which means "unrestricted". Block every host
+                # instead, like approval_policy -> ask; the saved line survives a
+                # later save unless the user replaces it.
+                if not _valid_allow_hosts(chat.get("allow_hosts")):
+                    logger.warning(
+                        "Invalid saved allow_hosts in %s; blocking all hosts", path
+                    )
+                    chat["allow_hosts"] = []
+                    preserved[("chat", "allow_hosts")] = []
+                # Dropping an invalid watch_autowake would leave None, which
+                # means default-on. Fail closed to notification-only (False);
+                # the saved line survives a later save unless replaced.
+                if (
+                    "watch_autowake" in chat
+                    and chat["watch_autowake"] is not None
+                    and not isinstance(chat["watch_autowake"], bool)
+                ):
+                    logger.warning(
+                        "Invalid saved watch_autowake in %s; disabling autowake", path
+                    )
+                    chat["watch_autowake"] = False
+                    preserved[("chat", "watch_autowake")] = False
                 from ..tools.base import ToolFormat
 
                 if chat.get("tool_format") not in (None, *get_args(ToolFormat)):
@@ -527,6 +630,11 @@ class ChatConfig:
                     )
                     chat.pop("tool_format", None)
                     preserved[("chat", "tool_format")] = _DROPPED
+            # Not preserved: a later save writes the boolean in effect. Keeping
+            # the bad string would also keep it after an explicit ``false``.
+            _disable_malformed_mcp_flags(
+                config_data.get("mcp"), path_with_tilde(chat_config_path)
+            )
             try:
                 config = cls.from_dict(
                     copy.deepcopy(config_data),
@@ -577,7 +685,9 @@ class ChatConfig:
         exists = is_link or workspace_path.exists()
         # Canonicalize the parent, not the entry: resolving workspace_path would
         # follow an external workspace symlink and confuse it with a local dir.
-        local = self.workspace.resolve() == self._logdir.resolve() / "workspace"
+        local = (
+            _resolve_workspace(self.workspace) == self._logdir.resolve() / "workspace"
+        )
         if local and exists:
             ensure_workspace_dir(workspace_path)
             yield
@@ -589,7 +699,7 @@ class ChatConfig:
                 # Python 3.11/3.12 raise for symlink loops even in non-strict
                 # mode. A broken old link must not prevent selecting a new one.
                 linked_workspace = None
-            if linked_workspace == self.workspace.resolve():
+            if linked_workspace == _resolve_workspace(self.workspace):
                 yield
                 return
         if exists and not is_link and workspace_path.is_dir():
@@ -957,6 +1067,11 @@ class ChatConfig:
             ):
                 logger.debug(f"Overriding {field_name} with CLI value: {cli_value}")
                 config = replace(config, **{field_name: cli_value})
+
+        # A replacement tool list is a new explicit boundary unless its caller
+        # also supplied provenance for an interactive default.
+        if cli_config is not None and cli_config.tools is not None:
+            config = replace(config, implicit_watch=cli_config.implicit_watch)
 
         # Auto-detect agent if not explicitly set
         if config.agent is None:

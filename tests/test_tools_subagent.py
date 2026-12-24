@@ -26,6 +26,44 @@ def _wait_for_new_subagent_threads(initial_count: int, timeout: float = 30.0) ->
             )
 
 
+@pytest.fixture
+def offline_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    """Make it safe to start a real subagent: returns the model to pass to it.
+
+    A subagent runs with every tool and no confirmation. Without this it works in
+    the checkout the suite was started from, on whatever model the developer has
+    configured. conftest's ``isolate_user_config`` does not reach a subprocess
+    subagent, which reads the config file itself.
+    """
+    for var in ("CONFIG", "DATA", "STATE"):
+        monkeypatch.setenv(f"XDG_{var}_HOME", str(tmp_path / var.lower()))
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    monkeypatch.setenv("MODEL", "mock/echo")
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parent.parent))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    return "mock/echo"
+
+
+@pytest.fixture
+def developer_logs_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Stand in for a developer who relocated their logs with GPTME_LOGS_HOME."""
+    path = tmp_path / "developer-logs"
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(path))
+    return path
+
+
+def test_offline_agent_overrides_developer_logs_home(
+    developer_logs_home: Path, offline_agent: str, tmp_path: Path
+):
+    """A developer's GPTME_LOGS_HOME must not receive the test agent's logs."""
+    from gptme.dirs import get_logs_dir
+
+    assert get_logs_dir() == tmp_path / "logs"
+    assert not developer_logs_home.exists()
+
+
 def _new_subagents(initial_count: int):
     """Return subagents registered since the test started."""
     return _subagents[initial_count:]
@@ -564,26 +602,21 @@ def test_subagent_wait_short_result_not_truncated(
 
 
 @pytest.mark.slow
-@pytest.mark.eval
-def test_subagent_wait_basic():
+def test_subagent_wait_basic(offline_agent):
     """Test that subagent_wait can wait for completion."""
     from gptme.tools.subagent import subagent, subagent_wait
 
     # Create a simple subagent
-    subagent(agent_id="test-wait-agent", prompt="Simple quick task")
+    subagent(
+        agent_id="test-wait-agent", prompt="Simple quick task", model=offline_agent
+    )
 
-    # Wait with a short timeout (subagent should complete quickly for simple prompt)
-    # Note: This test may take up to timeout seconds
+    # mock/echo replies once and never calls `complete`, so a finished agent is a
+    # `failure`. Pinning it means a still-running agent fails the test instead of
+    # outliving the isolation that offline_agent restores on teardown.
     result = subagent_wait("test-wait-agent", timeout=30)
     assert isinstance(result, dict)
-    # Status should be a valid subagent status (including clarification_needed)
-    assert result.get("status") in [
-        "success",
-        "failure",
-        "running",
-        "timeout",
-        "clarification_needed",
-    ]
+    assert result.get("status") == "failure", result
 
 
 @pytest.mark.slow
@@ -762,7 +795,7 @@ def test_subprocess_mode_completion_stored():
 
 
 @pytest.mark.slow
-def test_subprocess_actual_process_creation():
+def test_subprocess_actual_process_creation(offline_agent):
     """Test that _run_subagent_subprocess creates a real subprocess.Popen object."""
     import subprocess
     import tempfile
@@ -778,7 +811,7 @@ def test_subprocess_actual_process_creation():
         process = _run_subagent_subprocess(
             prompt="Say hello",
             logdir=logdir,
-            model=None,
+            model=offline_agent,
             workspace=Path(tmpdir),
         )
 
@@ -1495,7 +1528,7 @@ def test_drain_progress_file_partial_write_retry(tmp_path):
 
 
 @pytest.mark.slow
-def test_subprocess_working_directory():
+def test_subprocess_working_directory(offline_agent):
     """Test that subprocess runs in the specified working directory."""
     import subprocess
     import tempfile
@@ -1512,7 +1545,7 @@ def test_subprocess_working_directory():
         process = _run_subagent_subprocess(
             prompt="Test task",
             logdir=logdir,
-            model=None,
+            model=offline_agent,
             workspace=workspace,
         )
 
@@ -1532,7 +1565,7 @@ def test_subprocess_working_directory():
 
 
 @pytest.mark.slow
-def test_subprocess_full_flow_with_subagent_function():
+def test_subprocess_full_flow_with_subagent_function(offline_agent):
     """Test the full subprocess flow using the subagent() function."""
     import tempfile
     import time
@@ -1559,6 +1592,7 @@ def test_subprocess_full_flow_with_subagent_function():
                 agent_id="subprocess-test",
                 prompt="Print hello",
                 use_subprocess=True,
+                model=offline_agent,
             )
 
             # Verify subagent was created
@@ -1586,7 +1620,7 @@ def test_subprocess_full_flow_with_subagent_function():
 
 
 @pytest.mark.slow
-def test_subprocess_monitor_thread_started():
+def test_subprocess_monitor_thread_started(offline_agent):
     """Test that subprocess mode starts a monitor thread."""
     import tempfile
     import threading
@@ -1613,6 +1647,7 @@ def test_subprocess_monitor_thread_started():
                 agent_id="monitor-test",
                 prompt="Test",
                 use_subprocess=True,
+                model=offline_agent,
             )
 
             # Give the monitor thread time to start
@@ -1730,8 +1765,7 @@ def test_subprocess_timeout_passed_to_subagent():
 
 
 @pytest.mark.slow
-@pytest.mark.eval
-def test_subprocess_mode_execution_basic():
+def test_subprocess_mode_execution_basic(offline_agent):
     """Test that subprocess mode actually executes and completes a subagent.
 
     This test creates a real subagent in subprocess mode and waits for completion,
@@ -1747,6 +1781,7 @@ def test_subprocess_mode_execution_basic():
         agent_id="test-subprocess-exec",
         prompt="Reply with exactly: SUBPROCESS_TEST_SUCCESS",
         use_subprocess=True,
+        model=offline_agent,
     )
 
     # Verify the subagent was created with subprocess execution mode
@@ -1760,13 +1795,14 @@ def test_subprocess_mode_execution_basic():
     # Wait for completion with a reasonable timeout
     result = subagent_wait("test-subprocess-exec", timeout=60)
     assert isinstance(result, dict)
-    # Status should be either success or failure (not running if we waited enough)
-    assert result.get("status") in ["success", "failure", "timeout"]
+    # mock/echo replies but never calls `complete`, which is reported as a failure
+    assert result["status"] == "failure", result
+    assert "did not complete properly" in str(result["result"])
+    assert "Echo: " in (sa.logdir / "conversation.jsonl").read_text()
 
 
 @pytest.mark.slow
-@pytest.mark.eval
-def test_subprocess_mode_read_log():
+def test_subprocess_mode_read_log(offline_agent):
     """Test that we can read logs from a subprocess mode subagent."""
     from gptme.tools.subagent import (
         _subagents,
@@ -1782,6 +1818,7 @@ def test_subprocess_mode_read_log():
         agent_id="test-subprocess-log",
         prompt="Say hello",
         use_subprocess=True,
+        model=offline_agent,
     )
 
     # Wait for it to complete (or timeout)
@@ -2350,7 +2387,8 @@ def test_acp_mode_creates_subagent():
     mock_client = AsyncMock()
     mock_result = MagicMock()
     mock_result.stop_reason = "end_turn"
-    mock_client.run = AsyncMock(return_value=mock_result)
+    mock_client.new_session = AsyncMock(return_value="session-1")
+    mock_client.prompt = AsyncMock(return_value=mock_result)
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
 
@@ -2401,7 +2439,8 @@ def test_acp_mode_stores_result():
     mock_client = AsyncMock()
     mock_result = MagicMock()
     mock_result.stop_reason = "end_turn"
-    mock_client.run = AsyncMock(return_value=mock_result)
+    mock_client.new_session = AsyncMock(return_value="session-1")
+    mock_client.prompt = AsyncMock(return_value=mock_result)
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
 
@@ -2443,8 +2482,8 @@ def test_acp_mode_preserves_clarification_status():
         _subagent_results.clear()
 
     class FakeAcpClient:
-        def __init__(self, *args, on_update=None, **kwargs):
-            self.on_update = on_update
+        def __init__(self, *args, client_factory, **kwargs):
+            self.handler = client_factory()
 
         async def __aenter__(self):
             return self
@@ -2452,13 +2491,17 @@ def test_acp_mode_preserves_clarification_status():
         async def __aexit__(self, *args):
             return None
 
-        async def run(self, prompt, cwd=None):
-            chunk = MagicMock()
-            chunk.text = "```clarify\nWhich format should I use?\n```"
-            update = MagicMock()
-            update.type = "agent_message_chunk"
-            update.chunk = chunk
-            self.on_update("session-1", update)
+        async def new_session(self, cwd):
+            return "session-1"
+
+        async def prompt(self, session_id, message):
+            content = MagicMock(
+                type="text", text="```clarify\nWhich format should I use?\n```"
+            )
+            await self.handler.session_update(
+                session_id,
+                MagicMock(session_update="agent_message_chunk", content=content),
+            )
             result = MagicMock()
             result.stop_reason = "end_turn"
             return result
@@ -2543,7 +2586,7 @@ def test_cancelled_queued_acp_does_not_launch_after_slot_frees():
     assert sem.acquire(timeout=0)
 
     mock_client = AsyncMock()
-    mock_client.run = AsyncMock()
+    mock_client.prompt = AsyncMock()
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
     cleanup_calls: list[str] = []
@@ -2575,7 +2618,7 @@ def test_cancelled_queued_acp_does_not_launch_after_slot_frees():
         assert not sa.thread.is_alive()
 
         mock_client.__aenter__.assert_not_awaited()
-        mock_client.run.assert_not_awaited()
+        mock_client.prompt.assert_not_awaited()
         mock_notify.assert_not_called()
         assert cleanup_calls == ["test-acp-cancelled"]
 
@@ -2605,7 +2648,8 @@ def test_acp_mode_subagent_batch():
     mock_client = AsyncMock()
     mock_result = MagicMock()
     mock_result.stop_reason = "end_turn"
-    mock_client.run = AsyncMock(return_value=mock_result)
+    mock_client.new_session = AsyncMock(return_value="session-1")
+    mock_client.prompt = AsyncMock(return_value=mock_result)
     mock_client.__aenter__ = AsyncMock(return_value=mock_client)
     mock_client.__aexit__ = AsyncMock(return_value=None)
 

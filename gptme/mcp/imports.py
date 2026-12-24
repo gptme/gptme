@@ -77,6 +77,7 @@ from .dsn import (
 from .launch_code import is_code_env, is_package_source_env
 from .pem import is_key_material as _is_key_material
 from .pem import is_pem_blocks as _is_pem_blocks
+from .repo_json import read_repo_json
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -511,26 +512,22 @@ def _read_project_mcp(
     Disabled, unapproved and unimportable repository entries do not claim a
     name: a cloned repository must not hide a user's same-named server.
     """
+    enabled = _str_list(project.get("enabledMcpjsonServers"))
+    enable_all = project.get("enableAllProjectMcpServers") is True
+    if not enabled and not enable_all:
+        return []  # nothing approved, so do not touch repository content
     path = directory / ".mcp.json"
-    # Repository content is adversarial: preserving mtime/size must not preserve
-    # an old trusted definition. User-owned client files still use the cache.
-    try:
-        payload = json.loads(path.read_bytes())
-    except (OSError, ValueError, RecursionError):
-        return []
+    payload = read_repo_json(path)
     table = payload.get("mcpServers") if isinstance(payload, dict) else None
     if not isinstance(table, dict):
         return []
-    enabled = _str_list(project.get("enabledMcpjsonServers"))
     skipped = set(disabled) | set(_str_list(project.get("disabledMcpjsonServers")))
     found: _Found = []
     for name, entry in table.items():
         if (
             not _PROJECT_NAME_RE.fullmatch(name)
             or name in skipped
-            or not (
-                project.get("enableAllProjectMcpServers") is True or name in enabled
-            )
+            or not (enable_all or name in enabled)
             or not isinstance(entry, dict)
             or entry.get("disabled") is True
             or entry.get("enabled") is False
@@ -1272,7 +1269,9 @@ _FLAG_WORD_BREAK_RE = re.compile(
 _CREDENTIAL_WORDS = frozenset(
     "token tokens key apikey secret secrets password passwd pass passphrase pwd "
     "credential credentials bearer pat cookie authorization authtoken accesstoken "
-    "clientsecret apitoken apisecret secretkey privatekey accesskey dbpassword".split()
+    "clientsecret apitoken apisecret secretkey privatekey accesskey dbpassword "
+    # fused names that are also spelled as flags ("--openaikey")
+    "openaikey redispass rootpass".split()
 )
 # Slots that also hold a parsed private key ("--tls-pem", "TLS_PEM"). "pem",
 # "cert" and "keys" name the key content anywhere in the name ("--pem-bundle");
@@ -1323,7 +1322,14 @@ _NEGATING_PREFIXES = frozenset("no skip disable without".split())
 # endings need a known credential name: "BYPASS", "COMPASS" and "OLDPWD" are
 # ordinary settings, even when prefixed ("PROXY_BYPASS").
 _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
-_FUSED_CREDENTIAL_SUFFIXES = ("password", "passwd", "token", "secret")
+_FUSED_CREDENTIAL_SUFFIXES = (
+    "password",
+    "passwd",
+    "token",
+    "secret",
+    "apikey",
+    "accesskey",
+)
 _FUSED_SHORT_CREDENTIAL_NAMES = frozenset(
     "dbpass dbpwd pgpass pgpwd mysqlpass mysqlpwd".split()
 )
@@ -1340,8 +1346,31 @@ _URL_START_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 _CONNECTION_KEY_WORDS = frozenset(
     "dsn conn connection connstr connectionstring database db".split()
 )
-_URL_USERINFO_RE = re.compile(r"(?<=://)[^/?#]+(?=@)")
-_URL_PARAM_RE = re.compile(r"([?&#])([^=&#]*)=([^&#]+)")
+# The second form is a password with an unencoded "#" or "?". It stops at the
+# first "@", and digits before a separator are a port: masking more than that
+# could hide the host from the user approving it.
+# bounded like _URL_RE: an open-ended scheme is quadratic over a long run of letters
+_URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}://")
+# WHATWG URL parsing ends the authority at a backslash only for the special
+# schemes, so "https://host\@evil" has no userinfo. Any other scheme keeps the
+# backslash in a password ("postgres://user:Zq9\x@db/app"): it stays masked.
+_URL_SPECIAL_SCHEMES = frozenset({"http", "https", "ws", "wss", "ftp", "file"})
+
+
+def _userinfo_re(slashes: str) -> re.Pattern[str]:
+    sep = slashes + "?#"
+    return re.compile(
+        rf"[^{sep}]+(?=@)"
+        # no name before the colon: there is no host for a port to protect
+        rf"|:[^{slashes}\s@]*(?=@)"
+        rf"|[^{sep}@:\s\[\]]+:(?![0-9]*(?:[{sep},;]|$))[^{slashes}\s@]*(?=@)"
+    )
+
+
+_URL_USERINFO_RE = _userinfo_re("/")
+_URL_SPECIAL_USERINFO_RE = _userinfo_re("/\\\\")
+# signature and OAuth code parameters: whole names only ("zipcode" stays visible)
+_URL_SECRET_PARAMS = frozenset({"sig", "code"})
 
 
 def _mask(value: str) -> str:
@@ -1349,17 +1378,59 @@ def _mask(value: str) -> str:
     return value if _may_be_code(value) else "***"
 
 
+def _mask_url_params(url: str) -> str:
+    """Mask credential values; scan names directly to allow any number of ``?``.
+    Values may hold ``?``/``=``; a raw fragment route ends at its first ``?``.
+    """
+    out: list[str] = []
+    last = 0
+    i = 0
+    n = len(url)
+    fragment = url.find("#")
+    while i < n:
+        if url[i] not in "?&#":
+            i += 1
+            continue
+        eq = i + 1
+        while eq < n and url[eq] not in "=&#":
+            eq += 1
+        if eq >= n or url[eq] != "=":
+            i = eq  # no "name=value" here: skip the whole segment
+            continue
+        name = url[i + 1 : eq]
+        # Split the raw route at its first "?"; encoded separators are key data.
+        path, sep, tail = name.partition("?")
+        if url[i] == "#" and sep and "/" in path:
+            name = tail
+        name = unquote(name)
+        # "code?x" is a code parameter; "zipcode" is a whole name of its own
+        if _CREDENTIAL_NAME_RE.search(name) or (
+            set(re.split(r"\?", name.lower())) & _URL_SECRET_PARAMS
+        ):
+            # past the first "#" a later "#" is content, not a new fragment
+            stop = "&" if 0 <= fragment <= i else "&#"
+            end = eq + 1
+            while end < n and url[end] not in stop:
+                end += 1
+            out.append(url[last : eq + 1])
+            out.append(_mask(url[eq + 1 : end]))
+            last = i = end
+        else:
+            # keep scanning inside the value: a "?" may start another parameter
+            i = eq
+    out.append(url[last:])
+    return "".join(out)
+
+
 def _mask_url(url: str) -> str:
     """Mask a URL's userinfo and credential-named query or fragment values."""
-    url = _URL_USERINFO_RE.sub(lambda m: _mask(m[0]), url, count=1)
-    return _URL_PARAM_RE.sub(
-        lambda m: (
-            f"{m[1]}{m[2]}={_mask(m[3])}"
-            if _CREDENTIAL_NAME_RE.search(unquote(m[2]))
-            else m[0]
-        ),
-        url,
-    )
+    for scheme in _URL_SCHEME_RE.finditer(url):
+        special = scheme[0][:-3].lower() in _URL_SPECIAL_SCHEMES
+        pattern = _URL_SPECIAL_USERINFO_RE if special else _URL_USERINFO_RE
+        if userinfo := pattern.match(url, scheme.end()):
+            url = url[: userinfo.start()] + _mask(userinfo[0]) + url[userinfo.end() :]
+            break
+    return _mask_url_params(url)
 
 
 def _mask_value(value: str, *, pem_shape: bool = True) -> str:
@@ -1388,6 +1459,13 @@ def _mask_value(value: str, *, pem_shape: bool = True) -> str:
 def _name_words(name: str) -> list[str]:
     """The lower-cased words of a flag, label or env key name."""
     return [w.lower() for w in _FLAG_WORD_BREAK_RE.split(name) if w]
+
+
+def _is_fused_credential_word(word: str) -> bool:
+    """True if ``word`` fuses a credential word to a prefix ("stripeapikey")."""
+    return word.endswith(_FUSED_CREDENTIAL_SUFFIXES) or word in (
+        _FUSED_SHORT_CREDENTIAL_NAMES
+    )
 
 
 def _is_credential_flag(
@@ -1448,10 +1526,7 @@ def _is_fused_credential_env_name(name: str) -> bool:
     return (
         bool(_ENV_NAME_RE.fullmatch(name))
         and bool(words)
-        and (
-            words[-1].endswith(_FUSED_CREDENTIAL_SUFFIXES)
-            or words[-1] in _FUSED_SHORT_CREDENTIAL_NAMES
-        )
+        and _is_fused_credential_word(words[-1])
     )
 
 
@@ -1653,9 +1728,18 @@ def _mask_argument(arg: str, container: bool = False) -> str:
                 return arg
             if _is_key_slot_flag(flag) and _is_key_material(value):
                 return label + "***"
-            # judge the value, not "--flag=value": a connection string stays
-            # hidden inline too ("--data=password=x")
-            return label + _mask_secret_shapes_in_arg(value)
+            if not (
+                label.startswith("--")
+                and words
+                and words[0] not in _SWITCH_PREFIXES
+                and _is_fused_credential_word(words[-1])
+            ):
+                # judge the value, not "--flag=value": a connection string stays
+                # hidden inline too ("--data=password=x")
+                return label + _mask_secret_shapes_in_arg(value)
+            # "--stripeapikey=x": the value is attached, so masking it cannot
+            # hide a following operand. A single dash stays visible: Ruby runs
+            # "-epgpassword=..." as code
     elif label.endswith("="):
         # as an env key: a credential if any word is a credential word or
         # "auth", shown if named as something about one ("TOKEN_COMMAND") or if

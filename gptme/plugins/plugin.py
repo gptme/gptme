@@ -79,3 +79,14 @@ class GptmePlugin:
 
     Note that ``config.project`` may be ``None`` when no project config is
     present, so always guard access with a ``if config.project`` check."""
+
+
+def normalize_plugin_name(name: str) -> str:
+    """Normalize a plugin name for ``[plugins].enabled`` matching.
+
+    Hyphens and underscores are treated as equivalent and comparison is
+    case-insensitive, so ``"gptme-tts"``, ``"gptme_tts"`` and ``"GPTME-TTS"``
+    all name the same plugin. Used for both folder-based and entry-point
+    plugins.
+    """
+    return name.replace("-", "_").lower()

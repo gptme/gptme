@@ -6,9 +6,8 @@ import time
 from collections.abc import Callable, Generator, Iterator
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-import httpx
 from rich import print as rprint
 from rich.text import Text
 
@@ -42,6 +41,9 @@ from .provider_plugins import (
     get_provider_plugin,
     is_plugin_provider,
 )
+
+if TYPE_CHECKING:
+    from .recovery import EmptyStreamError as EmptyStreamError
 
 logger = logging.getLogger(__name__)
 _max_tokens_env_warned = False
@@ -142,10 +144,11 @@ PROVIDER_API_KEYS: dict[str, str] = {
 _subscription_initialized = False
 
 
-# PEP 562 lazy attribute resolution for provider-specific functions.
-# Preserves `from gptme.llm import init_anthropic` (and similar) for external
-# callers without eagerly importing openai/anthropic at module load time.
+# PEP 562 lazy attribute resolution for provider-specific functions and error types.
+# Preserves `from gptme.llm import init_anthropic` / `EmptyStreamError` for external
+# callers without eagerly importing openai/anthropic/httpx at module load time.
 _LAZY_PROVIDER_ATTRS = {
+    "EmptyStreamError": (".recovery", "EmptyStreamError"),
     "chat_anthropic": (".llm_anthropic", "chat"),
     "stream_anthropic": (".llm_anthropic", "stream"),
     "init_anthropic": (".llm_anthropic", "init"),
@@ -361,62 +364,6 @@ _LLM_REPLY_VISIBLE_OUTPUT_EMITTED_ATTR = "_gptme_llm_reply_visible_output_emitte
 _LLM_CHUNK_HOOK_EMITTED_ATTR = "_gptme_generation_chunk_hook_emitted"
 
 
-class EmptyStreamError(httpx.RemoteProtocolError):
-    """A provider stream ended normally without producing any assistant output.
-
-    Subclasses ``RemoteProtocolError`` so it takes the same provider-error
-    recovery path as an explicit stream failure (see ``ResponsesStreamError``)
-    instead of being persisted as an empty assistant turn that the no-tool
-    nudge then treats as a completed reply.
-    """
-
-    def __init__(
-        self,
-        model: str,
-        metadata: MessageMetadata | None,
-        *,
-        received_output: bool = False,
-    ):
-        self.model = model
-        self.metadata = metadata
-        # e.g. Gemini's MALFORMED_RESPONSE: deterministic for the same request,
-        # so not worth replaying (see recovery.is_transient_provider_error)
-        self.native_finish_reason = (metadata or {}).get("native_finish_reason")
-        # Responses API `response.incomplete`: the provider cut the reply off.
-        self.incomplete = bool((metadata or {}).get("incomplete"))
-        usage = (metadata or {}).get("usage")
-        # The provider billed visible (non-reasoning) output that never reached
-        # the stream: the zero-chunk glitch, not the model choosing silence.
-        # `received_output` guards the converse: a reply that streamed text which
-        # strips to nothing (e.g. a billed trailing newline) did arrive, so
-        # replaying it only repeats the same blank answer.
-        output_tokens = (usage or {}).get("output_tokens")
-        reasoning_tokens = (usage or {}).get("reasoning_tokens") or 0
-        self.lost_output = (
-            not received_output
-            and isinstance(output_tokens, int)
-            and output_tokens - reasoning_tokens > 0
-        )
-        detail = f" (usage: {usage})" if usage else ""
-        if self.native_finish_reason:
-            detail += (
-                f"; provider finish reason {self.native_finish_reason}: the model's"
-                " response could not be parsed, likely a malformed tool call"
-            )
-        super().__init__(
-            f"Provider stream for {model} ended without any output{detail}"
-        )
-
-    @property
-    def normal_finish(self) -> bool:
-        """Whether the provider finished normally (the model chose to say nothing)."""
-        return (
-            not self.native_finish_reason
-            and not self.incomplete
-            and not self.lost_output
-        )
-
-
 _CONTEXT_LENGTH_ERROR_CODES = frozenset(
     {"context_length_exceeded", "context_window_exceeded", "request_too_large"}
 )
@@ -448,6 +395,9 @@ def mark_llm_reply_origin(
     as a recoverable LLM outage. ``output_emitted`` distinguishes atomic
     request failures from streaming failures that already reached a consumer.
     """
+    from .recovery import restore_provider_reason  # fmt: skip
+
+    restore_provider_reason(exc)
     setattr(exc, _LLM_REPLY_ORIGIN_ATTR, True)
     setattr(exc, _LLM_REPLY_OUTPUT_EMITTED_ATTR, output_emitted)
     setattr(
@@ -1382,6 +1332,8 @@ def _reply_stream(
         # with positive output usage in metadata) must not become an empty
         # assistant turn. Partial/interrupted output and reasoning-only text
         # are non-empty here and are left alone.
+        from .recovery import EmptyStreamError
+
         err = EmptyStreamError(model, stream.metadata, received_output=bool(output))
         setattr(err, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)
         # Tag here rather than relying on `reply()`'s outer handler: direct

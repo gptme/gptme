@@ -484,7 +484,7 @@ test('native save path exposes invisible Unicode characters in the confirmation 
   }
 });
 
-test('native shell preview preserves heredocs, wraps long lines, and exposes raw arguments', async ({
+test('native shell preview preserves heredocs, wraps long lines, and omits redundant raw arguments', async ({
   page,
 }) => {
   const command = "cat <<'EOF'\n" + 'long single line; '.repeat(60) + '\nEOF\nprintf done';
@@ -509,8 +509,8 @@ test('native shell preview preserves heredocs, wraps long lines, and exposes raw
   await expect(preview.locator('pre').first()).toHaveCSS('white-space', 'pre');
   await preview.getByRole('checkbox', { name: 'Wrap lines' }).check();
   await expect(preview.locator('pre').first()).toHaveCSS('white-space', 'pre-wrap');
-  await preview.getByRole('button', { name: 'Raw arguments', exact: true }).click();
-  await expect(preview.locator('[data-raw-arguments] pre')).toBeVisible();
+  // command and background are both shown, so Raw arguments would repeat them (#6582).
+  await expect(preview.getByRole('button', { name: 'Raw arguments', exact: true })).toHaveCount(0);
   let approvals = 0;
   await page.route(`**/api/v2/conversations/${CONV_ID}/tool/confirm`, (route) => {
     approvals += 1;
@@ -615,7 +615,6 @@ for (const theme of ['light', 'dark']) {
       }
       for (const preview of await previews.all()) {
         await preview.hover();
-        await preview.getByRole('button', { name: 'Raw arguments', exact: true }).click();
         await expect(preview.locator('code .hljs-string').first()).toBeVisible();
         const samples = await preview.locator('code, code span').evaluateAll((nodes) => {
           const luminance = (color: string) => {
