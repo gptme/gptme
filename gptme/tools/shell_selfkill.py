@@ -34,6 +34,11 @@ _BINARY_LIST_OPTS = frozenset({"-l", "-L", "--list", "--table"})
 # Options of the procps and util-linux kill binaries that take the next word.
 # `--timeout MS SIGNAL` (util-linux) takes two and is handled on its own.
 _BINARY_VALUE_OPTS = frozenset({"-s", "-q", "--signal", "--queue"})
+# Of those, only these select the signal. `-q VALUE`/`--queue VALUE` set the
+# sigqueue payload and leave the signal at its default (SIGTERM), so a command
+# holding one is never a probe.
+_BINARY_SIGNAL_VALUE_OPTS = frozenset({"-s", "--signal"})
+_BINARY_QUEUE_OPTS = frozenset({"-q", "--queue"})
 
 
 def _is_unresolved(word: str) -> bool:
@@ -159,7 +164,9 @@ def _builtin_parse(args: list[str]) -> tuple[bool, list[str]]:
             break
         i += 1
     probe = signal is not None and (invalid_signal or _legal_pid(signal) == 0)
-    return probe and not _unresolved_option_slot(args), args[i:]
+    # Only the option prefix can hold an expansion that splits into options: the
+    # first operand ends option parsing, so an expansion after it is a target.
+    return probe and not _unresolved_option_slot(args[:i]), args[i:]
 
 
 def _unresolved_option_slot(args: list[str]) -> bool:
@@ -539,11 +546,19 @@ def _kill_parsers(
     both: ``time`` is a keyword only as the unquoted first word (``\time`` and
     ``FOO=1 time`` run GNU time), ``sudo -i``/``-s`` run a shell whose builtin
     takes over, and a ``command`` reached through an exec is the
-    ``/usr/bin/command`` shell script. The caller refuses if either reading
-    hits gptme.
+    ``/usr/bin/command`` shell script. A spelling that is not a path
+    (``k?ll``, ``${X}kill``, ``\kill``) may resolve to a bare ``kill``, so it
+    keeps whatever the wrappers allow and adds the binary. The caller refuses if
+    either reading hits gptme.
     """
     if stripped and stripped[0] != "kill":
-        return frozenset({"binary"})
+        # A path is the binary. Any other spelling (`k?ll`, `${X}kill`, `\kill`)
+        # still reaches the builtin when the word resolves to a bare `kill`, so
+        # the wrappers decide: a bare `kill` through `env`/`sudo` is the binary,
+        # while `time`/`sudo -i` leave the builtin in play.
+        if "/" in stripped[0]:
+            return frozenset({"binary"})
+        return _wrapper_parsers(wrappers) | {"binary"}
     return _wrapper_parsers(wrappers)
 
 
@@ -575,7 +590,8 @@ def _binary_probe(args: list[str]) -> bool:
     command made of nothing but zero-signal selections before the first target
     (``-0``, ``-s 0``, ``-s0``, ``--signal 0``, ``--sig=0``) followed by targets
     is a probe. Any other option, and any dash word after the first target and
-    before ``--``, is read as a real kill.
+    before ``--``, is read as a real kill. ``-q``/``--queue`` take a value but
+    select no signal, so a command holding one is never a probe.
     """
     selections = 0
     i = 0
@@ -584,7 +600,11 @@ def _binary_probe(args: list[str]) -> bool:
         if arg == "--":
             break
         is_signal, attached = _signal_long_opt(arg)
-        if arg in _BINARY_VALUE_OPTS or (is_signal and attached is None):
+        if arg in _BINARY_QUEUE_OPTS:
+            # `-q VALUE` sets only the sigqueue payload; the signal stays at its
+            # default (SIGTERM), so `kill -q 0 2` signals PID 2.
+            return False
+        if arg in _BINARY_SIGNAL_VALUE_OPTS or (is_signal and attached is None):
             if i + 1 >= len(args) or _legal_pid(args[i + 1]) != 0:
                 return False
             i += 2

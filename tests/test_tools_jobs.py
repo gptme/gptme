@@ -400,6 +400,16 @@ def test_legacy_control_without_a_matching_job_is_plain_bash(
         # An expansion as a signal value can split too: `S='9 2'`.
         "kill -s $S -s 9 2",
         "/bin/kill -q $V 2",
+        # `-q VALUE`/`--queue VALUE` set only the sigqueue payload: the signal
+        # stays SIGTERM, so a legal PID 0 in the value slot is not a probe
+        # (greptile on gptme/gptme#6899).
+        "/bin/kill -q 0 2",
+        "/bin/kill --queue 0 2",
+        "/bin/kill -q 0 2 4242",
+        # A spelling that resolves to a bare `kill` can be the builtin, so it is
+        # read with both parsers: bash stops at `-9` and signals PID 2
+        # (bob-ai-review on gptme/gptme#6899).
+        "${X}kill -9 --signal 2",
         # An unresolved value slot may split into more words, so the literal
         # options behind it cannot be skipped as values (bob-ai-review and
         # greptile on gptme/gptme#6899).
@@ -580,6 +590,11 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "/bin/kill -0 $PID",
         "kill -9 $PID",
         "kill -0 -- $X 2",  # after `--` an expansion is only an operand
+        # After the first operand bash reads no more options, so an expansion
+        # there cannot split into one: this is still a signal-0 probe
+        # (bob-ai-review on gptme/gptme#6899).
+        "kill -0 2 $X",
+        "kill -0 2 $PID",
         # gptme/gptme#6840: braces and globs that do not produce a protected kill.
         "echo {kill,2}",
         "echo '{kill,2}'",
