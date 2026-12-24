@@ -12,6 +12,7 @@ through: this costs one step and never blocks a deliberate overwrite.
 
 import logging
 import re
+from pathlib import PurePath
 from typing import TYPE_CHECKING
 
 from . import HookType, register_hook
@@ -35,9 +36,13 @@ def register() -> None:
 
 
 def _mentions(messages: "list[Message]", name: str) -> bool:
-    """Whether ``name`` occurs in ``messages`` as a whole file name."""
+    """Whether ``messages`` name or attach a file called ``name``."""
     pattern = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-])")
-    return any(pattern.search(msg.content) for msg in messages)
+    return any(
+        pattern.search(msg.content)
+        or any(PurePath(str(f)).name == name for f in msg.files)
+        for msg in messages
+    )
 
 
 def unseen_overwrite_hook(

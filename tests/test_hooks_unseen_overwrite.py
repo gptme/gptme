@@ -1,5 +1,7 @@
 """Tests for the unseen_overwrite hook."""
 
+from pathlib import Path
+
 import pytest
 
 from gptme.hooks.types import ToolExecutePreData
@@ -41,6 +43,7 @@ def test_first_save_is_refused_and_the_second_goes_through(existing):
         Message("user", "rewrite test_pages.py"),
         Message("system", "Ran command: `ls`\npages.py\ntest_pages.py\n"),
         Message("system", "Saved to ./test_pages.py"),
+        Message("user", "rewrite this", files=[Path("tests/test_pages.py")]),
     ],
 )
 def test_known_file_can_be_replaced(existing, earlier):
