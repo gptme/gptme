@@ -531,11 +531,12 @@ def test_unstamped_log_keeps_its_prompt_unless_the_format_changed(
     from gptme.message import Message
 
     calls: list[str] = []
-    monkeypatch.setattr(
-        llm_module,
-        "_replacement_prompt",
-        lambda *a, **kw: calls.append(kw["tool_format"]) or [],
-    )
+
+    def replacement_prompt(*args, tool_format, **kwargs):
+        calls.append(tool_format)
+        return []
+
+    monkeypatch.setattr(llm_module, "_replacement_prompt", replacement_prompt)
 
     class Manager:
         log = [Message("system", "old custom prompt", pinned=True, hide=True)]
