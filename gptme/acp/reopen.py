@@ -71,7 +71,7 @@ async def reopen(agent: GptmeAgent, session_id: str) -> bool:
             await _tell(
                 agent,
                 session_id,
-                "Waiting for the stopped command to end.\n\n",
+                "Waiting for the stopped reply to end.\n\n",
             )
         await asyncio.sleep(0.05)
     if agent._registry.get(session_id):

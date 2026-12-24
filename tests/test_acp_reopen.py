@@ -158,7 +158,7 @@ def test_waits_for_the_stopped_command(agent, chat, tmp_path, monkeypatch):
         waiting = asyncio.create_task(_prompt(agent, sid, "next"))
         await asyncio.sleep(0.3)
         assert not waiting.done()
-        assert "Waiting for the stopped command" in _sent(agent)
+        assert "Waiting for the stopped reply" in _sent(agent)
         chat.release.set()
         return await asyncio.wait_for(waiting, 5)
 
