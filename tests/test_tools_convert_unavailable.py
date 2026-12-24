@@ -1,0 +1,83 @@
+"""When nothing can do a conversion, the error says what would."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from gptme.tools import convert
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06"
+
+
+def _bare_system(monkeypatch: pytest.MonkeyPatch) -> None:
+    avail = convert.ToolAvailability(
+        ffmpeg=False,
+        imagemagick=False,
+        pdftoppm=False,
+        pdftotext=False,
+        libreoffice=False,
+        tesseract=False,
+        python_magic=False,
+        python_docx=False,
+        pypdf=False,
+    )
+    monkeypatch.setattr(convert, "_tool_avail", avail)
+
+
+@pytest.mark.parametrize(
+    ("src_name", "dest_name", "needed"),
+    [
+        ("in.pdf", "out.txt", ["pypdf", "pdftotext"]),
+        ("in.pdf", "out.png", ["pdftoppm", "ImageMagick"]),
+        ("in.png", "out.jpg", ["FFmpeg", "ImageMagick"]),
+        ("in.docx", "out.md", ["python-docx", "LibreOffice"]),
+        ("in.mp4", "out.jpg", ["FFmpeg"]),
+    ],
+)
+def test_missing_backend_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    src_name: str,
+    dest_name: str,
+    needed: list[str],
+) -> None:
+    _bare_system(monkeypatch)
+    src = tmp_path / src_name
+    src.write_bytes(b"data")
+
+    result = convert.convert_file(src, tmp_path / dest_name)
+
+    assert not result.success
+    assert result.error is not None
+    for name in needed:
+        assert name in result.error
+
+
+@pytest.mark.parametrize("dest_name", ["out.txt", "out.md", "out.csv"])
+def test_picture_to_text_points_at_view_image(tmp_path: Path, dest_name: str) -> None:
+    src = tmp_path / "scan.png"
+    src.write_bytes(PNG)
+
+    result = convert.convert_file(src, tmp_path / dest_name)
+
+    assert not result.success
+    assert result.error is not None
+    assert "view_image" in result.error
+    assert "Install" not in result.error
+
+
+def test_unsupported_pair_does_not_suggest_installing(tmp_path: Path) -> None:
+    src = tmp_path / "notes.txt"
+    src.write_text("hi")
+
+    result = convert.convert_file(src, tmp_path / "out.png")
+
+    assert not result.success
+    assert result.error is not None
+    assert "not supported" in result.error
+    assert "Install" not in result.error
