@@ -1120,7 +1120,7 @@ class BackgroundJob:
         open_fds = {fd for fd in (stdout_fd, stderr_fd) if fd >= 0}
 
         blocking_fds: set[int] = set()
-        if _is_windows:
+        if _is_windows:  # pragma: no cover - Windows only
             # Windows: use non-blocking reads with polling.
             # Python < 3.12 cannot make pipes non-blocking: poll those with
             # PeekNamedPipe and read only what is ready.
@@ -1145,15 +1145,14 @@ class BackgroundJob:
                 continue
 
             try:
-                readable = (
-                    [
+                if _is_windows:  # pragma: no cover - Windows only
+                    readable = [
                         fd
                         for fd in open_fds
                         if fd not in blocking_fds or pipe_bytes_available(fd) != 0
                     ]
-                    if _is_windows
-                    else _wait_readable(list(open_fds), 0.1)
-                )
+                else:
+                    readable = _wait_readable(list(open_fds), 0.1)
                 read_any = False
                 for fd in readable:
                     try:

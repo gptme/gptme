@@ -719,7 +719,7 @@ class ShellSession:
 
     def _init(self):
         # Choose shell and process group settings based on platform
-        if _is_windows:
+        if _is_windows:  # pragma: no cover - Windows only
             shell_cmd = [bash_cmd()]  # Git Bash or MSYS2, not the WSL launcher
             popen_kwargs: dict = {}  # No start_new_session on Windows
         else:
@@ -1358,7 +1358,7 @@ class ShellSession:
 
         # Issue #408: Drain any leftover stderr from previous commands BEFORE sending new command
         # This ensures we don't mix stderr from previous commands with the current one
-        if _is_windows:
+        if _is_windows:  # pragma: no cover - Windows only
             # Windows: use non-blocking read to drain stderr
             nonblocking = set_nonblocking(self.stderr_fd)
             try:
@@ -1427,7 +1427,7 @@ class ShellSession:
         # Git Bash's own form (/c/Users/me) is not a path Python can open.
         # Cygwin's bash has no ``pwd -W``, but it has cygpath.
         pwd = "pwd -P"
-        if _is_windows:
+        if _is_windows:  # pragma: no cover - Windows only
             pwd = "{ pwd -W || cygpath -am . || pwd -P; } 2>/dev/null"
         full_command += snapshot_trap
         full_command += f"{command}\n"
@@ -1584,7 +1584,9 @@ class ShellSession:
             # read+enqueue so the final buffered bytes are still delivered.
             while not cap_state["over"]:
                 try:
-                    if not nonblocking and pipe_bytes_available(fd) == 0:
+                    # Only Windows Python < 3.12 leaves the pipe blocking.
+                    nothing_ready = not nonblocking and pipe_bytes_available(fd) == 0
+                    if nothing_ready:  # pragma: no cover - Windows < 3.12 only
                         # Python < 3.12: pipes cannot be non-blocking, so only
                         # read what is ready. A blocked os.read could not be
                         # stopped and would take the next command's output.
@@ -2393,11 +2395,10 @@ class ShellSession:
             # Windows pipes may still be blocking (Python < 3.12), so read only
             # a pipe that has bytes ready or is closed (None); an idle one
             # would block os.read past the deadline.
-            readable = (
-                [fd for fd in open_fds if pipe_bytes_available(fd) != 0]
-                if _is_windows
-                else _wait_readable(list(open_fds), 0.1)
-            )
+            if _is_windows:  # pragma: no cover - Windows only
+                readable = [fd for fd in open_fds if pipe_bytes_available(fd) != 0]
+            else:
+                readable = _wait_readable(list(open_fds), 0.1)
             read_any = False
             for fd in readable:
                 try:
@@ -2416,7 +2417,7 @@ class ShellSession:
                 target = stdout if fd == self.stdout_fd else stderr
                 stream = sys.stdout if fd == self.stdout_fd else sys.stderr
                 self._capture_output(target, data, stream=stream, output=output)
-            if _is_windows and not read_any:
+            if _is_windows and not read_any:  # pragma: no cover - Windows only
                 time.sleep(0.1)
         return captured_bytes
 

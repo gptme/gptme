@@ -33,6 +33,13 @@ def pipe_bytes_available(fd: int) -> int | None:
     """
     if sys.platform != "win32":
         return None
+    return _peek_windows_pipe(fd)  # pragma: no cover - Windows only
+
+
+def _peek_windows_pipe(fd: int) -> int | None:  # pragma: no cover - Windows only
+    """Ask ``PeekNamedPipe`` how many bytes are ready on ``fd``."""
+    if sys.platform != "win32":
+        return None
     import ctypes
     import msvcrt
     from ctypes import wintypes

@@ -15,7 +15,7 @@ from pathlib import Path
 from .git_cmd import _resolve_git_cmd
 
 
-def _is_wsl_launcher(directory: str) -> bool:
+def _is_wsl_launcher(directory: str) -> bool:  # pragma: no cover - Windows only
     """Whether bash in this PATH directory would be the WSL launcher."""
     path = os.path.normcase(os.path.abspath(directory))
     system_root = os.path.normcase(os.environ.get("SystemRoot", r"C:\Windows"))
@@ -24,7 +24,7 @@ def _is_wsl_launcher(directory: str) -> bool:
     )
 
 
-def _find_windows_bash() -> str | None:
+def _find_windows_bash() -> str | None:  # pragma: no cover - Windows only
     cwd = os.path.normcase(os.path.abspath(os.getcwd()))
     dirs = [
         d
@@ -61,7 +61,7 @@ def _find_windows_bash() -> str | None:
 
 def find_bash() -> str | None:
     """Return the path of the bash to run, or None when there is none."""
-    if sys.platform == "win32":
+    if sys.platform == "win32":  # pragma: no cover - Windows only
         return _find_windows_bash()
     return shutil.which("bash")
 
@@ -70,6 +70,11 @@ def bash_cmd() -> str:
     """Return the argv[0] that starts bash."""
     if sys.platform != "win32":
         return "bash"
+    return _windows_bash_cmd()  # pragma: no cover - Windows only
+
+
+def _windows_bash_cmd() -> str:  # pragma: no cover - Windows only
+    """Return Git Bash's path, or raise when Windows has no bash to run."""
     if bash := _find_windows_bash():
         return bash
     # Never a bare "bash": CreateProcess would search the working directory.
