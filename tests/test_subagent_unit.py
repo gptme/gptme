@@ -1494,6 +1494,32 @@ class TestSubagentCancel:
                 "cancelled", "Cancelled by orchestrator"
             )
 
+    def test_thread_exception_saves_how_long_the_run_took(self, monkeypatch, tmp_path):
+        """A restarted parent reads this; without it the time keeps growing."""
+        from gptme.tools.subagent.persistence import load_subagent_outcome
+
+        cli_main = importlib.import_module("gptme.cli.main")
+        llm_models = importlib.import_module("gptme.llm.models")
+        monkeypatch.setattr(cli_main, "get_logdir", lambda name: tmp_path / name)
+        monkeypatch.setattr(llm_models, "get_default_model", lambda: None)
+
+        def boom(**kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(subagent_api._exec, "_create_subagent_thread", boom)
+
+        subagent("raised-agent", "do the thing")
+
+        with _subagents_lock:
+            sa = next(s for s in _subagents if s.agent_id == "raised-agent")
+        assert sa.thread is not None
+        sa.thread.join(timeout=5)
+        outcome = load_subagent_outcome(sa)
+        assert outcome is not None
+        assert outcome.status == "failure"
+        assert outcome.duration_s is not None
+        assert 0 <= outcome.duration_s < 60
+
     def test_thread_exception_cleans_isolation_when_cancel_wins_race(
         self, monkeypatch, tmp_path
     ):
@@ -1692,9 +1718,10 @@ class TestSubagentCancel:
         launch_mock.assert_not_called()
         assert cleanup_calls == ["proc-agent"]
         with _subagent_results_lock:
-            assert _subagent_results["proc-agent"] == ReturnType(
-                "cancelled", "Cancelled by orchestrator"
-            )
+            cached = _subagent_results["proc-agent"]
+            assert cached.status == "cancelled"
+            assert cached.result == "Cancelled by orchestrator"
+            assert cached.duration_s is not None
 
     def test_cancelled_queued_thread_does_not_launch_after_slot_frees(
         self, monkeypatch, tmp_path
@@ -1736,9 +1763,10 @@ class TestSubagentCancel:
         launch_mock.assert_not_called()
         assert cleanup_calls == ["thread-agent"]
         with _subagent_results_lock:
-            assert _subagent_results["thread-agent"] == ReturnType(
-                "cancelled", "Cancelled by orchestrator"
-            )
+            cached = _subagent_results["thread-agent"]
+            assert cached.status == "cancelled"
+            assert cached.result == "Cancelled by orchestrator"
+            assert cached.duration_s is not None
 
     def test_cancelled_queued_planner_subprocess_does_not_launch_after_slot_frees(
         self, monkeypatch, tmp_path
@@ -1788,9 +1816,10 @@ class TestSubagentCancel:
         launch_mock.assert_not_called()
         assert cleanup_calls == ["planner-agent-verify"]
         with _subagent_results_lock:
-            assert _subagent_results["planner-agent-verify"] == ReturnType(
-                "cancelled", "Cancelled by orchestrator"
-            )
+            cached = _subagent_results["planner-agent-verify"]
+            assert cached.status == "cancelled"
+            assert cached.result == "Cancelled by orchestrator"
+            assert cached.duration_s is not None
 
     def test_cancelled_queued_planner_thread_does_not_launch_after_slot_frees(
         self, monkeypatch, tmp_path
@@ -1839,9 +1868,10 @@ class TestSubagentCancel:
         launch_mock.assert_not_called()
         assert cleanup_calls == ["planner-agent-implement"]
         with _subagent_results_lock:
-            assert _subagent_results["planner-agent-implement"] == ReturnType(
-                "cancelled", "Cancelled by orchestrator"
-            )
+            cached = _subagent_results["planner-agent-implement"]
+            assert cached.status == "cancelled"
+            assert cached.result == "Cancelled by orchestrator"
+            assert cached.duration_s is not None
 
     def test_planner_thread_cleanup_failure_still_releases_semaphore(
         self, monkeypatch, tmp_path

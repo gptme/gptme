@@ -70,6 +70,7 @@ from .types import (
     _subagents,
     _subagents_lock,
     clarification_result_from_content,
+    ended_now,
     preserved_notice,
     resolve_role_defaults,
     set_subagent_result_if_absent,
@@ -1203,7 +1204,9 @@ def _spawn_subagent(
                 except Exception as e:
                     logger.error(f"ACP subagent {agent_id} failed: {e}", exc_info=True)
                     if not set_subagent_result_if_absent(
-                        agent_id, ReturnType("failure", str(e)), attempt=own_run
+                        agent_id,
+                        ended_now("failure", str(e), own_run.started_at),
+                        attempt=own_run,
                     ):
                         return
                     notify_completion(
@@ -1366,7 +1369,7 @@ def _spawn_subagent(
                 # attempt=sa: another conversation may hold this ID by now
                 # (gptme/gptme#4990); the failure must stay on this run.
                 if set_subagent_result_if_absent(
-                    agent_id, ReturnType("failure", str(e)), attempt=sa
+                    agent_id, ended_now("failure", str(e), sa.started_at), attempt=sa
                 ):
                     notify_completion(
                         agent_id,
@@ -1513,7 +1516,7 @@ def _spawn_subagent(
                     logger.error(f"Subagent {agent_id} failed during execution: {e}")
                     cached = set_subagent_result_if_absent(
                         agent_id,
-                        ReturnType("failure", str(e)),
+                        ended_now("failure", str(e), _subagent_launch_time),
                         attempt=_own_run[0] if _own_run else None,
                     )
                     # Preserve the location even when timeout/cancel won the cache
@@ -1770,7 +1773,7 @@ def _cancel_pipeline_attempt(sa: Subagent) -> str:
     try:
         cancelled = set_subagent_result_if_absent(
             sa.agent_id,
-            ReturnType("cancelled", "Cancelled by orchestrator"),
+            ended_now("cancelled", "Cancelled by orchestrator", sa.started_at),
             attempt=sa,
         )
     finally:
@@ -1807,7 +1810,9 @@ def _cancel_subagent(
     if not sa.is_running():
         return f"Subagent '{agent_id}' is not running (already finished)."
 
-    cancelled_result = ReturnType("cancelled", "Cancelled by orchestrator")
+    cancelled_result = ended_now(
+        "cancelled", "Cancelled by orchestrator", sa.started_at
+    )
 
     if sa.execution_mode == "subprocess" and sa.process:
         # Mark result BEFORE writing the control file so the cooperative checkpoint
@@ -2416,7 +2421,7 @@ def subagent_continue(
                     )
             except Exception as e:
                 logger.error(f"Subagent {agent_id} continuation failed: {e}")
-                result = ReturnType("failure", str(e))
+                result = ended_now("failure", str(e), continuation_started_at)
             else:
                 if sa.execution_mode == "thread":
                     with _subagents_lock:

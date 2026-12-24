@@ -2259,10 +2259,12 @@ def _run_planner(
                             exc_info=True,
                         )
                         from .hooks import notify_completion
-                        from .types import ReturnType, set_subagent_result_if_absent
+                        from .types import ended_now, set_subagent_result_if_absent
 
                         if set_subagent_result_if_absent(
-                            _sa.agent_id, ReturnType("failure", str(e)), attempt=_sa
+                            _sa.agent_id,
+                            ended_now("failure", str(e), _sa.started_at),
+                            attempt=_sa,
                         ):
                             notify_completion(
                                 _sa.agent_id,
