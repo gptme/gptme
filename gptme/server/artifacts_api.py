@@ -214,7 +214,10 @@ def _provenance_index(manager: LogManager, filename: str) -> int | None:
 
 
 def _resolve_or_none(path: Path) -> Path | None:
-    """Resolve ``path``; ``None`` if it cannot be resolved (loop, unreadable, ...)."""
+    """Resolve ``path``; ``None`` if it cannot be resolved (loop, unreadable, ...).
+
+    ``resolve_path`` reports a symlink loop as ``OSError`` on every Python version.
+    """
     try:
         return resolve_path(path)
     except (OSError, ValueError):
@@ -249,7 +252,8 @@ def _manager_workspace(manager: LogManager) -> Path | None:
     try:
         return manager.workspace
     except (OSError, RuntimeError):
-        # Path.resolve() raises RuntimeError for a symlink loop before Python 3.13.
+        # ``workspace`` calls Path.resolve() itself, not resolve_path(), so before
+        # Python 3.13 a symlink loop is a RuntimeError here.
         return None
 
 
