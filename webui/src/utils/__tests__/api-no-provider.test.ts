@@ -16,6 +16,7 @@ describe('server without an LLM provider', () => {
     ['HTTP 400', new ApiClientError(serverError, 400)],
     ['Error', new Error(serverError)],
     ['string', serverError],
+    ['saved system row', `Error: ${serverError}`],
   ] as const)('classifies the %s the server answers with', (_source, error) => {
     expect(getApiErrorPresentation(error)).toEqual(expected);
     expect(

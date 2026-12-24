@@ -558,7 +558,7 @@ export const ChatInput: FC<Props> = ({
   // Use dynamic models instead of static list
   const catalog = useModels();
   const { models: modelInfos, defaultModel: apiDefaultModel, isLoading: isModelsLoading } = catalog;
-  const providerConfigured = useProviderConfigured();
+  const providerConfigured = useProviderConfigured(serverId);
 
   // Get conversation config to read the actual model.
   // chatConfig uses a three-value sentinel:

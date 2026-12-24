@@ -14,6 +14,7 @@ import { SettingsProvider } from '@/contexts/SettingsContext';
 import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { NO_PROVIDER_ERROR_DESCRIPTION } from '@/utils/api';
+import { serverRegistry$ } from '@/stores/servers';
 import { setupWizard$ } from '@/stores/setupWizard';
 
 jest.mock('../ChatInput', () => ({
@@ -1042,6 +1043,37 @@ describe('isSystemSuccessContent', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Set up provider' }));
       expect(setupWizard$.open.get()).toBe(true);
       expect(setupWizard$.step.get()).toBe('provider');
+    });
+
+    it('shows a saved no-provider refusal the same way after a reload', () => {
+      expect(
+        persistedPromptError(prompt, {
+          ...refusal,
+          content: 'Error: No model specified and no default model set',
+        })
+      ).toBe(NO_PROVIDER_ERROR_DESCRIPTION);
+    });
+
+    it.each([
+      ['the active server', (): string => serverRegistry$.activeServerId.get(), true],
+      ['another server', (): string => 'secondary', false],
+    ] as const)('offers provider setup for a conversation on %s', (_name, serverId, shown) => {
+      render(
+        <SettingsProvider>
+          <ChatMessage
+            message$={observable<Message>({
+              ...prompt,
+              _status: 'failed',
+              _error: NO_PROVIDER_ERROR_DESCRIPTION,
+            })}
+            conversationId="test-conversation"
+            serverId={serverId()}
+            onRetry={jest.fn()}
+          />
+        </SettingsProvider>
+      );
+      // The wizard would set up the active server, not the one that refused.
+      expect(Boolean(screen.queryByRole('button', { name: 'Set up provider' }))).toBe(shown);
     });
 
     it('offers no provider setup for other refusals', () => {

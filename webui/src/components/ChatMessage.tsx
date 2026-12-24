@@ -14,13 +14,14 @@ import { MessageAvatar } from './MessageAvatar';
 import { useMessageChainType } from '@/utils/messageUtils';
 import { NO_PROVIDER_ERROR_DESCRIPTION, getApiErrorPresentation } from '@/utils/api';
 import { setupWizard$ } from '@/stores/setupWizard';
+import { serverRegistry$ } from '@/stores/servers';
 import { useApi } from '@/contexts/ApiContext';
 import { ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { viewedImages } from '@/utils/viewedImages';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { ObservableHint, type Observable } from '@legendapp/state';
-import { Computed, Memo, useObservable, useObserveEffect } from '@legendapp/state/react';
+import { Computed, Memo, useObservable, useObserveEffect, use$ } from '@legendapp/state/react';
 import * as smd from '@/utils/smd';
 import { customRenderer, type CustomRenderer } from '@/utils/markdownRenderer';
 import { attachToolBlockPanelOpener } from '@/utils/toolBlockPanel';
@@ -116,7 +117,9 @@ export function persistedPromptError(
   // same error classifier as the step row, including raw `Error code:` dumps;
   // non-error system output containing credit JSON must not flag the prompt.
   const presentation = isSystemErrorContent(content) ? getApiErrorPresentation(content) : undefined;
-  const error = presentation?.details ? presentation.description : match?.[1].trim();
+  const classified =
+    presentation?.details || presentation?.description === NO_PROVIDER_ERROR_DESCRIPTION;
+  const error = classified ? presentation?.description : match?.[1].trim();
   if (!error) return undefined;
   // A retry that fails again appends another `Error:` system message, so the
   // first message after this one is not necessarily the reply. Skip over
@@ -327,6 +330,7 @@ const ChatMessageComponent: FC<Props> = ({
   const { getClient, connectionConfig } = useApi();
   const { getCreditPurchaseUrl } = useEmbeddedContext();
   const client = getClient(serverId);
+  const activeServerId = use$(serverRegistry$.activeServerId);
   const { settings } = useSettings();
   // TTS playback state: which message is currently being spoken (if any).
   const ttsKey = messageIndex !== undefined ? `${conversationId}:${messageIndex}` : null;
@@ -1139,19 +1143,21 @@ const ChatMessageComponent: FC<Props> = ({
                                 <a href={purchaseUrl}>Buy credits</a>
                               </Button>
                             )}
-                            {message === NO_PROVIDER_ERROR_DESCRIPTION && (
-                              <Button
-                                size="sm"
-                                variant="link"
-                                className="h-5 shrink-0 px-1.5 text-xs text-destructive"
-                                onClick={() => {
-                                  setupWizard$.step.set('provider');
-                                  setupWizard$.open.set(true);
-                                }}
-                              >
-                                Set up provider
-                              </Button>
-                            )}
+                            {/* The wizard configures the active server only. */}
+                            {message === NO_PROVIDER_ERROR_DESCRIPTION &&
+                              (!serverId || serverId === activeServerId) && (
+                                <Button
+                                  size="sm"
+                                  variant="link"
+                                  className="h-5 shrink-0 px-1.5 text-xs text-destructive"
+                                  onClick={() => {
+                                    setupWizard$.step.set('provider');
+                                    setupWizard$.open.set(true);
+                                  }}
+                                >
+                                  Set up provider
+                                </Button>
+                              )}
                             {/* Retry resends a client-side failed prompt only */}
                             {failed && onRetry && (
                               <Button

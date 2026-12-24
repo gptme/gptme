@@ -1,19 +1,21 @@
 import { useEffect, useState } from 'react';
 import { use$ } from '@legendapp/state/react';
 import { useApi } from '@/contexts/ApiContext';
+import { serverRegistry$ } from '@/stores/servers';
 import { setupWizard$ } from '@/stores/setupWizard';
 import { fetchProviderConfigured } from '@/utils/providerStatus';
 
 /**
- * Whether the connected server has an LLM provider.
+ * Whether the active server has an LLM provider.
  *
  * `null` until known, or when the server cannot say (older server, request
- * failed, not connected): callers must treat only `false` as "no provider".
+ * failed, not connected, or `serverId` names another server): callers must treat only `false` as "no provider".
  * Re-checked when the setup wizard changes provider status.
  */
-export function useProviderConfigured(): boolean | null {
+export function useProviderConfigured(serverId?: string): boolean | null {
   const { api, isConnected$, connectionConfig } = useApi();
-  const isConnected = use$(isConnected$);
+  const activeServerId = use$(serverRegistry$.activeServerId);
+  const isConnected = use$(isConnected$) && (!serverId || serverId === activeServerId);
   const providerStatusVersion = use$(setupWizard$.providerStatusVersion);
   const [result, setResult] = useState<{ key: string; configured: boolean } | null>(null);
   const key = `${connectionConfig.baseUrl}\u0000${api.authHeader ?? ''}\u0000${providerStatusVersion}`;

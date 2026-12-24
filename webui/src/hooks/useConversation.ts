@@ -978,7 +978,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 if (prompt?.timestamp && isProviderRefusalTitle(title)) {
                   setMessageStatus(conversationId, prompt.timestamp, 'failed', description);
                 }
-                if (title !== 'Provider not configured') toastStepStartError(toast, error);
+                toastStepStartError(toast, error);
               });
             },
             onConnectionState: (state) => {

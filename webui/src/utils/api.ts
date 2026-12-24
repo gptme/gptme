@@ -409,7 +409,7 @@ function isProviderCreditLimitDump(message: string): boolean {
 export const NO_PROVIDER_ERROR_DESCRIPTION =
   'No LLM provider is configured on this server, so there is nothing to answer this message. Add an API key, or sign in to gptme.ai, then retry.';
 
-const NO_PROVIDER_SERVER_ERROR = /^no model specified and no default model set\b/i;
+const NO_PROVIDER_SERVER_ERROR = /^(?:error:\s*)?no model specified and no default model set\b/i;
 
 /**
  * A refusal the user must act on, as opposed to a transport error: it is kept

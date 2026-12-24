@@ -1335,6 +1335,24 @@ describe('Model selector (gptme#3440)', () => {
     expect(screen.getByTestId('model-selector')).not.toHaveTextContent('claude-sonnet');
   });
 
+  it("does not apply the active server's provider status to another server's conversation", async () => {
+    mockFetchProviderConfigured.mockResolvedValue(false);
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        serverId="secondary"
+        onSend={jest.fn()}
+        autoFocus$={observable(false)}
+      />
+    );
+
+    await act(async () => {});
+    expect(mockFetchProviderConfigured).not.toHaveBeenCalled();
+    expect(screen.getByTestId('model-selector')).not.toHaveTextContent('No provider');
+  });
+
   it('keeps the fallback model when the server cannot say whether it has a provider', async () => {
     mockFetchProviderConfigured.mockRejectedValue(new Error('Failed to verify provider status'));
     mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
