@@ -350,6 +350,12 @@ def _edit_until_valid(text: str) -> list["Message"] | None:
             text = edit_text_with_editor(text, "toml")
         except (KeyboardInterrupt, EOFError):
             return None
+        except OSError as e:
+            print(f"Can't edit: {e}")
+            return None
+        except RuntimeError as e:  # also how vim cancels (:cq)
+            print(e)
+            return None
         try:
             return toml_to_msgs(text)
         except Exception as e:
