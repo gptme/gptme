@@ -275,7 +275,9 @@ def format_tool_info(
     lines.append(f"Status: {status}")
 
     # As the model sees them: without the {% if tools: ... %} markers
-    instructions = render_tool_conditionals(tool.instructions, _loaded_tool_names())
+    instructions = render_tool_conditionals(
+        tool.instructions or "", _loaded_tool_names()
+    )
 
     # Token estimates if requested
     if include_tokens:

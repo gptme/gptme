@@ -1480,7 +1480,7 @@ def _load_tool_plugins() -> None:
 def _init_tools_with_plugins(quiet: bool = False) -> None:
     """Initialize tools, including those from plugins.
 
-    *quiet* keeps everything printed or logged meanwhile out of JSON output. Log
+    *quiet* keeps everything printed or logged meanwhile out of JSON on stdout. Log
     handlers can hold the real stdout, so redirecting alone does not catch them.
     """
     from ..tools import init_tools  # fmt: skip
@@ -1492,8 +1492,8 @@ def _init_tools_with_plugins(quiet: bool = False) -> None:
     previous = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     try:
+        _load_tool_plugins()  # its failure warning goes to stderr
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            _load_tool_plugins()
             init_tools()
     finally:
         logging.disable(previous)

@@ -894,7 +894,7 @@ def test_tools_commands_survive_a_broken_plugin(monkeypatch: pytest.MonkeyPatch)
     except TypeError:  # click >= 8.2 always keeps them apart
         runner = runner_cls()
 
-    for args in (["list", "--langtags"], ["info", "shell"]):
+    for args in (["list", "--langtags"], ["info", "shell"], ["list", "--json"]):
         result = runner.invoke(main, ["tools", *args])
         assert result.exit_code == 0, result.output
         assert "shell" in result.stdout
