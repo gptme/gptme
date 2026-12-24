@@ -378,6 +378,21 @@ through the lenient read fallback. ``audit`` exits non-zero for malformed
 entries, duplicate names, dangling targets, or asymmetric links, making
 ``audit --quiet`` suitable for lifecycle hooks.
 
+Forgetting a memory
+~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: console
+
+   $ gptme-util memory delete old-server-name
+
+This shows the memory, asks, and deletes its file, its line in ``MEMORY.md`` and
+its place in ``.memory-index.json``. It cannot be undone. Scripts and agents pass
+``--yes``. When the same name exists in several roots, choose one with
+``--scope``. In a chat, "forget that ..." works too: the agent runs this command.
+
+If a memory replaced another one, delete the replaced one first. To keep the old
+text for reference, use ``supersede`` instead.
+
 Recall
 ~~~~~~
 

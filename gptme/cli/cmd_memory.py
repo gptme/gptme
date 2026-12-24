@@ -653,6 +653,32 @@ def memory_supersede(old_name: str, new_name: str, scope: str | None):
     click.echo(f"Superseded {_clean(old.name)} -> {_clean(new.name)}")
 
 
+@memory.command("delete")
+@click.argument("name")
+@click.option("--scope", help="Root containing the entry (default: search all).")
+@click.option("-y", "--yes", is_flag=True, help="Delete without asking.")
+def memory_delete(name: str, scope: str | None, yes: bool):
+    """Forget an entry: delete its file and its line in the index.
+
+    Use ``supersede`` instead when a new entry replaces it and the old one
+    should stay readable.
+    """
+    from ..memory.schema import MemoryParseError  # fmt: skip
+
+    store = _store()
+    try:
+        entry = store.find_exact(name, scope=scope)
+        click.echo(f"{_clean(entry.name)}  — {_clean(entry.description)}")
+        if not yes:
+            click.confirm(f"Delete {entry.path}?", abort=True)
+        store.delete(entry)
+    except KeyError as e:
+        raise click.ClickException(str(e.args[0])) from e
+    except (OSError, ValueError, MemoryParseError) as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(f"Deleted {entry.path}")
+
+
 @memory.command("audit")
 @click.option("--scope", help="Root to audit (default: write root).")
 @click.option("--quiet", is_flag=True, help="Print nothing when the audit passes.")

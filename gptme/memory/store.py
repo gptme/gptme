@@ -607,6 +607,80 @@ class MemoryStore:
             _commit_replacements(replacements)
             return old, new
 
+    def find_exact(self, name: str, *, scope: str | None = None) -> MemoryEntry:
+        """The one entry ``name`` stands for, for changes that can't be undone.
+
+        Unlike :meth:`get`, a name that only shares its slug with an entry does
+        not match ("C# tips" is not "C++ tips"), and a name used in several
+        roots needs a ``scope``.
+        """
+        wanted = name.strip()
+        found: list[MemoryEntry] = []
+        for root in self.roots if scope is None else [self.root(scope)]:
+            for e in type(self)([root]).entries():
+                source = str(e.metadata.get("source_name") or "")
+                if (
+                    wanted == e.name
+                    or (e.path is not None and wanted == e.path.stem)
+                    or (wanted and wanted.casefold() == source.casefold())
+                ):
+                    found.append(e)
+        if len(found) > 1:
+            where = ", ".join(f"{e.path} ({e.scope})" for e in found)
+            raise ValueError(f"{name!r} names {len(found)} memories: {where}")
+        if not found:
+            similar = self.get(name, scope=scope)
+            hint = f"; did you mean {similar.name!r}?" if similar else ""
+            raise ValueError(f"no memory entry named {name!r}{hint}")
+        return found[0]
+
+    def delete(self, entry: MemoryEntry) -> None:
+        """Remove an entry's file, its index line and its place in the policy.
+
+        An entry that replaced others stays until those are deleted: without it
+        they would point nowhere, and their outdated text would look current.
+        """
+        path = entry.path
+        root = next((r for r in self.roots if path and r.path == path.parent), None)
+        if path is None or root is None:
+            raise ValueError(f"memory {entry.name!r} is not in this store")
+        with _locked_root(root.path):
+            others = [
+                e
+                for e in self._entries_from_roots([root], deduplicate=False)
+                if e.path != path
+            ]
+            replaced = [e.name for e in others if e.superseded_by == entry.name]
+            if replaced:
+                raise ValueError(
+                    f"{entry.name!r} replaced {', '.join(map(repr, replaced))}; "
+                    "delete the replaced memory first"
+                )
+            replacements: list[tuple[Path, str]] = []
+            for i, other in enumerate(others):
+                if entry.name in other.supersedes and other.path is not None:
+                    other = parse_entry(other.path, scope=root.scope, strict=True)
+                    kept = [n for n in other.supersedes if n != entry.name]
+                    others[i] = other = replace(other, supersedes=kept)
+                    assert other.path is not None
+                    replacements.append((other.path, other.to_markdown()))
+            policy = IndexPolicy.read(root.path)
+            if policy is None:
+                with _locked_legacy_index(root.path / INDEX_FILENAME) as index_path:
+                    index_text = _legacy_index_text(
+                        index_path, replace(entry, status="historical")
+                    )
+                    if index_text is not None:
+                        replacements.append((index_path, index_text))
+                    _commit_replacements(replacements)
+            else:
+                policy = policy.without(path.name)
+                replacements.append((root.path / POLICY_FILENAME, policy.to_json()))
+                index_text = self._render_with_policy(others, policy)
+                replacements.append((root.path / INDEX_FILENAME, index_text))
+                _commit_replacements(replacements)
+            path.unlink()
+
     def audit(self, *, scope: str | None = None) -> list[AuditIssue]:
         """Return parse and supersession consistency issues for one root."""
         root = self.root(scope)
