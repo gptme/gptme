@@ -153,6 +153,18 @@ def test_gptme_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
     assert text.endswith("Sign in again with: gptme-auth login")
 
 
+def test_claude_on_gptme_cloud_never_uses_the_proxy_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_PROXY_API_KEY", SECRET)
+    monkeypatch.setenv("LLM_PROXY_URL", "https://proxy.example.com/v1")
+    monkeypatch.setattr(
+        "gptme.llm.llm_gptme._load_token", lambda: {"access_token": "t"}
+    )
+    text, _ = _message(monkeypatch, "gptme/claude", _anthropic_401())
+    assert text.endswith("Sign in again with: gptme-auth login")
+
+
 def test_hook_error_is_not_blamed_on_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """A speech hook with its own OpenAI key can fail inside the same call."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
