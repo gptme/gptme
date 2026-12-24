@@ -1413,3 +1413,47 @@ def test_echo_clipping_never_shows_tool_call_with_empty_command() -> None:
     body = output.removeprefix("Assistant: \n")
     assert len(body) <= _ECHO_MAX_CHARS
     assert _ECHO_TRUNCATED.strip() in body
+
+
+def test_to_dict_keys_matches_full_dict_filtered() -> None:
+    """Filtered to_dict(keys=...) produces the exact same result as filtering to_dict()."""
+    from pathlib import Path
+
+    from gptme.message import _migrate_metadata
+
+    msg = Message(
+        "assistant",
+        "hello",
+        files=[Path("/tmp/example.txt")],
+        file_hashes={"/tmp/example.txt": "deadbeef"},
+        pinned=True,
+        hide=True,
+        ui_only=True,
+        ephemeral_ttl=3,
+        call_id="call_42",
+        metadata=_migrate_metadata(
+            {"model": "test/model", "input_tokens": 10, "output_tokens": 20},
+            from_json=True,
+        ),
+        unknown_fields={"future_flag": True, "role": "ignored_override"},
+        _unknown_fields_content="hello",
+    )
+    full = msg.to_dict()
+    for keys in (
+        ["role", "content", "files", "call_id"],
+        ["role", "metadata", "future_flag"],
+        ["timestamp", "pinned", "hide", "ui_only", "ephemeral_ttl", "file_hashes"],
+        ["missing_key", "role"],
+    ):
+        assert msg.to_dict(keys=keys) == {k: full[k] for k in keys if k in full}
+
+
+def test_migrate_metadata_from_json_validates_type() -> None:
+    """from_json=True skips tomlkit unwrapping but still rejects non-dict metadata."""
+    from gptme.message import _migrate_metadata
+
+    migrated = _migrate_metadata({"model": "m", "input_tokens": 5}, from_json=True)
+    assert migrated == {"model": "m", "usage": {"input_tokens": 5}}
+
+    with pytest.raises(TypeError, match="metadata must be a mapping"):
+        _migrate_metadata(["not", "a", "dict"], from_json=True)  # type: ignore[arg-type]

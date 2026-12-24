@@ -441,6 +441,9 @@ def _native_toml(value: object) -> object:
     do not. Recurse through plain dicts/lists so a shallow ``dict(table)`` is
     covered too.
     """
+    t = type(value)
+    if t is str or t is int or t is float or t is bool or value is None:
+        return value
     if isinstance(value, Item):
         return value.unwrap()
     if isinstance(value, dict):
@@ -457,14 +460,18 @@ def _plain_metadata_dict(meta: object) -> dict:
     return native
 
 
-def _migrate_metadata(meta: dict) -> MessageMetadata:
+def _migrate_metadata(meta: dict, *, from_json: bool = False) -> MessageMetadata:
     """Migrate flat token format to nested ``usage`` format.
 
     Old format had token fields at the top level alongside ``model`` and ``cost``.
     New format nests them under ``usage``.  This function detects the old format
     and converts it, allowing transparent deserialization of old logs.
     """
-    meta = _plain_metadata_dict(meta)
+    if from_json:
+        if not isinstance(meta, dict):
+            raise TypeError(f"metadata must be a mapping, got {type(meta).__name__}")
+    else:
+        meta = _plain_metadata_dict(meta)
     # Already migrated (or new format)
     if "usage" in meta or not any(k in meta for k in _TOKEN_KEYS):
         return MessageMetadata(**meta)
@@ -657,8 +664,41 @@ class Message:
 
     def to_dict(self, keys=None) -> dict:
         """Return a dict representation of the message, serializable to JSON."""
+        if keys:
+            key_set = set(keys)
+            d: dict = {}
+            if "role" in key_set:
+                d["role"] = self.role
+            if "content" in key_set:
+                d["content"] = self.content
+            if "timestamp" in key_set:
+                d["timestamp"] = self.timestamp.isoformat()
+            if "files" in key_set and self.files:
+                d["files"] = [
+                    str(f) if isinstance(f, URI) else attachment_hash_key(f)
+                    for f in self.files
+                ]
+            if "file_hashes" in key_set and self.file_hashes:
+                d["file_hashes"] = self.file_hashes
+            if "pinned" in key_set and self.pinned:
+                d["pinned"] = True
+            if "hide" in key_set and self.hide:
+                d["hide"] = True
+            if "ui_only" in key_set and self.ui_only:
+                d["ui_only"] = True
+            if "ephemeral_ttl" in key_set and self.ephemeral_ttl is not None:
+                d["ephemeral_ttl"] = self.ephemeral_ttl
+            if "call_id" in key_set and self.call_id:
+                d["call_id"] = self.call_id
+            if "metadata" in key_set and self.metadata:
+                d["metadata"] = _plain_metadata_dict(self.metadata)
+            if self.unknown_fields and self._unknown_fields_content == self.content:
+                for key, value in self.unknown_fields.items():
+                    if key in key_set:
+                        d.setdefault(key, value)
+            return {k: d[k] for k in keys if k in d}
 
-        d: dict = {
+        d = {
             "role": self.role,
             "content": self.content,
             "timestamp": self.timestamp.isoformat(),
@@ -683,17 +723,10 @@ class Message:
             d["call_id"] = self.call_id
         # Only serialize metadata if it has content (compact storage)
         if self.metadata:
-            meta_dict = _plain_metadata_dict(self.metadata)
-            # Ensure nested usage dict is also a plain dict (not tomlkit types)
-            usage = meta_dict.get("usage")
-            if isinstance(usage, dict):
-                meta_dict["usage"] = dict(usage)
-            d["metadata"] = meta_dict
+            d["metadata"] = _plain_metadata_dict(self.metadata)
         if self.unknown_fields and self._unknown_fields_content == self.content:
             for key, value in self.unknown_fields.items():
                 d.setdefault(key, value)
-        if keys:
-            return {k: d[k] for k in keys if k in d}
         return d
 
     def to_xml(self) -> str:
