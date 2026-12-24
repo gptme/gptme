@@ -958,6 +958,28 @@ class TestScoutHardening:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, old_handler)
 
+    @pytest.mark.skipif(
+        not hasattr(os, "mkfifo") or not hasattr(signal, "SIGALRM"),
+        reason="POSIX mkfifo and SIGALRM required",
+    )
+    def test_safe_read_rejects_intermediate_fifo_without_blocking(self, tmp_path):
+        """A FIFO in a parent component must fail fast, not hang the openat walk."""
+        os.mkfifo(tmp_path / "pipe")
+
+        class _HangError(BaseException):
+            pass
+
+        def _alarm(_signum, _frame):
+            raise _HangError("_safe_read blocked on intermediate FIFO open()")
+
+        old_handler = signal.signal(signal.SIGALRM, _alarm)
+        signal.alarm(2)
+        try:
+            assert _safe_read(tmp_path / "pipe" / "foo.py", tmp_path) is None
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old_handler)
+
     @pytest.mark.skipif(not _HAS_DIR_FD, reason="openat walk is POSIX-only")
     def test_safe_read_rejects_binary_nul_file(self, tmp_path):
         """Binary files containing NUL bytes (e.g. PNG) are skipped, not injected."""
@@ -1020,6 +1042,11 @@ class TestScoutHardening:
         f = tmp_path / "crlf.txt"
         f.write_bytes(b"a\r\n" * 40_000 + b"\xff")
         assert _safe_read(f.resolve(), tmp_path) is None
+
+        # Boundary: a bad byte exactly at normalized index threshold is outside
+        # the returned window, so the valid prefix is kept (not rejected).
+        f.write_bytes(b"a\r\n" * 50_000 + b"\xff")
+        assert _safe_read(f.resolve(), tmp_path) == "a\n" * 50_000
 
     def test_get_workspace_files_skips_symlinked_parent_dir(self, tmp_path):
         """A tracked path whose parent dir became a link to an ignored dir is not discovered."""

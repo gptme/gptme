@@ -336,12 +336,13 @@ def _open_under_workspace(workspace: Path, path: Path) -> int | None:
             | getattr(os, "O_NOFOLLOW", 0),
         )
         for i, part in enumerate(parts):
-            flags = flags_nofollow
+            # O_NONBLOCK on every component prevents blocking indefinitely on a
+            # FIFO before fstat rejects it. O_DIRECTORY already fails fast with
+            # ENOTDIR on Linux/BSD, so this is defence in depth for the
+            # intermediate components.
+            flags = flags_nofollow | getattr(os, "O_NONBLOCK", 0)
             if i < len(parts) - 1:
                 flags |= os.O_DIRECTORY
-            else:
-                # O_NONBLOCK prevents blocking indefinitely on a FIFO before fstat rejects it.
-                flags |= getattr(os, "O_NONBLOCK", 0)
             next_fd = os.open(part, flags, dir_fd=current_fd)
             os.close(current_fd)
             current_fd = next_fd
