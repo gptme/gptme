@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -85,6 +87,26 @@ def test_changes_that_reach_every_test_run_all(repo: Path, changed: str) -> None
     assert changed in reasons[0]
 
 
+def test_helper_loaded_by_conftest_runs_all(repo: Path) -> None:
+    _write(repo, "tests/thread_leak.py")
+    _write(repo, "tests/conftest.py", "from thread_leak import snapshot\n")
+    selected, reasons = cat.select(["tests/thread_leak.py"], repo)
+    assert selected is None
+    assert reasons == ["tests.thread_leak: loaded by tests/conftest.py, running all"]
+
+
+def test_other_helper_selects_the_tests_that_import_it(repo: Path) -> None:
+    _write(repo, "tests/streams.py")
+    _write(repo, "tests/test_upload.py", "from streams import record\n")
+    assert cat.select(["tests/streams.py"], repo)[0] == ["tests/test_upload.py"]
+
+
+def test_deleted_module_selects_its_importers(repo: Path) -> None:
+    (repo / "gptme/pkg/a.py").unlink()
+    selected, _ = cat.select(["gptme/pkg/a.py"], repo)
+    assert selected == ["tests/test_a.py", "tests/test_b.py"]
+
+
 def test_unrelated_change_selects_nothing(repo: Path) -> None:
     assert cat.select(["docs/changelog.rst"], repo)[0] == []
 
@@ -109,3 +131,29 @@ def test_main_prints_paths_and_reasons(
     out = capsys.readouterr()
     assert out.out == "tests/test_c.py\n"
     assert "tests/test_c.py: imports gptme.c" in out.err
+
+
+@pytest.mark.parametrize(
+    ("test", "nothing"),
+    [
+        ("@pytest.mark.slow\ndef test_x(): pass", True),
+        ("pytest.importorskip('no_such_module')", True),
+        ("def test_x(): pass", False),
+        ("def test_x(): assert 0", False),
+        ("import no_such_module", False),
+    ],
+)
+def test_ran_nothing_tells_an_empty_run_from_a_failure(
+    tmp_path: Path, test: str, nothing: bool
+) -> None:
+    _write(tmp_path, "test_x.py", f"import pytest\n{test}\n")
+    _write(tmp_path, "pytest.ini", "[pytest]\nmarkers = slow\n")
+    junit = tmp_path / "junit.xml"
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-m", "not slow", f"--junitxml={junit}"],
+        cwd=tmp_path,
+        env={**os.environ, "PYTEST_ADDOPTS": ""},
+        capture_output=True,
+        check=False,
+    )
+    assert cat.main(["--ran-nothing", str(junit)]) == (0 if nothing else 1)

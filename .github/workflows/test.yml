@@ -175,10 +175,11 @@ jobs:
         echo "hit=$hit" >> "$GITHUB_OUTPUT"
     # PRs run only the tests their change can affect; the merge queue, nightly and
     # manual runs still run all of them. ALL (any doubt, a change that reaches every
-    # test, or the full-tests label) keeps the four shards.
+    # test, or the full-tests label) keeps the four shards. The label counts from the
+    # next push: a `labeled` trigger would cancel the PR's running tests on every label.
     - name: Select affected tests
       id: affected
-      if: github.event_name == 'pull_request' && steps.filter.outputs.code == 'true'
+      if: github.event_name == 'pull_request' && (steps.filter.outputs.code == 'true' || contains(github.event.pull_request.labels.*.name, 'full-tests'))
       env:
         FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-tests') }}
       run: |
@@ -303,10 +304,18 @@ jobs:
           exit 1
         fi
         echo "Shard ${SHARD}/${TOTAL_SHARDS}: ${#shard_files[@]} test files"
+        rc=0
         make test ${{ github.event_name != 'pull_request' && 'SLOW=true' || '' }} \
           NO_COV_REPORT=1 \
           JUNIT_XML="junit-shard${SHARD}.xml" \
-          PYTEST_TARGETS="${shard_files[*]}"
+          PYTEST_TARGETS="${shard_files[*]}" || rc=$?
+        # Selected files can hold nothing but slow tests, which this step leaves out.
+        if [ "$rc" -ne 0 ] && [ "${#only[@]}" -gt 0 ] \
+          && python3 scripts/ci_affected_tests.py --ran-nothing "junit-shard${SHARD}.xml"; then
+          echo "Only slow tests in this selection: a later step or the merge queue runs them."
+          rc=0
+        fi
+        exit "$rc"
 
     # PRs skip slow tests above; run the server/shell ones once (on shard 2 so
     # they don't stack with shard 1's perf step) when those paths change.

@@ -4,12 +4,12 @@
 PRs run only these; the merge queue, nightly and manual runs still run every
 test, so nothing reaches master without the whole suite (gptme/gptme#7033).
 
-A test file is selected when it is changed itself, imports a changed module,
-imports a module that imports one (two import hops), or names a changed module
-or file in its source (tests that load scripts, docs or workflows by path).
-Some changes reach every test (``conftest.py``, dependencies, the workflow):
-those print ``ALL`` instead of a list, and so does any failure, so a broken
-selection can only make a PR run more tests.
+A test file is selected when it is changed itself, imports a changed (or
+deleted) module, imports a module that imports one (two import hops), or names a
+changed module or file in its source (tests that load scripts, docs or workflows
+by path). Some changes reach every test (``conftest.py`` and the helpers it loads,
+dependencies, the workflow): those print ``ALL`` instead of a list, and so does
+any failure, so a broken selection can only make a PR run more tests.
 
 Prints one selected path per line (or ``ALL``) on stdout and the reason for
 each choice on stderr, so a surprise in the merge queue is easy to trace.
@@ -21,6 +21,7 @@ import argparse
 import ast
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -34,7 +35,7 @@ from ci_shard_tests import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
 ALL = "ALL"
 
@@ -83,8 +84,23 @@ def discover_python_files(roots: Iterable[str], base: Path) -> list[str]:
     return found
 
 
-def imported_modules(rel_path: str, source: str, known: set[str]) -> set[str]:
+def helper_modules(paths: Iterable[str]) -> dict[str, str]:
+    """Bare name -> module for files in ``tests/``, which pytest puts on sys.path."""
+    return {
+        mod.removeprefix("tests."): mod
+        for p in paths
+        if p.startswith("tests/") and p.count("/") == 1 and (mod := module_name(p))
+    }
+
+
+def imported_modules(
+    rel_path: str,
+    source: str,
+    known: set[str],
+    helpers: Mapping[str, str] | None = None,
+) -> set[str]:
     """Known modules *rel_path* imports, resolved to the longest known name."""
+    helpers = helpers or {}
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -93,6 +109,7 @@ def imported_modules(rel_path: str, source: str, known: set[str]) -> set[str]:
     package = own if rel_path.endswith("__init__.py") else own.rpartition(".")[0]
 
     def longest_known(name: str) -> str | None:
+        name = helpers.get(name, name)
         while name:
             if name in known:
                 return name
@@ -148,10 +165,12 @@ def select(
             return None, [f"{path}: can affect every test, running all"]
 
     files = discover_python_files(roots, base)
-    known = {m for f in files if (m := module_name(f))}
+    # Changed paths too: a deleted module is gone from disk, its importers are not.
+    known = {m for f in [*files, *changed] if (m := module_name(f))}
+    helpers = helper_modules([*files, *changed])
     tests = set(discover_test_files(roots))
     sources = {f: (base / f).read_text(errors="replace") for f in files}
-    imports = {f: imported_modules(f, sources[f], known) for f in files}
+    imports = {f: imported_modules(f, sources[f], known, helpers) for f in files}
     importers: dict[str, set[str]] = defaultdict(set)
     for f, mods in imports.items():
         for m in mods:
@@ -163,7 +182,11 @@ def select(
         if test in tests and test not in why:
             why[test] = reason
 
-    changed_mods = sorted({m for p in changed if (m := module_name(p)) and m in known})
+    changed_mods = sorted({m for p in changed if (m := module_name(p))})
+    for mod in changed_mods:
+        for f in sorted(importers.get(mod, ())):
+            if mod in helpers.values() and f.rsplit("/", 1)[-1] in FULL_RUN_BASENAMES:
+                return None, [f"{mod}: loaded by {f}, running all"]
     for path in changed:
         pick(path, "changed")
     for mod in changed_mods:
@@ -205,17 +228,39 @@ def selected_fraction(selected: Sequence[str], *, include_slow: bool = False) ->
     return part / total if total else 1.0
 
 
+def ran_nothing(junit: Path) -> bool:
+    """True when a pytest run failed only because it had no test to run.
+
+    A selection can hold nothing but slow tests, which PRs leave out. pytest then
+    exits 5, and ``make`` hides that code. A crash counts as an error in the file.
+    """
+    suite = ET.parse(junit).getroot().find("testsuite")
+    if suite is None:
+        return False
+    count = {k: int(suite.get(k, "1")) for k in ("errors", "failures", "tests")}
+    ran = count["tests"] - int(suite.get("skipped", "0"))
+    return count["errors"] == count["failures"] == ran == 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--base", help="git ref to diff HEAD against")
     src.add_argument("--changed", nargs="*", help="changed paths (for testing)")
+    src.add_argument(
+        "--ran-nothing",
+        type=Path,
+        metavar="JUNIT_XML",
+        help="exit 0 if that pytest run had no test to run, else 1",
+    )
     parser.add_argument(
         "--fraction",
         action="store_true",
         help="print the selection's share of suite weight instead of paths",
     )
     args = parser.parse_args(argv)
+    if args.ran_nothing:
+        return 0 if ran_nothing(args.ran_nothing) else 1
 
     try:
         changed = args.changed if args.base is None else changed_files(args.base)
