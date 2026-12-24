@@ -44,3 +44,15 @@ describe('PreviewTabs nested fences', () => {
     expect(after!.closest('pre')).toBeNull();
   });
 });
+
+describe('PreviewTabs panel styling', () => {
+  it('renders prose as direct children of .chat-message, which the chat styles require', async () => {
+    const { container } = render(
+      <PreviewTabs variant="panel" content={'A paragraph.\n\n- item'} language="markdown" />
+    );
+
+    await waitFor(() => expect(container).toHaveTextContent('item'));
+    expect(container.querySelector('.chat-message > p')).toHaveTextContent('A paragraph.');
+    expect(container.querySelector('.chat-message > ul')).toHaveTextContent('item');
+  });
+});

@@ -870,6 +870,12 @@ class ConversationConfigResponse(BaseModel):
             "when the conversation has no `mcp` of its own"
         ),
     )
+    workspace_path: str = Field(
+        ...,
+        description=(
+            "Read-only absolute workspace path (`chat.workspace` may start with `~`)"
+        ),
+    )
 
 
 class ConversationConfigPatchRequest(BaseModel):

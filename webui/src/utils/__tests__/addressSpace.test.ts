@@ -93,6 +93,34 @@ describe('withLocalAddressSpace', () => {
   });
 });
 
+describe('withLocalAddressSpace in a browser that rejects the value', () => {
+  const originalRequest = globalThis.Request;
+
+  afterEach(() => {
+    globalThis.Request = originalRequest;
+    jest.resetModules();
+  });
+
+  it("leaves out 'loopback' on Safari 26.2, which only knows 'local' and 'public'", async () => {
+    globalThis.Request = class {
+      constructor(_url: string, init: { targetAddressSpace?: string } = {}) {
+        if (!['local', 'public', undefined].includes(init.targetAddressSpace)) {
+          throw new TypeError('Type error');
+        }
+      }
+    } as unknown as typeof Request;
+    jest.resetModules();
+    const { withLocalAddressSpace: tag } = await import('../addressSpace');
+
+    const init: RequestInit = { method: 'POST' };
+    expect(tag('http://127.0.0.1:5700', init)).toEqual({ method: 'POST' });
+    expect(tag('http://192.168.1.100:5700', init)).toEqual({
+      method: 'POST',
+      targetAddressSpace: 'local',
+    });
+  });
+});
+
 describe('isLikelyChromeCorsPna from the Windows desktop origin', () => {
   it('does not treat http://tauri.localhost as a public origin', () => {
     // A refused fetch there is a server still starting, not a PNA block:

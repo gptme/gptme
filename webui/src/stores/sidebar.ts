@@ -118,6 +118,8 @@ export const closeAllRightSidebarTabs = () => {
 export const selectedStep$ = observable<{ conversationId: string; groupId: number } | null>(null);
 /** Per-conversation `groupId -> absolute message indices`, published by ConversationContent. */
 export const stepGroupMembers$ = observable<Record<string, Record<number, number[]>>>({});
+/** Final replies for those groups, using the same visibility rules as the transcript. */
+export const stepGroupResponses$ = observable<Record<string, Record<number, number>>>({});
 
 /**
  * A single tool block (tool-use / tool output) currently shown in the "step" panel.
@@ -154,6 +156,7 @@ export const retainStepGroupView = (conversationId: string) => {
       queueMicrotask(() => {
         if (stepGroupViews.has(conversationId)) return;
         stepGroupMembers$[conversationId].delete();
+        stepGroupResponses$[conversationId].delete();
         if (selectedToolBlock$.peek()?.conversationId === conversationId) {
           selectedToolBlock$.set(null);
         }

@@ -3,13 +3,40 @@ Constants
 """
 
 import functools
+import logging
+import math
 import os
+
+
+def _env_float(name: str, default: float) -> float:
+    """Read a float env var; an empty, non-numeric or non-finite value falls back to *default*.
+
+    These run at import time, so raising here would break every gptme command
+    (even --help) when e.g. TEMPERATURE= is exported by another tool.
+    """
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        logging.getLogger(__name__).warning(
+            "Ignoring invalid %s=%r (expected a finite number), using %s",
+            name,
+            raw,
+            default,
+        )
+        return default
+    return value
+
 
 # Optimized for code
 # Discussion here: https://community.openai.com/t/cheat-sheet-mastering-temperature-and-top-p-in-chatgpt-api-a-few-tips-and-tricks-on-controlling-the-creativity-deterministic-output-of-prompt-responses/172683
 # NOTE: getting the environment variables like this ignores if they are set in the gptme config
-TEMPERATURE = float(os.getenv("TEMPERATURE", "0"))
-TOP_P = float(os.getenv("TOP_P", "0.1"))
+TEMPERATURE = _env_float("TEMPERATURE", 0.0)
+TOP_P = _env_float("TOP_P", 0.1)
 
 # Verbosity level for GPT-5+ OpenAI models. One of "low", "medium", "high".
 # Unset (default) means the parameter is not sent and OpenAI's default applies.
@@ -179,3 +206,32 @@ CONTENT_SIZE_WARN_THRESHOLD = 100_000  # 100KB - warn and truncate
 # Maximum total characters to append via include_paths across all files/URLs
 # Prevents context-window saturation when prompts reference many large files
 INCLUDE_PATHS_MAX_CONTENT = 200_000  # 200KB
+
+# Managed gptme.ai service URLs. They live here, not in `gptme.llm.llm_gptme`
+# (which re-exports them), so CLI entry points that only need the URLs (for
+# example `gptme-auth --help`) do not import the whole `gptme.llm` package.
+
+# auth.gptme.ai is the Supabase custom domain in front of the managed project
+# (kpkxgnfpyntahyhckhgm.supabase.co). Clients talk to the domain we control so a
+# later move to self-hosted Supabase is a DNS change, not a client release.
+SUPABASE_URL = "https://auth.gptme.ai"
+
+# Service URL used for token storage keying (not for API calls).
+DEFAULT_SERVICE_URL = SUPABASE_URL
+
+# Raw Supabase project URL that auth.gptme.ai fronts. Still served by Supabase;
+# tokens created before the custom domain are keyed by it and carry it as base_url.
+LEGACY_SUPABASE_URL = "https://kpkxgnfpyntahyhckhgm.supabase.co"
+SUPABASE_SERVICE_URLS = (DEFAULT_SERVICE_URL, LEGACY_SUPABASE_URL)
+
+
+def is_supabase_service_url(url: str) -> bool:
+    """True if ``url`` is (or is under) the managed gptme.ai Supabase service.
+
+    Matches both the custom domain and the raw project URL so tokens and env
+    overrides that still use the old hostname keep the Supabase-specific paths.
+    """
+    stripped = url.rstrip("/")
+    return any(
+        stripped == u or stripped.startswith(u + "/") for u in SUPABASE_SERVICE_URLS
+    )

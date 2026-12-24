@@ -346,6 +346,12 @@ browser would not send those to ``/chat/api/`` or ``/chat/preview/``, so both
 examples rewrite each cookie path onto the mount point (the two scopes stay
 separate).
 
+Server text-to-speech and transcription authenticate with that cookie, and the
+server only accepts it from its own origin. So the proxy must pass ``Host``
+through with its port. Caddy does this by default; in nginx use ``$http_host``,
+because ``$host`` drops the port and these requests then fail with ``403`` on a
+non-default port such as ``:8443``.
+
 Caddy:
 
 .. code-block:: text
@@ -368,7 +374,7 @@ keep the streaming settings from the example above):
         proxy_pass http://127.0.0.1:5700/;
         proxy_buffering off;
         proxy_read_timeout 3600s;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_cookie_path /api/ /chat/api/;
         proxy_cookie_path /preview/ /chat/preview/;

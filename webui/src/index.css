@@ -190,6 +190,14 @@
   @apply rounded-sm border-border px-[.4rem] py-1 text-[0.7rem] text-gray-900;
   color: hsl(var(--codesnip));
   background-color: hsl(var(--codesnip-background));
+  /* A long unbroken token (URL, path, command) wraps instead of widening the
+     message and its panel (gptme/gptme#6582). */
+  overflow-wrap: anywhere;
+}
+
+/* A file path that exists in the workspace: opens in the side panel */
+.chat-message .workspace-path-link {
+  @apply cursor-pointer rounded-sm underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring;
 }
 
 /* ToolPreview paints its own surface (shared with the approval/running cards);

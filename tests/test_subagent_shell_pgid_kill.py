@@ -37,10 +37,28 @@ def _alive(pid: int) -> bool:
         return False
     # A zombie still answers kill(pid, 0); treat it as dead when procfs can
     # tell us. Platforms without /proc (macOS) fall back to the signal probe.
-    stat = Path(f"/proc/{pid}/stat")
-    if not stat.exists():
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
         return True
-    return stat.read_text().split()[2] != "Z"
+    except ProcessLookupError:
+        # Reaped between open() and read(): ESRCH, not ENOENT.
+        return False
+    return stat.split()[2] != "Z"
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="requires procfs")
+def test_alive_treats_esrch_from_stat_read_as_dead(monkeypatch):
+    """kill(pid, 0) succeeds, then the process is reaped before stat is read."""
+    real_read_text = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == Path(f"/proc/{os.getpid()}/stat"):
+            raise ProcessLookupError(3, "No such process")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert _alive(os.getpid()) is False
 
 
 def _wait_dead(pid: int, timeout: float = 5.0) -> bool:

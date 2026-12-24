@@ -640,7 +640,7 @@ Besides the configuration files, gptme supports several environment variables to
 
 .. rubric:: API Configuration
 
-- ``LLM_API_TIMEOUT`` - Set the timeout in seconds for LLM API requests (default: 600). Must be a valid numeric string (e.g., "600", "1800"). Useful for local LLMs that may take longer to respond.
+- ``LLM_API_TIMEOUT`` - Set the timeout in seconds for LLM API requests (default: 600). Must be a positive number of seconds (e.g., "600", "1800"); ``0``, negative values and ``nan`` are rejected at startup, and ``inf`` disables the timeout. Useful for local LLMs that may take longer to respond.
 - ``ANTHROPIC_BASE_URL`` - Override the Anthropic API host (shell or ``[env]`` in config). Does not prefix the model name. ``LLM_PROXY_URL`` wins when both are set, and prefixes ``anthropic/`` for generic proxies.
 - ``LLM_PROXY_URL`` - Send requests for supported providers through an LLM proxy. See :ref:`endpoint-overrides` for which providers honour it.
 - ``LLM_PROXY_API_KEY`` - API key for the proxy. When set, gptme sends it instead of the provider's own key (``OPENAI_API_KEY``, ``ANTHROPIC_API_KEY``, ...).
@@ -700,8 +700,9 @@ retain the default elapsed-time notices.
 time budget, for example ``90m``, ``2h`` or ``1h30m``. While budget remains, a
 ``complete`` call is answered with a pushback that states the remaining time and
 asks the agent to re-check its work against the original request, instead of
-ending the session. It is a harness policy, so it works with every provider and
-is separate from reasoning effort.
+ending the session. The instruction is recorded in the conversation log so later
+tool calls and resume still see it. It is a harness policy, so it works with
+every provider and is separate from reasoning effort.
 
 Pushback stops, and ``complete`` is accepted, when the budget is spent, when the
 agent calls ``complete`` again without running any other tool in between (it

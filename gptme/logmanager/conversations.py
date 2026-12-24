@@ -28,6 +28,7 @@ from ..config import ChatConfig, get_project_config
 from ..config.chat import chat_config_lock
 from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
+from ..util.generate_name import display_name_from_id
 from .metadata import METADATA_READ_ERRORS, ConversationMetadata, read_metadata
 
 logger = logging.getLogger(__name__)
@@ -498,7 +499,7 @@ def _fast_meta_cached(
         # every other conversation from listings.
         logger.warning(f"Using default chat config for {conv_id}: {e}")
         chat_config = ChatConfig(workspace=conv_dir.resolve())
-    display_name = chat_config.name or conv_id
+    display_name = chat_config.name or display_name_from_id(conv_id)
     # Both readers swallow read errors and return defaults. A transient failure
     # (e.g. a Windows sharing violation) must not be pinned under an unchanged
     # stat key, so such results are returned without being cached.
@@ -625,7 +626,7 @@ def _meta_from_file(conv_fn: Path, *, detail: bool = True) -> ConversationMeta:
             # every other conversation from listings.
             logger.warning(f"Using default chat config for {conv_id}: {e}")
             chat_config = ChatConfig(workspace=conv_fn.parent.resolve())
-        display_name = chat_config.name or conv_id
+        display_name = chat_config.name or display_name_from_id(conv_id)
         workspace = str(chat_config.workspace)
         agent_path = chat_config.agent
         n_branches = 1 + len(list(conv_fn.parent.glob("branches/*.jsonl")))
@@ -848,6 +849,10 @@ def rename_conversation(conv_id: str, new_name: str) -> bool:
             config_data = tomlkit.loads(_read_config_text(config_path))
         else:
             config_data = tomlkit.document()
+            # Without a config the workspace is <logdir>/workspace. A config
+            # lacking the key would fall back to the logdir itself (gptme#5993).
+            config_data.add("chat", tomlkit.table())
+            config_data["chat"]["workspace"] = "@log"
 
         if "chat" not in config_data:
             config_data.add("chat", tomlkit.table())
@@ -909,6 +914,18 @@ def rename_conversation(conv_id: str, new_name: str) -> bool:
     return True
 
 
+def remove_conversation_dir(conv_dir: Path) -> None:
+    """Remove a conversation directory; a symlinked one loses only the link.
+
+    ``shutil.rmtree`` refuses symlinks, and the link target may be shared
+    storage that is not ours to delete.
+    """
+    if conv_dir.is_symlink():
+        conv_dir.unlink()
+    else:
+        shutil.rmtree(conv_dir)
+
+
 def delete_conversation(conv_id: str) -> bool:
     """
     Delete a conversation by its ID.
@@ -934,6 +951,6 @@ def delete_conversation(conv_id: str) -> bool:
 
     cost_session_id = session_id_for_logdir(conv_dir)
     # Delete the entire conversation directory
-    shutil.rmtree(conv_dir)
+    remove_conversation_dir(conv_dir)
     CostTracker.end_session(cost_session_id)
     return True

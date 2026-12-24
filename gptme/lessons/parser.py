@@ -7,12 +7,7 @@ from pathlib import Path
 try:
     import yaml
 
-    try:
-        # libyaml-backed loader is ~10x faster; matters when indexing hundreds
-        # of lesson files at startup.
-        from yaml import CSafeLoader as _YamlSafeLoader
-    except ImportError:
-        from yaml import SafeLoader as _YamlSafeLoader
+    from ..util.frontmatter_yaml import FrontmatterLoader as _YamlSafeLoader
 
     HAS_YAML = True
 except ImportError:

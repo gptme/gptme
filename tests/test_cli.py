@@ -2797,3 +2797,32 @@ def test_stop_on_answer_auto_noninteractive(
     )
     assert result.exit_code == 0, result.output
     assert seen == [explicit]
+
+
+LONG_COMPONENTS = [
+    pytest.param("a" * 256, id="ascii-256"),
+    pytest.param("é" * 128, id="utf8-256-bytes"),
+]
+
+
+@pytest.mark.parametrize("component", LONG_COMPONENTS)
+def test_workspace_over_long_component_is_usage_error(tmp_path: Path, component: str):
+    """A >255-byte path component must fail like any missing directory (exit 2,
+    no OSError traceback from Path.exists)."""
+    result = CliRunner().invoke(
+        cli.main, ["-n", "-w", str(tmp_path / component), "hi"], catch_exceptions=True
+    )
+    assert result.exit_code == 2, result.output
+    assert not isinstance(result.exception, OSError)
+    assert "does not exist" in result.output
+
+
+@pytest.mark.parametrize("component", LONG_COMPONENTS)
+def test_capabilities_workspace_missing_or_over_long_is_usage_error(
+    tmp_path: Path, component: str
+):
+    for ws in (tmp_path / component, tmp_path / "missing"):
+        result = CliRunner().invoke(capabilities, ["--workspace", str(ws)])
+        assert result.exit_code == 2, result.output
+        assert not isinstance(result.exception, OSError)
+        assert "does not exist" in result.output

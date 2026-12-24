@@ -628,6 +628,9 @@ class Subagent:
     # subagent_steer() checks this flag to catch the cleanup window where
     # thread.is_alive() is True but the chat loop has already stopped.
     prompt_queue_closed: threading.Event = field(default_factory=threading.Event)
+    # Captured web host allowlist (--allow-hosts); None = unrestricted. Kept last
+    # so positional construction of the fields above is unchanged.
+    parent_allow_hosts: list[str] | None = None
 
     def __post_init__(self) -> None:
         # Identify subagents by resolved path. ``LogManager.logdir`` is resolved,

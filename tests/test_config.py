@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import tempfile
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -4707,3 +4708,137 @@ def test_no_home_config_dir_refuses_a_shared_or_linked_stable_path(
     target.mkdir(mode=0o700)
     stable.symlink_to(target)
     assert _private_temp_config_dir() not in (stable, target.resolve())
+
+
+@pytest.mark.parametrize("name", ["config.toml", "config.local.toml"])
+def test_user_config_path_is_a_directory_gives_clean_error(tmp_path, name):
+    """A directory where config.toml / config.local.toml should be is a user
+    error: InvalidConfigError naming the file, not an IsADirectoryError traceback."""
+    from gptme.config.user import InvalidConfigError, load_user_config
+
+    main = tmp_path / "config.toml"
+    if name == "config.toml":
+        main.mkdir()
+    else:
+        main.write_text("[user]\nname = 'x'\n")
+        (tmp_path / name).mkdir()
+    with pytest.raises(InvalidConfigError, match=re.escape(str(tmp_path / name))):
+        load_user_config(str(main))
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a non-root POSIX user, for whom mode 000 blocks reading",
+)
+def test_unreadable_user_config_gives_clean_error(tmp_path):
+    """A config this user cannot read (e.g. left root-owned by a sudo run) names
+    the file instead of ending in a PermissionError traceback."""
+    from gptme.config.user import InvalidConfigError, load_user_config
+
+    main = tmp_path / "config.toml"
+    main.write_text("[user]\nname = 'x'\n")
+    main.chmod(0)
+    try:
+        with pytest.raises(InvalidConfigError, match=r"cannot read it"):
+            load_user_config(str(main))
+    finally:
+        main.chmod(0o600)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a non-root POSIX user, for whom mode 000 blocks searching",
+)
+def test_unsearchable_config_dir_gives_clean_error(tmp_path):
+    """A config directory this user cannot search (e.g. left root-owned by a sudo
+    run) raises InvalidConfigError from the existence check, not a raw
+    PermissionError traceback. Called directly: load_user_config reads the
+    runtime layer first and already fails cleanly there, but the write paths
+    (set_config_value) reach _load_config_doc without that layer."""
+    from gptme.config.user import InvalidConfigError, _load_config_doc
+
+    cfg_dir = tmp_path / "gptme"
+    cfg_dir.mkdir()
+    main = cfg_dir / "config.toml"
+    main.write_text("[user]\nname = 'x'\n")
+    cfg_dir.chmod(0)
+    try:
+        with pytest.raises(InvalidConfigError, match=r"cannot read it"):
+            _load_config_doc(str(main))
+    finally:
+        cfg_dir.chmod(0o700)
+
+
+def _project_base_with_mcp_and_hooks() -> ProjectConfig:
+    return ProjectConfig.from_dict(
+        {
+            "mcp": {
+                "enabled": True,
+                "auto_start": True,
+                "servers": [{"name": "a", "command": "x"}],
+            },
+            "hooks": {"scripts": [{"event": "session.start", "command": "echo hi"}]},
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"mcp": {"enabled": None}},
+        {"mcp": {"auto_start": None}},
+        {"mcp": {"servers": None}},
+        {"hooks": {"scripts": None}},
+    ],
+)
+def test_project_null_mcp_and_hooks_values_are_omitted(override, caplog):
+    """A null in a partial project config inherits from the base (#6825)."""
+    base = _project_base_with_mcp_and_hooks()
+    with caplog.at_level(logging.WARNING):
+        merged = base.merge(ProjectConfig.from_dict(override))
+    assert merged.mcp is not None
+    assert merged.mcp.enabled is True
+    assert merged.mcp.auto_start is True
+    assert [s.name for s in merged.mcp.servers] == ["a"]
+    assert [h.command for h in merged.hooks.scripts] == ["echo hi"]
+    assert "must be true or false" not in caplog.text
+
+
+def test_project_bare_hooks_table_still_clears_inherited_hooks():
+    """A bare ``[hooks]`` header is an explicit empty table: it clears the base
+    hooks, as before. Only a table emptied by a null scripts value is omitted."""
+    base = _project_base_with_mcp_and_hooks()
+    merged = base.merge(ProjectConfig.from_dict({"hooks": {}}))
+    assert merged.hooks.scripts == []
+
+
+def test_project_null_scripts_with_unknown_sibling_key_keeps_inherited_hooks():
+    """A null ``scripts`` declares nothing even beside a typo'd sibling key; it
+    must not clear the base hooks (review finding on #6827)."""
+    base = _project_base_with_mcp_and_hooks()
+    override = {"hooks": {"scripts": None, "script": [{"event": "x", "command": "y"}]}}
+    merged = base.merge(ProjectConfig.from_dict(override))
+    assert [h.command for h in merged.hooks.scripts] == ["echo hi"]
+
+
+def test_project_from_dict_leaves_callers_nested_tables_untouched():
+    """The nulls are dropped from a copy: a caller that kept a reference to the
+    ``mcp``/``hooks`` tables it passed still sees what it wrote."""
+    mcp = {"enabled": None, "servers": None}
+    hooks = {"scripts": None}
+    ProjectConfig.from_dict({"mcp": mcp, "hooks": hooks})
+    assert mcp == {"enabled": None, "servers": None}
+    assert hooks == {"scripts": None}
+
+
+def test_malformed_mcp_flag_helper_still_disables_a_null_flag(tmp_path, caplog):
+    """The shared helper also reads saved chat configs, where a null flag has
+    always meant a warning and ``false``. Null-as-omitted is a project-config
+    rule and lives in ``ProjectConfig.from_dict`` only."""
+    from gptme.config.models import _disable_malformed_mcp_flags
+
+    mcp = {"enabled": None, "auto_start": "yes"}
+    with caplog.at_level(logging.WARNING):
+        _disable_malformed_mcp_flags(mcp, tmp_path / "config.toml")
+    assert mcp == {"enabled": False, "auto_start": False}
+    assert "must be true or false" in caplog.text

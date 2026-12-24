@@ -566,6 +566,7 @@ describe('groupMemberIndices', () => {
       10
     );
     expect(groupMemberIndices(roles)).toEqual({ 11: [11, 12, 13, 14] });
+    expect(roles.get(11)).toMatchObject({ responseIndex: 15 });
   });
 
   it('accepts the plain-record form stored in the step-roles observable', () => {
