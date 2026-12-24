@@ -1816,7 +1816,10 @@ class GptmeAgent:
                     # Keep every yielded message, including results of tools
                     # that completed before a later tool boundary cancelled, and
                     # the text of a cut-off reply that the client received.
-                    shown = "".join(streamed[: len(streamed) - len(batch_buffer)])
+                    # The buffer may still hold an earlier reply's unsent tokens,
+                    # ahead of this one's: then none of this reply was sent.
+                    sent = max(0, len(streamed) - len(batch_buffer))
+                    shown = "".join(streamed[:sent])
                     if partial_msg := partial_reply(shown, "markdown"):
                         response_msgs.append(partial_msg)
                     logger.info("ACP prompt turn cancelled: session=%s", session_id)

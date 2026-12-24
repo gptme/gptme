@@ -2024,6 +2024,51 @@ class TestPromptCancel:
         persisted = [call.args[0].content for call in log.append.call_args_list]
         assert persisted == ["go", *saved, INTERRUPT_CONTENT]
 
+    def test_cancel_drops_unsent_text_behind_an_earlier_failed_send(self, monkeypatch):
+        """Unsent tokens of an earlier step don't make unsent ones look sent."""
+        if not _import_acp():
+            pytest.skip("acp not installed")
+
+        import importlib
+
+        from gptme.message import Message
+        from gptme.tools import init_tools
+
+        init_tools(allowlist=["shell"])
+        agent, log = _make_prompt_agent()
+        agent._conn.session_update.side_effect = RuntimeError("client gone")
+        streaming, release = threading.Event(), threading.Event()
+        steps = 0
+
+        def fake_step(log, on_token=None, **kwargs):
+            nonlocal steps
+            steps += 1
+            if steps == 1:
+                on_token("first reply\n")
+                yield Message("assistant", "```shell\necho X\n```")
+                yield Message("system", "X")
+                return
+            on_token("never ")
+            on_token("delivered")
+            streaming.set()
+            assert release.wait(5.0)
+            on_token("too late")
+
+        monkeypatch.setattr(importlib.import_module("gptme.chat"), "step", fake_step)
+
+        async def scenario():
+            task = asyncio.create_task(
+                agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1")
+            )
+            await _wait_until(streaming.is_set, task)
+            await agent.cancel(session_id="s1")
+            release.set()
+            return await asyncio.wait_for(task, timeout=3.0)
+
+        assert _run(scenario()).stop_reason == "cancelled"
+        persisted = [call.args[0].content for call in log.append.call_args_list]
+        assert not any("never" in content for content in persisted), persisted
+
     def test_cancel_answers_promptly_while_worker_is_blocked(self, monkeypatch):
         """A worker stuck in a tool must not hold session/prompt open."""
         if not _import_acp():
