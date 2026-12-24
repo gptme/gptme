@@ -66,3 +66,26 @@ jobs:
         # A broken shell tool can restart forever instead of exiting.
         timeout-minutes: 3
         run: bash scripts/smoke_first_tool_call.sh
+
+  clean-machine:
+    # The hosted images above come with Python and a compiler. This container has
+    # neither, so uv downloads its own Python and every dependency needs a wheel.
+    name: tool call in a clean ubuntu:24.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install uv and gptme, then run the first tool call
+        run: |
+          docker run --rm -v "$PWD/scripts/smoke_first_tool_call.sh:/smoke.sh:ro" ubuntu:24.04 bash -c '
+            set -euo pipefail
+            apt-get update -qq
+            apt-get install -y -qq curl ca-certificates >/dev/null
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            export PATH="$HOME/.local/bin:$PATH"
+            uv tool install gptme
+            bash /smoke.sh
+          '
