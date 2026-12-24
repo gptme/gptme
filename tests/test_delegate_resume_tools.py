@@ -5,12 +5,15 @@ is whatever ``delegate_tool_allowlist`` returns for an unset ``-t``.
 """
 
 import os
+import re
 import subprocess
 import sys
 
 import pytest
 
 from gptme.config import setup_config_from_cli
+from gptme.logmanager import LogManager
+from gptme.logmanager.manager import _hoist_resume_msgs
 from gptme.tools import clear_tools, init_tools
 from gptme.util import delegate as d
 
@@ -125,28 +128,36 @@ def test_resume_with_delegate_steers_the_model_once(tmp_path, monkeypatch):
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
 
     def _sections(name):
-        log = tmp_path / "logs" / name / "conversation.jsonl"
-        return log.read_text(encoding="utf-8").count("Delegation is on, with up to")
+        """Subagent caps the model is told, in the order it reads them."""
+        log = LogManager.load(tmp_path / "logs" / name, lock=False).log
+        text = "\n".join(m.content for m in _hoist_resume_msgs(list(log)))
+        return re.findall(r"Delegation is on, with up to (\d+)", text)
 
+    monkeypatch.setenv("GPTME_SUBAGENT_MAX_CONCURRENT", "3")
     _run_cli("--name", "plain", "hello")
-    assert _sections("plain") == 0
+    assert _sections("plain") == []
     _run_cli("--name", "plain", "--delegate", "again")
-    assert _sections("plain") == 1
+    assert _sections("plain") == ["3"]
     _run_cli("--name", "plain", "--delegate", "once more")
-    assert _sections("plain") == 1
+    assert _sections("plain") == ["3"]
+    monkeypatch.setenv("GPTME_SUBAGENT_MAX_CONCURRENT", "2")
+    _run_cli("--name", "plain", "--delegate", "new cap")
+    assert _sections("plain") == ["2"]
 
     # Started with delegation: the saved prompt has the instructions.
     _run_cli("--name", "steered", "--delegate", "hello")
     _run_cli("--name", "steered", "--delegate", "again")
-    assert _sections("steered") == 1
+    assert _sections("steered") == ["2"]
 
 
 def test_delegated_functions_exist_in_ipython(tmp_path, monkeypatch):
     """The section tells the model to call these, so they must be callable."""
     pytest.importorskip("IPython")
     monkeypatch.chdir(tmp_path)
-    out = _run_cli("--delegate", "/ipython print(subagent_parallel.__name__ * 2)")
-    assert "subagent_parallelsubagent_parallel" in out
+    call = "/ipython print(subagent_parallel.__name__ * 2)"
+    for args in ([], ["-t", "+vent"]):
+        out = _run_cli("--delegate", *args, call)
+        assert "subagent_parallelsubagent_parallel" in out
 
 
 def test_cli_says_when_tool_allowlist_turns_delegation_off(tmp_path, monkeypatch):

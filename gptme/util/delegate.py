@@ -209,11 +209,12 @@ def delegate_tool_allowlist(spec: str | None) -> str | None:
     return f"{spec},subagent"
 
 
-def resume_delegation(tools: list, resumed_log: Path | None) -> Message | None:
-    """The section to add to a resumed conversation that was not started with it.
+def resume_delegation(tools: list, resuming: bool) -> Message | None:
+    """The section as a resume message, for a conversation with a saved prompt.
 
-    ``resumed_log`` is the log of an existing conversation, which keeps its saved
-    prompt. Also warns when a tool restriction leaves delegation without its tool.
+    ``resume_key`` keeps the model from seeing it twice when the saved prompt
+    already has it. Also warns when a tool restriction leaves delegation without
+    its tool.
     """
     if not delegation_active():
         return None
@@ -224,11 +225,7 @@ def resume_delegation(tools: list, resumed_log: Path | None) -> Message | None:
             "the resumed conversation's tools) leaves out the subagent tool."
         )
         return None
-    if resumed_log is None or f"{DELEGATION_HEADER}\\n\\nDelegation is on" in (
-        resumed_log.read_text(encoding="utf-8", errors="replace")
-    ):
-        return None
-    section = delegation_prompt(names)
+    section = delegation_prompt(names) if resuming else None
     if section is None:
         return None
     return Message(
