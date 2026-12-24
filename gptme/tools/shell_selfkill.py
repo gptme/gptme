@@ -1171,7 +1171,8 @@ def _may_spell_kill(cmd: str) -> bool:
 
     Expansion keeps characters in source order, so a word that spells `kill`
     has k, i, l, l in that order, each one literal or from a letter source.
-    May say yes for a word that cannot (`mkdir-all`); never no for one that can.
+    May say yes for a word that cannot (`kid-full`, or a `$(kill 3)` whose text
+    is counted because the parser can misread it); never no for one that can.
     """
 
     def word_may(word: str) -> bool:

@@ -792,7 +792,9 @@ def test_bulk_braces_that_cannot_spell_kill_run(bulk):
         assert find_self_kill(bulk) is None
         # The rest of the script is still checked.
         assert "would signal" in (find_self_kill(f"{bulk}; kill 2") or "")
-        assert find_self_kill(f"{bulk} $(kill 2)") is not None
+        # A `kill` in a `$(...)` of the same command keeps the size refusal: the
+        # parser can misread braces in there (gptme/gptme#6922), so its text counts.
+        assert "too many to check" in (find_self_kill(f"{bulk} $(kill 2)") or "")
 
 
 def test_numeric_sequence_past_maxsize_keeps_protected_pids():
