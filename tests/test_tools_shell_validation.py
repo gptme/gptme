@@ -1620,6 +1620,12 @@ class TestSensitiveArgs:
             "~/.config/hub",
             "~/.cargo/credentials.toml",
             "~/.cargo/credentials",
+            "~/.pgpass",
+            "~/.my.cnf",
+            "~/.vault-token",
+            "~/.claude/.credentials.json",
+            "~/.codex/auth.json",
+            "~/.grok/auth.json",
         ],
     )
     def test_cli_token_files_not_allowlisted(self, reader: str, path: str):
@@ -1629,6 +1635,12 @@ class TestSensitiveArgs:
         config" put the token into the conversation without a prompt.
         """
         assert not is_allowlisted(f"{reader} {path}")
+
+    @pytest.mark.parametrize(
+        "path", ["~/.claude/CLAUDE.md", "~/.codex/config.toml", "~/.pgpass.example"]
+    )
+    def test_files_next_to_agent_tokens_still_allowlisted(self, path: str):
+        assert is_allowlisted(f"cat {path}")
 
     def test_git_credentials_sibling_still_allowlisted(self):
         """Prefix boundary: ~/.git-credentials-backup is not the credential file."""

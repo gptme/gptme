@@ -62,6 +62,7 @@ from ..guards.denylist import (
 from ..guards.denylist import (
     is_denylisted as is_denylisted,
 )
+from ..guards.secret_path import _SECRET_HOME_DIRS
 from ..util.context import md_codeblock
 from .shell_flags import (
     PERMITTED_FLAGS,
@@ -99,28 +100,9 @@ _SENSITIVE_PATH_PREFIXES = (
     "/boot/",
 )
 
-# Home-relative directories that contain credentials/secrets.
-# Matched against tokens starting with "~/", e.g. "~/.ssh/id_rsa".
-_SENSITIVE_HOME_DIRS = (
-    "~/.ssh",
-    "~/.aws",
-    "~/.gnupg",
-    "~/.pgp",
-    "~/.kube",
-    "~/.docker",
-    "~/.config/gcloud",
-    "~/.azure",
-    "~/.netrc",
-    "~/.npmrc",
-    "~/.pypirc",
-    "~/.git-credentials",
-    "~/.config/gh",  # gh stores oauth_token in hosts.yml without a keyring
-    "~/.config/hub",
-    "~/.cargo/credentials.toml",
-    "~/.cargo/credentials",
-    "~/.config/gptme/config.toml",
-    "~/.config/gptme/config.local.toml",
-)
+# Home-relative credential files and directories, from the secret-path guard.
+# Listing ~/.config/gptme itself is fine here: only its config files are secret.
+_SENSITIVE_HOME_DIRS = tuple(d for d in _SECRET_HOME_DIRS if d != "~/.config/gptme")
 
 # Commands that are safe to auto-approve without user confirmation
 allowlist_commands = [
