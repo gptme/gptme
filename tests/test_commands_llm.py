@@ -288,6 +288,8 @@ def test_commands_refresh_runtime_fragments_from_live_config(
     monkeypatch.setattr("gptme.config.user.config_path", str(main))
     monkeypatch.setattr("gptme.prompts.workspace.config_path", str(main))
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
+    # /model starts the provider before switching; local needs a base URL
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:1/v1")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "gptme.toml").write_text('prompt = "Project instructions."\n')
