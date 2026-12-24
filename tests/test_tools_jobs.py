@@ -579,6 +579,15 @@ def test_bash_kill_of_gptme_itself_is_refused(script):
         "/bin/kill -q 2 4242",  # -q takes a value in procps and util-linux
         "/bin/kill -l 2",  # a leading listing option prints and exits
         "/bin/kill -9 -l 2",
+        # bash 5.2.21: `-l`/`-L` anywhere in the option prefix still lists, so
+        # nothing is signaled. Measured: `kill -9 -l 2` prints `INT`, and
+        # `kill -9 -s 0 -l 2` prints `INT`; the process stays alive. Only after
+        # an operand (`kill 2 -l`) does `-l` become a target
+        # (bob-ai-review on gptme/gptme#6899).
+        "kill -9 -l 2",
+        "kill -9 -L 2",
+        "kill -9 -s 0 -l 2",
+        "kill -9 -l -s 0 2",
         "/bin/kill -s 9 --list 2",
         # `--signal 1` takes its value; only the `${PID}` word holds an expansion.
         "env -S 'kill --signal 1 ${PID}'",
