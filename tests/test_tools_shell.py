@@ -3143,6 +3143,18 @@ def test_shell_killed_by_a_signal_blames_no_command():
     assert "SIGKILL" in err and "`exec`" not in err
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_sandboxed_shell_killed_by_a_signal_blames_no_command():
+    """A sandbox wrapper exits with 128 + the signal number instead."""
+    shell = ShellSession()
+    try:
+        shell._shell_wrapped = True
+        _, _, err = shell.run("exit 137", output=False)
+    finally:
+        shell.close()
+    assert "shell exited" in err and "`exec`" not in err
+
+
 @pytest.mark.slow
 @pytest.mark.timeout(30)
 def test_shell_exit_drains_both_output_pipes():

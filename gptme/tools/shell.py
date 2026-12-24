@@ -2395,10 +2395,14 @@ class ShellSession:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
         self._restart_after_death(rc, "during this command")
         # A signal came from somewhere else (memory guard, `kill`), so don't
-        # blame what the command itself can do.
+        # blame what the command itself can do. A sandbox wrapper reports it as
+        # 128 + the signal number.
+        signalled = rc is not None and (
+            rc < 0 or (getattr(self, "_shell_wrapped", False) and rc > 128)
+        )
         hint = (
             ""
-            if rc is not None and rc < 0
+            if signalled
             else " `exit`, `exec` and a failure under `set -e` or `set -u` end "
             "the tool shell: run those in a subshell, `( ... )`."
         )
