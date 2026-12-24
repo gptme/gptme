@@ -44,7 +44,8 @@ def get_workspace_files(workspace: Path) -> list[Path]:
         files = [
             f
             for f in workspace.rglob("*")
-            if f.is_file() and not any(p.startswith(".") for p in f.parts)
+            if f.is_file()
+            and not any(p.startswith(".") for p in f.relative_to(workspace).parts)
         ]
     try:
         root = workspace.resolve()
