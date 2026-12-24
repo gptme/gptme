@@ -15,6 +15,7 @@ pytest.importorskip(
     "flask", reason="flask not installed, install server extras (-E server)"
 )
 
+import gptme.server.cli as cli
 from gptme.server.cli import (
     _install_sigterm_handler,
     _pid_alive,
@@ -123,11 +124,11 @@ def test_sigterm_handlers_raise_keyboardinterrupt_when_stderr_is_broken():
     gone, ``os.write(2, ...)`` raises ``BrokenPipeError``.
     """
     original = signal.getsignal(signal.SIGTERM)
-    cli = sys.modules["gptme.server.cli"]
     try:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         _install_sigterm_handler()
         upgraded = signal.getsignal(signal.SIGTERM)
+        assert callable(upgraded)
         for handler in (cli._startup_sigterm_handler, upgraded):
             cli._sigterm_received = False
             with (
