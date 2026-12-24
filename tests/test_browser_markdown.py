@@ -70,7 +70,29 @@ def test_code_in_a_table_keeps_its_lines():
     assert html_to_markdown(f"<table>{row}</table>") == f"Example\n\n```\n{code}\n```"
     # One line fits in a cell, so the table stays.
     one_line = "<table><tr><th>Run</th></tr><tr><td><pre>ls</pre></td></tr></table>"
-    assert html_to_markdown(one_line).startswith("| Run |\n| --- |\n|")
+    assert html_to_markdown(one_line) == "| Run |\n| --- |\n| `ls` |"
+
+
+@pytest.mark.parametrize(
+    ("code", "cell"),
+    [
+        ("rm -rf build", "`rm -rf build`"),
+        ("a | b", r"`a \| b`"),
+        ("echo `date`", "`` echo `date` ``"),
+        ("a `b` c", "``a `b` c``"),
+    ],
+)
+def test_one_line_of_code_in_a_cell_has_no_language_in_it(code, cell):
+    pre = f'<pre><code class="language-bash">{code}\n</code></pre>'
+    table = f"<table><tr><th>Run</th></tr><tr><td>{pre}</td></tr></table>"
+    assert html_to_markdown(table) == f"| Run |\n| --- |\n| {cell} |"
+
+
+def test_two_code_blocks_in_a_cell_stay_apart():
+    cell = "<td>Run<pre>ls</pre><pre>pwd</pre></td>"
+    table = f"<table><tr><th>Do</th></tr><tr>{cell}</tr></table>"
+    row = html_to_markdown(table).splitlines()[-1]
+    assert row.split() == ["|", "Run", "`ls`", "`pwd`", "|"]
 
 
 def test_a_pipe_in_a_cell_does_not_end_the_cell():
@@ -99,7 +121,8 @@ def test_tables_nested_deeply_are_walked_once(monkeypatch):
 
 def test_deeply_nested_page_still_gives_its_text():
     depth = 3 * sys.getrecursionlimit()
-    html = "<div>" * depth + "<p>Deep</p> down" + "</div>" * depth
+    noise = "<style>p {color: red}</style><script>track()</script>"
+    html = "<div>" * depth + noise + "<p>Deep</p> down" + "</div>" * depth
     assert html_to_markdown(html) == "Deep\ndown"
 
 
