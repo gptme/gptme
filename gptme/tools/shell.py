@@ -100,7 +100,11 @@ from ..util.output_storage import save_large_output
 from ..util.redact import redact_secret_values_from_output
 from ..util.terminal import strip_csi_sequences
 from ..util.tokens import get_tokenizer, len_tokens
-from ..util.win_pipe import pipe_bytes_available, set_nonblocking
+from ..util.win_pipe import (
+    kill_process_tree,
+    pipe_bytes_available,
+    set_nonblocking,
+)
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
 )
@@ -2439,12 +2443,20 @@ class ShellSession:
         )
         if captured_bytes > max_output_bytes:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
-        self._restart_after_death(rc, "during this command")
-        stderr.append(
-            f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
-            "fresh shell was started (see note below). Don't run `exit` in the "
-            "tool shell — it never needs to be exited.\n"
-        )
+        try:
+            self._restart_after_death(rc, "during this command")
+        except (OSError, RuntimeError) as e:
+            # The command did finish: keep its output and exit code.
+            stderr.append(
+                f"\n[gptme] The shell exited ({_describe_exit_status(rc)}) and a "
+                f"fresh shell could not be started: {e}\n"
+            )
+        else:
+            stderr.append(
+                f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
+                "fresh shell was started (see note below). Don't run `exit` in the "
+                "tool shell — it never needs to be exited.\n"
+            )
         return (
             rc if rc is not None else -1,
             trim_blank_lines("".join(stdout)),
@@ -2472,15 +2484,18 @@ class ShellSession:
             int(cap_mib),
         )
         try:
-            pgid = os.getpgid(self.process.pid)
-            os.killpg(pgid, signal.SIGTERM)
-            time.sleep(0.1)
-            # SIGKILL the whole process group unconditionally. If the shell
-            # leader exits after SIGTERM while a descendant retains an
-            # inherited output pipe, a descendant could keep emitting and the
-            # unbounded drain below would recreate the memory exhaustion this
-            # cap is meant to prevent (Greptile P1 Security).
-            os.killpg(pgid, signal.SIGKILL)
+            if _is_windows:  # pragma: no cover - Windows only
+                kill_process_tree(self.process)
+            else:
+                pgid = os.getpgid(self.process.pid)
+                os.killpg(pgid, signal.SIGTERM)
+                time.sleep(0.1)
+                # SIGKILL the whole process group unconditionally. If the shell
+                # leader exits after SIGTERM while a descendant retains an
+                # inherited output pipe, a descendant could keep emitting and the
+                # unbounded drain below would recreate the memory exhaustion this
+                # cap is meant to prevent (Greptile P1 Security).
+                os.killpg(pgid, signal.SIGKILL)
         except Exception as e:
             logger.warning("Error killing process after byte cap exceeded: %s", e)
         # Drain any remaining data from both pipes so it does not bleed into the
@@ -2523,7 +2538,10 @@ class ShellSession:
     def _terminate_process(self, *, process_group: bool = True) -> None:
         """Terminate the shell process, platform-aware."""
         try:
-            if _is_windows or not process_group:
+            if _is_windows and process_group:  # pragma: no cover - Windows only
+                kill_process_tree(self.process)
+                self.process.wait(timeout=1.0)
+            elif not process_group:
                 self.process.terminate()
                 try:
                     self.process.wait(timeout=0.2)
@@ -3938,8 +3956,8 @@ def _terminate_interrupted_shell(
 ) -> None:
     logger.info("%s interrupted, sending SIGINT to subprocess", log_context)
     try:
-        if _is_windows:
-            shell.process.terminate()
+        if _is_windows:  # pragma: no cover - Windows only
+            kill_process_tree(shell.process)
             shell.process.wait(timeout=2.0)
         else:
             pgid = os.getpgid(shell.process.pid)

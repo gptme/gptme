@@ -1,4 +1,4 @@
-"""Non-blocking reads from subprocess pipes on Windows.
+"""Subprocess pipes and process trees on Windows.
 
 ``os.set_blocking`` only works on Windows pipes from Python 3.12. Before that
 a reader that calls ``os.read`` on an idle pipe blocks until the next byte,
@@ -9,6 +9,7 @@ without reading, which lets a reader on 3.11 poll the same way.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 
 
@@ -53,3 +54,25 @@ def _peek_windows_pipe(fd: int) -> int | None:  # pragma: no cover - Windows onl
         wintypes.HANDLE(handle), None, 0, None, ctypes.byref(available), None
     )
     return int(available.value) if ok else None
+
+
+def kill_process_tree(process: subprocess.Popen) -> None:
+    """Kill a Windows process and everything it started.
+
+    Git's ``bin\\bash.exe`` is a launcher that runs the real bash as a child, so
+    killing only that process leaves the command running.
+    """
+    if process.poll() is not None:
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if process.poll() is None:
+        process.kill()  # taskkill missing or failed: at least stop the launcher

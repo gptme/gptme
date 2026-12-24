@@ -3,10 +3,13 @@
 import subprocess
 import sys
 import tempfile
+import time
+from unittest.mock import Mock
 
 import pytest
 
 from gptme.tools.shell import ShellSession
+from gptme.tools.shell_background import start_background_job
 from gptme.util.bash_cmd import bash_cmd, find_bash
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
@@ -33,6 +36,20 @@ def test_bash_that_dies_on_startup_is_an_error_not_a_restart_loop(
     with pytest.raises(RuntimeError, match="bash exited while starting"):
         ShellSession()
     assert starts.read_text() == "start\n"
+
+
+@posix_only
+def test_output_survives_when_the_replacement_shell_cannot_start(monkeypatch):
+    monkeypatch.delenv("GPTME_SHELL_MEMORY_LIMIT", raising=False)
+    shell = ShellSession()
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(shell, "restart", Mock(side_effect=RuntimeError("no bash")))
+            code, out, err = shell.run("echo important; exit 3", output=False)
+        assert (code, out.strip()) == (3, "important")
+        assert "could not be started: no bash" in err
+    finally:
+        shell.close()
 
 
 @posix_only
@@ -114,3 +131,33 @@ def test_windows_shell_session_runs_commands(tmp_path, monkeypatch):
         assert (shell.get_cwd() / "file.txt").read_text().strip() == "hi"
     finally:
         shell.close()
+
+
+@windows_only
+def test_windows_timeout_stops_the_whole_command(tmp_path, monkeypatch):
+    """Git's bin\\bash.exe is a launcher: killing only it leaves bash running."""
+    monkeypatch.chdir(tmp_path)
+    shell = ShellSession()
+    try:
+        code, _, _ = shell.run(
+            "for i in 1 2 3 4; do sleep 1; done; echo ran > after",
+            output=False,
+            timeout=1,
+        )
+        assert code == -124
+        time.sleep(6)
+        assert not (tmp_path / "after").exists()
+    finally:
+        shell.close()
+
+
+@windows_only
+def test_windows_killing_a_background_job_stops_the_whole_command(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    job = start_background_job("sleep 3; echo ran > after")
+    time.sleep(1)
+    job.kill()
+    time.sleep(4)
+    assert not (tmp_path / "after").exists()

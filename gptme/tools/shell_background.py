@@ -40,7 +40,11 @@ from ..util.output_storage import (
     _write_private_output,
     open_private_output_file,
 )
-from ..util.win_pipe import pipe_bytes_available, set_nonblocking
+from ..util.win_pipe import (
+    kill_process_tree,
+    pipe_bytes_available,
+    set_nonblocking,
+)
 from ..util.workspace import get_workspace_cwd
 
 _is_windows = os.name == "nt"
@@ -1285,8 +1289,8 @@ class BackgroundJob:
             try:
                 if self._kill_callback is not None:
                     self._kill_callback()
-                elif _is_windows:
-                    self.process.terminate()
+                elif _is_windows:  # pragma: no cover - Windows only
+                    kill_process_tree(self.process)
                 else:
                     assert self.process_group_id is not None
                     os.killpg(self.process_group_id, signal.SIGTERM)
