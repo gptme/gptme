@@ -62,12 +62,12 @@ def test_recovery_mode_still_shows_the_whole_file(monkeypatch):
     assert "closest" not in message
 
 
-def test_later_hunk_hint_describes_the_file_on_disk():
+def test_later_hunk_gets_no_hint_from_half_patched_text():
     block = (
         "<<<<<<< ORIGINAL\nimport os\n=======\nimport os\nnew 1\nnew 2\n>>>>>>> UPDATED\n"
         "<<<<<<< ORIGINAL\nrun(2)\nstop()\n=======\nrun(3)\n>>>>>>> UPDATED\n"
     )
     with pytest.raises(ValueError, match="Hunk 2/2 failed") as exc:
         apply(block, "import os\nrun(1)\nstop()\n")
-    assert "lines 1-4" in str(exc.value)
+    assert "closest match" not in str(exc.value)
     assert "new 1" not in str(exc.value)

@@ -152,7 +152,7 @@ class Patch:
     original: str
     updated: str
 
-    def apply(self, content: str, on_disk: str | None = None) -> str:
+    def apply(self, content: str, hint_lines: bool = True) -> str:
         # ORIGINAL with a trailing content CR identifies a literal replacement.
         # Otherwise the closing marker can leave the CR from its preceding CRLF.
         updated = self.updated
@@ -215,9 +215,9 @@ class Patch:
             hint = (
                 f"Here are the actual file contents:\n```original\n{content}\n```"
                 if get_config().get_env_bool("GPTME_PATCH_RECOVERY")
-                # Line numbers in the hint must match the file as it is on disk,
-                # not with earlier hunks already applied.
-                else _closest_lines(content if on_disk is None else on_disk, chunk)
+                else _closest_lines(content, chunk)
+                if hint_lines
+                else ""
             )
             raise ValueError(f"original chunk not found in file\n{hint}".strip())
 
@@ -405,7 +405,9 @@ def apply(codeblock: str, content: str) -> str:
 
     for i, patch in enumerate(patches, 1):
         try:
-            new_content = patch.apply(new_content, on_disk=content)
+            # After the first hunk the text is half patched: line numbers and
+            # excerpts from it would not match the file.
+            new_content = patch.apply(new_content, hint_lines=i == 1)
         except ValueError as e:
             error_msg = str(e.args[0]) if e.args else str(e)
             # Create a preview of the failing hunk (first few lines)

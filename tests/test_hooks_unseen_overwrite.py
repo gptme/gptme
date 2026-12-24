@@ -43,7 +43,7 @@ def test_first_save_is_refused_and_the_second_goes_through(existing):
         Message("user", "rewrite test_pages.py"),
         Message("system", "Ran command: `ls`\npages.py\ntest_pages.py\n"),
         Message("system", "Saved to ./test_pages.py"),
-        Message("user", "rewrite this", files=[Path("test_pages.py")]),
+        Message("user", "rewrite this", files=[Path("tests/test_pages.py")]),
     ],
 )
 def test_known_file_can_be_replaced(existing, earlier):
@@ -78,13 +78,6 @@ def test_save_after_another_tool_in_the_same_reply(existing):
 def test_part_of_another_name_is_not_a_mention(existing):
     text = "see my_test_pages.py, test_pages.python and test_pages.py.bak"
     assert denials([Message("user", text), CALL])
-
-
-def test_a_same_named_file_elsewhere_is_not_a_mention(existing):
-    text = Message("system", "tests/test_pages.py:3: def test_render():")
-    attached = Message("user", "see this", files=[Path("tests/test_pages.py")])
-    assert denials([text, attached, CALL])
-    assert denials([Message("user", f"rewrite {existing}."), CALL]) == []
 
 
 def test_absolute_path_and_keyword_arguments(existing):
