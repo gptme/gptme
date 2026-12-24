@@ -1309,8 +1309,10 @@ def test_malformed_main_mcp_does_not_crash_local_merge(tmp_path: Path) -> None:
     assert [s.name for s in config.mcp.servers] == ["from-local"]
 
 
-def test_non_list_mcp_servers_does_not_crash_local_merge(tmp_path: Path) -> None:
-    """A non-list mcp.servers in main must not crash when local defines servers."""
+def test_non_list_mcp_servers_is_rejected_before_local_merge(tmp_path: Path) -> None:
+    """A non-list mcp.servers in main is a named config error, not a silent drop."""
+    from gptme.config.user import InvalidConfigError
+
     main = tmp_path / "config.toml"
     main.write_text('[mcp]\nenabled = true\nservers = "invalid"\n', encoding="utf-8")
     (tmp_path / "config.local.toml").write_text(
@@ -1318,9 +1320,8 @@ def test_non_list_mcp_servers_does_not_crash_local_merge(tmp_path: Path) -> None
         encoding="utf-8",
     )
 
-    config = load_user_config(str(main))
-    assert config.mcp is not None
-    assert [s.name for s in config.mcp.servers] == ["from-local"]
+    with pytest.raises(InvalidConfigError, match="mcp.servers must be a list"):
+        load_user_config(str(main))
 
 
 def test_malformed_local_mcp_override_keeps_valid_server(tmp_path: Path) -> None:
