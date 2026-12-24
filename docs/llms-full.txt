@@ -22870,7 +22870,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 367,888 source lines · 557,175 test lines · generated 2026-12-24T11:13:22+00:00
+Profile: **monorepo** · 367,930 source lines · 557,264 test lines · generated 2026-12-24T12:17:15+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22880,7 +22880,7 @@ Counts exclude prose and configuration files.
 |---:|---|---|---:|
 | 6,475 | `gptme/server/api_v2.py` | Server | 75 |
 | 5,969 | `gptme/tui/app.py` | Core | 71 |
-| 4,436 | `gptme/tools/shell.py` | Tools | 43 |
+| 4,436 | `gptme/tools/shell.py` | Tools | 42 |
 | 4,167 | `gptme/server/session_step.py` | Server | 78 |
 | 3,766 | `gptme/llm/llm_openai.py` | LLM | 55 |
 | 3,758 | `gptme/logmanager/manager.py` | Core | 64 |
@@ -22907,7 +22907,7 @@ Counts exclude prose and configuration files.
 | 50649 | 5,969 | 71 | `gptme/tui/app.py` |
 | 37037 | 4,167 | 78 | `gptme/server/session_step.py` |
 | 30298 | 3,758 | 64 | `gptme/logmanager/manager.py` |
-| 29425 | 4,436 | 43 | `gptme/tools/shell.py` |
+| 29089 | 4,436 | 42 | `gptme/tools/shell.py` |
 | 28182 | 3,766 | 55 | `gptme/llm/llm_openai.py` |
 | 20029 | 3,128 | 40 | `gptme/tools/subagent/api.py` |
 | 18894 | 3,340 | 31 | `webui/src/utils/api.ts` |
@@ -22923,7 +22923,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 137,243 | 11,724 | 8% | 2026-12-24 |
+| Core | 137,285 | 11,724 | 8% | 2026-12-24 |
 | Tools | 66,431 | 0 | 0% | 2026-12-24 |
 | Web UI | 63,556 | 68,534 | 52% | 2026-12-24 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
@@ -22933,8 +22933,8 @@ Counts exclude prose and configuration files.
 | Desktop | 3,443 | 267 | 7% | 2026-12-21 |
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 725 | 0 | 0% | 2026-12-24 |
-| .github | 88 | 0 | 0% | 2026-12-23 |
-| Tests | 0 | 476,144 | 100% | 2026-12-24 |
+| .github | 88 | 0 | 0% | 2026-12-24 |
+| Tests | 0 | 476,233 | 100% | 2026-12-24 |
 
 # Trend (weekly git samples)
 
@@ -22947,7 +22947,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 8635ac81ef | 367,888 | 557,175 | `gptme/server/api_v2.py` (6,475) |
+| 2026-W52 | edd87fb367 | 367,930 | 557,264 | `gptme/server/api_v2.py` (6,475) |
 
 
    :parser: myst_parser.parsers.docutils_
