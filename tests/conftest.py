@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import kill_guard
 import pytest
 import requests
 import slow_budget
@@ -52,6 +53,9 @@ from gptme.tools.subagent import (
 from gptme.tools.subagent.concurrency import _reset_slot_sem
 
 logger = logging.getLogger(__name__)
+
+# From here on no test can signal a process that this test run didn't start.
+kill_guard.install()
 
 # Set at session start if Anthropic API quota is exhausted or API key is invalid
 _anthropic_quota_exhausted = False
