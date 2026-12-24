@@ -11,6 +11,11 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 from io import FileIO
 from pathlib import Path
+from typing import Any
+
+import click
+
+from ..dirs import LogsDirError
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +24,16 @@ logger = logging.getLogger(__name__)
 EXIT_RATE_LIMIT = 75  # EX_TEMPFAIL — quota exhausted, retry later
 EXIT_AUTH_ERROR = 76  # EX_PROTOCOL — credential / permission problem
 EXIT_MODEL_UNAVAIL = 77  # EX_NOPERM   — model/service not reachable
+
+
+class ReportLogsDirError(click.Command):
+    """Report a logs directory that cannot be created as one error line."""
+
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except LogsDirError as e:
+            raise click.ClickException(str(e)) from e
 
 
 def _is_conversation_lock_error(e: BaseException) -> bool:
