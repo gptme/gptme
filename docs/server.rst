@@ -199,6 +199,9 @@ gptme + the ``server`` extra only — no Node/agent tooling) and runs
    # Build and start the server
    docker compose up --build
 
+Building the web UI takes about 1 GB of memory. On a server with no more than
+that, add swap first.
+
 The server listens on http://localhost:5700.
 
 The modern web UI is bundled at the same origin — just open
