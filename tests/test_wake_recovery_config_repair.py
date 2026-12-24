@@ -510,6 +510,44 @@ def test_retry_failed_subagent_wake_preserves_fifo(env_logs: Path) -> None:
         SessionManager.remove_session(sess.id)
 
 
+@pytest.mark.parametrize(
+    ("accepted", "expected"),
+    [(False, ["sub-A", "sub-B", "sub-C"]), (True, ["sub-B", "sub-C"])],
+)
+def test_retry_keeps_fifo_when_a_completion_arrives_mid_retry(
+    env_logs: Path, accepted: bool, expected: list[str]
+) -> None:
+    """A producer queuing between the take and the requeue must not jump ahead."""
+    cid = "retry-producer-race-fifo"
+    logdir = _create_conv(env_logs, cid, '[chat]\nmodel = "openai/gpt-4o"\n')
+    sess = SessionManager.create_session(cid)
+
+    def put(agent_id: str) -> None:
+        _subagent_completion_queue.put(
+            (logdir.resolve(), agent_id, "success", agent_id, "main")
+        )
+
+    def take_then_produce(*args: Any, **kwargs: Any) -> list:
+        taken = take_queued_completions(*args, **kwargs)
+        put("sub-C")
+        return taken
+
+    try:
+        put("sub-A")
+        put("sub-B")
+        with (
+            patch(
+                "gptme.tools.subagent.hooks.take_queued_completions",
+                side_effect=take_then_produce,
+            ),
+            patch.object(SessionManager, "request_watch_wake", return_value=accepted),
+        ):
+            SessionManager.retry_deferred_watch_wakes(cid)
+        assert _drain_subagent_ids(logdir.resolve()) == expected
+    finally:
+        SessionManager.remove_session(sess.id)
+
+
 def test_signature_sees_same_size_rewrite_with_unchanged_stat(
     env_logs: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
