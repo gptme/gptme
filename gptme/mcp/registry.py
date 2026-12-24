@@ -242,11 +242,14 @@ def remote_variables(remote: dict[str, Any]) -> dict[str, Any]:
 
 
 def select_package(packages: list[dict[str, Any]]) -> dict[str, Any]:
-    """The package a server's command is built from: the first stdio one."""
-    return next(
-        (p for p in packages if p.get("transport", {}).get("type") == "stdio"),
-        packages[0],
-    )
+    """The package a server's command is built from.
+
+    The first stdio one of a type gptme can run, so that a container image
+    listed before an npm package doesn't hide it; else the first stdio one.
+    """
+    stdio = [p for p in packages if p.get("transport", {}).get("type") == "stdio"]
+    runnable = [p for p in stdio if p.get("registryType") in ("npm", "pypi")]
+    return (runnable or stdio or packages)[0]
 
 
 def _remote_headers(
@@ -556,7 +559,6 @@ class MCPRegistry:
                 install_command = ""
 
                 if packages:
-                    # Use the first stdio package if available
                     stdio_pkg = select_package(packages)
 
                     registry_type = stdio_pkg.get("registryType", "")
