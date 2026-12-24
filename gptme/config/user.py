@@ -42,7 +42,7 @@ except ImportError:  # pragma: no cover - POSIX
 
 from .._providers import PROVIDERS
 from ..context.config import parse_context_budget as _parse_context_budget
-from ..util import path_with_tilde
+from ..util import path_with_tilde, resolve_path
 from ._plugins_migration import warn_legacy_empty_enabled
 from .models import (
     ContextConfig,
@@ -120,7 +120,7 @@ _encoding_unverified: set[str] = set()
 
 def _mark_encoding_unverified(path: str | Path) -> None:
     """Record that this file's text came from a codec that was guessed, not declared."""
-    _encoding_unverified.add(str(Path(path).resolve()))
+    _encoding_unverified.add(str(resolve_path(path)))
 
 
 def _group_grants_more_than_other(mode: int) -> bool:
@@ -155,7 +155,7 @@ def _back_up_before_reencoding(path: str | Path) -> None:
     way through leaves no `.orig` at all. A truncated one would be as destructive
     as none while reading as success to the next call.
     """
-    resolved = str(Path(path).resolve())
+    resolved = str(resolve_path(path))
     if resolved not in _encoding_unverified:
         return
     backup = Path(f"{path}.orig")
@@ -380,7 +380,7 @@ def _strip_unknown_config_keys(path: str, keys: set[str]) -> None:
 def _doc_without_keys(path: str, keys: set[str]) -> TOMLDocument | None:
     """Return the config at ``path`` minus ``keys``, or None if nothing to write."""
     doc = _load_config_doc(path)
-    if str(Path(path).resolve()) in _encoding_unverified or getattr(
+    if str(resolve_path(path)) in _encoding_unverified or getattr(
         doc, "_providers_recovered", False
     ):
         # Cosmetic startup cleanup must not persist a guessed decoding or an
@@ -1260,7 +1260,7 @@ def _config_write_lock(path: str | Path) -> Iterator[None]:
     config (e.g. a dotfiles symlink) shares it. Re-entrant within one thread;
     other threads and processes wait.
     """
-    target = Path(path).resolve()
+    target = resolve_path(path)
     held: set[str] = _held_config_locks.__dict__.setdefault("paths", set())
     if str(target) in held:
         yield
@@ -1323,7 +1323,8 @@ def _config_write_lock(path: str | Path) -> Iterator[None]:
                     if e.errno not in (errno.EACCES, errno.EDEADLK):
                         raise
                 time.sleep(0.05)
-        held.add(str(target))
+        if locked or msvcrt is not None:
+            held.add(str(target))
         try:
             yield
         finally:
@@ -1414,7 +1415,7 @@ def _write_config_text(path: str | Path, text: str, *, exclusive: bool = False) 
     With ``exclusive``, the file is only created if absent; returns False (and
     writes nothing) when it already exists.
     """
-    target = Path(path).resolve()
+    target = resolve_path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     # A symlinked config.local.toml is private whatever its target is called.
     private = _is_private_config(Path(path)) or _is_private_config(target)
@@ -1546,7 +1547,7 @@ def _initial_config_data(path: str) -> dict[str, Any]:
     freeze users on old code defaults. The local override layer and a main
     config beneath a pre-existing runtime layer always start empty.
     """
-    if _is_private_config(Path(path)) or _is_private_config(Path(path).resolve()):
+    if _is_private_config(Path(path)) or _is_private_config(resolve_path(path)):
         return {}
     if get_user_config_runtime_path(path).exists():
         return {}

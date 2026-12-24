@@ -87,6 +87,39 @@ from gptme.tools.hashline_edit import _resolve_block_end
         ),
         # A `'{'` char literal is not a brace: the stray `}` below is not the header's.
         ("void f() {\n  char c = '{';\n}\n}\nafter();\n", 3),
+        # gptme#6882: the first clause's `}` must not block the rescue in `else`.
+        (
+            "if (ready) {\n  a();\n}\nelse {\n  // done }\n  b();\n}\nafter();\n",
+            7,
+        ),
+        # ... but a brace-less `else` opens nothing: the `}` below is the namespace's.
+        ("if (ready) {\n  a();\n}\nelse\n  b();\n}\nafter();\n", 5),
+        # gptme#6882: a `}` in a multi-line block comment is not counted.
+        (
+            "function f() {\n  /*\n   * returns }\n   */\n  return 1;\n}\nafter();\n",
+            6,
+        ),
+        # A brace-less clause with a multi-line condition also opens nothing.
+        ("if (ready) {\n  a();\n}\nelse if (\n  other\n)\n  b();\n}\nafter();\n", 7),
+        # ... but one whose `{` follows the condition does.
+        (
+            "if (ready) {\n  a();\n}\nelse if (\n  other\n) {\n  // done }\n  b();\n}\nafter();\n",
+            9,
+        ),
+        # A comment may open right after an operator.
+        ("void f() {\n  int x =/*\n   * }\n   */ 1;\n}\nafter();\n", 5),
+        # `/*` inside a string opens no comment, so the braces after it still count.
+        ("function f() {\n  const s = 'a /*';\n}\n}\nafter();\n", 3),
+        ("function f() {\n  const s = `a /*`;\n}\n}\nafter();\n", 3),
+        # Nor does a shell glob.
+        ("clean() {\n  rm -f build/*\n}\n}\n", 3),
+        ("clean() {\n  rm -f ${dir}/*\n}\n}\n", 3),
+        ("clean() {\n  rm -f /*\n}\n}\n", 3),
+        # A `//` comment ends at its own line, so the braces after it count.
+        ("void f() {\n  work(); // done\n}\n}\n", 3),
+        ("void f() {\n  work()/*\n   * }\n   */;\n}\nafter();\n", 5),
+        # A bare rescued `}` does not end the statement before its `else`.
+        ("if (ready) {\n  // done }\n  a();\n}\nelse {\n  b();\n}\nafter();\n", 7),
     ],
 )
 def test_brace_block_survives_miscounted_header(content: str, end: int):

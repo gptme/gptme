@@ -922,6 +922,24 @@ _STATUS_LABEL_RE = re.compile(
 )
 
 
+# Provider refusals the caller can act on: out of credits (402) or rate limited
+# (429). Any other early error, including a provider 401 (our own key is bad),
+# is a server fault and stays a 500.
+_CALLER_ACTIONABLE_STATUSES = frozenset({402, 429})
+
+
+def _early_error_status(error: object) -> int:
+    """HTTP status for an error event the step endpoint sees while a step starts.
+
+    The provider's status survives only as an ``Error code: 402 - ...`` label
+    in the error text; a quota refusal returned as 500 reads as a server fault.
+    """
+    match = _STATUS_LABEL_RE.match(str(error).strip())
+    if match and int(match.group(1)) in _CALLER_ACTIONABLE_STATUSES:
+        return int(match.group(1))
+    return 500
+
+
 # The prose after a 402 label, as in ``Error code: 402 - Daily limit reached.``
 # Braces, brackets and angle brackets mean a serialized payload or a raw HTML/XML
 # body, which is a dump rather than a reason.
@@ -932,13 +950,20 @@ _PAYMENT_REASON_RE = re.compile(
 )
 
 
+# Words of an HTTP status rendering. A reason made only of these
+# (``HTTP 402 Payment Required``, ``Payment Required (402)``) restates the
+# label. Version digits (``HTTP/1.1`` → ``1``) are accepted separately:
+# ``[^\W_]+`` splits them out of the protocol token.
+_PAYMENT_STATUS_WORDS = frozenset(
+    {"http", "status", "error", "code", "402", "payment", "required"}
+)
+
+
 def _is_uninformative_payment_reason(reason: str) -> bool:
     """True for a status phrase, a bare machine code, or a null scalar."""
     text = reason.strip().rstrip(".").strip("'\"")
-    if re.fullmatch(
-        r"(?:402 )?payment required",
-        re.sub(r"\W+", " ", text).strip().lower(),
-    ):
+    words = re.findall(r"[^\W_]+", text.lower())
+    if words and all(word in _PAYMENT_STATUS_WORDS or word.isdigit() for word in words):
         return True
     return bool(
         re.fullmatch(

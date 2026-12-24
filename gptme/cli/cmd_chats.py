@@ -350,6 +350,7 @@ def chats_rename(id: str, name: str):
     """
     from tomlkit.exceptions import TOMLKitError  # fmt: skip
 
+    from ..config.user import InvalidConfigError  # fmt: skip
     from ..logmanager import rename_conversation  # fmt: skip
 
     # Display names are single-line: a newline would break `chats list`
@@ -360,6 +361,12 @@ def chats_rename(id: str, name: str):
 
     try:
         renamed = _is_valid_id(id) and rename_conversation(id, name)
+    except InvalidConfigError as e:
+        # Subclasses TOMLKitError, but may come from another file (the saved
+        # agent's gptme.toml). Its message names the file that failed.
+        raise click.ClickException(
+            f"Cannot rename '{id}': {e}. Repair that file first."
+        ) from e
     except TOMLKitError as e:
         # A hand-edited config.toml that is not valid TOML cannot be updated in
         # place; say so instead of dumping a tomlkit traceback.
