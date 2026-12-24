@@ -558,11 +558,11 @@ def test_digest_cache_invalidates_on_prompt_generation_mutation():
     """Cached per-message digest bytes reflect in-place prompt_generation updates."""
     from gptme.util.context_measurement import input_log_digest, prefix_digests
 
-    msg = Message("system", "prompt", metadata={"prompt_generation": 1})
+    msg = Message("system", "prompt", metadata={"prompt_generation": "1"})
     d1 = input_log_digest([msg])
     assert d1 == prefix_digests([msg])[-1]
 
-    msg.metadata["prompt_generation"] = 2  # type: ignore[index]
+    msg.metadata["prompt_generation"] = "2"  # type: ignore[index]
     d2 = input_log_digest([msg])
     assert d2 != d1
     assert d2 == prefix_digests([msg])[-1]
