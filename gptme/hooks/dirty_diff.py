@@ -504,8 +504,10 @@ def inject_dirty_diff(
         if _already_injected(msgs) or _already_injected(list(initial_msgs or [])):
             return
         workspace = Path(workspace)
-        diff_result = _get_dirty_diff(workspace)
+        # The summary covers every tracked change, so without one there is no
+        # patch to ask for. Each command takes most of a second in a large tree.
         summary = _get_dirty_summary(workspace)
+        diff_result = _get_dirty_diff(workspace) if summary is not None else None
         untracked, untracked_more = _get_untracked(workspace)
         if diff_result is None and summary is None and not untracked:
             return

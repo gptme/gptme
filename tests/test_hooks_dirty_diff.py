@@ -101,6 +101,17 @@ def test_hook_reads_workspace_from_manager(git_repo):
     assert "+changed" in out[0].content
 
 
+def test_hook_skips_the_patch_when_no_tracked_file_changed(git_repo, monkeypatch):
+    """The patch takes most of a second in a large tree; don't ask for an empty one."""
+    calls: list[Path] = []
+    monkeypatch.setattr("gptme.hooks.dirty_diff._get_dirty_diff", calls.append)
+
+    assert _run([], git_repo) == []
+    (git_repo / "new.txt").write_text("new\n")
+    assert "new.txt" in _run([], git_repo)[0].content
+    assert calls == []
+
+
 def test_hook_truncates_large_diffs(git_repo):
     from gptme.hooks.dirty_diff import _MAX_DIFF_CHARS
 
