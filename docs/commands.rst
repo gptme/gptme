@@ -74,6 +74,7 @@ Rename the conversation.
 .. code-block:: text
 
    /rename new-name    # Rename to specific name
+   /rename My budget   # The name may contain spaces
    /rename             # Interactive mode, enter empty for auto-generate
    /rename auto        # Auto-generate name using LLM
 
