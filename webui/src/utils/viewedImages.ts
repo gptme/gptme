@@ -80,8 +80,14 @@ export function imagesNamedInReply(viewed: ViewedImage[], reply: string): Viewed
   const text = reply.replace(THINKING, '');
   const latest = [...new Map(viewed.map((image) => [image.source, image])).values()];
   const named = latest.filter((image) => mentions(text, image.name).length > 0);
+  const slashes = (path: string) => path.replace(/\\/g, '/');
   const hasItsPath = ({ source, name }: ViewedImage) =>
-    mentions(text, name).some((path) => path !== name && source.endsWith(path));
+    mentions(text, name).some(
+      (path) =>
+        path !== name &&
+        // Whole directory names only: `before/x.png` is not in `xbefore/`.
+        `/${slashes(source)}`.endsWith(`/${slashes(path).replace(/^\//, '')}`)
+    );
   return named.filter(
     (image) =>
       hasItsPath(image) || !named.some((other) => other.name === image.name && hasItsPath(other))

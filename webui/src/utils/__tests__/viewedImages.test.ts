@@ -88,6 +88,9 @@ describe('images a reply is about', () => {
       imagesNamedInReply([before, after], reply).map(({ source }) => source);
     expect(pick('See `./before/chart.png`.')).toEqual([before.source]);
     expect(pick('See /ws/after/chart.png')).toEqual([after.source]);
+    expect(pick('See fore/chart.png')).toEqual([before.source, after.source]);
+    const windows = { ...before, source: 'C:\\ws\\before\\chart.png' };
+    expect(imagesNamedInReply([windows, after], 'See before/chart.png')).toEqual([windows]);
     expect(pick('See chart.png')).toEqual([before.source, after.source]);
     expect(pick('See /mnt/other/chart.png')).toEqual([before.source, after.source]);
   });
