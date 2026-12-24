@@ -428,11 +428,27 @@ def create_app(
     # which breaks webui clients that expect JSON from every /api/* response.
     from werkzeug.exceptions import HTTPException  # fmt: skip
 
+    from ..logmanager.manager import ConversationLockedError  # fmt: skip
+
     @app.errorhandler(HTTPException)
     def handle_http_exception(e: HTTPException) -> flask.Response:
         return flask.Response(
             response=flask.json.dumps({"error": e.description}),
             status=e.code,
+            content_type="application/json",
+        )
+
+    @app.errorhandler(ConversationLockedError)
+    def handle_conversation_locked(e: ConversationLockedError) -> flask.Response:
+        logger.warning("%s", e)
+        return flask.Response(
+            response=flask.json.dumps(
+                {
+                    "error": "This conversation is open in another gptme process, "
+                    "for example in a terminal. Close it there and try again."
+                }
+            ),
+            status=409,
             content_type="application/json",
         )
 

@@ -323,7 +323,7 @@ def test_interrupt_defers_autowake_until_user_turn(tmp_path, monkeypatch):
             raise KeyboardInterrupt
         yield Message("assistant", "resumed")
 
-    def fake_cmd(msg, manager, *, from_user=False):
+    def fake_cmd(msg, manager, **_kwargs):
         if "help-cmd" not in msg.content:
             return False
         manager.undo(1, quiet=True)

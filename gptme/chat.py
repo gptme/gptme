@@ -713,7 +713,7 @@ def _run_chat_loop_inner(
 
                         # Handle user commands
                         if msg.role == "user" and execute_cmd(
-                            msg, manager, from_user=True
+                            msg, manager, from_user=True, report_errors=True
                         ):
                             if parked_waiting:
                                 hold_queued_prompts = True
@@ -1373,7 +1373,7 @@ def _transparent_system_notice(msg: Message) -> bool:
     return (
         "compaction_reminder_view" in meta
         or meta.get("idle_notification") is True
-        or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
+        or msg.ui_only  # shown to the user, never sent: nothing to reply to
     )
 
 

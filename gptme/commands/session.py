@@ -43,7 +43,7 @@ def cmd_rename(ctx: CommandContext) -> None:
     # rename the conversation
     print("Renaming conversation")
     if ctx.args:
-        new_name = ctx.args[0]
+        new_name = " ".join(ctx.args)
     else:
         new_name = input("New name (leave empty to auto-generate): ").strip()
     _rename(ctx.manager, new_name)

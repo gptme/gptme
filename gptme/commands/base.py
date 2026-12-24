@@ -216,10 +216,18 @@ def get_command_completer(name: str) -> CommandCompleter | None:
     return _command_completers.get(name)
 
 
-def execute_cmd(msg: "Message", log: "LogManager", *, from_user: bool = False) -> bool:
+def execute_cmd(
+    msg: "Message",
+    log: "LogManager",
+    *,
+    from_user: bool = False,
+    report_errors: bool = False,
+) -> bool:
     """Executes any user-command, returns True if command was executed.
 
     ``from_user``: see :func:`handle_cmd`.
+    ``report_errors``: print a failure instead of raising it, so that a failed
+    command (e.g. ``/export`` while offline) does not end an interactive chat.
     """
     from ..util.content import is_message_command  # fmt: skip
 
@@ -228,8 +236,17 @@ def execute_cmd(msg: "Message", log: "LogManager", *, from_user: bool = False) -
     # if message starts with / treat as command
     # absolute paths dont trigger false positives by checking for single /
     if is_message_command(msg.content):
-        for resp in handle_cmd(msg.content, log, from_user=from_user):
-            log.append(resp)
+        try:
+            for resp in handle_cmd(msg.content, log, from_user=from_user):
+                log.append(resp)
+        except Exception as e:
+            from ..tools.complete import SessionCompleteException  # fmt: skip
+
+            # Ctrl-D at a command's own prompt and a completed session still end it.
+            if not report_errors or isinstance(e, EOFError | SessionCompleteException):
+                raise
+            logger.debug("Command failed", exc_info=True)
+            print(f"❌ {msg.content.split()[0]} failed: {e or type(e).__name__}")
         return True
     return False
 

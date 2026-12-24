@@ -52,6 +52,7 @@ def cmd_compact_handler(ctx) -> Generator[Message, None, None]:
             "system",
             "Invalid compact method. Use 'summarize' (default) for LLM-powered summarization or 'trim' for rule-based compaction.\n"
             "Usage: /compact [summarize|trim] [instructions...]",
+            ui_only=True,
         )
         return
 
@@ -67,6 +68,7 @@ def cmd_compact_handler(ctx) -> Generator[Message, None, None]:
         yield Message(
             "system",
             f"⚠️  '/compact {method}' is deprecated. Use '/compact {canonical}' instead.",
+            ui_only=True,
         )
         method = canonical
 
@@ -88,11 +90,13 @@ def _compact_trim(ctx, msgs: list[Message]) -> Generator[Message, None, None]:
                 "system",
                 "Rule-based trimming is unlikely to free enough context (savings too low). "
                 "Consider using '/compact summarize' for LLM-powered summarization instead.",
+                ui_only=True,
             )
         else:
             yield Message(
                 "system",
                 "Trim compaction not needed. Conversation doesn't contain massive tool results or isn't close to context limits.",
+                ui_only=True,
             )
         return
 
@@ -120,6 +124,7 @@ def _compact_trim(ctx, msgs: list[Message]) -> Generator[Message, None, None]:
             "system",
             "Trim compaction freed nothing; the conversation is unchanged. "
             "Use '/compact' (summarize) to compact it with an LLM summary.",
+            ui_only=True,
         )
         return
 
@@ -151,6 +156,7 @@ def _compact_trim(ctx, msgs: list[Message]) -> Generator[Message, None, None]:
         f"• Messages: {original_count} → {compacted_count}\n"
         f"• Tokens: {original_tokens:,} → {compacted_tokens:,} "
         f"({reduction_pct:.1f}% reduction)",
+        ui_only=True,
     )
 
 
@@ -233,7 +239,9 @@ def _compact_summarize(
                 "messages or attachments before retrying. "
                 "/edit preserves a backup branch."
             )
-        yield Message("system", f"❌ Failed to generate resume: {error_msg}")
+        yield Message(
+            "system", f"❌ Failed to generate resume: {error_msg}", ui_only=True
+        )
 
 
 # Keep the old name as an alias for backward compatibility with internal callers
