@@ -1019,6 +1019,11 @@ def test_sequence_number_reads_only_tail_on_large_log(logdir: Path) -> None:
             return data
 
         def __getattr__(self, name: str) -> Any:
+            # Forward only what a bounded tail read needs. Anything else
+            # (readline, readlines, readinto, read1, iteration) would read bytes
+            # without being counted, so it must fail the test instead.
+            if name not in ("seek", "tell"):
+                raise AttributeError(f"uncounted read path used: {name}")
             return getattr(self._f, name)
 
     def wrapped_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
