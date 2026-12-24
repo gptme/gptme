@@ -25,6 +25,7 @@ every pull request, use the GitHub Actions workflow above.
 
            Format your review as a markdown list with clear, concise points." |
        jq -Rrn '[inputs | fromjson? | select(.role? == "assistant") | .content] | last // empty')
+   [ -n "$review" ] || { echo "gptme gave no answer" >&2; exit 1; }
 
    gh pr comment "$pr_number" --repo "$repo" --body "## Automated Code Review
 
