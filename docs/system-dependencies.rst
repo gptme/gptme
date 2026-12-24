@@ -13,15 +13,18 @@ Add extras in brackets when installing:
 
 .. code-block:: bash
 
-    # Specific extras
-    pipx install "gptme[server,tui]"
+    # Specific extras (pipx needs --force if gptme is already installed)
+    pipx install --force "gptme[server,tui]"
     uv tool install "gptme[browser]"
 
     # Everything commonly needed (see below for what "all" covers)
-    pipx install "gptme[all]"
+    pipx install --force "gptme[all]"
 
     # With the one-line installer (default extras: browser)
     curl -sSf https://gptme.ai/install.sh | sh -s -- --extras browser,tui
+
+Name every extra you want in one command, because a second one replaces the list:
+uv drops the other extras at once, pipx the next time it reinstalls gptme.
 
 .. list-table::
    :header-rows: 1
@@ -104,13 +107,13 @@ To install the latest development version from git:
 .. code-block:: bash
 
     # Using pipx
-    pipx install "git+https://github.com/gptme/gptme.git"
+    pipx install --force "git+https://github.com/gptme/gptme.git"
 
     # Using uv
     uv tool install "git+https://github.com/gptme/gptme.git"
 
     # With extras
-    pipx install "gptme[server,browser] @ git+https://github.com/gptme/gptme.git"
+    pipx install --force "gptme[server,browser] @ git+https://github.com/gptme/gptme.git"
 
 If you have cloned the repository locally and want an editable install (changes to code take effect immediately):
 
@@ -121,13 +124,13 @@ If you have cloned the repository locally and want an editable install (changes 
     cd gptme
 
     # Using pipx (editable)
-    pipx install -e .
+    pipx install --force -e .
 
     # Using uv (editable)
     uv tool install -e .
 
     # Editable with extras
-    pipx install -e ".[server,browser]"
+    pipx install --force -e ".[server,browser]"
 
 System packages
 ---------------

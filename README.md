@@ -140,7 +140,7 @@ For more history, see the [Timeline](https://gptme.org/docs/timeline.html) and [
   <details>
   <summary>Features</summary>
   <ul>
-    <li> Textual-based <code>gptme-tui</code> (<code>pipx install 'gptme[tui]'</code>)
+    <li> Textual-based <code>gptme-tui</code> (<code>pipx install --force 'gptme[tui]'</code>)
     <li> Queue prompts while the agent is working
     <li> Collapsible tool output
     <li> Status bar with model, token usage, and agent state
@@ -321,7 +321,7 @@ for a ready-to-paste Claude Desktop configuration and MCP client setup.
 **[ACP (Agent Client Protocol)][docs-acp]** — connect a terminal UI, editor, or script to gptme.
 
 ```sh
-pipx install 'gptme[acp]'
+pipx install --force 'gptme[acp]'
 ```
 
 Configure your client to launch `gptme-acp` to stream replies and review tool calls. To drive gptme or another ACP agent from Python, install `gptme[acp]` in your project environment and follow the [Python client example](https://gptme.org/docs/acp.html#use-gptme-as-a-python-client).
@@ -450,9 +450,9 @@ pipx install gptme
 # With uv
 uv tool install gptme
 
-# With optional extras
-pipx install 'gptme[browser]'  # Playwright for web browsing
-pipx install 'gptme[all]'      # Everything
+# With optional extras (--force also covers an existing install)
+pipx install --force 'gptme[browser]'  # Playwright for web browsing
+pipx install --force 'gptme[all]'      # Everything
 
 # Latest from git with all extras
 uv tool install 'git+https://github.com/gptme/gptme.git[all]'
