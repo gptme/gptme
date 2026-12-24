@@ -731,16 +731,13 @@ beyond <code class="docutils literal notranslate"><span class="pre">pydantic-cor
 </section>
 <section id="browser-binaries">
 <h2>Browser binaries<a class="headerlink" href="#browser-binaries" title="Link to this heading">#</a></h2>
-<p>The <code class="docutils literal notranslate"><span class="pre">browser</span></code> extra installs the Playwright library, but not the browsers it
-drives. gptme tries to download them automatically; to do it yourself, use the
-same Playwright version that gptme installed:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">PW_VERSION</span><span class="o">=</span><span class="k">$(</span>pipx<span class="w"> </span>runpip<span class="w"> </span>gptme<span class="w"> </span>show<span class="w"> </span>playwright<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>Version<span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d<span class="s1">' '</span><span class="w"> </span>-f2<span class="k">)</span>
-pipx<span class="w"> </span>run<span class="w"> </span><span class="nv">playwright</span><span class="o">==</span><span class="nv">$PW_VERSION</span><span class="w"> </span>install<span class="w"> </span>chromium-headless-shell
-
-<span class="c1"># or Firefox, for pages that block headless Chromium</span>
-pipx<span class="w"> </span>run<span class="w"> </span><span class="nv">playwright</span><span class="o">==</span><span class="nv">$PW_VERSION</span><span class="w"> </span>install<span class="w"> </span>firefox
+<p>The <code class="docutils literal notranslate"><span class="pre">browser</span></code> extra installs the Playwright library, but not the browser it
+drives (about 110 MB). <code class="docutils literal notranslate"><span class="pre">gptme-doctor</span></code> prints the command that downloads the right
+version, for example:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>~/.local/share/uv/tools/gptme/bin/python<span class="w"> </span>-m<span class="w"> </span>playwright<span class="w"> </span>install<span class="w"> </span>chromium-headless-shell
 </pre></div>
 </div>
+<p>For Firefox, which some pages block less often, put <code class="docutils literal notranslate"><span class="pre">firefox</span></code> at the end instead.</p>
 <p>See <a class="reference internal" href="tools/browser.html"><span class="doc">Browser</span></a> for engine options.</p>
 </section>
 <section id="installing-from-source">

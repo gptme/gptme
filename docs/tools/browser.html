@@ -667,16 +667,17 @@ content, take screenshots, and interact with web pages.</p>
 <div><ul>
 <li><p>Full browser automation with screenshots</p></li>
 <li><p>Installation:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pipx<span class="w"> </span>install<span class="w"> </span><span class="s1">'gptme[browser]'</span>
-<span class="c1"># We need to use the same version of Playwright as the one installed by gptme</span>
-<span class="c1"># when downloading the browser binaries. gptme will attempt this automatically</span>
-<span class="nv">PW_VERSION</span><span class="o">=</span><span class="k">$(</span>pipx<span class="w"> </span>runpip<span class="w"> </span>gptme<span class="w"> </span>show<span class="w"> </span>playwright<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>Version<span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d<span class="s1">' '</span><span class="w"> </span>-f2<span class="k">)</span>
-pipx<span class="w"> </span>run<span class="w"> </span><span class="nv">playwright</span><span class="o">==</span><span class="nv">$PW_VERSION</span><span class="w"> </span>install<span class="w"> </span>chromium-headless-shell
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pipx<span class="w"> </span>install<span class="w"> </span><span class="s2">"gptme[browser]"</span>
+<span class="c1"># or</span>
+uv<span class="w"> </span>tool<span class="w"> </span>install<span class="w"> </span><span class="s2">"gptme[browser]"</span>
 </pre></div>
 </div>
+<p>Then download the browser (about 110 MB). It has to match the Playwright version in
+gptme’s own environment: <code class="docutils literal notranslate"><span class="pre">gptme-doctor</span></code> prints the command, and so does gptme when
+it first needs the browser.</p>
 </li>
 <li><p>To use Firefox instead of Chromium (useful for pages that block headless Chromium):</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pipx<span class="w"> </span>run<span class="w"> </span><span class="nv">playwright</span><span class="o">==</span><span class="nv">$PW_VERSION</span><span class="w"> </span>install<span class="w"> </span>firefox
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># the command from gptme-doctor, with firefox instead of chromium-headless-shell</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GPTME_BROWSER_ENGINE</span><span class="o">=</span>firefox
 </pre></div>
 </div>
@@ -1523,11 +1524,14 @@ loading (modals, async renders, redirects).</p>
 <p>Full browser automation with screenshots, ARIA snapshots, clicking, form
 filling, and scrolling.</p>
 <p><strong>Installation:</strong></p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pipx<span class="w"> </span>install<span class="w"> </span><span class="s1">'gptme[browser]'</span>
-<span class="nv">PW_VERSION</span><span class="o">=</span><span class="k">$(</span>pipx<span class="w"> </span>runpip<span class="w"> </span>gptme<span class="w"> </span>show<span class="w"> </span>playwright<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>Version<span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d<span class="s1">' '</span><span class="w"> </span>-f2<span class="k">)</span>
-pipx<span class="w"> </span>run<span class="w"> </span><span class="nv">playwright</span><span class="o">==</span><span class="nv">$PW_VERSION</span><span class="w"> </span>install<span class="w"> </span>chromium-headless-shell
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pipx<span class="w"> </span>install<span class="w"> </span><span class="s2">"gptme[browser]"</span>
+<span class="c1"># or</span>
+uv<span class="w"> </span>tool<span class="w"> </span>install<span class="w"> </span><span class="s2">"gptme[browser]"</span>
 </pre></div>
 </div>
+<p>Then download the browser (about 110 MB). It has to match the Playwright version in
+gptme’s own environment: <code class="docutils literal notranslate"><span class="pre">gptme-doctor</span></code> prints the command, and so does gptme when it
+first needs the browser.</p>
 </section>
 <section id="lynx">
 <h3>Lynx<a class="headerlink" href="#lynx" title="Link to this heading">#</a></h3>
@@ -1571,8 +1575,7 @@ engine so they receive the same Playwright browser-context options.</p>
 <section id="use-firefox-instead-of-chromium">
 <h3>Use Firefox instead of Chromium<a class="headerlink" href="#use-firefox-instead-of-chromium" title="Link to this heading">#</a></h3>
 <p>Useful for pages that detect and block headless Chromium.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">PW_VERSION</span><span class="o">=</span><span class="k">$(</span>pipx<span class="w"> </span>runpip<span class="w"> </span>gptme<span class="w"> </span>show<span class="w"> </span>playwright<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>Version<span class="w"> </span><span class="p">|</span><span class="w"> </span>cut<span class="w"> </span>-d<span class="s1">' '</span><span class="w"> </span>-f2<span class="k">)</span>
-pipx<span class="w"> </span>run<span class="w"> </span><span class="nv">playwright</span><span class="o">==</span><span class="nv">$PW_VERSION</span><span class="w"> </span>install<span class="w"> </span>firefox
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># the command from gptme-doctor, with firefox instead of chromium-headless-shell</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GPTME_BROWSER_ENGINE</span><span class="o">=</span>firefox
 gptme<span class="w"> </span><span class="s2">"read https://example.com"</span>
 </pre></div>
@@ -1715,7 +1718,7 @@ gptme<span class="w"> </span><span class="s2">"tweet 'hello from gptme'"</span>
 so it behaves the same as any headless browser — some CAPTCHAs will block it.
 gptme does not currently expose a headed-mode toggle for the built-in Playwright
 launcher. To improve success on sites that detect headless Chromium, try Firefox:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pipx<span class="w"> </span>run<span class="w"> </span><span class="nv">playwright</span><span class="o">==</span><span class="nv">$PW_VERSION</span><span class="w"> </span>install<span class="w"> </span>firefox
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># the command from gptme-doctor, with firefox instead of chromium-headless-shell</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GPTME_BROWSER_ENGINE</span><span class="o">=</span>firefox
 </pre></div>
 </div>
