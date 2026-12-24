@@ -59,6 +59,8 @@ logger = logging.getLogger(__name__)
 
 # Bound close() waits for the in-flight operation and for transport teardown.
 MCP_CLOSE_TIMEOUT_S = 5.0
+# How long close() waits for leftover cleanup tasks, and again once cancelled.
+_SETTLE_TIMEOUT_S = 0.5
 # The session DELETE is a courtesy to the server; never let it hold up a close.
 MCP_SESSION_DELETE_TIMEOUT_S = 2.0
 _T = TypeVar("_T")
@@ -1300,10 +1302,11 @@ class MCPClient:
                 )
                 return
             self._interrupt_ops.clear()
+            connected = not self.loop.is_closed() and (
+                self._connection_task is not None or self.stack is not None
+            )
             try:
-                if not self.loop.is_closed() and (
-                    self._connection_task is not None or self.stack is not None
-                ):
+                if connected:
                     self.loop.run_until_complete(self._close_connection())
             except TimeoutError:
                 logger.warning("MCP client transport close timed out")
@@ -1322,10 +1325,36 @@ class MCPClient:
                 self._oauth_provider = None
                 self._close_errlog(wait=True)
                 if not self.loop.is_closed():
-                    self.loop.close()
+                    try:
+                        if connected:
+                            self.loop.run_until_complete(self._settle_loop())
+                    except (asyncio.CancelledError, Exception):
+                        logger.debug("MCP loop cleanup raised", exc_info=True)
+                    finally:
+                        self.loop.close()
         finally:
             if acquired:
                 self._op_lock.release()
+
+    @staticmethod
+    async def _settle_loop() -> None:
+        """Let tasks still on the loop finish before it is closed.
+
+        The SDK's HTTP streams can leave a generator's cleanup behind. Closing
+        the loop on it prints "Task was destroyed but it is pending!".
+        """
+        await asyncio.sleep(0)  # cleanup of a just dropped generator gets its task
+        tasks = asyncio.all_tasks() - {asyncio.current_task()}
+        if not tasks:
+            return
+        _, pending = await asyncio.wait(tasks, timeout=_SETTLE_TIMEOUT_S)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.wait(pending, timeout=_SETTLE_TIMEOUT_S)
+        for task in tasks:
+            if task.done() and not task.cancelled() and task.exception():
+                logger.debug("MCP cleanup task failed: %s", type(task.exception()))
 
     async def _unless_transport_closed(self, coro: Coroutine[Any, Any, Any]) -> Any:
         """Await ``coro``, failing fast if the stdio server's stdout closes.
