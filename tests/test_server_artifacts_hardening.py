@@ -7,6 +7,7 @@ files, unreadable attachment directories, and malformed descriptors.
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
@@ -170,6 +171,16 @@ class TestAttachmentSymlinks:
             assert _titles(derive_artifacts(_manager(tmp_path))) == ["ok.txt"]
         finally:
             sock.close()
+
+    @pytest.mark.skipif(
+        sys.platform != "linux", reason="needs a filesystem that allows any bytes"
+    )
+    def test_attachment_name_that_is_not_utf8_is_skipped(self, tmp_path):
+        att = tmp_path / "attachments"
+        att.mkdir()
+        (att / "ok.txt").write_text("ok")
+        (att / os.fsdecode(b"caf\xe9.txt")).write_text("latin-1 name")
+        assert _titles(derive_artifacts(_manager(tmp_path))) == ["ok.txt"]
 
     @pytest.mark.skipif(IS_ROOT or os.name == "nt", reason="needs POSIX permissions")
     def test_unreadable_attachments_dir_does_not_raise(self, tmp_path):

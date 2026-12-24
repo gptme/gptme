@@ -743,7 +743,8 @@ def derive_artifacts(
         except OSError:
             entries = []
     for item in entries:
-        if item.name.startswith("."):
+        # A filename that is not valid UTF-8 cannot be put in the JSON response.
+        if item.name.startswith(".") or not _is_text(item.name):
             continue
         try:
             if not item.is_file():
