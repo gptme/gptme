@@ -10,6 +10,8 @@ import {
   setConnectionStatus,
   toAbsoluteIndex,
   toLocalIndex,
+  markAnswered,
+  takeStartingTool,
 } from '../conversations';
 import type { ConversationResponse } from '@/types/api';
 import type { Message } from '@/types/conversation';
@@ -263,5 +265,14 @@ describe('connection status transitions', () => {
     expect(conv?.connectionStatus.get()).toBe('reconnecting');
     expect(conv?.reconnectAttempt.get()).toBe(2);
     expect(conv?.reconnectMaxAttempts.get()).toBe(5);
+  });
+});
+
+describe('answered tools', () => {
+  it('keeps only the latest, since a skipped tool never starts', () => {
+    const tooluse = { tool: 'shell', args: [], content: 'pwd' };
+    for (let i = 0; i < 30; i++) markAnswered('answered-conv', `tool-${i}`, tooluse);
+    expect(takeStartingTool('answered-conv', 'tool-0')).toBeUndefined();
+    expect(takeStartingTool('answered-conv', 'tool-29')).toEqual(tooluse);
   });
 });
