@@ -50,11 +50,15 @@ def machine(tmp_path):
         "chmod",
         "cp",
         "dirname",
-        "readlink",
     ):
         path = shutil.which(tool)
         assert path
         (bin_dir / tool).symlink_to(path)
+    # As on macOS before 12.3: no -f.
+    _write(
+        bin_dir / "readlink",
+        f'#!/bin/sh\n[ "$1" != -f ] || exit 1\nexec {shutil.which("readlink")} "$@"\n',
+    )
     home = tmp_path / "home"
     home.mkdir()
 
