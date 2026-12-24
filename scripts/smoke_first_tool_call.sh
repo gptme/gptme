@@ -19,6 +19,10 @@ work=$(mktemp -d)
 trap 'cd / && rm -rf "$work"' EXIT
 mkdir "$work/home" "$work/project"
 cd "$work/project"
+# A scratch home, so a local run on Linux or macOS neither reads nor writes your
+# own config and logs. The unset variables would take precedence over HOME.
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME GPTME_LOGS_HOME
+export HOME="$work/home"
 
 a=$((RANDOM + 10000))
 b=$((RANDOM + 10000))
@@ -41,8 +45,7 @@ fail() {
 }
 
 gptme --version
-# A scratch HOME, so a local run neither reads nor writes your own config.
-HOME="$work/home" gptme --non-interactive --no-stream --model mock/echo "$prompt" \
+gptme --non-interactive --no-stream --model mock/echo "$prompt" \
     </dev/null 2>&1 | tee "$work/output.txt" || fail "gptme exited with an error"
 
 [ -f hello.txt ] || fail "the save tool did not write hello.txt"

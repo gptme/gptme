@@ -31,10 +31,16 @@ def run_smoke(tmp_path: Path, gptme_body: str) -> subprocess.CompletedProcess[st
     )
 
 
-def test_passes_when_the_tools_run(tmp_path: Path):
+def test_passes_when_the_tools_run(tmp_path: Path, monkeypatch):
+    outside = tmp_path / "outside"
+    for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        monkeypatch.setenv(name, str(outside / name))
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(outside / "logs"))
+
     result = run_smoke(tmp_path, f'exec "{sys.executable}" -m gptme "$@"')
     assert result.returncode == 0, result.stdout + result.stderr
     assert "OK: save and shell ran" in result.stdout
+    assert not outside.exists(), "the run used the caller's own directories"
 
 
 @pytest.mark.parametrize(
