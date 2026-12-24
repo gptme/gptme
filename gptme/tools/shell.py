@@ -2088,8 +2088,8 @@ class ShellSession:
                             self.process.wait(timeout=1.0)
                         except Exception as e:
                             logger.warning(f"Error terminating timed-out process: {e}")
-                        self._restart_after_death(
-                            self.process.poll(), "after the command timed out"
+                        self._restart_keeping_output(
+                            self.process.poll(), "after the command timed out", stderr
                         )
                         partial_stdout = trim_blank_lines("".join(stdout))
                         partial_stderr = trim_blank_lines("".join(stderr))
@@ -2425,6 +2425,20 @@ class ShellSession:
                 time.sleep(0.1)
         return captured_bytes
 
+    def _restart_keeping_output(
+        self, status: int | None, when: str, stderr: list[str]
+    ) -> bool:
+        """Restart the shell. If that fails, note it in ``stderr``, so the output
+        and exit code of the command that already ran are still returned."""
+        try:
+            self._restart_after_death(status, when)
+        except (OSError, RuntimeError) as e:
+            if self._starting:
+                raise  # this shell never started: there is no command to keep
+            stderr.append(f"\n[gptme] A fresh shell could not be started: {e}\n")
+            return False
+        return True
+
     def _handle_shell_exit(
         self,
         stdout: list[str],
@@ -2443,15 +2457,7 @@ class ShellSession:
         )
         if captured_bytes > max_output_bytes:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
-        try:
-            self._restart_after_death(rc, "during this command")
-        except (OSError, RuntimeError) as e:
-            # The command did finish: keep its output and exit code.
-            stderr.append(
-                f"\n[gptme] The shell exited ({_describe_exit_status(rc)}) and a "
-                f"fresh shell could not be started: {e}\n"
-            )
-        else:
+        if self._restart_keeping_output(rc, "during this command", stderr):
             stderr.append(
                 f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
                 "fresh shell was started (see note below). Don't run `exit` in the "

@@ -22,13 +22,15 @@ def test_posix_starts_bash_from_path():
 
 
 @posix_only
+@pytest.mark.parametrize("before_exit", ["", "read -r line"])
 def test_bash_that_dies_on_startup_is_an_error_not_a_restart_loop(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, before_exit
 ):
     starts = tmp_path / "starts"
     fake = tmp_path / "bin" / "bash"
     fake.parent.mkdir()
-    fake.write_text(f"#!/bin/sh\necho start >> '{starts}'\nexit 1\n")
+    # Reading stdin first makes the shell die after the setup command was sent.
+    fake.write_text(f"#!/bin/sh\necho start >> '{starts}'\n{before_exit}\nexit 1\n")
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}:/usr/bin:/bin")
     monkeypatch.delenv("GPTME_SHELL_MEMORY_LIMIT", raising=False)
