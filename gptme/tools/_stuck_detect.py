@@ -155,11 +155,12 @@ _PERM_RE = re.compile(
 # An error *line* ("ValueError: bad input", "Error: remote rejected"), not an
 # exception name quoted in a successful result: a `cat` of source with
 # `raise ValueError(...)` or a grep hit on `except KeyError:` is not a failure.
+# Neither is an indented `ValueError: If x is empty.` from a docstring's "Raises:".
 # The line may start with pytest's "E" marker, or with the backtick the shell
 # tool puts around one-line output.
 _ERR_RE = re.compile(
     r"Traceback \(most recent call"
-    r"|(?m:^(?:E[ \t]|`)?[ \t]*[\w.]*(?:Error|Exception):(?:[ \t]|$))"
+    r"|(?m:^(?:E[ \t]+|`)?[\w.]*(?:Error|Exception):(?:[ \t]|$))"
     r"|(?m:^FAILED \S+::)"
     r"|exit (?:code|status)[:\s]+[1-9]"
     r"|returncode[=\s]+[1-9]"

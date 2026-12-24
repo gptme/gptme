@@ -1958,6 +1958,7 @@ class TestClassifyStuckReason:
         for output in (
             "def check(name):\n    if not name:\n        raise ValueError('empty')",
             "src/a.py:3:    except KeyError:\nsrc/b.py:9:    except (TypeError, ValueError):",
+            'def f(x):\n    """Check.\n\n    Raises:\n        ValueError: If x is empty.\n    """',
         ):
             msgs = [_assistant("```shell\ncat src/a.py\n```"), _system(output)]
             cls, _ = _classify_stuck_reason(msgs)
