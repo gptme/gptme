@@ -132,6 +132,8 @@ def _get_pr_diff(owner: str, repo: str, pr_number: int) -> str | None:
             ["gh", "pr", "diff", str(pr_number), "--repo", f"{owner}/{repo}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )

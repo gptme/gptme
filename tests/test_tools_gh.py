@@ -1065,6 +1065,8 @@ class TestExecuteGh:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1668,6 +1670,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1717,6 +1721,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1779,6 +1785,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1806,6 +1814,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1827,6 +1837,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1870,6 +1882,8 @@ class TestUnsupportedFlagsPassThrough:
             cwd=None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
