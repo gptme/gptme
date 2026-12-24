@@ -32,3 +32,12 @@ def is_headless() -> bool:
     if sys.platform == "darwin":
         return False
     return not has_display
+
+
+def headless_oauth_hint(port: int) -> str:
+    """Guidance for completing a localhost-callback OAuth flow on a headless/SSH host."""
+    return (
+        f"No local browser detected — forward the callback port "
+        f"(`ssh -L {port}:localhost:{port} <host>`) before opening the URL, "
+        f"or cancel (Ctrl+C) and paste an API key instead."
+    )

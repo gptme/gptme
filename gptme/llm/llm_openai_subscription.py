@@ -329,6 +329,10 @@ def oauth_authenticate(
     should_open_browser = True
     if on_url_ready is not None:
         should_open_browser = on_url_ready(auth_url) is not False
+    else:
+        from ..util.headless import is_headless
+
+        should_open_browser = not is_headless()
 
     # Reset handler state (protected by port check - only one flow at a time)
     _OAuthCallbackHandler.authorization_code = None
@@ -354,10 +358,14 @@ def oauth_authenticate(
 
         threading.Thread(target=open_browser, daemon=True).start()
     else:
+        from ..util.headless import headless_oauth_hint
+
         print(
             f"\n🔐 Headless host — open this URL to authenticate:\n   {auth_url}",
             flush=True,
         )
+        if on_url_ready is None:
+            print(f"   {headless_oauth_hint(OAUTH_CALLBACK_PORT)}", flush=True)
 
     print(
         f"   Waiting for authentication callback on port {OAUTH_CALLBACK_PORT}...",
