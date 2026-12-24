@@ -18,6 +18,7 @@ from ..hooks import HookType, trigger_hook
 from ..message import Message
 from ..util import path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
+from ..util.context import md_codeblock
 from ..util.file_write import write_text_preserving_original
 from ..util.workspace import current_workspace, resolve_in_workspace
 from .base import (
@@ -100,6 +101,52 @@ if __name__ == "__main__":
 """.strip()
 
 
+# Above this size the hint names the line numbers only.
+_MAX_HINT_CHARS = 2000
+
+
+def _closest_lines(content: str, original: str) -> str:
+    """Describe the lines of ``content`` that ``original`` most likely meant.
+
+    Models often get single lines right but not the blank lines or the
+    indentation between them, for example after seeing the lines in grep output.
+    Returns an empty string if no line of ``original`` is in ``content``.
+    """
+    lines = content.split("\n")
+    original_lines = original.split("\n")
+    # Lines without a letter or digit, such as "}", occur everywhere.
+    wanted = {line.strip() for line in original_lines if any(map(str.isalnum, line))}
+    hits = [i for i, line in enumerate(lines) if line.strip() in wanted]
+    if not hits:
+        return ""
+
+    # The stretch, a little longer than the original, with the most known lines.
+    size = len(original_lines) + 4
+    first = last = 0
+    end = 0
+    for begin, line_no in enumerate(hits):
+        while end < len(hits) and hits[end] < line_no + size:
+            end += 1
+        if end - begin > last - first:
+            first, last = begin, end
+    start, stop = hits[first], hits[last - 1] + 1
+
+    only_blank_lines_differ = [x for x in lines[start:stop] if x.strip()] == [
+        x for x in original_lines if x.strip()
+    ]
+    if not only_blank_lines_differ:
+        # The lines that did not match are inside this range or next to it.
+        start, stop = max(0, start - 2), min(len(lines), stop + 2)
+
+    where = f"The closest match is lines {start + 1}-{stop}"
+    if only_blank_lines_differ:
+        where += ", where only the blank lines differ"
+    text = "\n".join(lines[start:stop])
+    if len(text) > _MAX_HINT_CHARS:
+        return f"{where}."
+    return f"{where}:\n{md_codeblock('original', text)}"
+
+
 @dataclass
 class Patch:
     original: str
@@ -163,13 +210,14 @@ class Patch:
             else self._find_relaxed_match(content, chunk)
         )
         if match_span is None:
-            # if original chunk not found, include file contents in error for fast recovery
-            file_contents = (
+            # Say what the file has instead, so the next attempt can be right
+            # without reading the file again.
+            hint = (
                 f"Here are the actual file contents:\n```original\n{content}\n```"
                 if get_config().get_env_bool("GPTME_PATCH_RECOVERY")
-                else ""
+                else _closest_lines(content, chunk)
             )
-            raise ValueError(f"original chunk not found in file\n{file_contents}")
+            raise ValueError(f"original chunk not found in file\n{hint}".strip())
 
         # Splice at the matched lines. str.replace would hit the first
         # occurrence of the matched text, which can be earlier in the file
