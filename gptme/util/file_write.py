@@ -177,11 +177,11 @@ def write_text_preserving_original(path: Path, content: str, *, newline: str) ->
     if info is not None:
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Cannot replace non-regular file `{path}`")
-        if not (os.name == "nt" or sys.platform == "darwin") and info.st_nlink > 1:
-            raise ValueError(f"Cannot safely replace hard-linked file `{path}`")
         if _replacing_loses_metadata(path, info) or not _staging_is_safe(path.parent):
             _rewrite_in_place(path, info, _encode(content, newline))
             return
+        if info.st_nlink > 1:
+            raise ValueError(f"Cannot safely replace hard-linked file `{path}`")
         # Replacement requires directory access too; do not use it to bypass an
         # existing destination's write permissions.
         permission_fd = os.open(path, os.O_WRONLY)

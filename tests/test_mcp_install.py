@@ -401,6 +401,7 @@ def test_json_config_symlink_and_bom(isolated_home: Path):
 @pytest.mark.skipif(os.name == "nt", reason="hard links need NTFS privileges")
 def test_install_refuses_hard_linked_config(isolated_home: Path):
     path = _write(_path(isolated_home, "cursor"), '{"mcpServers": {}}')
+    path.parent.chmod(0o755)  # umask 002 would allow a rewrite in place
     alias = path.with_name("alias.json")
     os.link(path, alias)
     result = _run("install", "--client", "cursor")

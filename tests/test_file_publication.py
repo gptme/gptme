@@ -604,6 +604,22 @@ def test_failed_new_file_in_shared_parent_leaves_nothing(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
+def test_hard_links_in_shared_parent_stay_together(tmp_path: Path) -> None:
+    from gptme.util.file_write import write_text_preserving_original
+
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(0o775)
+    target = parent / "target"
+    alias = parent / "alias"
+    target.write_text("ORIGINAL\n")
+    os.link(target, alias)
+    write_text_preserving_original(target, "REPLACEMENT\n", newline="")
+    assert target.read_text() == alias.read_text() == "REPLACEMENT\n"
+    assert os.path.samefile(target, alias)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX umask")
 def test_save_and_patch_in_a_folder_made_with_ubuntus_umask(tmp_path: Path) -> None:
     from gptme.tools.patch import execute_patch_impl
