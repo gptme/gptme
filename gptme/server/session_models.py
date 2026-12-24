@@ -1073,8 +1073,15 @@ class SessionManager:
                     )
             return
         first, *rest = queued
-        for agent_id, status, summary, parent_branch in rest:
-            _completion_queue.put((logdir, agent_id, status, summary, parent_branch))
+        # Put the rest back at the head, not the tail: a producer may have
+        # queued a newer completion since the take. They must be back before
+        # the wake so the dispatched step can drain them.
+        if rest:
+            with _completion_queue.mutex:
+                _completion_queue.queue.extendleft(
+                    (logdir, *item) for item in reversed(rest)
+                )
+                _completion_queue.not_empty.notify(len(rest))
         agent_id, status, summary, parent_branch = first
         delivered = False
         try:
