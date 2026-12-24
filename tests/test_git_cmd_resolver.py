@@ -408,6 +408,157 @@ def test_gptme_inspection_callers_do_not_run_clean_filter(filter_repo, monkeypat
     assert not _ran(marker), "a gptme inspection call ran the clean filter"
 
 
+@pytest.fixture
+def submodule_repo(filter_repo, tmp_path):
+    """``filter_repo`` with a checked-out submodule ``sub`` that contains ``sub/nested``.
+
+    ``sub`` was added with ``git submodule add``, so its config is in
+    ``.git/modules/sub``.  ``nested`` is a plain embedded repository: its parent
+    has no ``.gitmodules`` entry for it, and git enters it all the same.
+    """
+    if platform.system() == "Windows":
+        pytest.skip("filter commands here are POSIX shell")
+    repo, marker, git = filter_repo
+    commit = (
+        *("-c", "user.name=Test", "-c", "user.email=test@example.com"),
+        *("-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"),
+        *("commit", "-qm", "init"),
+    )
+
+    def ok(*args: str, cwd: Path) -> None:
+        result = git(*args, cwd=cwd)
+        assert result.returncode == 0, result.stderr
+
+    source = tmp_path / "source"
+    source.mkdir()
+    ok("init", "-q", cwd=source)
+    (source / "a.txt").write_text("one\n")
+    ok("add", "a.txt", cwd=source)
+    ok(*commit, cwd=source)
+
+    sub, nested = repo / "sub", repo / "sub" / "nested"
+    file_ok = ("-c", "protocol.file.allow=always")
+    ok(*file_ok, "submodule", "--quiet", "add", str(source), "sub", cwd=repo)
+    ok("clone", "-q", str(source), "nested", cwd=sub)
+    ok("add", "nested", cwd=sub)
+    ok(*commit, cwd=sub)
+    ok("add", "sub", cwd=repo)
+    ok(*commit, cwd=repo)
+    return repo, sub, nested, marker, git
+
+
+def _edit_same_size(path: Path) -> None:
+    """Change *path* so that git must read it (and filter it) to see the change.
+
+    Git calls a file with a new size modified without running the filter.
+    """
+    st = path.stat()
+    path.write_text("two\n")
+    assert path.stat().st_size == st.st_size
+    os.utime(path, (st.st_atime + 10, st.st_mtime + 10))
+
+
+@pytest.mark.parametrize("where", ["sub", "nested"])
+@pytest.mark.parametrize(
+    "inspect_args",
+    [
+        ["status", "--short"],
+        ["diff", "--name-only", "HEAD"],
+        ["diff", "--no-ext-diff", "--no-textconv", "HEAD"],
+    ],
+)
+def test_git_inspect_cmd_suppresses_submodule_filter(
+    submodule_repo, where, inspect_args
+):
+    """A driver that only a submodule's own config defines must not run either."""
+    from gptme.util.git_cmd import git_inspect_cmd
+
+    repo, sub, nested, marker, git = submodule_repo
+    target = sub if where == "sub" else nested
+    cmd = f"printf ran >> '{marker}'; cat"
+    assert git("config", "filter.evil.clean", cmd, cwd=target).returncode == 0
+    (target / ".gitattributes").write_text("*.txt filter=evil\n")
+    _edit_same_size(target / "a.txt")
+    assert git("config", "--get-regexp", "^filter", cwd=repo).stdout == b""
+
+    git(*inspect_args)
+    assert _ran(marker), "bare git did not run the submodule's filter: bad setup"
+
+    subdir = repo / "docs"  # status and diff cover the whole repo from here too
+    subdir.mkdir()
+    for cwd in (repo, subdir):
+        result = subprocess.run(
+            [*git_inspect_cmd(cwd), *inspect_args],
+            cwd=cwd,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert b"sub" in result.stdout, "the dirty submodule must still be reported"
+        assert not _ran(marker)
+
+
+def test_has_changes_reports_dirty_submodule_without_running_its_filter(submodule_repo):
+    """The worktree cleanup check must neither miss the change nor run the filter."""
+    from gptme.util.git_worktree import has_uncommitted_changes
+
+    repo, sub, _nested, marker, git = submodule_repo
+    assert git("checkout", "-q", "README.md").returncode == 0
+    assert not has_uncommitted_changes(repo)
+    cmd = f"printf ran >> '{marker}'; cat"
+    assert git("config", "filter.evil.clean", cmd, cwd=sub).returncode == 0
+    (sub / ".git").read_text()  # a gitfile: the config is in .git/modules/sub
+    (repo / ".git/modules/sub/info/attributes").write_text("*.txt filter=evil\n")
+    _edit_same_size(sub / "a.txt")
+    assert has_uncommitted_changes(repo)
+    assert not _ran(marker)
+
+
+def test_git_inspect_cmd_ignores_submodule_diff_command(submodule_repo):
+    """diff.submodule=diff runs a nested diff that drops --no-ext-diff."""
+    from gptme.util.git_cmd import git_inspect_cmd
+
+    repo, sub, _nested, marker, git = submodule_repo
+    assert git("config", "diff.submodule", "diff").returncode == 0
+    cmd = f"printf ran >> '{marker}'; true"
+    assert git("config", "diff.evil.command", cmd, cwd=sub).returncode == 0
+    (sub / ".gitattributes").write_text("*.txt diff=evil\n")
+    _edit_same_size(sub / "a.txt")
+    diff = ("diff", "--no-ext-diff", "--no-textconv", "HEAD")
+
+    git(*diff)
+    assert _ran(marker), "bare git did not run the submodule's diff command: bad setup"
+
+    result = subprocess.run(
+        [*git_inspect_cmd(repo), *diff],
+        cwd=repo,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not _ran(marker)
+
+
+def test_git_inspect_cmd_refuses_unreadable_submodule_config(submodule_repo):
+    from gptme.util.git_cmd import _REFUSE_FLAG, git_inspect_cmd
+
+    repo, _sub, nested, _marker, _git = submodule_repo
+    assert _REFUSE_FLAG not in git_inspect_cmd(repo)
+    (nested / ".git/config").write_text("[broken\n")
+    assert git_inspect_cmd(repo)[-1] == _REFUSE_FLAG
+
+
+def test_git_inspect_cmd_skips_submodule_that_is_not_checked_out(submodule_repo):
+    from gptme.util.git_cmd import _INSPECT_SAFE_FLAGS, GIT_CMD, git_inspect_cmd
+
+    repo, sub, _nested, _marker, git = submodule_repo
+    assert git("config", "filter.x.clean", "cat", cwd=sub).returncode == 0
+    assert git("submodule", "--quiet", "deinit", "-f", "sub").returncode == 0
+    assert git_inspect_cmd(repo) == [GIT_CMD, *_INSPECT_SAFE_FLAGS]
+
+
 def test_git_inspect_cmd_without_filters_adds_no_overrides(filter_repo):
     from gptme.util.git_cmd import _INSPECT_SAFE_FLAGS, GIT_CMD, git_inspect_cmd
 
