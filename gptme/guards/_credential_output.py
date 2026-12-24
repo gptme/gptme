@@ -22,6 +22,11 @@ from ._credential_captured_stdin import (
     hoisted_operands,
     last_command_piped,
 )
+from ._credential_fed_stdin import (
+    fed_stdin_reason,
+    herestring_raw_reason,
+    stdin_code_readings,
+)
 from ._credential_shells import (
     CSH_SHELLS,
     csh_options,
@@ -1789,41 +1794,10 @@ def _herestring_reason(node: "Node", words: list[str], depth: int) -> str | None
         if child.type != "herestring_redirect":
             continue
         for value in child.named_children:
-            text = (value.text or b"").decode()
-            try:
-                code = " ".join(shlex.split(text))
-            except ValueError:
-                code = text
-            if reason := credential_output_reason(code, depth + 1, shell=shell):
-                return reason
+            for code in stdin_code_readings((value.text or b"").decode()):
+                if reason := credential_output_reason(code, depth + 1, shell=shell):
+                    return reason
     return None
-
-
-def _herestring_raw_reason(node: "Node", depth: int, shell: str) -> str | None:
-    """Detect here-string shell code when the parser dropped the `<<<` operator.
-
-    Only called for a redirected_statement whose body is a shell reading stdin,
-    so a real `<<<` in the statement text feeds that shell. Recover the operand
-    from the raw text because tree-sitter-bash loses it after another redirect.
-
-    Bash applies the last stdin redirection when a statement has several, so the
-    operand that actually feeds the shell is the one after the LAST `<<<` outside
-    a quoted word, comment or heredoc body. Using the first let
-    `bash <<< : 2>&1 <<< printenv` parse as `:` with a here-string argument, so
-    `printenv` never reached command position and the dump passed.
-    """
-    offsets = _herestring_offsets(node)
-    if not offsets:
-        return None
-    text, idx = offsets[-1]
-    operand = text[idx + 3 :].decode().strip()
-    try:
-        parts = shlex.split(operand)
-    except ValueError:
-        parts = operand.split()
-    if not parts:
-        return None
-    return credential_output_reason(" ".join(parts), depth + 1, shell=shell)
 
 
 @budgeted_reading(_BUDGET_REASON)
@@ -1941,6 +1915,10 @@ def credential_output_reason(
             if span not in herestring_overridden:
                 if reason := _herestring_reason(node, words, depth):
                     return reason
+                # `sh -c bash <<< env`: a shell further in reads the text.
+                reads = partial(_command_reason, words, depth, shell, True)
+                if reason := fed_stdin_reason(node, depth, shell, words, reads):
+                    return reason
         if node.type == "redirected_statement":
             body = node.child_by_field_name("body")
             body_piped = piped or (body is not None and last_command_piped(body))
@@ -1993,7 +1971,14 @@ def credential_output_reason(
                     # plus a plain file_redirect, so the here-string never
                     # appears as a herestring_redirect node. Recover the operand
                     # from the raw statement text instead.
-                    if reason := _herestring_raw_reason(node, depth, shell=child_shell):
+                    if reason := herestring_raw_reason(node, depth, shell=child_shell):
                         return reason
+            # `{ bash; } <<< env`: the body hands its stdin to a shell further in.
+            code = (body.text or b"").decode() if body is not None else ""
+            reads = partial(credential_output_reason, code, depth + 1, shell, True)
+            if code and (
+                reason := fed_stdin_reason(node, depth, shell, [code], reads, body)
+            ):
+                return reason
         pending.extend(_child_stdin(node, piped))
     return None
