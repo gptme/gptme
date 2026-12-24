@@ -195,7 +195,7 @@ Conversation:
             response = response[think_end + len("</think>") :]
         elif "<think>" in response:
             # Incomplete think tag, skip this response
-            logger.warning("Incomplete think tag in response, skipping")
+            logger.debug("Incomplete think tag in response, skipping")
             return None
 
         name = response.strip().strip('"').strip("'").split("\n")[0][:50]
@@ -207,12 +207,13 @@ Conversation:
             # Validate that the response is a proper title, not an error message
             # (fallback safety net for models that don't follow sentinel instruction)
             if _is_invalid_title(name):
-                logger.warning(f"LLM returned invalid title: {name}")
+                logger.debug(f"LLM returned invalid title: {name}")
                 return None
             return name
 
     except Exception as e:
-        logger.warning(f"LLM naming failed: {e}")
+        # The chat works without a name, so this is not worth a warning
+        logger.debug(f"LLM naming failed: {e}")
 
     return None
 
