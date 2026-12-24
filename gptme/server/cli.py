@@ -55,6 +55,7 @@ from ..cli.completion import complete_model
 from ..init import init, init_logging
 from ..telemetry import init_telemetry, shutdown_telemetry
 from ..util.env_file import load_user_dotenv
+from ..util.install import get_extras_install_command
 from .constants import _pick_fallback_model
 from .token_file import read_token_file, remove_token_file, write_token_file
 
@@ -209,8 +210,8 @@ def main():
         __import__("flask")
     except ImportError:
         logger.error(
-            "gptme installed without needed extras for server. "
-            "Install them with `pip install gptme[server]`"
+            "gptme installed without needed extras for server. Install them with: "
+            + get_extras_install_command("server")
         )
         exit(1)
 

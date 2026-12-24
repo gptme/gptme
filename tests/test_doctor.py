@@ -45,6 +45,7 @@ from gptme.cli.doctor import (
 )
 from gptme.config import Config, MCPConfig, MCPServerConfig, ModelsConfig, UserConfig
 from gptme.credentials import STORED_CREDENTIALS_SOURCE
+from gptme.util.install import get_browser_install_command
 
 
 def _details_blob(details: str | list[str] | None) -> str:
@@ -101,31 +102,31 @@ class TestCheckPythonVersion:
     """Test _check_python_version function."""
 
     def test_current_python_passes(self):
-        """Test that the running Python version (must be >=3.10 to run gptme) is OK."""
+        """Test that the running Python version (must be >=3.11.5 to run gptme) is OK."""
         results = _check_python_version()
         assert len(results) == 1
         assert results[0].status == CheckStatus.OK
         assert "Python" in results[0].name
 
     def test_old_python_fails(self):
-        """Test that Python < 3.10 produces an ERROR."""
+        """Test that Python < 3.11.5 produces an ERROR."""
         from collections import namedtuple
 
         VersionInfo = namedtuple("VersionInfo", ["major", "minor", "micro"])
-        old_version = VersionInfo(3, 9, 0)
+        old_version = VersionInfo(3, 11, 4)
         with patch("gptme.cli.doctor.sys.version_info", old_version):
             results = _check_python_version()
         assert len(results) == 1
         assert results[0].status == CheckStatus.ERROR
-        assert "3.9.0" in results[0].message
+        assert "3.11.4" in results[0].message
         assert results[0].fix_hint is not None
 
     def test_minimum_python_passes(self):
-        """Test that exactly Python 3.10 is accepted."""
+        """Test that exactly Python 3.11.5 is accepted."""
         from collections import namedtuple
 
         VersionInfo = namedtuple("VersionInfo", ["major", "minor", "micro"])
-        min_version = VersionInfo(3, 10, 0)
+        min_version = VersionInfo(3, 11, 5)
         with patch("gptme.cli.doctor.sys.version_info", min_version):
             results = _check_python_version()
         assert len(results) == 1
@@ -251,6 +252,42 @@ class TestCheckBrowser:
             assert "no browsers" in results[0].message.lower()
             assert results[0].fix_hint is not None
 
+    @pytest.mark.parametrize(
+        ("engine", "browser"),
+        [("firefox", "firefox"), ("chromium", "chromium-headless-shell")],
+    )
+    @patch(
+        "gptme.cli.doctor._expected_playwright_browsers",
+        return_value=["chromium-1200", "firefox-1500"],
+    )
+    @patch("importlib.util.find_spec", return_value=True)
+    def test_repair_installs_the_configured_engine(
+        self, mock_find, mock_expected, tmp_path, monkeypatch, engine, browser
+    ):
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+        monkeypatch.setenv("GPTME_BROWSER_ENGINE", engine)
+        (tmp_path / "firefox-1460").mkdir()
+        (result,) = _check_browser()
+        assert result.fix_hint is not None
+        assert result.fix_hint.endswith(f"playwright install {browser}")
+
+    @patch("importlib.util.find_spec", return_value=True)
+    def test_repair_uses_the_engine_of_the_project(
+        self, mock_find, tmp_path, monkeypatch
+    ):
+        """Standalone doctor has no active project; it reads the cwd's gptme.toml."""
+        (tmp_path / "gptme.toml").write_text('[env]\nBROWSER_ENGINE = "firefox"\n')
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("GPTME_BROWSER_ENGINE", raising=False)
+        monkeypatch.delenv("BROWSER_ENGINE", raising=False)
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "none"))
+        monkeypatch.setattr(
+            "gptme.cli.doctor.get_config", lambda: Config(user=UserConfig())
+        )
+        (result,) = _check_browser()
+        assert result.fix_hint is not None
+        assert result.fix_hint.endswith("playwright install firefox")
+
     @patch("importlib.util.find_spec", return_value=True)
     def test_playwright_with_browsers(self, mock_find, tmp_path):
         """Test OK when playwright has browsers installed."""
@@ -270,9 +307,10 @@ class TestCheckBrowser:
     )
     @patch("importlib.util.find_spec", return_value=True)
     def test_playwright_revision_mismatch_warns(
-        self, mock_find, mock_expected, tmp_path
+        self, mock_find, mock_expected, tmp_path, monkeypatch
     ):
         """A stale browser cache is WARNING: the library expects another revision."""
+        monkeypatch.setenv("GPTME_BROWSER_ENGINE", "chromium")
         (tmp_path / "chromium-1148").mkdir()
 
         with patch.dict("os.environ", {"PLAYWRIGHT_BROWSERS_PATH": str(tmp_path)}):
@@ -280,7 +318,43 @@ class TestCheckBrowser:
             assert len(results) == 1
             assert results[0].status == CheckStatus.WARNING
             assert "expected revision" in results[0].message
-            assert results[0].fix_hint == "playwright install"
+            assert results[0].fix_hint == get_browser_install_command()
+
+    def test_the_suggested_browser_clears_the_mismatch(self, tmp_path, monkeypatch):
+        """Playwright writes the hyphens of a browser's name as underscores on disk."""
+        package = tmp_path / "playwright"
+        driver = package / "driver" / "package"
+        driver.mkdir(parents=True)
+        (driver / "browsers.json").write_text(
+            '{"browsers": [{"name": "chromium", "revision": "1200"},'
+            ' {"name": "chromium-headless-shell", "revision": "1200"}]}'
+        )
+        spec = SimpleNamespace(origin=str(package / "__init__.py"))
+        monkeypatch.setattr("importlib.util.find_spec", lambda _: spec)
+        cache = tmp_path / "cache"
+        (cache / "chromium-1148").mkdir(parents=True)
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(cache))
+        monkeypatch.setenv("GPTME_BROWSER_ENGINE", "chromium")
+        assert [r.status for r in _check_browser()] == [CheckStatus.WARNING]
+
+        (cache / "chromium_headless_shell-1200").mkdir()
+        assert [r.status for r in _check_browser()] == [CheckStatus.OK]
+
+    @patch(
+        "gptme.cli.doctor._expected_playwright_browsers",
+        return_value=["chromium-1200"],
+    )
+    @patch("importlib.util.find_spec", return_value=True)
+    def test_browser_is_checked_with_a_broken_config(
+        self, mock_find, mock_expected, tmp_path, monkeypatch
+    ):
+        """Only the hint depends on the config, so the check must survive it."""
+        (tmp_path / "chromium-1148").mkdir()
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+        with patch("gptme.cli.doctor._doctor_config", side_effect=ValueError("toml")):
+            (result,) = _check_browser()
+        assert result.status == CheckStatus.WARNING
+        assert "chromium-headless-shell" in (result.fix_hint or "")
 
     @patch(
         "gptme.cli.doctor._expected_playwright_browsers",
@@ -377,6 +451,25 @@ class TestCheckPythonDeps:
         # Names from info.py EXTRAS list (synced with pyproject.toml)
         assert any("browser" in name for name in dep_names)
         assert any("dspy" in name for name in dep_names)
+
+    @pytest.mark.parametrize(
+        ("method", "missing", "noted"),
+        [("uvx", 2, True), ("uvx", 1, False), ("pipx", 2, False)],
+    )
+    def test_uv_hints_say_that_they_replace_each_other(
+        self, monkeypatch, method, missing, noted
+    ):
+        """Running two `uv tool install` hints in turn would keep only the last extra."""
+        extras = [
+            SimpleNamespace(name=name, installed=i >= missing, description="")
+            for i, name in enumerate(["server", "tui"])
+        ]
+        monkeypatch.setattr("gptme.cli.doctor.get_installed_extras", lambda: extras)
+        for module in ("gptme.cli.doctor", "gptme.util.install"):
+            monkeypatch.setattr(f"{module}.detect_install_environment", lambda: method)
+        hints = [r.fix_hint for r in _check_python_deps() if r.fix_hint]
+        assert len(hints) == missing
+        assert all(("in one command" in hint) is noted for hint in hints)
 
     def test_pyproject_fallback_used_when_metadata_empty(self, tmp_path):
         """Test that pyproject.toml is read when Provides-Extra is absent.
@@ -1197,6 +1290,17 @@ class TestPrintResults:
         ]
         assert "install bar" in self._run(results, verbose=False)
         assert "install bar" in self._run(results, verbose=True)
+
+    @pytest.mark.parametrize(
+        "hint",
+        ['pip install "gptme[server]"', "Add [mcp] enabled = true to gptme.toml"],
+    )
+    def test_brackets_in_hints_are_printed(self, hint):
+        """Rich takes [server] for markup and drops it."""
+        result = CheckResult(
+            name="Python: x", status=CheckStatus.ERROR, message="", fix_hint=hint
+        )
+        assert hint in self._run([result], verbose=False)
 
     def test_skipped_hint_only_in_verbose(self):
         """Fix hints for SKIPPED results appear only with --verbose."""

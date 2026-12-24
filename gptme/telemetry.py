@@ -30,6 +30,7 @@ from .util._telemetry import (
 from .util._telemetry import init_telemetry as _init
 from .util._telemetry import is_telemetry_enabled as _is_enabled
 from .util._telemetry import shutdown_telemetry as _shutdown
+from .util.install import get_extras_install_command
 
 # Re-export conversation context functions for use by other modules
 __all__ = [
@@ -98,7 +99,8 @@ def init_telemetry(
         )
     except ImportError:
         logger.warning(
-            "Telemetry dependencies not available. Install with: pip install gptme[telemetry]"
+            "Telemetry dependencies not available. Install with: %s",
+            get_extras_install_command("telemetry"),
         )
 
 

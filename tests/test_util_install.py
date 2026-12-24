@@ -1,11 +1,19 @@
 """Tests for util/install.py - installation environment detection and command generation."""
 
+import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from gptme.util.install import detect_install_environment, get_package_install_command
+from gptme.util.install import (
+    detect_install_environment,
+    get_browser_install_command,
+    get_browser_setup_commands,
+    get_extras_install_command,
+    get_upgrade_command,
+)
 
 
 class TestDetectInstallEnvironment:
@@ -98,116 +106,216 @@ class TestDetectInstallEnvironment:
         assert result in {"pipx", "uvx", "venv", "system"}
 
 
-class TestGetPackageInstallCommand:
-    """Tests for get_package_install_command()."""
+@pytest.fixture
+def installed_with(monkeypatch, tmp_path):
+    """Pretend that gptme was installed with pipx, uv, pip in a venv, or pip."""
 
-    def test_pipx_simple_package(self):
-        """pipx environment uses 'pipx inject gptme'."""
-        cmd = get_package_install_command("questionary", env_type="pipx")
-        assert cmd == "pipx inject gptme questionary"
-
-    def test_pipx_package_with_extra(self):
-        """pipx handles extras in package name."""
-        cmd = get_package_install_command("gptme[browser]", env_type="pipx")
-        assert cmd == "pipx inject gptme gptme[browser]"
-
-    def test_uvx_simple_package(self):
-        """uvx environment uses 'uv pip install'."""
-        cmd = get_package_install_command("questionary", env_type="uvx")
-        assert cmd == "uv pip install questionary"
-
-    def test_uvx_package_with_extra(self):
-        """uvx handles extras in package name."""
-        cmd = get_package_install_command("gptme[browser]", env_type="uvx")
-        assert cmd == "uv pip install gptme[browser]"
-
-    def test_venv_simple_package(self):
-        """venv environment uses 'pip install'."""
-        cmd = get_package_install_command("questionary", env_type="venv")
-        assert cmd == "pip install questionary"
-
-    def test_venv_package_with_extra(self):
-        """venv handles extras."""
-        cmd = get_package_install_command("gptme[browser]", env_type="venv")
-        assert cmd == "pip install gptme[browser]"
-
-    def test_system_simple_package(self):
-        """system environment uses 'pip install --user'."""
-        cmd = get_package_install_command("questionary", env_type="system")
-        assert cmd == "pip install --user questionary"
-
-    def test_system_package_with_extra(self):
-        """system handles extras."""
-        cmd = get_package_install_command("gptme[browser]", env_type="system")
-        assert cmd == "pip install --user gptme[browser]"
-
-    def test_auto_detect_env_type_when_none(self, monkeypatch):
-        """Auto-detects environment when env_type is None."""
+    def _installed_with(method: str, extras: str = "") -> None:
         monkeypatch.delenv("PIPX_HOME", raising=False)
         monkeypatch.delenv("UV_HOME", raising=False)
-        # Just verify it doesn't crash and returns a string
-        cmd = get_package_install_command("questionary")
-        assert isinstance(cmd, str)
-        assert "questionary" in cmd
+        prefix = tmp_path / {"pipx": "pipx/venvs/gptme", "uv": "uv/tools/gptme"}.get(
+            method, "somewhere"
+        )
+        prefix.mkdir(parents=True)
+        if method == "uv":
+            requirement = f'{{ name = "gptme", extras = [{extras}] }}'
+            (prefix / "uv-receipt.toml").write_text(
+                f"[tool]\nrequirements = [{requirement}]\n"
+            )
+        monkeypatch.setattr(sys, "prefix", str(prefix))
+        base = str(prefix) if method == "pip --user" else "/usr"
+        monkeypatch.setattr(sys, "base_prefix", base)
 
-    def test_returns_string(self):
-        """Return value is always a string."""
-        for env in ("pipx", "uvx", "venv", "system"):
-            result = get_package_install_command("pkg", env_type=env)
-            assert isinstance(result, str)
+    return _installed_with
 
-    def test_package_name_in_output(self):
-        """Package name always appears in the command."""
-        for env in ("pipx", "uvx", "venv", "system"):
-            cmd = get_package_install_command("mypackage", env_type=env)
-            assert "mypackage" in cmd
 
-    def test_pipx_command_starts_with_pipx(self):
-        """pipx command starts with 'pipx'."""
-        cmd = get_package_install_command("pkg", env_type="pipx")
-        assert cmd.startswith("pipx")
+@pytest.mark.parametrize(
+    ("method", "add_server", "upgrade"),
+    [
+        ("pipx", 'pipx inject --force gptme "gptme[server]"', "pipx upgrade gptme"),
+        ("uv", 'uv tool install "gptme[server]"', "uv tool upgrade gptme"),
+        (
+            "venv",
+            '/its/python -m pip install "gptme[server]"',
+            "/its/python -m pip install --upgrade gptme",
+        ),
+        (
+            "pip --user",
+            '/its/python -m pip install --user "gptme[server]"',
+            "/its/python -m pip install --user --upgrade gptme",
+        ),
+    ],
+)
+def test_commands_fit_how_gptme_was_installed(
+    installed_with, monkeypatch, method, add_server, upgrade
+):
+    installed_with(method)
+    monkeypatch.setattr(sys, "executable", "/its/python")
+    monkeypatch.setattr("importlib.util.find_spec", lambda _: object())
+    assert get_extras_install_command("server") == add_server
+    assert get_upgrade_command() == upgrade
 
-    def test_uvx_command_starts_with_uv(self):
-        """uvx command starts with 'uv'."""
-        cmd = get_package_install_command("pkg", env_type="uvx")
-        assert cmd.startswith("uv")
 
-    def test_venv_and_system_use_pip(self):
-        """venv and system commands use pip."""
-        for env in ("venv", "system"):
-            cmd = get_package_install_command("pkg", env_type=env)
-            assert "pip" in cmd
+def test_adding_an_extra_with_uv_keeps_the_others(installed_with):
+    """`uv tool install "gptme[server]"` alone would remove the browser extra."""
+    installed_with("uv", extras='"browser", "server"')
+    command = 'uv tool install "gptme[acp,browser,server,tui]"'
+    assert get_extras_install_command("tui", "acp") == command
 
-    @pytest.mark.parametrize(
-        "package",
-        [
-            "questionary",
-            "playwright",
-            "gptme[browser]",
-            "gptme[computer]",
-            "some-package-with-dashes",
-            "package_with_underscores",
-        ],
+
+# Receipts as written by uv 0.13.7.
+@pytest.mark.parametrize(
+    ("requirements", "arguments"),
+    [
+        ('{ name = "gptme", specifier = "==0.39.0" }', '"gptme[server]==0.39.0"'),
+        (
+            '{ name = "gptme", extras = ["browser"], editable = "/src/gptme" }',
+            '--editable "/src/gptme[browser,server]"',
+        ),
+        ('{ name = "gptme", directory = "/src/gptme" }', '"/src/gptme[server]"'),
+        (
+            '{ name = "gptme", git = "https://github.com/gptme/gptme" }',
+            '"gptme[server] @ git+https://github.com/gptme/gptme"',
+        ),
+        (
+            '{ name = "gptme", git = "https://github.com/gptme/gptme?rev=master" }',
+            '"gptme[server] @ git+https://github.com/gptme/gptme@master"',
+        ),
+        (
+            '{ name = "gptme" }, { name = "tomli", specifier = ">=2" },'
+            ' { name = "gptme-plug", editable = "/src/plug" }',
+            '--with "tomli>=2" --with-editable "/src/plug" "gptme[server]"',
+        ),
+    ],
+)
+def test_adding_an_extra_with_uv_keeps_the_source(
+    installed_with, requirements, arguments
+):
+    """A checkout, a pinned version or a plugin must survive following the hint."""
+    installed_with("uv")
+    receipt = Path(sys.prefix) / "uv-receipt.toml"
+    receipt.write_text(f"[tool]\nrequirements = [{requirements}]\n")
+    assert get_extras_install_command("server") == f"uv tool install {arguments}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="quoting for POSIX shells")
+def test_uv_hint_survives_the_shell(installed_with):
+    """The shell must hand uv the paths as they are, not expand them."""
+    installed_with("uv")
+    (Path(sys.prefix) / "uv-receipt.toml").write_text(
+        "[tool]\nrequirements = ["
+        "{ name = 'gptme', editable = '/src/$work/`id`/gptme' },"
+        " { name = 'plug', directory = '/src/$HOME/plug' }]\n"
     )
-    def test_various_package_names(self, package):
-        """Various package name formats are handled correctly."""
-        for env in ("pipx", "uvx", "venv", "system"):
-            cmd = get_package_install_command(package, env_type=env)
-            assert package in cmd
+    command = get_extras_install_command("server").replace("uv tool install", "")
+    printed = subprocess.run(
+        ["sh", "-c", f"printf '%s\\n' {command}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert printed.stdout.splitlines() == [
+        "--with",
+        "/src/$HOME/plug",
+        "--editable",
+        "/src/$work/`id`/gptme[server]",
+    ]
 
-    def test_auto_detect_pipx_via_env_var(self, monkeypatch):
-        """Auto-detect returns pipx command when PIPX_HOME is set."""
-        monkeypatch.setenv("PIPX_HOME", "/home/user/.local/pipx")
-        cmd = get_package_install_command("questionary")
-        assert "pipx" in cmd
 
-    def test_auto_detect_uvx_via_env_var(self, monkeypatch):
-        """Auto-detect returns uvx command when UV_HOME is set."""
-        monkeypatch.delenv("PIPX_HOME", raising=False)
-        monkeypatch.setenv("UV_HOME", "/home/user/.uv")
-        with (
-            patch.object(sys, "prefix", "/home/user/other"),
-            patch.object(sys, "base_prefix", "/usr"),
-        ):
-            cmd = get_package_install_command("questionary")
-            assert "uv" in cmd
+@pytest.mark.parametrize("receipt", [None, "not toml", "[tool]\n", "tool = 1\n"])
+def test_unreadable_uv_receipt_is_no_obstacle(installed_with, receipt):
+    installed_with("uv")
+    path = Path(sys.prefix) / "uv-receipt.toml"
+    path.unlink() if receipt is None else path.write_text(receipt)
+    assert get_extras_install_command("server") == 'uv tool install "gptme[server]"'
+
+
+def test_browser_is_installed_through_gptmes_own_python(monkeypatch):
+    monkeypatch.setattr(sys, "executable", "/home/a b/bin/python")
+    install = "-m playwright install"
+    quote = '"' if sys.platform == "win32" else "'"
+    python = f"{quote}/home/a b/bin/python{quote}"
+    assert (
+        get_browser_install_command() == f"{python} {install} chromium-headless-shell"
+    )
+    assert get_browser_install_command("firefox") == f"{python} {install} firefox"
+
+
+@pytest.mark.parametrize("method", ["venv", "pip --user"])
+def test_a_python_without_pip_gets_a_uv_command(installed_with, monkeypatch, method):
+    """Without --user, which `uv pip install` refuses."""
+    installed_with(method)
+    monkeypatch.setattr(sys, "executable", "/its/python")
+    monkeypatch.setattr("importlib.util.find_spec", lambda _: None)
+    assert (
+        get_extras_install_command("server")
+        == 'uv pip install --python /its/python "gptme[server]"'
+    )
+    assert (
+        get_upgrade_command() == "uv pip install --python /its/python --upgrade gptme"
+    )
+
+
+@pytest.mark.parametrize(
+    ("specifier", "command"),
+    [
+        ("==0.39.0", 'uv tool install --upgrade --with "rich" "gptme[server]"'),
+        ("<0.40", 'uv tool install --upgrade --with "rich" "gptme[server]"'),
+        (">=0.39", "uv tool upgrade gptme"),
+    ],
+)
+def test_upgrade_with_uv_gets_past_a_pinned_version(installed_with, specifier, command):
+    """`uv tool upgrade` keeps the pin and says "Nothing to upgrade"."""
+    installed_with("uv")
+    (Path(sys.prefix) / "uv-receipt.toml").write_text(
+        '[tool]\nrequirements = [{ name = "gptme", extras = ["server"], '
+        f'specifier = "{specifier}" }}, {{ name = "rich" }}]\n'
+    )
+    assert get_upgrade_command() == command
+
+
+def test_commands_when_run_with_uvx(monkeypatch):
+    """uvx runs from uv's cache: there is no installed tool to upgrade or add to."""
+    monkeypatch.delenv("PIPX_HOME", raising=False)
+    monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
+    monkeypatch.setattr("gptme.info.get_complete_extras", list)
+    assert get_upgrade_command() == "uvx gptme@latest"
+    assert get_extras_install_command("server") == 'uvx --from "gptme[server]" gptme'
+    # The download must not go through this Python: it never gets Playwright.
+    download, start = get_browser_setup_commands().split("\n")
+    assert download == (
+        'uvx --from "gptme[browser]" python -m playwright install chromium-headless-shell'
+    )
+    assert start.startswith('uvx --from "gptme[browser]" gptme  #')
+
+
+def test_uvx_commands_keep_the_extras_in_use(monkeypatch):
+    """`uvx --from` starts from nothing: an extra that isn't named is gone."""
+    monkeypatch.delenv("PIPX_HOME", raising=False)
+    monkeypatch.setattr(sys, "prefix", "/home/me/.cache/uv/archive-v0/t1SHSaYywpxfisTy")
+    monkeypatch.setattr("gptme.info.get_complete_extras", lambda: ["server", "tui"])
+    assert (
+        get_extras_install_command("browser")
+        == 'uvx --from "gptme[browser,server,tui]" gptme'
+    )
+    assert get_upgrade_command() == 'uvx --from "gptme[server,tui]@latest" gptme'
+
+
+def test_browser_setup_after_an_install(installed_with):
+    """The extra goes into the installed gptme, and its Python downloads the browser."""
+    installed_with("pipx")
+    assert get_browser_setup_commands("chromium").split("\n") == [
+        'pipx inject --force gptme "gptme[browser]"',
+        get_browser_install_command("chromium"),
+    ]
+
+
+@pytest.mark.parametrize("wrong", ["extras = [1]", "extras = 1", "git = 1"])
+def test_unexpected_types_in_the_uv_receipt(installed_with, wrong):
+    """The hint is built while another error is reported, and must not hide it."""
+    installed_with("uv")
+    (Path(sys.prefix) / "uv-receipt.toml").write_text(
+        f'[tool]\nrequirements = [{{ name = "gptme", {wrong} }}]\n'
+    )
+    assert get_extras_install_command("server") == 'uv tool install "gptme[server]"'
+    assert get_upgrade_command() == "uv tool upgrade gptme"

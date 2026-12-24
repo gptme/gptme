@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Literal
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -44,6 +45,12 @@ from ..credentials import (
     get_stored_api_key,
 )
 from ..info import get_config_info, get_installed_extras
+from ..util.install import (
+    detect_install_environment,
+    get_browser_install_command,
+    get_extras_install_command,
+    get_upgrade_command,
+)
 
 # NOTE: gptme.llm (providers/models/validate) is imported inside the checks that
 # need it: it costs ~100+ ms and `gptme-doctor --help` does not use it.
@@ -752,6 +759,11 @@ def _check_python_deps(verbose: bool = False) -> list[CheckResult]:
     # Use shared info module to get extras status
     extras = get_installed_extras()
 
+    # `uv tool install` replaces the list of extras, so a second hint would undo the first.
+    several = sum(not extra.installed for extra in extras) > 1
+    together = several and detect_install_environment() == "uvx"
+    note = "  (for several extras, name them all in one command)" if together else ""
+
     for extra in extras:
         if extra.installed:
             results.append(
@@ -767,7 +779,7 @@ def _check_python_deps(verbose: bool = False) -> list[CheckResult]:
                     name=f"Python: {extra.name}",
                     status=CheckStatus.SKIPPED,
                     message=f"Not installed - {extra.description}",
-                    fix_hint=f"pip install 'gptme[{extra.name}]'",
+                    fix_hint=get_extras_install_command(extra.name) + note,
                 )
             )
 
@@ -1145,11 +1157,11 @@ def _check_permissions(verbose: bool = False) -> list[CheckResult]:
 
 
 def _check_python_version(verbose: bool = False) -> list[CheckResult]:
-    """Check that Python version meets gptme's minimum requirement (3.10+)."""
+    """Check that Python version meets gptme's minimum requirement (3.11.5+)."""
     version = sys.version_info
     version_str = f"{version.major}.{version.minor}.{version.micro}"
 
-    if version >= (3, 10):
+    if version >= (3, 11, 5):
         return [
             CheckResult(
                 name="Version: Python",
@@ -1162,8 +1174,8 @@ def _check_python_version(verbose: bool = False) -> list[CheckResult]:
         CheckResult(
             name="Version: Python",
             status=CheckStatus.ERROR,
-            message=f"Python {version_str} is below minimum (3.10)",
-            fix_hint="Upgrade to Python 3.10 or newer",
+            message=f"Python {version_str} is below minimum (3.11.5)",
+            fix_hint="Upgrade to Python 3.11.5 or newer",
         )
     ]
 
@@ -1234,7 +1246,7 @@ def _check_version(verbose: bool = False) -> list[CheckResult]:
                                 name="Version: gptme",
                                 status=CheckStatus.WARNING,
                                 message=f"Update available: {current} → {latest}",
-                                fix_hint="pip install --upgrade gptme",
+                                fix_hint=get_upgrade_command(),
                             )
                         )
                     else:
@@ -1252,7 +1264,7 @@ def _check_version(verbose: bool = False) -> list[CheckResult]:
                         name="Version: gptme",
                         status=CheckStatus.WARNING,
                         message=f"Update available: {current} → {latest}",
-                        fix_hint="pip install --upgrade gptme",
+                        fix_hint=get_upgrade_command(),
                     )
                 )
     except Exception as e:
@@ -1538,7 +1550,8 @@ def _expected_playwright_browsers() -> list[str]:
         name, revision = entry.get("name"), entry.get("revision")
         if not name or not revision or entry.get("installByDefault") is False:
             continue
-        expected.append(f"{name}-{revision}")
+        # The folder of chromium-headless-shell is called chromium_headless_shell-<revision>
+        expected.append(f"{name.replace('-', '_')}-{revision}")
     return expected
 
 
@@ -1559,6 +1572,13 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
         else:
             browsers_path = str(Path.home() / ".cache" / "ms-playwright")
 
+    try:
+        engine = (_doctor_config().get_env("BROWSER_ENGINE") or "").strip().lower()
+    except Exception:  # a broken config has its own check; only the hint needs it here
+        engine = ""
+    install_command = get_browser_install_command(
+        *(["firefox"] if engine == "firefox" else [])
+    )
     browsers_dir = Path(browsers_path)
     if browsers_dir.exists():
         # Count installed browser directories (e.g., chromium-1148, firefox-1460)
@@ -1578,7 +1598,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                     message="Installed browsers do not match the Playwright "
                     f"library's expected revision ({expected[0]})",
                     details=", ".join(sorted(browser_dirs)) if verbose else None,
-                    fix_hint="playwright install",
+                    fix_hint=install_command,
                 )
             )
         elif browser_dirs:
@@ -1596,7 +1616,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                     name="Browser: Playwright",
                     status=CheckStatus.WARNING,
                     message="Playwright installed but no browsers found",
-                    fix_hint="playwright install chromium",
+                    fix_hint=install_command,
                 )
             )
     else:
@@ -1605,7 +1625,7 @@ def _check_browser(verbose: bool = False) -> list[CheckResult]:
                 name="Browser: Playwright",
                 status=CheckStatus.WARNING,
                 message="Playwright installed but no browsers found",
-                fix_hint="playwright install chromium",
+                fix_hint=install_command,
             )
         )
 
@@ -2647,7 +2667,7 @@ def print_results(
                 result.status in (CheckStatus.ERROR, CheckStatus.WARNING)
                 or (verbose and result.status == CheckStatus.SKIPPED)
             ):
-                table.add_row("", "", f"  [dim]→ {result.fix_hint}[/dim]")
+                table.add_row("", "", f"  [dim]→ {escape(result.fix_hint)}[/dim]")
 
         console.print(table)
         console.print()
