@@ -43,7 +43,8 @@ def run(monkeypatch, tmp_path):
             )
             manager.append(Message(role, content, quiet=True, metadata=metadata))
         try:
-            list(complete_hook(manager.log.messages, tmp_path, manager=manager))
+            delivered = complete_hook(manager.log.messages, tmp_path, manager=manager)
+            _run.delivered = list(delivered)
         except SessionCompleteException:
             return manager, True
         return manager, False
@@ -135,6 +136,8 @@ def test_an_earlier_request_does_not_use_up_the_pushback(run):
     manager, _ = run([ASK, *WORKED, *END])
     _, ended = run([("user", "And next month?"), *WORKED, *END], manager)
     assert not ended
+    # The model gets the instruction again, not only the log.
+    assert ["not written your result" in m.content for m in run.delivered] == [True]
 
 
 def test_markdown_tool_calls_are_not_an_answer(run):

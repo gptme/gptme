@@ -1,6 +1,7 @@
 """Complete tool - signals that the autonomous session is finished."""
 
 import contextlib
+import itertools
 import json
 import logging
 import os
@@ -635,7 +636,12 @@ def _complete_hook(
                     logger.info("No answer for the user yet; pushing back on complete")
                     if ask not in episode:
                         owner.append(ask)
-                    if not any(ask.content in m.content for m in messages):
+                    # Only after this complete: an earlier request may have
+                    # been asked with the same words.
+                    after_complete = itertools.takewhile(
+                        lambda m: m.role != "assistant", reversed(messages)
+                    )
+                    if not any(ask.content in m.content for m in after_complete):
                         yield ask
                     return
             # Run completion verification if configured or safely inferred.
