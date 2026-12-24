@@ -1259,6 +1259,7 @@ export function useConversation(conversationId: string, serverId?: string) {
   ) => {
     const resumingSavedMessage = messageSent;
     const checkRetryTurn = () => {
+      showMainForLiveEvent(conversationId); // validate main's log, not a backup browsed during 409 backoff or a parked step
       // step() always uses current history, not the message selected for Retry.
       // Never truncate newer turns or silently answer them with older settings.
       const log = conversation$?.data.log.get() ?? [];
@@ -1404,7 +1405,6 @@ export function useConversation(conversationId: string, serverId?: string) {
                 checkRetryTurn();
               } catch (error) {
                 const description = (error as Error).message;
-                showMainForLiveEvent(conversationId);
                 setMessageStatus(conversationId, userMessage.timestamp!, 'failed', description);
                 toast({ variant: 'destructive', title: 'Retry withheld', description });
                 return Promise.resolve();
@@ -1427,8 +1427,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         }
       }
     } catch (error) {
-      // These responses are returned before append. Timeouts, aborts, proxy
-      // errors and 5xx responses are ambiguous and must never blindly repost.
+      // These are returned before append; timeouts, aborts, proxy errors and 5xx are ambiguous: never repost.
       const rejected =
         ApiClientError.isApiError(error) &&
         [400, 401, 403, 404, 409, 413, 422].includes(error.status ?? 0);
@@ -1452,7 +1451,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         fallbackTitle: 'Failed to send',
         fallbackDescription: 'Failed to send message',
       });
-      showMainForLiveEvent(conversationId);
+      showMainForLiveEvent(conversationId); // a step that outlived Stop can fail after a backup switch
       setMessageStatus(conversationId, userMessage.timestamp!, 'failed', description);
       toast({
         variant: 'destructive',
@@ -1690,9 +1689,10 @@ export function useConversation(conversationId: string, serverId?: string) {
     await runGeneration(async (epoch) => {
       // Reuse the optimistic entry, uploaded paths, and original generation settings.
       // Another Retry may have completed while this one waited on the chain.
+      showMainForLiveEvent(conversationId);
       const current = conversation$?.data.log
         .get()
-        .find((message) => message.timestamp === failedMessage.timestamp);
+        .find((m) => m.timestamp === failedMessage.timestamp);
       if (
         current?._status !== 'failed' ||
         !current._retry ||

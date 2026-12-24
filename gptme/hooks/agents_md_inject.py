@@ -109,7 +109,14 @@ def _derive_loaded_files_from_log(log: Log) -> set[str]:
                 msg.content,
                 re.DOTALL,
             ):
-                loaded.add(f"{_HASH_PREFIX}{_content_hash(block_match.group(1))}")
+                # Hash the file text only: injection hashes the raw content, so
+                # the heading it prepends must not enter the digest.
+                body = re.sub(
+                    r"\A\s*# Agent Instructions \([^\n]*\)\n\n",
+                    "",
+                    block_match.group(1),
+                )
+                loaded.add(f"{_HASH_PREFIX}{_content_hash(body)}")
             # Foreign agent workspaces already reported (notice emitted once).
             # Keyed by a hash of the resolved root, since the displayed path is
             # sanitized and may not round-trip.

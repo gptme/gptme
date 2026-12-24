@@ -10,6 +10,7 @@ import {
   useExternalSessionDetail,
 } from '@/components/ExternalSessionDetail';
 import { SplitConversationView } from '@/components/SplitConversationView';
+import { useConversationName } from '@/components/ConversationItem';
 import { ConversationTitleBar } from '@/components/ConversationTitleBar';
 import { TaskDetails } from '@/components/TaskDetails';
 import { GptodoTasksView } from '@/components/GptodoTasksView';
@@ -522,8 +523,14 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     // A new split always starts attributed to the left pane.
     if (!splitIds) setFocusedSplitPane(0);
   }, [splitIds]);
+  let titleConversation: ConversationSummary | undefined;
+  if (currentSection === 'chat' && !viewedExternalId) {
+    titleConversation = splitIds
+      ? getSelectedConversationSummary(splitIds[focusedSplitPane])
+      : currentConversation;
+  }
+  const titleName = useConversationName(titleConversation);
   const windowTitle = useMemo(() => {
-    let titleConversation: ConversationSummary | undefined;
     // The server whose copy of the conversation is actually rendered: the same
     // choice ConversationContent receives below (split panes ignore the
     // summary owner and load from the URL server or the active server).
@@ -536,13 +543,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
       }
     } else if (currentSection === 'chat') {
       if (splitIds) {
-        titleConversation = getSelectedConversationSummary(splitIds[focusedSplitPane]);
-        titleServerId = titleConversation.serverId
+        titleServerId = titleConversation?.serverId
           ? serverParam || activeServerId || undefined
           : undefined;
       } else {
-        titleConversation = currentConversation;
-        titleServerId = serverParam || currentConversation?.serverId;
+        titleServerId = serverParam || titleConversation?.serverId;
       }
     } else if (currentSection === 'tasks' && selectedTask) {
       fallbackTitle = `Task: ${selectedTask.content.substring(0, 50)}...`;
@@ -552,11 +557,11 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
         harness: 'gptme',
         sessionId: titleConversation.id,
         serverId: titleServerId,
-        title: titleConversation.name,
+        title: titleName,
       };
     } else if (titleConversation) {
       // Demo/loading entries are not server sessions: title only, no marker.
-      fallbackTitle = titleConversation.name;
+      fallbackTitle = titleName;
     }
     return formatWindowTitle(settings.windowTitleMode ?? 'title', session, fallbackTitle);
   }, [
@@ -566,9 +571,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     serverParam,
     activeServerId,
     splitIds,
-    focusedSplitPane,
-    getSelectedConversationSummary,
-    currentConversation,
+    titleConversation,
+    titleName,
     selectedTask,
     settings.windowTitleMode,
   ]);

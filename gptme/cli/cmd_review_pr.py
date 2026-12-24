@@ -1177,7 +1177,7 @@ def review_pr(
         cat my.diff | gptme-util review pr 1234 --repo owner/repo --diff -
 
     \b
-    Pipeline example (stage 1 → stage 2):
+    Pipeline example (stage 1 -> stage 2):
         gptme-util review pr 1234 --save artifact.json
         gptme-util review watch --artifact artifact.json
 

@@ -15,7 +15,12 @@ import {
   setRightSidebarSheetOpen,
 } from '@/stores/sidebar';
 import { SettingsProvider } from '@/contexts/SettingsContext';
-import { conversations$, initConversation, updateConversation } from '@/stores/conversations';
+import {
+  conversations$,
+  initConversation,
+  updateConversation,
+  updateConversationName,
+} from '@/stores/conversations';
 
 const mockStep = jest.fn().mockResolvedValue(undefined);
 const mockApi = { step: mockStep };
@@ -371,6 +376,18 @@ describe('MainLayout right sidebar owner threading', () => {
     );
     expect(mockStep).not.toHaveBeenCalled();
     view.unmount();
+  });
+
+  it('puts the name the server gives a new conversation into the window title', async () => {
+    renderLayout('/chat/conv-1');
+    act(() => {
+      updateConversation('conv-1', { serverId: SERVER_ID } as never);
+      updateConversationName('conv-1', 'Dancing Sad Rat');
+    });
+    await waitFor(() => expect(document.title).toContain('Dancing Sad Rat'));
+    act(() => updateConversationName('conv-1', 'Simple Sum Question'));
+    await waitFor(() => expect(document.title).toContain('Simple Sum Question'));
+    act(() => conversations$.delete('conv-1'));
   });
 
   it('does not title a secondary-server route with the primary server copy of the same id', () => {

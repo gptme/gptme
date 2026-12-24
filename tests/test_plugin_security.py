@@ -571,6 +571,21 @@ def test_python_read_match_preserves_baseline_only_when_uncertain(
         (r"open(r'C:\Users\alice\.ssh\id_rsa')", True),
         ("open('~/.gnupg/private-keys-v1.d/key')", True),
         ("open('~/.aws/credentials')", True),
+        ("open(os.path.expanduser('~/.netrc'))", True),
+        ("open('/home/alice/.netrc')", True),
+        ("open('C:/Users/alice/_netrc')", True),
+        ("open('config/my_netrc.txt')", False),
+        ("open(f'{home}/.netrc')", True),
+        (r"open('/root/\x2f.netrc')", True),
+        (r"open('/root/\057.netrc')", True),
+        # Python octal escapes take one to three digits: ``\57`` and ``\7`` end
+        # in a digit but still spell a separator right before the name.
+        (r"open('/root/\57.netrc')", True),
+        (r"open(f'/root/\57.netrc')", True),
+        (r"open('/root/\0.netrc')", True),
+        (r"open('C:\\Users\\alice\\_netrc')", True),
+        ("open(opts.netrc)", False),
+        ("open('config/parse_netrc.py')", False),
         ("open('config/credentials.yaml')", True),
         ("read_text('config/credentials.ini')", True),
         ("open('/home/' + user + '/.ssh/id_rsa')", True),
@@ -721,7 +736,10 @@ def test_javascript_credential_pattern_retains_baseline(
         "fs.readFileSync('fixtures/appCredentials.csv');\n"
         "fs.readFileSync('fixtures/app.prod.env.local');\n"
         "fs.readFileSync('fixtures/app.prod.env.example');\n"
-        "fs.readFileSync(fixtureCredentialsPath);\n",
+        "fs.readFileSync(fixtureCredentialsPath);\n"
+        "fs.readFileSync(opts.netrcPath);\n"
+        "fs.readFileSync(config.netrc, 'utf8');\n"
+        "fs.readFileSync('/root/.netrc');\n",
         encoding="utf-8",
     )
 
@@ -741,6 +759,7 @@ def test_javascript_credential_pattern_retains_baseline(
         ("credential-harvest", 8),
         ("credential-harvest", 9),
         ("credential-harvest", 11),
+        ("credential-harvest", 14),
     ]
 
 
@@ -1431,6 +1450,142 @@ def test_ordinary_large_source_stays_within_budget(tmp_path):
     assert scan is not None
     assert scan.entry_point_scanned
     assert scan.findings == ()
+
+
+def test_closed_reads_in_one_statement_stay_within_budget(tmp_path):
+    """Closed reads in one multi-line literal are not charged to its end.
+
+    gptme/gptme#6792: the bracket folds the list into one statement, and each
+    closed ``read_text(`` used to be charged for the rest of it (~110M units).
+    """
+    source = (
+        "from pathlib import Path\n"
+        "values = [\n" + "    Path('config.toml').read_text(),\n" * 3000 + "]\n"
+    )
+    scan = _scan_source_file(tmp_path, source)
+    assert scan is not None
+    assert scan.entry_point_scanned
+    assert scan.findings == ()
+
+
+def test_closed_open_reads_charge_only_their_own_call():
+    """The credential estimate for closed ``open(`` calls stays linear.
+
+    (The persistence rule's ``open(`` scan does cross ``)`` and keeps its
+    statement-long charge; this checks the credential rule on its own.)
+    """
+    source = "values = [\n" + "    open('config.toml'),\n" * 3000 + "]\n"
+    normalized = security._python_scan_text(source)
+    assert normalized is not None
+    cost, _ = security._estimated_work(
+        security._PYTHON_CREDENTIAL_READ, normalized[0], security._SCAN_WORK_BUDGET
+    )
+    assert cost < 100_000
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Repeated prefixes in code (not a string): every call closes, but only
+        # at the end, so each is still charged for the nested suffix. Python
+        # 3.12+ refuses to tokenize this nesting, so check the estimate itself.
+        "x = " + "open(g(x) " * 20_000 + ")" * 20_000,
+        "x = " + "open(" * 20_000 + "'.ssh'" + ")" * 20_000,
+        "x = [" + "read_text('a', " * 20_000 + "1" + ")" * 20_000 + "]",
+    ],
+)
+def test_nested_closed_calls_are_still_charged_quadratically(text):
+    """Charging up to the matching ``)`` keeps nested repetition over budget."""
+    start = time.monotonic()
+    cost, _ = security._estimated_work(
+        security._PYTHON_CREDENTIAL_READ, text, security._SCAN_WORK_BUDGET
+    )
+    assert time.monotonic() - start < 5
+    assert cost > security._SCAN_WORK_BUDGET
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_failed_quote_literals_are_not_retried_at_every_escaped_quote(quote):
+    """An unterminated quote does not make each later escaped quote rescan the line.
+
+    A triple-quoted string can hold a lone quote followed by many escaped ones.
+    Each failed literal scans to the end of the line, so retrying every escaped
+    quote is quadratic in the (file-size-bounded) line length, and the closing
+    pass runs before the scan budget is charged.
+    """
+    other = '"' if quote == "'" else "'"
+    text = (
+        "payload = "
+        + other * 4
+        + quote
+        + ("\\" + quote) * 100_000
+        + other * 3
+        + "\nread_text()\n"
+    )
+    start = time.monotonic()
+    closings = security._python_call_closings(text)
+    assert time.monotonic() - start < 2
+    assert closings == {text.index("read_text(") + len("read_text"): len(text) - 2}
+
+
+def test_python_call_closings_match_a_per_token_literal_retry():
+    """The linear quote handling agrees with retrying ``_PY_LITERAL`` at each quote."""
+    import random
+
+    tokens = re.compile(rf"""[()\n]|{security._PY_LITERAL}|["']""")
+
+    def reference(text: str) -> dict[int, int]:
+        closings: dict[int, int] = {}
+        stack: list[int] = []
+        for token in tokens.finditer(text):
+            if token.group() == "(":
+                stack.append(token.start())
+            elif token.group() == ")":
+                if stack:
+                    closings[stack.pop()] = token.start()
+            elif len(token.group()) == 1:
+                stack.clear()
+        return closings
+
+    atoms = ["(", ")", "\n", '"', "'", "\\", "\\'", '\\"', "a", " ", '"""']
+    for seed in range(20_000):
+        rng = random.Random(seed)
+        text = "".join(rng.choice(atoms) for _ in range(rng.randint(0, 30)))
+        assert security._python_call_closings(text) == reference(text), text
+
+
+def test_credential_scan_never_reads_past_the_closing_paren():
+    """A closed call's match does not depend on text after its matching ``)``.
+
+    This is what makes the matching ``)`` a sound end for the cost estimate.
+    """
+    import random
+
+    pattern = security._PYTHON_CREDENTIAL_READ
+    assert pattern.anchor is not None
+    atoms = [
+        *("open(", "read_text(", "f(", "g()", "(", ")", "'", '"', "\\"),
+        *("x", " ", "\n", ".ssh", "'.ssh'", "'a)'", '"(b"'),
+    ]
+    tails = ["'.ssh/id_rsa')", ")", "'", "\n", "x'~/.ssh'", "((((", "\"'.env'\""]
+    checked = 0
+    for seed in range(3000):
+        rng = random.Random(seed)
+        text = "".join(rng.choice(atoms) for _ in range(rng.randint(1, 25)))
+        closings = security._python_call_closings(text)
+        for anchor in pattern.anchor.finditer(text):
+            closing = closings.get(anchor.end() - 1)
+            if closing is None:
+                continue
+            checked += 1
+            expected = pattern.regex.match(text, anchor.start())
+            for tail in tails:
+                found = pattern.regex.match(text[: closing + 1] + tail, anchor.start())
+                assert (found and found.span()) == (expected and expected.span()), (
+                    text,
+                    tail,
+                )
+    assert checked > 300
 
 
 def test_budget_is_shared_across_files_of_one_scan(tmp_path):

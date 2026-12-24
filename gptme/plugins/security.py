@@ -69,6 +69,9 @@ class _Pattern:
     stop: str = "\n"
     # Each ``repeat`` character inside the span restarts a second unbounded scan.
     repeat: str | None = None
+    # The span cannot cross the anchor's own matching ``)`` (Python string
+    # literals are opaque), so a closed call is charged only up to it.
+    closed_call: bool = False
 
 
 def _pattern(
@@ -80,6 +83,7 @@ def _pattern(
     anchor: str | None = None,
     stop: str = "\n",
     repeat: str | None = None,
+    closed_call: bool = False,
 ) -> _Pattern:
     # No re.DOTALL: matches are confined to one logical statement (see
     # ``_logical_statements``), so a pattern cannot start in one statement and
@@ -92,6 +96,7 @@ def _pattern(
         re.compile(anchor, re.IGNORECASE) if anchor else None,
         stop,
         repeat,
+        closed_call,
     )
 
 
@@ -233,9 +238,24 @@ def _logical_statements(code_lines: list[str]) -> list[tuple[str, list[int]]]:
     return statements
 
 
-_CREDENTIAL_MARKER = (
-    r"(?:\.ssh|\.gnupg|\.env(?!\.(?:example|sample|template|dist|default))|"
-    r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
+def _credential_marker(netrc_start: str) -> str:
+    """Credential-path marker; ``netrc_start`` is the lookbehind for ``.netrc``."""
+    return (
+        rf"(?:\.ssh|\.gnupg|{netrc_start}[._]netrc|"
+        r"\.env(?!\.(?:example|sample|template|dist|default))|"
+        r"credentials(?:\.(?:json|ya?ml|txt|ini))?)"
+    )
+
+
+# ``.netrc``/``_netrc`` must start a name: ``opts.netrcPath`` and
+# ``parse_netrc.py`` are identifiers, not the credential file. JS/TS have no
+# literal matcher to rely on, so they judge the source characters directly.
+_JS_CREDENTIAL_MARKER = _credential_marker(r"(?<![A-Za-z0-9_])")
+# Python reads the path a literal spells, so an escape that ends right before
+# the name (``'/root/\x2f.netrc'`` is ``/root//.netrc``) starts it too.
+_CREDENTIAL_MARKER = _credential_marker(
+    r"(?:(?<![A-Za-z0-9_])|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\[0-7]{3})|(?<=\\[0-7]{2})"
+    r"|(?<=\\[0-7])|(?<=\\u[0-9A-Fa-f]{4})|(?<=\\U[0-9A-Fa-f]{8}))"
 )
 # How many levels of *closed* nested groups the matcher can cross. At the
 # limit, keep the original scan up to the next ``)``: extra opening parentheses
@@ -282,6 +302,11 @@ _BASELINE_CREDENTIAL_READ = (
     + _call_args_reaching(_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH)
     + ")"
 )
+_JS_BASELINE_CREDENTIAL_READ = (
+    rf"{_READ_CALL}(?P<prefix>"
+    + _call_args_reaching(_JS_CREDENTIAL_MARKER, _CALL_NESTING_DEPTH)
+    + ")"
+)
 # One complete single-line Python string literal, as an opaque unit.
 _PY_LITERAL = r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')"""
 # A literal whose contents reach a credential marker (an optional single
@@ -319,9 +344,11 @@ _PYTHON_CREDENTIAL_READ = _pattern(
     "reads SSH or credential files",
     {".py"},
     # No alternative crosses a newline, so the scan from each call prefix ends
-    # at the statement boundary. The baseline span is charged separately.
+    # at the statement boundary, or earlier at the call's own closing ``)``
+    # (gptme/gptme#6792). The baseline span is charged separately.
     anchor=_READ_CALL,
     stop="\n",
+    closed_call=True,
 )
 _PYTHON_BASELINE_CREDENTIAL_READ = _pattern(
     _BASELINE_CREDENTIAL_READ,
@@ -423,7 +450,7 @@ _PATTERNS = (
         # (``open(f'{home}/.ssh/id_rsa')``, ``open('/home/' + u + '/.ssh/x')``)
         # and nested calls (``open(Path.home() / '.ssh' / 'id_rsa')``) are
         # caught, not just a bare quoted literal right after the call.
-        _BASELINE_CREDENTIAL_READ,
+        _JS_BASELINE_CREDENTIAL_READ,
         "credential-harvest",
         "reads SSH or credential files",
         {".js", ".ts"},
@@ -529,6 +556,56 @@ class _ScanBudget:
         return True
 
 
+# Characters that can start a token deciding where a Python call closes. A
+# quote is a token of its own only if ``_PY_LITERAL`` cannot match from it.
+_PY_CALL_STOPS = re.compile(r"""[()\n"']""")
+_PY_LITERAL_AT = re.compile(_PY_LITERAL)
+
+
+def _python_call_closings(haystack: str) -> dict[int, int]:
+    """Map each ``(`` to its matching ``)`` within one Python statement.
+
+    Literals are skipped whole, exactly as ``_PY_LITERAL`` delimits them, so
+    from any ``(`` outside a literal this agrees with what the credential
+    matcher can cross: no alternative consumes an unmatched ``)``, a newline,
+    or a quote that starts no complete literal. Such a newline or quote ends
+    every call still open; those calls, and any ``(`` inside a literal, are
+    absent from the map.
+
+    Linear in the input: a quote whose literal fails has scanned to the end of
+    its line without meeting an unescaped quote of its kind, so every later
+    quote of that kind on the line, which can only be an escaped one, fails the
+    same way. Those are not retried, which would be quadratic on a line of
+    repeated ``\\'``.
+    """
+    closings: dict[int, int] = {}
+    stack: list[int] = []
+    failed_until = {'"': -1, "'": -1}
+    pos = 0
+    while (stop := _PY_CALL_STOPS.search(haystack, pos)) is not None:
+        index = stop.start()
+        char = stop.group()
+        pos = index + 1
+        if char == "(":
+            stack.append(index)
+        elif char == ")":
+            if stack:
+                closings[stack.pop()] = index
+        elif char == "\n":
+            stack.clear()
+        elif index >= failed_until[char] and (
+            literal := _PY_LITERAL_AT.match(haystack, index)
+        ):
+            pos = literal.end()
+        else:
+            if index >= failed_until[char]:
+                newline = haystack.find("\n", index)
+                failed_until[char] = len(haystack) if newline < 0 else newline
+            # An unterminated quote: nothing open can close.
+            stack.clear()
+    return closings
+
+
 def _estimated_work(
     pattern: _Pattern, haystack: str, limit: int
 ) -> tuple[int, int | None]:
@@ -540,6 +617,10 @@ def _estimated_work(
     it quadratic. The cost is the summed distance from each anchor to the next
     stop character, computed in one linear pass. Stops early once the cost
     exceeds ``limit``, so the estimate itself stays cheap.
+
+    For a ``closed_call`` pattern, a call that closes before the stop is charged
+    only up to its matching ``)``: many short reads in one multi-line literal
+    must not each be charged for the rest of the statement.
     """
     if pattern.anchor is None:
         return 0, None
@@ -547,6 +628,7 @@ def _estimated_work(
     first: int | None = None
     stop_at = -1
     repeats: list[int] | None = None
+    closings: dict[int, int] | None = None
     for match in pattern.anchor.finditer(haystack):
         if first is None:
             first = match.start()
@@ -555,6 +637,13 @@ def _estimated_work(
             found = haystack.find(pattern.stop, position)
             stop_at = len(haystack) if found < 0 else found
         span = stop_at - position
+        if pattern.closed_call:
+            if closings is None:
+                closings = _python_call_closings(haystack)
+            # The anchor ends with the call's ``(``.
+            closing = closings.get(position - 1)
+            if closing is not None and closing < stop_at:
+                span = closing - position
         if pattern.repeat:
             if repeats is None:
                 repeat = re.escape(pattern.repeat)

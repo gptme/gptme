@@ -291,11 +291,15 @@ class AcpSessionRuntime:
 
         self._client: GptmeAcpClient | None = None
         self._session_id: str | None = None
-        # Model last applied to the live ACP session (the start-time model is
-        # recorded even if the client resolves it itself). ``model`` can change
+        # Model last applied to the live ACP session. ``model`` can change
         # between turns (a /step with a new model), and the agent only learns
-        # about it through set_session_model (gptme/gptme#6182).
+        # about it through set_session_model (gptme/gptme#6182). Only a switch
+        # the client accepted is recorded, at start as well as mid-session.
         self._session_model: str | None = None
+        # Model the client already refused to switch to (NotImplementedError):
+        # not re-sent, so an unsupported client warns once per requested model
+        # instead of once per turn.
+        self._unsupported_model: str | None = None
         # Streamed reply text for the prompts still in flight, oldest turn
         # first. The ACP agent answers turns in order, so an update belongs to
         # the oldest prompt that has not returned yet. The runtime owns these
@@ -684,8 +688,13 @@ class AcpSessionRuntime:
             await client.__aenter__()
             session_id = await client.new_session(cwd=self.workspace)
             session_model = self.model
+            applied_model: str | None = None
+            unsupported_model: str | None = None
             if session_model:
-                await self._apply_session_model(client, session_id, session_model)
+                if await self._apply_session_model(client, session_id, session_model):
+                    applied_model = session_model
+                else:
+                    unsupported_model = session_model
         except BaseException:
             # Close a partially started client so a discarded runtime cannot
             # leak a child that __aenter__ spawned before raising.
@@ -714,7 +723,8 @@ class AcpSessionRuntime:
         with self._state_lock:
             self._client = client
             self._session_id = session_id
-            self._session_model = session_model
+            self._session_model = applied_model
+            self._unsupported_model = unsupported_model
             self._release_pending = False
         logger.debug(
             "Started ACP runtime (command=%s, workspace=%s, session_id=%s, model=%s)",
@@ -832,14 +842,25 @@ class AcpSessionRuntime:
                 # Switch before the send is recorded: a failed switch must not
                 # leave a prompt counted as sent on the old model.
                 model = self.model
-                if model and model != self._session_model:
+                if model == self._session_model:
+                    # Back on the applied model: a refused one must warn again
+                    # when it is requested later.
+                    self._unsupported_model = None
+                if model and model not in (
+                    self._session_model,
+                    self._unsupported_model,
+                ):
                     # Only an applied switch counts: after an unsupported one
                     # the agent is still on the old model, so a later switch
-                    # back must not be skipped or re-reported.
+                    # back must not be skipped. The refused model is remembered
+                    # only to keep the warning to one per requested model.
                     if await self._apply_session_model(
                         client, self._session_id, model, mid_session=True
                     ):
                         self._session_model = model
+                        self._unsupported_model = None
+                    else:
+                        self._unsupported_model = model
                 if on_send is not None and not on_send():
                     raise AcpPromptNotSent
                 with self._callback_lock:

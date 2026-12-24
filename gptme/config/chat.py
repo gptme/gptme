@@ -69,6 +69,28 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def _resolve_workspace(path: Path) -> Path:
+    """Resolve *path*, keeping the components from a symlink loop onward as given.
+
+    ``Path.resolve()`` does this from Python 3.13; before, it raises RuntimeError.
+    The loop may be in any component, so resolve the nearest ancestor that can be.
+    """
+    try:
+        return path.resolve()
+    except RuntimeError:
+        tail = [path.name]
+        parent = path.parent
+        while True:
+            try:
+                base = parent.resolve()
+            except RuntimeError:
+                tail.append(parent.name)
+                parent = parent.parent
+                continue
+            return base.joinpath(*reversed(tail))
+
+
 try:
     fcntl: Any = importlib.import_module("fcntl")
 except ImportError:  # pragma: no cover - Windows
@@ -108,7 +130,7 @@ def _coerce_config_path(value: object, field_name: str) -> Path:
     """Convert a JSON-provided path value to a resolved Path."""
     if not isinstance(value, str | os.PathLike):
         raise ValueError(f"chat.{field_name} must be a string path")
-    return Path(value).expanduser().resolve()
+    return _resolve_workspace(Path(value).expanduser())
 
 
 def _valid_allow_hosts(value: object) -> bool:
@@ -289,7 +311,7 @@ class ChatConfig:
             if workspace_value == "@log":
                 if not _logdir:
                     raise ValueError("Cannot use '@log' workspace without logdir")
-                chat_data["workspace"] = (_logdir / "workspace").resolve()
+                chat_data["workspace"] = _resolve_workspace(_logdir / "workspace")
                 if create_workspace:
                     # Same tolerance as the no-config branch below: a workspace
                     # dir we cannot create (permissions, ENOSPC) is an
@@ -546,7 +568,7 @@ class ChatConfig:
                         f"Could not create workspace dir {workspace} (permission denied); "
                         "log dir may be owned by another user"
                     )
-            return cls(_logdir=path, workspace=workspace.resolve())
+            return cls(_logdir=path, workspace=_resolve_workspace(workspace))
         try:
             # `_read_config_text` decodes as UTF-8 per the TOML spec, with a
             # fallback for configs an older gptme wrote in the platform encoding.
@@ -663,7 +685,9 @@ class ChatConfig:
         exists = is_link or workspace_path.exists()
         # Canonicalize the parent, not the entry: resolving workspace_path would
         # follow an external workspace symlink and confuse it with a local dir.
-        local = self.workspace.resolve() == self._logdir.resolve() / "workspace"
+        local = (
+            _resolve_workspace(self.workspace) == self._logdir.resolve() / "workspace"
+        )
         if local and exists:
             ensure_workspace_dir(workspace_path)
             yield
@@ -675,7 +699,7 @@ class ChatConfig:
                 # Python 3.11/3.12 raise for symlink loops even in non-strict
                 # mode. A broken old link must not prevent selecting a new one.
                 linked_workspace = None
-            if linked_workspace == self.workspace.resolve():
+            if linked_workspace == _resolve_workspace(self.workspace):
                 yield
                 return
         if exists and not is_link and workspace_path.is_dir():

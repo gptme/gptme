@@ -5,6 +5,7 @@ including their serialization helpers (from_dict, to_dict, merge).
 """
 
 import logging
+import math
 import re
 from dataclasses import MISSING, asdict, dataclass, field, fields, replace
 from pathlib import Path
@@ -132,6 +133,25 @@ def _require_bool(key: str, value):
     if value is not None and not isinstance(value, bool):
         raise ValueError(f"{key} must be true or false, got {type(value).__name__}")
     return value
+
+
+_MCP_NULLABLE_KEYS = ("enabled", "auto_start", "servers")
+
+
+def _drop_null_keys(table: Any, keys: tuple[str, ...]) -> bool:
+    """Remove ``keys`` whose value is null, so a null reads as omitted.
+
+    A partial config that sets a key to null declares nothing; the key then
+    inherits from the lower layer instead of overriding it or failing.
+    Returns whether any key was dropped.
+    """
+    dropped = False
+    if isinstance(table, dict):
+        for key in keys:
+            if key in table and table[key] is None:
+                del table[key]
+                dropped = True
+    return dropped
 
 
 def _disable_malformed_mcp_flags(mcp: Any, source: str | Path) -> None:
@@ -769,6 +789,19 @@ class RagConfig:
                 raise ValueError(
                     f"rag.{key} must be {expected}, got {type(value).__name__}"
                 )
+        if self.max_tokens is not None and self.max_tokens <= 0:
+            raise ValueError(
+                f"rag.max_tokens must be a positive integer, got {self.max_tokens}"
+            )
+        if self.min_relevance is not None:
+            try:
+                finite = math.isfinite(self.min_relevance)
+            except OverflowError:  # int too large for a float
+                finite = False
+            if not finite:
+                raise ValueError(
+                    f"rag.min_relevance must be a finite number, got {self.min_relevance}"
+                )
         for key in ("post_process_model", "post_process_prompt"):
             _require_str(f"rag.{key}", getattr(self, key))
         _require_str_list("rag.paths", self.paths)
@@ -793,7 +826,12 @@ class AgentConfig:
     """Display color for the agent's name (hex, ``rgb(...)`` or a color name)."""
 
     def __post_init__(self) -> None:
-        _require_str("agent.name", self.name)
+        # Required: None would pass the shared helper, then to_dict() drops
+        # it and the next load of the written [agent] table fails.
+        if not isinstance(self.name, str):
+            raise ValueError(
+                f"agent.name must be a string, got {type(self.name).__name__}"
+            )
         _require_str("agent.avatar", self.avatar)
         if self.urls is not None and not (
             isinstance(self.urls, dict)
@@ -989,13 +1027,27 @@ class ProjectConfig:
     @classmethod
     def from_dict(cls, config_data: dict, workspace: Path | None = None) -> Self:
         """Create a ProjectConfig instance from a dictionary. Warns about unknown keys."""
+        # Before the presence record: a null declares nothing (it is omitted).
+        # Work on copies of the nested tables: the caller's dict keeps its nulls.
+        for section in ("mcp", "hooks"):
+            if isinstance(config_data.get(section), dict):
+                config_data[section] = dict(config_data[section])
+        _drop_null_keys(config_data.get("mcp"), _MCP_NULLABLE_KEYS)
+        # ``scripts`` is the only recognised ``hooks`` key, so a null there
+        # declares nothing and keeps the inherited hooks, whatever unknown keys
+        # sit beside it. A bare ``[hooks]`` (empty from the start) stays
+        # explicit and still clears them.
+        hooks_scripts_null = _drop_null_keys(config_data.get("hooks"), ("scripts",))
         explicit_fields = _explicit_project_fields(config_data)
+        if hooks_scripts_null:
+            explicit_fields = explicit_fields - {"hooks"}
         # Support new "prompt" section or old-style base_prompt + files + context_cmd
         prompt_data = config_data.pop("prompt", None)
         system: str | None = None
         if isinstance(prompt_data, dict):
             # New format: [prompt] section with nested values
-            prompt = prompt_data.pop("prompt", None)
+            prompt_data = dict(prompt_data)
+            prompt = _require_str("prompt.prompt", prompt_data.pop("prompt", None))
             system = prompt_data.pop("system", None)
             if system is not None and (
                 not isinstance(system, str)
@@ -1010,17 +1062,21 @@ class ProjectConfig:
             exclude = _require_str_list(
                 "prompt.exclude", prompt_data.pop("exclude", [])
             )
-            context_cmd = prompt_data.pop("context_cmd", None)
+            context_cmd = _require_str(
+                "prompt.context_cmd", prompt_data.pop("context_cmd", None)
+            )
         else:
             # Old format: flat structure, prompt_data contains the prompt string
-            prompt = prompt_data
+            prompt = _require_str("prompt", prompt_data)
             base_prompt = _require_str(
                 "base_prompt", config_data.pop("base_prompt", None)
             )
             files = _require_str_list("files", config_data.pop("files", None))
             # to_dict() writes exclude at the top level, so read it back here
             exclude = _require_str_list("exclude", config_data.pop("exclude", []))
-            context_cmd = config_data.pop("context_cmd", None)
+            context_cmd = _require_str(
+                "context_cmd", config_data.pop("context_cmd", None)
+            )
 
         hooks_data = _pop_object_section(config_data, "hooks")
         script_hooks_data = hooks_data.pop("scripts", [])
@@ -1102,7 +1158,8 @@ class ProjectConfig:
         # Extract plugin-prefixed keys (e.g., [plugin.retrieval] -> plugin["retrieval"])
         # This allows plugins to have their own config sections without triggering warnings
         plugin_config: dict[str, dict] = {}
-        if plugin_data := config_data.pop("plugin", None):
+        plugin_data = config_data.pop("plugin", None)
+        if plugin_data is not None:
             # Handle [plugin] section with nested subsections
             if not isinstance(plugin_data, dict):
                 raise ValueError("plugin must be an object")

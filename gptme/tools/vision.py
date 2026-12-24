@@ -55,7 +55,7 @@ def _vision_path_denied(path: Path) -> str | None:
     """Return an error message if *path* is outside the vision path boundary."""
     try:
         resolved = resolve_in_workspace(path)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         return f"Image path could not be resolved: `{path}` ({exc})"
     for root in _vision_allowed_roots():
         try:

@@ -1,10 +1,33 @@
-"""Utilities for JSON-RPC stdio transports."""
+"""Utilities for the process stdio streams."""
 
 from __future__ import annotations
 
+import codecs
+import io
 import os
 import sys
 from typing import IO
+
+
+def allow_unencodable_stdout() -> None:
+    """Escape characters stdout cannot encode instead of raising.
+
+    A redirected stdout on Windows uses the ANSI code page (often cp1252), so
+    printing an emoji raises ``UnicodeEncodeError``. Python already escapes on
+    stderr; do the same on stdout. Handlers that never raise on an emoji, for
+    example from ``PYTHONIOENCODING=cp1252:replace``, are kept.
+    """
+    stdout = sys.stdout
+    if not isinstance(stdout, io.TextIOWrapper):
+        return
+    # "surrogateescape" is Python's default on Windows, where it does not help
+    # with an emoji. It is also the default in the C.UTF-8 locale: keep it
+    # there, so undecodable file names are still written as their own bytes.
+    if stdout.errors == "strict" or (
+        stdout.errors == "surrogateescape"
+        and codecs.lookup(stdout.encoding).name != "utf-8"
+    ):
+        stdout.reconfigure(errors="backslashreplace")
 
 
 def capture_stdio_transport() -> tuple[IO[bytes], IO[bytes]]:

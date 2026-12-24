@@ -1759,6 +1759,73 @@ class TestProtectedOpenHelpers:
         with pytest.raises(FileNotFoundError):
             _open_beneath(tmp_path, tmp_path / "dir" / "f.txt")
 
+    def test_open_beneath_returns_none_without_dir_fd_support(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """A platform without dir_fd cannot do the protected open at all."""
+        from gptme.server import workspace_api
+
+        (tmp_path / "f.txt").write_text("x")
+        monkeypatch.setattr(workspace_api.os, "supports_dir_fd", set())
+        assert workspace_api._open_beneath(tmp_path, tmp_path / "f.txt") is None
+
+    @requires_protected_open
+    def test_open_beneath_refuses_path_outside_root(self, tmp_path: Path):
+        """A path outside the root never falls back to a by-name open."""
+        from gptme.server.workspace_api import _open_beneath
+
+        root = tmp_path / "root"
+        root.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "f.txt").write_text("SECRET")
+        with pytest.raises(FileNotFoundError):
+            _open_beneath(root.resolve(), outside / "f.txt")
+
+    @requires_protected_open
+    def test_open_beneath_refuses_root_itself(self, tmp_path: Path):
+        """The root is a directory, not a servable file."""
+        from gptme.server.workspace_api import _open_beneath
+
+        root = tmp_path.resolve()
+        with pytest.raises(FileNotFoundError):
+            _open_beneath(root, root)
+
+    def test_send_raw_falls_back_to_path_open(
+        self, client: FlaskClient, workspace_conv, monkeypatch
+    ):
+        """Without a protected open the checked path is served by name."""
+        from gptme.server import workspace_api
+
+        conv_id = workspace_conv["conversation_id"]
+        monkeypatch.setattr(workspace_api, "_open_beneath", lambda root, path: None)
+        response = client.get(
+            f"/api/v2/conversations/{conv_id}/files/workspace/readme.txt"
+        )
+        assert response.status_code == 200
+        assert response.get_data() == b"Hello World"
+
+    def test_send_raw_closes_handle_when_send_file_raises(
+        self, client: FlaskClient, tmp_path: Path, monkeypatch
+    ):
+        """A send failure must not leak the opened handle."""
+        from gptme.server import workspace_api
+
+        target = tmp_path / "f.txt"
+        target.write_text("hi")
+        fobj = open(target, "rb")
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("send failed")
+
+        monkeypatch.setattr(workspace_api.flask, "send_file", boom)
+        with (
+            client.application.test_request_context(),
+            pytest.raises(RuntimeError, match="send failed"),
+        ):
+            workspace_api._send_raw(target, tmp_path, fobj=fobj)
+        assert fobj.closed
+
     def test_open_preview_falls_back_when_protected_open_unavailable(
         self, tmp_path: Path, monkeypatch
     ):

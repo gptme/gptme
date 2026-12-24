@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import random
 import time
 import unittest.mock
@@ -5870,11 +5871,23 @@ def test_v2_edit_message_rejects_invalid_files_payload(
     assert "files" not in conversation["log"][user_index]
 
 
+# Windows encodes a lone surrogate with surrogatepass, so os.fsencode accepts it.
+_SKIP_SURROGATE_PATH_ON_WINDOWS = pytest.mark.skipif(
+    os.name == "nt", reason="lone surrogates are encodable on Windows"
+)
+
+
 @pytest.mark.parametrize(
     ("files_payload", "expected_error"),
     [
         (["/etc/passwd"], "Absolute file paths are not supported"),
         (["../outside.txt"], "File path escapes workspace"),
+        (["a\x00b.txt"], "must not contain NUL bytes"),
+        pytest.param(
+            ["\ud800.txt"],
+            "unencodable characters",
+            marks=_SKIP_SURROGATE_PATH_ON_WINDOWS,
+        ),
     ],
 )
 def test_v2_edit_message_rejects_files_outside_workspace(
@@ -5903,6 +5916,50 @@ def test_v2_edit_message_rejects_files_outside_workspace(
     conversation = client.get(f"/api/v2/conversations/{conversation_id}").get_json()
     assert conversation is not None
     assert "files" not in conversation["log"][user_index]
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    ["a\x00b.txt", pytest.param("\ud800.txt", marks=_SKIP_SURROGATE_PATH_ON_WINDOWS)],
+)
+def test_v2_put_rejects_nul_attachment_before_lock(client: FlaskClient, bad_path: str):
+    """A NUL or lone surrogate in an attachment path is a 400, no lock entry (#6844)."""
+    from gptme.server.session_models import SessionManager  # fmt: skip
+
+    conversation_id = f"test-put-nul-attachment-{random.randint(0, 10**9)}"
+    response = client.put(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"messages": [{"role": "user", "content": "hi", "files": [bad_path]}]},
+    )
+
+    assert response.status_code == 400
+    assert "File paths must not contain NUL bytes" in response.get_json()["error"]
+    assert conversation_id not in SessionManager._conversation_locks
+    assert client.get(f"/api/v2/conversations/{conversation_id}").status_code == 404
+
+
+def test_validate_message_file_references_overlong_attachment_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An over-long attachments/ name must not raise OSError (a 500 + leaked lock).
+
+    Python <3.14 ``Path.is_file()`` re-raises ENAMETOOLONG; simulate it so the
+    test fails on every interpreter without the guard.
+    """
+    import errno
+
+    from gptme.server.api_v2 import _validate_message_file_references  # fmt: skip
+
+    (tmp_path / "attachments").mkdir()
+    name = "attachments/" + "a" * 300
+
+    def raise_toolong(self: Path) -> bool:
+        raise OSError(errno.ENAMETOOLONG, "File name too long")
+
+    monkeypatch.setattr(Path, "is_file", raise_toolong)
+    result = _validate_message_file_references([name], tmp_path, logdir=tmp_path)
+
+    assert result == [(tmp_path / name).resolve()]
 
 
 def test_v2_edit_message_resolves_relative_files_against_workspace(
@@ -8059,6 +8116,61 @@ def test_v2_config_patch_rebuild_uses_model_default_tool_format(
     assert prompt.call_args.kwargs["tool_format"] == "tool"
 
 
+def test_v2_patch_rebuild_does_not_reuse_another_conversations_loaded_set(
+    client: FlaskClient, monkeypatch
+):
+    """gptme/gptme#5982: the PATCH system-prompt rebuild runs on a pooled request
+    thread that may still be bound to another conversation's dedup set."""
+    import unittest.mock
+
+    from gptme.prompts import _loaded_agent_files_var, get_prompt
+
+    meta = ModelMeta(
+        provider="openai", model="gpt-4o", context=128_000, default_tool_format="tool"
+    )
+    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: meta)
+    seen: list[set[str] | None] = []
+
+    def spy(*args, **kwargs):
+        seen.append(_loaded_agent_files_var.get())
+        return get_prompt(*args, **kwargs)
+
+    with (
+        unittest.mock.patch("gptme.server.api_v2.get_model", return_value=meta),
+        unittest.mock.patch("gptme.server.api_v2.get_prompt", side_effect=spy),
+    ):
+        create_response = client.put(
+            f"/api/v2/conversations/test-server-v2-patch-set-{random.randint(0, 1000000)}",
+            json={
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "loaded set patch",
+                        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                    }
+                ],
+                "config": {"chat": {"model": "openai/gpt-4o"}},
+            },
+        )
+        assert create_response.status_code == 200
+        conversation_id = create_response.get_json()["conversation_id"]
+        payload = client.get(
+            f"/api/v2/conversations/{conversation_id}/config"
+        ).get_json()
+        payload["chat"]["name"] = "renamed"
+        seen.clear()
+        token = _loaded_agent_files_var.set({"/conversation-a/AGENTS.md"})
+        try:
+            patch_response = client.patch(
+                f"/api/v2/conversations/{conversation_id}/config", json=payload
+            )
+        finally:
+            _loaded_agent_files_var.reset(token)
+
+    assert patch_response.status_code == 200
+    assert seen == [None]
+
+
 _MCP_CONV_CONFIG_TOML = (
     _MCP_CONFIG_TOML
     + """
@@ -9226,3 +9338,42 @@ def test_drain_ignores_pending_tools_of_older_epochs(
         with session.step_lock:
             session.generating = False
             session.generating_since = None
+
+
+def test_v2_create_conversation_does_not_share_loaded_agent_files_set(
+    client: FlaskClient, tmp_path, monkeypatch
+):
+    """gptme/gptme#5982: a request thread keeps its ContextVar binding, so a new
+    conversation must not mutate the dedup set another conversation left there."""
+    from gptme.config import Config, set_config
+    from gptme.config.user import default_config
+    from gptme.prompts import _loaded_agent_files_var
+
+    monkeypatch.setenv("GPTME_CHAT_HISTORY", "false")
+    set_config(Config(user=default_config))
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path", str(tmp_path / "config.toml")
+    )
+    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: None)
+
+    leftover = {"/conversation-a/AGENTS.md"}
+    token = _loaded_agent_files_var.set(leftover)
+    try:
+        response = client.put(
+            f"/api/v2/conversations/test-server-v2-{random.randint(0, 1000000)}",
+            json={
+                "config": {"chat": {"workspace": str(tmp_path)}},
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Hello",
+                        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+                    }
+                ],
+            },
+        )
+        assert response.status_code == 200
+        assert _loaded_agent_files_var.get() is not leftover
+        assert leftover == {"/conversation-a/AGENTS.md"}
+    finally:
+        _loaded_agent_files_var.reset(token)

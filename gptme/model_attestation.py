@@ -340,6 +340,10 @@ def record_runtime_selection(
     except ImportError as e:
         # Installed, but does not export lookup_model: a version mismatch.
         logger.warning("registry import failed for %s: %s", model_meta.model, e)
+    except Exception as e:
+        # Installed, but its import raises (e.g. a bad config at module load).
+        # The registry is optional, so this must not end the turn.
+        logger.warning("registry import failed for %s: %s", model_meta.model, e)
     else:
         try:
             ref = lookup_model(model_meta.model)

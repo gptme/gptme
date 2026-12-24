@@ -21,7 +21,8 @@ def parse_context_budget(
         raise ValueError(error)
     try:
         parsed = float(value)
-    except ValueError as e:
+    except (ValueError, OverflowError) as e:
+        # OverflowError: an int too large for a float (JSON ints are unbounded)
         raise ValueError(error) from e
     if (
         not math.isfinite(parsed)
@@ -117,6 +118,16 @@ class ContextConfig:
                 f"context.keep_recent_tokens must be a non-negative integer, got {keep_recent_raw!r}"
             )
         keep_recent = keep_recent_raw
+
+        # A non-string scout_model would register a scout hook that fails every
+        # turn; a non-string compact_instructions is stringified into the prompt.
+        # "" stays valid: projects use it to disable a user-level scout_model.
+        for key in ("scout_model", "compact_instructions"):
+            value = config_dict.get(key)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(
+                    f"context.{key} must be a string, got {type(value).__name__}"
+                )
 
         return cls(
             enabled=config_dict.get("enabled", False),
