@@ -81,7 +81,8 @@ def test_reconnect_drops_removed_ambient_keys() -> None:
 def test_empty_server_env_inherits_without_mutation(
     configured: Any,
 ) -> None:
-    server = MCPServerConfig(name="fixture", command="unused", env=configured)
+    server = MCPServerConfig(name="fixture", command="unused")
+    server.env = configured  # assigned after the constructor's type check
     client = make_client(server)
     with patch.dict(os.environ, {"INHERITED_ONLY": "kept"}, clear=True):
         client.connect("fixture")
