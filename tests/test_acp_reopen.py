@@ -212,12 +212,19 @@ def test_refused_tool_is_reported_once(agent, tmp_path, monkeypatch):
     """The refusal belongs to the tool call, not also below the reply."""
     from types import SimpleNamespace
 
-    from gptme.tools import init_tools
+    from gptme.acp.agent import _acp_confirm_hook
+    from gptme.hooks import HookType
+    from gptme.hooks.registry import HookRegistry
+    from gptme.tools import execute_msg, init_tools
 
+    monkeypatch.chdir(tmp_path)
     agent._tools = init_tools(["shell"])
+    agent._hook_registry = HookRegistry()
+    agent._hook_registry.register(
+        "acp_permission", HookType.TOOL_CONFIRM, _acp_confirm_hook, priority=100
+    )
     replies = ["```shell\necho no > made.txt\n```", "understood"]
     chat_module = importlib.import_module("gptme.chat")
-    from gptme.tools import execute_msg
 
     def step(log, on_token=None, on_tool_execution=None, **kwargs):
         reply = Message("assistant", replies.pop(0))
@@ -234,5 +241,8 @@ def test_refused_tool_is_reported_once(agent, tmp_path, monkeypatch):
         return await _prompt(agent, sid, "go")
 
     asyncio.run(scenario())
+    assert agent._conn.request_permission.await_count == 1
     assert not (tmp_path / "made.txt").exists()
-    assert "Permission denied" not in _sent(agent)
+    assert (
+        str(agent._conn.session_update.call_args_list).count("Permission denied") == 1
+    )
