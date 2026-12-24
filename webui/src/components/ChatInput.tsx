@@ -1,5 +1,4 @@
 import {
-  Settings,
   X,
   Bot,
   Clock,
@@ -14,7 +13,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PromptTextarea } from '@/components/PromptTextarea';
-import { SubmitButton, WorkspaceBadge } from '@/components/ChatInputControls';
+import { OptionsButton, SubmitButton, WorkspaceBadge } from '@/components/ChatInputControls';
 import {
   useState,
   useEffect,
@@ -407,7 +406,7 @@ const ModelBadge: FC<{
             type="button"
             variant="ghost"
             size="sm"
-            className="h-5 max-w-[200px] rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
+            className="h-5 max-w-[200px] rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100 coarse:h-11 coarse:min-w-11 coarse:text-xs"
             disabled={isDisabled}
             data-testid="model-selector"
             aria-label={`Model: ${displayName}`}
@@ -521,29 +520,6 @@ const SetDefaultModelFooter: FC<{ isDefault: boolean; saving: boolean; onSave: (
     </div>
   );
 };
-
-const OptionsButton: FC<{ isDisabled: boolean; children: React.ReactNode }> = ({
-  isDisabled,
-  children,
-}) => (
-  <Popover>
-    <PopoverTrigger asChild>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
-        disabled={isDisabled}
-        aria-label="More chat options"
-      >
-        <Settings className="mr-0.5 h-2.5 w-2.5" />
-        <span className="hidden sm:inline">Options</span>
-      </Button>
-    </PopoverTrigger>
-    <PopoverContent className="w-80" align="start">
-      {children}
-    </PopoverContent>
-  </Popover>
-);
 
 const QueuedMessageBadge: FC<{
   message: string;
@@ -1760,8 +1736,8 @@ export const ChatInput: FC<Props> = ({
                   aria-describedby={inputHelpId}
                   className={
                     editMode
-                      ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 sm:pb-8'
-                      : 'max-h-[min(42vh,400px)] min-h-[60px] resize-none overflow-y-auto rounded-[1.2rem] pb-9'
+                      ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 coarse:pb-14 sm:pb-8'
+                      : 'max-h-[min(42vh,400px)] min-h-[60px] resize-none overflow-y-auto rounded-[1.2rem] pb-9 coarse:min-h-[84px] coarse:pb-12'
                   }
                   disabled={isDisabled}
                   autoFocus={editMode}
@@ -1774,19 +1750,20 @@ export const ChatInput: FC<Props> = ({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
+                      className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100 coarse:h-11 coarse:min-w-9"
                       onClick={() => fileInputRef.current?.click()}
                       title="Attach files"
+                      aria-label="Attach files"
                       disabled={isDisabled}
                     >
-                      <Paperclip className="mr-0.5 h-2.5 w-2.5" />
-                      Attach
+                      <Paperclip className="mr-0.5 h-2.5 w-2.5 coarse:mr-0 coarse:h-4 coarse:w-4" />
+                      <span className="hidden sm:inline">Attach</span>
                     </Button>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-0.5 sm:gap-1">
                       <Button
                         type="button"
                         size="sm"
-                        className="h-6 px-2 text-xs"
+                        className="h-6 px-2 text-xs coarse:h-11"
                         onClick={() => void handleEditSave(false)}
                         disabled={isDisabled || (!message.trim() && attachedFiles.length === 0)}
                       >
@@ -1796,7 +1773,7 @@ export const ChatInput: FC<Props> = ({
                         type="button"
                         size="sm"
                         variant="secondary"
-                        className="h-6 px-2 text-xs"
+                        className="h-6 px-2 text-xs coarse:h-11"
                         onClick={() => void handleEditSave(true)}
                         disabled={isDisabled || (!message.trim() && attachedFiles.length === 0)}
                       >
@@ -1806,18 +1783,24 @@ export const ChatInput: FC<Props> = ({
                         type="button"
                         size="sm"
                         variant="ghost"
-                        className="h-6 px-2 text-xs"
+                        className="h-6 px-2 text-xs coarse:h-11"
                         onClick={onEditCancel}
+                        aria-label="Cancel"
                       >
-                        <X className="mr-0.5 h-3 w-3" />
-                        Cancel
+                        <X className="h-3 w-3 coarse:h-4 coarse:w-4 sm:mr-0.5" />
+                        <span className="hidden sm:inline">Cancel</span>
                       </Button>
                     </div>
                   </div>
                 ) : (
-                  /* Normal mode: full toolbar */
-                  <div className="absolute bottom-1 left-1.5 right-1 flex items-center gap-2">
-                    <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden pr-1 sm:gap-2">
+                  /* Normal mode: full toolbar. It lies over the textarea: opaque, so long
+                     text does not show behind the controls, and only the controls take
+                     clicks, so a tap between them still focuses the textarea. */
+                  <div
+                    className="pointer-events-none absolute bottom-px left-px right-px flex items-center gap-2 rounded-b-[1.2rem] bg-background pb-[3px] pl-[5px] pr-[3px] [&_button:enabled]:pointer-events-auto"
+                    data-testid="composer-toolbar"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden pr-1 coarse:gap-0.5 sm:gap-2">
                       {(!hideLocalConnectionHelp ||
                         !isDefaultLocalServerUrl(draftOwner?.baseUrl || connectionConfig.baseUrl) ||
                         isConnected ||
@@ -1851,7 +1834,7 @@ export const ChatInput: FC<Props> = ({
                                 ? `${requestedEffort} is unsupported by this model. Using Default (inherit).`
                                 : `Reasoning effort: ${reasoningEffort || 'Default (inherits server configuration)'}`
                             }
-                            className="h-5 w-auto shrink-0 gap-1 border-0 px-1.5 text-[10px] text-muted-foreground shadow-none [&>svg:last-child]:h-3 [&>svg:last-child]:w-3"
+                            className="h-5 w-auto shrink-0 gap-1 border-0 px-1.5 text-[10px] text-muted-foreground shadow-none coarse:h-11 coarse:min-w-10 coarse:shrink-0 [&>svg:last-child]:h-3 [&>svg:last-child]:w-3"
                           >
                             <Brain className="h-3 w-3" aria-hidden="true" />
                             {/* Default shows the icon only; an explicit level shows its name. */}
@@ -1880,13 +1863,13 @@ export const ChatInput: FC<Props> = ({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
+                        className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100 coarse:h-11 coarse:min-w-10 coarse:shrink-0"
                         disabled={isDisabled}
                         onClick={() => fileInputRef.current?.click()}
                         title="Attach files"
                         aria-label="Attach files"
                       >
-                        <Paperclip className="mr-0.5 h-2.5 w-2.5" />
+                        <Paperclip className="mr-0.5 h-2.5 w-2.5 coarse:mr-0 coarse:h-4 coarse:w-4" />
                         <span className="hidden sm:inline">Attach</span>
                       </Button>
 
@@ -1969,7 +1952,7 @@ export const ChatInput: FC<Props> = ({
                         <Button
                           type="button"
                           variant="ghost"
-                          className="h-7 shrink-0 rounded-full px-2 text-xs"
+                          className="h-7 shrink-0 rounded-full px-2 text-xs coarse:h-11"
                           disabled={isDisabled || isSteering}
                           title="Queue until the turn is done (Alt+Enter)"
                           aria-label="Queue message"
