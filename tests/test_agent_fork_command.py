@@ -131,7 +131,7 @@ def test_create_workspace_leaves_no_clone_behind(
     )
     script.chmod(0o755)
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
-    git += ["-c", "core.hooksPath=/dev/null"]
+    git += ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"]
     for args in (["init", "-q", "-b", "master"], ["add", "."], ["commit", "-qm", "t"]):
         subprocess.run([*git, *args], cwd=template, check=True)
 
