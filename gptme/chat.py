@@ -581,8 +581,9 @@ def _run_chat_loop_inner(
                 msg = include_paths(msg, manager.workspace)
                 manager.append(msg)
 
-                # Handle user commands
-                if msg.role == "user" and execute_cmd(msg, manager):
+                if msg.role == "user" and execute_cmd(
+                    msg, manager, report_errors=interactive
+                ):
                     if parked_waiting:
                         hold_queued_prompts = True
                     continue
@@ -711,7 +712,6 @@ def _run_chat_loop_inner(
                         msg = user_input
                         manager.append(msg)
 
-                        # Handle user commands
                         if msg.role == "user" and execute_cmd(
                             msg, manager, from_user=True, report_errors=True
                         ):
