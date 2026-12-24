@@ -321,10 +321,7 @@ def test_git_capture_bounded_times_out(git_repo, monkeypatch):
         def wait(self, timeout=None):
             return self.returncode
 
-    # The fake Popen also catches git_inspect_cmd()'s filter-driver lookup.
-
-    monkeypatch.setattr("gptme.util.git_cmd._filter_driver_flags", lambda repo: [])
-
+    monkeypatch.setattr(dirty_diff, "git_inspect_cmd", lambda repo: ["git"])
     monkeypatch.setattr(dirty_diff.subprocess, "Popen", lambda *a, **k: _FakeProc())
     monkeypatch.setattr(dirty_diff, "_DIFF_TIMEOUT_SECONDS", 0.05)
 
@@ -367,8 +364,7 @@ def test_git_capture_bounded_reaps_after_timeout(git_repo, monkeypatch):
             return self.returncode
 
     fake = _FakeProc()
-    # The fake Popen also catches git_inspect_cmd()'s filter-driver lookup.
-    monkeypatch.setattr("gptme.util.git_cmd._filter_driver_flags", lambda repo: [])
+    monkeypatch.setattr(dirty_diff, "git_inspect_cmd", lambda repo: ["git"])
     monkeypatch.setattr(dirty_diff.subprocess, "Popen", lambda *a, **k: fake)
     monkeypatch.setattr(dirty_diff, "_DIFF_TIMEOUT_SECONDS", 0.05)
 
@@ -435,10 +431,7 @@ def test_get_dirty_diff_disables_ext_and_textconv(git_repo, monkeypatch):
         captured["argv"] = argv
         return _FakeProc()
 
-    # The fake Popen also catches git_inspect_cmd()'s filter-driver lookup.
-
-    monkeypatch.setattr("gptme.util.git_cmd._filter_driver_flags", lambda repo: [])
-
+    monkeypatch.setattr(dirty_diff, "git_inspect_cmd", lambda repo: ["git"])
     monkeypatch.setattr(dirty_diff.subprocess, "Popen", fake_popen)
 
     result = dirty_diff._get_dirty_diff(git_repo)

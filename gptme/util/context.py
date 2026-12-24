@@ -527,7 +527,7 @@ def git_status() -> str | None:
     """Get git status if in a repository."""
     try:
         git_status = subprocess.run(
-            [*git_inspect_cmd(), "status"],
+            [*git_inspect_cmd("."), "status", "--ignore-submodules=dirty"],
             capture_output=True,
             text=True,
             check=True,
@@ -538,11 +538,7 @@ def git_status() -> str | None:
         if len(output) > 10000:
             output = output[:10000] + "\n... (truncated)"
         return md_codeblock("git status", output)
-    except (
-        subprocess.CalledProcessError,
-        subprocess.TimeoutExpired,
-        FileNotFoundError,
-    ):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
         logger.debug("Not in a git repository or git not available")
     return None
 
@@ -589,14 +585,20 @@ def get_changed_files() -> list[Path]:
     """Returns a list of changed files based on git diff."""
     try:
         p = subprocess.run(
-            [*git_inspect_cmd(), "diff", "--name-only", "HEAD"],
+            [
+                *git_inspect_cmd("."),
+                "diff",
+                "--name-only",
+                "--ignore-submodules=dirty",
+                "HEAD",
+            ],
             capture_output=True,
             text=True,
             check=True,
             timeout=10,
         )
         return [Path(f) for f in p.stdout.splitlines()]
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logger.debug(f"Error getting git diff files: {e}")
         return []
 
@@ -1338,7 +1340,7 @@ def _dir_to_listing(
         # Try git ls-files first (respects .gitignore, lists tracked + untracked)
         result = subprocess.run(
             [
-                *git_inspect_cmd(path),
+                *git_inspect_cmd(),
                 # keep non-ASCII names readable instead of octal-escaped
                 "-c",
                 "core.quotePath=false",

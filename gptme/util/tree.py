@@ -26,7 +26,7 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
     in_git_repo = False
     try:
         result = subprocess.run(
-            [*git_inspect_cmd(workspace), "rev-parse", "--is-inside-work-tree"],
+            [*git_inspect_cmd(), "rev-parse", "--is-inside-work-tree"],
             check=False,
             cwd=workspace,
             capture_output=True,
@@ -39,9 +39,8 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
 
     # git and tree --gitignore require a git repo; ls works anywhere
     git_methods: dict[TreeMethod, list[str]] = {
-        # git_inspect_cmd(workspace) is prepended when the method is tried:
-        # it runs its own `git config` lookup that only the git method needs.
         "git": [
+            *git_inspect_cmd(),
             # keep non-ASCII names readable instead of octal-escaped
             "-c",
             "core.quotePath=false",
@@ -69,11 +68,8 @@ def get_tree_output(workspace: Path, method: TreeMethod = "git") -> str | None:
 
     for current_method in methods_to_try:
         try:
-            cmd = methods[current_method]
-            if current_method == "git":
-                cmd = [*git_inspect_cmd(workspace), *cmd]
             result = subprocess.run(
-                cmd,
+                methods[current_method],
                 check=False,
                 cwd=workspace,
                 capture_output=True,

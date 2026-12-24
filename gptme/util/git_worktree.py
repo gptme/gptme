@@ -33,24 +33,10 @@ def has_changes(worktree_path: Path) -> bool:
         for a clean worktree with a known branch-creation baseline. This does
         not change cleanup's directory-removal policy or recover dirty files.
     """
+    # 1. Uncommitted changes (staged or unstaged)
+    if has_uncommitted_changes(worktree_path):
+        return True
     try:
-        # 1. Uncommitted changes (staged or unstaged)
-        result = subprocess.run(
-            [
-                *git_inspect_cmd(worktree_path),
-                "status",
-                "--porcelain",
-                "--untracked-files=all",
-            ],
-            cwd=worktree_path,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-        )
-        if result.returncode != 0 or result.stdout:
-            return True
-
         # 2. Committed changes: find commits in the worktree branch that are
         # not reachable from the commit the branch was created at (initial
         # entry in the branch's reflog).
@@ -58,7 +44,7 @@ def has_changes(worktree_path: Path) -> bool:
         # git reflog show <branch> lists entries newest-first; the last entry
         # is the creation point. If HEAD != that initial SHA, commits exist.
         branch_r = subprocess.run(
-            [*git_inspect_cmd(worktree_path), "rev-parse", "--abbrev-ref", "HEAD"],
+            [*git_inspect_cmd(), "rev-parse", "--abbrev-ref", "HEAD"],
             cwd=worktree_path,
             capture_output=True,
             text=True,
@@ -79,7 +65,7 @@ def has_changes(worktree_path: Path) -> bool:
             return True
 
         reflog_r = subprocess.run(
-            [*git_inspect_cmd(worktree_path), "reflog", "show", "--format=%H", branch],
+            [*git_inspect_cmd(), "reflog", "show", "--format=%H", branch],
             cwd=worktree_path,
             capture_output=True,
             text=True,
@@ -95,12 +81,7 @@ def has_changes(worktree_path: Path) -> bool:
             return True
         creation_sha = shas[-1]  # oldest reflog entry = creation point
         ahead_r = subprocess.run(
-            [
-                *git_inspect_cmd(worktree_path),
-                "rev-list",
-                "--count",
-                f"{creation_sha}..HEAD",
-            ],
+            [*git_inspect_cmd(), "rev-list", "--count", f"{creation_sha}..HEAD"],
             cwd=worktree_path,
             capture_output=True,
             text=True,
@@ -123,7 +104,8 @@ def has_uncommitted_changes(worktree_path: Path) -> bool:
 
     Unlike :func:`has_changes` this ignores commits: committed work survives
     removal of the directory on the preserved branch, uncommitted files do not.
-    Errs towards True when git cannot answer.
+    Errs towards True when git cannot answer, and for every worktree with files
+    in a submodule: git is not allowed to look in there (see git_inspect_cmd).
     """
     try:
         result = subprocess.run(
@@ -132,6 +114,7 @@ def has_uncommitted_changes(worktree_path: Path) -> bool:
                 "status",
                 "--porcelain",
                 "--untracked-files=all",
+                "--ignore-submodules=dirty",
             ],
             cwd=worktree_path,
             capture_output=True,
@@ -139,9 +122,25 @@ def has_uncommitted_changes(worktree_path: Path) -> bool:
             check=False,
             timeout=10,
         )
+        if result.returncode != 0 or result.stdout:
+            return True
+        index = subprocess.run(
+            [*git_inspect_cmd(), "ls-files", "--stage", "-z"],
+            cwd=worktree_path,
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            check=False,
+            timeout=10,
+        )
+        # Mode 160000 is a submodule.  `git worktree add` leaves it empty.
+        return index.returncode != 0 or any(
+            any((worktree_path / entry.split("\t", 1)[1]).iterdir())
+            for entry in index.stdout.split("\0")
+            if entry.startswith("160000 ")
+        )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return True
-    return result.returncode != 0 or bool(result.stdout)
 
 
 def worktree_is_clean(worktree_path: Path) -> bool:
@@ -165,7 +164,7 @@ def get_git_root(path: Path | None = None) -> Path | None:
     """
     try:
         result = subprocess.run(
-            [*git_inspect_cmd(path), "rev-parse", "--show-toplevel"],
+            [*git_inspect_cmd(), "rev-parse", "--show-toplevel"],
             check=False,
             capture_output=True,
             text=True,
@@ -182,7 +181,7 @@ def get_git_root(path: Path | None = None) -> Path | None:
 def _worktree_branch_marker(worktree_path: Path) -> Path:
     """Locate gptme's ownership marker in the worktree's Git admin directory."""
     result = subprocess.run(
-        [*git_inspect_cmd(worktree_path), "rev-parse", "--absolute-git-dir"],
+        [*git_inspect_cmd(), "rev-parse", "--absolute-git-dir"],
         cwd=worktree_path,
         capture_output=True,
         text=True,

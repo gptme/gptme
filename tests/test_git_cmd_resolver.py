@@ -234,350 +234,156 @@ def test_git_inspect_cmd_suppresses_fsmonitor(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Filter drivers (gptme#6794): a clean/process filter written with save must
-# not run from gptme's own read-only git calls.
+# Filter drivers (gptme#6794): a program named in a config file that a session
+# without ``shell`` can write must not run from gptme's own git calls.
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture
-def filter_repo(tmp_path, monkeypatch):
-    """A committed repo whose tracked README.md was modified, with an isolated HOME.
+def hostile_repo(tmp_path, monkeypatch):
+    """The cwd: a repository with an edited file and two submodules.
 
-    Returns ``(repo, marker, git)`` where ``git(*args)`` runs the real git with
-    the test's environment.  Filters added by a test append to ``marker``.
+    A file is edited in both submodules, and ``moved`` has a new commit as well.
+    The config makes git look inside submodules wherever it has a setting for that.
+    Returns ``(git, trace)``; git logs every program it starts to ``trace``.
     """
-    if _REAL_GIT is None:
-        pytest.skip("real git binary not available outside ~/bin")
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    for var in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS"):
-        monkeypatch.delenv(var, raising=False)
-    # gptme resolves git via GIT_CMD; use the real binary so no wrapper interferes.
+    if _REAL_GIT is None or platform.system() == "Windows":
+        pytest.skip("needs a real git and POSIX filter commands")
     monkeypatch.setattr("gptme.util.git_cmd.GIT_CMD", _REAL_GIT)
+    for name in [*os.environ]:
+        if name.startswith("GIT_") or name == "XDG_CONFIG_HOME":
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    (tmp_path / "repo").mkdir()
+    monkeypatch.chdir(tmp_path / "repo")
 
-    repo = tmp_path / "repo"
-    marker = tmp_path / "filter_ran"
+    def git(*args: str, cwd: str = ".") -> None:
+        subprocess.run([_REAL_GIT, *args], cwd=cwd, check=True, capture_output=True)
 
-    def git(*args: str, cwd: Path = repo) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [_REAL_GIT, *args], cwd=cwd, capture_output=True, timeout=10, check=False
-        )
-
-    repo.mkdir()
-    for args in (
-        ("init", "-q"),
-        ("config", "user.email", "test@example.com"),
-        ("config", "user.name", "Test"),
-        ("config", "commit.gpgsign", "false"),
-    ):
-        assert git(*args).returncode == 0
-    (repo / "README.md").write_text("demo\n")
-    assert git("add", "README.md").returncode == 0
-    assert (
-        git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "init").returncode == 0
-    )
-    (repo / "README.md").write_text("demo edited\n")
-    return repo, marker, git
-
-
-def _plant_filter(git, marker: Path, driver: str, *, scope: str = "--local") -> None:
-    """Define *driver* with clean+process commands that write *marker*."""
-    cmd = f"printf ran >> '{marker}'; cat"
-    assert git("config", scope, f"filter.{driver}.clean", cmd).returncode == 0
-    assert git("config", scope, f"filter.{driver}.required", "true").returncode == 0
-
-
-def _ran(marker: Path) -> bool:
-    ran = marker.exists()
-    marker.unlink(missing_ok=True)
-    return ran
+    git("config", "--global", "user.name", "Test")
+    git("config", "--global", "user.email", "test@example.com")
+    for cwd in ("dirty", "moved", "."):
+        git("init", "-q", "-b", "trunk", cwd)
+        if cwd != ".":
+            git("config", "--file", ".gitmodules", f"submodule.{cwd}.path", cwd)
+            git("config", "--file", ".gitmodules", f"submodule.{cwd}.ignore", "none")
+        Path(cwd, "file.txt").write_text("one\n")
+        git("add", ".", cwd=cwd)
+        git("commit", "-qm", "one", cwd=cwd)
+        # Same size, new mtime: git has to read (and filter) the file to compare it.
+        Path(cwd, "file.txt").write_text("two\n")
+        os.utime(Path(cwd, "file.txt"), (0, 0))
+    git("commit", "-qm", "two", "--allow-empty", cwd="moved")
+    git("config", "diff.submodule", "diff")
+    git("config", "status.submoduleSummary", "true")
+    git("config", "include.path", "included")
+    # Only `git config` obeys this variable: it must not hide a driver from gptme.
+    monkeypatch.setenv("GIT_CONFIG", os.devnull)
+    return git, trace
 
 
-@pytest.mark.parametrize("scope", ["--local", "--global"])
-@pytest.mark.parametrize(
-    "inspect_args",
-    [
-        ("diff", "--name-only", "HEAD"),
-        ("diff", "--no-ext-diff", "--no-textconv", "HEAD"),
-        ("status", "--porcelain"),
-    ],
-)
-def test_git_inspect_cmd_suppresses_clean_filter(filter_repo, scope, inspect_args):
-    """A clean filter from any config scope does not run under git_inspect_cmd()."""
-    if platform.system() == "Windows":
-        pytest.skip("filter commands here are POSIX shell")
-    from gptme.util.git_cmd import git_inspect_cmd
-
-    repo, marker, git = filter_repo
-    _plant_filter(git, marker, 'x"y\\z', scope=scope)
-    (repo / ".gitattributes").write_text('*.md filter=x"y\\z\n')
-
-    # Baseline: plain `git diff HEAD` runs the filter (validates the setup).
-    git("diff", "--name-only", "HEAD")
-    assert _ran(marker), "test setup: the planted clean filter did not run"
-
-    result = subprocess.run(
-        [*git_inspect_cmd(repo), *inspect_args],
-        cwd=repo,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-    assert not _ran(marker), f"filter ran under git_inspect_cmd(): {inspect_args}"
-    assert result.returncode == 0, result.stderr
-    if inspect_args[0] == "diff":
-        assert b"README.md" in result.stdout
+def _plant_filter(git, trace: Path, config: str, driver: str, key: str) -> None:
+    """Define *driver* for every file, and check that plain git runs its command."""
+    attributes = Path.home() / ".config/git/attributes"
+    attributes.parent.mkdir(parents=True)
+    attributes.write_text(f"* filter={driver}\n")
+    git("config", "--file", config, f"filter.{driver}.{key}", "cat # planted")
+    trace.write_text("")
+    git("status")
+    assert "planted" in trace.read_text(), "test setup: plain git ran no filter"
+    # Without a command, a driver that is still required makes git fail.
+    git("config", "--file", config, f"filter.{driver}.required", "true")
+    trace.write_text("")
 
 
-def test_git_inspect_cmd_suppresses_process_filter(filter_repo):
-    """A long-running ``process`` filter is disabled too."""
-    if platform.system() == "Windows":
-        pytest.skip("filter commands here are POSIX shell")
-    from gptme.util.git_cmd import git_inspect_cmd
-
-    repo, marker, git = filter_repo
-    assert (
-        git("config", "filter.p.process", f"sh -c \"printf ran >> '{marker}'\"")
-    ).returncode == 0
-    assert git("config", "filter.p.required", "true").returncode == 0
-    (repo / ".gitattributes").write_text("*.md filter=p\n")
-
-    git("diff", "--name-only", "HEAD")
-    assert _ran(marker), "test setup: the planted process filter did not run"
-
-    result = subprocess.run(
-        [*git_inspect_cmd(repo), "diff", "--name-only", "HEAD"],
-        cwd=repo,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-    assert not _ran(marker)
-    assert result.returncode == 0, result.stderr
-
-
-def test_git_inspect_cmd_refuses_driver_name_with_equals(filter_repo):
-    """``-c`` cannot address a driver named ``a=b``; git must refuse to run."""
-    if platform.system() == "Windows":
-        pytest.skip("filter commands here are POSIX shell")
-    from gptme.util.git_cmd import _REFUSE_FLAG, git_inspect_cmd
-
-    repo, marker, git = filter_repo
-    _plant_filter(git, marker, "a=b")
-    (repo / ".gitattributes").write_text("*.md filter=a=b\n")
-
-    git("diff", "--name-only", "HEAD")
-    assert _ran(marker), "test setup: the planted clean filter did not run"
-
-    cmd = git_inspect_cmd(repo)
-    assert _REFUSE_FLAG in cmd
-    result = subprocess.run(
-        [*cmd, "diff", "--name-only", "HEAD"],
-        cwd=repo,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert not _ran(marker)
-
-
-def test_gptme_inspection_callers_do_not_run_clean_filter(filter_repo, monkeypatch):
-    """End to end through the callers that gather session context (gptme#6794)."""
-    if platform.system() == "Windows":
-        pytest.skip("filter commands here are POSIX shell")
-    from gptme.hooks.dirty_diff import _get_dirty_diff
+def _inspect_cwd() -> dict:
+    """Make every gptme call that has git compare files."""
+    from gptme.hooks.dirty_diff import _get_dirty_diff, _get_dirty_summary
     from gptme.prompts.workspace import _get_git_status
     from gptme.util.context import get_changed_files, git_status
     from gptme.util.git_worktree import has_uncommitted_changes
 
-    repo, marker, git = filter_repo
-    _plant_filter(git, marker, "x")
-    (repo / ".gitattributes").write_text("*.md filter=x\n")
-    monkeypatch.chdir(repo)
-
-    dirty = _get_dirty_diff(repo)
-    assert dirty is not None and "demo edited" in dirty[0]
-    assert Path("README.md") in get_changed_files()
-    assert git_status() is not None
-    assert _get_git_status(repo) is not None
-    assert has_uncommitted_changes(repo)
-    assert not _ran(marker), "a gptme inspection call ran the clean filter"
+    return {
+        "diff": _get_dirty_diff(Path.cwd()),
+        "summary": _get_dirty_summary(Path.cwd()),
+        "prompt": _get_git_status(Path.cwd()),
+        "status": git_status(),
+        "changed": get_changed_files(),
+        "uncommitted": has_uncommitted_changes(Path.cwd()),
+    }
 
 
-@pytest.fixture
-def submodule_repo(filter_repo, tmp_path):
-    """``filter_repo`` with a checked-out submodule ``sub`` that contains ``sub/nested``.
-
-    ``sub`` was added with ``git submodule add``, so its config is in
-    ``.git/modules/sub``.  ``nested`` is a plain embedded repository: its parent
-    has no ``.gitmodules`` entry for it, and git enters it all the same.
-    """
-    if platform.system() == "Windows":
-        pytest.skip("filter commands here are POSIX shell")
-    repo, marker, git = filter_repo
-    commit = (
-        *("-c", "user.name=Test", "-c", "user.email=test@example.com"),
-        *("-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"),
-        *("commit", "-qm", "init"),
-    )
-
-    def ok(*args: str, cwd: Path) -> None:
-        result = git(*args, cwd=cwd)
-        assert result.returncode == 0, result.stderr
-
-    source = tmp_path / "source"
-    source.mkdir()
-    ok("init", "-q", cwd=source)
-    (source / "a.txt").write_text("one\n")
-    ok("add", "a.txt", cwd=source)
-    ok(*commit, cwd=source)
-
-    sub, nested = repo / "sub", repo / "sub" / "nested"
-    file_ok = ("-c", "protocol.file.allow=always")
-    ok(*file_ok, "submodule", "--quiet", "add", str(source), "sub", cwd=repo)
-    ok("clone", "-q", str(source), "nested", cwd=sub)
-    ok("add", "nested", cwd=sub)
-    ok(*commit, cwd=sub)
-    ok("add", "sub", cwd=repo)
-    ok(*commit, cwd=repo)
-    return repo, sub, nested, marker, git
-
-
-def _edit_same_size(path: Path) -> None:
-    """Change *path* so that git must read it (and filter it) to see the change.
-
-    Git calls a file with a new size modified without running the filter.
-    """
-    st = path.stat()
-    path.write_text("two\n")
-    assert path.stat().st_size == st.st_size
-    os.utime(path, (st.st_atime + 10, st.st_mtime + 10))
-
-
-@pytest.mark.parametrize("where", ["sub", "nested"])
 @pytest.mark.parametrize(
-    "inspect_args",
+    ("config", "driver", "key"),
     [
-        ["status", "--short"],
-        ["diff", "--name-only", "HEAD"],
-        ["diff", "--no-ext-diff", "--no-textconv", "HEAD"],
+        pytest.param(".git/config", 'a"b\\c.d', "clean", id="repository"),
+        pytest.param("../.gitconfig", "x", "process", id="home"),
+        pytest.param(".git/included", "x", "clean", id="include.path"),
+        pytest.param("dirty/.git/config", "x", "clean", id="submodule"),
     ],
 )
-def test_git_inspect_cmd_suppresses_submodule_filter(
-    submodule_repo, where, inspect_args
-):
-    """A driver that only a submodule's own config defines must not run either."""
-    from gptme.util.git_cmd import git_inspect_cmd
+def test_inspection_runs_no_configured_program(hostile_repo, config, driver, key):
+    git, trace = hostile_repo
+    _plant_filter(git, trace, config, driver, key)
 
-    repo, sub, nested, marker, git = submodule_repo
-    target = sub if where == "sub" else nested
-    cmd = f"printf ran >> '{marker}'; cat"
-    assert git("config", "filter.evil.clean", cmd, cwd=target).returncode == 0
-    (target / ".gitattributes").write_text("*.txt filter=evil\n")
-    _edit_same_size(target / "a.txt")
-    assert git("config", "--get-regexp", "^filter", cwd=repo).stdout == b""
-
-    git(*inspect_args)
-    assert _ran(marker), "bare git did not run the submodule's filter: bad setup"
-
-    subdir = repo / "docs"  # status and diff cover the whole repo from here too
-    subdir.mkdir()
-    for cwd in (repo, subdir):
-        result = subprocess.run(
-            [*git_inspect_cmd(cwd), *inspect_args],
-            cwd=cwd,
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr
-        assert b"sub" in result.stdout, "the dirty submodule must still be reported"
-        assert not _ran(marker)
+    seen = _inspect_cwd()
+    assert "planted" not in trace.read_text()
+    assert "run_command" not in trace.read_text(), "git ran something in a submodule"
+    # Still reported: the edited file and the submodule with the new commit.
+    assert "+two" in seen["diff"][0] and "+Subproject commit" in seen["diff"][0]
+    assert seen["summary"] == ("M\tfile.txt\nM\tmoved", False)
+    assert "M file.txt\n M moved\n" in seen["prompt"]
+    assert "file.txt" in seen["status"] and "moved (new commits)" in seen["status"]
+    assert seen["changed"] == [Path("file.txt"), Path("moved")]
+    assert seen["uncommitted"]
 
 
-def test_has_changes_reports_dirty_submodule_without_running_its_filter(submodule_repo):
-    """The worktree cleanup check must neither miss the change nor run the filter."""
-    from gptme.util.git_worktree import has_uncommitted_changes
+def test_inspection_is_refused_if_a_filter_cannot_be_disabled(hostile_repo, caplog):
+    """``-c filter.a=b.clean=`` would set ``filter.a`` and leave the driver on."""
+    git, trace = hostile_repo
+    _plant_filter(git, trace, ".git/config", "a=b", "clean")
 
-    repo, sub, _nested, marker, git = submodule_repo
-    assert git("checkout", "-q", "README.md").returncode == 0
-    assert not has_uncommitted_changes(repo)
-    cmd = f"printf ran >> '{marker}'; cat"
-    assert git("config", "filter.evil.clean", cmd, cwd=sub).returncode == 0
-    (sub / ".git").read_text()  # a gitfile: the config is in .git/modules/sub
-    (repo / ".git/modules/sub/info/attributes").write_text("*.txt filter=evil\n")
-    _edit_same_size(sub / "a.txt")
-    assert has_uncommitted_changes(repo)
-    assert not _ran(marker)
-
-
-def test_git_inspect_cmd_ignores_submodule_diff_command(submodule_repo):
-    """diff.submodule=diff runs a nested diff that drops --no-ext-diff."""
-    from gptme.util.git_cmd import git_inspect_cmd
-
-    repo, sub, _nested, marker, git = submodule_repo
-    assert git("config", "diff.submodule", "diff").returncode == 0
-    cmd = f"printf ran >> '{marker}'; true"
-    assert git("config", "diff.evil.command", cmd, cwd=sub).returncode == 0
-    (sub / ".gitattributes").write_text("*.txt diff=evil\n")
-    _edit_same_size(sub / "a.txt")
-    diff = ("diff", "--no-ext-diff", "--no-textconv", "HEAD")
-
-    git(*diff)
-    assert _ran(marker), "bare git did not run the submodule's diff command: bad setup"
-
-    result = subprocess.run(
-        [*git_inspect_cmd(repo), *diff],
-        cwd=repo,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert not _ran(marker)
+    seen = _inspect_cwd()
+    assert "run_command" not in trace.read_text()
+    assert seen == {
+        "diff": None,
+        "summary": None,
+        "prompt": "**Branch:** `trunk`",  # and not "(clean)"
+        "status": None,
+        "changed": [],
+        "uncommitted": True,
+    }
+    assert caplog.text.count("'=' in its name") == 1, "warn once, not for every call"
 
 
-def test_git_inspect_cmd_refuses_unreadable_submodule_config(submodule_repo):
+def test_filter_name_too_long_for_a_command_line(hostile_repo):
+    with open(".git/config", "a") as config:
+        config.write(f'[filter "{"x" * 3_000_000}"]\n\tclean = cat\n')
+
+    assert _inspect_cwd() == {
+        "diff": None,
+        "summary": None,
+        "prompt": None,
+        "status": None,
+        "changed": [],
+        "uncommitted": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("failure", "warns"),
+    [
+        (subprocess.TimeoutExpired("git config", 2), True),
+        (subprocess.CompletedProcess([], 128, b"", b"bad config line 1"), True),
+        (FileNotFoundError("git is not installed"), False),
+    ],
+)
+def test_failed_filter_lookup_refuses(tmp_path, caplog, failure, warns):
     from gptme.util.git_cmd import _REFUSE_FLAG, git_inspect_cmd
 
-    repo, _sub, nested, _marker, _git = submodule_repo
-    assert _REFUSE_FLAG not in git_inspect_cmd(repo)
-    (nested / ".git/config").write_text("[broken\n")
-    assert git_inspect_cmd(repo)[-1] == _REFUSE_FLAG
-
-
-def test_git_inspect_cmd_skips_submodule_that_is_not_checked_out(submodule_repo):
-    from gptme.util.git_cmd import _INSPECT_SAFE_FLAGS, GIT_CMD, git_inspect_cmd
-
-    repo, sub, _nested, _marker, git = submodule_repo
-    assert git("config", "filter.x.clean", "cat", cwd=sub).returncode == 0
-    assert git("submodule", "--quiet", "deinit", "-f", "sub").returncode == 0
-    assert git_inspect_cmd(repo) == [GIT_CMD, *_INSPECT_SAFE_FLAGS]
-
-
-def test_git_inspect_cmd_without_filters_adds_no_overrides(filter_repo):
-    from gptme.util.git_cmd import _INSPECT_SAFE_FLAGS, GIT_CMD, git_inspect_cmd
-
-    repo, _marker, _git = filter_repo
-    assert git_inspect_cmd(repo) == [GIT_CMD, *_INSPECT_SAFE_FLAGS]
-
-
-def test_git_inspect_cmd_refuses_when_enumeration_times_out(tmp_path):
-    from gptme.util import git_cmd
-
-    with patch.object(
-        git_cmd, "_run", side_effect=subprocess.TimeoutExpired(cmd="git", timeout=5)
-    ):
-        cmd = git_cmd.git_inspect_cmd(tmp_path)
-    assert cmd[-1] == git_cmd._REFUSE_FLAG
-
-
-def test_git_inspect_cmd_missing_directory_adds_no_overrides(tmp_path):
-    """A missing cwd makes the real call fail the same way; don't refuse early."""
-    from gptme.util.git_cmd import _REFUSE_FLAG, git_inspect_cmd
-
-    assert _REFUSE_FLAG not in git_inspect_cmd(tmp_path / "does-not-exist")
+    with patch("gptme.util.git_cmd.subprocess.run", side_effect=[failure]):
+        assert git_inspect_cmd(tmp_path)[-1] == _REFUSE_FLAG
+    assert bool(caplog.records) == warns
