@@ -790,28 +790,9 @@ def mcp_serve(
     Tip: the standalone ``gptme-mcp-server`` command is equivalent and slightly
     shorter for Claude Desktop configs.
     """
-    import logging
+    from .cmd_mcp_serve import serve
 
-    from ..mcp.server import DEFAULT_TOOLS, PROFILES, GptmeMCPServer
-
-    logging.basicConfig(level=getattr(logging, log_level.upper()), format="%(message)s")
-
-    # The default profile keeps the historical contract: leave tool_names as
-    # None so the server resolves DEFAULT_TOOLS itself. Only a non-default
-    # profile pins an explicit list.
-    tool_names: list[str] | None = (
-        None if profile == "default" else list(PROFILES[profile])
-    )
-    if tools:
-        tool_names = [t.strip() for t in tools.split(",") if t.strip()]
-
-    click.echo(
-        f"Starting gptme MCP server (tools: {','.join(tool_names or DEFAULT_TOOLS)})",
-        err=True,
-    )
-
-    server = GptmeMCPServer(tool_names=tool_names, workspace=workspace)
-    server.serve_stdio()
+    serve(profile, tools, workspace, log_level)
 
 
 def _client_option(func):
