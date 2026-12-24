@@ -78,7 +78,7 @@ function CreatedConversation({ id }: { id: string }) {
   useConversation(id);
   return null;
 }
-it('marks failed text-only creation as unconfirmed instead of permanently pending', async () => {
+it('marks failed text-only creation as failed instead of permanently pending', async () => {
   let rejectCreation!: (error: Error) => void;
   jest.spyOn(mockClient, 'createConversation').mockReturnValueOnce(
     new Promise((_resolve, reject) => {
@@ -95,7 +95,7 @@ it('marks failed text-only creation as unconfirmed instead of permanently pendin
   expect(state.data.log.get()[0]).toMatchObject({
     _status: 'failed',
     _error: 'Creation failed',
-    _retry: { persistence: 'unknown' },
+    _retry: { persistence: 'uncreated' },
   });
   expect(state.needsInitialStep.get()).toBe(false);
   expect(state.isGenerating.get()).toBe(false);

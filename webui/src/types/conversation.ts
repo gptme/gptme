@@ -63,7 +63,8 @@ export interface Message {
     diagnostics?: string[];
     /** Exact same-turn history at refusal; Retry must not include newer activity. */
     continuation?: Pick<Message, 'role' | 'content' | 'timestamp'>[];
-    persistence: 'saved' | 'rejected' | 'unknown';
+    /** `uncreated`: the first message of a chat whose creation failed. */
+    persistence: 'saved' | 'rejected' | 'unknown' | 'uncreated';
     options: {
       model?: string;
       reasoningEffort?: string;
