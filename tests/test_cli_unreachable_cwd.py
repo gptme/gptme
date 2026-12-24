@@ -96,10 +96,13 @@ def test_main_forwarded_subcommand_help_still_works(
     import gptme.cli.main as cli_main
 
     calls: list[list[str]] = []
+
+    def fake_call(cmd: list[str], **kw: object) -> int:
+        calls.append(cmd)
+        return 0
+
     monkeypatch.setattr(cli_main, "_same_env_executable", lambda name: name)
-    monkeypatch.setattr(
-        cli_main.subprocess, "call", lambda cmd, **kw: calls.append(cmd) or 0
-    )
+    monkeypatch.setattr(cli_main.subprocess, "call", fake_call)
 
     result = CliRunner().invoke(cli_main.main, ["chats", "--help"])
     assert result.exit_code == 0, result.output
