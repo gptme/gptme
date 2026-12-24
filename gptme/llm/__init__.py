@@ -1242,6 +1242,9 @@ def _reply_stream(
             # (gptme/gptme#6520).
             if char == "`" and (cut := cut_while_streaming(output)) is not None:
                 output, invented = cut, True
+                # The backtick that completed the match is not shown.
+                normal_display_buffer.clear()
+                line_buffer.clear()
                 _drain_toolbreak_stream(stream)
                 break
 

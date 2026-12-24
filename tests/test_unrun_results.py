@@ -83,6 +83,8 @@ def ran(command, output="", code=0):
         [ran("pytest -q", "1 failed, 2 passed in 0.1s")],
         [ran("python -m unittest", "Ran 0 tests in 0.000s")],
         [ran("pytest"), ran("pytest", "2 failed", code=1), ran("ls")],
+        [ran("pytest", code=1), ran("git log -1", "all tests passed")],
+        [ran("cat CHANGELOG.md", "the old checks passed")],
     ],
 )
 def test_unbacked_test_claim_is_corrected(history):
@@ -97,6 +99,7 @@ def test_unbacked_test_claim_is_corrected(history):
         ("All tests pass now.", [ran("pytest", code=1), ran("pytest", "3 passed")]),
         ("All tests pass.", [ran("./check.sh", "Ran 4 tests\n\nOK")]),
         ("All tests pass.", [ran("./check.sh", "All 9 assertions passed.")]),
+        ("All tests pass.", [ran("pytest -q", "3 passed"), ran("grep -c x y", code=1)]),
         (
             "All tests pass.",
             [
@@ -192,7 +195,9 @@ def test_stream_stops_at_an_invented_result(monkeypatch, chunk_size):
     )
     assert reply.content == f"```shell\necho hi\n```\n\n{REMOVED_MARKER}"
     assert (reply.metadata or {}).get("invented_result_removed")
-    assert "9 tests passed" not in "".join(tokens)
+    shown = "".join(tokens)
+    assert "9 tests passed" not in shown
+    assert shown.endswith(f"\n\n\n{REMOVED_MARKER}")
 
 
 @pytest.mark.parametrize("finish", ["", "\n\n```complete\n```"])

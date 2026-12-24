@@ -2520,7 +2520,7 @@ def step(
                                 output, tool_format_override=tool_format
                             )
                         )
-                        _flush_sse_batch()
+                        sse_token_batch.clear()
                         break
 
                     # Check for complete tool uses on \n.

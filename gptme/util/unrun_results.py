@@ -132,8 +132,12 @@ _TESTS_FAILED = re.compile(
     r"|\bNO TESTS RAN\b|^Process interrupted|^Command (?:timed out|exceeded)",
     re.MULTILINE,
 )
-# Loose on purpose: anything that looks like a test report counts as a run.
-_TEST_OUTPUT = re.compile(r"\b(?:passed|PASSED)\b|\bRan \d+ tests?\b|test result: ok")
+# A test report, for runs behind a wrapper such as ./check.sh.
+_TEST_OUTPUT = re.compile(
+    r"\b\d+ (?:tests? |assertions |checks )?passed\b"
+    r"|\b[Aa]ll (?:\d+ )?(?:tests|assertions|checks) passed\b"
+    r"|\bRan \d+ tests?\b|test result: ok"
+)
 
 
 def _prose(content: str) -> str:
@@ -193,35 +197,42 @@ def _called_command(history: list[Message], result: Message) -> str:
 
 
 def _test_claim_problem(history: list[Message]) -> str | None:
-    """Why "the tests pass" is not backed by the tool results, or None."""
+    """Why "the tests pass" is not backed by the tool results, or None.
+
+    The last test command decides. Only when none ran does a test report in
+    some other output count, so a later `cat` or `git log` cannot stand in.
+    """
+    report: tuple[str, Message] | None = None
     for msg in reversed(history):
         if msg.role != "system" or msg.pinned:
             continue
         command = _ran_command(msg.content)
-        if command is None:
-            # Some other tool that reports a test run counts as evidence.
-            if _TEST_OUTPUT.search(msg.content):
-                return None
-            continue
-        # A long command is shortened in the result: read the call instead.
-        if re.search(r"\(\d+ lines?\)$", command):
-            command = _called_command(history, msg) or command
-        if not (_TEST_COMMAND.search(command) or _TEST_OUTPUT.search(msg.content)):
-            continue
-        failed = _TESTS_FAILED.search(msg.content) or (msg.metadata or {}).get(
-            "tool_status"
+        output = msg.content
+        if command is not None:
+            output = msg.content.split("\n\n", 1)[-1]
+            # A long command is shortened in the result: read the call instead.
+            if re.search(r"\(\d+ lines?\)$", command):
+                command = _called_command(history, msg) or command
+            if _TEST_COMMAND.search(command):
+                report = (command, msg)
+                break
+        if report is None and _TEST_OUTPUT.search(output):
+            report = (command or "another tool", msg)
+    if report is None:
+        return (
+            "Your answer says the tests pass, but no tool call in this conversation "
+            "ran a test. Run them now, or say plainly that you did not run them."
         )
-        if failed:
-            short = command.strip().split("\n")[0][:120]
-            return (
-                "Your answer says the tests pass, but the last test run "
-                f"(`{short}`) did not succeed. Fix it and run the tests again, or "
-                "tell the user plainly that they fail."
-            )
+    command, msg = report
+    if not (
+        _TESTS_FAILED.search(msg.content) or (msg.metadata or {}).get("tool_status")
+    ):
         return None
+    short = command.strip().split("\n")[0][:120]
     return (
-        "Your answer says the tests pass, but no tool call in this conversation "
-        "ran a test. Run them now, or say plainly that you did not run them."
+        "Your answer says the tests pass, but the last test run "
+        f"(`{short}`) did not succeed. Fix it and run the tests again, or "
+        "tell the user plainly that they fail."
     )
 
 
