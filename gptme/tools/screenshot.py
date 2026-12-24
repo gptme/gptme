@@ -90,15 +90,18 @@ def _validate_screenshot_path(path: Path) -> Path:
     except ValueError:
         raise ValueError(
             f"Screenshot path must be within {OUTPUT_DIR}. "
-            f"Got: {path} (resolves to {resolved_path})"
+            f"Got: {path} (resolves to {resolved_path}). "
+            "Leave the path out to use that directory."
         ) from None
 
     return resolved_path
 
 
-def screenshot(path: Path | None = None) -> Path:
+def screenshot(path: Path | str | None = None) -> Path:
     """
     Take a screenshot and save it to a file.
+
+    Leave the path out unless you need a certain name in the output directory.
     """
 
     if path is None:
@@ -111,7 +114,7 @@ def screenshot(path: Path | None = None) -> Path:
         path = path.resolve()
     else:
         # Validate user-provided path stays within OUTPUT_DIR
-        path = _validate_screenshot_path(path)
+        path = _validate_screenshot_path(Path(path))
         # Ensure parent directory exists within OUTPUT_DIR
         path.parent.mkdir(parents=True, exist_ok=True)
 

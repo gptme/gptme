@@ -39,6 +39,18 @@ class TestValidateScreenshotPath:
         result = _validate_screenshot_path(path)
         assert result == path.resolve()
 
+    @pytest.mark.parametrize("inside", [True, False])
+    def test_string_path(self, tmp_path: Path, monkeypatch, inside):
+        """Models pass the path as text; the same boundary applies."""
+        monkeypatch.setattr("gptme.tools.screenshot.OUTPUT_DIR", tmp_path / "out")
+        path = str(tmp_path / ("out/a.png" if inside else "a.png"))
+        with patch("gptme.tools.screenshot.IS_MACOS", True), patch("subprocess.run"):
+            if inside:
+                assert screenshot(path) == Path(path).resolve()
+            else:
+                with pytest.raises(ValueError, match="Leave the path out"):
+                    screenshot(path)
+
     def test_valid_subdirectory(self, tmp_path: Path, monkeypatch):
         """Accepts path in subdirectory of OUTPUT_DIR."""
         monkeypatch.setattr("gptme.tools.screenshot.OUTPUT_DIR", tmp_path)
