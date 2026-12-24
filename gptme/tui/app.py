@@ -203,13 +203,19 @@ def _summarize(content: str, maxlen: int = SUMMARY_MAXLEN) -> str:
     if len(first) > maxlen:
         first = first[: maxlen - 1] + "…"
     n = len(lines)
-    failed = ""
-    if content.lstrip().startswith("Ran "):
+    return f"{first} ({n} line{'s' if n != 1 else ''})"
+
+
+def _summarize_result(content: str) -> str:
+    """As _summarize(), for a system message; says so when a shell command failed."""
+    summary = _summarize(content)
+    if content.lstrip().startswith(("Ran command", "Ran allowlisted command")):
         # after the output, so a command that prints this text doesn't count
         after_output = content.rpartition("```")[2]
         if m := re.search(r"^Return code: (-?\d+)$", after_output, re.MULTILINE):
-            failed = f"failed, code {m.group(1)}, "
-    return f"{first} ({failed}{n} line{'s' if n != 1 else ''})"
+            head, _, count = summary.rpartition("(")
+            return f"{head}(failed, code {m.group(1)}, {count}"
+    return summary
 
 
 _THINK_RE = re.compile(
@@ -1203,7 +1209,7 @@ class SystemMessage(Vertical):
             Static(Text(self.content))
             if single_line
             else ChatMarkdown(_drop_summary_line(self.content)),
-            title=_summary_title(_summarize(self.content), self.highlight),  # type: ignore[arg-type]
+            title=_summary_title(_summarize_result(self.content), self.highlight),  # type: ignore[arg-type]
             collapsed=not self.expanded,
         )
 
@@ -1691,7 +1697,7 @@ def renderables_for_message(
         line.stylize("dim")
         return [line, Text()]
     summary = Text("▶ ")
-    summary.append_text(_summary_title(_summarize(content), highlight))
+    summary.append_text(_summary_title(_summarize_result(content), highlight))
     summary.stylize("dim")
     renderables: list = [summary]
     if expanded:

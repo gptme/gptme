@@ -49,6 +49,7 @@ from gptme.tui.app import (
     _streaming_tool_stub,
     _strip_thinking,
     _summarize,
+    _summarize_result,
     _tool_call_renderable,
     _xml_tool_renderables,
     complete_input,
@@ -4843,10 +4844,14 @@ def test_tui_option_like_prompt_text_is_preserved(args, prompts):
 
 def test_summarize_says_when_a_command_failed():
     failed = "Ran command: `make`\n\n```stdout\nboom\n```\nReturn code: 2\n"
-    assert "failed, code 2" in _summarize(failed)
+    assert _summarize_result(failed) == "Ran command: `make` (failed, code 2, 6 lines)"
     # the output of a command that worked may hold the same words
     fine = "Ran command: `cat log`\n\n```stdout\nReturn code: 2\n```"
-    assert "failed" not in _summarize(fine)
+    assert "failed" not in _summarize_result(fine)
+    # other system messages, and prompts the user queued, are not commands
+    other = "Ran the build again, it printed:\nReturn code: 1"
+    assert "failed" not in _summarize_result(other)
+    assert "failed" not in _summarize(failed)
 
 
 @pytest.mark.asyncio
