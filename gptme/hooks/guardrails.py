@@ -453,13 +453,17 @@ _IPYTHON_PYTHON_INTERPRETERS = re.compile(r"^pypy\d*$|^python[\d.]*$")
 _IPYTHON_SHELL_INTERPRETERS = frozenset(
     {"sh", "bash", "dash", "zsh", "ksh", "csh", "tcsh", "fish"}
 )
-# Calls whose first string argument is handed to a shell (or run as a command
-# line): ``os.system("cat ~/.netrc")``. The string is one token to the literal
-# rules, so ``~`` is not expanded and the path is never seen.
-_PYTHON_SHELL_CALLS = {
-    "os": frozenset({"system", "popen"}),
-    "subprocess": frozenset(
-        {
+# Calls that hand a literal command to a shell or run it as an argv:
+# ``os.system("cat ~/.netrc")``. The string is one token to the literal rules,
+# so ``~`` is not expanded and the path is never seen. Keyed by qualified name;
+# the value is ``(start, variadic)``: the command is the positional argument at
+# ``start``, or every positional argument from ``start`` on when ``variadic``
+# (``os.execl(path, arg0, arg1, ...)``).
+_PYTHON_SHELL_CALLS: dict[str, tuple[int, bool]] = {
+    **{f"os.{n}": (0, False) for n in ("system", "popen")},
+    **{
+        f"subprocess.{n}": (0, False)
+        for n in (
             "run",
             "call",
             "check_call",
@@ -467,15 +471,27 @@ _PYTHON_SHELL_CALLS = {
             "Popen",
             "getoutput",
             "getstatusoutput",
-        }
-    ),
+        )
+    },
+    "asyncio.create_subprocess_shell": (0, False),
+    "asyncio.create_subprocess_exec": (0, True),
+    "pty.spawn": (0, False),
+    **{f"os.exec{v}": (1, False) for v in ("v", "ve", "vp", "vpe")},
+    **{f"os.exec{v}": (1, True) for v in ("l", "le", "lp", "lpe")},
+    **{f"os.spawn{v}": (2, False) for v in ("v", "ve", "vp", "vpe")},
+    **{f"os.spawn{v}": (2, True) for v in ("l", "le", "lp", "lpe")},
+    "os.posix_spawn": (1, False),
+    "os.posix_spawnp": (1, False),
 }
+_PYTHON_SHELL_MODULES = frozenset(q.split(".")[0] for q in _PYTHON_SHELL_CALLS)
 # Keyword spellings of the command a ``_PYTHON_SHELL_CALLS`` runner executes.
-_PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd"})
+_PYTHON_SHELL_CALL_KEYWORDS = frozenset({"args", "command", "cmd", "argv", "program"})
 # ``-n 1``, ``-s cumulative``, ``-T out.txt``: a flag and an optional plain value.
 _IPYTHON_MAGIC_OPTIONS = re.compile(
     r"^(?:\s*-\w+(?:\s+[^\s'\"()\[\]{}=-][^\s'\"()\[\]{}=]*(?=\s))?)+\s*"
 )
+# Bare flags only (``-n1 -r1``): the next token is code, not a value.
+_IPYTHON_MAGIC_FLAGS = re.compile(r"^(?:\s*-\w+)+\s*")
 _QUOTED = re.compile(r"""(['\"])(.+?)\1""")
 
 
@@ -527,22 +543,195 @@ def _magic_runner_args(call: ast.Call, func: ast.Attribute) -> list[str]:
     return texts
 
 
-def _python_shell_call_text(call: ast.Call) -> str | None:
-    """The shell text of ``os.system("...")``-style calls, if it is a literal."""
-    func = call.func
-    if not isinstance(func, ast.Attribute):
-        return None
-    module = func.value.id if isinstance(func.value, ast.Name) else None
-    # ``ip = get_ipython(); ip.system(...)``: IPython's shell runners on any
-    # reference to the shell, and the ``os``/``subprocess`` command runners.
+def _python_import_aliases(tree: ast.AST) -> dict[str, set[str]]:
+    """Every shell-runner module or function a cell may bind a name to, by import.
+
+    ``import subprocess as sp`` maps ``sp`` to ``{"subprocess"}``; ``from os import
+    system`` maps ``system`` to ``{"os.system"}``. A name keeps all its bindings,
+    and ``_call_qualnames`` also keeps the name itself, so a rebinding later in
+    the cell (``from os import path as subprocess``) adds a reading of an earlier
+    call instead of replacing it.
+    """
+    aliases: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _IPYTHON_MAGIC_RUNNERS
+        ):
+            # ``%time from os import system``: a Python magic runs in the user
+            # namespace, so its imports bind names for the rest of the cell.
+            args = _magic_runner_args(node, node.func)
+            if len(args) in (2, 3) and args[0] in _IPYTHON_PYTHON_MAGICS:
+                # ``%%timeit -n1 from os import system``: setup line and body both.
+                for text in args[1:]:
+                    # Options may carry a value (``-n 1``) or not (``-n1``), and
+                    # the two cannot be told apart from the text: try both.
+                    for code in (
+                        _IPYTHON_MAGIC_OPTIONS.sub("", text),
+                        _IPYTHON_MAGIC_FLAGS.sub("", text),
+                    ):
+                        try:
+                            inner = _python_import_aliases(ast.parse(code))
+                        except SyntaxError:
+                            continue
+                        for name, targets in inner.items():
+                            aliases.setdefault(name, set()).update(targets)
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname and a.name.split(".")[0] in _PYTHON_SHELL_MODULES:
+                    aliases.setdefault(a.asname, set()).add(a.name)
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.module
+            and node.module.split(".")[0] in _PYTHON_SHELL_MODULES
+        ):
+            # ``from asyncio.subprocess import create_subprocess_shell`` is the
+            # package's runner under a submodule spelling.
+            package = node.module.split(".")[0]
+            for a in node.names:
+                if a.name == "*":
+                    # ``from os import *`` binds every runner of the module by name.
+                    for qual in _PYTHON_SHELL_CALLS:
+                        mod, _, fn = qual.rpartition(".")
+                        if mod == package:
+                            aliases.setdefault(fn, set()).add(qual)
+                else:
+                    aliases.setdefault(a.asname or a.name, set()).update(
+                        {f"{node.module}.{a.name}", f"{package}.{a.name}"}
+                    )
+    return aliases
+
+
+def _imported_modules(node: ast.expr) -> list[str]:
+    """Modules ``__import__("subprocess")`` / ``importlib.import_module(
+    "subprocess")`` may return.
+
+    ``__import__("os.path")`` returns the top-level ``os`` (unless ``fromlist``
+    is given), so a dotted name is read as both the full name and its package.
+    """
+    if not (isinstance(node, ast.Call) and node.args):
+        return []
+    func, arg = node.func, node.args[0]
     if not (
-        func.attr in _IPYTHON_SHELL_CALLS
-        or func.attr in _PYTHON_SHELL_CALLS.get(module or "", ())
+        (isinstance(func, ast.Name) and func.id == "__import__")
+        or (isinstance(func, ast.Attribute) and func.attr == "import_module")
     ):
+        return []
+    if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+        return []
+    return sorted({arg.value, arg.value.split(".")[0]})
+
+
+def _dotted_name(node: ast.expr) -> str | None:
+    """``a.b.c`` for a chain of attribute accesses on a name, else ``None``."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
         return None
-    if call.args:
+    return ".".join([node.id, *reversed(parts)])
+
+
+def _call_qualnames(func: ast.expr, aliases: dict[str, set[str]]) -> list[str]:
+    """``module.function`` readings of a call target, through the cell's import
+    aliases. The unaliased name is always one of them, since an import later in
+    the cell does not change what an earlier call resolved to. A submodule
+    (``asyncio.subprocess.create_subprocess_exec``) is also read as its package's
+    runner, which is where the table keys it."""
+    if isinstance(func, ast.Name):
+        return sorted(aliases.get(func.id, ()))
+    if not isinstance(func, ast.Attribute):
+        return []
+    base = _dotted_name(func.value)
+    if base is not None:
+        root, _, rest = base.partition(".")
+        modules: set[str] = {base}
+        for target in aliases.get(root, ()):
+            modules.add(f"{target}.{rest}" if rest else target)
+    else:
+        modules = set(_imported_modules(func.value))
+    return sorted(
+        {f"{m}.{func.attr}" for m in modules}
+        | {f"{m.split('.')[0]}.{func.attr}" for m in modules}
+    )
+
+
+def _positional_args(call: ast.Call) -> list[ast.expr]:
+    """Positional arguments with literal ``*[...]`` / ``*(...)`` expanded."""
+    args: list[ast.expr] = []
+    for a in call.args:
+        if isinstance(a, ast.Starred) and isinstance(a.value, (ast.List, ast.Tuple)):
+            args.extend(a.value.elts)
+        else:
+            args.append(a)
+    return args
+
+
+def _python_shell_call_texts(
+    call: ast.Call, aliases: dict[str, set[str]] | None = None
+) -> list[str]:
+    """The literal commands of ``os.system("...")``-style calls, one per reading.
+
+    A callee that may resolve to several runners (a name imported twice) is
+    read under each spec. The commands stay separate: joined, one reading's
+    operands would change how the shell rules read another's.
+    """
+    func = call.func
+    # ``ip = get_ipython(); ip.system(...)``: IPython's shell runners on any
+    # reference to the shell.
+    if isinstance(func, ast.Attribute) and func.attr in _IPYTHON_SHELL_CALLS:
+        specs = [(0, False)]
+    else:
+        specs = sorted(
+            {
+                _PYTHON_SHELL_CALLS[q]
+                for q in _call_qualnames(func, aliases or {})
+                if q in _PYTHON_SHELL_CALLS
+            }
+        )
+    texts = [_call_text_for_spec(call, *spec) for spec in specs]
+    # ``os.execv(path, argv)``: the OS runs ``path``; ``argv[0]`` is only a
+    # display name. Read the call with ``path`` as the command as well.
+    texts += [_exec_path_text(call, *spec) for spec in specs if spec[0] > 0]
+    return [t for t in texts if t]
+
+
+def _exec_path_text(call: ast.Call, start: int, variadic: bool) -> str | None:
+    """The literal command of an ``exec``/``spawn``-style call read as
+    ``path argv[1:]``, where ``path`` is the argument before the argv at ``start``."""
+    args = _positional_args(call)
+    if any(isinstance(a, ast.Starred) for a in args[:start]) or len(args) < start:
+        return None  # the position is unknown; the argv reading already covers it
+    path = _literal_command(args[start - 1])
+    if path is None:
+        return None
+    rest: list[ast.expr] = []
+    if len(args) > start:
+        argv = args[start]
+        if variadic:
+            rest = args[start + 1 :]
+        elif isinstance(argv, (ast.List, ast.Tuple)):
+            rest = list(argv.elts[1:])
+    parts = [path, *(t for t in (_literal_command(a) for a in rest) if t)]
+    return " ".join(parts)
+
+
+def _call_text_for_spec(call: ast.Call, start: int, variadic: bool) -> str | None:
+    """The literal command of ``call`` when its command starts at ``start``."""
+    args = _positional_args(call)
+    if any(isinstance(a, ast.Starred) for a in args[: start + 1]):
+        # ``*a`` of unknown length shifts every later position: read them all.
+        start, variadic = 0, True
+    if len(args) > start:
         # A positional argument wins, because that is the one the call binds.
-        return _literal_command(call.args[0])
+        parts = [
+            _literal_command(a)
+            for a in (args[start:] if variadic else args[start : start + 1])
+        ]
+        texts = [t for t in parts if t]
+        return " ".join(texts) if texts else None
     # The same command is often spelled as a keyword: ``subprocess.run(
     # args="cat ~/.netrc", shell=True)``, ``os.system(command=...)``,
     # ``subprocess.getoutput(cmd=...)``.
@@ -553,22 +742,32 @@ def _python_shell_call_text(call: ast.Call) -> str | None:
 
 
 def _literal_command(node: ast.expr) -> str | None:
-    """A command given as a string, or as a list/tuple of strings
-    (``subprocess.run(["sh", "-c", "cat ~/.netrc"])``), joined by spaces."""
+    """A command given as a string (also bytes or a placeholder-free f-string),
+    or as a list/tuple of them (``subprocess.run(["sh", "-c", "cat ~/.netrc"])``),
+    joined by spaces."""
     if isinstance(node, ast.Constant):
+        if isinstance(node.value, bytes):
+            return node.value.decode("utf-8", "replace")
         return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.JoinedStr):
+        if all(isinstance(v, ast.Constant) for v in node.values):
+            return "".join(
+                str(v.value) for v in node.values if isinstance(v, ast.Constant)
+            )
+        return None
+    if isinstance(node, ast.Starred):
+        return _literal_command(node.value)
     if isinstance(node, (ast.List, ast.Tuple)):
-        parts = [
-            e.value
-            for e in node.elts
-            if isinstance(e, ast.Constant) and isinstance(e.value, str)
-        ]
+        parts = [t for t in (_literal_command(e) for e in node.elts) if t]
         return " ".join(parts) if parts else None
     return None
 
 
 def _ipython_magic_block_reason(
-    call: ast.Call, workspace: Path | None, depth: int
+    call: ast.Call,
+    workspace: Path | None,
+    depth: int,
+    aliases: dict[str, set[str]] | None = None,
 ) -> str | None:
     """Reason for an IPython-transformed ``get_ipython().<call>(...)`` node,
     or for a Python call that hands a literal string to a shell."""
@@ -582,17 +781,19 @@ def _ipython_magic_block_reason(
         isinstance(func, ast.Attribute)
         and (_is_get_ipython_method(func) or is_magic_runner)
     ):
-        text = _python_shell_call_text(call)
-        if text is None or not text.strip():
-            return None
-        return _shell_text_block_reason(
-            text, "ipython shell command", workspace, workspace
-        )
+        for text in _python_shell_call_texts(call, aliases):
+            if not text.strip():
+                continue
+            reason = _shell_text_block_reason(
+                text, "ipython shell command", workspace, workspace
+            )
+            if reason is not None:
+                return reason
+        return None
     args = _magic_runner_args(call, func) if is_magic_runner else _str_args(call)
     if not args and func.attr in _IPYTHON_SHELL_CALLS:
         # ``get_ipython().system(cmd="...")``: the keyword spelling of the command.
-        shell_text = _python_shell_call_text(call)
-        args = [shell_text] if shell_text is not None else []
+        args = _python_shell_call_texts(call)[:1]
     texts: list[str] = []
     nested: list[str] = []
     if func.attr in _IPYTHON_SHELL_CALLS and args:
@@ -601,7 +802,10 @@ def _ipython_magic_block_reason(
         name, line = args
         if name in _IPYTHON_PYTHON_MAGICS:
             # Drop magic options (``%timeit -n 1 -r 3 expr``): not Python.
-            nested = [_IPYTHON_MAGIC_OPTIONS.sub("", line)]
+            nested = [
+                _IPYTHON_MAGIC_OPTIONS.sub("", line),
+                _IPYTHON_MAGIC_FLAGS.sub("", line),
+            ]
             reason = _quoted_secret_reason(line, workspace)
             if reason is not None:
                 return reason
@@ -618,7 +822,12 @@ def _ipython_magic_block_reason(
             nested = [body]
             if name in _IPYTHON_PYTHON_MAGICS:
                 # ``%%timeit -n1 setup``: the line is options plus setup code.
-                nested.append(_IPYTHON_MAGIC_OPTIONS.sub("", line))
+                nested.extend(
+                    (
+                        _IPYTHON_MAGIC_OPTIONS.sub("", line),
+                        _IPYTHON_MAGIC_FLAGS.sub("", line),
+                    )
+                )
                 reason = _quoted_secret_reason(line, workspace)
                 if reason is not None:
                     return reason
@@ -661,7 +870,7 @@ def _ipython_magic_block_reason(
         if reason is not None:
             return reason
     for text in nested:
-        reason = _ipython_secret_path_reason(text, workspace, depth + 1)
+        reason = _ipython_secret_path_reason(text, workspace, depth + 1, aliases)
         if reason is not None:
             return reason
     return None
@@ -727,7 +936,10 @@ def _ipython_shell_names(tree: ast.AST) -> set[str]:
 
 
 def _ipython_secret_path_reason(
-    code: str, workspace: Path | None = None, depth: int = 0
+    code: str,
+    workspace: Path | None = None,
+    depth: int = 0,
+    outer_aliases: dict[str, set[str]] | None = None,
 ) -> str | None:
     """Return the block reason if an ``ipython`` cell names a secret path.
 
@@ -767,6 +979,10 @@ def _ipython_secret_path_reason(
     # Bodies of data magics (``%%writefile``) are file content, not paths.
     data_bodies: set[int] = set()
     shell_names = _ipython_shell_names(tree)
+    aliases = _python_import_aliases(tree)
+    # A magic body (``%time``, ``%%capture``) runs in the cell's namespace.
+    for bound_name, targets in (outer_aliases or {}).items():
+        aliases.setdefault(bound_name, set()).update(targets)
     for node in ast.walk(tree):
         # IPython's own runner, directly or through a name bound to it, by
         # position or keyword. Another object's method is ordinary code.
@@ -793,7 +1009,7 @@ def _ipython_secret_path_reason(
             data_bodies.add(id(cell))
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            reason = _ipython_magic_block_reason(node, workspace, depth)
+            reason = _ipython_magic_block_reason(node, workspace, depth, aliases)
             if reason is not None:
                 return reason
         if not (
