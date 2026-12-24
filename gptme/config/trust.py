@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import stat
 import sys
 import threading
@@ -600,6 +601,40 @@ def _record(shell_hash: str, approved: bool, workspace: Path | None) -> bool:
     return saved
 
 
+def _approved_hashes(db: dict) -> dict[str, list[str]]:
+    """The approved hashes of each workspace that has any."""
+    workspaces = db.get("workspaces")
+    if not isinstance(workspaces, dict):
+        return {}
+    approved = {
+        key: [
+            trust_hash
+            for trust_hash, entry in entries.items()
+            if isinstance(entry, dict) and entry.get("approved") is True
+        ]
+        for key, entries in workspaces.items()
+        if isinstance(entries, dict)
+    }
+    return {key: hashes for key, hashes in approved.items() if hashes}
+
+
+def approved_workspaces() -> list[str]:
+    """Paths of the workspaces with at least one stored approval."""
+    return sorted(key for key in _approved_hashes(_load_db()) if key)
+
+
+def revoke_approvals(workspace: Path) -> tuple[int, bool]:
+    """Turn every approval of *workspace* into a denial.
+
+    A denial rather than a deletion: running sessions drop a cached approval for
+    it, and an older approval of only the shell commands cannot take its place.
+    Returns how many approvals there were, and whether all changes were saved.
+    """
+    hashes = _approved_hashes(_load_db()).get(_workspace_key(workspace), [])
+    saved = [_record(trust_hash, False, workspace) for trust_hash in hashes]
+    return len(hashes), all(saved)
+
+
 def _prompt_user(
     lines: list[str],
     workspace: Path | None,
@@ -639,6 +674,16 @@ def _prompt_user(
             border_style="yellow",
         )
     )
+    if workspace:
+        # Name the directory: the approval may belong to a parent of the cwd.
+        # Not wrapped, so the command can be copied.
+        path = _workspace_key(workspace)
+        quoted = f'"{path}"' if os.name == "nt" else shlex.quote(path)
+        console.print(
+            Text(f"Undo later: gptme-util trust revoke {sanitize_for_prompt(quoted)}"),
+            style="dim",
+            soft_wrap=True,
+        )
     console.print(
         "[bold]Trust and run these commands?[/bold] "
         "([green]y[/green]es / [red]N[/red]o, stored per workspace): ",
