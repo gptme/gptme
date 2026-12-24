@@ -95,13 +95,20 @@ class RecallResult:
         return {"backend": self.backend, "hits": [hit.to_dict() for hit in self.hits]}
 
 
+def _words(text: str) -> list[str]:
+    """Runs of letters, digits and combining marks (``re`` splits Hindi at the marks)."""
+    return "".join(
+        c if unicodedata.category(c)[0] in "LNM" else " " for c in text
+    ).split()
+
+
 def _tokens(text: str) -> dict[str, str]:
     """Words worth matching, in any script: comparison form → word as written.
 
     A plural ``s`` is ignored, so "answer" finds "answers" and the reverse.
     """
     tokens: dict[str, str] = {}
-    for word in re.findall(r"[^\W_]+", unicodedata.normalize("NFC", text.lower())):
+    for word in _words(unicodedata.normalize("NFC", text.lower())):
         if len(word) < 3 or word in STOPWORDS:
             continue
         plural = len(word) > 3 and word.endswith("s") and not word.endswith("ss")
@@ -247,7 +254,10 @@ def render_recall(result: RecallResult, *, body_chars: int = DEFAULT_BODY_CHARS)
         description = _shorten(entry.description, body_chars)
         # Named here unless the summary below is or contains the description.
         shown = (
-            "" if entry.description_in_body or not entry.body.strip() else description
+            ""
+            if not entry.body.strip()
+            or entry.description_in(_shorten(entry.body, body_chars))
+            else description
         )
         lines.append(
             f"- [{entry.type}] {entry.name}{': ' if shown else ''}{shown} "

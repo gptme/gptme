@@ -94,11 +94,7 @@ class MemoryEntry:
 
     @property
     def text(self) -> str:
-        """The whole memory: the description, then the body.
-
-        The description is left out when the body already says it, as in
-        entries whose body starts with the same sentence.
-        """
+        """Description followed by body, without a repeated description."""
         body = self.body.strip()
         if self.description_in_body:
             return body
@@ -106,10 +102,14 @@ class MemoryEntry:
 
     @property
     def description_in_body(self) -> bool:
+        return self.description_in(self.body)
+
+    def description_in(self, text: str) -> bool:
+        """Whether ``text`` says the description, as whole words."""
         description = re.escape(" ".join(self.description.split()).casefold())
-        body = " ".join(self.body.split()).casefold()
+        text = " ".join(text.split()).casefold()
         # Whole words: "Use uv" is not in "Use uvloop".
-        return re.search(rf"(?<!\w){description}(?!\w)", body) is not None
+        return re.search(rf"(?<!\w){description}(?!\w)", text) is not None
 
     def index_line(self) -> str:
         return f"- [{self.index_title}]({self.filename}) — {self.description}"

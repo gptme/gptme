@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import sys
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -162,6 +163,11 @@ try:
     _msvcrt: Any = importlib.import_module("msvcrt")
 except ImportError:  # pragma: no cover - POSIX
     _msvcrt = None
+
+
+def _fold(name: str) -> str:
+    """A name in comparison form: the same text in composed or decomposed spelling matches."""
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 @contextmanager
@@ -444,9 +450,9 @@ class MemoryStore:
             if e.name in wanted or e.path is not None and e.path.stem in wanted:
                 return e
         # The name as typed: an older gptme kept only its ASCII letters.
-        typed = name.strip().casefold()
+        typed = _fold(name.strip())
         for e in self.entries(scope=scope):
-            if str(e.metadata.get("source_name") or "").casefold() == typed != "":
+            if _fold(str(e.metadata.get("source_name") or "")) == typed != "":
                 return e
         return None
 
@@ -499,9 +505,8 @@ class MemoryStore:
                 # 2. the same original name (case-insensitively, so case-only updates work).
                 # Entries without a recorded source_name default to their canonical slug.
                 effective_source = str(existing_source or slug)
-                if (
-                    requested_name != slug
-                    and requested_name.casefold() != effective_source.casefold()
+                if requested_name != slug and _fold(requested_name) != _fold(
+                    effective_source
                 ):
                     raise ValueError(
                         f"memory slug {slug!r} already exists for {effective_source!r}; "

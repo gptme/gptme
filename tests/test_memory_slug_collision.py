@@ -65,6 +65,13 @@ def test_name_without_letters_says_so(tmp_path, name):
         store.save(name, "description")
 
 
+def test_save_allows_update_between_composed_and_decomposed_names(tmp_path):
+    store = MemoryStore([MemoryRoot("project", tmp_path / "project")])
+    p = store.save("Kaffe p\u00e5 morgonen", "first", "body 1")
+    store.save("Kaffe pa\u030a morgonen", "second", "body 2")
+    assert parse_entry(p).description == "second"
+
+
 def test_save_allows_case_only_update(tmp_path):
     store = MemoryStore([MemoryRoot("project", tmp_path / "project")])
     p = store.save("My Fact", "first", "body 1")

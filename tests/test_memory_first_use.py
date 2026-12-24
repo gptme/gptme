@@ -105,6 +105,17 @@ def test_description_inside_another_word_is_not_repeated_text(store):
     assert "uv: Use uv (" in run("recall", "uvloop servers").output
 
 
+def test_description_repeated_only_past_the_cutoff_is_still_shown(store):
+    store.save("late", "Stage paths.", "Intro words. " * 20 + "Stage paths.")
+    text = run("recall", "stage paths", "--body-chars", "80").output
+    assert "late: Stage paths. (" in text
+
+
+def test_combining_marks_stay_inside_the_word(store):
+    store.save("हिन्दी", "हिन्दी भाषा", "Hindi note.")
+    assert "हिन्दी" in run("recall", "हिन्दी").output
+
+
 def test_description_and_body_share_the_budget(store):
     store.save("long", "long description " * 5, "body text " * 50)
     text = run("recall", "long description", "--body-chars", "100").output
