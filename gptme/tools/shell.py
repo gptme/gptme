@@ -645,6 +645,7 @@ class ShellSession:
         self._restart_notice = None
         self._restarting = False
         self._closed = False
+        self._list_interrupted = False
         self._prior_jobs: dict[int, int] = {}
         self._prior_pgids: set[int] = set()
         # Serialize process replacement with external close, not command execution.
@@ -1936,6 +1937,26 @@ class ShellSession:
             trim_blank_lines("".join(stderr)),
         )
 
+    def interrupt_list(self) -> None:
+        """Kill a running command list without letting Bash reach its next statement.
+
+        Called from another thread than the one in run(), which sees EOF and
+        starts the replacement shell.
+        """
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._list_interrupted = True
+            root = self._command_parent_pid()
+            try:
+                os.kill(root, signal.SIGSTOP)
+                try:
+                    _kill_descendants(root)
+                finally:
+                    os.kill(root, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
     def _abort_timed_out_list(self, protected: dict[int, int | None] | None) -> None:
         """Discard pending Bash control flow, keeping earlier jobs alive."""
         with self._lifecycle_lock:
@@ -2394,11 +2415,14 @@ class ShellSession:
         if captured_bytes > max_output_bytes:
             return self._kill_for_byte_cap(stdout, stderr, output, max_output_bytes)
         self._restart_after_death(rc, "during this command")
-        stderr.append(
-            f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
-            "fresh shell was started (see note below). Don't run `exit` in the "
-            "tool shell — it never needs to be exited.\n"
-        )
+        if self._list_interrupted:
+            self._list_interrupted = False
+        else:
+            stderr.append(
+                f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
+                "fresh shell was started (see note below). Don't run `exit` in the "
+                "tool shell — it never needs to be exited.\n"
+            )
         return (
             rc if rc is not None else -1,
             trim_blank_lines("".join(stdout)),
@@ -3527,8 +3551,14 @@ def execute_shell_impl(
             # exit, but bash survives a child SIGINT, so that wait burns the
             # 10s fast-CI budget and leaves a busy shell for the next call.
             stdout, stderr = _partial_output_from_interrupt(e, shell)
-            _kill_descendants(shell._command_parent_pid())
-            worker.join(1.0)
+            if _restart_on_timeout(cmd):
+                # In `make test; git push`, killing only the running child
+                # would let Bash go on to the push.
+                shell.interrupt_list()
+                worker.join(5.0)  # includes starting the replacement shell
+            else:
+                _kill_descendants(shell._command_parent_pid())
+                worker.join(1.0)
             if worker.is_alive():
                 _terminate_interrupted_shell(shell)
                 worker.join(1.0)

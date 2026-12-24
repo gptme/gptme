@@ -99,6 +99,7 @@ from .session_step import (  # noqa: F401
     start_tool_execution,
     stop_session_health_monitor,
 )
+from .tool_interrupt import stop_running_tools
 
 logger = logging.getLogger(__name__)
 
@@ -1920,8 +1921,7 @@ def api_conversation_interrupt(conversation_id: str):
                 if active:
                     interrupted = True
                     # Mark session as not generating and clear pending tools.
-                    # Also set interrupted so execute_tool_thread won't start a
-                    # continuation step after the currently-running tool finishes.
+                    # Also keep a stopped tool from starting a continuation step.
                     sess.generating = False
                     sess.generating_since = None
                     sess.interrupted = True
@@ -1973,6 +1973,7 @@ def api_conversation_interrupt(conversation_id: str):
                             for tool_id, tool_branch in sess._executing_tool_branches.items()
                             if tool_branch == branch
                         )
+        stop_running_tools(conversation_id)
         # Wake blocked hooks only after every session's continuation is revoked.
         # Do this even if the generation flag was already cleared while waiting.
         if cancel_pending_elicitations(conversation_id):

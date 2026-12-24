@@ -77,6 +77,7 @@ from .session_models import (
     ToolExecution,
     ToolStatus,
 )
+from .tool_interrupt import run_stoppable
 
 if TYPE_CHECKING:
     from ..lessons.skill_events import SkillPhase
@@ -3367,7 +3368,14 @@ def start_tool_execution(
                         }
                         if call_index is not None:
                             execute_kwargs["call_index"] = call_index
-                        tool_outputs = list(tooluse.execute(**execute_kwargs))
+                        tool_outputs, stopped = run_stoppable(
+                            conversation_id,
+                            tooluse.execute(**execute_kwargs),
+                            session._revoked_tools,
+                            current_tool_id,
+                        )
+                        if stopped:
+                            tool_exec.status = ToolStatus.FAILED
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000
                         for i in range(len(tool_outputs) - 1, -1, -1):
                             output = tool_outputs[i]

@@ -217,6 +217,40 @@ def test_keyboard_interrupt_before_promotion_terminates_command(
     assert "recovered" in stdout
 
 
+@pytest.mark.parametrize("separator", ["; ", " || ", "\n"])
+def test_keyboard_interrupt_does_not_run_rest_of_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, separator: str
+) -> None:
+    """Ctrl-C in ``make test; git push`` must not go on to the push."""
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "30")
+    set_shell(ShellSession(cwd=str(tmp_path)))
+    get_shell().run("export KEPT=yes", output=False)
+    real_join = threading.Thread.join
+    interrupted = {"done": False}
+
+    def join_until_started(
+        self: threading.Thread, timeout: float | None = None
+    ) -> None:
+        if not interrupted["done"] and (tmp_path / "started").exists():
+            interrupted["done"] = True
+            raise KeyboardInterrupt
+        return real_join(self, timeout)
+
+    monkeypatch.setattr(threading.Thread, "join", join_until_started)
+    command = f"touch started && sleep 30{separator}touch finished"
+    messages = []
+    with pytest.raises(KeyboardInterrupt):
+        for message in execute_shell_impl(command, logdir=None, timeout=60):
+            messages.append(message)  # noqa: PERF402
+
+    assert "interrupted" in messages[-1].content
+    # The replacement shell works, and keeps the directory and exports.
+    returncode, stdout, _ = get_shell().run("echo $KEPT; pwd", output=False)
+    assert returncode == 0
+    assert stdout.split() == ["yes", str(tmp_path)]
+    assert not (tmp_path / "finished").exists()
+
+
 def test_fast_command_is_not_promoted(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
