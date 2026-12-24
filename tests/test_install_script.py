@@ -136,6 +136,33 @@ def test_existing_uv_on_path_is_used_without_path_warning(machine):
     assert "curl" not in calls
     assert "uv tool install --upgrade --force --python >=3.11.5,<3.15 gptme\n" in calls
     assert "not on your PATH" not in result.stderr
+    # A symlink to the fresh install is the same gptme, not a shadowing one.
+    assert "Another gptme" not in result.stderr
+
+
+@pytest.mark.parametrize("old_first", [True, False])
+def test_warns_when_an_older_gptme_comes_first_on_path(machine, old_first):
+    bin_dir, home, run = machine
+    _write(bin_dir / "uv", UV_STUB)
+    # An older gptme from another source (conda, Homebrew, pip --user elsewhere).
+    old_dir = home / "old" / "bin"
+    _write(old_dir / "gptme", "#!/bin/sh\necho 0.1.0\n")
+    install_dir = home / ".local" / "bin"
+    dirs = [old_dir, install_dir] if old_first else [install_dir, old_dir]
+
+    result = run("--no-extras", PATH=":".join(map(str, [bin_dir, *dirs])))
+
+    assert result.returncode == 0, result.stderr
+    assert "gptme installed: 1.2.3" in result.stdout
+    assert "not on your PATH yet" not in result.stderr
+    if old_first:
+        assert (
+            f"Another gptme comes first on your PATH: {old_dir}/gptme" in result.stderr
+        )
+        assert f"not {install_dir}/gptme" in result.stderr
+        assert f'export PATH="{install_dir}:$PATH"' in result.stderr
+    else:
+        assert "Another gptme" not in result.stderr
 
 
 @pytest.mark.parametrize(("python_ok", "used"), [(True, "pipx"), (False, "uv")])

@@ -185,7 +185,10 @@ VERSION=$("$BIN_DIR/gptme" --version 2>/dev/null | head -1)
 [ -n "$VERSION" ] || die "gptme was installed to $BIN_DIR but does not start. Run $BIN_DIR/gptme to see why."
 ok "gptme installed: $VERSION"
 
-if ! (PATH="$USER_PATH"; has gptme); then
+# The gptme the user's shell runs. It can be an older copy from somewhere else
+# (conda, Homebrew, pip) that comes before $BIN_DIR on PATH.
+USER_GPTME=$(PATH="$USER_PATH"; command -v gptme 2>/dev/null || true)
+if [ -z "$USER_GPTME" ]; then
   warn "$BIN_DIR is not on your PATH yet. For this terminal, run:"
   warn "  export PATH=\"$BIN_DIR:\$PATH\""
   if [ "$INSTALLER" = "uv" ]; then
@@ -193,6 +196,12 @@ if ! (PATH="$USER_PATH"; has gptme); then
   else
     warn "For new terminals, run: pipx ensurepath"
   fi
+# Compare resolved files: a symlink to $BIN_DIR/gptme elsewhere on PATH is fine.
+elif [ "$(readlink -f "$USER_GPTME" 2>/dev/null)" != "$(readlink -f "$BIN_DIR/gptme" 2>/dev/null)" ]; then
+  warn "Another gptme comes first on your PATH: $USER_GPTME"
+  warn "Typing gptme runs that one, not $BIN_DIR/gptme."
+  warn "Uninstall it, or put $BIN_DIR first on your PATH:"
+  warn "  export PATH=\"$BIN_DIR:\$PATH\""
 fi
 
 # Playwright install hint if browser extra was requested
