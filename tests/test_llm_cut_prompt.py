@@ -1,6 +1,7 @@
 """A local server that cuts gptme's instructions without an error is reported."""
 
 import logging
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -93,6 +94,20 @@ def test_cut_tool_descriptions_are_reported(ask):
     assert shell
     chat = [Message("system", "Be brief."), Message("user", "hello")]
     assert "read only 20 of" in ask(20, messages=chat, tools=[shell])
+
+
+@pytest.mark.parametrize(("read", "left_out"), [(1010, True), (600, False)])
+def test_tools_the_chat_template_left_out(ask, read, left_out):
+    """llama.cpp does that without an error; a larger window doesn't help there."""
+    init_tools(allowlist=["shell"])
+    shell = get_tool("shell")
+    assert shell
+    shell = replace(shell, instructions="Run a command. " * 400)
+    chat = [Message("system", INSTRUCTIONS[:4000]), Message("user", "hello")]
+    said = ask(read, messages=chat, tools=[shell])
+    assert f"read only {read:,} of" in said
+    assert ("--tool-format markdown" in said) == left_out
+    assert ("cut off the start" in said) != left_out
 
 
 @pytest.mark.parametrize("read", [8000, 7000, 9500, 0, None])
