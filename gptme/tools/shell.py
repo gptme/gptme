@@ -1478,7 +1478,7 @@ class ShellSession:
             "__gptme_rc=$?; "
             f"{restore_trap}"
             f"{snapshot}"
-            "__gptme_pwd=$(pwd -P | od -An -v -tx1 | "
+            "__gptme_pwd=$(builtin pwd -P | od -An -v -tx1 | "
             "tr -d ' \n'); __gptme_pwd=${__gptme_pwd%0a}; builtin printf "
             f'"ReturnCode:%s PWDHEX:%s {delimiter_pattern}\\n" '
             '"$__gptme_rc" "$__gptme_pwd"\n'
@@ -2906,7 +2906,7 @@ def _shell_state_snapshot_cmd(state_path: str) -> str:
     quoted = shlex.quote(state_path)
     quoted_tmp = shlex.quote(state_path + ".tmp")
     return (
-        f"{{ printf 'cd -- %q\\n' \"$(pwd -P)\"; export -p; }} > {quoted_tmp} "
+        f"{{ builtin printf 'cd -- %q\\n' \"$(builtin pwd -P)\"; builtin export -p; }} > {quoted_tmp} "
         f"2>/dev/null && mv -f {quoted_tmp} {quoted} || true"
     )
 

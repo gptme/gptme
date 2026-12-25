@@ -191,6 +191,22 @@ def test_user_printf_function_does_not_break_completion():
         shell.close()
 
 
+@pytest.mark.parametrize("name", ["printf", "pwd", "export"])
+def test_user_function_does_not_break_restored_state(tmp_path: Path, name: str):
+    """The directory and exports survive a shell that dies later."""
+    target = tmp_path / "there"
+    target.mkdir()
+    shell = ShellSession()
+    try:
+        shell.run(f"cd {target}; export KEPT=yes", output=False)
+        shell.run(f"{name}() {{ echo hijack; }}", output=False)
+        shell.run("kill -9 $$", output=False)
+        _rc, out, _err = shell.run('echo "$KEPT $PWD"', output=False)
+        assert out.splitlines()[-1] == f"yes {target.resolve()}"
+    finally:
+        shell.close()
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
 def test_reused_pid_is_looked_at_again():
     """A pid remembered as harmless can come back as a job holding the pipe."""
