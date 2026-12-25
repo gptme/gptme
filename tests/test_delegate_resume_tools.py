@@ -82,6 +82,11 @@ def test_resume_keeps_saved_restriction_under_ambient_gptme_delegate(
     assert resumed.chat.tools == ["shell", "read"]
 
 
+def _write_transcript(logdir):
+    """What the first run leaves behind once it has a message."""
+    (logdir / "conversation.jsonl").write_text('{"role": "user"}\n')
+
+
 def test_new_conversation_gets_default_tools_plus_subagent(tmp_path, monkeypatch):
     monkeypatch.setenv(d.DELEGATE_ENV, "3")
     cfg = _setup(tmp_path, tmp_path / "logs" / "fresh", None)
@@ -95,6 +100,7 @@ def test_resume_without_the_flag_keeps_subagent_unrestricted(tmp_path, monkeypat
     logdir = tmp_path / "logs" / "conv"
     monkeypatch.setenv(d.DELEGATE_ENV, "3")
     _setup(tmp_path, logdir, None)
+    _write_transcript(logdir)
     monkeypatch.delenv(d.DELEGATE_ENV)
     clear_tools()
 
@@ -108,11 +114,24 @@ def test_resume_with_the_flag_does_not_add_subagent(tmp_path, monkeypatch):
     """A one-off ``--delegate`` on a resume only caps; it must not persist the tool."""
     logdir = tmp_path / "logs" / "conv"
     _setup(tmp_path, logdir, None)
+    _write_transcript(logdir)
     monkeypatch.setenv(d.DELEGATE_ENV, "3")
     resumed = _setup(tmp_path, logdir, None)
     assert resumed.chat is not None and resumed.chat.delegate is False
     clear_tools()
     assert "subagent" not in {t.name for t in init_tools(resumed.chat.tools)}
+
+
+def test_retry_after_a_startup_that_died_before_the_transcript(tmp_path, monkeypatch):
+    """config.toml saved, no conversation.jsonl yet: still a new conversation."""
+    logdir = tmp_path / "logs" / "conv"
+    _setup(tmp_path, logdir, None)
+    clear_tools()
+    monkeypatch.setenv(d.DELEGATE_ENV, "3")
+    retried = _setup(tmp_path, logdir, None)
+    assert retried.chat is not None and retried.chat.delegate is True
+    clear_tools()
+    assert "subagent" in {t.name for t in init_tools(retried.chat.tools)}
 
 
 def _run_cli(*args, **env):

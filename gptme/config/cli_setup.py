@@ -382,10 +382,17 @@ def setup_config_from_cli(
         # new conversation takes it from the flag; a resumed one keeps its own.
         from ..util.delegate import delegation_active
 
+        # A config.toml without a transcript is a startup that died early: new.
+        log_file = logdir / "conversation.jsonl"
+        resumed = (
+            existing_chat_config is not None
+            and log_file.exists()
+            and log_file.stat().st_size > 0
+        )
         delegate = (
-            delegation_active()
-            if existing_chat_config is None
-            else existing_chat_config.delegate
+            existing_chat_config.delegate
+            if resumed and existing_chat_config is not None
+            else delegation_active()
         )
 
     # A preset is "selected" if the allowlist is a literal preset name.

@@ -56,15 +56,39 @@ def parse_delegate(value: str) -> int:
     return n
 
 
-def available_memory(meminfo: Path = Path("/proc/meminfo")) -> int | None:
-    """Available host memory in bytes, or None when unknown (non-Linux)."""
+def _cgroup_available(cgroup: Path) -> int | None:
+    """Memory left under this container's cgroup limit, or None when unlimited/unknown."""
+    for limit_file, used_file in (
+        ("memory.max", "memory.current"),  # cgroup v2
+        ("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes"),  # v1
+    ):
+        try:
+            limit = (cgroup / limit_file).read_text().strip()
+            if limit == "max":
+                return None
+            # A v1 "no limit" is a huge number; the min() with host memory ignores it.
+            return max(0, int(limit) - int((cgroup / used_file).read_text()))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def available_memory(
+    meminfo: Path = Path("/proc/meminfo"), cgroup: Path = Path("/sys/fs/cgroup")
+) -> int | None:
+    """Available memory in bytes (host, bounded by a container limit), or None when unknown."""
+    host = None
     try:
         for line in meminfo.read_text().splitlines():
             if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) * 1024
+                host = int(line.split()[1]) * 1024
+                break
     except (OSError, ValueError, IndexError):
         pass
-    return None
+    limited = _cgroup_available(cgroup)
+    if host is None or limited is None:
+        return host if limited is None else limited
+    return min(host, limited)
 
 
 def clamp_to_memory(n: int, available: int | None) -> int:

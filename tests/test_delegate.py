@@ -57,6 +57,28 @@ def test_available_memory(tmp_path: Path):
     assert REAL_AVAILABLE_MEMORY(tmp_path / "missing") is None
 
 
+def _cgroup(tmp_path: Path, limit: str, used: int) -> Path:
+    (tmp_path / "memory.max").write_text(limit + "\n")
+    (tmp_path / "memory.current").write_text(f"{used}\n")
+    return tmp_path
+
+
+def test_available_memory_is_bounded_by_the_container_limit(tmp_path: Path):
+    """A 4 GiB container on a host with 64 GiB free fits two agents, not sixteen."""
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemAvailable: {64 * GIB // 1024} kB\n")
+    cg = _cgroup(tmp_path, str(4 * GIB), GIB)
+    assert REAL_AVAILABLE_MEMORY(meminfo, cg) == 3 * GIB
+    # No limit set: the host figure stands.
+    cg = _cgroup(tmp_path, "max", 0)
+    assert REAL_AVAILABLE_MEMORY(meminfo, cg) == 64 * GIB
+    # No meminfo (non-Linux host view) but a limit: the limit.
+    assert (
+        REAL_AVAILABLE_MEMORY(tmp_path / "missing", _cgroup(tmp_path, str(GIB), 0))
+        == GIB
+    )
+
+
 def test_apply_leaves_the_environment_alone(monkeypatch):
     """The flag is for this run: commands the agent runs must not inherit it.
 
