@@ -154,3 +154,20 @@ describe('images a reply is about', () => {
     expect(roles.get(7)).toBeUndefined();
   });
 });
+
+describe('imagesNamedInReply in text written without spaces', () => {
+  const viewed = [{ path: '/w/chart.png', source: '/w/chart.png', name: 'chart.png' }];
+
+  it.each(['图表已保存为chart.png。', 'chart.pngを作成しました', '결과는chart.png를 보세요'])(
+    'finds the file name in %s',
+    (reply) => {
+      expect(imagesNamedInReply(viewed, reply)).toHaveLength(1);
+    }
+  );
+
+  it('still does not take a longer name in the same script', () => {
+    const chinese = [{ path: '/w/图表.png', source: '/w/图表.png', name: '图表.png' }];
+    expect(imagesNamedInReply(chinese, '见旧图表.png')).toHaveLength(0);
+    expect(imagesNamedInReply(chinese, '见 图表.png')).toHaveLength(1);
+  });
+});

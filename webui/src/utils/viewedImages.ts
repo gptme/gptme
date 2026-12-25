@@ -57,14 +57,24 @@ export function isUpload(
 
 const THINKING = /<(think|thinking)>[\s\S]*?(<\/\1>|$)/gi;
 
+// Chinese, Japanese and Korean put no space around a file name.
+const UNSPACED = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u;
+
+/** Whether the letter `next` to a name's `edge` can be part of a longer name. */
+const extendsName = (next: string, edge: string) => !UNSPACED.test(next) || UNSPACED.test(edge);
+
 /** The paths `text` uses for files called `name`; not longer names ending in it. */
 function mentions(text: string, name: string): string[] {
   const found: string[] = [];
   for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
     const after = text.slice(at + name.length);
-    if (/^(?:[\p{L}\p{N}_-]|\.[\p{L}\p{N}])/u.test(after)) continue;
-    const before = /[\p{L}\p{N}_.\-/\\]*$/u.exec(text.slice(Math.max(0, at - 500), at))![0];
-    if (before && !/[/\\]$/.test(before)) continue;
+    if (/^\.[\p{L}\p{N}]/u.test(after)) continue;
+    if (/^[\p{L}\p{N}_-]/u.test(after) && extendsName(after[0], name.slice(-1))) continue;
+    let before = /[\p{L}\p{N}_.\-/\\]*$/u.exec(text.slice(Math.max(0, at - 500), at))![0];
+    if (before && !/[/\\]$/.test(before)) {
+      if (extendsName(before.slice(-1), name[0])) continue;
+      before = '';
+    }
     found.push(before.replace(/^(?:\.{1,2}[/\\])+/, '') + name);
   }
   return found;
