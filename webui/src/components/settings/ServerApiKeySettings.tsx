@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useApi } from '@/contexts/ApiContext';
 import { useModels } from '@/hooks/useModels';
+import { bumpProviderStatusVersion } from '@/stores/setupWizard';
 import { useUserSettings, type UserSettingsProviderSource } from '@/hooks/useUserSettings';
 import {
   API_KEY_PROVIDER_METADATA,
@@ -40,7 +41,7 @@ export function ServerApiKeySettings() {
     refetch: refetchSettings,
   } = useUserSettings();
   const [provider, setProvider] = useState<ApiKeyProvider>('anthropic');
-  const [selectedModel, setSelectedModel] = useState('');
+  const [pickedModel, setPickedModel] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
@@ -51,17 +52,15 @@ export function ServerApiKeySettings() {
   const configuredProviders = settings?.providers_configured ?? [];
   const providerSources = settings?.provider_sources ?? {};
 
-  useEffect(() => {
-    if (providerModels.length === 0) {
-      setSelectedModel('');
-      return;
-    }
-    const preferredModel =
-      providerModels.find((model) => recommendedModels.includes(model.id)) || providerModels[0];
-    setSelectedModel((current) =>
-      providerModels.some((model) => model.id === current) ? current : preferredModel.id
-    );
-  }, [providerModels, recommendedModels]);
+  // With a default in place, a new key must not change it unless the user picks a model.
+  const currentDefault = settings?.default_model ?? null;
+  const preferredModel =
+    providerModels.find((model) => recommendedModels.includes(model.id)) ?? providerModels[0];
+  const selectedModel = providerModels.some((model) => model.id === pickedModel)
+    ? pickedModel
+    : currentDefault
+      ? ''
+      : (preferredModel?.id ?? '');
 
   const handleSave = async () => {
     const trimmedApiKey = apiKey.trim();
@@ -101,7 +100,10 @@ export function ServerApiKeySettings() {
 
       const result = data as SaveApiKeyResponse | null;
       setApiKey('');
+      setPickedModel('');
       refetchSettings();
+      // The start page and the model picker ask the server again.
+      bumpProviderStatusVersion();
       toast.success(
         result?.restart_required === false
           ? 'API key saved.'
@@ -203,17 +205,20 @@ export function ServerApiKeySettings() {
           id="settings-api-key-model"
           className="h-9 rounded-md border bg-background px-3 text-sm"
           value={selectedModel}
-          onChange={(event) => setSelectedModel(event.target.value)}
+          onChange={(event) => setPickedModel(event.target.value)}
           disabled={isSaving || modelsLoading || providerModels.length === 0}
         >
           {providerModels.length === 0 ? (
             <option value="">{modelsLoading ? 'Loading models…' : 'No models available'}</option>
           ) : (
-            providerModels.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.model}
-              </option>
-            ))
+            <>
+              {currentDefault && <option value="">Keep {currentDefault}</option>}
+              {providerModels.map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.model}
+                </option>
+              ))}
+            </>
           )}
         </select>
         <p className="text-xs text-muted-foreground">

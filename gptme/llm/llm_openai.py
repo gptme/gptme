@@ -50,6 +50,7 @@ from .models import (
     infer_supports_mid_system,
     is_custom_provider,
 )
+from .models.effort import is_kimi_k3, kimi_k3_effort_levels
 from .openai_responses import (
     ContentPart,
     MessageContent,
@@ -1869,7 +1870,6 @@ _VALID_QUANTIZATIONS = {
     "fp32",
     "unknown",
 }
-_KIMI_K3_REASONING_EFFORTS = {"low", "high", "max"}
 # OpenAI ``reasoning_effort`` (Chat Completions) / ``reasoning.effort``
 # (Responses API). Mirrors the openai SDK's ``ReasoningEffort`` literal; which
 # subset a given model accepts is enforced server-side (``none`` needs
@@ -1920,8 +1920,8 @@ def _resolve_reasoning_effort(provider: Provider, model_meta: ModelMeta) -> str 
             {"low", "medium", "high", "xhigh", "max"},
             "MiniMax-M3.1-Flash",
         )
-    elif provider == "moonshot" and model_meta.model == "kimi-k3":
-        valid_set, label = _KIMI_K3_REASONING_EFFORTS, "Kimi K3"
+    elif is_kimi_k3(model_meta):
+        valid_set, label = set(kimi_k3_effort_levels(model_meta)), "Kimi K3"
     elif not model_meta.supports_reasoning:
         return None
     elif provider == "openai":
@@ -3334,7 +3334,7 @@ def _transform_msgs_for_special_provider(
     # representation before historical messages go back to the provider.
     # OpenRouter and OpenAI-compatible plugins need it on tool-call turns;
     # K3 requires it on every turn.
-    preserve_all_reasoning = model.provider == "moonshot" and model.model == "kimi-k3"
+    preserve_all_reasoning = is_kimi_k3(model)
     if (
         model.supports_reasoning
         and (model.provider == "openrouter" or is_plugin_provider(model.provider_key))
@@ -3530,10 +3530,30 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
 
         # Convert raw models to ModelMeta objects
         raw_models = data.get("data", [])
-        return [
-            openrouter_model_to_modelmeta(model, proxied=proxied)
-            for model in raw_models
-        ]
+        models = []
+        entry_error: Exception | None = None
+        for model in raw_models:
+            try:
+                models.append(openrouter_model_to_modelmeta(model, proxied=proxied))
+            except (
+                AttributeError,
+                KeyError,
+                TypeError,
+                ValueError,
+                OverflowError,
+            ) as e:
+                # One entry we cannot read must not hide all the other models.
+                logger.debug(f"Skipping unreadable {provider} model {model!r}: {e}")
+                entry_error = e
+        if entry_error and not models:
+            raise entry_error
+        if entry_error:
+            skipped = len(raw_models) - len(models)
+            logger.warning(
+                f"Skipped {skipped} unreadable {provider} model(s); "
+                f"the rest are listed. Last error: {entry_error}"
+            )
+        return models
     except Exception as e:
         # Also a catalog entry we cannot read: fetching it again will not help.
         logger.error(f"Failed to retrieve models from {provider}: {e}")
@@ -3592,10 +3612,26 @@ def _get_openai_compatible_models(
 
         # OpenAI-compatible format: {"data": [...], "object": "list"}
         raw_models = data.get("data", [])
-        return [
-            _openai_compatible_model_to_modelmeta(model, provider_name)
-            for model in raw_models
-        ]
+        models = []
+        entry_error: Exception | None = None
+        for model in raw_models:
+            try:
+                models.append(
+                    _openai_compatible_model_to_modelmeta(model, provider_name)
+                )
+            except (AttributeError, KeyError, TypeError, ValueError) as e:
+                # One entry we cannot read must not hide all the other models.
+                logger.debug(
+                    f"Skipping unreadable {provider_name} model {model!r}: {e}"
+                )
+                entry_error = e
+        if entry_error:
+            skipped = len(raw_models) - len(models)
+            logger.warning(
+                f"Skipped {skipped} unreadable {provider_name} model(s), "
+                f"{len(models)} listed. Last error: {entry_error}"
+            )
+        return models
     except requests.RequestException as e:
         log_fn = logger.debug if provider_name == "local" else logger.warning
         log_fn(f"{provider_name} provider: unavailable ({_short_request_error(e)})")
@@ -3612,9 +3648,9 @@ def _openai_compatible_model_to_modelmeta(
 ) -> ModelMeta:
     """Convert OpenAI-compatible model data to ModelMeta."""
 
-    model_id = model_data.get("id", model_data.get("name", "unknown"))
+    model_id = model_data.get("id") or model_data.get("name") or "unknown"
 
-    context = model_data.get("context_length", 128_000)
+    context = model_data.get("context_length") or 128_000
 
     # Use CustomProvider for non-builtin providers, "local" for local provider
     provider: Provider
@@ -3626,11 +3662,11 @@ def _openai_compatible_model_to_modelmeta(
         provider = CustomProvider(provider_name)
 
     # Detect vision support from architecture/modality info if available
-    architecture = model_data.get("architecture", {})
-    input_modalities = architecture.get("input_modalities", [])
+    architecture = model_data.get("architecture") or {}
+    input_modalities = architecture.get("input_modalities") or []
     supports_vision = "image" in input_modalities
     if not supports_vision and not input_modalities:
-        modality = architecture.get("modality", "")
+        modality = architecture.get("modality") or ""
         input_side = modality.split("->")[0] if "->" in modality else ""
         supports_vision = "image" in input_side
 
@@ -3641,9 +3677,9 @@ def _openai_compatible_model_to_modelmeta(
         model=model_id,
         context=context,
         max_output=max_output,
-        supports_streaming=model_data.get("supports_streaming", True),
+        supports_streaming=model_data.get("supports_streaming") is not False,
         supports_vision=supports_vision,
-        supports_reasoning=model_data.get("supports_reasoning", False),
+        supports_reasoning=bool(model_data.get("supports_reasoning")),
         supports_mid_system=infer_supports_mid_system(model_id),
         price_input=0,  # pricing unknown for dynamically discovered models
         price_output=0,
@@ -3710,7 +3746,7 @@ def openrouter_model_to_modelmeta(
     return ModelMeta(
         provider="openrouter",
         model=model_id,
-        context=model_data.get("context_length", 128_000),
+        context=model_data.get("context_length") or 128_000,
         max_output=model_data.get("max_completion_tokens")
         or (model_data.get("top_provider") or {}).get("max_completion_tokens"),
         supports_streaming=True,  # Most OpenRouter models support streaming

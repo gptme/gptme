@@ -3513,3 +3513,105 @@ def test_format_shell_output_plain_output_keeps_triple_fence():
         allowlisted=True,
     )
     assert "\n```stdout\na\nb\n```" in msg
+
+
+def test_shorten_stdout_encodes_large_output_once(
+    tmp_path, monkeypatch, real_tokenizer
+):
+    """The savings ledger reuses the truncation encode: same count, one pass.
+
+    ``_shorten_stdout`` used to encode a truncated output a second time (via
+    ``len_tokens``) just to record ``original_tokens``, doubling its cost on
+    multi-MiB build and test logs.
+    """
+    import gptme.util.tokens as tokens_module
+
+    stdout = "\n".join(f"build step {i}: compiled module_{i}.o" for i in range(4000))
+    expected = len(real_tokenizer.encode(stdout, disallowed_special=[]))
+    full_encodes = 0
+
+    class CountingTokenizer:
+        def encode(self, text, **kwargs):
+            nonlocal full_encodes
+            full_encodes += text == stdout
+            return real_tokenizer.encode(text, **kwargs)
+
+        def decode(self, tokens):
+            return real_tokenizer.decode(tokens)
+
+    counting = CountingTokenizer()
+    monkeypatch.setattr(shell_module, "get_tokenizer", lambda _model: counting)
+    monkeypatch.setattr(tokens_module, "get_tokenizer", lambda _model: counting)
+    monkeypatch.setattr(tokens_module, "_token_cache", {})
+
+    shortened = _shorten_stdout(
+        stdout, pre_tokens=200, post_tokens=200, logdir=tmp_path, cmd="make"
+    )
+
+    ledger = tmp_path / "context-savings.jsonl"
+    rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+    assert "output truncated" in shortened
+    assert full_encodes == 1
+    assert len(rows) == 1
+    assert rows[0]["original_tokens"] == expected
+
+
+def test_shorten_stdout_recheck_encode_is_reused(tmp_path, monkeypatch, real_tokenizer):
+    """The re-check encode counts toward the ledger instead of being redone.
+
+    When the tokenizer is unavailable on the first lookup, ``_shorten_stdout``
+    falls back to a char estimate, then tries once more before deciding not to
+    truncate. That second encode produced the truncation but did not record the
+    model that made it, so the savings ledger encoded the whole output again.
+    The char estimate has to say "no token truncation" for the re-check to run,
+    and a line truncation has to have happened for the ledger row to exist.
+    """
+    import gptme.util.tokens as tokens_module
+
+    # 500 lines of "ab": 1499 chars (under the 200+200-token char estimate of
+    # 1600) but 999 tokens (over the 400-token budget), so only the tokenizer
+    # can see the truncation.
+    stdout = "\n".join(["ab"] * 500)
+    expected = len(real_tokenizer.encode(stdout, disallowed_special=[]))
+    full_encodes = 0
+
+    class CountingTokenizer:
+        def encode(self, text, **kwargs):
+            nonlocal full_encodes
+            full_encodes += text == stdout
+            return real_tokenizer.encode(text, **kwargs)
+
+        def decode(self, tokens):
+            return real_tokenizer.decode(tokens)
+
+    counting = CountingTokenizer()
+    lookups = []
+
+    def first_lookup_misses(_model):
+        # Unavailable on the truncation check, available on the re-check.
+        lookups.append(_model)
+        return None if len(lookups) == 1 else counting
+
+    monkeypatch.setattr(shell_module, "get_tokenizer", first_lookup_misses)
+    monkeypatch.setattr(tokens_module, "get_tokenizer", lambda _model: counting)
+    monkeypatch.setattr(tokens_module, "_token_cache", {})
+
+    shortened = _shorten_stdout(
+        stdout,
+        pre_lines=10,
+        post_lines=10,
+        pre_tokens=200,
+        post_tokens=200,
+        logdir=tmp_path,
+        cmd="make",
+    )
+
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "context-savings.jsonl").read_text().splitlines()
+    ]
+    assert len(lookups) == 2
+    assert "output truncated" in shortened
+    assert full_encodes == 1
+    assert len(rows) == 1
+    assert rows[0]["original_tokens"] == expected
