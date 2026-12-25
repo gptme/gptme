@@ -100,6 +100,12 @@ describe('ApiClient silent event stream', () => {
         expect(settled).toHaveBeenCalledWith(
           expect.objectContaining({ name: 'ApiClientError', message: 'The connection was lost' })
         );
+
+        // The next message must not inherit the given-up request's abort.
+        client.sendMessage('conv-1', { role: 'user', content: 'again' }).catch(() => {});
+        const [, init] = jest.mocked(global.fetch).mock.lastCall!;
+        expect(init!.body).toContain('again');
+        expect(init!.signal!.aborted).toBe(false);
       } finally {
         global.fetch = originalFetch;
       }

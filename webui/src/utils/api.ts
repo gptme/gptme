@@ -1048,6 +1048,8 @@ export class ApiClient {
       // An answered step's controller lives on, so don't abort that one.
       if (!this.unansweredPosts.get(conversationId)?.has(post)) continue;
       post.abort(new ApiClientError('The connection was lost'));
+      // Later requests take over the signal of the latest step, so drop a dead one.
+      if (this.controller === post) this.controller = null;
     }
   }
 
