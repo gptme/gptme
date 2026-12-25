@@ -47,10 +47,12 @@ from gptme.llm import (
     PROVIDER_API_KEYS,
     get_provider_from_model,
     list_available_providers,
+    rebuild_client,
 )
 from gptme.llm.constants import OPENROUTER_APP_HEADERS
 from gptme.llm.models import (
     PROVIDERS,
+    RECOMMENDED_MODELS,
     Provider,
     _apply_model_filters,
     _get_models_for_provider,
@@ -725,7 +727,11 @@ def _persist_default_model(model: str) -> bool:
     Returns True if a restart is still required to guarantee the change takes effect.
     """
     set_config_value("models.default", model, reload=False)
+    return not _apply_default_model(model)
 
+
+def _apply_default_model(model: str) -> bool:
+    """Make model the default of the running server. Returns False if a restart is needed."""
     model_meta = get_model(model)
     try:
         from gptme.llm import init_llm
@@ -736,14 +742,14 @@ def _persist_default_model(model: str) -> bool:
         from .session_models import SessionManager
 
         SessionManager.set_server_default_model(model_meta.full)
-        return False
+        return True
     except Exception:
         logger.warning(
-            "Persisted default model %s but could not apply it in-process; restart required",
+            "Could not apply default model %s in-process; restart required",
             model,
             exc_info=True,
         )
-        return True
+        return False
 
 
 def _validate_api_key_input(api_key: str) -> str:
@@ -5146,9 +5152,8 @@ def api_user():
         "The key is checked against the provider before it is written, so an "
         "invalid key is rejected with 422 rather than saved; "
         "provider connectivity failures save the key with a 200 and a warning field. "
-        "Intended for first-run onboarding flows; callers should restart the "
-        "server after a successful write if they need the running process to "
-        "pick the key up immediately."
+        "The key, and the model if one is given, apply to the running server; "
+        "restart_required says when that did not work."
     ),
     request_body=UserApiKeySaveRequest,
     responses={
@@ -5228,20 +5233,45 @@ def api_user_api_key():
     # os.environ takes priority over the config file in Config.get_env(), so the next
     # LLM call will use the new key.
     os.environ[env_var] = trimmed_api_key
+    if os.environ.get(f"GPTME_{env_var}"):  # wins over the bare name
+        os.environ[f"GPTME_{env_var}"] = trimmed_api_key
     if trimmed_model is not None:
         os.environ["MODEL"] = trimmed_model
+
+    try:
+        rebuild_client(cast(Provider, provider))
+        applied = True
+    except Exception:
+        logger.warning("Could not apply the new %s key", provider, exc_info=True)
+        applied = False
+
+    # The default model is captured at startup, and a server started without a key
+    # has none: it would keep answering provider_configured=false until a restart.
+    # Persist it as [models].default, which outranks [env].MODEL: otherwise an older
+    # default there would come back with the next start.
+    if trimmed_model is not None:
+        applied = not _persist_default_model(trimmed_model) and applied
+    elif get_default_model() is None:
+        configured = get_config().user.models.default
+        if configured and configured.startswith(f"{provider}/"):
+            applied = _apply_default_model(configured) and applied
+        elif recommended := RECOMMENDED_MODELS.get(cast(Provider, provider)):
+            model = f"{provider}/{recommended}"
+            applied = not _persist_default_model(model) and applied
 
     response: dict = {
         "status": "ok",
         "provider": provider,
         "env_var": env_var,
-        "restart_required": False,
+        "restart_required": not applied,
     }
     if key_warning:
         response["warning"] = key_warning
 
     logger.info(
-        "Saved %s to user config via /api/v2/user/api-key (applied live)", env_var
+        "Saved %s to user config via /api/v2/user/api-key (%s)",
+        env_var,
+        "applied live" if applied else "restart required",
     )
     return flask.jsonify(response)
 
