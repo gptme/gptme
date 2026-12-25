@@ -112,7 +112,7 @@ from ..prompt_queue import (
     drain_prompt_queue,
     queue_prompt,
 )
-from ..tools import get_toolchain, get_tools, init_tools
+from ..tools import clear_tools, get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
 from ..util.uri import URI, FilePath, is_uri, parse_file_reference
@@ -3297,6 +3297,9 @@ def api_conversation_post(conversation_id: str):
             # replace it, so refuse and leave it untouched.
             return flask.jsonify({"error": str(exc)}), 409
 
+        # A reused request thread still holds the tools of the conversation it
+        # served last; init_tools only appends, so start from an empty list.
+        clear_tools()
         try:
             init_tools(tool_allowlist)
         except ValueError as exc:
@@ -4801,8 +4804,6 @@ def api_conversation_config_patch(conversation_id: str):
         # Initialize tools in this thread before saving: a saved tool that
         # cannot load (the patch left `tools` alone) refuses the request
         # without changing it. Sending valid `tools` repairs the conversation.
-        from ..tools import clear_tools
-
         clear_tools()
         try:
             init_tools(chat_config.tools)
