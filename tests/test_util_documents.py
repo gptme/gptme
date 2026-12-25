@@ -465,6 +465,22 @@ def test_read_tool_attaches_a_scan(tmp_path):
     assert msg.files == [path]
 
 
+def test_convert_without_output_shows_the_document(tmp_path):
+    """convert is on by default, read is not."""
+    from gptme.tools.convert import _execute_convert
+
+    def show(path):
+        return _execute_convert(None, None, {"input_path": str(path)})
+
+    msg = show(_xlsx(tmp_path / "costs.xlsx"))
+    assert "2026-09-30" in msg.content
+    assert list(tmp_path.iterdir()) == [tmp_path / "costs.xlsx"]
+    scan = _scan(tmp_path / "scan.pdf")
+    assert show(scan).files == [scan]
+    (tmp_path / "a.png").write_bytes(b"x")
+    assert "`output_path` is required" in show(tmp_path / "a.png").content
+
+
 def test_document_is_extracted_once_until_it_changes(tmp_path):
     path = _docx(tmp_path / "letter.docx")
     first = document_to_text(path)

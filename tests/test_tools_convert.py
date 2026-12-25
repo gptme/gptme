@@ -1615,7 +1615,7 @@ def test_convert_tool_parameters():
     assert names == ["input_path", "output_path", "quality", "dry_run"]
     by_name = {p.name: p for p in convert.tool.parameters}
     assert by_name["input_path"].required
-    assert by_name["output_path"].required
+    assert not by_name["output_path"].required  # left out: read a document
     assert by_name["quality"].enum == ["low", "medium", "high"]
     assert by_name["dry_run"].enum == ["true", "false", "1", "yes"]
 

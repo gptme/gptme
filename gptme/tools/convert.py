@@ -35,7 +35,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 from ..message import Message
-from ..util.documents import DocumentError, DocxParagraph, read_docx, read_pdf
+from ..util.context import document_as_codeblock
+from ..util.documents import (
+    DocumentError,
+    DocxParagraph,
+    document_to_text,
+    is_document,
+    is_scanned_pdf,
+    read_docx,
+    read_pdf,
+)
 from ..util.workspace import current_workspace
 from .base import Parameter, ToolSpec
 
@@ -1217,6 +1226,21 @@ def convert_file(
 # ---------------------------------------------------------------------------
 
 
+def _show_document(src: Path) -> Message:
+    if error := _source_error(src):
+        return Message("system", f"Error: {error}")
+    if not is_document(src):
+        return Message(
+            "system",
+            "Error: `output_path` is required, except to read the text of a PDF, "
+            "Word, Excel, PowerPoint or OpenDocument file.",
+        )
+    if is_scanned_pdf(src):
+        # Attached, its pages reach a model that can see as pictures.
+        return Message("system", document_to_text(src).text.strip(), files=[src])
+    return Message("system", document_as_codeblock(src))
+
+
 def _execute_convert(
     code: str | None,
     args: list[str] | None,
@@ -1225,28 +1249,28 @@ def _execute_convert(
     """Execute a file conversion from a structured tool call.
 
     Accepts keyword arguments ``input_path`` (required) and ``output_path``
-    (required; extension selects the target format). Optional ``quality``
-    (low/medium/high) and ``dry_run``.
+    (extension selects the target format). Optional ``quality``
+    (low/medium/high) and ``dry_run``. Without ``output_path`` the text of a
+    document is the answer and nothing is written.
     """
     kwargs = kwargs or {}
     src_raw = kwargs.get("input_path")
     dest_raw = kwargs.get("output_path")
-    if not src_raw or not dest_raw:
-        return Message(
-            "system",
-            "Error: both `input_path` and `output_path` are required.",
-        )
+    if not src_raw:
+        return Message("system", "Error: `input_path` is required.")
 
     # Anchor relative paths at the session cwd, not the host process cwd. No
     # resolve(): symlinked names keep their spelling (see _is_same_existing_file).
     src = Path(src_raw).expanduser()
-    dest = Path(dest_raw).expanduser()
     if not src.is_absolute():
         src = current_workspace() / src
-    if not dest.is_absolute():
-        dest = current_workspace() / dest
     if not src.exists():
         return Message("system", f"Error: input file not found: {src}")
+    if not dest_raw:
+        return _show_document(src)
+    dest = Path(dest_raw).expanduser()
+    if not dest.is_absolute():
+        dest = current_workspace() / dest
 
     quality = kwargs.get("quality", "medium")
     # `dry_run` may arrive as a JSON boolean or a string; normalize defensively.
@@ -1293,13 +1317,16 @@ def _execute_convert(
 
 tool = ToolSpec(
     name="convert",
-    desc="Convert a file to another format using offline system tools",
+    desc="Read PDF and office files, or convert a file to another format, offline",
     instructions=(
+        "Read a PDF, Word, Excel, PowerPoint or OpenDocument file: pass only "
+        "`input_path`, and its text is the answer. This writes no file and needs "
+        "nothing installed.\n\n"
         "Convert files offline: render PDFs as images, extract document text, "
         "make video thumbnails, or reformat images. Falls back to available "
         "converters.\n\n"
-        "The `output_path` extension selects the format (e.g. `.png`, `.jpg`, "
-        "`.txt`, `.md`). Use `quality` low/medium/high where supported. "
+        "To convert, pass `output_path`: its extension selects the format (e.g. "
+        "`.png`, `.jpg`, `.txt`, `.md`). Use `quality` low/medium/high where supported. "
         "For each new conversion, first pass `dry_run` = true to inspect "
         "the plan and confirm an available conversion chain."
     ),
@@ -1308,7 +1335,7 @@ tool = ToolSpec(
         Parameter(
             name="input_path",
             type="string",
-            description="Path to the source file to convert",
+            description="Path to the file to read or convert",
             required=True,
         ),
         Parameter(
@@ -1316,9 +1343,8 @@ tool = ToolSpec(
             type="string",
             description=(
                 "Path of the output file; its extension selects the target "
-                "format (e.g. .png, .jpg, .txt, .md)"
+                "format (e.g. .png, .jpg, .txt, .md). Leave it out to read a document"
             ),
-            required=True,
         ),
         Parameter(
             name="quality",
