@@ -25,6 +25,7 @@ on:
       - 'Makefile'
       - '.dockerignore'
       - '*.spec'
+      - 'tauri/entitlements.plist'
       - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
