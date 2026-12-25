@@ -100,7 +100,7 @@ def test_invalid_env_is_ignored(monkeypatch):
 
 @pytest.mark.parametrize(
     ("args", "expected"),
-    [([], None), (["--delegate"], "3"), (["--delegate", "2"], "2")],
+    [([], None), (["--delegate", "2"], "2")],
 )
 def test_cli_option(monkeypatch, args, expected):
     monkeypatch.setattr(d, "available_memory", lambda: 64 * GIB)
@@ -222,52 +222,14 @@ def test_project_cap_bounds_but_does_not_raise_delegate(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("spec", "expected"),
-    [
-        (None, None),  # plain `gptme --delegate`: setup_config_from_cli adds it
-        ("+browser", "+browser,subagent"),  # `-t +browser`
-        ("+subagent", "+subagent"),
-        ("shell,read", "shell,read"),  # exact list: never widened
-        ("read-only", "read-only"),  # a restrictive preset stays restrictive
-        ("shell,subagent", "shell,subagent"),
-        ("", ""),  # `-t none`: respected, warned
-        ("-browser", "-browser"),  # exclusion mode: respected, warned
-    ],
-)
-def test_delegate_loads_the_subagent_tool(monkeypatch, spec, expected):
-    """`subagent` is disabled_by_default; --delegate alone must not be a no-op."""
-    monkeypatch.setenv(d.DELEGATE_ENV, "3")
-    assert d.delegate_tool_allowlist(spec) == expected
-
-
-def test_tool_allowlist_untouched_without_delegation_or_in_subagent(monkeypatch):
-    assert d.delegate_tool_allowlist(None) is None
-    monkeypatch.setenv(d.DELEGATE_ENV, "3")
-    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "worker-1")
-    assert d.delegate_tool_allowlist(None) is None
-
-
-@pytest.mark.parametrize(
     ("argv", "cap", "prompts"),
     [
-        (["--delegate", "fix the bug"], d.DEFAULT_DELEGATE, ["fix the bug"]),
         (["--delegate", "5", "fix the bug"], 5, ["fix the bug"]),
         (["--delegate=5", "fix the bug"], 5, ["fix the bug"]),
-        (["fix the bug", "--delegate"], d.DEFAULT_DELEGATE, ["fix the bug"]),
-        (["--delegate", "--name", "x", "fix"], d.DEFAULT_DELEGATE, ["fix"]),
-        (["--", "--delegate", "fix"], None, ["--delegate", "fix"]),
-        # Another option's value is never rewritten, even when it is spelled
-        # ``--delegate``; the prompt after it stays a prompt.
-        (["--system", "--delegate", "hello"], None, ["hello"]),
-        (["-m", "--delegate", "hello"], None, ["hello"]),
+        (["fix the bug"], None, ["fix the bug"]),
     ],
 )
-def test_real_cli_argv_keeps_the_prompt(monkeypatch, argv, cap, prompts):
-    """``gptme --delegate "<prompt>"`` must parse the prompt as a prompt.
-
-    Click hands any non-dash next token to an optional-value option; the real
-    ``gptme`` command parses these argv, not a toy command.
-    """
+def test_real_cli_argv(monkeypatch, argv, cap, prompts):
     from gptme.cli.main import main
 
     monkeypatch.setattr(d, "available_memory", lambda: 64 * GIB)
@@ -276,46 +238,9 @@ def test_real_cli_argv_keeps_the_prompt(monkeypatch, argv, cap, prompts):
     assert d.configured_delegate() == cap
 
 
-def test_other_options_value_is_not_rewritten(monkeypatch):
-    """``--system --delegate`` is the literal system prompt, not a cap (reviewer P2)."""
+def test_prompt_is_not_a_cap():
+    """`--delegate "task"` fails loudly instead of eating the prompt."""
     from gptme.cli.main import main
 
-    monkeypatch.setattr(d, "available_memory", lambda: 64 * GIB)
-    ctx = main.make_context("gptme", ["--system", "--delegate", "hello"])
-    assert ctx.params["prompt_system"] == "--delegate"
-    assert list(ctx.params["prompts"]) == ["hello"]
-    assert d.configured_delegate() is None
-
-
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["tools", "--delegate", "bar"],
-        ["foo", "--delegate", "bar"],
-        ["--model", "x", "foo", "--delegate", "bar"],
-    ],
-)
-def test_dispatch_target_args_are_forwarded_verbatim(monkeypatch, argv):
-    """gptme-util subcommands and gptme-<cmd> plugins get the user's tokens."""
-    import shutil
-
-    from gptme.cli.delegate_option import normalize_delegate_args
-    from gptme.cli.main import main
-
-    monkeypatch.setattr(
-        shutil,
-        "which",
-        lambda name, *a, **k: "/bin/gptme-foo" if name == "gptme-foo" else None,
-    )
-    assert normalize_delegate_args(argv, main) == argv
-
-
-def test_prompt_positional_still_normalized():
-    from gptme.cli.delegate_option import normalize_delegate_args
-    from gptme.cli.main import main
-
-    assert normalize_delegate_args(["fix it", "--delegate", "more"], main) == [
-        "fix it",
-        f"--delegate={d.DEFAULT_DELEGATE}",
-        "more",
-    ]
+    with pytest.raises(click.BadParameter, match="integer"):
+        main.make_context("gptme", ["--delegate", "fix the bug"])

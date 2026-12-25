@@ -498,17 +498,18 @@ This file currently supports a few options:
       [subagent]
       max_concurrent = 4
 
-  ``--delegate [N]`` (or ``GPTME_DELEGATE=N``) turns on delegation mode: it
+  ``--delegate N`` (or ``GPTME_DELEGATE=N``) turns on delegation mode: it
   enables the ``subagent`` tool (off by default) and adds a system-prompt
   section that steers the model to hand independent workstreams to subagents,
-  at most ``N`` at a time (default 3), and to have a fresh-context reviewer
+  at most ``N`` at a time (1-16), and to have a fresh-context reviewer
   subagent inspect the artifacts before ``complete``. ``N`` is lowered to fit
   available memory (about 2 GiB per subagent). The limit is ``min(N,
   max_concurrent)`` when ``max_concurrent`` is set here, and an explicit
-  ``GPTME_SUBAGENT_MAX_CONCURRENT`` still wins over both. On a resumed
-  conversation the section is added to its saved prompt. Subagents do the work
-  themselves, so delegation does not recurse. The flag applies to that run only; an
-  exported ``GPTME_DELEGATE`` also reaches ``gptme`` commands the agent runs.
+  ``GPTME_SUBAGENT_MAX_CONCURRENT`` still wins over both. The prompt section is
+  part of a new conversation's startup prompt; on a resumed conversation only
+  the cap applies. A tool list you chose (``-t``, ``TOOL_ALLOWLIST``) stays a
+  restriction, and delegation is off if it leaves out ``subagent``. Subagents
+  do the work themselves, so delegation does not recurse.
 
   ``drain_timeout`` (seconds, default ``0``) sets how long a non-interactive run
   waits for subagents it spawned that are still running when its prompt queue is

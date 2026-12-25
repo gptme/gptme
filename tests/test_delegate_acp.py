@@ -16,7 +16,6 @@ from gptme.tools import (
     get_toolchain,
     has_tool,
     init_tools,
-    set_session_allowlist,
 )
 from gptme.tools.subagent import subagent
 from gptme.tools.subagent.api import _subagents, _subagents_lock
@@ -68,13 +67,13 @@ def _stub_acp(monkeypatch, tmp_path):
 
 
 def _start(monkeypatch, tmp_path, tools=None, interactive=True):
-    """Set up tools as ``main`` does for ``gptme --delegate [-t tools]``."""
+    """Set up tools as ``main`` does for ``gptme --delegate N [-t tools]``."""
     monkeypatch.setenv(d.DELEGATE_ENV, "3")
     config = setup_config_from_cli(
         workspace=tmp_path,
         logdir=tmp_path / "conv",
         model="openai/gpt-4o",
-        tool_allowlist=d.delegate_tool_allowlist(tools),
+        tool_allowlist=tools,
         interactive=interactive,
     )
     assert config.chat
@@ -93,14 +92,6 @@ def test_acp_worker_starts_under_plain_delegate(monkeypatch, tmp_path, interacti
     assert sa.thread is not None
     sa.thread.join(timeout=2)
     assert not sa.thread.is_alive()
-
-
-def test_acp_still_refused_under_a_real_restriction(monkeypatch, tmp_path):
-    _stub_acp(monkeypatch, tmp_path)
-    monkeypatch.setenv(d.DELEGATE_ENV, "3")
-    set_session_allowlist(["read", "subagent"])
-    with pytest.raises(ValueError, match="ACP cannot enforce"):
-        subagent("acp-restricted", "task", use_acp=True)
 
 
 def test_chosen_list_equal_to_the_defaults_stays_a_restriction(monkeypatch, tmp_path):

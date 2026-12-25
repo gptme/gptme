@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 from ...llm.retry_abort import bind_thread_generation, release_thread
 from ...message import Message
 from ...prompt_queue import drain_steer_prompts
-from ...util.delegate import DELEGATE_ENV, configured_delegate
 from ...util.workspace import current_workspace
 from .. import (
     clear_tools,
@@ -1360,8 +1359,6 @@ def _run_subagent_subprocess(
     env["GPTME_SHELL_PGID_FILE"] = str(logdir / _SHELL_PGIDS_FILENAME)
     if reasoning_effort:
         env["GPTME_THINKING_EFFORT"] = reasoning_effort
-    if (cap := configured_delegate()) is not None:
-        env[DELEGATE_ENV] = str(cap)  # bounds the child's own subagents too
     stderr_path = logdir / _SUBPROCESS_STDERR_FILENAME
 
     # The writer lease is taken on behalf of the child (see acquire_writer_lease).

@@ -7,8 +7,7 @@ artifacts before calling ``complete``. It also caps subagent concurrency at
 ``N``, below ``GPTME_SUBAGENT_MAX_CONCURRENT`` and bounded by the project's
 ``[subagent] max_concurrent`` (a project limit is a ceiling, never raised).
 
-The section is part of the startup prompt. A resumed conversation keeps its
-saved prompt, so there the section is added as a resume message.
+The section is part of the startup prompt, so it applies to new conversations.
 
 This is a harness policy, not an effort level: it works for every provider.
 Without a push, models rarely delegate on their own; a GPT-6.3 Astra run in
@@ -23,10 +22,6 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from ..message import Message  # slow, and the CLI imports this module early
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +29,6 @@ DELEGATE_ENV = "GPTME_DELEGATE"
 MAX_CONCURRENT_ENV = "GPTME_SUBAGENT_MAX_CONCURRENT"
 # Heading that identifies the delegation system-prompt section in a log.
 DELEGATION_HEADER = "# Delegation mode"
-DEFAULT_DELEGATE = 3
 MAX_DELEGATE = 16
 # Rough peak memory of one running subagent (a gptme process with its own
 # context, tools and shell). Conservative on purpose.
@@ -196,46 +190,23 @@ def delegation_active() -> bool:
     return configured_delegate() is not None and not _in_subagent()
 
 
-def delegate_tool_allowlist(spec: str | None) -> str | None:
-    """Add ``subagent`` (off by default) to a ``-t +tool`` addition.
+def check_delegation(tools: list, resuming: bool) -> None:
+    """Warn when delegation is on but cannot take effect.
 
-    ``spec`` is the parsed ``--tools`` string (see ``parse_tool_specs``). An exact
-    list, ``none`` or an exclusion list is the user's own restriction and is kept.
-    With no ``-t``, ``setup_config_from_cli`` decides, since ``TOOL_ALLOWLIST`` or
-    a resumed conversation may restrict the tools.
-    """
-    if spec is None or not spec.startswith("+") or not delegation_active():
-        return spec
-    if "subagent" in {t.removeprefix("+") for t in spec.split(",")}:
-        return spec
-    return f"{spec},subagent"
-
-
-def resume_delegation(tools: list, resuming: bool) -> Message | None:
-    """The section as a resume message, for a conversation with a saved prompt.
-
-    ``resume_key`` keeps the model from seeing it twice when the saved prompt
-    already has it. Also warns when a tool restriction leaves delegation without
-    its tool.
+    The prompt section is part of the startup prompt, so a resumed conversation
+    does not get it. A tool list the user chose is a restriction and is kept.
     """
     if not delegation_active():
-        return None
-    names = {t.name for t in tools}
-    if "subagent" not in names:
+        return
+    if "subagent" not in {t.name for t in tools}:
         logger.warning(
             "Delegation is off: your tool restriction (--tools, TOOL_ALLOWLIST or "
-            "the resumed conversation's tools) leaves out the subagent tool."
+            "the resumed conversation's tools) leaves out the subagent tool; "
+            "add it with `-t +subagent`."
         )
-        return None
-    section = delegation_prompt(names) if resuming else None
-    if section is None:
-        return None
-    from ..message import Message
-
-    return Message(
-        "system",
-        section,
-        hide=True,
-        pinned=True,
-        metadata={"resume_key": "delegation"},
-    )
+    elif resuming:
+        logger.warning(
+            "--delegate only caps concurrency on an existing conversation: its saved "
+            "prompt has no delegation section. Start a new conversation to push the "
+            "model to delegate."
+        )

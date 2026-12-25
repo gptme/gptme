@@ -148,7 +148,6 @@ class _DynamicHelpCommand(click.Command):
         return super().shell_complete(ctx, incomplete)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
-        args = dopt.normalize_delegate_args(args, self)
         return parse_args_keeping_dash_text(self, ctx, args, self._parse_args)
 
     def _parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
@@ -220,9 +219,15 @@ class _DynamicHelpCommand(click.Command):
             break
 
         if first_positional is not None:
-            from .util import is_dispatch_target
+            from .util import UTIL_SUBCOMMANDS
 
-            if is_dispatch_target(first_positional):
+            # Commands dispatched inline by main() — they handle args themselves
+            # even when a gptme-<cmd> binary of the same name is installed.
+            _inline_subcommands = frozenset({"search"})
+            if first_positional in UTIL_SUBCOMMANDS or (
+                first_positional not in _inline_subcommands
+                and shutil.which(f"gptme-{first_positional}")
+            ):
                 # Otherwise eager or recognized top-level options such as --help,
                 # --name or --model are consumed before main() can forward them
                 # to gptme-util or to the gptme-<cmd> plugin (e.g.
@@ -308,8 +313,10 @@ def _validate_model_param(
 script_path = Path(os.path.realpath(__file__))
 _STDIN_PIPE_GRACE_PERIOD = 1.0
 
-# `_read_stdin` inner-loop timeout: tells "data ready" from "write end open but idle".
-# 100ms bridges small producer gaps without a noticeable stall on an idle pipe.
+# Sub-timeout used by the inner read loop in `_read_stdin` to disambiguate
+# "data ready" from "pipe fd is readable but write end is open and idle".
+# Tuned to 100ms — generous enough to bridge small producer gaps without
+# being so long that an idle pipe stalls the prompt for a noticeable beat.
 _STDIN_PIPE_INTER_CHUNK_TIMEOUT = 0.1
 
 
@@ -1157,7 +1164,6 @@ def main(
         # User explicitly provided empty list (e.g., no -t flags with multiple=True)
         tool_allowlist_str = None
 
-    tool_allowlist_str = dopt.delegate_tool_allowlist(tool_allowlist_str)
     _validate_custom_tool_paths(tool_allowlist_str)
 
     if not show_version:
@@ -1566,7 +1572,7 @@ def main(
         )
     except ValueError as e:
         raise click.UsageError(str(e)) from e
-    delegation = dopt.resume_delegation(tools, is_existing_conversation)
+    dopt.check_delegation(tools, is_existing_conversation)
     if is_existing_conversation and name != "random" and not resume:
         warn_named_resume(logdir, config.chat.workspace, prompt_given=bool(prompt_msgs))
 
@@ -1637,8 +1643,10 @@ def main(
     if prompt_system == "full-noexamples":
         os.environ["GPTME_NO_EXAMPLES"] = "1"
 
-    # Messages to apply *after* an existing log loads (it discards ``initial_msgs``).
-    resume_msgs: list[Message] = []
+    # Messages to (re-)apply *after* an existing conversation is loaded. These
+    # cannot ride on ``initial_msgs``: ``LogManager.load`` keeps the persisted
+    # history and discards ``initial_msgs`` when the log is non-empty.
+    resume_msgs: list[Message] | None = None
 
     if is_existing_conversation:
         logger.debug("Existing conversation found, skipping initial prompt generation")
@@ -1656,7 +1664,7 @@ def main(
         # the same identity without passing the flag again. ``resume_key`` makes
         # the application idempotent across resumes without content sniffing.
         if selected_profile and selected_profile.system_prompt:
-            resume_msgs.append(
+            resume_msgs = [
                 Message(
                     "system",
                     f"# Agent Profile: {selected_profile.name}\n\n{selected_profile.system_prompt}",
@@ -1664,9 +1672,7 @@ def main(
                     pinned=True,
                     metadata={"resume_key": "agent_profile"},
                 )
-            )
-        if delegation:
-            resume_msgs.append(delegation)
+            ]
     else:
         # Infer context mode: --context-include / --no-workspace both imply selective mode
         effective_context_mode: ContextMode | None = (
