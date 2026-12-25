@@ -607,6 +607,33 @@ def test_resource_to_codeblock_keeps_readable_fallback_word(tmp_path, monkeypatc
     assert "readable content" in result
 
 
+def test_resource_to_codeblock_url_scheme_allowlist(monkeypatch):
+    """Only http/https URLs should be fetched by _resource_to_codeblock."""
+    from unittest.mock import MagicMock, patch
+
+    from gptme.util.context import _resource_to_codeblock
+
+    mock_read_url = MagicMock(return_value="fetched content")
+    monkeypatch.setattr("gptme.util.context.has_tool", lambda name: name == "browser")
+
+    with patch("gptme.tools.browser.read_url", mock_read_url):
+        assert (
+            _resource_to_codeblock("check ftp://example.com/file custom://host/path")
+            == ""
+        )
+        mock_read_url.assert_not_called()
+
+        result = _resource_to_codeblock(
+            "see http://example.com/a and HTTPS://example.com/b"
+        )
+        assert result is not None
+        assert "fetched content" in result
+        assert [call.args[0] for call in mock_read_url.call_args_list] == [
+            "http://example.com/a",
+            "HTTPS://example.com/b",
+        ]
+
+
 def test_dir_to_listing(tmp_path):
     """Test that _dir_to_listing generates file listings for directories."""
     from gptme.util.context import _dir_to_listing

@@ -543,6 +543,13 @@ export function InlineToolConfirmation({
                           )}
                         </div>
                       </div>
+                      {!isEditing && !confirmLoading && (
+                        <p role="status" className="w-full text-xs text-muted-foreground">
+                          Waiting for your answer. Each tool waits here, also with the tab closed.
+                          {onAcceptSession &&
+                            ' Accept for this session lets the job go on without you.'}
+                        </p>
+                      )}
                     </>
                   )}
                 </div>

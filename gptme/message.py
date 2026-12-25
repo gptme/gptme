@@ -400,6 +400,13 @@ class MessageMetadata(TypedDict, total=False):
     # Identifies one generated startup-prompt generation. A newer generation
     # supersedes older ones in provider context while all remain on disk.
     prompt_generation: str
+    # Model (full name) and tool format a startup prompt was generated for;
+    # stamped on its first message so a resume can tell a stale prompt apart.
+    prompt_model: str
+    prompt_tool_format: str
+    # Explicit --system/--no-workspace/--context-include choices behind a startup
+    # prompt (gptme.commands.resume_prompt.ResumePromptArgs as a dict).
+    prompt_args: dict[str, Any]
     # Provenance marker for system messages generated around a compaction checkpoint.
     compaction_artifact: str
     skill_invocation_id: str  # Explicit skill invocation that queued this prompt
@@ -973,19 +980,30 @@ def format_msgs(
                     )
                     if isinstance(part, ToolCodeDisplay):
                         # Parse complete native JSON before clipping its display body.
-                        # Large arguments use bounded plain text instead of
-                        # passing unbounded strings to Rich.
-                        arguments = json.dumps(
-                            part.fallback
-                            if part.fallback is not None
-                            else part.arguments,
-                            ensure_ascii=False,
-                        )
-                        if len(arguments) + len(part.header) > min(
-                            _ECHO_MAX_LINE, part_budget
+                        # Fall back to bounded plain text only when a single rendered
+                        # line exceeds _ECHO_MAX_LINE or the total exceeds part_budget.
+                        if part.fallback is not None:
+                            arguments = json.dumps(
+                                part.fallback, indent=2, ensure_ascii=False
+                            )
+                        elif part.arguments:
+                            arguments = "arguments: " + json.dumps(
+                                part.arguments, ensure_ascii=False
+                            )
+                        else:
+                            arguments = ""
+                        if (
+                            len(arguments) + len(part.header) > part_budget
+                            or len(part.header) > _ECHO_MAX_LINE
+                            or any(
+                                len(line) > _ECHO_MAX_LINE
+                                for line in arguments.split("\n")
+                            )
                         ):
                             part = Text(
-                                part.header + "\n" + arguments + "\n" + part.code
+                                "\n".join(
+                                    s for s in (part.header, arguments, part.code) if s
+                                )
                             )
                         else:
                             part = dataclasses.replace(

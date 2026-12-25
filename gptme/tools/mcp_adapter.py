@@ -40,7 +40,6 @@ from .base import (
     MAX_TOOL_DESCRIPTION_LENGTH,
     ExecuteFunc,
     Parameter,
-    ToolFormat,
     ToolSpec,
     ToolUse,
     bounded_parameter_enum,
@@ -442,14 +441,11 @@ def _build_tool_specs_for_server(
             for param in parameters
             if param.required
         }
-        example_str = json.dumps(example, indent=2)
 
         name = f"{server_config.name}.{mcp_tool.name}"
-
-        def make_examples(tool_name: str, example_content: str) -> Callable[[str], str]:
-            return lambda tool_format: ToolUse(
-                tool_name, [], example_content
-            ).to_output(cast(ToolFormat, tool_format))
+        # kwargs too: from content alone, the "tool" format would show the
+        # whole JSON object as the value of the first parameter.
+        usage = ToolUse(name, [], json.dumps(example, indent=2), kwargs=example)
 
         hints = annotation_hints(mcp_tool.annotations)
 
@@ -465,7 +461,7 @@ def _build_tool_specs_for_server(
                     clients=client_registry,
                 ),
                 available=True,
-                examples=make_examples(name, example_str),
+                examples=cast("Callable[[str], str]", usage.to_output),
                 block_types=[name],
                 is_mcp=True,
                 hints=hints,
