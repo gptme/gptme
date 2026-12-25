@@ -475,6 +475,18 @@ def _test_claim_problem(history: Sequence[Message]) -> str | None:
     )
 
 
+def _failed(msg: Message) -> bool:
+    """Whether ``msg`` is the result of a call that failed."""
+    if msg.role != "system" or not _TOOL_OUTPUT.match(msg.content):
+        return False
+    return (
+        msg.content.startswith("Error during execution:")
+        or bool((msg.metadata or {}).get("tool_status"))
+        or re.search(r"^Return code: [1-9]\d*\s*\Z", msg.content, re.MULTILINE)
+        is not None
+    )
+
+
 def _file_claim_problem(
     paths: list[str], evidence: str, workspace: Path | None
 ) -> str | None:
@@ -596,9 +608,19 @@ def correction_after_step(
     if "compaction_checkpoint_view" in (messages[turn_at].metadata or {}):
         return None
     calls = tool_uses(reply)
-    # Claims are judged on the final answer, not beside calls still to run.
+    # Claims are judged on the final answer, not beside calls still to run. With
+    # `complete` beside them no other answer follows: the model never saw a failure.
     if any(c.tool != "complete" for c in calls if c.is_runnable or c.call_id):
-        return None
+        failed = next(filter(_failed, messages[reply_at + 1 :]), None)
+        if failed is None or all(c.tool != "complete" for c in calls):
+            return None
+        command = (_ran_command(failed.content) or "a call").strip().split("\n")[0]
+        return _correction(
+            "claim",
+            "You ended the task in the same reply as your calls, before any result "
+            f"was there, and `{command[:120]}` failed. Read the results now, then "
+            "correct your answer or go on.",
+        )
     answer = _prose(reply.content)
     for call in calls:
         answer += "\n" + str((call.kwargs or {}).get("result") or call.content or "")
