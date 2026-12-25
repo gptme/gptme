@@ -9207,6 +9207,33 @@ def test_v2_message_sent_again_after_it_was_deleted_is_saved_again(
     assert count() == 1
 
 
+@pytest.mark.parametrize("kind", ["view", "archive"])
+def test_v2_message_sent_again_after_compaction_is_saved_once(
+    client: FlaskClient, kind: str
+):
+    """Compaction hides the message from the model, not from the history."""
+    from gptme.logmanager import LogManager
+
+    conv_id = create_conversation(client)["conversation_id"]
+    url = f"/api/v2/conversations/{conv_id}"
+    body = {"role": "user", "content": "hello", "client_id": "lost-answer"}
+    assert client.post(url, json=body).status_code == 200
+
+    log = LogManager.load(conv_id, lock=False)
+    shorter = [m for m in log.log.messages if m.content != "hello"]
+    if kind == "view":
+        log.create_view("compacted-001", shorter)
+        log.switch_view("compacted-001")
+    else:
+        log.preserve_lossless_log()
+        log.log = shorter
+        log.write()
+
+    assert client.post(url, json=body).status_code == 200
+    full = LogManager.load(conv_id, lock=False).full_log.messages
+    assert len([m for m in full if m.content == "hello"]) == 1
+
+
 @pytest.mark.parametrize("content", ["hello", "/help"])
 @pytest.mark.parametrize(
     ("sent", "echoed"), [("abc-1", "abc-1"), (None, None), (7, None), ("x" * 101, None)]

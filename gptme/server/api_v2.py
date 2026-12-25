@@ -3275,7 +3275,8 @@ def _client_id_still_saved(
     except Exception:
         # Let the normal path report what is wrong with the conversation.
         return False
-    if any(m.timestamp == saved_at for m in log.log.messages):
+    # The full history: compaction hides a message without deleting it.
+    if any(m.timestamp == saved_at for m in log.full_log.messages):
         return True
     with _saved_client_ids_lock:
         _saved_client_ids.pop(key, None)
