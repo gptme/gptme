@@ -13,6 +13,7 @@ import shlex
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import unquote, urlsplit
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -72,7 +73,7 @@ _SECRET_EXTENSIONS: tuple[str, ...] = (
 
 
 def _normalize_path_token(path: str) -> str:
-    """Expand ``~``, ``$HOME``, ``${HOME}``, and env vars; collapse no-op separators.
+    """Normalize local file URIs or expand shell paths; collapse no-op separators.
 
     Shell commands reach this scanner *before* the shell expands them, so a
     literal ``$HOME/.ssh/id_rsa`` token must be treated as the same path as
@@ -81,13 +82,24 @@ def _normalize_path_token(path: str) -> str:
     spellings against ``Path.home()``.
     """
     token = path.strip().strip("'\"")
-    home = str(Path.home())
-    if token.startswith("${HOME}"):
-        token = home + token[len("${HOME}") :]
-    elif token.startswith("$HOME"):
-        token = home + token[len("$HOME") :]
-    token = os.path.expandvars(token)
-    token = os.path.expanduser(token)
+    if token.lower().startswith("file:"):
+        try:
+            uri = urlsplit(token)
+        except ValueError:
+            return token
+        if uri.netloc.lower() not in ("", "localhost") or not uri.path.startswith("/"):
+            return token
+        # URI paths are literal: decode once, without expanding filenames
+        # that happen to contain environment-variable or home syntax.
+        token = unquote(uri.path)
+    else:
+        home = str(Path.home())
+        if token.startswith("${HOME}"):
+            token = home + token[len("${HOME}") :]
+        elif token.startswith("$HOME"):
+            token = home + token[len("$HOME") :]
+        token = os.path.expandvars(token)
+        token = os.path.expanduser(token)
     while "//" in token:
         token = token.replace("//", "/")
     while "/./" in token:
