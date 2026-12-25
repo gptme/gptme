@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import shlex
 from logging import getLogger
 from threading import RLock
 from typing import TYPE_CHECKING, Literal, cast
@@ -620,29 +619,11 @@ def create_mcp_tools(
                     f"Failed to connect to MCP server {server_config.name!r}: "
                     f"{_scrub_error(e, server_config.name)}"
                 ) from (None if _needs_scrub(server_config.name) else e)
-            # `mcp test` reads the config files, so it does not know a server that
-            # a protocol host or only this conversation supplied.
-            chat_mcp = config.chat.mcp if config.chat else None
-            in_config_files = servers is None and not (
-                chat_mcp and any(s.name == server_config.name for s in chat_mcp.servers)
+            from ..mcp.failure import log_server_failure
+
+            log_server_failure(
+                logger, server_config, e, connected, servers is None, config
             )
-            # It can only explain a failed connection, not what came after it.
-            hint = in_config_files and not connected
-            logger.error(
-                "Failed to %s MCP server %s: %s%s",
-                "connect to" if not connected else "load the tools of",
-                server_config.name,
-                _scrub_error(e, server_config.name) or type(e).__name__,
-                f". To see why, run: gptme-util mcp test {shlex.quote(server_config.name)}"
-                if hint
-                else "",
-                exc_info=not hint and not _needs_scrub(server_config.name),
-            )
-            if hint:  # otherwise the error above has the traceback
-                logger.debug(
-                    "MCP connection failure",
-                    exc_info=not _needs_scrub(server_config.name),
-                )
 
     return tool_specs
 
