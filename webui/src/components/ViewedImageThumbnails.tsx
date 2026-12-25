@@ -114,8 +114,12 @@ const Thumbnail: FC<ThumbnailProps> = ({ image, url, authHeader, large }) => {
           <DialogTitle className="truncate pr-8 text-sm font-medium">{image.name}</DialogTitle>
           <DialogDescription className="text-xs">
             {image.hash
-              ? 'Saved copy of the attached image.'
-              : 'Current file; it may differ from what the agent saw.'}
+              ? large
+                ? 'Saved copy of the image, as it was during this reply.'
+                : 'Saved copy of the attached image.'
+              : large
+                ? 'Current file; it may have changed since this reply.'
+                : 'Current file; it may differ from what the agent saw.'}
           </DialogDescription>
           <img
             src={src}

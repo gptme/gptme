@@ -183,6 +183,16 @@ describe('ReplyImages', () => {
     expect(screen.getByTestId('reply-image')).toContainElement(screen.getByAltText('shot.png'));
   });
 
+  it.each([
+    [images[0], 'Saved copy of the image, as it was during this reply.'],
+    [{ ...images[0], hash: undefined }, 'Current file; it may have changed since this reply.'],
+  ])('does not call an image the agent made an attachment (%#)', (image, text) => {
+    const message$ = observable<Message>({ role: 'assistant', content: 'See shot.png' });
+    render(<ReplyImages images={[image]} message$={message$} conversationId="c" />);
+    fireEvent.click(screen.getByTestId('reply-image'));
+    expect(screen.getByRole('dialog')).toHaveTextContent(text);
+  });
+
   it('shows nothing for a reply that names no image', () => {
     const message$ = observable<Message>({ role: 'assistant', content: 'Done.' });
     const { container, rerender } = render(
