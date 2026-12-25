@@ -615,3 +615,40 @@ def test_docx_many_padded_tables_are_refused_by_read_docx(tmp_path):
     path = _word_table(tmp_path / "m.docx", table * 3)
     with pytest.raises(DocumentError, match="too large"):
         documents.read_docx(path)
+
+
+def test_docx_many_tables_with_spanned_text_are_refused_by_read_docx(tmp_path):
+    table = f"<w:tbl><w:tr>{_word_cell('x' * 30_000, 64)}</w:tr></w:tbl>"
+    path = _word_table(tmp_path / "s.docx", table * 12)
+    with pytest.raises(DocumentError, match="too large"):
+        documents.read_docx(path)
+
+
+def test_row_that_repeats_a_long_text_is_not_built(tmp_path, monkeypatch):
+    """16,000 cells that share one string: a few KB on disk, 16 GB as a line."""
+    built: list[int] = []
+    md_row = documents._md_row
+    monkeypatch.setattr(
+        documents, "_md_row", lambda c: built.append(sum(map(len, c))) or md_row(c)
+    )
+    monkeypatch.setattr(documents, "MAX_CHARS", 1000)
+    text = "A" * 500
+
+    xlsx = tmp_path / "a.xlsx"
+    cell = f'<c t="inlineStr"><is><t>{text}</t></is></c>'
+    _one_sheet(xlsx, f"<row>{cell * 5}</row>")
+
+    ods = tmp_path / "a.ods"
+    _zip(
+        ods,
+        {
+            "content.xml": '<d xmlns:t="t" xmlns:x="x"><t:table><t:table-row>'
+            f'<t:table-cell t:number-columns-repeated="5"><x:p>{text}</x:p>'
+            "</t:table-cell></t:table-row></t:table></d>"
+        },
+    )
+    for path in (xlsx, ods):
+        doc = document_to_text(path)
+        assert doc.truncated
+        assert "text truncated" in doc.text
+    assert not [size for size in built if size > 1000]

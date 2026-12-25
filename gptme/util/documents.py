@@ -211,10 +211,16 @@ class _Out:
         self.chars = 0
         self.truncated = False
 
-    def add(self, line: str) -> bool:
+    def add_row(self, cells: list[str]) -> bool:
+        # Measured before the cells are joined: a tiny file can repeat one long
+        # text in every cell of a row.
+        size = sum(map(len, cells))
+        return self.add(_md_row(cells) if self.chars + size <= MAX_CHARS else "", size)
+
+    def add(self, line: str, size: int = 0) -> bool:
         if self.truncated:
             return False
-        if self.chars + len(line) > MAX_CHARS:
+        if self.chars + max(size, len(line)) > MAX_CHARS:
             self.truncated = True
             self.parts.append("[... text truncated]")
             return False
@@ -389,11 +395,13 @@ def read_docx(path: Path) -> list[DocxParagraph | DocxTable]:
 
     def read(r: _ZipReader) -> list[DocxParagraph | DocxTable]:
         blocks = []
-        cells = 0
+        cells = chars = 0
         for block in _docx_blocks(r):
             if isinstance(block, list):
                 cells += sum(map(len, block))
-                if cells > MAX_CELLS:
+                chars += sum(len(text) for row in block for text in row)
+                # Repeated cells take no memory until a caller joins them.
+                if cells > MAX_CELLS or chars > 10 * MAX_CHARS:
                     raise DocumentError("The tables of the document are too large.")
             blocks.append(block)
         return blocks
@@ -408,9 +416,9 @@ def _docx(r: _ZipReader) -> DocumentText:
         if isinstance(block, list):
             tables += 1
             for i, row in enumerate(block):
-                out.add(_md_row(row))
+                out.add_row(row)
                 if i == 0:
-                    out.add(_md_row(["---"] * len(row)))
+                    out.add_row(["---"] * len(row))
             out.add("")
         elif block.text.strip():
             paragraphs += 1
@@ -684,7 +692,7 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
                 out.add(f"[... stopped after {MAX_CELLS} cells]")
                 out.truncated = True
                 break
-            if any(v for v in values) and not out.add(_md_row(values)):
+            if any(v for v in values) and not out.add_row(values):
                 break
         out.add("")
         if out.truncated:
@@ -795,7 +803,7 @@ def _pptx_shapes(el: ET.Element, out: _Out) -> None:
                 out.add(text)
         elif tag == "tbl":
             for row in _ooxml_table_rows(child):
-                out.add(_md_row(row))
+                out.add_row(row)
         elif tag != "Fallback":
             _pptx_shapes(child, out)
 
@@ -900,7 +908,7 @@ def _odf(r: _ZipReader) -> DocumentText:
                         if cells > MAX_CELLS:
                             out.add(f"[... stopped after {MAX_CELLS} cells]")
                             out.truncated = True
-                        if out.truncated or not out.add(_md_row(values)):
+                        if out.truncated or not out.add_row(values):
                             return
                 out.add("")
             elif tag == "page":
