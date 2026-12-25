@@ -309,8 +309,11 @@ def test_prepare_messages_no_fold_when_supported(monkeypatch):
         "gemini/gemini-3-flash-preview",
     ],
 )
-def test_gemini_gets_one_system_message(model: str) -> None:
+def test_gemini_gets_one_system_message(
+    model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Gemini reads only the last system message, so there must be only one."""
+    monkeypatch.delenv("GPTME_FOLD_SYSTEM_MESSAGES", raising=False)
     msgs = [
         Message("system", "core instructions"),
         Message("system", "project instructions"),
