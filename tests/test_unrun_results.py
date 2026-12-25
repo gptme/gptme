@@ -44,6 +44,10 @@ def _tools():
         (f"{CALL}\n\n```stdout\n1\n```\nDone.", CALL),
         (f'{CALL}\n\n```json\n{{"a": 1}}\n```', CALL),
         (f"I look.{CALL}\nP\n{RESULT}", f"I look.{CALL}\nP"),
+        (
+            f"<think>a\n<think>b</think>\n{CALL}\n\n```stdout\n1\n```",
+            f"<think>a\n<think>b</think>\n{CALL}",
+        ),
         (f"{CALL}\nThe output is:\n```\n1\n```", CALL),
     ],
 )

@@ -67,8 +67,8 @@ _UNPARSED_BLOCKS = (
 
 
 def _in_unparsed_block(text: str, at: int) -> bool:
-    before = text[:at]
-    return any(before.count(o) > before.count(c) for o, c in _UNPARSED_BLOCKS)
+    # The last tag decides: some models open a block twice and close it once.
+    return any(text.rfind(o, 0, at) > text.rfind(c, 0, at) for o, c in _UNPARSED_BLOCKS)
 
 
 def _blocks(text: str) -> list[tuple[str, int, int | None]]:
