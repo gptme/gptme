@@ -246,7 +246,12 @@ def _address_setting(provider: str | None, error: BaseException) -> str:
 
     if not provider:
         return "the server address you set"
-    if _uses_proxy_key(provider, error) and get_config().get_env("LLM_PROXY_URL"):
+    # init() sends gptme.ai through a proxy of the user's only with that proxy's key
+    if (
+        _uses_proxy_key(provider, error)
+        and get_config().get_env("LLM_PROXY_URL")
+        and (provider != "gptme" or get_config().get_env("LLM_PROXY_API_KEY"))
+    ):
         return "LLM_PROXY_URL"
     if provider == "local":
         return "OPENAI_BASE_URL (or OPENAI_API_BASE)"

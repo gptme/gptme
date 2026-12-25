@@ -59,6 +59,8 @@ def test_a_key_that_cannot_be_sent_is_named(
         # A proxy for other providers has no say over a local server's address
         ("local/m", "http://proxy.example.com", "Fix OPENAI_BASE_URL"),
         ("openai/m", None, "Fix the server address you set and"),
+        # gptme.ai ignores a proxy that has no key of its own
+        ("gptme/m", "http://proxy.example.com", "Fix the server address you set"),
     ],
 )
 def test_an_address_without_a_scheme_names_the_setting_behind_it(
@@ -69,6 +71,7 @@ def test_an_address_without_a_scheme_names_the_setting_behind_it(
     setting: str,
 ) -> None:
     monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
     if proxy_url:
         monkeypatch.setenv("LLM_PROXY_URL", proxy_url)
 
