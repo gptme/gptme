@@ -367,8 +367,83 @@ class TestProcessImageFile:
         assert result is None
         assert len(content_parts) == 0
 
+    def test_large_photo_is_scaled_down(self, tmp_path):
+        """A photo above the limit is sent smaller, upright, and the model is told."""
+        import base64
+        import io
+
+        from PIL import Image
+
+        # Noise does not compress: about 9MB, stored sideways as phones do.
+        photo = Image.effect_noise((4000, 3000), 100).convert("RGB")
+        exif = Image.Exif()
+        exif[0x0112] = 6  # orientation: rotate 90 degrees to view
+        img_file = tmp_path / "IMG_2041.JPG"
+        photo.save(img_file, quality=95, exif=exif)
+        limit = 2 * 1024 * 1024
+        assert img_file.stat().st_size > limit
+
+        content_parts: list[dict] = []
+        result = process_image_file(str(img_file), content_parts, max_size_mb=2)
+
+        assert result is not None
+        data, media_type = result
+        assert media_type == "image/jpeg"
+        raw = base64.b64decode(data)
+        assert len(raw) <= limit
+        with Image.open(io.BytesIO(raw)) as sent:
+            assert sent.height > sent.width
+            assert f"a {sent.width}x{sent.height} JPEG" in content_parts[-1]["text"]
+        # The next request must carry the same bytes, or the provider's cache misses.
+        assert process_image_file(str(img_file), [], max_size_mb=2) == result
+
+    def test_large_transparent_png_gets_a_white_background(self, tmp_path):
+        """Transparent areas must not turn black, which hides dark text."""
+        import base64
+        import io
+
+        from PIL import Image
+
+        img_file = tmp_path / "diagram.png"
+        noise = Image.effect_noise((900, 900), 100).convert("RGBA")
+        noise.paste((0, 0, 0, 0), (0, 0, 450, 900))
+        noise.save(img_file)
+        limit_mb = 0.2
+        assert img_file.stat().st_size > limit_mb * 1024 * 1024
+
+        result = process_image_file(str(img_file), [], max_size_mb=limit_mb)
+
+        assert result is not None
+        with Image.open(io.BytesIO(base64.b64decode(result[0]))) as sent:
+            pixel = sent.getpixel((sent.width // 8, sent.height // 2))
+        assert isinstance(pixel, tuple)
+        assert min(pixel) > 240
+
+    def test_large_16_bit_scan_keeps_its_greys(self, tmp_path):
+        """16-bit greyscale must not be clipped to a blank white picture."""
+        import base64
+        import io
+
+        from PIL import Image
+
+        img_file = tmp_path / "scan.png"
+        noise = Image.effect_noise((700, 700), 60).convert("I")
+        noise.point(lambda value: value * 200).convert("I;16").save(img_file)
+        with Image.open(img_file) as scan:
+            assert scan.mode.startswith("I")
+        limit_mb = 0.2
+        assert img_file.stat().st_size > limit_mb * 1024 * 1024
+
+        result = process_image_file(str(img_file), [], max_size_mb=limit_mb)
+
+        assert result is not None
+        with Image.open(io.BytesIO(base64.b64decode(result[0]))) as sent:
+            greys = sent.convert("L").histogram()
+        assert sum(greys[:90]) > 1000
+        assert sum(greys[110:250]) > 1000
+
     def test_file_too_large(self, tmp_path):
-        """Files exceeding max_size_mb should be rejected."""
+        """A file above the limit that is no readable image should be rejected."""
         img_file = tmp_path / "huge.png"
         # Write 6MB of data (exceeds default 5MB limit)
         img_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * (6 * 1024 * 1024))

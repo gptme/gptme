@@ -557,6 +557,7 @@ class ToolUseDict(TypedDict):
     confirmation_header: NotRequired[str | None]
     # False when POST /tool/confirm would refuse action "edit" for this call.
     editable: NotRequired[bool]
+    guardrail_warning: NotRequired[str | None]
 
 
 # Event Type Definitions

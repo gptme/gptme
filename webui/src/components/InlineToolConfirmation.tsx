@@ -10,6 +10,7 @@ import {
   Settings,
   ChevronDown,
   ChevronsRight,
+  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import { type Observable, observable } from '@legendapp/state';
@@ -369,6 +370,15 @@ export function InlineToolConfirmation({
                 {pendingTool.tooluse.confirmation_header && (
                   <div className="whitespace-pre-wrap break-words text-sm text-amber-800 dark:text-amber-200">
                     {pendingTool.tooluse.confirmation_header}
+                  </div>
+                )}
+
+                {pendingTool.tooluse.guardrail_warning && (
+                  <div className="flex items-start gap-1.5 text-sm font-medium text-red-700 dark:text-red-300">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                    <span className="min-w-0 whitespace-pre-wrap break-words">
+                      Warning: {pendingTool.tooluse.guardrail_warning}
+                    </span>
                   </div>
                 )}
 

@@ -494,9 +494,6 @@ def _warn_if_prompt_was_cut(
     )
 
 
-ALLOWED_FILE_EXTS = ["jpg", "jpeg", "png", "gif", "webp"]
-
-
 def _make_response_format(output_schema):
     """Convert a Pydantic schema to OpenAI response_format.
 
@@ -3612,10 +3609,26 @@ def _get_openai_compatible_models(
 
         # OpenAI-compatible format: {"data": [...], "object": "list"}
         raw_models = data.get("data", [])
-        return [
-            _openai_compatible_model_to_modelmeta(model, provider_name)
-            for model in raw_models
-        ]
+        models = []
+        entry_error: Exception | None = None
+        for model in raw_models:
+            try:
+                models.append(
+                    _openai_compatible_model_to_modelmeta(model, provider_name)
+                )
+            except (AttributeError, KeyError, TypeError, ValueError) as e:
+                # One entry we cannot read must not hide all the other models.
+                logger.debug(
+                    f"Skipping unreadable {provider_name} model {model!r}: {e}"
+                )
+                entry_error = e
+        if entry_error:
+            skipped = len(raw_models) - len(models)
+            logger.warning(
+                f"Skipped {skipped} unreadable {provider_name} model(s), "
+                f"{len(models)} listed. Last error: {entry_error}"
+            )
+        return models
     except requests.RequestException as e:
         log_fn = logger.debug if provider_name == "local" else logger.warning
         log_fn(f"{provider_name} provider: unavailable ({_short_request_error(e)})")
@@ -3632,9 +3645,9 @@ def _openai_compatible_model_to_modelmeta(
 ) -> ModelMeta:
     """Convert OpenAI-compatible model data to ModelMeta."""
 
-    model_id = model_data.get("id", model_data.get("name", "unknown"))
+    model_id = model_data.get("id") or model_data.get("name") or "unknown"
 
-    context = model_data.get("context_length", 128_000)
+    context = model_data.get("context_length") or 128_000
 
     # Use CustomProvider for non-builtin providers, "local" for local provider
     provider: Provider
@@ -3646,11 +3659,11 @@ def _openai_compatible_model_to_modelmeta(
         provider = CustomProvider(provider_name)
 
     # Detect vision support from architecture/modality info if available
-    architecture = model_data.get("architecture", {})
-    input_modalities = architecture.get("input_modalities", [])
+    architecture = model_data.get("architecture") or {}
+    input_modalities = architecture.get("input_modalities") or []
     supports_vision = "image" in input_modalities
     if not supports_vision and not input_modalities:
-        modality = architecture.get("modality", "")
+        modality = architecture.get("modality") or ""
         input_side = modality.split("->")[0] if "->" in modality else ""
         supports_vision = "image" in input_side
 
@@ -3661,9 +3674,9 @@ def _openai_compatible_model_to_modelmeta(
         model=model_id,
         context=context,
         max_output=max_output,
-        supports_streaming=model_data.get("supports_streaming", True),
+        supports_streaming=model_data.get("supports_streaming") is not False,
         supports_vision=supports_vision,
-        supports_reasoning=model_data.get("supports_reasoning", False),
+        supports_reasoning=bool(model_data.get("supports_reasoning")),
         supports_mid_system=infer_supports_mid_system(model_id),
         price_input=0,  # pricing unknown for dynamically discovered models
         price_output=0,

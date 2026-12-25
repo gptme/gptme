@@ -3730,6 +3730,8 @@ class TestRerunEndpoint:
 
     @pytest.mark.slow
     @pytest.mark.timeout(20)
+    # Otherwise the worker may run `echo hi` before the last assert looks for it.
+    @pytest.mark.usefixtures("manual_approval")
     def test_rerun_initializes_tools_in_fresh_request_thread(
         self, server_thread: int, auth_headers: dict[str, str]
     ):

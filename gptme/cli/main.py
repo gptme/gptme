@@ -1342,7 +1342,9 @@ def main(
 
     # Split only when `-` is its own CLI argument. Splitting joined text on
     # "\n\n-" also matches Markdown list items and silently truncates turns.
-    prompts = _group_prompt_args(prompts)
+    prompts = _group_prompt_args(
+        prompts, Path(workspace) if workspace and workspace != "@log" else None
+    )
     # File paths in multiprompts are expanded at runtime by include_paths() in
     # _run_chat_loop (gptme/chat.py:194), not at parse time. Each prompt from the
     # queue goes through include_paths when popped, ensuring fresh content.
