@@ -996,6 +996,15 @@ describe('an unclosed equation before a block marker', () => {
       expect(items(div)).toEqual(['pid: $$ $PPID', 'ppid: 42']);
     });
 
+    it(`ends a nested $ equation before a non-marker continuation (${how})`, () => {
+      for (const next of ['next *b*', '-2 + *b*', '1.5 *b*', '  next *b*']) {
+        const div = parse(`- pid: $$ and $PPID\n${next}`, streaming);
+        expect(div.querySelector('equation-inline')?.textContent).toBe('$PPID');
+        expect(div.querySelector('equation-inline + br')).not.toBeNull();
+        expect(div.textContent).toBe(`pid: $$ and $PPID${next.trimStart()}`);
+      }
+    });
+
     it(`ends at the next list item after a code span in the equation (${how})`, () => {
       const div = parse('- pid: $$ (see `ps`)\n- ppid: 42', streaming);
       expect(div.querySelector('equation-block')).toBeNull();

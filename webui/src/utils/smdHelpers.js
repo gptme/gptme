@@ -64,6 +64,14 @@ export function equation_line_start(p, char, write) {
     // line after the opener can end it, so a later `+ b` line of a closed
     // equation stays math.
     if (held.slice(1).trim()) p.eq_literal = '';
+    if (p.token === EQUATION_INLINE && p.dollar_len === p.len) {
+      // A nested `$` ends at this newline, even when the next line is not a block.
+      // Replay held prefixes through the parser's normal newline handler.
+      p.eq_literal = '';
+      p.pending = '\n';
+      write(p, held.slice(1));
+      return true;
+    }
     p.text += p.pending;
     p.pending = char;
     return true;
