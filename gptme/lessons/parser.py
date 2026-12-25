@@ -160,9 +160,8 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
         ".sh": ["shell", "bash", "script"],
     }
 
-    # Extract file extension
-    ext_match = re.search(r"\*\.(?:(\w+)|\{([^{}]*)\})", glob_pattern)
-    if ext_match:
+    # Extract file extensions, more than one in '{*.py,*.sql}'
+    for ext_match in re.finditer(r"\*\.(?:(\w+)|\{([^{}]*)\})", glob_pattern):
         # Either one extension or a brace list: "*.py" / "*.{ts,tsx}"
         for name in (ext_match.group(1) or ext_match.group(2)).split(","):
             if name := name.strip():

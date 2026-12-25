@@ -893,6 +893,11 @@ Standards that apply across languages.
                 ["**/*.{rs,toml}", "*.py"],
                 {"rust", "toml", "python"},
             ),
+            (
+                "'{*.py,*.sql}'",
+                ["{*.py,*.sql}"],
+                {"python", "sql"},
+            ),
         ],
     )
     def test_parse_mdc_with_comma_separated_globs(
