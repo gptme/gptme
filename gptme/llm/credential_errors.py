@@ -12,7 +12,7 @@ from .recovery import _reason_in_body, describe_connection_failure
 if TYPE_CHECKING:
     from ..config import Config
 
-# Set by ``reply()``, which knows the provider. The SDK class does not tell:
+# Set by ``tag_provider()`` where the model is known. The SDK class does not tell:
 # most providers are reached through the OpenAI SDK.
 PROVIDER_ATTR = "_gptme_llm_provider"
 
@@ -30,17 +30,30 @@ _FIX_THERE = "Set a working key there and restart gptme."
 
 
 def _env_key_source(config: "Config", env_var: str) -> str | None:
-    """Where ``config.get_env(env_var)`` found the key, or None if it is not set."""
-    value = config.get_env(env_var)
-    if not value:
-        return None
-    # Mirror ``Config.get_env``: ``GPTME_<KEY>`` and ``<KEY>`` are both env names,
-    # and the config file is always read under the bare key.
+    """Where ``config.get_env(env_var)`` found the key, or None if it is not set.
+
+    Same layers in the same order: ``GPTME_<KEY>`` and ``<KEY>`` are both env
+    names, and the config files are always read under the bare key.
+    """
     bare = env_var.removeprefix("GPTME_")
-    for name in (f"GPTME_{bare}", bare):
-        if os.environ.get(name) == value:
-            return f"the {name} environment variable"
-    return f"{bare} in your gptme config"
+    layers = (
+        (config.env_overrides.get(bare), f"{bare} in this session's settings"),
+        (
+            os.environ.get(f"GPTME_{bare}"),
+            f"the GPTME_{bare} environment variable",
+        ),
+        (os.environ.get(bare), f"the {bare} environment variable"),
+        (
+            config.chat and config.chat.env.get(bare),
+            f"{bare} in this conversation's config",
+        ),
+        (
+            config.project and config.project.env.get(bare),
+            f"{bare} in this project's gptme.toml",
+        ),
+        (config.user.env.get(bare), f"{bare} in your gptme config"),
+    )
+    return next((source for value, source in layers if value), None)
 
 
 def _uses_proxy_key(provider: str, error: BaseException) -> bool:
@@ -74,6 +87,29 @@ def _is_sign_in(provider: str, error: BaseException) -> bool:
     )
 
 
+def _own_server_key_advice(provider: str, config: "Config") -> str | None:
+    """The same for a local, custom or plugin provider, or None for the others."""
+    from .provider_plugins import get_provider_plugin
+
+    custom = next((p for p in config.user.providers if p.name == provider), None)
+    if provider == "local":
+        env_var = "OPENAI_API_KEY"
+    elif custom:
+        if custom.api_key:
+            return (
+                f"The key is the api_key of provider {provider} in your gptme "
+                f"config. {_FIX_THERE}"
+            )
+        env_var = custom.api_key_env or custom.default_api_key_env
+    elif (plugin := get_provider_plugin(provider)) and plugin.api_key_env:
+        env_var = plugin.api_key_env
+    else:
+        return None
+    if source := _env_key_source(config, env_var):
+        return f"The key comes from {source}. {_FIX_THERE}"
+    return f"No key is set. Put the server's key in {env_var} and restart gptme."
+
+
 def _key_advice(provider: str, reason: str, error: BaseException) -> str | None:
     """Name the source of ``provider``'s API key and how to replace it."""
     from ..config import get_config
@@ -95,7 +131,7 @@ def _key_advice(provider: str, reason: str, error: BaseException) -> str | None:
         else PROVIDER_API_KEYS.get(provider)
     )
     if env_var is None:
-        return None
+        return _own_server_key_advice(provider, config)
     if source := _env_key_source(config, env_var):
         advice = f"The key comes from {source}. {_FIX_THERE}"
     elif get_stored_api_key(provider):
@@ -112,6 +148,17 @@ def _key_advice(provider: str, reason: str, error: BaseException) -> str | None:
     if docs and docs not in reason:  # OpenAI's own text already links it
         advice += f" Get one at {docs}"
     return advice
+
+
+def tag_provider(error: BaseException, model: str) -> None:
+    """Remember which provider a failed request to ``model`` went to.
+
+    Hooks and callbacks run during a request too; their errors stay untagged.
+    """
+    from . import is_provider_error
+
+    if is_provider_error(error):
+        setattr(error, PROVIDER_ATTR, model.split("/", 1)[0])
 
 
 def _status_code(error: BaseException) -> int | None:
@@ -140,7 +187,7 @@ def _describe_serialized_body(error: BaseException) -> str | None:
 
 
 def describe_rejected_credentials(error: BaseException) -> str | None:
-    """Explain a provider 401 raised by ``reply()``, or None for other errors.
+    """Explain a provider 401 (see ``tag_provider``), or None for other errors.
 
     The key itself is never printed.
     """

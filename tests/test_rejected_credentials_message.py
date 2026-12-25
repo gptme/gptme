@@ -12,9 +12,16 @@ import requests
 
 from gptme import llm
 from gptme.cli.fatal_error import _classify_fatal_error, _format_fatal_error
-from gptme.config import Config, set_config
+from gptme.config import (
+    ChatConfig,
+    Config,
+    ProjectConfig,
+    ProviderConfig,
+    set_config,
+)
 from gptme.credentials import set_stored_api_key
 from gptme.llm import PROVIDER_API_KEYS, llm_gptme, mark_llm_reply_origin
+from gptme.llm.credential_errors import _env_key_source
 from gptme.message import Message
 
 SECRET = "sk-very-secret"
@@ -115,6 +122,60 @@ def test_key_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "GROQ_API_KEY in your gptme config" in text
     assert "OPENAI_API_KEY" not in text
     assert SECRET not in text
+
+
+def test_key_from_the_project_not_the_user_config() -> None:
+    """The project's value wins, so editing the user config would not help."""
+    config = Config(project=ProjectConfig(env={"GROQ_API_KEY": SECRET}))
+    config.user.env["GROQ_API_KEY"] = "sk-good"
+    source = _env_key_source(config, "GROQ_API_KEY")
+    assert source == "GROQ_API_KEY in this project's gptme.toml"
+
+    config.chat = ChatConfig(env={"GROQ_API_KEY": SECRET})
+    source = _env_key_source(config, "GROQ_API_KEY")
+    assert source == "GROQ_API_KEY in this conversation's config"
+
+
+@pytest.mark.parametrize(
+    ("settings", "env_var", "advice"),
+    [
+        ({"api_key_env": "COMPANY_TOKEN"}, "COMPANY_TOKEN", None),
+        ({}, "MY_LLM_API_KEY", None),
+        (
+            {"api_key": SECRET},
+            None,
+            "The key is the api_key of provider my-llm in your gptme config.",
+        ),
+        ({}, None, "No key is set. Put the server's key in MY_LLM_API_KEY"),
+    ],
+)
+def test_custom_provider_key(
+    monkeypatch: pytest.MonkeyPatch,
+    settings: dict,
+    env_var: str | None,
+    advice: str | None,
+) -> None:
+    monkeypatch.delenv("MY_LLM_API_KEY", raising=False)
+    if env_var:
+        monkeypatch.setenv(env_var, SECRET)
+        advice = f"The key comes from the {env_var} environment variable."
+    config = Config()
+    config.user.providers = [
+        ProviderConfig(name="my-llm", base_url="http://llm.example/v1", **settings)
+    ]
+    set_config(config)
+    text, _ = _message(monkeypatch, "my-llm/m", _openai_401())
+    assert advice
+    assert advice in text
+    assert SECRET not in text
+
+
+def test_local_provider_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    text, _ = _message(monkeypatch, "local/m", _openai_401())
+    assert "No key is set. Put the server's key in OPENAI_API_KEY" in text
+    monkeypatch.setenv("OPENAI_API_KEY", SECRET)
+    text, _ = _message(monkeypatch, "local/m", _openai_401())
+    assert "the OPENAI_API_KEY environment variable" in text
 
 
 def test_stored_key(monkeypatch: pytest.MonkeyPatch) -> None:

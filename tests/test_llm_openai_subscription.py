@@ -364,7 +364,7 @@ def _backoff_delays(monkeypatch) -> list[float]:
     """Record stream-retry backoff delays instead of sleeping."""
     delays: list[float] = []
 
-    def _fake_backoff_wait(delay: float, generation: int | None = None) -> bool:
+    def _fake_backoff_wait(delay: float, *args) -> bool:
         delays.append(delay)
         return False
 
@@ -431,6 +431,39 @@ def test_stream_retries_idle_timeout_before_first_event(_backoff_delays):
 
     assert output == "Done."
     assert mock_post.call_count == 2
+
+
+def test_stream_retry_is_announced_and_stop_ends_it(monkeypatch):
+    """The server's Stop must not wait out the backoff and pay for a request."""
+    from gptme.llm import recovery
+
+    monkeypatch.delenv("GPTME_SUBSCRIPTION_STREAM_RETRIES", raising=False)
+    notices: list = []
+
+    def stopped() -> None:
+        if notices:
+            raise InterruptedError("stopped")
+
+    with (
+        patch("gptme.llm.llm_openai_subscription.get_auth", return_value=_make_auth()),
+        patch(
+            "gptme.llm.llm_openai_subscription._http_session.post",
+            return_value=_Non200Response(503, "unavailable"),
+        ) as mock_post,
+        recovery.recovery_notifications(notices.append, adapter_retries=True),
+        recovery.generation_gate(stopped),
+        pytest.raises(requests.HTTPError),
+    ):
+        list(
+            llm_openai_subscription.stream(
+                [Message(role="user", content="hello")], "gpt-5.6-sol"
+            )
+        )
+
+    assert mock_post.call_count == 1
+    [notice] = notices
+    assert (notice.attempt, notice.max_attempts) == (1, 4)
+    assert recovery.describe_failed_attempt(notice.error) == "Error code: 503"
 
 
 def test_stream_does_not_retry_after_first_event():

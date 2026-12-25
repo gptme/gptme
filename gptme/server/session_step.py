@@ -33,9 +33,9 @@ from ..executor import prepare_execution_environment
 from ..hooks import HookType, get_hooks, trigger_hook
 from ..hooks.confirm import ConfirmationResult
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
+from ..llm.credential_errors import describe_provider_failure, tag_provider
 from ..llm.recovery import (
     RetryNotice,
-    describe_connection_failure,
     describe_failed_attempt,
     generation_gate,
     recovery_notifications,
@@ -2527,6 +2527,7 @@ def step(
 
             except Exception as error:
                 mark_llm_reply_origin(error, output_emitted=bool(output))
+                tag_provider(error, model_meta.full)
                 raise
 
             # Flush any remaining buffered tokens before completion
@@ -2581,7 +2582,10 @@ def step(
                 raise InterruptedError("Step no longer owns generation")
 
         # The gate ends a retry backoff on Stop, before another paid request.
-        with recovery_notifications(notify_retry), generation_gate(stop_retrying):
+        with (
+            recovery_notifications(notify_retry, adapter_retries=True),
+            generation_gate(stop_retrying),
+        ):
             msg = recover_reply(
                 manager,
                 msgs,
@@ -2879,9 +2883,7 @@ def step(
             skill_outcome = "failed"
             skill_error_type = type(e).__name__
             logger.exception(f"Error during step execution: {e}")
-            error_message = (
-                describe_connection_failure(e) or str(e) or "Generation failed"
-            )
+            error_message = describe_provider_failure(e) or "Generation failed"
             session.last_error = error_message
             try:
                 # Same stale manager as the reply commit: serialize with

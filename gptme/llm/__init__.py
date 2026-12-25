@@ -510,7 +510,7 @@ def reply(
         )
     )
 
-    from .credential_errors import PROVIDER_ATTR
+    from .credential_errors import tag_provider
     from .recovery import check_generation_gate, recover_generation
 
     # Hooks can be slow: let the caller abort (e.g. on Stop) before any request.
@@ -553,9 +553,7 @@ def reply(
                 )
             )
         except Exception as e:
-            # Hooks and callbacks also run in there; their errors are not ours.
-            if is_provider_error(e):
-                setattr(e, PROVIDER_ATTR, model.split("/", 1)[0])
+            tag_provider(e, model)
             raise
 
 

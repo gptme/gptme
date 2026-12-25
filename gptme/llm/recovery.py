@@ -167,6 +167,7 @@ _empty_reply_ends_turn: ContextVar[bool] = ContextVar(
 _notification: ContextVar[Callable[[RetryNotice], None] | None] = ContextVar(
     "llm_recovery_notification", default=None
 )
+_adapter_retries: ContextVar[bool] = ContextVar("llm_adapter_retries", default=False)
 _generation_gate: ContextVar[Callable[[], None] | None] = ContextVar(
     "llm_generation_gate", default=None
 )
@@ -339,17 +340,26 @@ def reserve_recovery_request() -> None:
 
 
 @contextmanager
-def recovery_notifications(callback: Callable[[RetryNotice], None]) -> Iterator[None]:
+def recovery_notifications(
+    callback: Callable[[RetryNotice], None], *, adapter_retries: bool = False
+) -> Iterator[None]:
     """Bind an attempt-reset consumer for this context (TUI/server/ACP).
 
     Called before waiting/replaying, including nonstreaming retries. Callback
     exceptions propagate, never retry. The binding is restored on every exit.
     A default stderr warning still announces discarding partial output.
+
+    ``adapter_retries`` also reports the adapters' own retry loops. Those run
+    for requests outside ``recover_generation``, so only a caller that sends its
+    main request that way (the server) wants it: elsewhere they belong to a hook
+    or tool, and would look like a failure of the reply.
     """
     token = _notification.set(callback)
+    adapter_token = _adapter_retries.set(adapter_retries)
     try:
         yield
     finally:
+        _adapter_retries.reset(adapter_token)
         _notification.reset(token)
 
 
@@ -360,7 +370,7 @@ def notify_retry(
 
     Adapter loops only retry before any output, so nothing is discarded.
     """
-    if callback := _notification.get():
+    if _adapter_retries.get() and (callback := _notification.get()):
         callback(RetryNotice(attempt, max_attempts, error, delay, False))
 
 
@@ -568,6 +578,9 @@ def describe_failed_attempt(error: BaseException) -> str | None:
     if reason := describe_connection_failure(error):
         return reason
     status = getattr(error, "status_code", None)
+    if status is None:  # requests, e.g. openai-subscription
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        return f"Error code: {status}" if status else None
     reason = _reason_in_body(getattr(error, "body", None))
     return f"Error code: {status} - {reason}" if status and reason else None
 
