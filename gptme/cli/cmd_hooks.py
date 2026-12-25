@@ -1,13 +1,15 @@
-"""CLI commands for Claude Code hook installation and execution.
+"""CLI commands for Claude Code and Codex hook installation and execution.
 
 Provides `gptme-util hooks` subcommands for integrating gptme's lesson system
-with Claude Code via hooks.
+with Claude Code and Codex via hooks. Codex sends the same event JSON and reads
+the same answer, so both run the same command.
 
 Subcommands:
-- ``install``: Register gptme lesson hooks in a Claude Code settings.json
+- ``install``: Register gptme lesson hooks in a Claude Code settings.json, or
+  in Codex's hooks.json with ``--codex``
 - ``run``: Execute lesson matching for a CC hook event (called by CC itself)
 - ``status``: Show current hook installation state
-- ``uninstall``: Remove gptme hooks from a Claude Code settings.json
+- ``uninstall``: Remove gptme hooks from the same files
 """
 
 from __future__ import annotations
@@ -75,10 +77,32 @@ _MAX_PRETOOLUSE = 3
 # Minimum seconds between PreToolUse lesson matches (throttle)
 _PRETOOLUSE_COOLDOWN = 15
 
+_CODEX_APPROVAL_HINT = (
+    "Next: start codex, enter /hooks, and approve the two hooks.\n"
+    "Codex does not run a hook you have not approved."
+)
+
 
 @click.group()
 def hooks() -> None:
-    """Integrate gptme lessons with Claude Code via hooks."""
+    """Integrate gptme lessons with Claude Code and Codex via hooks."""
+
+
+def _codex_hooks_path() -> Path:
+    """The user's Codex hooks file, in ``$CODEX_HOME`` or ``~/.codex``."""
+    codex_home = os.environ.get("CODEX_HOME")
+    return (Path(codex_home) if codex_home else Path.home() / ".codex") / "hooks.json"
+
+
+def _hooks_file(workspace: Path, global_install: bool, codex: bool) -> Path:
+    """The file that ``install`` and ``uninstall`` edit."""
+    if codex:
+        if global_install:
+            raise click.UsageError(
+                "--global is for Claude Code and --codex for Codex: run one at a time."
+            )
+        return _codex_hooks_path()
+    return _resolve_hooks_settings_path(workspace, global_install)
 
 
 @hooks.command("install")
@@ -97,25 +121,34 @@ def hooks() -> None:
     help="Install into ~/.claude/settings.json instead of workspace settings.",
 )
 @click.option(
+    "--codex",
+    is_flag=True,
+    default=False,
+    help="Install for Codex instead, into ~/.codex/hooks.json ($CODEX_HOME). "
+    "This applies to all your Codex sessions.",
+)
+@click.option(
     "--force",
     is_flag=True,
     default=False,
     help="Overwrite existing gptme hook entries if already present.",
 )
-def install(workspace: Path, global_install: bool, force: bool) -> None:
-    """Register gptme lesson injection hooks in a Claude Code settings.json.
+def install(workspace: Path, global_install: bool, codex: bool, force: bool) -> None:
+    """Register gptme lesson injection hooks for Claude Code or Codex.
 
     By default installs into WORKSPACE/.claude/settings.json.
-    Use --global to install into ~/.claude/settings.json instead.
+    Use --global to install into ~/.claude/settings.json instead,
+    or --codex to install into ~/.codex/hooks.json.
 
-    After installation, Claude Code will automatically inject relevant gptme
+    After installation, the agent will automatically inject relevant gptme
     lessons and keyworded memories as additionalContext when the prompt or tool
     inputs match their keywords. This is the only hook you need for both: no
     separate ``memory match`` hook is required.
     """
     workspace = workspace.resolve()
 
-    if not global_install and not (workspace / "gptme.toml").exists():
+    user_level = global_install or codex
+    if not user_level and not (workspace / "gptme.toml").exists():
         if not force:
             click.echo(
                 f"⚠  No gptme.toml found in {workspace}. "
@@ -127,8 +160,7 @@ def install(workspace: Path, global_install: bool, force: bool) -> None:
             )
             sys.exit(1)
 
-    settings_path = _resolve_hooks_settings_path(workspace, global_install)
-
+    settings_path = _hooks_file(workspace, global_install, codex)
     settings_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Load existing settings
@@ -151,6 +183,8 @@ def install(workspace: Path, global_install: bool, force: bool) -> None:
             f"ℹ  gptme lesson hooks already present in {settings_path}.\n"
             "   Use --force to overwrite."
         )
+        if codex:
+            click.echo(_CODEX_APPROVAL_HINT)
         return
 
     # Build hook entries
@@ -190,6 +224,9 @@ def install(workspace: Path, global_install: bool, force: bool) -> None:
         "Lessons will be injected as additionalContext when your prompt or tool\n"
         "inputs match lesson keywords from your gptme workspace."
     )
+    if codex:
+        click.echo()
+        click.echo(_CODEX_APPROVAL_HINT)
 
 
 @hooks.command("uninstall")
@@ -206,11 +243,15 @@ def install(workspace: Path, global_install: bool, force: bool) -> None:
     default=False,
     help="Remove from ~/.claude/settings.json.",
 )
-def uninstall(workspace: Path, global_install: bool) -> None:
-    """Remove gptme lesson injection hooks from a Claude Code settings.json."""
-    workspace = workspace.resolve()
-
-    settings_path = _resolve_hooks_settings_path(workspace, global_install)
+@click.option(
+    "--codex",
+    is_flag=True,
+    default=False,
+    help="Remove from ~/.codex/hooks.json ($CODEX_HOME).",
+)
+def uninstall(workspace: Path, global_install: bool, codex: bool) -> None:
+    """Remove gptme lesson injection hooks for Claude Code or Codex."""
+    settings_path = _hooks_file(workspace.resolve(), global_install, codex)
 
     if not settings_path.exists():
         click.echo(f"ℹ  No settings file found at {settings_path}.")
@@ -260,17 +301,18 @@ def status(workspace: Path) -> None:
     else:
         click.echo("[global] disabled (CLAUDE_CONFIG_DIR is invalid)")
         click.echo()
+    paths_to_check.append(("codex", _codex_hooks_path()))
 
     for scope, settings_path in paths_to_check:
         click.echo(f"[{scope}] {settings_path}")
         hooks_cfg: dict = {}
         if not settings_path.exists():
-            click.echo("  ⚪ settings.json not found")
+            click.echo(f"  ⚪ {settings_path.name} not found")
         else:
             try:
                 hooks_cfg = _load_settings(settings_path).get("hooks", {})
             except ValueError as e:
-                click.echo(f"  ❌ settings.json unusable: {e}")
+                click.echo(f"  ❌ {settings_path.name} unusable: {e}")
 
         for event in (_USERPROMPTSUBMIT, _PRETOOLUSE):
             installed = _is_hook_installed(hooks_cfg, event)
@@ -462,11 +504,11 @@ def run(workspace: Path | None = None) -> None:
 
 
 def _load_settings(path: Path) -> dict:
-    """Load a Claude Code settings.json, checking the parts gptme edits.
+    """Load a Claude Code settings.json or Codex hooks.json, checking the parts gptme edits.
 
     Raises ValueError (with a user-presentable message) if the file is not
     UTF-8 JSON, is not an object, or the UserPromptSubmit/PreToolUse hook
-    entries do not have the shape Claude Code writes.
+    entries do not have the shape both programs use.
     """
     try:
         settings = json.loads(path.read_text(encoding="utf-8"))

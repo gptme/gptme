@@ -96,7 +96,7 @@ _LAZY_HELP: dict[str, str] = {
     "dataset": "Build fine-tuning datasets from gptme session trajectories.",
     "explain": "Explain a gptme concept, offline.",
     "guard": "Pre-execution command guards.",
-    "hooks": "Integrate gptme lessons with Claude Code via hooks.",
+    "hooks": "Integrate gptme lessons with Claude Code and Codex via hooks.",
     "mcp": "Commands for managing MCP servers.",
     "memory": "Cross-harness memory store: CC-compatible entries, layered roots.",
     "resume": "Rehydrate a <<RESUMED SESSION>> prompt from a prior session trajectory.",

@@ -55,8 +55,8 @@ def _entries_as_lessons(entries: dict[Path, MemoryEntry]) -> list[Lesson]:
             title=entry.index_title,
             description=entry.description,
             category="memory",
-            # Description-only rules must still deliver their text.
-            body=entry.body.strip() or entry.description,
+            # The rule itself is often the description, the body only the detail.
+            body=entry.text,
         )
         for path, entry in entries.items()
     ]
@@ -365,7 +365,16 @@ def render_matches(matches: list[MemoryMatch], *, body_chars: int = 1200) -> str
         entry = hit.entry
         lines.append(f"### {entry.index_title}")
         lines.append(f"Source: {entry.path} (scope: {entry.scope})")
-        body = entry.body.strip() or entry.description
+        # A lesson's description says when it applies; its body is the rule.
+        is_lesson = entry.scope == LESSON_SCOPE and entry.body.strip()
+        body = entry.body.strip() if is_lesson else entry.text
+        if (
+            not is_lesson
+            and len(body) > body_chars
+            and not entry.description_in(body[: max(body_chars - 3, 0)])
+        ):
+            # The body repeats the description only past the cut: say it first.
+            body = f"{entry.description.strip()}\n\n{entry.body.strip()}"
         if len(body) > body_chars:
             # Python 3 str is indexed by Unicode code point, so this cannot
             # split a UTF-8 sequence. json.dumps of the result stays valid.
