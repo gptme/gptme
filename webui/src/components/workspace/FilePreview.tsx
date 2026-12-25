@@ -108,6 +108,8 @@ export function FilePreview({
   const [textBytes, setTextBytes] = useState(FIRST_TEXT_BYTES);
   // Which file is on screen, and how much of it was asked for.
   const [shown, setShown] = useState<{ path: string; bytes: number } | null>(null);
+  const shownPathRef = useRef<string | null>(null);
+  shownPathRef.current = shown?.path ?? null;
   const activeControllerRef = useRef<AbortController | null>(null);
 
   const { previewFile, downloadFile } = useWorkspaceApi(serverId);
@@ -139,6 +141,8 @@ export function FilePreview({
       setShown({ path: file.path, bytes: textBytes });
     } catch (err) {
       if (controller.signal.aborted) return;
+      // Keep the existing preview on screen if a background refresh fails.
+      if (shownPathRef.current === file.path) return;
       setError(err instanceof Error ? err.message : 'Failed to load preview');
     } finally {
       if (!controller.signal.aborted) {

@@ -563,8 +563,11 @@ def download_zip(conversation_id: str):
                     except FileNotFoundError:
                         continue
                     st = os.fstat(fobj.fileno())
-                    # The file's own date (ZIP cannot hold one before 1980).
-                    stamp = max(time.localtime(st.st_mtime)[:6], (1980, 1, 1, 0, 0, 0))
+                    # The file's own date (ZIP DOS timestamps span 1980..2107).
+                    stamp = min(
+                        max(time.localtime(st.st_mtime)[:6], (1980, 1, 1, 0, 0, 0)),
+                        (2107, 12, 31, 23, 59, 58),
+                    )
                     info = zipfile.ZipInfo(fp.relative_to(folder).as_posix(), stamp)
                     info.compress_type = zipfile.ZIP_DEFLATED
                     with fobj, zf.open(info, "w", force_zip64=True) as out:
