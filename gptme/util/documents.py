@@ -769,6 +769,7 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
             if _local(row.tag) != "row":
                 continue
             values: list[str] = []
+            following = 0
             for c in row:
                 if _local(c.tag) != "c":
                     continue
@@ -776,10 +777,14 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
                 if cells > MAX_CELLS:
                     break
                 value = _cell_value(c, shared, date_styles, date1904, formulas=formulas)
+                # A cell without a reference follows the one before it.
                 col = _column_index(c.get("r", ""))
-                if col is not None and not value:
+                if col is None:
+                    col = following
+                following = col + 1
+                if not value:
                     continue  # padding for an empty cell costs and shows nothing
-                while col is not None and len(values) < col:
+                while len(values) < col:
                     values.append("")
                 values.append(value)
             if cells > MAX_CELLS:

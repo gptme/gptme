@@ -582,6 +582,7 @@ def test_scan_reaches_a_model_that_can_see_as_pictures(tmp_path, monkeypatch, vi
         lambda: SimpleNamespace(supports_vision=vision),
     )
     monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
     path = _scan(tmp_path / "scan.pdf")
     msg = include_paths(Message("user", f"what is the total in @{path}"))
     assert msg.files == ([path] if vision else [])
@@ -903,6 +904,12 @@ def test_empty_cells_at_the_last_column_are_not_padded(tmp_path, monkeypatch):
     doc = document_to_text(_one_sheet(tmp_path / "wide.xlsx", rows))
     assert "kept" in doc.text
     assert len(comparisons) < 10
+
+
+def test_a_cell_without_a_reference_follows_the_empty_ones_before_it(tmp_path):
+    rows = '<row><c r="A1"/><c r="B1"/><c t="inlineStr"><is><t>five</t></is></c></row>'
+    doc = document_to_text(_one_sheet(tmp_path / "plain.xlsx", rows))
+    assert "|  |  | five |" in doc.text
 
 
 def test_convert_scanned_pdf_without_pdftotext_does_not_claim_to_try_it(
