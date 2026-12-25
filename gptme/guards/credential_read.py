@@ -164,9 +164,14 @@ READER_SETTING_REASON = (
     "Leave them unset."
 )
 _SETTING_NAMES = r"(?:POSIXLY_CORRECT|RIPGREP_CONFIG_PATH|GLOBIGNORE)"
-# An assignment anywhere in a word: a leading `VAR=x`, the argument of
-# export/declare/env/command/builtin, or text inside an `eval` string.
-_READER_ASSIGN_RE = re.compile(rf"(?:^|[\s;&|(){{}}`]){_SETTING_NAMES}=")
+# A word that is the assignment: a leading `VAR=x`, or the argument of
+# export/declare/env/command/builtin. Prose that merely contains `VAR=x` (a
+# commit message, a grep pattern) is not one.
+_READER_ASSIGN_RE = re.compile(rf"^{_SETTING_NAMES}=")
+# Inside an `eval` string the assignment can sit anywhere.
+_READER_EVAL_ASSIGN_RE = re.compile(rf"(?:^|[\s;&|(){{}}`]){_SETTING_NAMES}=")
+# Builtins that assign a named variable without an `=` word.
+_ASSIGNING_BUILTINS = {"printf", "read", "getopts", "mapfile", "readarray"}
 _READER_BARE_RE = re.compile(rf"^{_SETTING_NAMES}$")
 _SETTING_BUILTINS = {"export", "declare", "typeset", "readonly", "local"}
 # Words a builtin can sit behind without ceasing to run in the current shell.
@@ -186,7 +191,11 @@ def _sets_reader_env(words: tuple[Word, ...]) -> bool:
     (``then export X=1``) run in the current shell too, so the match does not
     depend on the head.
     """
-    if any(_READER_ASSIGN_RE.search(w.value) for w in words):
+    if any(
+        w.fragments[0].kind == "unquoted" and _READER_ASSIGN_RE.match(w.value)
+        for w in words
+        if w.fragments
+    ):
         return True
     i = 0
     while i < len(words) and (
@@ -198,6 +207,11 @@ def _sets_reader_env(words: tuple[Word, ...]) -> bool:
     head = _basename(words[i])
     rest = words[i + 1 :]
     if head in _SETTING_BUILTINS:
+        return any(
+            _READER_BARE_RE.match(w.value) or _READER_ASSIGN_RE.match(w.value)
+            for w in rest
+        )
+    if head in _ASSIGNING_BUILTINS:
         return any(_READER_BARE_RE.match(w.value) for w in rest)
     if head == "shopt":
         return any(w.value == "dotglob" for w in rest) and not any(

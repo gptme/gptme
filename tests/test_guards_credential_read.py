@@ -411,6 +411,8 @@ def test_reader_environment_set_in_prior_segment_is_refused(
         "eval shopt -s dotglob",
         "GLOBIGNORE=x; cat *",
         "export GLOBIGNORE=x",
+        "printf -v GLOBIGNORE x",
+        "read POSIXLY_CORRECT",
     ],
 )
 def test_setting_reader_environment_for_later_calls_is_refused(command: str) -> None:
@@ -427,6 +429,9 @@ def test_setting_reader_environment_for_later_calls_is_refused(command: str) -> 
         "export PATH=$PATH:/x",
         "shopt -u dotglob",
         "unset GLOBIGNORE",
+        # Prose that only mentions an assignment changes no shell state.
+        'git commit -m "fix: refuse GLOBIGNORE=x exports"',
+        "grep -rn 'POSIXLY_CORRECT=' src",
     ],
 )
 def test_reading_or_clearing_reader_environment_is_not_a_setting(

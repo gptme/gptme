@@ -414,3 +414,8 @@ def test_pipe_in_quoted_message_text_is_allowed(command: str) -> None:
 def test_real_pipe_beside_a_heredoc_message_is_still_refused() -> None:
     command = "pytest -q | tail -3; git commit -F - <<'EOF'\nfeat: x\nEOF"
     assert guard.evaluate(command) == guard.MASKED_REASON
+
+
+def test_data_option_quote_cannot_hide_a_real_pipe() -> None:
+    command = 'echo " -m \'"; (pytest | tail) && git push; echo "\'"'
+    assert guard.evaluate(command) == guard.UNSUPPORTED_REASON

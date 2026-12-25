@@ -93,9 +93,28 @@ _QUOTED_HEREDOC_RE = re.compile(
 # Message text handed to a data-only option: a `|` there is data. Quoted text
 # elsewhere (`bash -c '...'`, `eval "..."`) stays visible as a possible pipe.
 _DATA_OPTION_TEXT_RE = re.compile(
-    r"(?<=[ \t])(?:-m|--message|--body|-b|--title|-t|--notes|-n)(?:=|[ \t]+)"
+    r"(?<=[ \t])(?:-m|--message|--body|-b|--title|-t|--notes)(?:=|[ \t]+)"
     r"(?:'[^']*'|\"[^\"$`\\]*\")"
 )
+
+
+def _quote_state_at(text: str) -> list[str]:
+    """For each index, the quote ('', "'" or '"') that is open before it."""
+    states: list[str] = []
+    quote = ""
+    escaped = False
+    for ch in text:
+        states.append(quote)
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+    return states
 
 
 def _has_pipe(command: str) -> bool:
@@ -105,7 +124,12 @@ def _has_pipe(command: str) -> bool:
     pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard.
     """
     text = _QUOTED_HEREDOC_RE.sub("", command)
-    text = _DATA_OPTION_TEXT_RE.sub("", text)
+    # Strip a span only where it starts outside any quote: inside one it could
+    # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
+    quote_at = _quote_state_at(text)
+    text = _DATA_OPTION_TEXT_RE.sub(
+        lambda m: m.group(0) if quote_at[m.start()] else "", text
+    )
     return re.search(r"(?<!\|)\|(?!\|)", text) is not None
 
 
