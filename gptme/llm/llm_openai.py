@@ -3739,8 +3739,11 @@ def _prepare_messages_for_api(
     # For models/servers that only accept system messages at the leading position
     # (e.g. Qwen3.5 on vLLM), fold non-leading system messages into user messages.
     # Triggered by ModelMeta.supports_mid_system=False or GPTME_FOLD_SYSTEM_MESSAGES=1.
+    # Gemini accepts several system messages but only reads the last one, without
+    # an error: the model never saw gptme's instructions.
     elif (
-        not model_meta.supports_mid_system
+        model_meta.provider == "gemini"
+        or not model_meta.supports_mid_system
         or os.environ.get("GPTME_FOLD_SYSTEM_MESSAGES") == "1"
     ):
         messages = list(_fold_mid_system(messages))
