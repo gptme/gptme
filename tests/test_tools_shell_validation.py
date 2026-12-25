@@ -1822,9 +1822,10 @@ class TestSensitiveArgs:
         "cmd",
         ["grep 'api.key' config.py", "grep -rn '\\.env' src", "grep id_rsa notes.txt"],
     )
-    def test_search_pattern_allowlisted_with_cwd(self, cmd: str):
+    def test_search_pattern_allowlisted_with_cwd(self, cmd: str, tmp_path: Path):
         """Production passes the workspace as cwd; patterns must still pass."""
-        assert is_allowlisted(cmd, cwd=Path("/tmp/ws"))
+        (tmp_path / "src").mkdir()
+        assert is_allowlisted(cmd, cwd=tmp_path)
 
     def test_unquoted_glob_search_pattern_still_checked(self):
         assert not is_allowlisted("grep KEY .en* src")
