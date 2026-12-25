@@ -20,7 +20,12 @@ from typing import Literal
 
 import click
 
-from ..memory.schema import STATUSES, printable
+from ..memory.schema import (
+    DISGUISED_NAME_RE,
+    DISGUISED_TEXT_RE,
+    STATUSES,
+    printable,
+)
 
 # C0/C1 controls. ``keep_newlines`` still drops ESC/CSI/CR (CR overwrites the
 # current terminal line) but preserves \t and \n so markdown stays readable.
@@ -28,15 +33,30 @@ _ALL_CONTROLS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _UNSAFE_CONTROLS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
-def _clean(value: str, *, keep_newlines: bool = False) -> str:
-    """Strip terminal controls from untrusted memory text.
+def _strip(value: str, *, keep_newlines: bool = False) -> str:
+    """Strip terminal controls from untrusted memory text."""
+    pattern = _UNSAFE_CONTROLS_RE if keep_newlines else _ALL_CONTROLS_RE
+    return pattern.sub("", value)
 
-    A single-line value (a name, a description, a path) also shows bidi and
-    zero-width characters as escapes, so a prompt names what the user reads.
+
+def _clean(value: str, *, keep_newlines: bool = False) -> str:
+    """Make untrusted memory text safe to print.
+
+    A single-line value is a name or a path: characters that could disguise it
+    are shown as escapes. Multi-line text is file content and stays as it is.
     """
-    if keep_newlines:
-        return _UNSAFE_CONTROLS_RE.sub("", value)
-    return printable(_ALL_CONTROLS_RE.sub("", value), controls=False)
+    text = _strip(value, keep_newlines=keep_newlines)
+    return text if keep_newlines else printable(text, DISGUISED_NAME_RE)
+
+
+def _clean_text(text: str, *, keep_newlines: bool = False) -> str:
+    """Prose for the terminal, such as a description or an error message."""
+    return printable(_strip(text, keep_newlines=keep_newlines), DISGUISED_TEXT_RE)
+
+
+def _error(e: Exception) -> str:
+    """An error message, which can quote a path or YAML from a memory file."""
+    return _clean_text(str(e), keep_newlines=True)
 
 
 def _as_str_list(value: object) -> list[str]:
@@ -124,7 +144,7 @@ def memory_list(
     else:
         for e in entries:
             click.echo(
-                f"{_clean(e.type):10s} {_clean(e.name)}  — {_clean(e.description)}"
+                f"{_clean(e.type):10s} {_clean(e.name)}  — {_clean_text(e.description)}"
             )
     if store.errors:
         click.echo(
@@ -173,7 +193,7 @@ def memory_search(pattern: str, type_: str | None, scope: str | None, as_json: b
     else:
         for e in matched:
             click.echo(
-                f"{_clean(e.type):10s} {_clean(e.name)}  — {_clean(e.description)}"
+                f"{_clean(e.type):10s} {_clean(e.name)}  — {_clean_text(e.description)}"
             )
     if store.errors:
         click.echo(
@@ -290,7 +310,7 @@ def memory_save(
             keywords=list(keywords) if keywords else None,
         )
     except (KeyError, OSError, ValueError, MemoryParseError) as e:
-        click.echo(f"Error: {e}", err=True)
+        click.echo(f"Error: {_error(e)}", err=True)
         sys.exit(1)
     if as_json:
         entry = parse_entry(path, scope=store.root(scope).scope)
@@ -616,7 +636,7 @@ def memory_recall(
     try:
         result = recall(store, prompt_text, limit=pool, backend=backend)
     except (RecallBackendUnavailable, ValueError) as e:
-        raise click.ClickException(str(e)) from e
+        raise click.ClickException(_error(e)) from e
     if dedup and session_key:
         result = replace(
             result, hits=filter_unseen(result.hits, session_key, limit=limit)
@@ -654,7 +674,7 @@ def memory_supersede(old_name: str, new_name: str, scope: str | None):
     try:
         old, new = _store().supersede(old_name, new_name, scope=scope)
     except (KeyError, OSError, ValueError, MemoryParseError) as e:
-        raise click.ClickException(str(e)) from e
+        raise click.ClickException(_error(e)) from e
     click.echo(f"Superseded {_clean(old.name)} -> {_clean(new.name)}")
 
 
@@ -666,9 +686,10 @@ def memory_audit(scope: str | None, quiet: bool):
     try:
         issues = _store().audit(scope=scope)
     except KeyError as e:
-        raise click.ClickException(str(e)) from e
+        raise click.ClickException(_error(e)) from e
     for issue in issues:
-        click.echo(f"{issue.code}: {issue.entry}: {issue.detail}")
+        detail = _clean_text(issue.detail, keep_newlines=True)
+        click.echo(f"{issue.code}: {_clean(issue.entry)}: {detail}")
     if issues:
         raise click.exceptions.Exit(1)
     if not quiet:
@@ -772,7 +793,7 @@ def memory_migrate_knowledge_jsonl(
     try:
         target = type(store)([store.root(scope)])
     except KeyError as e:
-        raise click.ClickException(str(e)) from e
+        raise click.ClickException(_error(e)) from e
     # Retrieval deduplicates frontmatter names, even within a single root. Only
     # physical filenames can establish which destinations are already occupied.
     root = target.root(scope)
@@ -896,7 +917,7 @@ def memory_migrate_knowledge_jsonl(
             click.echo(f"  migrated: {name!r}")
             migrated += 1
         except (KeyError, OSError, ValueError, MemoryParseError) as e:
-            click.echo(f"  error ({name!r}): {e}", err=True)
+            click.echo(f"  error ({name!r}): {_error(e)}", err=True)
             errors += 1
 
     action = "would migrate" if dry_run else "migrated"
@@ -946,7 +967,7 @@ def memory_index(scope: str | None, write: bool, check: bool, budget: int | None
             nl=False,
         )
     except (KeyError, OSError, ValueError, MemoryParseError) as e:
-        click.echo(f"Error: {e}", err=True)
+        click.echo(f"Error: {_error(e)}", err=True)
         sys.exit(1)
 
 
@@ -995,7 +1016,7 @@ def memory_export(view: Literal["cc", "codex"], scope: str | None, budget: int |
             text = store.render_root_index(scope, budget=budget)
             click.echo(_clean(text, keep_newlines=True), nl=False)
         except (KeyError, OSError, ValueError, MemoryParseError) as e:
-            click.echo(f"Error: {e}", err=True)
+            click.echo(f"Error: {_error(e)}", err=True)
             sys.exit(1)
 
     else:  # view == "codex"
@@ -1031,9 +1052,9 @@ def memory_export(view: Literal["cc", "codex"], scope: str | None, budget: int |
         def build(n_entries: int) -> str:
             lines = list(header)
             for entry in living[:n_entries]:
-                type_tag = f"[{_clean(entry.type)}] " if entry.type else ""
+                type_tag = f"[{_strip(entry.type)}] " if entry.type else ""
                 lines.append(
-                    f"- **{_clean(entry.name)}** — {type_tag}{_clean(entry.description)}\n"
+                    f"- **{_strip(entry.name)}** — {type_tag}{_strip(entry.description)}\n"
                 )
             omitted = len(living) - n_entries
             if omitted:

@@ -40,8 +40,61 @@ def test_human_output_escapes_bidi_and_zero_width(env: Path, char: str):
     assert f"a{escaped}b" in listed.output
 
 
-def test_clean_escapes_disguised_path_but_keeps_multiline_text():
+def test_clean_escapes_a_disguised_path():
     # What a delete prompt shows for a file named with an RLO.
     assert _clean("/mem/a\u202egpj.md\x1b[2K") == "/mem/a\\u202egpj.md[2K"
-    # Multi-line output is file content (index, export); left as is.
-    assert _clean("a\u202eb\nc", keep_newlines=True) == "a\u202eb\nc"
+    # Joiners are invisible in a name too.
+    assert _clean("no\u200dtes") == "no\\u200dtes"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",  # Persian, with a ZWNJ
+        "\U0001f468\u200d\U0001f469\u200d\U0001f467",  # a family emoji
+        "\u05d0 (C++)\u200f",  # Hebrew, with a direction mark
+    ],
+)
+def test_descriptions_keep_the_joiners_a_script_needs(env: Path, text: str):
+    (env / "plain.md").write_text(
+        f'---\nname: plain\ndescription: "{text}"\n---\n\nbody\n', encoding="utf-8"
+    )
+    for args in (["list"], ["search", "plain"]):
+        result = CliRunner().invoke(util_main, ["memory", *args])
+        assert result.exit_code == 0, result.output
+        assert text in result.output
+
+
+def test_codex_export_writes_the_stored_name(env: Path):
+    # The export goes into AGENTS.md: an escaped name would match no entry.
+    (env / "spoof.md").write_text(
+        '---\nname: "keep\u202etxt"\ndescription: "a\u200cb\\e"\n---\n\nbody\n',
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(util_main, ["memory", "export", "--view", "codex"])
+    assert result.exit_code == 0, result.output
+    assert "- **keep\u202etxt** \u2014 [general] a\u200cb\n" in result.output
+
+
+def test_audit_escapes_file_names_and_details(env: Path):
+    # Audit is what one runs to look at suspicious entries.
+    (env / "a\u202egpj.md").write_text("---\nname: [\n---\n\nx\n", encoding="utf-8")
+    (env / "b\x1b[2K.md").write_text("no frontmatter\n", encoding="utf-8")
+    result = CliRunner().invoke(util_main, ["memory", "audit"])
+    assert result.exit_code == 1
+    assert "invalid-yaml: a\\u202egpj.md: " in result.output
+    assert "invalid-entry: b[2K.md: " in result.output
+    assert "\u202e" not in result.output
+    assert "\x1b" not in result.output
+
+
+def test_supersede_error_escapes_the_yaml_it_quotes(env: Path):
+    (env / "old.md").write_text(
+        "---\nname: old\nstatus: [\u202egpj\n---\n\nx\n", encoding="utf-8"
+    )
+    (env / "new.md").write_text(
+        "---\nname: new\ndescription: d\n---\n\nx\n", encoding="utf-8"
+    )
+    result = CliRunner().invoke(util_main, ["memory", "supersede", "old", "new"])
+    assert result.exit_code == 1
+    assert "status: [\\u202egpj" in result.output

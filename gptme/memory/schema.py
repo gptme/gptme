@@ -40,18 +40,17 @@ class MemoryFrontmatterError(MemoryParseError):
 
 # Zero-width and bidi characters can reorder or hide part of displayed text:
 # a file name with U+202E reads backwards in a confirmation prompt.
-_DISGUISING = "\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff"
-_UNSAFE_DISPLAY_RE = re.compile(f"[\x00-\x1f\x7f-\x9f{_DISGUISING}]")
-_DISGUISING_RE = re.compile(f"[{_DISGUISING}]")
+_REORDERING = "\u200b\u2028-\u202e\u2060-\u2069\ufeff"
+# Joiners and direction marks. Persian, Hindi and emoji need them in prose, but
+# in a name they only make two different names look the same.
+_JOINING = "\u200c-\u200f"
+_UNSAFE_DISPLAY_RE = re.compile(f"[\x00-\x1f\x7f-\x9f{_REORDERING}{_JOINING}]")
+DISGUISED_NAME_RE = re.compile(f"[{_REORDERING}{_JOINING}]")
+DISGUISED_TEXT_RE = re.compile(f"[{_REORDERING}]")
 
 
-def printable(text: str, *, controls: bool = True) -> str:
-    """Show characters that could disguise displayed text as visible escapes.
-
-    ``controls=False`` leaves C0/C1 controls alone, for callers that strip
-    them first.
-    """
-    pattern = _UNSAFE_DISPLAY_RE if controls else _DISGUISING_RE
+def printable(text: str, pattern: re.Pattern[str] = _UNSAFE_DISPLAY_RE) -> str:
+    """Show characters that could disguise displayed text as visible escapes."""
     return pattern.sub(
         lambda m: m.group().encode("unicode_escape").decode("ascii"), text
     )
