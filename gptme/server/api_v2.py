@@ -5812,6 +5812,7 @@ def api_subscription_connect_status(task_id: str):
         200: SubscriptionConnectStatusResponse,
         404: ErrorResponse,
         409: ErrorResponse,
+        503: ErrorResponse,
     },
     tags=["user"],
 )

@@ -62,7 +62,9 @@ def flow(request, client, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(
         llm_openai_subscription, "_extract_account_id", lambda token: "account"
     )
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    # setenv first, so that the key the openrouter flow writes is undone afterwards.
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.delenv("OPENROUTER_API_KEY")
 
     stored: list[str] = []
     for m in (llm_openai_subscription, llm_grok_subscription):

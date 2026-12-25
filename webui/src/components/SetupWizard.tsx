@@ -117,6 +117,8 @@ const SERVER_READY_RETRY_DELAY_MS = 250;
 const MANAGED_CONNECT_RETRY_COUNT = 15;
 const MANAGED_CONNECT_RETRY_DELAY_MS = 1000;
 const SUBSCRIPTION_POLL_INTERVAL_MS = 2000;
+// Cancel requests sent while the credentials are still being stored (10 s each).
+const CANCEL_STORING_RETRIES = 6;
 const SUBSCRIPTION_POLL_TIMEOUT_MS = 5 * 60 * 1000;
 
 function sleep(ms: number): Promise<void> {
@@ -696,13 +698,19 @@ export function SetupWizard() {
     let connected = false;
     let cancelled = false;
     try {
-      const resp = await fetch(`${baseUrl}/api/v2/user/subscription-connect/${taskId}`, {
-        method: 'DELETE',
-        headers: withAuthHeaders(authHeader),
-      });
-      connected = resp.status === 409;
-      // 404: the server no longer knows the sign-in, so there is none to cancel.
-      cancelled = resp.ok || resp.status === 404;
+      // 503: the credentials are still being stored; the server waits ten seconds
+      // per request for that to end, so ask again before judging the outcome.
+      for (let tries = 0; tries < CANCEL_STORING_RETRIES; tries++) {
+        const resp = await fetch(`${baseUrl}/api/v2/user/subscription-connect/${taskId}`, {
+          method: 'DELETE',
+          headers: withAuthHeaders(authHeader),
+        });
+        if (resp.status === 503) continue;
+        connected = resp.status === 409;
+        // 404: the server no longer knows the sign-in, so there is none to cancel.
+        cancelled = resp.ok || resp.status === 404;
+        break;
+      }
     } catch {
       // Reported below.
     }

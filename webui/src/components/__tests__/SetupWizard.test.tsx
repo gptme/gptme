@@ -2564,6 +2564,21 @@ describe('SetupWizard', () => {
     }
   });
 
+  it('asks again while the server is still storing the credentials', async () => {
+    const answers = [
+      { ok: false, status: 503 },
+      { ok: false, status: 409 },
+    ];
+    mockPendingSignIn(async () => answers.shift());
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await screen.findByRole('heading', { name: /you're all set/i });
+    expect(signInCalls('DELETE')).toEqual(['/task-1', '/task-1']);
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
   it('allows no new sign-in after a timeout until the server has ended the old one', async () => {
     let answer = (_: unknown) => {};
     mockPendingSignIn(() => new Promise((resolve) => (answer = resolve)));
