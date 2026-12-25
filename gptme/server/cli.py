@@ -69,6 +69,8 @@ from click_default_group import DefaultGroup
 from gptme.config import get_config, resolve_model_source, set_config_from_workspace
 
 from ..cli.completion import complete_model
+from ..cli.fatal_error import ReportLogsDirError
+from ..dirs import get_logs_dir
 from ..init import init, init_logging
 from ..telemetry import init_telemetry, shutdown_telemetry
 from ..util.env_file import load_user_dotenv
@@ -267,7 +269,7 @@ def main():
         exit(1)
 
 
-@main.command("serve")
+@main.command("serve", cls=ReportLogsDirError)
 @click.option("--debug", is_flag=True, help="Debug mode")
 @click.option("-v", "--verbose", is_flag=True, help="Verbose output")
 @click.option(
@@ -403,6 +405,10 @@ def serve(
     # (gptme/gptme#5354). Loading twice is harmless: dotenv does not override
     # variables that are already set.
     load_user_dotenv()
+
+    # Without a logs directory no conversation can be saved: refuse to start
+    # rather than fail every request. After .env, which may set its location.
+    get_logs_dir()
 
     # A model pinned by the operator (--model, MODEL/GPTME_MODEL in the
     # environment, .env or config, [models].default) is a deliberate provider

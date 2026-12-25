@@ -826,9 +826,11 @@ class RagConfig:
                 raise ValueError(
                     f"rag.{key} must be {expected}, got {type(value).__name__}"
                 )
-        if self.max_tokens is not None and self.max_tokens <= 0:
+        # 0 means no limit, as it always has.
+        if self.max_tokens is not None and self.max_tokens < 0:
             raise ValueError(
-                f"rag.max_tokens must be a positive integer, got {self.max_tokens}"
+                "rag.max_tokens must be a positive integer, or 0 for no limit, "
+                f"got {self.max_tokens}"
             )
         if self.min_relevance is not None:
             try:

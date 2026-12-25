@@ -7,6 +7,8 @@ decide the same way.
 import os
 import sys
 
+from .env_flag import env_flag
+
 
 def is_headless() -> bool:
     """Return True if no interactive browser is available on this host.
@@ -20,7 +22,7 @@ def is_headless() -> bool:
     """
     if os.environ.get("BROWSER"):
         return False
-    if os.environ.get("CI") or os.environ.get("GPTME_HEADLESS"):
+    if os.environ.get("CI") or env_flag("GPTME_HEADLESS"):
         return True
     has_display = any(os.environ.get(v) for v in ("DISPLAY", "WAYLAND_DISPLAY"))
     if (

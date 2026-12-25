@@ -24,14 +24,16 @@ import click
 from click.core import ParameterSource
 
 from ..constants import MULTIPROMPT_SEPARATOR
-from ..dirs import get_logs_dir
+from ..dirs import create_logs_dir, get_logs_dir
 from ..util.multiprompt import group_prompt_args as _group_prompt_args
 from ..util.multiprompt import parse_args_keeping_dash_text
+from ..util.stdio import reserve_json_stdout
 from .completion import complete_model, complete_prompt, complete_tools
 from .fatal_error import EXIT_AUTH_ERROR as EXIT_AUTH_ERROR
 from .fatal_error import EXIT_MODEL_UNAVAIL as EXIT_MODEL_UNAVAIL
 from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
+    ReportLogsDirError,
     _classify_fatal_error,
     _format_fatal_error,
     _log_fatal_error,
@@ -103,14 +105,13 @@ def _discover_gptme_plugins() -> list[str]:
     return sorted(plugins)
 
 
-class _DynamicHelpCommand(click.Command):
+class _DynamicHelpCommand(ReportLogsDirError):
     """click.Command subclass that renders the dynamic parts of --help lazily.
 
     Computing the command list, tool availability, and recommended models
-    imports most of gptme, so it happens here — at --help render time — rather
-    than at module import time. Placeholders like ``{commands_help}`` in the
-    command/option help strings are substituted on first render. Also appends
-    discovered gptme-* plugin subcommands.
+    imports most of gptme, so it happens at --help render time, not at import
+    time: placeholders like ``{commands_help}`` in the help strings are
+    substituted on first render. Also appends gptme-* plugin subcommands.
     """
 
     _help_expanded = False
@@ -1172,6 +1173,9 @@ def main(
                 "Change to an existing directory and retry."
             ) from e
 
+    if output_format == "json" and not show_version:
+        click.get_current_context().with_resource(reserve_json_stdout(_owns_process_gc))
+
     if profile and not show_version:
         import cProfile
         import pstats
@@ -1293,11 +1297,7 @@ def main(
                 interactive = False
                 no_confirm = True
                 auto_switched_noninteractive = True
-                # Reconfigure logging to stderr: the handler was set up before
-                # the auto-switch (when interactive was True, stderr=False), so
-                # it still points at stdout.  Re-init with stderr=True so that
-                # subsequent logger.info calls (e.g. from init_telemetry) don't
-                # contaminate JSON stdout.
+                # The handler set up before the auto-switch still points at stdout.
                 init_logging(verbose, stderr=True)
 
     if stop_on_answer and interactive:
@@ -1853,7 +1853,7 @@ def get_logdir(logdir: Path | str | Literal["random"]) -> Path:
             raise ValueError(error)
         logdir = logs_dir / logdir
 
-    logdir.mkdir(parents=True, exist_ok=True)
+    create_logs_dir(logdir)
     return logdir
 
 

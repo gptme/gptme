@@ -4,13 +4,17 @@ Handles initialization of configuration from CLI arguments,
 resolving precedence between CLI args, saved configs, env vars, and defaults.
 """
 
+import errno
 import logging
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+import click
+
 from ..context.config import parse_context_budget
+from ..dirs import create_logs_dir
 from ..tools import (
     ToolSettingError,
     get_available_tools,
@@ -512,24 +516,33 @@ def setup_config_from_cli(
     )
 
     # Create or load chat config with CLI overrides
-    logdir.mkdir(parents=True, exist_ok=True)
-    config.chat = ChatConfig.load_or_create(
-        logdir=logdir,
-        cli_config=ChatConfig(
-            model=resolved_model,
-            tool_format=resolved_tool_format,
-            # Dataclass default: load_or_create then leaves a saved stream alone.
-            stream=ChatConfig().stream,
-            interactive=interactive,
-            no_confirm=resolved_no_confirm,
-            workspace=workspace,
-            agent=resolved_agent_path,
-            allow_hosts=allow_hosts,
-            context_budget=context_budget,
-            agent_profile=agent_profile,
-        ),
-        workspace_explicit=workspace_explicit,
-    )
+    create_logs_dir(logdir)
+    try:
+        config.chat = ChatConfig.load_or_create(
+            logdir=logdir,
+            cli_config=ChatConfig(
+                model=resolved_model,
+                tool_format=resolved_tool_format,
+                # Dataclass default: load_or_create then leaves a saved stream alone.
+                stream=ChatConfig().stream,
+                interactive=interactive,
+                no_confirm=resolved_no_confirm,
+                workspace=workspace,
+                agent=resolved_agent_path,
+                allow_hosts=allow_hosts,
+                context_budget=context_budget,
+                agent_profile=agent_profile,
+            ),
+            workspace_explicit=workspace_explicit,
+        )
+    except OSError as e:
+        if e.errno != errno.ENOSPC:
+            raise
+        target = e.filename or (logdir / "workspace")
+        raise click.ClickException(
+            f"No space left on device: can't create {target}. "
+            "Free some disk space and try again."
+        ) from e
     # stream/interactive/no_confirm describe this run, not the conversation.
     # load_or_create only applies CLI values that differ from the dataclass
     # defaults, so a plain interactive resume of a conversation started with
@@ -574,7 +587,15 @@ def setup_config_from_cli(
             interactive=saved_run_modes[1],
             no_confirm=saved_run_modes[2],
         )
-    persist_chat.save()
+    try:
+        persist_chat.save()
+    except OSError as e:
+        if e.errno != errno.ENOSPC:
+            raise
+        raise click.ClickException(
+            f"No space left on device: can't save {logdir / 'config.toml'}. "
+            "Free some disk space and try again."
+        ) from e
     # save() retires preservation for concrete replacements. Resume writes a
     # run-mode copy, so carry that successful-write metadata back to the live
     # object as well (otherwise clearing an explicit format keeps the old one).
