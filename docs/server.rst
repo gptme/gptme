@@ -216,6 +216,8 @@ Key ``.env`` settings:
 - ``CORS_ORIGIN`` — only needed for a separately hosted web UI; uncomment the Compose ``command`` and set this to that UI's origin.
 - ``GPTME_SERVER_PORT`` — host port to publish (the container always listens on 5700).
 
+.. _server-https:
+
 Production Deployment: nginx Reverse Proxy
 ------------------------------------------
 

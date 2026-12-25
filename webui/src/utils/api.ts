@@ -22,7 +22,8 @@ import type {
 import type { ConversationSummary, Message, ToolUse } from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
-import { isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
+import { isTauriAndroid } from '@/utils/tauri';
+import { getTargetAddressSpace, isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
 import {
   displayNameFromId,
   generateConversationId,
@@ -564,6 +565,52 @@ export function isLikelyChromeCorsPna(targetUrl: string): boolean {
   }
 }
 
+/**
+ * WebKit (Safari, and every browser on iOS) refuses an http request from an
+ * https page, loopback included, before the server sees it.
+ */
+export function isLikelyInsecureContentBlock(targetUrl: string): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator.userAgent;
+  return (
+    window.location.protocol === 'https:' &&
+    targetUrl.startsWith('http:') &&
+    /AppleWebKit\//.test(ua) &&
+    !/(Chrome|Chromium)\//.test(ua)
+  );
+}
+
+async function isLocalNetworkAccessGranted(targetUrl: string): Promise<boolean> {
+  const space = getTargetAddressSpace(targetUrl) === 'loopback' ? 'loopback' : 'local';
+  // Newer Chrome splits the permission; the first name the browser knows decides.
+  for (const name of [`${space}-network`, 'local-network-access']) {
+    try {
+      const status = await navigator.permissions.query({ name: name as PermissionName });
+      return status.state === 'granted';
+    } catch {
+      // Unknown permission name, or no Permissions API.
+    }
+  }
+  return false;
+}
+
+/** Whether anything answers at all. A no-cors request is not subject to CORS. */
+async function isAnswering(url: string): Promise<boolean> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 3000);
+  try {
+    await fetch(
+      url,
+      withLocalAddressSpace(url, { mode: 'no-cors', cache: 'no-store', signal: controller.signal })
+    );
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 function inferTranscriptionFormat(blobType: string | undefined): string {
   const mimeType = (blobType ?? '').split(';', 1)[0].trim().toLowerCase();
   switch (mimeType) {
@@ -650,6 +697,8 @@ export type ConnectionProbeResult =
       reason: 'network' | 'http_error' | 'parse_error' | 'timeout' | 'cors';
       status?: number;
       message: string;
+      /** Set when the probe could tell what stopped it, so the UI need not guess. */
+      blocker?: 'insecure_content' | 'cross_origin';
     };
 
 /** Transient probe failures that can recover by retrying the same origin. */
@@ -1380,9 +1429,42 @@ export class ApiClient {
           error.message.includes('CORS'));
       let reason: 'network' | 'cors' | 'timeout';
       let message: string;
+      let blocker: 'insecure_content' | 'cross_origin' | undefined;
       if (isAbort) {
         reason = 'timeout';
         message = 'Request timed out after 3s — server may be slow or unreachable';
+      } else if (error instanceof TypeError && isTauriAndroid() && url.startsWith('http:')) {
+        // The release APK sets usesCleartextTraffic=false: the request never leaves the phone.
+        reason = 'cors'; // retrying will not help
+        blocker = 'insecure_content';
+        message =
+          `The Android app only connects over https, so it cannot open ${this.baseUrl}. ` +
+          'Put the server behind an https address and start it with ' +
+          `--cors-origin='${window.location.origin}'.`;
+      } else if (error instanceof TypeError && isLikelyInsecureContentBlock(url)) {
+        reason = 'cors'; // retrying will not help
+        blocker = 'insecure_content';
+        message =
+          `This browser does not let an https page connect to an http server. Open ${this.baseUrl} ` +
+          'in a new tab instead: gptme-server serves the web UI there. If that page does not ' +
+          'load, start the server first.';
+      } else if (
+        error instanceof TypeError &&
+        error.message.includes('Failed to fetch') &&
+        (isTauriAndroid() ||
+          (isLikelyChromeCorsPna(url) && (await isLocalNetworkAccessGranted(url))))
+      ) {
+        // Chrome is not blocking, so either nothing answers or it is CORS.
+        if (await isAnswering(url)) {
+          reason = 'cors';
+          blocker = 'cross_origin';
+          message = `The server does not allow requests from ${window.location.origin}. Restart it with --cors-origin='${window.location.origin}'.`;
+        } else {
+          reason = 'network';
+          message = url.startsWith('https:')
+            ? 'Could not reach server (connection refused, no DNS, or a certificate this device does not trust)'
+            : 'Could not reach server (connection refused or no DNS)';
+        }
       } else if (
         error instanceof TypeError &&
         (error.message.includes('CORS') ||
@@ -1411,7 +1493,7 @@ export class ApiClient {
       if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
       this.isConnected$.set(false);
       this.compatibilityWarning$.set(null);
-      this.lastConnectionResult$.set({ ok: false, url, reason, message });
+      this.lastConnectionResult$.set({ ok: false, url, reason, message, blocker });
       return false;
     }
   }

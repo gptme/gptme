@@ -4,7 +4,7 @@
  * the turn (gptme/gptme#5736, "text popping in and out").
  */
 import '@testing-library/jest-dom';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
 import { conversations$, initConversation } from '@/stores/conversations';
@@ -25,6 +25,7 @@ jest.mock('@tanstack/react-virtual', () => ({
       getTotalSize: () => opts.count * 150,
       getVirtualItems: () => items,
       scrollToIndex: jest.fn(),
+      scrollToEnd: jest.fn(),
       measureElement: () => {},
     };
   },
@@ -527,5 +528,96 @@ describe('streaming a tool turn (gptme/gptme#5736)', () => {
     act(() => jest.advanceTimersByTime(FRAME_MS));
     expect(turn.card()).toBeNull();
     turn.churn.disconnect();
+  });
+});
+
+describe('a phone keyboard resizing the message viewport', () => {
+  // jsdom has no ResizeObserver: record each one so the test can fire it the way the
+  // browser does when the keyboard shrinks the viewport.
+  let observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+  const originalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    handlers = undefined;
+    observers = [];
+    globalThis.ResizeObserver = class {
+      private entry: { callback: ResizeObserverCallback; targets: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.push(target);
+      }
+      unobserve() {}
+      disconnect() {
+        this.entry.targets = [];
+      }
+    } as unknown as typeof ResizeObserver;
+    conversations$.set(new Map());
+    initConversation(ID, {
+      id: ID,
+      name: 'Keyboard',
+      log: [
+        { role: 'user', content: 'hello', timestamp: '2026-12-25T10:00:00Z' },
+        { role: 'assistant', content: 'world', timestamp: '2026-12-25T10:00:01Z' },
+      ],
+      logfile: ID,
+      branches: {},
+      workspace: '.',
+    });
+    conversations$.get(ID)!.isWindowHydrated.set(true);
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalResizeObserver;
+    jest.useRealTimers();
+  });
+
+  async function openChat(scrollTop: number) {
+    const view = render(<ConversationContent conversationId={ID} />);
+    await waitFor(() => expect(handlers).toBeDefined());
+    act(() => jest.advanceTimersByTime(50));
+    const viewport = view.getByTestId('message-scroll-viewport');
+    const state = { scrollTop, clientHeight: 400 };
+    Object.defineProperties(viewport, {
+      scrollHeight: { configurable: true, get: () => 600 },
+      clientHeight: { configurable: true, get: () => state.clientHeight },
+      scrollTop: {
+        configurable: true,
+        get: () => state.scrollTop,
+        set: (value: number) => {
+          state.scrollTop = value;
+        },
+      },
+    });
+    const resizeViewport = (clientHeight: number) => {
+      state.clientHeight = clientHeight;
+      act(() => {
+        const entries = [{ target: viewport } as unknown as ResizeObserverEntry];
+        for (const o of observers) {
+          if (o.targets.includes(viewport)) o.callback(entries, {} as ResizeObserver);
+        }
+      });
+    };
+    resizeViewport(400); // the first measurement is the baseline
+    return { viewport, state, resizeViewport };
+  }
+
+  it('keeps the newest message above the keyboard for a reader following the chat', async () => {
+    // At the bottom (600 - 400 = 200); the keyboard halves the viewport.
+    const { state, resizeViewport } = await openChat(200);
+    resizeViewport(200);
+    expect(state.scrollTop).toBe(400); // 600 - 200: the new bottom
+  });
+
+  it('does not pull a reader who scrolled up to the bottom when the keyboard opens', async () => {
+    const { viewport, state, resizeViewport } = await openChat(200);
+    // The reader scrolls up; the scroll event aborts auto-scroll.
+    state.scrollTop = 50;
+    fireEvent.scroll(viewport);
+    resizeViewport(200);
+    expect(state.scrollTop).toBe(50);
   });
 });

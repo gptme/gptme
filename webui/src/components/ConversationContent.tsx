@@ -661,15 +661,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       composerObserverRef.current?.disconnect();
       composerObserverRef.current = null;
       if (!el || typeof ResizeObserver === 'undefined') return;
-      const observer = new ResizeObserver(() => {
+      let viewportHeight = scrollContainerRef.current?.clientHeight;
+      const observer = new ResizeObserver((entries) => {
         const pane = paneRef.current;
         if (!pane) return;
         const container = scrollContainerRef.current;
         // Measure before the spacer changes: a reader at the bottom stays at
         // the bottom, so the newest message rises above the grown composer.
         const scrollTopBefore = container?.scrollTop ?? 0;
+        const viewportResized =
+          entries.some((entry) => entry.target === container) &&
+          container?.clientHeight !== viewportHeight;
+        if (viewportResized) viewportHeight = container?.clientHeight;
         const wasAtBottom =
-          !!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1;
+          (viewportResized && !autoScrollAborted$.peek()) ||
+          (!!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1);
         pane.style.setProperty('--composer-height', `${el.offsetHeight}px`);
         if (container) {
           if (wasAtBottom) {
@@ -681,9 +687,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         }
       });
       observer.observe(el);
+      // A phone's keyboard takes half the height and leaves scrollTop alone, which
+      // would put the newest message or the approval card behind the composer.
+      const viewport = scrollContainerRef.current;
+      if (viewport) observer.observe(viewport);
       composerObserverRef.current = observer;
     },
-    [paneRef, scrollContainerRef]
+    [autoScrollAborted$, paneRef, scrollContainerRef]
   );
 
   // Re-arm auto-scroll when a generation starts or ends, but only for a reader
@@ -711,7 +721,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // the ongoing programmatic scroll as manual and abort auto-scroll.
     const gen = ++scrollGenRef.current;
     const jumpGen = jumpGenRef.current;
-    // Snapshot position before programmatic scroll.  scrollToIndex only moves the
+    // Snapshot position before programmatic scroll.  scrollToEnd only moves the
     // viewport downward (toward the last item); if scrollTop drops below this value
     // in the first rAF, the user dragged the viewport up while isAutoScrolling$
     // blocked onScroll — honour their position instead of snapping to the bottom.
@@ -719,8 +729,11 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // Composer resizes move scrollTop without the user (gptme-cloud#1474);
     // discount those moves when comparing against the snapshot.
     const composerShiftAtSnapshot = composerScrollShiftRef.current;
-    // scrollToIndex ensures the last virtual item is rendered before measuring.
-    virtualizerRef.current.scrollToIndex(count - 1, { align: 'end' });
+    // Scrolling the list to its end renders the last virtual item before measuring.
+    // Not scrollToIndex(count - 1): the virtualizer keeps steering to that index for
+    // a few frames, so a message arriving meanwhile made it scroll back up to the
+    // previous one, which the check below then took for the user scrolling away.
+    virtualizerRef.current.scrollToEnd();
     // A second rAF scrolls the container to its true bottom so elements below
     // the virtual list (InlineToolExecution card, completion badge, bottom pad)
     // are also in view.  isAutoScrolling$ stays true across both frames so the
@@ -852,13 +865,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       });
     }
   });
-  // The card itself appears only after a show delay, so follow it again then.
-  const followExecutingCard = useCallback(() => {
+  // The executing card appears only after a show delay, so follow it again then.
+  const followToolCard = useCallback(() => {
     if (autoScrollAborted$.peek()) return;
     requestAnimationFrame(() => {
       if (!autoScrollAborted$.peek()) scrollToBottom();
     });
   }, [autoScrollAborted$, scrollToBottom]);
+
+  // The approval card also renders below the list. It can mount after the last log
+  // update was followed, and nothing else would bring its buttons into view.
+  useObserveEffect(conversation$?.pendingTool, () => followToolCard());
 
   // Scroll to bottom when switching conversations so the latest response is visible
   useEffect(() => {
@@ -1129,7 +1146,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const count = visibleMessageIndicesRef.current.length;
     if (count > 0) {
       isAutoScrolling$.set(true);
-      virtualizerRef.current.scrollToIndex(count - 1, { align: 'end', behavior: 'smooth' });
+      virtualizerRef.current.scrollToEnd({ behavior: 'smooth' });
       const container = scrollContainerRef.current;
       if (container) {
         container.addEventListener('scrollend', () => isAutoScrolling$.set(false), {
@@ -1191,9 +1208,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Classify failure reason to give actionable guidance (mirrors WelcomeView logic).
   const disconnectedDesc = (() => {
     if (!lastConnectionResult || lastConnectionResult.ok) return null;
-    const { reason, url } = lastConnectionResult;
+    const { reason, url, blocker, message } = lastConnectionResult;
+    if (blocker === 'insecure_content') return message;
     if (reason === 'cors') {
-      return isLikelyChromeCorsPna(url)
+      return blocker !== 'cross_origin' && isLikelyChromeCorsPna(url)
         ? 'Chrome blocked this connection (Local Network Access). Allow the permission prompt, then retry.'
         : `The server rejected cross-origin requests from this page. Restart it with --cors-origin='${window.location.origin}' to allow this page.`;
     }
@@ -1710,7 +1728,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           executingTool$={conversation$?.executingTool}
           lastCompletedTool$={conversation$?.lastCompletedTool}
           turnOpen$={toolTurnOpen$}
-          onShown={followExecutingCard}
+          onShown={followToolCard}
         />
 
         {/* Reserve room for the floating composer: never less than the old
@@ -1737,7 +1755,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       <div
         ref={composerRef}
         data-testid="floating-composer"
-        className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-background via-background/80 to-transparent"
+        className="absolute bottom-0 left-0 right-0 z-10 bg-gradient-to-t from-background via-background/80 to-transparent"
       >
         <div className="mx-auto max-w-2xl p-4">
           {/* In flow, not absolute: an overlay covered the queued-message badge and

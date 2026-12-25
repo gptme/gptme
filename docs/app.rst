@@ -27,7 +27,12 @@ How it connects
   protected by a bearer token shared only with the app window.
 - **Android:** the app can't run a local ``gptme-server``. In its setup wizard,
   sign in to :doc:`gptme.ai <cloud>`, or connect to your own ``gptme-server`` by
-  entering its URL and auth token.
+  entering its URL and auth token. The server needs an ``https`` address with a
+  certificate the phone trusts (the app refuses plain ``http``, also on a local
+  network), for example through the :ref:`reverse proxy <server-https>` setup, and
+  must allow the app's origin::
+
+      gptme-server --cors-origin 'http://tauri.localhost'
 
 Window title and activity tracking
 ----------------------------------
