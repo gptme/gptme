@@ -1,12 +1,23 @@
 """Tests for lesson index module."""
 
 import json
+import os
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
 
 from gptme.lessons.index import LessonIndex, clear_cache, get_cache_stats
+
+
+@pytest.fixture(autouse=True)
+def _disable_racy_window(monkeypatch):
+    """These tests write lessons and expect them cached at once; the racy-window
+    rule (files written within 2 s are not cached) has its own tests."""
+    from gptme.lessons import index as _index
+
+    monkeypatch.setattr(_index, "_RACY_WINDOW_NS", 0)
 
 
 @pytest.fixture
@@ -178,6 +189,24 @@ Content about deployments.
         assert lesson.is_stub is False
         assert lesson.path == live_dir / "SKILL.md"
         assert lesson.metadata.description == "live"
+
+    def test_manifest_non_utf8_falls_back_to_skill_scan(self, tmp_path: Path):
+        """A non-UTF-8 index.json should log a warning and fall back to SKILL.md scanning."""
+        clear_cache()
+        skills_dir = tmp_path / "skills"
+        skill_dir = skills_dir / "deploy-helper"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: deploy-helper\ndescription: fallback skill\n---\n\nbody\n"
+        )
+        (skills_dir / "index.json").write_bytes(b"\x80\x81\x82")
+
+        index = LessonIndex([skills_dir])
+        assert len(index.lessons) == 1
+        lesson = index.lessons[0]
+        assert lesson.is_stub is False
+        assert lesson.metadata.name == "deploy-helper"
+        assert lesson.metadata.description == "fallback skill"
 
 
 class TestSkillDeduplication:
@@ -991,10 +1020,10 @@ class TestExtraLessonDirsEnv:
                 f"Extra dir not found in default dirs: {default_dirs}"
             )
 
-    def test_extra_dirs_multiple_colon_separated(
+    def test_extra_dirs_multiple_pathsep_separated(
         self, sample_lesson_content, monkeypatch
     ):
-        """Test that multiple dirs can be specified with colon separator."""
+        """Test that multiple dirs can be specified with os.pathsep."""
         clear_cache()
         import tempfile
 
@@ -1014,12 +1043,26 @@ class TestExtraLessonDirsEnv:
                 sample_lesson_content.replace("Test Lesson", "Lesson B")
             )
 
-            monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", f"{dir1}:{dir2}")
+            monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", f"{dir1}{os.pathsep}{dir2}")
 
             default_dirs = LessonIndex._default_dirs()
             resolved = [d.resolve() for d in default_dirs]
             assert dir1.resolve() in resolved
             assert dir2.resolve() in resolved
+
+    def test_extra_dirs_split_on_windows_pathsep(self, tmp_path, monkeypatch):
+        """Windows paths contain a colon (C:\\...), so dirs are split on ';' there."""
+        clear_cache()
+        dir1 = tmp_path / "lessons1"
+        dir2 = tmp_path / "lessons2"
+        dir1.mkdir()
+        dir2.mkdir()
+        monkeypatch.setattr(os, "pathsep", ";")
+        monkeypatch.setenv("GPTME_LESSONS_EXTRA_DIRS", f"{dir1};{dir2}")
+
+        resolved = [d.resolve() for d in LessonIndex._default_dirs()]
+        assert dir1.resolve() in resolved
+        assert dir2.resolve() in resolved
 
     def test_extra_dirs_nonexistent_logs_warning(self, monkeypatch, caplog):
         """Test that a nonexistent extra dir logs a warning but does not raise."""
@@ -1202,3 +1245,47 @@ def test_explicit_block_scalar_keeps_malformed_warning(
     index = LessonIndex([tmp_path])
     assert len(index.lessons) == 1
     assert "Malformed lesson frontmatter" in caplog.text
+
+
+class TestRacyCacheWindow:
+    """A lesson written within the racy window is parsed again, never cached."""
+
+    TPL = "---\nmatch:\n  keywords: [%s]\n---\n# Foo\n\nbody\n"
+
+    @pytest.fixture(autouse=True)
+    def _enable_racy_window(self, monkeypatch):
+        from gptme.lessons import index as index_mod
+
+        # One hour instead of the 2 s default, so a slow CI runner cannot age a
+        # just-written file out of the window between the write and the check.
+        monkeypatch.setattr(index_mod, "_RACY_WINDOW_NS", 3600 * 10**9)
+
+    def test_same_size_same_tick_edit_is_seen(self, tmp_path, monkeypatch):
+        import os
+
+        from gptme.lessons import index as index_mod
+
+        monkeypatch.setenv("GPTME_LESSON_CACHE", "0")
+        clear_cache()
+        path = tmp_path / "foo.md"
+        ts = time.time_ns()
+        path.write_text(self.TPL % "old-keyword")
+        os.utime(path, ns=(ts, ts))
+        first = LessonIndex([tmp_path]).lessons[0]
+        assert first.metadata.keywords == ["old-keyword"]
+        path.write_text(self.TPL % "new-keyword")  # same size
+        os.utime(path, ns=(ts, ts))  # same timestamp
+        assert index_mod._get_cached_lesson(path) is None
+        assert LessonIndex([tmp_path]).lessons[0].metadata.keywords == ["new-keyword"]
+
+    def test_old_file_is_cached(self, tmp_path, monkeypatch):
+        import os
+
+        monkeypatch.setenv("GPTME_LESSON_CACHE", "0")
+        clear_cache()
+        path = tmp_path / "foo.md"
+        path.write_text(self.TPL % "kw")
+        old = time.time_ns() - 2 * 3600 * 10**9
+        os.utime(path, ns=(old, old))
+        LessonIndex([tmp_path])
+        assert get_cache_stats()["cached_lessons"] == 1

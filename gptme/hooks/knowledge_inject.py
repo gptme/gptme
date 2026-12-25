@@ -2,7 +2,7 @@
 
 Follow-on to gptme/gptme#3596 / #3622. Save/retrieve already landed; this
 hook is the session-start prompt injection slice. Uses the JSONL keyword
-search (same as ``gptme-util knowledge search``). gptme-rag-backed search
+search from ``gptme.knowledge``. gptme-rag-backed search
 and schema generalization are separate follow-ons.
 
 CLI ``SESSION_START`` runs before the first user prompt is appended, so

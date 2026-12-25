@@ -211,12 +211,26 @@ def _render_signal_block(tool: str, content: str, tool_format: str | None) -> st
     return f"```{tool}\n{content}\n```"
 
 
+# A fork's history ends right before the parent launches it, so the obvious next
+# step in that history is the launch itself. Without this the child resumes the
+# parent's request and forks again instead of doing its task.
+_FORK_TASK_INSTRUCTION = (
+    "You are now a subagent, forked from the conversation above. That "
+    "conversation is your parent's, copied here as background: the parent is "
+    "still running and handles the requests in it itself. Do not continue or "
+    "repeat them, including any subagent launch they ask for.\n"
+    "Your only task is the user message that follows this one. It comes from "
+    "your parent."
+)
+
+
 def _get_complete_instruction(
     target: str = "orchestrator",
     *,
     supports_progress: bool = True,
     output_schema: "type | dict | None" = None,
     tool_format: str | None = "markdown",
+    text_signals: bool = False,
 ) -> str:
     """Get the standard instruction for using the complete tool.
 
@@ -236,7 +250,12 @@ def _get_complete_instruction(
             or ``None`` when it cannot be determined. Signal examples are
             rendered in this dialect so they stay parseable; ``None`` renders a
             dialect-free instruction instead of a wrong example.
+        text_signals: The signal tools are callable as fenced text blocks but
+            may be missing from the child's native tool schema (a fork keeps its
+            parent's schema), so say so and render every example as text.
     """
+    if text_signals:
+        tool_format = "markdown"
     if output_schema is not None:
         import json
 
@@ -272,6 +291,18 @@ def _get_complete_instruction(
             "\n"
             f"To send an intermediate progress update to the {target} (without stopping), use `progress`:\n"
             f"{_render_signal_block('progress', 'Brief status update: what you have done so far and what remains.', tool_format)}"
+        )
+    if text_signals:
+        instruction += (
+            "\n"
+            "If the remaining work waits on something external (CI, a review), use `yield`:\n"
+            + _render_signal_block(
+                "yield",
+                '{"wait_for": "...", "next_action": "...", "artifacts": []}',
+                tool_format,
+            )
+            + "\nWrite these as fenced text blocks in your reply, exactly as shown, "
+            "even though they may be missing from your native tool list."
         )
     return instruction
 
@@ -318,16 +349,18 @@ def notify_completion(
     parent_logdir: Path | None = None,
     parent_branch: str | None = None,
 ) -> None:
-    """Queue a completion for delivery to its owning parent conversation."""
+    """Deliver to the owning server session or queue for the parent to consume."""
     parent_logdir = _notification_parent(agent_id, parent_logdir=parent_logdir)
     parent_branch = _notification_branch(agent_id, parent_logdir, parent_branch)
-    if not _notify_server(
+    if _notify_server(
         parent_logdir,
         agent_id,
         status,
         summary,
         branch=parent_branch,
     ):
+        _play_completion_cue(status)
+    else:
         _completion_queue.put((parent_logdir, agent_id, status, summary, parent_branch))
         from ...util.notification_ready import signal
 
@@ -578,6 +611,7 @@ def _subagent_completion_hook(
         _completion_queue.queue = retained_completions
 
     for agent_id, status, summary in notifications:
+        _play_completion_cue(status)
         message = _completion_message(agent_id, status, summary)
         logger.debug("Delivering subagent notification: %s", message.content)
         yield message
@@ -665,12 +699,28 @@ def _unpack_completion(
     return parent_logdir, agent_id, status, summary, parent_branch
 
 
+def _play_completion_cue(status: Status) -> None:
+    """Signal delivery to the server or local parent, outside queue locks.
+
+    Status polls and waits may observe the same result many times. Only
+    delivering its notification should make a sound. Explicit cancellation
+    is acknowledged directly in the API and may never queue a notification.
+    """
+    from ...util.sound import play_tool_sound
+
+    if status in ("success", "timeout"):
+        play_tool_sound(status)
+    elif status in ("failure", "budget_exceeded"):
+        play_tool_sound("error")
+
+
 def take_queued_completions(
     parent_logdir: Path,
     *,
     branch: str | None = None,
+    play_cues: bool = True,
 ) -> list[tuple[str, Status, str, str]]:
-    """Remove queued completions belonging to one parent conversation."""
+    """Remove one parent's completions. Server retries defer cues until acceptance."""
     parent = Path(parent_logdir).resolve()
     taken: list[tuple[str, Status, str, str]] = []
     with _completion_queue.mutex:
@@ -686,6 +736,9 @@ def take_queued_completions(
             else:
                 retained.append(item)
         _completion_queue.queue = retained
+    if play_cues:
+        for _, status, _, _ in taken:
+            _play_completion_cue(status)
     return taken
 
 
@@ -777,7 +830,11 @@ def _completion_message(agent_id: str, status: Status, summary: str) -> Message:
         )
     else:
         content = f"❌ Subagent '{agent_id}' failed: {summary}"
-    return Message("system", content)
+    return Message(
+        "system",
+        content,
+        metadata={"subagent_completion": {"agent_id": agent_id, "status": status}},
+    )
 
 
 def _subagent_cancel_checkpoint(

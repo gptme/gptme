@@ -1103,7 +1103,11 @@ def test_read_jsonl_with_partial_tail_rewrites_before_append(tmp_path: Path):
     with _record_open_calls() as calls:
         log.write_jsonl(jsonl_file, append=True)
 
-    assert calls[0]["mode"] == "w"
+    # The unreadable partial tail goes to the sidecar first (gptme/gptme#5987),
+    # then the transcript is rewritten rather than appended to.
+    assert [call["mode"] for call in calls[:2]] == ["a+b", "w"]
+    sidecar = tmp_path / "conversation.jsonl.skipped"
+    assert sidecar.read_bytes() == b'{"role":"assistant","content":"partial\n'
     assert [message.content for message in Log.read_jsonl(jsonl_file)] == [
         "first",
         "second",
@@ -1438,13 +1442,47 @@ def test_write_jsonl_preserves_concurrent_appends(tmp_path: Path):
 
     assert [m.content for m in Log.read_jsonl(jsonl_file)] == [
         "prompt",
-        "reply",
         "resume",
+        "reply",
     ]
     # The in-memory log learns about the merged tail too, so the next write or
-    # append does not drop it or duplicate it.
-    assert [m.content for m in stale.messages] == ["prompt", "reply", "resume"]
+    # append does not drop it or duplicate it. The resume stays where it was
+    # written, ahead of the reply, so the other writer's prefix still matches.
+    assert [m.content for m in stale.messages] == ["prompt", "resume", "reply"]
     assert stale.persisted_messages == 3
+
+
+def test_second_manager_append_keeps_the_other_writers_message(tmp_path: Path):
+    """Turn-taking managers must not drop a message the other already saved.
+
+    Saving from a stale manager used to put its own new message before the
+    tail already on disk. That reordered the file, so the first manager's
+    next append no longer saw its persisted prefix and rewrote the transcript
+    without the other writer's message.
+    """
+    logdir = tmp_path / "conv"
+    LogManager(
+        [Message("system", "sys"), Message("user", "u1")],
+        logdir=logdir,
+        lock=False,
+    ).write()
+
+    first = LogManager.load(logdir, lock=False)
+    second = LogManager.load(logdir, lock=False)
+    first.append(Message("assistant", "a1"))
+    second.append(Message("user", "b1"))
+    first.append(Message("assistant", "a2"))
+
+    path = logdir / "conversation.jsonl"
+
+    def contents() -> list[str]:
+        return [json.loads(line)["content"] for line in path.read_text().splitlines()]
+
+    assert contents() == ["sys", "u1", "a1", "b1", "a2"]
+    # The second manager still holds the pre-a2 snapshot. Its next append
+    # must keep a2, which landed while that snapshot was current.
+    second.append(Message("user", "b2"))
+    assert contents() == ["sys", "u1", "a1", "b1", "a2", "b2"]
 
 
 def test_write_jsonl_rewrites_when_concurrent_writer_diverges(tmp_path: Path):
@@ -1597,8 +1635,10 @@ def test_write_jsonl_keeps_matching_message_from_another_writer(tmp_path: Path):
 
     saved = Log.read_jsonl(jsonl_file).messages
     assert [m.content for m in saved] == ["prompt", "continue", "continue"]
-    assert saved[-1].files == [attachment.resolve()]
-    assert saved[-1].timestamp == other.timestamp
+    # The copy already on disk stays ahead of ours. It carries the attachment.
+    assert saved[1].files == [attachment.resolve()]
+    assert saved[1].timestamp == other.timestamp
+    assert not saved[-1].files
 
 
 def _recovered_contents(logdir: Path) -> list[str]:
@@ -1620,7 +1660,7 @@ def test_event_replay_matches_transcript_after_a_merged_append(tmp_path: Path):
     manager.append(Message("assistant", "reply"))
     manager.append(Message("system", "after"))
 
-    expected = ["prompt", "reply", "resume", "after"]
+    expected = ["prompt", "resume", "reply", "after"]
     transcript = Log.read_jsonl(tmp_path / "conversation.jsonl")
     assert [m.content for m in transcript] == expected
     assert _recovered_contents(tmp_path) == expected

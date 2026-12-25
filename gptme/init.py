@@ -33,6 +33,8 @@ from .message import is_output_json
 from .tools import ToolFormat, init_tools, set_tool_format
 from .util import console
 from .util.env_file import load_user_dotenv
+from .util.stdio import allow_unencodable_stdout
+from .util.terminal import set_env_hint
 
 logger = logging.getLogger(__name__)
 _init_done = False
@@ -154,6 +156,7 @@ def _register_core_compaction_hook() -> None:
 
 def _init_plugins():
     """Discover and initialize all plugins (folder-based + entry-point)."""
+    from .config._plugins_migration import warn_plugins_kept_out
     from .plugins import discover_all_plugins
     from .tools import (
         _get_available_tools_cache,
@@ -162,6 +165,7 @@ def _init_plugins():
     )
 
     config = get_config()
+    warn_plugins_kept_out(config)
     folder_paths, enabled = config.get_plugin_config()
     discover_all_plugins(folder_paths=folder_paths or None, enabled_plugins=enabled)
     # Refresh a pre-discovery snapshot without reconnecting MCP servers. Their
@@ -171,6 +175,10 @@ def _init_plugins():
         _set_available_tools_cache(
             [*get_available_tools(include_mcp=False), *(t for t in cached if t.is_mcp)]
         )
+
+
+class NoProviderError(ValueError):
+    """No model was requested and no provider is set up to pick one from."""
 
 
 def init_model(
@@ -197,7 +205,8 @@ def init_model(
     if not model:  # pragma: no cover
         # auto-detect depending on if OPENAI_API_KEY or ANTHROPIC_API_KEY is set
         model = guess_provider_from_config()
-        if not model and not is_output_json():
+        # Non-interactive runs raise NoProviderError below, which says more.
+        if not model and interactive and not is_output_json():
             console.print(
                 "[yellow]No provider configured, no provider available.[/yellow]"
             )
@@ -208,15 +217,15 @@ def init_model(
 
     # fail with actionable guidance
     if not model:
-        raise ValueError(
+        raise NoProviderError(
             "No provider configured, couldn't auto-detect model.\n\n"
             "Sign in with a subscription you already pay for:\n"
             "  gptme-auth openai-subscription    # ChatGPT Plus/Pro\n"
             "  gptme-auth grok-subscription      # SuperGrok (reuses grok CLI login)\n\n"
             "Or set an API key:\n"
-            "  export ANTHROPIC_API_KEY='sk-ant-...'\n"
-            "  export OPENAI_API_KEY='sk-...'\n"
-            "  export OPENROUTER_API_KEY='sk-or-...'\n\n"
+            f"  {set_env_hint('ANTHROPIC_API_KEY', 'sk-ant-...')}\n"
+            f"  {set_env_hint('OPENAI_API_KEY', 'sk-...')}\n"
+            f"  {set_env_hint('OPENROUTER_API_KEY', 'sk-or-...')}\n\n"
             "Or run interactively: gptme\n"
             "Or run the setup wizard: gptme-onboard\n\n"
             "Full guide: https://gptme.org/docs/getting-started.html"
@@ -414,6 +423,10 @@ def _record_selection_trace(
         # Installed, but does not export lookup_model — a version mismatch.
         # A missing *name* raises plain ImportError, not ModuleNotFoundError.
         log_warn_once(f"model_capability_registry import failed: {e}")
+    except Exception as e:
+        # Installed, but its import raises: the registry is optional, so warn
+        # and degrade instead of failing startup.
+        log_warn_once(f"model_capability_registry import failed: {e}")
     else:
         try:
             ref = lookup_model(model_meta.model)
@@ -554,6 +567,7 @@ def init_logging(verbose, *, stderr: bool = True, compact: bool = True):
     conversation output (verbose mode disables it to keep full detail).
     The server passes compact=False to keep conventional log output.
     """
+    allow_unencodable_stdout()
     compact = compact and not verbose
     handler_cls = CompactRichHandler if compact else RichHandler
     if not stderr:
@@ -589,6 +603,7 @@ def init_logging(verbose, *, stderr: bool = True, compact: bool = True):
     logging.getLogger("openai").setLevel(logging.INFO)
     # set httpx logging to WARNING
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     # Apply deduplication filter for OpenTelemetry connection errors

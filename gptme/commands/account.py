@@ -5,14 +5,12 @@ from typing import cast
 
 from rich.prompt import Prompt
 
-from ..config import set_config_value
 from ..credentials import (
     STORED_CREDENTIALS_SOURCE,
     get_stored_api_key,
     mask_secret,
     set_stored_api_key,
 )
-from ..llm import PROVIDER_DEFAULT_MODELS, list_available_providers
 from .base import CommandContext, command
 
 logger = logging.getLogger(__name__)
@@ -31,6 +29,8 @@ SETUP_PROVIDER_HELP = {
 
 def _get_available_providers() -> list[tuple[str, str]]:
     """List configured providers with their auth source."""
+    from ..llm import list_available_providers
+
     return sorted(
         (str(provider), source) for provider, source in list_available_providers()
     )
@@ -111,6 +111,9 @@ def _select_setup_provider() -> str:
 
 def _set_default_model(provider: str) -> None:
     """Switch the default model to the provider's recommended default."""
+    from ..config import set_config_value
+    from ..llm import PROVIDER_DEFAULT_MODELS
+
     model = PROVIDER_DEFAULT_MODELS.get(provider)
     if not model:
         return

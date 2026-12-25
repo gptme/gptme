@@ -169,6 +169,9 @@ def bounded_client(client: Any, provider: str) -> Iterator[Any]:
 
         transport = AnthropicHttpClient(follow_redirects=False, timeout=client.timeout)
     else:
+        from .llm_openai import settle_httpx2_import
+
+        settle_httpx2_import()
         from openai import DefaultHttpxClient as OpenAIHttpClient
 
         transport = OpenAIHttpClient(follow_redirects=False, timeout=client.timeout)

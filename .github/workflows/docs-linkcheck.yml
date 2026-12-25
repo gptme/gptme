@@ -43,7 +43,9 @@ jobs:
       # Linkcheck renders command-output directives too, including the startup
       # benchmark in arewetiny.rst. Match the docs build's system dependencies.
       - name: Install apt/dpkg dependencies
-        run: sudo apt-get install -y cloc hyperfine
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cloc hyperfine
 
       - name: Install dependencies
         run: uv sync --extra browser --extra server --frozen

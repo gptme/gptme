@@ -71,6 +71,43 @@ class TestFindJsonEnd:
         s = "}"
         assert find_json_end(s, 0) is None
 
+    def test_unterminated_string_and_dangling_backslash(self):
+        assert find_json_end('{"a": "x}', 0) is None
+        assert find_json_end('{"a": "x\\', 0) is None
+
+    def test_escape_outside_a_string_skips_the_next_char(self):
+        # Kept from the original character loop: a backslash always escapes.
+        assert find_json_end('{\\} "}"}', 0) == 8
+
+    def test_matches_the_character_loop_it_replaced(self):
+        import random
+
+        def reference(s: str, start: int) -> int | None:
+            depth, in_string, escape = 0, False, False
+            for i, c in enumerate(s[start:], start):
+                if escape:
+                    escape = False
+                elif c == "\\":
+                    escape = True
+                elif c == '"':
+                    in_string = not in_string
+                elif not in_string and c == "{":
+                    depth += 1
+                elif not in_string and c == "}":
+                    if not depth:
+                        return None
+                    depth -= 1
+                    if not depth:
+                        return i + 1
+            return None
+
+        rng = random.Random(3)
+        alphabet = ["{", "}", '"', "\\", "a", " ", "\n", '\\"', "\\\\"]
+        for _ in range(5000):
+            s = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 25)))
+            start = rng.randint(0, len(s))
+            assert find_json_end(s, start) == reference(s, start), (s, start)
+
 
 # ── _codeblock_char_ranges ─────────────────────────────────────────
 
@@ -915,6 +952,13 @@ class TestToolUseFormatting:
         tu = ToolUse("ipython", [], "print(1)", start=0)
         result = tu.to_output("markdown")
         assert result == "```ipython\nprint(1)\n```"
+
+    def test_to_markdown_without_content_renders_empty_body(self):
+        # gh examples are args-only calls; they used to render a literal "None"
+        tu = ToolUse("gh", ["issue", "view", "123"], None, start=0)
+        result = tu.to_output("markdown")
+        assert result == "```gh issue view 123\n\n```"
+        assert "None" not in result
 
     def test_to_xml(self):
         tu = ToolUse("shell", ["bash"], "echo hello", start=0)

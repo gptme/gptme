@@ -181,6 +181,10 @@ def record_tool_start(
     """Record the start time for a tool so the post hook can emit duration."""
     if not _enabled():
         return
+    # A call already denied by a higher-priority PRE hook never runs, so its
+    # POST never fires: recording a start would only leave an entry to prune.
+    if data.denied:
+        return
     tool_start_times = _ensure_tool_start_times()
     # Prune stale entries from tools whose POST hook was never called (e.g. exception).
     # Do this at PRE time so the POST path stays side-effect-free.
@@ -193,6 +197,14 @@ def record_tool_start(
     _tool_start_times_var.set(tool_start_times)
     return
     yield
+
+
+def _tool_failed(data: ToolExecutePostData) -> bool:
+    """Whether the tool reported a failure in its result messages."""
+    return any(
+        (msg.metadata or {}).get("tool_status") == "failed"
+        for msg in data.result_msgs or ()
+    )
 
 
 def emit_tool_activity(
@@ -224,9 +236,11 @@ def emit_tool_activity(
         "--tool",
         tool_use.tool,
         "--status",
-        # TOOL_EXECUTE_POST only fires on the success path in tools/base.py;
-        # exceptions skip the post hook entirely, so "success" is accurate here.
-        "success",
+        # TOOL_EXECUTE_POST fires whenever the tool returned, including a
+        # tool-reported failure (e.g. a shell timeout), so read the result's
+        # tool_status. Raised or interrupted calls skip POST entirely (see
+        # docs/hooks.rst); their start entry is pruned at PRE.
+        "error" if _tool_failed(data) else "success",
         "--duration-ms",
         str(duration_ms),
     ]

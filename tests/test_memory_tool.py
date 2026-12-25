@@ -152,19 +152,28 @@ class TestSaveMemory:
         assert path.endswith("fact.md")
 
     def test_slug_collision_produces_one_index_entry(self, tmp_path):
-        """Two names that normalise to the same slug must not create duplicate index entries."""
+        """Distinct noncanonical names that normalise to the same slug are rejected without overwriting."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         # Both names slugify to "prefer-short-answers"
         save_memory("prefer short answers", "First version.", workspace=workspace)
-        save_memory("prefer-short answers", "Second version.", workspace=workspace)
+        with pytest.raises(ValueError, match="already exists"):
+            save_memory("prefer-short answers", "Second version.", workspace=workspace)
         memory_dir = get_cc_memory_dir(workspace)
         index = (memory_dir / "MEMORY.md").read_text()
         # Only one entry for the slug, not two
         assert index.count("prefer-short-answers.md") == 1
-        # The file has the second content
+        # The original file content remains intact
         content = (memory_dir / "prefer-short-answers.md").read_text()
-        assert "Second version." in content
+        assert "First version." in content
+        # Updating via the canonical slug succeeds and keeps one index entry
+        save_memory("prefer-short-answers", "Updated version.", workspace=workspace)
+        assert (memory_dir / "MEMORY.md").read_text().count(
+            "prefer-short-answers.md"
+        ) == 1
+        assert (
+            "Updated version." in (memory_dir / "prefer-short-answers.md").read_text()
+        )
 
     def test_index_uses_slug_not_raw_name(self, tmp_path):
         """The MEMORY.md index key is the slug, not the original name with spaces."""
@@ -234,6 +243,111 @@ class TestExecuteMemory:
         messages = list(execute_memory(None, ["name"], None))
         assert len(messages) == 1
         assert "empty" in messages[0].content.lower()
+
+    def test_positional_type_writes_frontmatter(self, tmp_path, monkeypatch):
+        import gptme.tools.memory as mem_module
+        from gptme.memory import parse_entry
+
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(
+            execute_memory("User prefers short answers.", ["pref", "--type", "user"])
+        )
+        assert "saved" in messages[-1].content.lower()
+        path = messages[-1].content.split("`")[1]
+        entry = parse_entry(Path(path))
+        assert entry.type == "user"
+        assert entry.description == "User prefers short answers."
+
+    def test_kwargs_type_writes_frontmatter(self, tmp_path, monkeypatch):
+        import gptme.tools.memory as mem_module
+        from gptme.memory import parse_entry
+
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(
+            execute_memory(
+                None,
+                None,
+                {
+                    "name": "stage-explicit-paths",
+                    "content": "Stage explicit paths, not git add -A.",
+                    "type": "feedback",
+                },
+            )
+        )
+        path = messages[-1].content.split("`")[1]
+        assert parse_entry(Path(path)).type == "feedback"
+
+    def test_type_and_scope_flags_in_either_order(self, tmp_path, monkeypatch):
+        import gptme.tools.memory as mem_module
+        from gptme.memory import parse_entry
+
+        monkeypatch.setenv("GPTME_MEMORY_DIRS", str(tmp_path))
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(
+            execute_memory(
+                "Project uses uv, not pip.",
+                ["build", "--type", "project", "--scope", "explicit"],
+            )
+        )
+        path = messages[-1].content.split("`")[1]
+        entry = parse_entry(Path(path))
+        assert entry.type == "project"
+        assert Path(path).parent == tmp_path
+
+    def test_equals_form_type_flag_writes_frontmatter(self, tmp_path, monkeypatch):
+        import gptme.tools.memory as mem_module
+        from gptme.memory import parse_entry
+
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(
+            execute_memory("User prefers short answers.", ["pref", "--type=user"])
+        )
+        path = messages[-1].content.split("`")[1]
+        assert Path(path).name == "pref.md"
+        assert parse_entry(Path(path)).type == "user"
+
+    @pytest.mark.parametrize(
+        "args", [["pref", "--type="], ["pref", "--type=user", "--type", "user"]]
+    )
+    def test_bad_equals_form_errors_without_writing(self, tmp_path, monkeypatch, args):
+        import gptme.tools.memory as mem_module
+
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(execute_memory("Nope.", args))
+        assert len(messages) == 1
+        assert "error" in messages[0].content.lower()
+        assert list(tmp_path.rglob("*.md")) == []
+
+    def test_invalid_type_errors_without_writing(self, tmp_path, monkeypatch):
+        import gptme.tools.memory as mem_module
+
+        monkeypatch.setattr(mem_module, "get_workspace", lambda: tmp_path)
+        messages = list(execute_memory("Nope.", ["pref", "--type", "secret"]))
+        assert len(messages) == 1
+        assert "error" in messages[0].content.lower()
+        assert "secret" in messages[0].content
+        assert list(tmp_path.rglob("*.md")) == []
+
+
+class TestMemoryTypeGuidance:
+    def test_tool_exposes_type_parameter(self):
+        names = [p.name for p in tool.parameters]
+        assert "type" in names
+        type_param = next(p for p in tool.parameters if p.name == "type")
+        assert type_param.enum == [
+            "user",
+            "feedback",
+            "project",
+            "reference",
+            "general",
+        ]
+
+    def test_instructions_cover_remember_skip_and_types(self):
+        text = tool.instructions.lower()
+        assert "remember" in text
+        assert "skip" in text or "do not save" in text
+        for kind in ("user", "feedback", "project", "reference"):
+            assert kind in text
 
 
 class TestConfirmationText:

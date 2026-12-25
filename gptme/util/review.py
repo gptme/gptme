@@ -355,7 +355,7 @@ class ReviewFinding:
             severity=severity,
             status=FindingStatus.OPEN,
             github_comment_id=comment.get("id"),
-            reviewer=comment.get("user", {}).get("login", ""),
+            reviewer=(comment.get("user") or {}).get("login") or "",
         )
 
 

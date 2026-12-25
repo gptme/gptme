@@ -50,6 +50,7 @@ _OPENAI_MODELS_ACTIVE: dict[str, "_ModelDictMeta"] = {
         "max_output": 128_000,
         "price_input": 2,
         "price_output": 10,
+        "price_cache_read": 0.10,
         "supports_vision": True,
         "supports_reasoning": True,
         "supports_responses_api": True,
@@ -106,8 +107,10 @@ _OPENAI_MODELS_ACTIVE: dict[str, "_ModelDictMeta"] = {
     "gpt-5.6-terra": {
         "context": 1_000_000,
         "max_output": 128_000,
-        "price_input": 2.5,
-        "price_output": 15,
+        # 20% price cut effective 2026-07-30
+        # https://developers.openai.com/api/docs/models/gpt-5.6-terra
+        "price_input": 2,
+        "price_output": 12,
         "supports_vision": True,
         "supports_reasoning": True,
         "supports_responses_api": True,
@@ -156,19 +159,6 @@ _OPENAI_MODELS_ACTIVE: dict[str, "_ModelDictMeta"] = {
         "supports_strict_tools": True,
         "preferred_edit_format": "diff",
         "knowledge_cutoff": datetime(2024, 9, 30, tzinfo=timezone.utc),
-    },
-    "gpt-5-mini": {
-        "context": 400_000,
-        "max_output": 128_000,
-        "price_input": 0.25,  # $0.025 for cached inputs
-        "price_output": 2,
-        "supports_vision": True,
-        "supports_reasoning": True,
-        "supports_responses_api": True,
-        "supports_parallel_tool_calls": True,
-        "supports_strict_tools": True,
-        "preferred_edit_format": "diff",
-        "knowledge_cutoff": datetime(2024, 5, 31, tzinfo=timezone.utc),
     },
     "gpt-5-nano": {
         "context": 400_000,
@@ -333,6 +323,7 @@ OPENAI_SUBSCRIPTION_MODELS: dict[str, "_ModelDictMeta"] = {
         "max_output": 128_000,
         "price_input": 2,
         "price_output": 10,
+        "price_cache_read": 0.10,
         "supports_vision": True,
         "supports_reasoning": True,
         "supports_parallel_tool_calls": True,
@@ -358,8 +349,10 @@ OPENAI_SUBSCRIPTION_MODELS: dict[str, "_ModelDictMeta"] = {
     "gpt-5.6-terra": {
         "context": 1_000_000,
         "max_output": 128_000,
-        "price_input": 2.5,
-        "price_output": 15,
+        # 20% price cut effective 2026-07-30
+        # https://developers.openai.com/api/docs/models/gpt-5.6-terra
+        "price_input": 2,
+        "price_output": 12,
         "supports_vision": True,
         "supports_reasoning": True,
         "supports_parallel_tool_calls": True,

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useVoiceSession, type VoiceState } from '@/hooks/useVoiceSession';
+import { VoiceSessionReview } from '@/components/VoiceSessionReview';
 import type { IApiClient } from '@/utils/api';
 
 /**
@@ -96,7 +97,19 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
     ]
   );
 
-  return <VoiceCallContext.Provider value={value}>{children}</VoiceCallContext.Provider>;
+  return (
+    <VoiceCallContext.Provider value={value}>
+      {children}
+      {session.review && (
+        <VoiceSessionReview
+          key={session.review.id}
+          review={session.review}
+          decide={session.decide}
+          dismiss={session.dismissReceipt}
+        />
+      )}
+    </VoiceCallContext.Provider>
+  );
 }
 
 /** The voice call, or null outside VoiceCallProvider (tests, embedded panels). */

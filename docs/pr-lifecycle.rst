@@ -8,7 +8,7 @@ This page describes what usually happens after you open a pull request against
 
 It is intentionally written as a snapshot of **observed repo behavior**, not a
 promise. Numbers below were measured from the last 50 merged PRs as of
-2026-07-25, and repo policy details were checked on 2026-07-26.
+2026-07-25, and repo policy details were checked on 2026-12-09.
 
 Quick expectations
 ------------------
@@ -24,8 +24,15 @@ Quick expectations
   50 merged PRs had on-thread maintainer follow-up, but when that
   happened the median first maintainer response was **1.32 hours**.
 
-- ``master`` currently has **no GitHub branch-protection rule**. Merge decisions
-  are made by maintainer judgment, not by a rigid GitHub gate.
+- ``master`` is protected by a GitHub ruleset. Every change needs a pull
+  request, passing required status checks and the merge queue. History stays
+  linear, and force-pushes and branch deletion are blocked. Check the current
+  rules with ``gh api repos/gptme/gptme/rules/branches/master``.
+
+- Some PRs are opened and merged by Bob, an autonomous agent, through a scripted
+  gate (green CI, an independent review of the exact head, and the merge
+  queue). What it may merge on its own and what stays human-only is described
+  in `Bob's merge policy <https://timetobuildbob.com/merge-policy/>`_.
 
 What happens after you open a PR
 --------------------------------
@@ -47,8 +54,8 @@ What maintainers look for
 
 These are the current merge criteria in practice:
 
-- **Green CI**. There is no hard GitHub branch rule right now, but merged PRs
-  are typically clean.
+- **Green CI**. Required status checks must pass on the PR and again in the
+  merge queue before anything reaches ``master``.
 
 - **Clear scope**. Small, surgical PRs move faster than mixed refactor +
   feature bundles.

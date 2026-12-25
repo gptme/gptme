@@ -36,6 +36,7 @@ from gptme.circuit_breaker import CircuitBreaker
 from gptme.config import Config, get_config
 from gptme.dirs import get_state_dir
 
+from .connectors import with_stored_secrets
 from .imports import needs_scrub, scrub_error
 from .oauth import (
     DEFAULT_FLOW_TIMEOUT_S,
@@ -45,6 +46,7 @@ from .oauth import (
     build_oauth_provider,
     close_oauth_provider,
     has_authorization_header,
+    static_oauth_client,
 )
 
 # Type alias for elicitation callback
@@ -57,6 +59,8 @@ logger = logging.getLogger(__name__)
 
 # Bound close() waits for the in-flight operation and for transport teardown.
 MCP_CLOSE_TIMEOUT_S = 5.0
+# How long close() waits for leftover cleanup tasks, and again once cancelled.
+_SETTLE_TIMEOUT_S = 0.5
 # The session DELETE is a courtesy to the server; never let it hold up a close.
 MCP_SESSION_DELETE_TIMEOUT_S = 2.0
 _T = TypeVar("_T")
@@ -73,6 +77,10 @@ MCP_INITIALIZE_OAUTH_TIMEOUT_S = DEFAULT_FLOW_TIMEOUT_S + 30.0
 # EOF needs a few passes (fd readiness, StreamReader wakeup, writer close).
 _PRE_SEND_DRAIN_STEPS = 20
 _MAX_UNKNOWN_OUTCOME_DIAGNOSTIC_CHARS = 1_000
+# Upper bound for a server that keeps returning new tools/list cursors.
+_MAX_TOOL_LIST_PAGES = 1_000
+# Budget for the whole listing; each page is also capped at 10 s.
+_TOOL_LIST_TIMEOUT_S = 30.0
 
 
 def _initialize_timeout(auth: httpx.Auth | None) -> float:
@@ -80,11 +88,48 @@ def _initialize_timeout(auth: httpx.Auth | None) -> float:
     return MCP_INITIALIZE_TIMEOUT_S if auth is None else MCP_INITIALIZE_OAUTH_TIMEOUT_S
 
 
+async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
+    """Follow ``nextCursor`` so that tools beyond the first page are not lost."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _TOOL_LIST_TIMEOUT_S
+    result = await asyncio.wait_for(session.list_tools(), timeout=10.0)
+    tools = list(result.tools)
+    cursor = result.nextCursor
+    seen: set[str] = set()
+    while cursor is not None:
+        if cursor in seen or len(seen) >= _MAX_TOOL_LIST_PAGES:
+            logger.warning("MCP tools/list pagination did not end, stopping early")
+            break
+        seen.add(cursor)
+        page = await asyncio.wait_for(
+            session.list_tools(params=types.PaginatedRequestParams(cursor=cursor)),
+            timeout=min(10.0, deadline - loop.time()),
+        )
+        # A server that ignores the cursor sends the same tools again.
+        names = {tool.name for tool in tools}
+        tools.extend(tool for tool in page.tools if tool.name not in names)
+        cursor = page.nextCursor
+    return result.model_copy(update={"tools": tools, "nextCursor": None})
+
+
+class MCPErrorText(str):
+    """Text of a result the server marked ``isError``, readable as plain ``str``."""
+
+    __slots__ = ()
+
+
 class MCPInterruptedError(Exception):
     """Raised when an MCP operation is interrupted by the user.
 
     This is a regular Exception (not BaseException) so it doesn't trigger
     aggressive cleanup that would terminate the MCP server process.
+    """
+
+
+class MCPNotConnectedError(RuntimeError):
+    """No request was sent: the client has no live session, or is closing.
+
+    Safe to retry against a reconnected client, unlike a failure mid-call.
     """
 
 
@@ -222,6 +267,10 @@ def _is_connection_error(error: Exception) -> bool:
     """Check if error indicates MCP connection failure"""
     if isinstance(error, MCPToolCallError):
         return False
+    # Raised before any request is sent, e.g. while a sibling call is
+    # restarting this server, so reconnecting and retrying is safe.
+    if isinstance(error, MCPNotConnectedError):
+        return True
     # A closed or broken transport stream: str() of these is empty.
     if isinstance(
         error,
@@ -380,6 +429,8 @@ def _describe_oauth_error(error: Exception) -> str:
         return f"MCP OAuth token request failed: {error}"
     if isinstance(error, OAuthFlowError):
         return f"MCP OAuth failed: {error}"
+    if isinstance(error, OSError):
+        return f"MCP OAuth could not use its token file: {error}"
     return str(error)
 
 
@@ -582,6 +633,15 @@ class _StdioServerErrlog:
                 )
             return None
 
+    @staticmethod
+    def _close_log(out: BinaryIO) -> None:
+        # Buffered close can fail while flushing but still close the file.
+        # Reopening and draining the pipe must continue regardless.
+        try:
+            out.close()
+        except OSError:
+            logger.debug("MCP stderr log close failed", exc_info=True)
+
     def _pump(self) -> None:
         out = self._open()
         try:
@@ -612,20 +672,20 @@ class _StdioServerErrlog:
                         continue
                 try:
                     if self._stale(out):
-                        out.close()
+                        self._close_log(out)
                         out = self._open()
                         if out is None:
                             continue
                     out.write(chunk)
                     out.flush()
                     if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
-                        out.close()
+                        self._close_log(out)
                         out = self._open()
                 except OSError:
                     logger.debug("MCP stderr log write failed", exc_info=True)
         finally:
             if out is not None:
-                out.close()
+                self._close_log(out)
             self._reader.close()
 
 
@@ -713,7 +773,7 @@ class MCPClient:
         with self._op_lock:
             if self._closing.is_set() or self.loop.is_closed():
                 coro.close()
-                raise RuntimeError("MCP client is closed")
+                raise MCPNotConnectedError("MCP client is closed")
             self._operation = coro
             try:
                 logger.debug(f"_run_async start - Loop ID: {id(self.loop)}")
@@ -953,7 +1013,7 @@ class MCPClient:
             # Some MCP servers require initialization (e.g. OAuth flows)
             # So we give some leeway for user to have time to complete that
             await asyncio.wait_for(self.session.initialize(), timeout=60.0)
-            tools = await asyncio.wait_for(self.session.list_tools(), timeout=10.0)
+            tools = await _list_all_tools(self.session)
             self.tools = tools  # Assign after await
 
             if not self.tools:
@@ -1059,7 +1119,7 @@ class MCPClient:
                 self.session.initialize(), timeout=_initialize_timeout(auth)
             )
             self._http_protocol_version = str(initialized.protocolVersion)
-            tools = await asyncio.wait_for(self.session.list_tools(), timeout=10.0)
+            tools = await _list_all_tools(self.session)
             self.tools = tools
 
             if not self.tools:
@@ -1118,13 +1178,19 @@ class MCPClient:
         """Connect to an MCP server by name"""
         self._server_name = server_name
         if not self.config.mcp.enabled:
-            raise RuntimeError("MCP is not enabled in config")
+            raise RuntimeError(
+                "MCP is not enabled in config (set `enabled = true` under `[mcp]`)"
+            )
 
         server = next(
             (s for s in self.config.mcp.servers if s.name == server_name), None
         )
         if not server:
             raise ValueError(f"No MCP server config found for '{server_name}'")
+        # Project imports carry a pinned cwd, including after a restart. They
+        # must not acquire user secrets added later for an identical definition.
+        if getattr(self, "_cwd", None) is None:
+            server = with_stored_secrets(self.config, server)
 
         if server.is_http:
             # HTTP MCP server (streamable-HTTP or legacy SSE). A configured
@@ -1135,7 +1201,11 @@ class MCPClient:
             auth = None
             if not has_authorization_header(server.headers):
                 try:
-                    handler = build_oauth_provider(server_name, server.url)
+                    handler = build_oauth_provider(
+                        server_name,
+                        server.url,
+                        static_client=static_oauth_client(server),
+                    )
                 except OSError as e:
                     raise RuntimeError(
                         f"{server_name}: cannot start the MCP OAuth flow: {e}"
@@ -1232,10 +1302,11 @@ class MCPClient:
                 )
                 return
             self._interrupt_ops.clear()
+            connected = not self.loop.is_closed() and (
+                self._connection_task is not None or self.stack is not None
+            )
             try:
-                if not self.loop.is_closed() and (
-                    self._connection_task is not None or self.stack is not None
-                ):
+                if connected:
                     self.loop.run_until_complete(self._close_connection())
             except TimeoutError:
                 logger.warning("MCP client transport close timed out")
@@ -1254,10 +1325,36 @@ class MCPClient:
                 self._oauth_provider = None
                 self._close_errlog(wait=True)
                 if not self.loop.is_closed():
-                    self.loop.close()
+                    try:
+                        if connected:
+                            self.loop.run_until_complete(self._settle_loop())
+                    except (asyncio.CancelledError, Exception):
+                        logger.debug("MCP loop cleanup raised", exc_info=True)
+                    finally:
+                        self.loop.close()
         finally:
             if acquired:
                 self._op_lock.release()
+
+    @staticmethod
+    async def _settle_loop() -> None:
+        """Let tasks still on the loop finish before it is closed.
+
+        The SDK's HTTP streams can leave a generator's cleanup behind. Closing
+        the loop on it prints "Task was destroyed but it is pending!".
+        """
+        await asyncio.sleep(0)  # cleanup of a just dropped generator gets its task
+        tasks = asyncio.all_tasks() - {asyncio.current_task()}
+        if not tasks:
+            return
+        _, pending = await asyncio.wait(tasks, timeout=_SETTLE_TIMEOUT_S)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.wait(pending, timeout=_SETTLE_TIMEOUT_S)
+        for task in tasks:
+            if task.done() and not task.cancelled() and task.exception():
+                logger.debug("MCP cleanup task failed: %s", type(task.exception()))
 
     async def _unless_transport_closed(self, coro: Coroutine[Any, Any, Any]) -> Any:
         """Await ``coro``, failing fast if the stdio server's stdout closes.
@@ -1318,7 +1415,7 @@ class MCPClient:
                 should treat this as a transient error and surface it to the user.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
         # A known-dead transport needs replacement, not another request. Let
         # the adapter reconnect even if the uncertain call opened the breaker.
         if self._tool_transport_failed:
@@ -1361,7 +1458,7 @@ class MCPClient:
                 output = str(result)
             # a server-reported failure is an error message like any other
             if result.isError:
-                return scrub_error(output, self._server_name)
+                return MCPErrorText(scrub_error(output, self._server_name))
             return output
 
         # Wrap the synchronous _run_async call with the circuit breaker so that
@@ -1386,7 +1483,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _list_resources():
             session = self.session
@@ -1412,7 +1509,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _read_resource():
             session = self.session
@@ -1439,7 +1536,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _list_templates():
             session = self.session
@@ -1464,7 +1561,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _list_prompts():
             session = self.session
@@ -1493,7 +1590,7 @@ class MCPClient:
             RuntimeError: If not connected to an MCP server.
         """
         if not self.session:
-            raise RuntimeError("Not connected to MCP server")
+            raise MCPNotConnectedError("Not connected to MCP server")
 
         async def _get_prompt():
             session = self.session

@@ -47,6 +47,11 @@ Edit the conversation in your default editor.
 Opens the conversation as TOML in ``$EDITOR``, allowing you to modify, delete, or reorder messages.
 After saving and closing, the edited conversation is loaded.
 
+The pre-edit conversation is preserved in the conversation's ``branches/`` directory
+as ``<branch>-edit-<n>.jsonl`` (for example, ``branches/main-edit-0.jsonl`` for the
+first edit on ``main``). Removing a message from the edited conversation does not
+remove it from that backup.
+
 .. code-block:: text
 
    /edit
@@ -54,7 +59,9 @@ After saving and closing, the edited conversation is loaded.
 /undo
 ^^^^^
 
-Undo the last action(s).
+Remove the last message(s) from the conversation, then wait for your next message.
+Your messages, the assistant's and tool results each count as one. Files changed by
+tools stay changed.
 
 .. code-block:: text
 
@@ -69,6 +76,7 @@ Rename the conversation.
 .. code-block:: text
 
    /rename new-name    # Rename to specific name
+   /rename My budget   # The name may contain spaces
    /rename             # Interactive mode, enter empty for auto-generate
    /rename auto        # Auto-generate name using LLM
 
@@ -112,6 +120,20 @@ Generate an LLM-powered summary of the conversation.
 
    /summarize
 
+/btw
+^^^^
+
+Ask a quick side question without derailing the conversation.
+
+.. code-block:: text
+
+   /btw what was the name of that config file again?
+
+The model answers using the current conversation as context, but neither the
+question nor the answer is added to the conversation log, and no tools are
+offered or executed (a tool block in the answer is shown but not run). Useful
+for clarifying something mid-task without polluting the context.
+
 /replay
 ^^^^^^^
 
@@ -143,6 +165,7 @@ is not available in server mode; use the Web UI's conversation export instead.
 
    /export                   # Export to <conversation-name>.html
    /export my-chat.html      # Export to specific filename
+   /export ~/my chat.html    # ~ and spaces work, without quotes
 
 
 Model & Token Management
@@ -408,11 +431,13 @@ Configures:
 /plugin
 ^^^^^^^
 
-Manage gptme plugins.
+Manage gptme plugins. Shows both folder plugins and installed packages that
+register a ``gptme.plugins`` entry point, and whether ``[plugins] enabled``
+allows each one.
 
 .. code-block:: text
 
-   /plugin list           # List discovered plugins
+   /plugin list           # List discovered plugins and their status
    /plugin info <name>    # Show details about a plugin
 
 /checkpoint
@@ -561,6 +586,11 @@ Two strategies are available:
 - **summarize** (default) — LLM-powered: asks the model to produce a ``RESUME.md``
   capturing key decisions, open tasks, and relevant file paths, then starts a fresh
   context from that summary. More thorough but requires a model call.
+  Generic summarization sends attachment paths and recorded text observations,
+  not binary attachment contents, so accumulated screenshots do not inflate the
+  request with base64 data. Originals remain on disk, and attachments in the
+  retained recent history are unchanged. The summary cannot recover visual details
+  that were never described in the transcript; reopen the referenced files when needed.
 
 - **trim** — rule-based: strips old reasoning blocks, truncates massive tool
   results, and compresses long assistant messages. Fast and deterministic; no LLM call.

@@ -1,0 +1,54 @@
+gptme • March 2023 to December 2026
+
+Each dot is a file. Lines connect folders. People and automated agents move between the files they change. Time speeds up during quiet stretches. Dates mark selected events in UTC.
+
+00:00   2023-03-24   Erik Bjäreholt commits three Python files.
+00:04   2023-05-04   Erik adds the gptme command.
+00:07   2023-06-19   gptme can run a language model locally.
+00:11   2023-09-05   Arvid Larsson’s first patch lets users pick a model.
+00:15   2023-09-10   The agent learns to browse the web.
+00:19   2023-10-27   A patch tool lets gptme change part of a file.
+00:24   2023-11-26   Anton Osika reworks the evaluation code.
+00:28   2024-01-20   Azure joins the list of providers.
+00:32   2024-03-04   The browser can now follow links.
+00:36   2024-08-06   Work begins on delegating tasks to subagents.
+00:41   2024-09-07   The agent can search past conversations.
+00:45   2024-09-28   Brayo’s first contribution updates the model tests.
+00:51   2024-11-03   The web app starts in a separate repository.
+00:55   2024-11-21   A template gives new agents a starting point.
+00:59   2024-12-20   gptme reaches version 0.25.0.
+01:03   2025-01-10   Community tools get their own repository.
+01:06   2025-01-29   Michael Young adds custom base prompts.
+01:13   2025-03-08   The agent can see the project tree at startup.
+01:17   2025-03-26   Bob, an AI agent, submits his first web UI patch.
+01:21   2025-03-29   gptme can call tools on MCP servers.
+01:25   2025-05-06   A browser opens alongside the conversation.
+01:28   2025-05-20   Work begins on a desktop app built with Tauri.
+01:34   2025-06-25   Project files can load automatically.
+01:38   2025-07-08   Bob adds a bell when the agent finishes a reply.
+01:43   2025-08-13   gptme reaches version 0.28.0.
+01:47   2025-09-03   Remote MCP servers can connect over HTTP.
+01:55   2025-10-13   Agents can load relevant lessons as they work.
+02:01   2025-11-16   Contributors start packaging shared libraries.
+02:07   2025-12-18   The Agent Client Protocol connects gptme to editors.
+02:12   2026-01-10   Lessons can now match patterns in prompts.
+02:17   2026-01-27   The web app moves into the main repository.
+02:22   2026-02-18   The chat displays image attachments and file links.
+02:26   2026-03-04   The Tauri app joins the same tree.
+02:32   2026-03-26   Installed packages can register plugins.
+02:36   2026-04-10   New coding tests ask agents to build an event emitter.
+02:42   2026-05-04   Automated builds bring the app to Android.
+02:49   2026-06-01   Users can edit configuration files in the browser.
+02:58   2026-07-05   Local document search moves into gptme-contrib.
+03:02   2026-07-11   A full-screen interface joins the command line.
+03:10   2026-08-19   Version 0.33.0 adds sandboxes for Python and shell tools.
+03:17   2026-09-17   The redesigned gptme.org goes live.
+03:25   2026-10-15   gptme reaches version 0.35.1.
+03:32   2026-11-13   The terminal shows the progress of child agents.
+03:36   2026-11-28   The server manages live voice chats in the web app.
+03:41   2026-12-19   The terminal can control other agents over ACP.
+
+Public histories from the gptme organization on GitHub
+gptme (including webui and tauri), gptme-contrib, gptme-rag before migration, gptme-agent-template, gptme.vim and gptme-provider-template.
+
+Gource by Andrew Caudwell. Inspired by Erik Bjäreholt’s ActivityWatch film and contributor-stats scripts (48f7d07, 2020) and Bob’s May and June 2026 gptme films and subtree mapping. Selected contributor avatars from GitHub.

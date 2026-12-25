@@ -51,6 +51,55 @@ it isn't.
    that it behaves as you expect before relying on it. To restrict a session
    instead, combine ``--tools`` with an :doc:`agent profile <profiles>`.
 
+Saved approvals
+~~~~~~~~~~~~~~~
+
+In the server and web UI, "Accept for this session" saves a per-conversation
+tool approval policy. The grant is stored outside the conversation log and
+config, so an accidental ``approval_policy = "session"`` edit in
+``config.toml`` cannot grant it. That is a guard against mistakes, and it is
+**not a security boundary** against a tool that deliberately acts as the same
+user. Such a tool can read the conversation nonce and forge the saved record,
+or rewrite the installed gptme code. To make consent resist a deliberately
+acting tool, run tools under a separate user or a filesystem sandbox or
+container; gptme does not do that by default, so normal CLI and unsandboxed
+server behavior keeps the server user's access to logs, config, server state,
+and installed code.
+
+``GPTME_SANDBOX`` does not close this either. The ``bwrap`` and ``firejail``
+backends confine only shell commands. With the default mounts, and while the
+logdir and gptme's state directory sit outside the workspace, those commands
+cannot see the nonce or the saved record; ``GPTME_SANDBOX_RO_HOME=1`` exposes
+both read-only. File tools such as ``save``, ``append``, ``patch``, and
+``read`` still run inside the gptme process with the server user's access and
+accept absolute paths by default, and so does the Python tool under those
+backends. The write tools and Python can forge the record; ``read`` can expose
+the nonce. The ``docker`` and ``wasmtime`` backends confine only Python and
+leave shell commands on the host.
+
+Automatic approvals in the server
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The server runs some tool calls without asking.
+``GPTME_TOOL_AUTO_APPROVE`` selects which:
+
+- ``read-only`` (default): ``read`` of files in the workspace, other tools
+  declared read-only, and allowlisted shell commands such as ``ls``, ``cat`` and
+  ``grep`` that name only paths in the workspace.
+- ``workspace-write``: also ``save``, ``append`` and ``patch`` of files in the
+  workspace, except hidden files, ``gptme.toml`` and agent instruction files.
+  Written files can be run later by hooks such as pre-commit without a prompt.
+- ``off``: ask about every call.
+
+Set it in the server's environment, or as ``TOOL_AUTO_APPROVE`` under ``[env]``
+in the user config. Project and conversation config cannot change it. Nothing is
+auto-approved when the workspace contains the home directory.
+
+Commands that run code (``pytest``, ``npm run build``) always ask, as does any
+call the guardrails (see ``gptme/hooks/guardrails.py``) would block. This reduces prompts and is
+not a sandbox: a recursive search such as ``grep -r`` can still print secrets
+stored in workspace files.
+
 What actually keeps you safe
 ----------------------------
 

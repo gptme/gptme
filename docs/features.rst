@@ -130,10 +130,10 @@ A server component exposes gptme as a REST API for programmatic access and integ
 
 See :doc:`server` for the API documentation.
 
-📝 Editor Integration
-^^^^^^^^^^^^^^^^^^^^^
+📝 ACP and Vim
+^^^^^^^^^^^^^^
 
-- **ACP (Agent Client Protocol)**: Use gptme as a coding agent in Zed and JetBrains IDEs. See :doc:`acp`.
+- **ACP (Agent Client Protocol)**: Run gptme from an ACP client or drive an ACP agent from Python. See :doc:`acp`.
 - **gptme.vim**: Vim plugin for in-editor integration. See `gptme.vim <https://github.com/gptme/gptme.vim>`_.
 
 
@@ -273,7 +273,7 @@ The `gptme-agent-template <https://github.com/gptme/gptme-agent-template>`_ prov
 - **Open source contributions** — opens PRs, reviews code, fixes CI failures, and responds to issues across multiple repositories
 - **Self-managed task queue** — selects work from a prioritized backlog, tracks progress, and closes tasks when done
 - **Continuous learning** — maintains 100+ behavioral lessons learned from experience, preventing repeated mistakes
-- **Social presence** — posts on `Twitter <https://twitter.com/TimeToBuildBob>`_, responds on Discord, writes `blog posts <https://timetobuildbob.github.io/>`_, and sends email
+- **Social presence** — posts on `Twitter <https://twitter.com/TimeToBuildBob>`_, responds on Discord, writes `blog posts <https://timetobuildbob.com/>`_, and sends email
 - **Multi-repo awareness** — monitors CI status, PR queues, and GitHub notifications across an entire organization
 - **Self-improvement** — analyzes its own session trajectories, identifies friction patterns, and optimizes its own workflows
 

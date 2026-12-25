@@ -11,13 +11,12 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
-from rich.console import Console
-from rich.table import Table
 
-from ..logmanager.conversations import get_conversations
+if TYPE_CHECKING:
+    from rich.console import Console
 
 
 @dataclass
@@ -104,12 +103,17 @@ def gather_global_stats(
     if days is not None:
         cutoff_timestamp = time.time() - (days * 86400)
 
+    # Deferred: conversations pulls in gptme.config (tomlkit), which --help never needs.
+    from ..logmanager.conversations import get_conversations
+
     summary = StatsSummary(days=days)
     model_map: dict[str, ModelStats] = {}
 
     for conv in get_conversations(detail=True, include_test=include_test):
+        # Conversations are sorted newest-first by modification time.
+        # When filtering by --days, stop once we pass the cutoff.
         if cutoff_timestamp is not None and conv.modified < cutoff_timestamp:
-            continue
+            break
 
         summary.total_sessions += 1
         summary.total_cost += conv.total_cost
@@ -168,6 +172,10 @@ def display_stats(summary: StatsSummary, console: Console | None = None) -> None
         summary: Aggregated stats to render.
         console: Optional Rich Console instance to print to.
     """
+    # Deferred: rich is only needed to render, not for --help or --json.
+    from rich.console import Console
+    from rich.table import Table
+
     if console is None:
         console = Console()
 

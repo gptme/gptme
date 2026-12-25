@@ -50,7 +50,16 @@ test.beforeEach(async ({ page }) => {
     const url = new URL(route.request().url());
     let body: unknown = {};
     if (url.pathname === '/api/v2') body = { api_version: 2, contract_revision: 5 };
-    else if (url.pathname.startsWith('/api/v2/conversations')) {
+    else if (url.pathname === '/api/v2/session-catalog') {
+      body = {
+        sessions: [],
+        total: 0,
+        offset: 0,
+        limit: 1,
+        facets: { agent: {}, workspace: {}, harness: {}, kind: {} },
+        providers: [],
+      };
+    } else if (url.pathname.startsWith('/api/v2/conversations')) {
       body = {
         conversations: [
           {
@@ -87,7 +96,7 @@ for (const theme of ['light', 'dark'] as const) {
     await page.goto('/agents');
     const card = page
       .getByRole('link', { name: 'Overview for Builder on Remote' })
-      .filter({ hasText: '/agents/builder' });
+      .and(page.locator('[href="/agents/overview?path=%2Fagents%2Fbuilder&server=two"]'));
     await expect(card).toBeVisible({ timeout: 15_000 });
     await card.click();
     await expect(page).toHaveURL(/\/agents\/overview\?path=%2Fagents%2Fbuilder&server=two$/);

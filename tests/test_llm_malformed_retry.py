@@ -116,6 +116,25 @@ def test_malformed_empty_stream_error_is_not_transient():
     assert not is_transient_provider_error(err)
 
 
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"incomplete": True},
+        {"usage": {"output_tokens": 40, "reasoning_tokens": 0}},
+    ],
+    ids=["incomplete", "lost-output"],
+)
+def test_incomplete_or_lost_output_empty_stream_is_not_transient(metadata):
+    """Responses incomplete / billed-but-unreceived output must not replay.
+
+    EmptyStreamError subclasses RemoteProtocolError, so without this gate
+    recovery retries the same cut-off request (gptme/gptme#6000).
+    """
+    err = EmptyStreamError(MODEL, metadata)
+    assert not err.normal_finish
+    assert not is_transient_provider_error(_tagged(err))
+
+
 def test_plain_empty_stream_error_stays_transient():
     err = _tagged(EmptyStreamError(MODEL, None))
     assert isinstance(err, httpx.RemoteProtocolError)

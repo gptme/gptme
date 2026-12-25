@@ -77,11 +77,16 @@ def _is_tool_output(msg: Message, prev: Message | None) -> bool:
     system message immediately after an assistant tool-call. Other ``system``
     messages (agent instructions, knowledge files) must not be pruned.
     """
-    if msg.role != "system":
+    if msg.role != "system" or msg.ui_only:
         return False
-    if msg.call_id:
+    if msg.call_id or "tool_call" in (msg.metadata or {}):
         return True
     return prev is not None and message_contains_tool_use(prev)
+
+
+def _previous_visible_message(log: list[Message], idx: int) -> Message | None:
+    """UI-only notices do not interrupt a tool-call/result pair."""
+    return next((log[i] for i in range(idx - 1, -1, -1) if not log[i].ui_only), None)
 
 
 def _format_stale_output_stub(msg_tokens: int, saved_path: str) -> str:
@@ -173,7 +178,7 @@ def prune_stale_tool_outputs(
             pruned.append(msg)
             continue
 
-        prev = log[idx - 1] if idx > 0 else None
+        prev = _previous_visible_message(log, idx)
         if not _is_tool_output(msg, prev):
             pruned.append(msg)
             continue
@@ -252,7 +257,7 @@ def shadow_prune_stale_tool_outputs(
         if msg.pinned or idx < keep_head:
             continue
 
-        prev = log[idx - 1] if idx > 0 else None
+        prev = _previous_visible_message(log, idx)
         if not _is_tool_output(msg, prev):
             continue
 
@@ -554,7 +559,8 @@ def auto_compact_log(
         for idx, msg in enumerate(compacted_log):
             if msg.pinned or msg.ui_only or idx < keep_head:
                 continue
-            if msg.role == "system":
+            prev = _previous_visible_message(compacted_log, idx)
+            if _is_tool_output(msg, prev):
                 msg_tokens = len_tokens(msg.content, model.model)
                 if msg_tokens > max_tool_result_tokens:
                     candidates.append((idx, msg_tokens, msg))

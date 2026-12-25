@@ -19,6 +19,7 @@ const config = {
       env: { API_TOKEN: '***' },
       url: 'https://example.com/mcp',
       headers: { Authorization: '***' },
+      transport: 'sse',
     },
   ],
 };
@@ -101,6 +102,7 @@ it('adds servers through the reused form', async () => {
       env: {},
       url: '',
       headers: {},
+      transport: '',
     },
   ]);
 });
@@ -166,4 +168,129 @@ it.each(['broken', '{}', '[1]'])('rejects invalid argument arrays: %s', async (a
   fireEvent.click(screen.getByRole('button', { name: 'Save global MCP settings' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('JSON array of strings');
   expect(mockFetch).toHaveBeenCalledTimes(1);
+});
+
+it('locks the editor throughout add and refresh, including a failed refresh', async () => {
+  let finishAdd!: (value: unknown) => void;
+  let finishRefresh!: (value: unknown) => void;
+  mockFetch
+    .mockResolvedValueOnce(response(config))
+    .mockResolvedValueOnce(
+      response({
+        name: 'new',
+        preview_id: 'reviewed',
+        plan: { kind: 'url', target: 'https://new.example/mcp', headers: {}, env: {} },
+        inputs: [],
+        missing: [],
+        warnings: [],
+        enable_needs_confirmation: false,
+      })
+    )
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishAdd = resolve;
+      })
+    )
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRefresh = resolve;
+      })
+    );
+  render(<GlobalMcpSettings />);
+  await screen.findByText('/tmp/config.toml');
+  fireEvent.change(screen.getByLabelText('Registry ID'), { target: { value: 'example/new' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  await screen.findByText('https://new.example/mcp');
+  fireEvent.click(screen.getByRole('button', { name: 'Add and test' }));
+  expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeDisabled();
+  await act(async () => finishAdd(response({ status: 'added', name: 'new', mcp_enabled: false })));
+  await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(4));
+  expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeDisabled();
+  await act(async () => finishRefresh(response({ error: 'Refresh unavailable' }, false)));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Refresh unavailable');
+  expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Save global MCP settings' })).toBeDisabled();
+  mockFetch.mockResolvedValueOnce(
+    response({ ...config, servers: [...config.servers, { ...config.servers[0], name: 'new' }] })
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Retry loading MCP settings' }));
+  await waitFor(() =>
+    expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeEnabled()
+  );
+});
+
+it('prevents renaming when typed credentials live outside config.toml', async () => {
+  mockFetch.mockResolvedValue(
+    response({
+      ...config,
+      servers: [{ ...config.servers[0], env: {}, headers: {}, has_stored_secrets: true }],
+    })
+  );
+  render(<GlobalMcpSettings />);
+  await screen.findByText('/tmp/config.toml');
+  fireEvent.click(screen.getByRole('button', { name: /MCP Servers.*Add or remove/ }));
+  expect(screen.getByLabelText('Server Name')).toBeDisabled();
+});
+
+it('refreshes before unlocking after an uncertain add response', async () => {
+  let finishRefresh!: (value: unknown) => void;
+  mockFetch
+    .mockResolvedValueOnce(response(config))
+    .mockResolvedValueOnce(
+      response({
+        name: 'new',
+        preview_id: 'p',
+        plan: { kind: 'url', target: 'https://new.example/mcp', headers: {}, env: {} },
+        inputs: [],
+        missing: [],
+        warnings: [],
+        enable_needs_confirmation: false,
+      })
+    )
+    .mockRejectedValueOnce(new Error('Connection lost'))
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRefresh = resolve;
+      })
+    );
+  render(<GlobalMcpSettings />);
+  await screen.findByText('/tmp/config.toml');
+  fireEvent.change(screen.getByLabelText('Registry ID'), { target: { value: 'example/new' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  await screen.findByText('https://new.example/mcp');
+  fireEvent.click(screen.getByRole('button', { name: 'Add and test' }));
+  await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(4));
+  expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeDisabled();
+  await act(async () => finishRefresh(response(config)));
+  await waitFor(() =>
+    expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeEnabled()
+  );
+});
+
+it('lets a conflicted save reload explicitly before saving with the fresh revision', async () => {
+  const stale = { ...config, revision: 'old-revision' };
+  const fresh = { ...config, revision: 'new-revision' };
+  mockFetch
+    .mockResolvedValueOnce(response(stale))
+    .mockResolvedValueOnce({ ...response({ error: 'Reload before saving' }, false), status: 409 })
+    .mockResolvedValueOnce(response(fresh))
+    .mockResolvedValueOnce(response(fresh));
+  render(<GlobalMcpSettings />);
+  await screen.findByText('/tmp/config.toml');
+  fireEvent.click(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save global MCP settings' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Reload before saving');
+  expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).toBeChecked();
+  expect(mockFetch).toHaveBeenCalledTimes(2);
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Reload MCP settings (discard unsaved edits)' })
+  );
+  await waitFor(() =>
+    expect(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' })).not.toBeChecked()
+  );
+  fireEvent.click(screen.getByRole('switch', { name: 'Auto-Start MCP Servers' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save global MCP settings' }));
+  await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(4));
+  expect(JSON.parse(mockFetch.mock.calls[3][1].body).revision).toBe('new-revision');
+  await waitFor(() => expect(toast.success).toHaveBeenCalled());
 });

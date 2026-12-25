@@ -450,12 +450,11 @@ def test_provider_measured_over_budget_phase2_non_stale_tool_output_trims():
     big = "\n".join(
         f"entry_{i} size={i * 13} checksum={i * 7919 % 10007}" for i in range(1500)
     )
-    # Recent non-call_id system output (after assistant without tool call):
-    # Phase 0 skips it, Phase 2 truncates it.
+    # Recent tool output: Phase 0 preserves recent results, Phase 2 truncates it.
     log = [
         Message("system", "You are a helpful assistant."),
         Message("user", "list things"),
-        Message("assistant", "Sure, done."),
+        Message("assistant", "```shell\nls -l\n```"),
         Message("system", big),
     ]
     anchor_idx = 2

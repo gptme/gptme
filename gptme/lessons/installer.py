@@ -20,6 +20,7 @@ from pathlib import Path
 import yaml
 
 from ..dirs import get_config_dir
+from ..util.frontmatter_yaml import load_frontmatter_yaml
 from ..util.git_cmd import GIT_CMD
 
 logger = logging.getLogger(__name__)
@@ -103,7 +104,8 @@ def get_manifest() -> SkillManifest:
 
 def _parse_skill_frontmatter(skill_md: Path) -> dict:
     """Parse SKILL.md frontmatter to extract metadata."""
-    content = skill_md.read_text(encoding="utf-8")
+    # Match the lesson parser: a UTF-8 BOM must not hide the frontmatter fence.
+    content = skill_md.read_text(encoding="utf-8").removeprefix("\ufeff")
     if not content.startswith("---"):
         return {}
 
@@ -112,9 +114,9 @@ def _parse_skill_frontmatter(skill_md: Path) -> dict:
         return {}
 
     try:
-        data = yaml.safe_load(parts[1])
+        data = load_frontmatter_yaml(parts[1])
         return data if isinstance(data, dict) else {}
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         return {}
 
 

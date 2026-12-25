@@ -31,12 +31,10 @@ from gptme.config import (
     ProjectConfig,
     get_project_config,
 )
-from gptme.prompts import get_prompt
 
 from ..config.trust import trust_source
+from ..config.user import _back_up_before_reencoding, _read_config_text
 from ..dirs import get_logs_dir
-from ..logmanager import LogManager
-from ..tools import get_toolchain
 from ..util.git_cmd import GIT_CMD
 
 logger = logging.getLogger(__name__)
@@ -180,6 +178,9 @@ def create_workspace_from_template(
     temp_dir.mkdir(parents=True, exist_ok=True)
 
     _success = False
+    claim = path.with_name(f".{path.name}.creating")
+    claimed = False
+    owns_path = False
     try:
         # Clone template repository
         clone_cmd = [GIT_CMD, "clone"]
@@ -208,6 +209,23 @@ def create_workspace_from_template(
                 f"Failed to update submodules: {result.stderr.decode()}"
             )
 
+        # The clone can take minutes, and another create may have made the
+        # destination meanwhile. Theirs is not ours to write to or clean up, so
+        # claim it first: mkdir succeeds for only one of several creates. The
+        # claim is a directory beside the destination, because a fork script may
+        # refuse a destination that exists.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            claim.mkdir()
+        except FileExistsError:
+            raise WorkspaceError(
+                f"Another create for {path} is running. If not, remove {claim}"
+            ) from None
+        claimed = True
+        if path.exists():
+            raise WorkspaceError(f"Destination path already exists: {path}")
+        owns_path = True
+
         # Run the allowlisted template fork script if provided
         if fork_script:
             argv = _fork_script_argv(fork_script, path, agent_name, temp_dir)
@@ -233,7 +251,7 @@ def create_workspace_from_template(
                 error_msg = result.stderr.decode() or result.stdout.decode()
                 raise WorkspaceError(f"Fork command failed: {error_msg}")
         else:
-            # No fork command - move temp dir and create clean git history
+            # No fork command - move the clone and create clean git history
             # (without this, the full template repo history would be included)
             shutil.move(str(temp_dir), str(path))
             _replace_template_strings(path, agent_name)
@@ -248,15 +266,17 @@ def create_workspace_from_template(
     except subprocess.TimeoutExpired as e:
         raise WorkspaceError(f"Operation timed out: {e}") from e
     finally:
-        if not _success:
-            # Clean up temp directory if it still exists
-            if temp_dir.exists():
-                shutil.rmtree(temp_dir, ignore_errors=True)
-            # If move already happened but subsequent steps failed, clean up the
-            # partially-created workspace so callers can retry without hitting
-            # "Destination path already exists".
-            elif path.exists():
-                shutil.rmtree(path, ignore_errors=True)
+        if temp_dir.exists():
+            # The fork script copies out of the clone, so the clone is left over
+            # after a successful run too.
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        if owns_path and not _success and path.exists():
+            # If a step failed after something was written to the destination,
+            # clean up the partially-created workspace so callers can retry
+            # without hitting "Destination path already exists".
+            shutil.rmtree(path, ignore_errors=True)
+        if claimed:  # last, so that nobody else starts before the cleanup is done
+            shutil.rmtree(claim, ignore_errors=True)
 
 
 def create_workspace_structure(path: Path, agent_name: str) -> Path:
@@ -354,8 +374,12 @@ def write_agent_config(
     if not final_config.agent or not final_config.agent.name:
         final_config.agent = AgentConfig(name=agent_name)
 
+    # The existing config was read through _read_config_text, which may have
+    # guessed a legacy codec; keep the original bytes before rewriting as UTF-8.
+    _back_up_before_reencoding(config_path)
+
     # Write using tomlkit for proper formatting
-    with open(config_path, "w") as f:
+    with open(config_path, "w", encoding="utf-8") as f:
         f.write(tomlkit.dumps(final_config.to_dict()))
 
     return config_path
@@ -440,6 +464,12 @@ def init_conversation(
     # Override model if specified
     if model:
         chat_config.model = model
+
+    # Deferred: gptme.prompts -> gptme.llm -> httpx/openai and gptme.tools cost
+    # ~100 ms, and `gptme-agent --help/status` never reach this function.
+    from ..logmanager import LogManager
+    from ..prompts import get_prompt
+    from ..tools import get_toolchain
 
     # Get system prompt with proper tools and context
     msgs = get_prompt(
@@ -591,14 +621,16 @@ def _merge_project_config(
         # template's [prompt] section, comments, and unset defaults survive.
         # Round-tripping through ProjectConfig.to_dict() flattens [prompt] into
         # the legacy top-level form and freezes every default into the file.
-        doc = tomlkit.parse(config_path.read_text())
+        doc = tomlkit.parse(_read_config_text(config_path))
         agent = doc.get("agent")
         if agent is None:
             agent = tomlkit.table()
             doc["agent"] = agent
         if not agent.get("name"):
             agent["name"] = agent_name
-            config_path.write_text(tomlkit.dumps(doc))
+            # _read_config_text may have guessed a legacy codec for these bytes.
+            _back_up_before_reencoding(config_path)
+            config_path.write_text(tomlkit.dumps(doc), encoding="utf-8")
         return
 
     existing_config = _config_for_rewrite(path)
@@ -619,8 +651,12 @@ def _merge_project_config(
     if not final_config.agent or not final_config.agent.name:
         final_config.agent = AgentConfig(name=agent_name)
 
+    # _config_for_rewrite reads through _read_config_text, which may have guessed
+    # a legacy codec; keep the original bytes before rewriting as UTF-8.
+    _back_up_before_reencoding(path / "gptme.toml")
+
     # Write the config
-    with open(path / "gptme.toml", "w") as f:
+    with open(path / "gptme.toml", "w", encoding="utf-8") as f:
         f.write(tomlkit.dumps(final_config.to_dict()))
 
 

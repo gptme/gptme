@@ -243,6 +243,7 @@ def analyze_incremental_compression(
 _FENCE_OPEN_RE = re.compile(r"[ \t]*(`{3,}(?![^\n]*`)|~{3,})")
 _FENCE_CLOSE_RE = re.compile(r"[ \t]*(`{3,}|~{3,})[ \t]*")
 _REASONING_OPEN_RE = re.compile(r"<(think|thinking)>")
+_INLINE_REASONING_TAG_RE = re.compile(r"(?<![\\`])(`+)<(?:think|thinking)>\1(?!`)")
 
 
 def _line_end(content: str, pos: int) -> int:
@@ -267,15 +268,15 @@ def _fence_end(content: str, pos: int, fence: str) -> int | None:
 
 
 def _reasoning_segments(
-    content: str, drop_unclosed: bool = False
+    content: str, drop_unclosed: bool = False, *, preserve_inline_tags: bool = False
 ) -> list[tuple[str, str]]:
     """Split content into ``("text" | "code" | "reasoning", text)`` segments.
 
     Fences are only recognised outside reasoning, so a fence opened inside
     ``<think>`` and never closed cannot hide the ``</think>`` after it.
     Reasoning tags inside a fence outside reasoning are code, not reasoning.
-    Inline backticks do not mask tags: keep the existing stripping behaviour
-    outside fences rather than guessing whether a backtick belongs to reasoning.
+    With ``preserve_inline_tags``, a code span containing only a reasoning
+    opener is a literal tag mention. A backtick elsewhere cannot mask a block.
     """
     segments: list[tuple[str, str]] = []
     pos = 0
@@ -293,6 +294,11 @@ def _reasoning_segments(
                 continue
         line_end = _line_end(content, pos)
         opener = _REASONING_OPEN_RE.search(content, pos, line_end)
+        if preserve_inline_tags and opener:
+            for literal in _INLINE_REASONING_TAG_RE.finditer(content, pos, line_end):
+                if opener is None or opener.start() < literal.start():
+                    break
+                opener = _REASONING_OPEN_RE.search(content, literal.end(), line_end)
         if not opener:
             segments.append(("text", content[pos:line_end]))
             pos, line_start = line_end, True
@@ -315,7 +321,11 @@ def _reasoning_segments(
 
 
 def remove_reasoning(
-    content: str, drop_unclosed: bool = False, preserve_edges: bool = False
+    content: str,
+    drop_unclosed: bool = False,
+    preserve_edges: bool = False,
+    *,
+    preserve_inline_tags: bool = False,
 ) -> str:
     """Remove reasoning blocks, leaving fenced code byte-for-byte intact.
 
@@ -323,9 +333,13 @@ def remove_reasoning(
     With ``drop_unclosed``, an opener without a closer drops the rest of the
     content (an interrupted reasoning block). ``preserve_edges`` retains the
     original outside whitespace for replay without adding it to code twice.
+    ``preserve_inline_tags`` keeps standalone openers quoted as inline code.
     """
     return _render_reasoning_segments(
-        _reasoning_segments(content, drop_unclosed), preserve_edges
+        _reasoning_segments(
+            content, drop_unclosed, preserve_inline_tags=preserve_inline_tags
+        ),
+        preserve_edges,
     )
 
 

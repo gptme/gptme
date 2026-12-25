@@ -362,3 +362,33 @@ def test_search_chats_is_bounded_in_time(monkeypatch) -> None:
     monkeypatch.setattr("gptme.tools.chats.search_chats", fake)
     _out(execute_search_chats(None, None, {"query": "q"}))
     assert seen["timeout"] == agent_tools.SEARCH_TIMEOUT_S
+
+
+def test_ask_model_reports_reasoning_that_used_up_max_tokens(monkeypatch) -> None:
+    # A reasoning model that spends a small max_tokens on thinking returns no
+    # content at all, so the provider raises before the reasoning-only check.
+    from gptme.llm.llm_openai import EmptyResponseError
+
+    def starved(*a):
+        raise EmptyResponseError("length")
+
+    monkeypatch.setattr(agent_tools, "_ask_model", starved)
+    out = _out(
+        execute_ask_model(None, None, {"prompt": "x", "model": "m", "max_tokens": "50"})
+    )
+    assert out.startswith("Error: m returned no answer within 50 tokens")
+    assert "reasoning counts toward max_tokens" in out
+
+
+def test_ask_model_reports_other_empty_responses_as_errors(monkeypatch) -> None:
+    from gptme.llm.llm_openai import EmptyResponseError
+
+    def empty(*a):
+        raise EmptyResponseError("content_filter")
+
+    monkeypatch.setattr(agent_tools, "_ask_model", empty)
+    out = _out(execute_ask_model(None, None, {"prompt": "x"}))
+    assert out == (
+        "Error: EmptyResponseError: LLM returned empty response "
+        "(finish_reason=content_filter)"
+    )

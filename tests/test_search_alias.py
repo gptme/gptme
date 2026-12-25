@@ -534,6 +534,49 @@ def test_dash_text_workspace_option_value_is_kept(
         assert ctx.params["prompts"] == ("- item",)
 
 
+@pytest.mark.parametrize(
+    ("args", "resume", "prompts"),
+    [
+        (["-r", "- item"], "", ("- item",)),
+        (["--resume", "- item"], "", ("- item",)),
+        (["-vr", "- item"], "", ("- item",)),
+        (["-r", "- item", "-m", "mock/echo"], "", ("- item",)),
+        (["hello", "-r", "- item"], "", ("hello", "- item")),
+        (["-r", "my-conv", "- item"], "my-conv", ("- item",)),
+        (["--resume=my-conv", "- item"], "my-conv", ("- item",)),
+        (["-rmy-conv", "- item"], "my-conv", ("- item",)),
+        (["-r", "-", "- item"], "-", ("- item",)),
+        (["-r", "--", "- item"], "", ("- item",)),
+        (["-r", "-m", "mock/echo", "- item"], "", ("- item",)),
+    ],
+)
+def test_tui_optional_resume_value_keeps_dash_text_prompt(
+    args: list[str], resume: str, prompts: tuple[str, ...]
+) -> None:
+    with tui.make_context("gptme-tui", args[:]) as ctx:
+        assert ctx.params["resume"] == resume
+        assert ctx.params["prompts"] == prompts
+        assert not ctx.params.get("tool_allowlist")
+        assert ctx.params["model"] == ("mock/echo" if "mock/echo" in args else None)
+
+
+@pytest.mark.parametrize("command", [main, tui], ids=["gptme", "gptme-tui"])
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "\ue000gptme-dash-text-0",
+        "\ue000gptme-dash-text-1",
+        "\ue000gptme-dash-text-0\ue000",
+        "x\ue000gptme-dash-text-",
+    ],
+)
+def test_placeholder_shaped_argument_is_kept_literally(
+    command: click.Command, literal: str
+) -> None:
+    with command.make_context("gptme", ["- item", literal, "-  other"]) as ctx:
+        assert ctx.params["prompts"] == ("- item", literal, "-  other")
+
+
 def test_option_value_that_names_an_option_does_not_consume_prompt() -> None:
     with main.make_context("gptme", ["--system", "--model", "- item"]) as ctx:
         assert ctx.params["prompt_system"] == "--model"

@@ -17,12 +17,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Imported at module level so tests can patch gptme.commands.rag.rag_search
-try:
-    from ..tools.rag import rag_search
-except ImportError:  # pragma: no cover
-    rag_search = None  # type: ignore[assignment]
-
 
 @command("rag", auto_undo=False)
 def cmd_rag(ctx: CommandContext) -> Generator[Message, None, None]:
@@ -40,10 +34,15 @@ def cmd_rag(ctx: CommandContext) -> Generator[Message, None, None]:
         return
 
     if not shutil.which("gptme-rag"):
-        print("gptme-rag is not installed. Install with: pipx install gptme-rag")
+        print(
+            "gptme-rag is not installed. Install with: "
+            'uv tool install "gptme-rag[full] @ git+https://github.com/gptme/gptme-contrib#subdirectory=packages/gptme-rag"'
+        )
         return
 
-    if rag_search is None:
+    try:
+        from ..tools.rag import rag_search  # lazy: pulls in gptme.tools and gptme.llm
+    except ImportError:
         print("RAG tool unavailable: gptme.tools.rag could not be imported")
         return
 

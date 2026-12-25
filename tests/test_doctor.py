@@ -1,5 +1,6 @@
 """Tests for the gptme doctor command."""
 
+import importlib
 import json
 import logging
 import sys
@@ -44,6 +45,7 @@ from gptme.cli.doctor import (
 )
 from gptme.config import Config, MCPConfig, MCPServerConfig, ModelsConfig, UserConfig
 from gptme.credentials import STORED_CREDENTIALS_SOURCE
+from gptme.util.install import get_browser_install_command
 
 
 def _details_blob(details: str | list[str] | None) -> str:
@@ -100,31 +102,31 @@ class TestCheckPythonVersion:
     """Test _check_python_version function."""
 
     def test_current_python_passes(self):
-        """Test that the running Python version (must be >=3.10 to run gptme) is OK."""
+        """Test that the running Python version (must be >=3.11.5 to run gptme) is OK."""
         results = _check_python_version()
         assert len(results) == 1
         assert results[0].status == CheckStatus.OK
         assert "Python" in results[0].name
 
     def test_old_python_fails(self):
-        """Test that Python < 3.10 produces an ERROR."""
+        """Test that Python < 3.11.5 produces an ERROR."""
         from collections import namedtuple
 
         VersionInfo = namedtuple("VersionInfo", ["major", "minor", "micro"])
-        old_version = VersionInfo(3, 9, 0)
+        old_version = VersionInfo(3, 11, 4)
         with patch("gptme.cli.doctor.sys.version_info", old_version):
             results = _check_python_version()
         assert len(results) == 1
         assert results[0].status == CheckStatus.ERROR
-        assert "3.9.0" in results[0].message
+        assert "3.11.4" in results[0].message
         assert results[0].fix_hint is not None
 
     def test_minimum_python_passes(self):
-        """Test that exactly Python 3.10 is accepted."""
+        """Test that exactly Python 3.11.5 is accepted."""
         from collections import namedtuple
 
         VersionInfo = namedtuple("VersionInfo", ["major", "minor", "micro"])
-        min_version = VersionInfo(3, 10, 0)
+        min_version = VersionInfo(3, 11, 5)
         with patch("gptme.cli.doctor.sys.version_info", min_version):
             results = _check_python_version()
         assert len(results) == 1
@@ -250,6 +252,42 @@ class TestCheckBrowser:
             assert "no browsers" in results[0].message.lower()
             assert results[0].fix_hint is not None
 
+    @pytest.mark.parametrize(
+        ("engine", "browser"),
+        [("firefox", "firefox"), ("chromium", "chromium-headless-shell")],
+    )
+    @patch(
+        "gptme.cli.doctor._expected_playwright_browsers",
+        return_value=["chromium-1200", "firefox-1500"],
+    )
+    @patch("importlib.util.find_spec", return_value=True)
+    def test_repair_installs_the_configured_engine(
+        self, mock_find, mock_expected, tmp_path, monkeypatch, engine, browser
+    ):
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+        monkeypatch.setenv("GPTME_BROWSER_ENGINE", engine)
+        (tmp_path / "firefox-1460").mkdir()
+        (result,) = _check_browser()
+        assert result.fix_hint is not None
+        assert result.fix_hint.endswith(f"playwright install {browser}")
+
+    @patch("importlib.util.find_spec", return_value=True)
+    def test_repair_uses_the_engine_of_the_project(
+        self, mock_find, tmp_path, monkeypatch
+    ):
+        """Standalone doctor has no active project; it reads the cwd's gptme.toml."""
+        (tmp_path / "gptme.toml").write_text('[env]\nBROWSER_ENGINE = "firefox"\n')
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("GPTME_BROWSER_ENGINE", raising=False)
+        monkeypatch.delenv("BROWSER_ENGINE", raising=False)
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "none"))
+        monkeypatch.setattr(
+            "gptme.cli.doctor.get_config", lambda: Config(user=UserConfig())
+        )
+        (result,) = _check_browser()
+        assert result.fix_hint is not None
+        assert result.fix_hint.endswith("playwright install firefox")
+
     @patch("importlib.util.find_spec", return_value=True)
     def test_playwright_with_browsers(self, mock_find, tmp_path):
         """Test OK when playwright has browsers installed."""
@@ -269,9 +307,10 @@ class TestCheckBrowser:
     )
     @patch("importlib.util.find_spec", return_value=True)
     def test_playwright_revision_mismatch_warns(
-        self, mock_find, mock_expected, tmp_path
+        self, mock_find, mock_expected, tmp_path, monkeypatch
     ):
         """A stale browser cache is WARNING: the library expects another revision."""
+        monkeypatch.setenv("GPTME_BROWSER_ENGINE", "chromium")
         (tmp_path / "chromium-1148").mkdir()
 
         with patch.dict("os.environ", {"PLAYWRIGHT_BROWSERS_PATH": str(tmp_path)}):
@@ -279,7 +318,43 @@ class TestCheckBrowser:
             assert len(results) == 1
             assert results[0].status == CheckStatus.WARNING
             assert "expected revision" in results[0].message
-            assert results[0].fix_hint == "playwright install"
+            assert results[0].fix_hint == get_browser_install_command()
+
+    def test_the_suggested_browser_clears_the_mismatch(self, tmp_path, monkeypatch):
+        """Playwright writes the hyphens of a browser's name as underscores on disk."""
+        package = tmp_path / "playwright"
+        driver = package / "driver" / "package"
+        driver.mkdir(parents=True)
+        (driver / "browsers.json").write_text(
+            '{"browsers": [{"name": "chromium", "revision": "1200"},'
+            ' {"name": "chromium-headless-shell", "revision": "1200"}]}'
+        )
+        spec = SimpleNamespace(origin=str(package / "__init__.py"))
+        monkeypatch.setattr("importlib.util.find_spec", lambda _: spec)
+        cache = tmp_path / "cache"
+        (cache / "chromium-1148").mkdir(parents=True)
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(cache))
+        monkeypatch.setenv("GPTME_BROWSER_ENGINE", "chromium")
+        assert [r.status for r in _check_browser()] == [CheckStatus.WARNING]
+
+        (cache / "chromium_headless_shell-1200").mkdir()
+        assert [r.status for r in _check_browser()] == [CheckStatus.OK]
+
+    @patch(
+        "gptme.cli.doctor._expected_playwright_browsers",
+        return_value=["chromium-1200"],
+    )
+    @patch("importlib.util.find_spec", return_value=True)
+    def test_browser_is_checked_with_a_broken_config(
+        self, mock_find, mock_expected, tmp_path, monkeypatch
+    ):
+        """Only the hint depends on the config, so the check must survive it."""
+        (tmp_path / "chromium-1148").mkdir()
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+        with patch("gptme.cli.doctor._doctor_config", side_effect=ValueError("toml")):
+            (result,) = _check_browser()
+        assert result.status == CheckStatus.WARNING
+        assert "chromium-headless-shell" in (result.fix_hint or "")
 
     @patch(
         "gptme.cli.doctor._expected_playwright_browsers",
@@ -376,6 +451,25 @@ class TestCheckPythonDeps:
         # Names from info.py EXTRAS list (synced with pyproject.toml)
         assert any("browser" in name for name in dep_names)
         assert any("dspy" in name for name in dep_names)
+
+    @pytest.mark.parametrize(
+        ("method", "missing", "noted"),
+        [("uvx", 2, True), ("uvx", 1, False), ("pipx", 2, False)],
+    )
+    def test_uv_hints_say_that_they_replace_each_other(
+        self, monkeypatch, method, missing, noted
+    ):
+        """Running two `uv tool install` hints in turn would keep only the last extra."""
+        extras = [
+            SimpleNamespace(name=name, installed=i >= missing, description="")
+            for i, name in enumerate(["server", "tui"])
+        ]
+        monkeypatch.setattr("gptme.cli.doctor.get_installed_extras", lambda: extras)
+        for module in ("gptme.cli.doctor", "gptme.util.install"):
+            monkeypatch.setattr(f"{module}.detect_install_environment", lambda: method)
+        hints = [r.fix_hint for r in _check_python_deps() if r.fix_hint]
+        assert len(hints) == missing
+        assert all(("in one command" in hint) is noted for hint in hints)
 
     def test_pyproject_fallback_used_when_metadata_empty(self, tmp_path):
         """Test that pyproject.toml is read when Provides-Extra is absent.
@@ -1197,6 +1291,17 @@ class TestPrintResults:
         assert "install bar" in self._run(results, verbose=False)
         assert "install bar" in self._run(results, verbose=True)
 
+    @pytest.mark.parametrize(
+        "hint",
+        ['pip install "gptme[server]"', "Add [mcp] enabled = true to gptme.toml"],
+    )
+    def test_brackets_in_hints_are_printed(self, hint):
+        """Rich takes [server] for markup and drops it."""
+        result = CheckResult(
+            name="Python: x", status=CheckStatus.ERROR, message="", fix_hint=hint
+        )
+        assert hint in self._run([result], verbose=False)
+
     def test_skipped_hint_only_in_verbose(self):
         """Fix hints for SKIPPED results appear only with --verbose."""
         results = [
@@ -1341,7 +1446,7 @@ class TestOAuthTokenExpiry:
     def test_unknown_provider_has_no_expiry(self):
         assert _oauth_token_expiry("anthropic") == (None, False)
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch("gptme.cli.doctor._oauth_token_expiry")
     @patch.dict("os.environ", {}, clear=True)
@@ -1361,7 +1466,7 @@ class TestOAuthTokenExpiry:
         assert result.fix_hint == "Run: gptme auth openai-subscription"
 
     @pytest.mark.parametrize("refreshable", [False, True])
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch("gptme.cli.doctor._oauth_token_expiry")
     def test_grok_respects_runtime_refresh_margin(
@@ -1381,7 +1486,7 @@ class TestOAuthTokenExpiry:
         assert result.status == (CheckStatus.OK if refreshable else CheckStatus.WARNING)
         assert "refresh" in result.message
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch("gptme.cli.doctor._oauth_token_expiry")
     @patch.dict("os.environ", {}, clear=True)
@@ -1403,9 +1508,9 @@ class TestOAuthTokenExpiry:
 class TestCheckApiKeys:
     """Test _check_api_keys function."""
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_valid_api_key(self, mock_validate, mock_config, mock_providers):
         """Test that valid API keys are reported as OK."""
@@ -1425,10 +1530,10 @@ class TestCheckApiKeys:
         assert openai_result.status == CheckStatus.OK
         assert "valid" in openai_result.message.lower()
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_stored_api_key")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_stored_quota_blocked_api_key_is_warning(
         self, mock_validate, mock_config, mock_stored_key, mock_providers
@@ -1452,9 +1557,9 @@ class TestCheckApiKeys:
         mock_stored_key.assert_called_once_with("openrouter")
         mock_validate.assert_called_once_with("sk-or-quota-blocked", "openrouter")
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_invalid_api_key(self, mock_validate, mock_config, mock_providers):
         """Test that invalid API keys are reported as ERROR."""
@@ -1475,9 +1580,9 @@ class TestCheckApiKeys:
         assert "invalid" in openai_result.message.lower()
         assert openai_result.fix_hint is not None
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_placeholder_api_key_is_skipped(
         self, mock_validate, mock_config, mock_providers
@@ -1502,8 +1607,8 @@ class TestCheckApiKeys:
         # The placeholder must not be validated against the live API.
         mock_validate.assert_not_called()
 
-    @patch("gptme.cli.doctor.list_available_providers")
-    @patch("gptme.cli.doctor.validate_api_key", return_value=(True, None))
+    @patch("gptme.llm.list_available_providers")
+    @patch("gptme.llm.validate.validate_api_key", return_value=(True, None))
     def test_prefixed_real_key_is_not_skipped_as_placeholder(
         self, mock_validate, mock_providers, monkeypatch
     ):
@@ -1520,9 +1625,9 @@ class TestCheckApiKeys:
         assert openai_result.status == CheckStatus.OK
         mock_validate.assert_called_once_with("sk-real-key-123", "openai")
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_quota_exhausted_api_key(self, mock_validate, mock_config, mock_providers):
         """Test that quota-exhausted API keys are reported as WARNING, not OK."""
@@ -1546,7 +1651,7 @@ class TestCheckApiKeys:
             or "usage limits" in result.message.lower()
         )
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch.dict("os.environ", {}, clear=True)
     def test_provider_available_but_key_not_retrievable(
@@ -1568,7 +1673,7 @@ class TestCheckApiKeys:
         assert openai_result.status == CheckStatus.WARNING
         assert "not retrievable" in openai_result.message.lower()
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch.dict("os.environ", {}, clear=True)
     def test_unconfigured_provider_skipped(self, mock_config, mock_providers):
@@ -1587,7 +1692,7 @@ class TestCheckApiKeys:
                 assert result.status == CheckStatus.SKIPPED
                 assert "not configured" in result.message.lower()
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch.dict("os.environ", {}, clear=True)
     def test_azure_uses_special_env_var(self, mock_config, mock_providers):
@@ -1602,7 +1707,7 @@ class TestCheckApiKeys:
 
         mock_config_obj.get_env.side_effect = get_env
 
-        with patch("gptme.cli.doctor.validate_api_key") as mock_validate:
+        with patch("gptme.llm.validate.validate_api_key") as mock_validate:
             mock_validate.return_value = (True, None)
             results = _check_api_keys()
 
@@ -1613,7 +1718,7 @@ class TestCheckApiKeys:
             # Should find the key and mark as OK
             assert azure_result.status == CheckStatus.OK
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch.dict("os.environ", {}, clear=True)
     def test_oauth_provider_authenticated(self, mock_config, mock_providers):
@@ -1630,7 +1735,7 @@ class TestCheckApiKeys:
         assert "Auth:" in oauth_results[0].name
         assert "OAuth" in oauth_results[0].message
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
     @patch.dict("os.environ", {}, clear=True)
     def test_oauth_provider_not_authenticated(self, mock_config, mock_providers):
@@ -1647,9 +1752,9 @@ class TestCheckApiKeys:
         assert oauth_results[0].fix_hint is not None
         assert "gptme auth" in oauth_results[0].fix_hint
 
-    @patch("gptme.cli.doctor.list_available_providers")
+    @patch("gptme.llm.list_available_providers")
     @patch("gptme.cli.doctor.get_config")
-    @patch("gptme.cli.doctor.validate_api_key")
+    @patch("gptme.llm.validate.validate_api_key")
     @patch.dict("os.environ", {}, clear=True)
     def test_mixed_api_and_oauth_providers(
         self, mock_validate, mock_config, mock_providers
@@ -1692,7 +1797,7 @@ class TestCheckDefaultModel:
         monkeypatch.delenv("GPTME_MODEL", raising=False)
         monkeypatch.delenv("MODEL", raising=False)
 
-        with patch("gptme.cli.doctor.list_available_providers", return_value=[]):
+        with patch("gptme.llm.list_available_providers", return_value=[]):
             result = _check_default_model(verbose=True)[0]
 
         assert result.status == CheckStatus.ERROR
@@ -1703,7 +1808,7 @@ class TestCheckDefaultModel:
         )
 
     @patch("gptme.cli.doctor.resolve_model_source", return_value=None)
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
+    @patch("gptme.llm.list_available_providers", return_value=[])
     @patch("gptme.cli.doctor.get_config")
     def test_no_model_or_provider_is_error(
         self, mock_config, mock_providers, mock_resolve
@@ -1715,7 +1820,7 @@ class TestCheckDefaultModel:
 
     @patch("gptme.cli.doctor.resolve_model_source", return_value=None)
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     @patch("gptme.cli.doctor.get_config")
@@ -1733,7 +1838,7 @@ class TestCheckDefaultModel:
         return_value=("anthropic/claude-sonnet-4-6", "models.default"),
     )
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     @patch("gptme.cli.doctor.get_config")
@@ -1745,7 +1850,7 @@ class TestCheckDefaultModel:
         assert result.status == CheckStatus.ERROR
         assert "anthropic" in result.message
 
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
+    @patch("gptme.llm.list_available_providers", return_value=[])
     @patch("gptme.cli.doctor.get_config")
     def test_unqualified_model_uses_runtime_provider_resolution(
         self, mock_config, mock_providers, monkeypatch
@@ -1761,7 +1866,7 @@ class TestCheckDefaultModel:
         assert result.status == CheckStatus.ERROR
         assert "Provider 'openai' is not configured" in result.message
 
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
+    @patch("gptme.llm.list_available_providers", return_value=[])
     @patch("gptme.cli.doctor.get_config")
     def test_provider_alias_uses_runtime_provider_resolution(
         self, mock_config, mock_providers, monkeypatch
@@ -1801,7 +1906,7 @@ class TestCheckDefaultModel:
         "gptme.cli.doctor.resolve_model_source",
         return_value=("local", "models.default"),
     )
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
+    @patch("gptme.llm.list_available_providers", return_value=[])
     @patch("gptme.cli.doctor.get_config")
     def test_bare_provider_without_default_is_diagnostic_error(
         self, mock_config, mock_providers, mock_resolve
@@ -1816,7 +1921,7 @@ class TestCheckDefaultModel:
         "gptme.cli.doctor.resolve_model_source",
         return_value=("local/llama3", "models.default"),
     )
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
+    @patch("gptme.llm.list_available_providers", return_value=[])
     @patch("gptme.cli.doctor.get_config")
     def test_local_provider_is_not_reported_as_broken_remote_auth(
         self, mock_config, mock_providers, mock_resolve
@@ -1830,9 +1935,9 @@ class TestCheckDefaultModel:
         "gptme.cli.doctor.resolve_model_source",
         return_value=("openaix/model", "models.default"),
     )
-    @patch("gptme.cli.doctor.list_available_providers", return_value=[])
-    @patch("gptme.cli.doctor.is_plugin_provider", return_value=False)
-    @patch("gptme.cli.doctor.is_custom_provider", return_value=False)
+    @patch("gptme.llm.list_available_providers", return_value=[])
+    @patch("gptme.llm.is_plugin_provider", return_value=False)
+    @patch("gptme.llm.models.is_custom_provider", return_value=False)
     @patch("gptme.cli.doctor.get_config")
     def test_unknown_provider_prefix_is_error(
         self,
@@ -1852,7 +1957,7 @@ class TestCheckDefaultModel:
         return_value=("anthropic/claude-sonnet-4-6", "models.default"),
     )
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("anthropic", "ANTHROPIC_API_KEY")],
     )
     @patch("gptme.cli.doctor.get_config")
@@ -1873,7 +1978,7 @@ class TestCheckDefaultModel:
         return_value=("anthropic/claude-sonnet-4-6", "models.default"),
     )
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("anthropic", "ANTHROPIC_API_KEY")],
     )
     @patch("gptme.cli.doctor.get_config")
@@ -1894,7 +1999,7 @@ class TestCheckDefaultModel:
         return_value=("openai/gpt-4o", "models.default"),
     )
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai", "OPENAI_API_KEY")],
     )
     def test_prefixed_real_key_wins_over_bare_placeholder(
@@ -1915,7 +2020,7 @@ class TestCheckDefaultModel:
         return_value=("openai-subscription/gpt-5.4", "models.default"),
     )
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     def test_oauth_provider_not_filtered_by_placeholder_api_key(
@@ -1953,7 +2058,7 @@ class TestProviderPlaceholderFilter:
         assert not _provider_has_placeholder_key("openai-subscription", "oauth", config)
 
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     def test_usable_providers_keeps_oauth_with_stale_placeholder(
@@ -1964,7 +2069,7 @@ class TestProviderPlaceholderFilter:
         assert ("openai-subscription", "oauth") in _usable_providers(config)
 
     @patch(
-        "gptme.cli.doctor.get_plugin_api_keys",
+        "gptme.llm.get_plugin_api_keys",
         return_value={"acme": "ACME_CUSTOM_KEY"},
     )
     @patch("gptme.cli.doctor.get_stored_api_key", return_value="test")
@@ -1979,11 +2084,11 @@ class TestProviderPlaceholderFilter:
         )
 
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("acme", STORED_CREDENTIALS_SOURCE)],
     )
     @patch(
-        "gptme.cli.doctor.get_plugin_api_keys",
+        "gptme.llm.get_plugin_api_keys",
         return_value={"acme": "ACME_CUSTOM_KEY"},
     )
     @patch("gptme.cli.doctor.get_stored_api_key", return_value="test")
@@ -1994,7 +2099,7 @@ class TestProviderPlaceholderFilter:
         config = Config(user=UserConfig())
         assert ("acme", STORED_CREDENTIALS_SOURCE) in _usable_providers(config)
 
-    @patch("gptme.cli.doctor.get_plugin_api_keys", return_value={})
+    @patch("gptme.llm.get_plugin_api_keys", return_value={})
     @patch("gptme.cli.doctor.get_stored_api_key", return_value="test")
     def test_stored_placeholder_only_is_unusable(
         self, mock_stored, mock_plugin_keys, monkeypatch
@@ -2220,7 +2325,7 @@ class TestProviderRepairNeeded:
         assert not _provider_repair_needed(results)
 
     @patch(
-        "gptme.cli.doctor.list_available_providers",
+        "gptme.llm.list_available_providers",
         return_value=[("openai-subscription", "oauth")],
     )
     def test_broken_default_selects_existing_subscription(self, mock_providers):
@@ -2274,7 +2379,7 @@ class TestCheckMCP:
     def test_mcp_stdio_server_found(self, mock_config, mock_which):
         """Test that stdio server with available command is OK."""
         server = MCPServerConfig(
-            name="test-mcp", command="npx", args=["-y", "some-mcp-server"]
+            name="test-mcp", command="npx", args=["-y", "some-mcp-server@1.2.3"]
         )
         mock_config.return_value.mcp = MCPConfig(enabled=True, servers=[server])
 
@@ -2394,7 +2499,7 @@ class TestCheckMCP:
     def test_mcp_multiple_servers(self, mock_config, mock_which):
         """Test checking multiple MCP servers."""
         servers = [
-            MCPServerConfig(name="server-a", command="npx", args=["-y", "mcp-a"]),
+            MCPServerConfig(name="server-a", command="npx", args=["-y", "mcp-a@1.0.0"]),
             MCPServerConfig(name="server-b", command="missing-cmd"),
         ]
         mock_config.return_value.mcp = MCPConfig(enabled=True, servers=servers)
@@ -2416,9 +2521,9 @@ class TestCheckMCP:
     @patch("shutil.which", return_value="/usr/bin/npx")
     @patch("gptme.cli.doctor.get_config")
     def test_mcp_verbose_shows_details(self, mock_config, mock_which):
-        """Test that verbose mode shows command args."""
+        """Verbose mode shows the resolved binary, never args (credentials)."""
         server = MCPServerConfig(
-            name="test-mcp", command="npx", args=["-y", "some-server"]
+            name="test-mcp", command="npx", args=["-y", "some-server@1.0.0"]
         )
         mock_config.return_value.mcp = MCPConfig(enabled=True, servers=[server])
 
@@ -2426,7 +2531,7 @@ class TestCheckMCP:
         server_result = [r for r in results if "test-mcp" in r.name][0]
         assert server_result.details is not None
         assert "npx" in server_result.details
-        assert "-y" in server_result.details
+        assert "some-server" not in server_result.details
 
 
 class TestCheckComputer:
@@ -3502,7 +3607,9 @@ class TestCheckPlugins:
             module="disabled_plugin",
             load=load,
         )
-        config = SimpleNamespace(get_plugin_config=lambda: ([], ["only-this-plugin"]))
+        config = SimpleNamespace(
+            project=object(), get_plugin_config=lambda: ([], ["only-this-plugin"])
+        )
         with (
             patch("importlib.metadata.entry_points", return_value=[ep]),
             patch("gptme.cli.doctor.get_config", return_value=config),
@@ -3675,3 +3782,424 @@ class TestCheckPlugins:
         plugin_result = next(r for r in results if r.name == "Plugin: no_dist_plugin")
         assert plugin_result.status == CheckStatus.ERROR
         assert "could not verify entry point" in plugin_result.message
+
+
+class TestCheckFolderPlugins:
+    """Test _check_plugins() coverage of folder-based plugins in [plugins].paths."""
+
+    @pytest.fixture(autouse=True)
+    def _clean_plugin_state(self, monkeypatch, tmp_path):
+        """Clear plugin discovery cache and drop only this test's plugin modules."""
+        from gptme.plugins import _plugin_cache
+
+        _plugin_cache.clear()
+        orig_path = list(sys.path)
+        orig_modules = set(sys.modules)
+        yield
+        _plugin_cache.clear()
+        sys.path[:] = orig_path
+        for name in list(sys.modules):
+            if name in orig_modules:
+                continue
+            mod = sys.modules[name]
+            spec = getattr(mod, "__spec__", None)
+            locs = getattr(spec, "submodule_search_locations", None)
+            # _NamespacePath recomputes on iteration; read its raw list instead.
+            raw = list(getattr(locs, "_path", ()))
+            if any(
+                str(tmp_path) in str(loc)
+                for loc in [getattr(mod, "__file__", None) or "", *raw]
+            ):
+                sys.modules.pop(name, None)
+
+    @staticmethod
+    def _write(path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_healthy_folder_plugin_tools_hooks_commands(self, tmp_path, monkeypatch):
+        """A folder plugin with tool, hook, and command modules is validated in isolation."""
+        from gptme.commands.base import _command_registry
+        from gptme.hooks.registry import get_registry
+
+        pdir = tmp_path / "doc_good_folder"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "tools" / "__init__.py", "from .t import tool\n")
+        self._write(
+            pdir / "tools" / "t.py",
+            "from gptme.tools.base import ToolSpec\n"
+            "tool = ToolSpec(name='doc_folder_tool', desc='ok', "
+            "init=lambda: ToolSpec(name='doc_folder_tool', desc='ok'))\n",
+        )
+        self._write(pdir / "hooks" / "__init__.py", "from .h import register\n")
+        self._write(
+            pdir / "hooks" / "h.py",
+            "from gptme.hooks import HookType, register_hook\n"
+            "def register():\n"
+            "    register_hook('doc_folder_hook', HookType.SESSION_START, lambda **kw: None)\n",
+        )
+        self._write(pdir / "commands" / "__init__.py", "from .c import register\n")
+        self._write(
+            pdir / "commands" / "c.py",
+            "from gptme.commands import register_command\n"
+            "def register():\n"
+            "    register_command('docfoldercmd', lambda ctx: None)\n",
+        )
+
+        hooks_before = len(get_registry().get_hooks())
+        cmds_before = set(_command_registry)
+
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins(verbose=True)
+
+        assert len(get_registry().get_hooks()) == hooks_before
+        assert set(_command_registry) == cmds_before
+
+        summary = next(r for r in results if r.name == "Plugin: folder")
+        assert summary.status == CheckStatus.OK
+        assert "1 folder plugin(s)" in summary.message
+
+        res = next(r for r in results if r.name == "Plugin: doc_good_folder (folder)")
+        assert res.status == CheckStatus.OK
+        assert "1 tool(s) ok" in res.message
+        blob = _details_blob(res.details)
+        assert "doc_folder_tool:ok" in blob
+        assert "hooks(doc_good_folder.hooks):ok(1 registered)" in blob
+        assert "commands(doc_good_folder.commands):ok(1 registered)" in blob
+
+    def test_hook_only_folder_plugin_message(self, tmp_path, monkeypatch):
+        """A folder plugin with only hooks reports hook module count as OK."""
+        pdir = tmp_path / "doc_hook_only"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "hooks" / "__init__.py", "from .h import register\n")
+        self._write(
+            pdir / "hooks" / "h.py",
+            "from gptme.hooks import HookType, register_hook\n"
+            "def register():\n"
+            "    register_hook('doc_hook_only_h', HookType.SESSION_START, lambda **kw: None)\n",
+        )
+
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(r for r in results if r.name == "Plugin: doc_hook_only (folder)")
+        assert res.status == CheckStatus.OK
+        assert "1 hook module(s) ok" in res.message
+
+    def test_missing_not_dir_and_empty_paths_warn(self, tmp_path, monkeypatch):
+        """Missing, non-directory, and empty configured paths report WARNING."""
+        missing = tmp_path / "missing_dir"
+        file_path = tmp_path / "not_a_dir.txt"
+        file_path.write_text("hi", encoding="utf-8")
+        empty_dir = tmp_path / "empty_dir"
+        empty_dir.mkdir()
+
+        monkeypatch.setattr(
+            Config,
+            "get_plugin_config",
+            lambda self: ([missing, file_path, empty_dir], None),
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        by_name = {r.name: r for r in results}
+        assert by_name[f"Plugin path: {missing}"].status == CheckStatus.WARNING
+        assert "does not exist" in by_name[f"Plugin path: {missing}"].message.lower()
+        assert by_name[f"Plugin path: {file_path}"].status == CheckStatus.WARNING
+        assert "not a directory" in by_name[f"Plugin path: {file_path}"].message.lower()
+        assert by_name[f"Plugin path: {empty_dir}"].status == CheckStatus.WARNING
+        assert (
+            "no plugins found" in by_name[f"Plugin path: {empty_dir}"].message.lower()
+        )
+
+    def test_broken_folder_tool_import_and_init_report_error(
+        self, tmp_path, monkeypatch
+    ):
+        """Folder plugin tool import errors and bad init() report ERROR."""
+        pdir = tmp_path / "doc_bad_tools"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "tools" / "__init__.py", "")
+        self._write(pdir / "tools" / "a_broken.py", "import no_such_mod_xyz_999\n")
+        self._write(
+            pdir / "tools" / "b_bad_init.py",
+            "from gptme.tools.base import ToolSpec\n"
+            "def _boom():\n"
+            "    raise RuntimeError('init exploded')\n"
+            "tool = ToolSpec(name='bad_init_tool', desc='bad', init=_boom)\n",
+        )
+
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(r for r in results if r.name == "Plugin: doc_bad_tools (folder)")
+        assert res.status == CheckStatus.ERROR
+        blob = _details_blob(res.details)
+        assert "a_broken:error(import ModuleNotFoundError" in blob
+        assert "bad_init_tool:error(RuntimeError: init exploded)" in blob
+
+    def test_broken_folder_hooks_and_commands_report_error(self, tmp_path, monkeypatch):
+        """Hook/command modules missing register() or raising in register() report ERROR."""
+        pdir = tmp_path / "doc_bad_reg"
+        self._write(pdir / "__init__.py", "")
+        # Hooks directory without __init__.py -> individual modules
+        self._write(pdir / "hooks" / "no_reg.py", "X = 1\n")
+        self._write(
+            pdir / "hooks" / "boom_reg.py",
+            "def register():\n    raise ValueError('hook boom')\n",
+        )
+        self._write(pdir / "commands" / "__init__.py", "from .c import register\n")
+        self._write(
+            pdir / "commands" / "c.py",
+            "def register():\n    raise RuntimeError('cmd boom')\n",
+        )
+
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(r for r in results if r.name == "Plugin: doc_bad_reg (folder)")
+        assert res.status == CheckStatus.ERROR
+        blob = _details_blob(res.details)
+        assert (
+            "hooks(doc_bad_reg.hooks.no_reg):error(missing register() function)" in blob
+        )
+        assert "hooks(doc_bad_reg.hooks.boom_reg):error(ValueError: hook boom)" in blob
+        assert "commands(doc_bad_reg.commands):error(RuntimeError: cmd boom)" in blob
+
+    def test_disabled_folder_plugin_is_skipped_without_import(
+        self, tmp_path, monkeypatch
+    ):
+        """Folder plugins missing from plugins.enabled are SKIPPED without importing."""
+        sentinel = tmp_path / "should_not_exist.txt"
+        pdir = tmp_path / "doc_disabled_plug"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "tools" / "__init__.py", "")
+        self._write(
+            pdir / "tools" / "side_effect.py",
+            f"from pathlib import Path\nPath({str(sentinel)!r}).write_text('imported')\n",
+        )
+
+        monkeypatch.setattr(
+            Config,
+            "get_plugin_config",
+            lambda self: ([tmp_path], ["some-other-plug"]),
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        assert not sentinel.exists()
+        res = next(r for r in results if r.name == "Plugin: doc_disabled_plug (folder)")
+        assert res.status == CheckStatus.SKIPPED
+        assert "disabled by plugins.enabled" in res.message
+
+    @pytest.mark.parametrize("enabled", ["doc-enabled-plug", "DOC_Enabled_Plug"])
+    def test_enabled_matches_folder_name_like_the_runtime(
+        self, tmp_path, monkeypatch, enabled
+    ):
+        """plugins.enabled ignores case and hyphen/underscore differences."""
+        pdir = tmp_path / "doc_enabled_plug"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "tools" / "__init__.py", "")
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], [enabled])
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(r for r in results if r.name == "Plugin: doc_enabled_plug (folder)")
+        assert res.status == CheckStatus.OK
+
+    @pytest.mark.parametrize("fails", ["import", "init", None])
+    def test_tool_modules_do_not_leak_registrations(self, tmp_path, monkeypatch, fails):
+        """Hooks and commands registered by a tool module or its init() are rolled back."""
+        from gptme.commands.base import _command_registry
+        from gptme.hooks.registry import get_registry
+
+        register = (
+            "from gptme.commands.base import register_command\n"
+            "from gptme.hooks import HookType, register_hook\n"
+            "def _register(suffix):\n"
+            "    register_command('docleaky' + suffix, lambda ctx: None)\n"
+            "    register_hook('docleaky' + suffix, HookType.SESSION_START, lambda *a, **k: None)\n"
+        )
+        pdir = tmp_path / "doc_leaky_tools"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "tools" / "__init__.py", "from .t import tool\n")
+        self._write(
+            pdir / "tools" / "t.py",
+            register
+            + "_register('import')\n"
+            + ("raise RuntimeError('boom')\n" if fails == "import" else "")
+            + "from gptme.tools.base import ToolSpec\n"
+            "def _init():\n"
+            "    _register('init')\n"
+            + ("    raise RuntimeError('boom')\n" if fails == "init" else "")
+            + "    return tool\n"
+            "tool = ToolSpec(name='doc_leaky_tool', desc='x', init=_init)\n",
+        )
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        registry = get_registry()
+        hooks_before = [h.name for h in registry.get_hooks()]
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(r for r in results if r.name == "Plugin: doc_leaky_tools (folder)")
+        assert res.status == (CheckStatus.ERROR if fails else CheckStatus.OK)
+        assert get_registry() is registry
+        assert [h.name for h in registry.get_hooks()] == hooks_before
+        assert not [name for name in _command_registry if name.startswith("docleaky")]
+
+    def test_entrypoint_and_folder_plugins_combined_and_deduped(
+        self, tmp_path, monkeypatch
+    ):
+        """Both entry-point and folder plugins appear; duplicate folder paths dedup."""
+        from gptme.plugins.plugin import GptmePlugin
+
+        pdir = tmp_path / "doc_combo_folder"
+        self._write(pdir / "__init__.py", "")
+        ep = SimpleNamespace(
+            name="doc_combo_ep", load=lambda: GptmePlugin(name="doc_combo_ep")
+        )
+
+        # Pass both parent dir and direct plugin dir -> should dedup to 1 folder plugin
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path, pdir], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[ep]):
+            results = _check_plugins()
+
+        names = [r.name for r in results]
+        assert "Plugin: doc_combo_ep" in names
+        assert names.count("Plugin: doc_combo_folder (folder)") == 1
+
+    def test_entrypoint_discovery_error_still_checks_folder_plugins(
+        self, tmp_path, monkeypatch
+    ):
+        """An entry_points() failure still validates configured folder plugins."""
+        pdir = tmp_path / "doc_after_ep_err"
+        self._write(pdir / "__init__.py", "")
+
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch(
+            "importlib.metadata.entry_points", side_effect=RuntimeError("ep boom")
+        ):
+            results = _check_plugins()
+
+        names = {r.name: r.status for r in results}
+        assert names["Plugin: discovery"] == CheckStatus.ERROR
+        assert names["Plugin: doc_after_ep_err (folder)"] == CheckStatus.OK
+
+    def test_project_plugin_paths_from_cwd_gptme_toml(self, tmp_path, monkeypatch):
+        """Standalone doctor (no project in get_config()) reads cwd gptme.toml paths."""
+        ws = tmp_path / "ws"
+        self._write(ws / "gptme.toml", '[plugins]\npaths = ["plugins"]\n')
+        self._write(ws / "plugins" / "doc_project_plugin" / "__init__.py", "")
+        monkeypatch.chdir(ws)
+        monkeypatch.setattr(
+            "gptme.cli.doctor.get_config", lambda: Config(user=UserConfig())
+        )
+        assert Config(user=UserConfig()).project is None
+
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        res = next(
+            r for r in results if r.name == "Plugin: doc_project_plugin (folder)"
+        )
+        assert res.status == CheckStatus.OK
+
+    def test_failed_command_import_does_not_leak_registrations(
+        self, tmp_path, monkeypatch
+    ):
+        """A command module that registers at import time and then raises is rolled back."""
+        from gptme.commands.base import _command_registry
+
+        pdir = tmp_path / "doc_leaky_cmds"
+        self._write(pdir / "__init__.py", "")
+        self._write(pdir / "commands" / "__init__.py", "from .c import register\n")
+        self._write(
+            pdir / "commands" / "c.py",
+            "from gptme.commands import register_command\n"
+            "register_command('docleakycmd', lambda ctx: None)\n"
+            "raise RuntimeError('import boom')\n"
+            "def register(): pass\n",
+        )
+        cmds_before = set(_command_registry)
+        monkeypatch.setattr(
+            Config, "get_plugin_config", lambda self: ([tmp_path], None)
+        )
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        assert set(_command_registry) == cmds_before
+        res = next(r for r in results if r.name == "Plugin: doc_leaky_cmds (folder)")
+        assert res.status == CheckStatus.ERROR
+
+    def test_same_named_plugins_on_different_paths_warn_about_shadowing(
+        self, tmp_path, monkeypatch
+    ):
+        """Only one same-named package can load; the other is flagged, not validated."""
+        a, b = tmp_path / "a", tmp_path / "b"
+        self._write(a / "doc_dup_plugin" / "__init__.py", "")
+        self._write(b / "doc_dup_plugin" / "__init__.py", "")
+        monkeypatch.setattr(Config, "get_plugin_config", lambda self: ([a, b], None))
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        dups = [r for r in results if r.name == "Plugin: doc_dup_plugin (folder)"]
+        assert sorted(r.status.value for r in dups) == sorted(
+            [CheckStatus.OK.value, CheckStatus.WARNING.value]
+        )
+        warn = next(r for r in dups if r.status == CheckStatus.WARNING)
+        assert "Shadowed" in warn.message
+
+    @pytest.mark.parametrize("src_layout", [False, True])
+    @pytest.mark.parametrize("imported_first", [False, True])
+    def test_same_named_plugins_validate_the_copy_python_imports(
+        self, tmp_path, monkeypatch, src_layout, imported_first
+    ):
+        """The later path wins a fresh import; an already imported copy stays active."""
+        pkg = f"doc_active_{int(src_layout)}{int(imported_first)}"
+        roots = {}
+        for side in ("a", "b"):
+            root = tmp_path / side / pkg
+            if src_layout:
+                self._write(root / "pyproject.toml", "[project]\nname = 'x'\n")
+                root = root / "src" / pkg
+            self._write(root / "__init__.py", "")
+            roots[side] = root
+        active, shadowed = ("a", "b") if imported_first else ("b", "a")
+        # Only the active copy has a (broken) hook: checking the other looks healthy.
+        self._write(roots[active] / "hooks" / "__init__.py", "")
+        self._write(roots[active] / "hooks" / "h.py", "")
+        if imported_first:
+            monkeypatch.syspath_prepend(str(roots["a"].parent))
+            importlib.import_module(pkg)
+
+        paths = [tmp_path / "a", tmp_path / "b"]
+        monkeypatch.setattr(Config, "get_plugin_config", lambda self: (paths, None))
+        with patch("importlib.metadata.entry_points", return_value=[]):
+            results = _check_plugins()
+
+        found = [r for r in results if r.name == f"Plugin: {pkg} (folder)"]
+        assert len(found) == 2
+        error = next(r for r in found if r.status == CheckStatus.ERROR)
+        assert "missing register()" in _details_blob(error.details)
+        warning = next(r for r in found if r.status == CheckStatus.WARNING)
+        assert f"{tmp_path / shadowed / pkg} is not validated" in warning.message
+        assert str(tmp_path / active / pkg) in warning.message

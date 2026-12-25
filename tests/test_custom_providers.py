@@ -403,6 +403,53 @@ def test_custom_provider_supports_tools_api():
     assert "parameters" in result["function"]
 
 
+def test_usage_cost_with_custom_provider_does_not_use_openai_pricing():
+    """A config-defined [[providers]] model must not be priced as OpenAI.
+
+    Regression test for https://github.com/gptme/gptme/issues/5918: usage
+    recording passed provider="openai", so an unpriced custom-provider model
+    was looked up as "openai/myllm/qwen3" and closest-matched an OpenAI model,
+    inventing a cost. Custom providers have no catalog prices, so the lookup
+    must use the qualified name and record 0.
+    """
+    from types import SimpleNamespace
+
+    from gptme.config import get_config, set_config
+    from gptme.llm.llm_openai import _record_usage
+    from gptme.util.cost_tracker import CostTracker
+
+    previous = get_config()
+    set_config(
+        Config(
+            user=UserConfig(
+                providers=[
+                    ProviderConfig(
+                        name="myllm",
+                        base_url="http://localhost:8000/v1",
+                    )
+                ]
+            )
+        )
+    )
+    usage = SimpleNamespace(
+        prompt_tokens=100_000,
+        completion_tokens=1_000,
+        total_tokens=101_000,
+    )
+    CostTracker.start_session("custom-provider-pricing")
+    try:
+        metadata = _record_usage(usage, "myllm/qwen3")
+    finally:
+        costs = CostTracker.end_session("custom-provider-pricing")
+        set_config(previous)
+
+    assert costs is not None
+    (entry,) = costs.entries
+    assert entry.cost == 0.0
+    assert metadata is not None
+    assert metadata.get("cost", 0.0) == 0.0
+
+
 # Example configuration that would be in gptme.toml:
 EXAMPLE_CONFIG = """
 [prompt]

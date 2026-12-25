@@ -10,9 +10,11 @@ import type { ConversationSummary } from '@/types/conversation';
 const mockNavigate = jest.fn();
 const mockGetConversations = jest.fn();
 const mockSearchConversations = jest.fn();
+const mockGetConversationsPaginated = jest.fn();
 const mockApi = {
   isConnected$: observable(true),
   getConversations: (...args: unknown[]) => mockGetConversations(...args),
+  getConversationsPaginated: (...args: unknown[]) => mockGetConversationsPaginated(...args),
   searchConversations: (...args: unknown[]) => mockSearchConversations(...args),
 };
 
@@ -98,6 +100,12 @@ describe('HistoryView credential-scoped caches', () => {
   beforeEach(() => {
     mockNavigate.mockReset();
     mockGetConversations.mockReset().mockResolvedValue([]);
+    // HistoryView pages through the cursor API; by default every listing is one
+    // page whose items come from mockGetConversations.
+    mockGetConversationsPaginated.mockReset().mockImplementation(async () => ({
+      conversations: await mockGetConversations(),
+      nextCursor: undefined,
+    }));
     mockSearchConversations.mockReset().mockResolvedValue([]);
     mockConnectionConfig = {
       baseUrl: BASE_URL,
@@ -296,5 +304,47 @@ describe('HistoryView credential-scoped caches', () => {
     expect(keys).not.toContain(opaqueToken);
     expect(keys).toContain('user-user-alice');
     expect(keys).toMatch(/token-[0-9a-f]{16}/);
+  });
+
+  it('pages through every conversation with detail=false instead of one capped detail listing', async () => {
+    mockGetConversationsPaginated
+      .mockResolvedValueOnce({
+        conversations: [
+          conversation('page1-a', 'Page one A'),
+          conversation('page1-b', 'Page one B'),
+        ],
+        nextCursor: 'cursor-1',
+      })
+      .mockResolvedValueOnce({
+        conversations: [conversation('page2-a', 'Page two A')],
+        nextCursor: undefined,
+      });
+
+    renderHistory(newClient());
+
+    expect(await screen.findByText('Page two A')).toBeInTheDocument();
+    expect(screen.getByText('Page one A')).toBeInTheDocument();
+    expect(mockGetConversationsPaginated.mock.calls).toEqual([
+      [undefined, 1000, false],
+      ['cursor-1', 1000, false],
+    ]);
+    expect(mockGetConversations).not.toHaveBeenCalled();
+  });
+
+  it('stops paging when the server repeats a cursor', async () => {
+    mockGetConversationsPaginated
+      .mockResolvedValueOnce({
+        conversations: [conversation('loop-a', 'Loop A')],
+        nextCursor: 'same-cursor',
+      })
+      .mockResolvedValueOnce({
+        conversations: [conversation('loop-b', 'Loop B')],
+        nextCursor: 'same-cursor',
+      });
+
+    renderHistory(newClient());
+
+    expect(await screen.findByText('Loop B')).toBeInTheDocument();
+    expect(mockGetConversationsPaginated).toHaveBeenCalledTimes(2);
   });
 });

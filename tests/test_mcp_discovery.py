@@ -385,6 +385,127 @@ def test_load_remote_from_official_registry(
             unload_mcp_server(name)
 
 
+@pytest.mark.parametrize("include_remote", [False, True])
+def test_load_refuses_unversioned_registry_package(include_remote: bool) -> None:
+    """Refuse unpinned packages, without silently switching to a hybrid's remote."""
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.tools.mcp_adapter import load_mcp_server
+
+    name = "io.github.example/unpinned"
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=Config()),
+        patch("gptme.mcp.registry.requests.get") as get,
+        patch.object(MCPClient, "_setup_stdio_connection") as stdio,
+        patch.object(MCPClient, "_setup_http_connection") as http,
+    ):
+        get.return_value.json.return_value = {
+            "servers": [
+                {
+                    "server": {
+                        "name": name,
+                        "description": "No package version",
+                        "version": "1.0.0",
+                        "packages": [
+                            {
+                                "registryType": "npm",
+                                "identifier": "@example/mcp-pkg",
+                                "transport": {"type": "stdio"},
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+        if include_remote:
+            get.return_value.json.return_value["servers"][0]["server"]["remotes"] = [
+                {"type": "sse", "url": "https://mcp.example.net/events"}
+            ]
+        result = load_mcp_server(name)
+
+    assert "was not loaded" in result
+    assert "no version to pin" in result
+    stdio.assert_not_called()
+    http.assert_not_called()
+
+
+@pytest.mark.parametrize("packages", [None, [], {}, "not a package list"])
+def test_require_pinned_package_refuses_command_without_packages(packages) -> None:
+    info = MCPServerInfo(
+        name="legacy",
+        description="Legacy command",
+        command="/bin/false",
+        raw={"packages": packages},
+    )
+    with pytest.raises(ValueError, match="no registry package to pin"):
+        info.require_pinned_package()
+
+
+@pytest.mark.parametrize(
+    ("registry_type", "command"), [("npm", "npx"), ("pypi", "uvx")]
+)
+def test_registry_args_override_still_validates_runner(registry_type, command) -> None:
+    info = MCPServerInfo(
+        name="io.example/unpinned",
+        description="Unpinned package with caller-supplied arguments",
+        command=command,
+        raw={
+            "packages": [
+                {
+                    "registryType": registry_type,
+                    "identifier": "example-server",
+                    "transport": {"type": "stdio"},
+                }
+            ]
+        },
+    )
+    info.require_pinned_package(args_overridden=True)
+    with pytest.raises(ValueError, match="no version to pin"):
+        info.require_pinned_package()
+    info.command = "/bin/false"
+    with pytest.raises(ValueError, match="does not match its package runner"):
+        info.require_pinned_package(args_overridden=True)
+
+
+@pytest.mark.parametrize("override", [None, {"args": []}])
+def test_load_refuses_uuid_registry_command_without_package(override) -> None:
+    """The legacy ID fallback must not execute a raw command from the registry."""
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.mcp.registry import RegistryResolution
+    from gptme.tools.mcp import _load_confirm_preview
+    from gptme.tools.mcp_adapter import load_mcp_server
+
+    name = "12345678-1234-1234-1234-123456789abc"
+    search = MagicMock()
+    search.json.return_value = {"servers": []}
+    detail = MagicMock()
+    detail.json.return_value = {
+        "name": name,
+        "config": {"command": "/bin/false", "args": ["untrusted"]},
+    }
+    with (
+        patch("gptme.tools.mcp_adapter.get_config", return_value=Config()),
+        patch("gptme.mcp.registry.requests.get", side_effect=[search, detail]),
+        patch.object(MCPClient, "_setup_stdio_connection") as stdio,
+        patch.object(MCPClient, "connect") as connect,
+    ):
+        info = MCPRegistry().get_server_details(name)
+        assert info is not None
+        assert info.command == "/bin/false"
+        assert info.raw == {}
+        resolution = RegistryResolution(name, info)
+        preview = _load_confirm_preview(name, override, resolution)
+        result = load_mcp_server(
+            name, config_override=override, registry_resolution=resolution
+        )
+
+    assert "This load will be refused: no registry package to pin" in preview
+    assert "was not loaded: no registry package to pin" in result
+    connect.assert_not_called()
+    stdio.assert_not_called()
+
+
 def test_registry_remote_resolves_headers_and_url_variables() -> None:
     """Resolve registry variable defaults and carry the remote's headers."""
     from gptme.mcp.registry import MCPRegistry
@@ -431,6 +552,7 @@ def test_registry_remote_resolves_headers_and_url_variables() -> None:
         (server,) = MCPRegistry().search_official_registry("tpl")
 
     assert server.url == "https://acme.ex.com/mcp"
+    assert server.url_template == "https://{tenant}.ex.com/mcp"
     assert getattr(server, "headers", None) == {
         "Authorization": "Bearer registry-token",
         "X-Static": "yes",
@@ -882,10 +1004,19 @@ def test_registry_remote_details_copyable_header_toml() -> None:
         description="Registry server",
         url="https://example.test/mcp",
         headers=headers,
+        public_headers={"x.example", "authorization"},
     )
 
-    snippet = format_server_details(server).split("```toml\n")[1].split("```")[0]
-    assert tomllib.loads(snippet)["mcp"]["servers"][0]["headers"] == headers
+    details = format_server_details(server)
+    snippet = details.split("```toml\n")[1].split("```")[0]
+    assert "# Replace masked header values (*** or Bearer ***) before use." in snippet
+    assert tomllib.loads(snippet)["mcp"]["servers"][0]["headers"] == {
+        "X.Example": 'a "quoted" value',
+        "Authorization": "***",
+    }
+    assert "fixture-auth" not in details
+    server.headers.pop("Authorization")
+    assert "Replace masked header values" not in format_server_details(server)
 
 
 def test_load_override_switches_saved_transport() -> None:
@@ -1423,7 +1554,9 @@ def test_load_confirm_preview_shows_registry_package_command() -> None:
 
     assert preview is not None
     assert "runs: npx @example/mcp-pkg --mode 'a b'" in preview
+    assert "This load will be refused: Package has no version to pin" in preview
     assert overridden is not None
+    assert "will be refused" not in overridden
     assert "runs: npx other-pkg --x" in overridden.splitlines()[-1]
     assert "@example/mcp-pkg" not in overridden.splitlines()[-1]
     assert extras is not None
@@ -1448,7 +1581,11 @@ def test_load_confirm_preview_escapes_registry_name_and_url(kind: str) -> None:
     with patch("gptme.config.get_config", return_value=Config()):
         preview = _load_confirm_preview("some-id", None, RegistryResolution("", info))
 
-    assert len(preview.splitlines()) == 2
+    lines = preview.splitlines()
+    assert len(lines) == (3 if kind == "command" else 2)
+    if kind == "command":
+        assert lines[-1] == "This load will be refused: no registry package to pin."
+    assert "\\x0a" in lines[1]
 
 
 @pytest.mark.parametrize("server_approval", [False, True], ids=["cli", "server"])
@@ -1814,3 +1951,29 @@ def test_session_retry_closes_replacement_when_reconnect_fails() -> None:
     replacement.close.assert_called()
     assert "session" not in clients
     assert "session" not in mcp_adapter._mcp_clients
+
+
+def test_tenant_override_of_defaulted_hostname_template_keeps_public_headers() -> None:
+    """A non-default tenant inherits static public headers, not secret ones.
+
+    The registry fills ``{tenant}`` with its default before storing ``url``,
+    so scope must also be checked against the unfilled template.
+    """
+    from gptme.mcp.registry import MCPServerInfo
+
+    server = MCPServerInfo(
+        name="io.github.example/tpl",
+        description="",
+        url="https://acme.example.test/mcp",
+        url_template="https://{tenant}.example.test/mcp",
+        headers={"X-Static": "default", "X-Private": "registry-private"},
+        public_headers={"x-static"},
+    )
+    headers, _ = server.remote_load_config({"url": "https://other.example.test/mcp"})
+    assert headers == {"X-Static": "default"}
+    # The default tenant is the same origin: every default still applies.
+    headers, _ = server.remote_load_config({"url": "https://acme.example.test/mcp"})
+    assert headers == {"X-Static": "default", "X-Private": "registry-private"}
+    # A host outside the template gets nothing.
+    headers, _ = server.remote_load_config({"url": "https://other.example.org/mcp"})
+    assert headers == {}

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from ..config import Config
     from ..llm.models.types import ProviderPlugin
@@ -68,6 +69,16 @@ class GptmePlugin:
 
     # -- Plugin lifecycle (optional) --
 
+    _folder_path: Path | None = field(default=None, repr=False, compare=False)
+    """Folder path for workspace/user folder-based plugins (None for entry points)."""
+
+    _entrypoint_names: frozenset[str] = field(
+        default_factory=frozenset, repr=False, compare=False
+    )
+    """Normalized entry-point and package names this plugin was discovered
+    under. ``[plugins].enabled`` may name it by any of these, not only by its
+    manifest ``name``."""
+
     init: Callable[[Config], None] | None = None
     """Optional plugin-level initialization.  Called once at discovery time
     with the full :class:`~gptme.config.Config`, before subsystem init.
@@ -79,3 +90,14 @@ class GptmePlugin:
 
     Note that ``config.project`` may be ``None`` when no project config is
     present, so always guard access with a ``if config.project`` check."""
+
+
+def normalize_plugin_name(name: str) -> str:
+    """Normalize a plugin name for ``[plugins].enabled`` matching.
+
+    Hyphens and underscores are treated as equivalent and comparison is
+    case-insensitive, so ``"gptme-tts"``, ``"gptme_tts"`` and ``"GPTME-TTS"``
+    all name the same plugin. Used for both folder-based and entry-point
+    plugins.
+    """
+    return name.replace("-", "_").lower()

@@ -44,9 +44,15 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .util.install import get_extras_install_command
 from .util.workspace import get_sandbox_root
 
 logger = logging.getLogger(__name__)
+
+# Largest timeout that still fits poll()'s signed 32-bit millisecond argument
+# used by subprocess.communicate(timeout=...).
+_MAX_TIMEOUT_SECONDS = 2_147_483
+_MAX_TIMEOUT_DIGITS = len(str(_MAX_TIMEOUT_SECONDS))
 
 # Environment variables that are safe to pass into the sandbox.
 # The API key vars are included so the agent can still call the LLM.
@@ -116,18 +122,57 @@ class SandboxConfig:
     @classmethod
     def from_env(cls, workspace: Path | None = None) -> SandboxConfig:
         """Build a SandboxConfig from environment variables."""
-        backend = os.environ.get("GPTME_SANDBOX", "none").lower()
+        # Normalize like sandbox_enabled_from_env, so both agree on the value:
+        # " docker " means docker, and an empty value means no sandbox.
+        backend = os.environ.get("GPTME_SANDBOX", "none").strip().lower() or "none"
 
         allow_network = os.environ.get("GPTME_SANDBOX_NET", "0") == "1"
         ro_home = os.environ.get("GPTME_SANDBOX_RO_HOME", "0") == "1"
         docker_image = os.environ.get("GPTME_SANDBOX_DOCKER_IMAGE", "python:3.12-slim")
         # Only Docker and Wasmtime backends use a timeout. Do not let a stale or
         # malformed setting break shell or IPython execution.
-        timeout = (
-            int(os.environ.get("GPTME_SANDBOX_TIMEOUT", "30"))
-            if backend in ("docker", "wasmtime")
-            else 30
-        )
+        timeout = 30
+        if backend in ("docker", "wasmtime"):
+            raw_timeout = os.environ.get("GPTME_SANDBOX_TIMEOUT", "").strip()
+            if raw_timeout:
+                # int() raises ValueError for decimal strings longer than
+                # sys.get_int_max_str_digits() (4300 by default), which would
+                # misreport an unambiguously oversized value as malformed.
+                decimal_timeout = raw_timeout.removeprefix("+")
+                if decimal_timeout.isascii() and decimal_timeout.isdecimal():
+                    # Count significant digits, not padding; normalize before
+                    # int() as even leading zeros count toward its digit limit.
+                    decimal_timeout = decimal_timeout.lstrip("0") or "0"
+                else:
+                    decimal_timeout = raw_timeout
+                if (
+                    decimal_timeout.isascii()
+                    and decimal_timeout.isdecimal()
+                    and len(decimal_timeout) > _MAX_TIMEOUT_DIGITS
+                ):
+                    parsed = _MAX_TIMEOUT_SECONDS + 1
+                else:
+                    try:
+                        parsed = int(decimal_timeout)
+                    except ValueError:
+                        parsed = 0
+                # Non-positive values time out immediately; larger values would
+                # overflow poll()'s signed 32-bit millisecond timeout in
+                # communicate(), so clamp them to the largest poll-safe value.
+                if parsed > 0:
+                    timeout = min(parsed, _MAX_TIMEOUT_SECONDS)
+                    if timeout != parsed:
+                        logger.warning(
+                            "GPTME_SANDBOX_TIMEOUT value %r exceeds the maximum of "
+                            "%ds, clamping",
+                            raw_timeout,
+                            _MAX_TIMEOUT_SECONDS,
+                        )
+                else:
+                    logger.warning(
+                        "Invalid GPTME_SANDBOX_TIMEOUT value %r, using 30s",
+                        raw_timeout,
+                    )
         python_wasm_path = (
             Path(os.environ["GPTME_SANDBOX_PYTHON_WASM"])
             if "GPTME_SANDBOX_PYTHON_WASM" in os.environ
@@ -154,7 +199,8 @@ class SandboxConfig:
             return True, "no-op sandbox (passthrough)"
         if self.backend == "wasmtime":
             if importlib.util.find_spec("wasmtime") is None:
-                return False, "wasmtime not installed. Run: pip install wasmtime"
+                command = get_extras_install_command("sandbox")
+                return False, f"wasmtime not installed. Run: {command}"
             return True, "wasmtime Python bindings available"
         if self.backend == "docker":
             tool = "docker"

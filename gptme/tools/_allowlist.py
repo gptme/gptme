@@ -1,12 +1,12 @@
 import os
 from fnmatch import fnmatchcase
 
+from ..util.tool_presets import READ_ONLY_TOOL_PRESET
 from .base import ToolSpec
 
 _HINT_PREFIX = "hint:"
 _TOOL_DEFERRAL_ENVVAR = "GPTME_SUBAGENT_TOOL_DEFERRAL"
 _deferral: bool | None = None
-READ_ONLY_TOOL_PRESET = ("read",)
 TOOL_PRESETS: dict[str, tuple[str, ...]] = {
     "read-only": READ_ONLY_TOOL_PRESET,
 }

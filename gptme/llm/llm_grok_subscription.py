@@ -36,7 +36,8 @@ from typing import Any
 
 import requests
 
-from ..util.file_write import write_private_text
+from ..credentials import get_credentials_dir
+from ..util.file_write import fsync_directory, write_private_text
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +68,7 @@ def _get_grok_cli_auth_path() -> Path:
 
 def _get_token_storage_path() -> Path:
     """Get path to store gptme-managed grok subscription tokens."""
-    config_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    token_dir = config_dir / "gptme" / "oauth"
+    token_dir = get_credentials_dir() / "oauth"
     return token_dir / "grok_subscription.json"
 
 
@@ -282,6 +282,9 @@ def _update_grok_cli_tokens(
                 os.fsync(stream.fileno())
             os.chmod(tmp_path, existing_mode)
             os.replace(tmp_path, grok_path)
+            # Power loss could otherwise drop the new directory entry and
+            # restore the spent refresh token (gptme/gptme#6084).
+            fsync_directory(grok_path.parent)
             logger.debug("Updated grok CLI auth file with refreshed tokens")
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)

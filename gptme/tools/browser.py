@@ -19,17 +19,19 @@ Playwright backend:
 
    .. code-block:: bash
 
-       pipx install 'gptme[browser]'
-       # We need to use the same version of Playwright as the one installed by gptme
-       # when downloading the browser binaries. gptme will attempt this automatically
-       PW_VERSION=$(pipx runpip gptme show playwright | grep Version | cut -d' ' -f2)
-       pipx run playwright==$PW_VERSION install chromium-headless-shell
+       pipx install "gptme[browser]"
+       # or
+       uv tool install "gptme[browser]"
+
+   Then download the browser (about 110 MB). It has to match the Playwright version in
+   gptme's own environment: ``gptme-doctor`` prints the command, and so does gptme when
+   it first needs the browser.
 
  - To use Firefox instead of Chromium (useful for pages that block headless Chromium):
 
    .. code-block:: bash
 
-       pipx run playwright==$PW_VERSION install firefox
+       # the command from gptme-doctor, with firefox instead of chromium-headless-shell
        export GPTME_BROWSER_ENGINE=firefox
 
  - To use a custom browser executable (e.g. a fingerprint-patched Firefox build
@@ -103,10 +105,8 @@ from dataclasses import replace
 from functools import lru_cache, wraps
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Literal, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from urllib.parse import urljoin, urlparse
-
-import requests
 
 from ..util.context import md_codeblock
 from ..util.gh import (
@@ -115,6 +115,7 @@ from ..util.gh import (
     parse_github_url,
     transform_github_url,
 )
+from ..util.install import get_extras_install_command
 from ..util.terminal import strip_terminal_controls
 from ..util.workspace import current_workspace
 from ._url_safety import _validate_url_scheme
@@ -124,10 +125,24 @@ from .base import (
     ToolUse,
 )
 
+if TYPE_CHECKING:
+    import requests
+else:
+
+    class _LazyRequests:
+        """Keep requests off tool discovery while preserving the patchable attribute."""
+
+        def __getattr__(self, name: str) -> Any:
+            import requests as _requests
+
+            return getattr(_requests, name)
+
+    requests = _LazyRequests()
+
 _MAX_REDIRECT_HOPS = 10
 
 
-def _request_allowlisted(method: str, url: str, timeout: int) -> requests.Response:
+def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Response":
     """Issue an HTTP request following redirects manually, so every hop is
     allowlist-checked *before* the request is made.
 
@@ -306,17 +321,24 @@ def pdf_to_images(
 
     # Try tools in order of preference
     if _has_pdftoppm():
-        return _convert_with_pdftoppm(pdf_path, output_prefix, pages, dpi)
-    if _has_imagemagick():
-        return _convert_with_imagemagick(pdf_path, output_prefix, pages, dpi)
-    if _has_vips():
+        converter = _convert_with_pdftoppm
+    elif _has_imagemagick():
+        converter = _convert_with_imagemagick
+    elif _has_vips():
         return _convert_with_vips(pdf_path, output_prefix, pages, dpi)
-    raise RuntimeError(
-        "No PDF-to-image tools available. Install one of:\n"
-        "- pdftoppm: sudo apt install poppler-utils (or brew install poppler)\n"
-        "- convert: sudo apt install imagemagick (or brew install imagemagick)\n"
-        "- vips: sudo apt install libvips-tools (or brew install vips)"
-    )
+    else:
+        raise RuntimeError(
+            "No PDF-to-image tools available. Install one of:\n"
+            "- pdftoppm: sudo apt install poppler-utils (or brew install poppler)\n"
+            "- convert: sudo apt install imagemagick (or brew install imagemagick)\n"
+            "- vips: sudo apt install libvips-tools (or brew install vips)"
+        )
+
+    # Isolate the CLI glob from files left by earlier runs. Staging under
+    # output_dir keeps the final replacements on the same filesystem.
+    with tempfile.TemporaryDirectory(prefix=".pdf-pages-", dir=output_dir) as staging:
+        images = converter(pdf_path, Path(staging) / output_prefix.name, pages, dpi)
+        return [image.replace(output_dir / image.name) for image in images]
 
 
 def _convert_with_pdftoppm(
@@ -370,8 +392,15 @@ def _convert_with_imagemagick(
             f"ImageMagick failed (exit code {e.returncode}): {e.stderr or 'no output'}"
         ) from None
 
-    # ImageMagick creates files like: page-0.png, page-1.png, etc.
-    return sorted(output_prefix.parent.glob(f"{output_prefix.name}-*.png"))
+    # ImageMagick creates unpadded names (page-0.png ... page-10.png), so sort
+    # by the page number: a lexical sort puts page-10 before page-2 (#6159).
+    def _page_number(path: Path) -> int:
+        suffix = path.stem.rsplit("-", 1)[-1]
+        return int(suffix) if suffix.isdigit() else -1
+
+    return sorted(
+        output_prefix.parent.glob(f"{output_prefix.name}-*.png"), key=_page_number
+    )
 
 
 def _convert_with_vips(
@@ -419,30 +448,67 @@ except (ImportError, AttributeError):
     has_perplexity = False
     search_perplexity = None
 
+
+def _lazy_playwright(name: str) -> Callable[..., Any]:
+    """Return a stub that imports the playwright backend on first call.
+
+    Importing ``_browser_playwright`` pulls in ``playwright.sync_api`` (~75 ms).
+    Every chat loads this tool module, even when the browser is never used, so
+    defer that import until a browser function actually runs. Availability is
+    already decided by ``find_spec`` above, without importing playwright.
+    """
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        from . import _browser_playwright
+
+        return getattr(_browser_playwright, name)(*args, **kwargs)
+
+    call.__name__ = call.__qualname__ = name
+    return call
+
+
 # noreorder
-if browser == "playwright":
-    from ._browser_playwright import aria_snapshot as aria_snapshot_pw  # fmt: skip
-    from ._browser_playwright import click_element as click_element_pw  # fmt: skip
-    from ._browser_playwright import close_page as close_page_pw  # fmt: skip
-    from ._browser_playwright import fill_element as fill_element_pw  # fmt: skip
-    from ._browser_playwright import get_current_url as get_current_url_pw  # fmt: skip
-    from ._browser_playwright import hover_element as hover_element_pw  # fmt: skip
-    from ._browser_playwright import open_page as open_page_pw  # fmt: skip
-    from ._browser_playwright import press_key as press_key_pw  # fmt: skip
-    from ._browser_playwright import read_logs as read_logs_playwright  # fmt: skip
-    from ._browser_playwright import read_page_text as read_page_text_pw  # fmt: skip
-    from ._browser_playwright import read_url as read_url_playwright  # fmt: skip
-    from ._browser_playwright import (
-        save_browser_state as save_browser_state_pw,  # fmt: skip
-    )
-    from ._browser_playwright import screenshot_url as screenshot_url_pw  # fmt: skip
-    from ._browser_playwright import scroll_page as scroll_page_pw  # fmt: skip
-    from ._browser_playwright import search_duckduckgo, search_google  # fmt: skip
-    from ._browser_playwright import select_option as select_option_pw  # fmt: skip
-    from ._browser_playwright import snapshot_page as snapshot_page_pw  # fmt: skip
-    from ._browser_playwright import (
-        wait_for_element as wait_for_element_pw,  # fmt: skip
-    )
+if TYPE_CHECKING:
+    from ._browser_playwright import aria_snapshot as aria_snapshot_pw
+    from ._browser_playwright import click_element as click_element_pw
+    from ._browser_playwright import close_page as close_page_pw
+    from ._browser_playwright import fill_element as fill_element_pw
+    from ._browser_playwright import get_current_url as get_current_url_pw
+    from ._browser_playwright import hover_element as hover_element_pw
+    from ._browser_playwright import open_page as open_page_pw
+    from ._browser_playwright import press_key as press_key_pw
+    from ._browser_playwright import read_logs as read_logs_playwright
+    from ._browser_playwright import read_page_text as read_page_text_pw
+    from ._browser_playwright import read_url as read_url_playwright
+    from ._browser_playwright import save_browser_state as save_browser_state_pw
+    from ._browser_playwright import screenshot_url as screenshot_url_pw
+    from ._browser_playwright import scroll_page as scroll_page_pw
+    from ._browser_playwright import search_duckduckgo, search_google
+    from ._browser_playwright import select_option as select_option_pw
+    from ._browser_playwright import snapshot_page as snapshot_page_pw
+    from ._browser_playwright import wait_for_element as wait_for_element_pw
+
+# noreorder
+if browser == "playwright" and not TYPE_CHECKING:
+    aria_snapshot_pw = _lazy_playwright("aria_snapshot")
+    click_element_pw = _lazy_playwright("click_element")
+    close_page_pw = _lazy_playwright("close_page")
+    fill_element_pw = _lazy_playwright("fill_element")
+    get_current_url_pw = _lazy_playwright("get_current_url")
+    hover_element_pw = _lazy_playwright("hover_element")
+    open_page_pw = _lazy_playwright("open_page")
+    press_key_pw = _lazy_playwright("press_key")
+    read_logs_playwright = _lazy_playwright("read_logs")
+    read_page_text_pw = _lazy_playwright("read_page_text")
+    read_url_playwright = _lazy_playwright("read_url")
+    save_browser_state_pw = _lazy_playwright("save_browser_state")
+    screenshot_url_pw = _lazy_playwright("screenshot_url")
+    scroll_page_pw = _lazy_playwright("scroll_page")
+    search_duckduckgo = _lazy_playwright("search_duckduckgo")
+    search_google = _lazy_playwright("search_google")
+    select_option_pw = _lazy_playwright("select_option")
+    snapshot_page_pw = _lazy_playwright("snapshot_page")
+    wait_for_element_pw = _lazy_playwright("wait_for_element")
 elif browser == "lynx":
     from ._browser_lynx import read_url as read_url_lynx  # fmt: skip
     from ._browser_lynx import search as search_lynx  # fmt: skip
@@ -827,7 +893,10 @@ def _read_pdf_url(url: str, max_pages: int | None = None) -> str:
     _validate_url_scheme(url)
 
     if not has_pypdf:
-        return "Error: PDF support requires pypdf. Install with: pip install pypdf"
+        return (
+            "Error: PDF support requires pypdf. Install with: "
+            + get_extras_install_command("docs")
+        )
 
     import pypdf
 

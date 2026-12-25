@@ -20,6 +20,7 @@ from pathlib import Path
 import click
 
 from ..cli.cmd_agents import run_scan
+from ..util.stdio import allow_unencodable_stdout
 from .doctor import run_doctor
 from .service import ServiceStatus, detect_service_manager, get_service_manager
 from .workspace import (
@@ -90,6 +91,7 @@ def main(verbose: bool = False):
       gptme-agent run                 # Trigger an immediate run
       gptme-agent stop                # Pause scheduled runs
     """
+    allow_unencodable_stdout()
     if verbose:
         logging.basicConfig(level=logging.DEBUG)
 
@@ -364,9 +366,10 @@ def create_cmd(
     click.echo()
     click.echo("Next steps:")
     click.echo(f"  1. cd {workspace}")
-    click.echo("  2. Review and customize gptme.toml")
-    click.echo("  3. gptme-agent install    # Install services")
-    click.echo("  4. gptme-agent status     # Check status")
+    click.echo("  2. gptme-onboard          # Choose a model provider (once)")
+    click.echo('  3. gptme "hello"          # First conversation')
+    click.echo("  4. gptme-agent install    # Run it on a schedule")
+    click.echo("  5. gptme-agent status     # Check status")
 
 
 @main.command("install")

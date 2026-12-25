@@ -53,7 +53,8 @@ permissions:
 jobs:
   automerge:
     name: Auto-merge (minor/patch)
-    if: >-
+    # bot-conditions: pull_request trigger (not _target), and the PR-author check is not spoofable.
+    if: >- # zizmor: ignore[bot-conditions]
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.actor == 'dependabot[bot]' &&
       !startsWith(github.event.pull_request.head.ref, 'dependabot/github_actions/')
@@ -136,6 +137,10 @@ jobs:
       with:
         app-id: ${{ secrets.AUTOMERGE_APP_ID }}
         private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
+        # Only what the steps below use (comments, merge). Matches the App's
+        # documented install above; a permission the install lacks fails minting.
+        permission-contents: write
+        permission-pull-requests: write
 
     - name: Check review (Greptile, then Bob)
       id: greptile

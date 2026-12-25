@@ -735,7 +735,15 @@ def test_load_mcp_server_from_registry(query: str) -> None:
     cfg = Config()
     cfg.user.mcp = MCPConfig(enabled=False, servers=[])
     entry = MCPServerInfo(
-        name=canonical, description="Registry server", command="fixture", args=["tiny"]
+        name=canonical,
+        description="Registry server",
+        command="npx",
+        args=["tiny@1.2.3"],
+        raw={
+            "packages": [
+                {"registryType": "npm", "identifier": "tiny", "version": "1.2.3"}
+            ]
+        },
     )
     tools = ListToolsResult(tools=[Tool(name="ping", inputSchema={"type": "object"})])
     tool_name = f"{canonical}.ping"
@@ -760,7 +768,7 @@ def test_load_mcp_server_from_registry(query: str) -> None:
             search.assert_called_once_with(query, limit=50)
             setup_stdio.assert_awaited_once()
             params = setup_stdio.await_args_list[0].args[0]
-            assert (params.command, params.args) == ("fixture", ["tiny"])
+            assert (params.command, params.args) == ("npx", ["tiny@1.2.3"])
             assert [server.name for server in cfg.mcp.servers] == [canonical]
             assert list(_dynamic_servers) == [canonical]
             assert _dynamic_server_tool_names == {canonical: [tool_name]}
@@ -791,7 +799,15 @@ def test_failed_registry_alias_load_removes_canonical_entry(
     cfg.user.mcp = MCPConfig(enabled=enabled, servers=[existing])
     registry = MagicMock()
     registry.get_server_details.return_value = MCPServerInfo(
-        name="canonical", description="Registry server", command="fixture"
+        name="canonical",
+        description="Registry server",
+        command="npx",
+        args=["tiny@1.2.3"],
+        raw={
+            "packages": [
+                {"registryType": "npm", "identifier": "tiny", "version": "1.2.3"}
+            ]
+        },
     )
     mock_mcp_client.connect.side_effect = RuntimeError("connection failed")
     with (
@@ -828,7 +844,15 @@ def test_failed_registry_alias_load_does_not_corrupt_user_server_fields(
     cfg.user.mcp = MCPConfig(enabled=True, servers=[user_server])
     registry = MagicMock()
     registry.get_server_details.return_value = MCPServerInfo(
-        name="my-server", description="Registry version", command="registry-cmd"
+        name="my-server",
+        description="Registry version",
+        command="npx",
+        args=["tiny@1.2.3"],
+        raw={
+            "packages": [
+                {"registryType": "npm", "identifier": "tiny", "version": "1.2.3"}
+            ]
+        },
     )
     mock_mcp_client.connect.side_effect = RuntimeError("connection failed")
     with (
@@ -1828,7 +1852,7 @@ def test_copy_context_unload_does_not_clean_parent_tool_list(
 
 
 def test_bound_mcp_result_passes_short_results_through(monkeypatch):
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     assert _bound_mcp_result("x" * 100, "srv", "tool") == "x" * 100
@@ -1837,7 +1861,7 @@ def test_bound_mcp_result_passes_short_results_through(monkeypatch):
 def test_bound_mcp_result_keeps_head_and_tail_and_saves_full_text(
     monkeypatch, tmp_path
 ):
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     manager = SimpleNamespace(logdir=tmp_path)
@@ -1854,7 +1878,7 @@ def test_bound_mcp_result_keeps_head_and_tail_and_saves_full_text(
 
 
 def test_bound_mcp_result_still_bounds_without_a_conversation_dir(monkeypatch):
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     with patch("gptme.logmanager.LogManager.get_current_log", return_value=None):
@@ -1864,7 +1888,7 @@ def test_bound_mcp_result_still_bounds_without_a_conversation_dir(monkeypatch):
 
 
 def test_bound_mcp_result_invalid_env_falls_back_to_default(monkeypatch):
-    from gptme.tools.mcp_adapter import (
+    from gptme.tools._mcp_results import (
         _DEFAULT_MCP_MAX_OUTPUT_CHARS,
         MCP_MAX_OUTPUT_CHARS_ENV,
         _mcp_max_output_chars,
@@ -1879,7 +1903,7 @@ def test_mcp_execute_bounds_an_oversized_tool_result(
     mock_config, mock_mcp_client, monkeypatch
 ):
     """The dispatch path must bound the result, not just the helper."""
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     mock_mcp_client.call_tool.return_value = "A" + "x" * 5000 + "Z"
@@ -1905,7 +1929,7 @@ def test_mcp_execute_bounds_the_combined_multi_block_result(
     import mcp.types as types
 
     from gptme.mcp.client import MCPClient
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV
 
     async def fake_call_tool(*args, **kwargs):
         return types.CallToolResult(

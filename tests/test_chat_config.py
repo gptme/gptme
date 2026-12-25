@@ -279,6 +279,42 @@ def test_chat_config_unknown_chat_key_raises_value_error(tmp_path: Path):
         ChatConfig.from_dict(data)
 
 
+def test_chat_config_from_logdir_unknown_chat_key_ignored(tmp_path: Path):
+    """Unknown [chat] keys on disk are dropped with a warning, not fatal.
+
+    A config written by a newer gptme (or containing a typo) must not make an
+    existing conversation unreadable: ``from_logdir`` is used by resume and by
+    conversation listing, which do not all catch ValueError.
+    """
+    (tmp_path / "config.toml").write_text(
+        '[chat]\nfoobar = 1\nworkspace = "."\nmodel = "test-model"\n',
+        encoding="utf-8",
+    )
+
+    loaded = ChatConfig.from_logdir(tmp_path, create_workspace=False)
+
+    assert loaded.model == "test-model"
+    assert loaded._logdir == tmp_path
+
+
+def test_chat_config_save_keeps_unknown_saved_chat_keys(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[chat]\nmodel = "test-model"\ntemperature = 0.5\n'
+        '# Written by a newer version\nfuture_key = { mode = "custom" }\n',
+        encoding="utf-8",
+    )
+    config = ChatConfig.from_logdir(tmp_path, create_workspace=False)
+    assert config.temperature == 0.5
+    dc_replace(config, model="new-model", temperature=None).save()
+
+    saved = path.read_text(encoding="utf-8")
+    assert '# Written by a newer version\nfuture_key = { mode = "custom" }' in saved
+    updated = ChatConfig.from_logdir(tmp_path, create_workspace=False)
+    assert updated.model == "new-model"
+    assert updated.temperature is None
+
+
 def test_chat_config_agent_profile_roundtrip(tmp_path: Path):
     """agent_profile survives a save/load round-trip under [chat]."""
     config = ChatConfig(_logdir=tmp_path, agent_profile="explorer")
@@ -325,3 +361,33 @@ def test_chat_config_agent_profile_from_dict_validation(tmp_path: Path):
     data["chat"]["agent_profile"] = {"nested": "dict"}
     with pytest.raises(ValueError, match="chat.agent_profile must be a string"):
         ChatConfig.from_dict(data)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("tools", "shell"),
+        ("tools", [1, 2]),
+        ("model", 5),
+        ("name", 5),
+        ("stream", "yes"),
+        ("interactive", "no"),
+        ("no_confirm", "x"),
+    ],
+)
+def test_from_dict_rejects_wrong_scalar_types(key, value):
+    """Wrong-typed scalars raise ValueError at the boundary (not later crashes)."""
+    with pytest.raises(ValueError, match=f"chat.{key}"):
+        ChatConfig.from_dict({"chat": {key: value}}, create_workspace=False)
+
+
+@pytest.mark.parametrize("key", ["tools", "model"])
+def test_saved_wrong_type_is_dropped_and_degraded(tmp_path, key):
+    """A hand-edited config.toml with tools = "shell" / model = 5 loads degraded,
+    without the bad value (tools used to become the characters s,h,e,l,l)."""
+    (tmp_path / "config.toml").write_text(
+        "[chat]\n" + ('tools = "shell"\n' if key == "tools" else "model = 5\n")
+    )
+    config = ChatConfig.load_or_create(tmp_path)
+    assert getattr(config, key) is None
+    assert config._degraded

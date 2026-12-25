@@ -77,6 +77,8 @@ def _get_pr_check_runs(
             ["gh", "api", f"/repos/{owner}/{repo}/pulls/{pr_number}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -464,6 +466,8 @@ def _resolve_ref(
                 cwd=get_workspace_cwd(),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=True,
                 timeout=10,
             )
@@ -963,6 +967,8 @@ def _passthrough_gh(
             cwd=cwd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )

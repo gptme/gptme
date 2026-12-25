@@ -1,10 +1,12 @@
 import errno
 import json
+import locale
 import logging
 import mimetypes
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -23,8 +25,9 @@ from ..constants import (
     CONTENT_SIZE_WARN_THRESHOLD,
     INCLUDE_PATHS_MAX_CONTENT,
 )
-from ..message import Message
+from ..message import Message, attachment_hash_key
 from ..tools import has_tool
+from ..util import resolve_path
 from ..util.workspace import current_workspace
 from .gh import (
     get_github_issue_content,
@@ -188,13 +191,21 @@ def _check_content_size(content: str, source: str) -> str:
     return content
 
 
-def _read_text_capped(f: Path) -> str:
-    """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
+def _read_head(f: Path, encoding: str, max_chars: int) -> tuple[str, int]:
+    with f.open(encoding=encoding) as fh:
+        head = fh.read(max_chars + 1)
+        # fstat the open handle: the path may be rotated/deleted after the read
+        size = os.fstat(fh.fileno()).st_size
+    return head, size
 
-    ``Path.read_text()`` loads the whole file before ``_check_content_size``
-    truncates it, so a multi-GB log named in a prompt costs GBs of memory to
-    produce ~100KB of context. Read one char past the cap instead, to tell
-    "exactly at the cap" from "truncated".
+
+def read_text_prefix(f: Path, max_chars: int) -> tuple[str, int, bool]:
+    """Read at most ``max_chars`` characters from a text file.
+
+    Returns ``(head, size_bytes, truncated)`` where ``truncated`` is True when
+    the file exceeds ``max_chars`` characters. Raises ``UnicodeDecodeError``
+    for definitively binary MIME types, undecodable files, or prefixes
+    containing a NUL byte.
     """
     mime, _ = mimetypes.guess_type(str(f))
     # Block only MIME types that are definitively non-text and whose prefix may
@@ -206,16 +217,38 @@ def _read_text_capped(f: Path) -> str:
     if mime in ("application/octet-stream", "application/pdf"):
         raise UnicodeDecodeError("utf-8", b"", 0, 1, f"binary MIME type: {mime}")
 
-    with f.open() as fh:
-        head = fh.read(CONTENT_SIZE_WARN_THRESHOLD + 1)
-        # fstat the open handle: the path may be rotated/deleted after the read
-        size = os.fstat(fh.fileno()).st_size
-    if len(head) <= CONTENT_SIZE_WARN_THRESHOLD:
-        return head
+    # UTF-8 first, whatever the machine locale: a cp936 box reads a UTF-8
+    # attachment as GBK, which succeeds and yields plausible mojibake. This
+    # reader also serves the user's own workspace files, and a stored
+    # attachment is a raw byte copy (``store_file`` uses ``copy2``), so the
+    # file really may be in the locale encoding — hence the fallback rather
+    # than a hard-coded UTF-8.
+    try:
+        head, size = _read_head(f, "utf-8", max_chars)
+    except UnicodeDecodeError:
+        head, size = _read_head(f, locale.getpreferredencoding(False), max_chars)
     if "\x00" in head:
-        # The prefix decodes, but a NUL byte means binary; whole-file reads
-        # would usually have hit invalid UTF-8 further in.
-        raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte in truncated prefix")
+        # cp1252 and friends decode nearly any byte, and ASCII-with-NUL
+        # prefixes decode as UTF-8; a NUL byte still marks binary content.
+        raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte")
+    return head, size, len(head) > max_chars
+
+
+def _read_text_capped(f: Path) -> str:
+    """Read a text file, reading at most ``CONTENT_SIZE_WARN_THRESHOLD`` characters.
+
+    ``Path.read_text()`` loads the whole file before ``_check_content_size``
+    truncates it, so a multi-GB log named in a prompt costs GBs of memory to
+    produce ~100KB of context. Read one char past the cap instead, to tell
+    "exactly at the cap" from "truncated".
+
+    Raises ``UnicodeDecodeError`` for binary content (definitively binary MIME
+    types or a NUL byte), including files under the cap, so every caller leaves
+    such content to provider binary handling rather than embedding it as text.
+    """
+    head, size, truncated = read_text_prefix(f, CONTENT_SIZE_WARN_THRESHOLD)
+    if not truncated:
+        return head
     logger.warning(
         f"Content from {f} is very large ({size:,} bytes), "
         f"truncating to {CONTENT_SIZE_WARN_THRESHOLD:,} chars"
@@ -275,6 +308,23 @@ def use_fresh_context() -> bool:
     return False
 
 
+def _relative_in_workspace(f: Path, workspace: Path, cwd: Path) -> Path | None:
+    if workspace not in f.parents or workspace not in (cwd, *cwd.parents):
+        return None
+    # NOTE: walk_up only available in Python 3.12+
+    try:
+        return f.relative_to(cwd)
+    except ValueError:
+        # If relative_to fails, try to find a common parent
+        for parent in cwd.parents:
+            try:
+                if workspace in parent.parents or workspace == parent:
+                    return f.relative_to(parent)
+            except ValueError:
+                continue
+        return f.absolute()
+
+
 def file_to_display_path(f: Path, workspace: Path | None = None) -> Path:
     """
     Determine how to display the path:
@@ -287,20 +337,23 @@ def file_to_display_path(f: Path, workspace: Path | None = None) -> Path:
     except OSError:
         # CWD was deleted mid-session; f.absolute() would need it too, so return as-is
         return f
-    if workspace and workspace in f.parents and workspace in [cwd, *cwd.parents]:
-        # NOTE: walk_up only available in Python 3.12+
-        try:
-            return f.relative_to(cwd)
-        except ValueError:
-            # If relative_to fails, try to find a common parent
-            for parent in cwd.parents:
-                try:
-                    if workspace in parent.parents or workspace == parent:
-                        return f.relative_to(parent)
-                except ValueError:
-                    continue
-            return f.absolute()
-    elif Path.home() in f.parents:
+    if workspace:
+        rel = _relative_in_workspace(f, workspace, cwd)
+        if rel is not None:
+            return rel
+        if f.is_absolute():
+            try:
+                resolved_ws = resolve_path(workspace)
+                resolved_cwd = resolve_path(cwd)
+                resolved_parent = resolve_path(f.parent)
+                f_resolved = resolved_parent / f.name if f.name else resolved_parent
+            except OSError:
+                f_resolved = None
+            if f_resolved is not None:
+                rel = _relative_in_workspace(f_resolved, resolved_ws, resolved_cwd)
+                if rel is not None:
+                    return rel
+    if Path.home() in f.parents:
         return Path("~") / f.relative_to(os.path.expanduser("~"))
     return f
 
@@ -350,7 +403,8 @@ def embed_attached_file_content(
     content. It runs in prepare_messages() before messages reach LLM providers.
     Text files are embedded as codeblocks and removed from msg.files.
     Non-text files (images, binaries) remain in msg.files for provider-specific
-    handling in _process_file().
+    handling in _process_file(). Non-regular files (FIFOs, devices, directories)
+    are replaced by a placeholder codeblock and never stay in msg.files.
 
     If the message has file_hashes, attempts to read from content-addressed
     storage first (preserving the file version at message creation time).
@@ -384,8 +438,20 @@ def embed_attached_file_content(
         # Try to read from content-addressed storage first (if available)
         stored_content = None
         if logdir and msg.file_hashes:
-            # Use original path for hash lookup (matches how files were stored)
-            file_hash = msg.file_hashes.get(str(orig_f))
+            # Hashes are keyed by the resolved path (as persisted); fall back
+            # to the path as typed for messages snapshotted before #5991.
+            file_hash = next(
+                (
+                    msg.file_hashes[k]
+                    for k in (
+                        attachment_hash_key(orig_f),
+                        attachment_hash_key(read_path),
+                        str(orig_f),
+                    )
+                    if k in msg.file_hashes
+                ),
+                None,
+            )
             if file_hash:
                 stored_content = _read_stored_content_capped(
                     logdir, file_hash, f.suffix
@@ -397,11 +463,19 @@ def embed_attached_file_content(
         else:
             # Fall back to reading from original path
             try:
-                stat = read_path.stat()
-            except FileNotFoundError:
-                stat = None
+                file_stat = read_path.stat()
+            except OSError:  # missing, or a symlink loop
+                file_stat = None
+            if file_stat is not None and not stat.S_ISREG(file_stat.st_mode):
+                # Non-regular file (FIFO, socket, device, directory): never leave
+                # it in msg.files (a provider reader would block on it), but say
+                # so, so the model knows the attachment was referenced.
+                files_text[orig_f] = md_codeblock(
+                    f, "<not a regular file, contents not read>"
+                )
+                continue
             if not check_modified or (
-                stat and stat.st_mtime <= datetime.timestamp(msg.timestamp)
+                file_stat and file_stat.st_mtime <= datetime.timestamp(msg.timestamp)
             ):
                 content = textfile_as_codeblock(read_path, display_path=f)
                 if not content:
@@ -409,7 +483,7 @@ def embed_attached_file_content(
                     continue
                 files_text[orig_f] = content
             else:
-                if not stat:
+                if not file_stat:
                     files_text[orig_f] = md_codeblock(
                         f, "<file not found, may have been moved>"
                     )
@@ -523,7 +597,12 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
         Dict mapping file paths to mention counts,
         ordered by (mention_count, mtime) descending.
     """
-    workspace_abs = workspace.resolve() if workspace else None
+    workspace_abs: Path | None = None
+    if workspace:
+        try:
+            workspace_abs = resolve_path(workspace)
+        except (OSError, ValueError, RuntimeError):
+            workspace_abs = None
     files: Counter[Path] = Counter()
     for msg in msgs:
         for f in msg.files:
@@ -531,11 +610,29 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
             if isinstance(f, URI):
                 continue
             # If path is relative and we have a workspace, make it absolute relative to workspace
-            if workspace_abs and not f.is_absolute():
-                f = (workspace_abs / f).resolve()
+            if f.is_absolute():
+                candidate = f
+            elif workspace_abs is not None:
+                candidate = workspace_abs / f
+            elif workspace is not None:
+                # The workspace exists but could not be resolved (e.g. a looping
+                # symlink). Resolving a relative mention against the process cwd
+                # would pick a different, unrelated file, so skip it instead.
+                continue
             else:
-                f = f.resolve()
-            files[f] += 1
+                candidate = f
+            try:
+                resolved = resolve_path(candidate)
+            except (OSError, ValueError, RuntimeError):
+                continue
+            # Python >= 3.13 resolves a symlink loop without raising; stat reports
+            # it. A missing file or other stat failure keeps the entry.
+            try:
+                resolved.stat()
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    continue
+            files[resolved] += 1
 
     if files:
         logger.info(f"Files mentioned: {dict(files)}")
@@ -545,7 +642,7 @@ def get_mentioned_files(msgs: list[Message], workspace: Path | None) -> dict[Pat
         try:
             mtime = f.stat().st_mtime
             return (files[f], mtime)
-        except FileNotFoundError:
+        except OSError:
             return (files[f], 0)
 
     return {f: files[f] for f in sorted(files.keys(), key=file_score, reverse=True)}
@@ -735,7 +832,7 @@ def _include_paths(
                 # An explicit @ reference with spaces names one resource.
                 # Compatibility-mode implicit commands such as `./main.py --help`
                 # still scan words; quoted URL prose stays on the consent path.
-                if not f.exists():
+                if not _path_exists_or_toolong(f):
                     if (
                         auto_include
                         and word not in explicit_paths
@@ -922,6 +1019,28 @@ def _strip_trailing_punctuation(word: str) -> str:
     return word.rstrip("?.,!")
 
 
+def _strip_unbalanced_url_parens(url: str) -> str:
+    """Drop closing parentheses a URL has no opening one for (#5130 item 8).
+
+    ``(see https://example.com/a)`` must not fetch ``.../a)``, while the
+    balanced ``https://en.wikipedia.org/wiki/Foo_(bar)`` keeps its parenthesis.
+    Sentence punctuation exposed after a dropped parenthesis goes too.
+    """
+    end = len(url)
+    cursor = end
+    unbalanced_closes = url.count(")") - url.count("(")
+    while cursor and unbalanced_closes > 0:
+        char = url[cursor - 1]
+        if char == ")":
+            unbalanced_closes -= 1
+            end = cursor - 1
+        elif char not in "?.,!:;":
+            break
+        cursor -= 1
+    # Keep ':' and ';' unless they followed a removed prose parenthesis.
+    return _strip_trailing_punctuation(url[:end])
+
+
 def _strip_trailing_prose_punctuation(word: str) -> str:
     """Drop sentence punctuation after an unquoted path (``@main.py:``, ``(see @a.py)``).
 
@@ -929,7 +1048,7 @@ def _strip_trailing_prose_punctuation(word: str) -> str:
     URLs keep the narrower trim: ``;``, ``:`` and ``)`` can be part of a query.
     """
     if word.removeprefix("@").lower().startswith(("http://", "https://")):
-        return _strip_trailing_punctuation(word)
+        return _strip_unbalanced_url_parens(_strip_trailing_punctuation(word))
     end = len(word)
     unbalanced_closes: int | None = None
     while end:
@@ -1093,7 +1212,7 @@ def _iter_discovered_paths(
             # Keep URLs embedded in quoted prose discoverable without sending
             # that whole phrase through the local-path fallback reader.
             for token in word.split():
-                token = token.rstrip("?.,!")
+                token = _strip_trailing_prose_punctuation(token)
                 if token.lower().startswith(("http://", "https://")):
                     _add_path(token)
 
@@ -1158,9 +1277,23 @@ def _human_readable_size(size_bytes: int) -> str:
     return f"{size:.1f} TB"
 
 
+def _path_exists_or_toolong(path: Path) -> bool:
+    """``path.exists()``, except an overlong name counts as missing.
+
+    CPython 3.11-3.13 ``Path.exists`` raises ``OSError(ENAMETOOLONG)``; a phrase
+    containing one overlong word must still reach the per-word scan.
+    """
+    try:
+        return path.exists()
+    except OSError as oserr:
+        if oserr.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+
+
 def _resolved_or_none(path: Path) -> Path | None:
     try:
-        return path.expanduser().resolve()
+        return resolve_path(path.expanduser())
     except OSError:
         return None
 
@@ -1286,6 +1419,9 @@ def _dir_to_listing(
         result = subprocess.run(
             [
                 *git_inspect_cmd(),
+                # keep non-ASCII names readable instead of octal-escaped
+                "-c",
+                "core.quotePath=false",
                 "ls-files",
                 "--cached",
                 "--others",
@@ -1294,11 +1430,13 @@ def _dir_to_listing(
             cwd=path,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
         if result.returncode == 0:
-            git_entries = sorted(line for line in result.stdout.splitlines() if line)
+            git_entries = sorted(line for line in result.stdout.split("\n") if line)
             known_total = len(git_entries)
             entries = git_entries[:max_entries]
     except (subprocess.TimeoutExpired, FileNotFoundError):
@@ -1326,6 +1464,14 @@ def _dir_to_listing(
         listing += f"\n... (listing truncated at {max_entries} files)"
 
     return md_codeblock(prompt, listing)
+
+
+def _looks_like_url(word: str) -> bool:
+    try:
+        p = urllib.parse.urlparse(word)
+    except ValueError:
+        return False
+    return bool(p.scheme and p.netloc)
 
 
 def _resource_to_codeblock(
@@ -1362,10 +1508,17 @@ def _resource_to_codeblock(
         if len(prompt.split()) == 1:
             return None
     except OSError as oserr:
-        # some prompts are too long to be a path, so we can't read them
+        # some prompts are too long to be a path, so we can't read them;
+        # for multi-word prose, fall through to scan individual words.
         if oserr.errno == errno.ENAMETOOLONG:
-            return None
-        raise
+            if literal_path:
+                return None
+            # A single overlong token can only be a URL (e.g. a signed link
+            # whose query exceeds NAME_MAX); anything else cannot be a path.
+            if len(prompt.split()) == 1 and not _looks_like_url(prompt):
+                return None
+        else:
+            raise
     except UnicodeDecodeError:
         # Binary file — return metadata instead of contents
         # Skip visual formats (images, PDF) already handled via msg.files
@@ -1394,6 +1547,11 @@ def _resource_to_codeblock(
         except PermissionError:
             logger.warning("Skipping unreadable file: %s", word)
             continue
+        except OSError as oserr:
+            # An overlong token can only fail as a path; it may still be a URL
+            # (e.g. a signed link whose query component exceeds NAME_MAX).
+            if oserr.errno != errno.ENAMETOOLONG:
+                raise
         try:
             p = urllib.parse.urlparse(word)
             if p.scheme and p.netloc:

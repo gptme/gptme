@@ -51,6 +51,10 @@ def test_invalid_effort_rejected(value):
         ("moonshot/kimi-k3", ["low", "high", "max"]),
         ("openai-subscription/gpt-6.1-sol", ["low", "medium", "high", "xhigh"]),
         ("anthropic/claude-opus-5-5", ["low", "medium", "high", "xhigh", "max"]),
+        ("anthropic/claude-sonnet-5-5", ["low", "medium", "high", "xhigh", "max"]),
+        ("anthropic/claude-opus-5-6", ["low", "medium", "high", "xhigh", "max"]),
+        ("anthropic/claude-sonnet-5-6", ["low", "medium", "high", "xhigh", "max"]),
+        ("anthropic/claude-haiku-5-5", ["low", "medium", "high", "xhigh", "max"]),
     ],
 )
 def test_model_effort_capabilities(model, levels):
@@ -249,7 +253,7 @@ def test_real_step_applies_effort_and_records_metadata(client, monkeypatch, with
             SimpleNamespace(
                 finish_reason="stop",
                 message=SimpleNamespace(
-                    content="```shell\necho effort-continuation\n```"
+                    content="```shell\ntouch effort-continuation\n```"
                     if with_tool
                     else "ok",
                     tool_calls=None,
@@ -538,7 +542,9 @@ def test_step_without_any_model_does_not_persist_effort(client, monkeypatch):
 
 
 @pytest.mark.parametrize("source", ["default", "workspace"])
-def test_creation_validates_effort_against_inherited_model(client, monkeypatch, source):
+def test_creation_validates_effort_against_inherited_model(
+    client, monkeypatch, source, tmp_path
+):
     from gptme.dirs import get_logs_dir
 
     monkeypatch.delenv("MODEL", raising=False)
@@ -552,11 +558,16 @@ def test_creation_validates_effort_against_inherited_model(client, monkeypatch, 
         lambda workspace: Config(chat=ChatConfig(env={"MODEL": "openai/o3"})),
     )
     cid = f"effort-create-inherited-{source}"
+    chat: dict = {"reasoning_effort": "xhigh"}
+    if source == "workspace":
+        # A default "@log" workspace is fresh and has no project config, so
+        # the workspace MODEL only applies to an explicit workspace.
+        chat["workspace"] = str(tmp_path)
     response = client.put(
         f"/api/v2/conversations/{cid}",
         json={
             "prompt": "test",
-            "config": {"chat": {"reasoning_effort": "xhigh"}},
+            "config": {"chat": chat},
             "messages": [{"role": "user", "content": "Do not save this"}],
         },
     )

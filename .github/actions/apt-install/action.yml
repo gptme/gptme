@@ -1,0 +1,42 @@
+name: Install apt packages
+description: Repair the runner's Ubuntu apt sources, drop unused Microsoft sources, then update and install
+inputs:
+  packages:
+    description: Packages to install (whitespace-separated)
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Install apt packages
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        # Some ubuntu-26.04 runners (image 20261207.23.1) boot with an empty
+        # ubuntu.sources, so apt sees no Ubuntu archive and every install fails
+        # with "Unable to locate package" (actions/runner-images#15501).
+        # Rewrite it from the image's own mirror list when that happens.
+        src=/etc/apt/sources.list.d/ubuntu.sources
+        if [ -f "$src" ] && [ ! -s "$src" ]; then
+          . /etc/os-release
+          if [ -s /etc/apt/apt-mirrors.txt ]; then
+            uri=mirror+file:/etc/apt/apt-mirrors.txt
+          elif [ "$(dpkg --print-architecture)" = amd64 ]; then
+            uri=http://archive.ubuntu.com/ubuntu/
+          else
+            uri=http://ports.ubuntu.com/ubuntu-ports/
+          fi
+          echo "::warning::$src is empty (actions/runner-images#15501); rewriting it with $uri"
+          printf 'Types: deb\nURIs: %s\nSuites: %s %s-updates %s-backports %s-security\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+            "$uri" "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" \
+            | sudo tee "$src" > /dev/null
+        fi
+        # The Microsoft repo is unused here and its intermittent 403s fail `apt-get update`.
+        # `shell: bash` runs with pipefail; grep exits 1 when nothing matches.
+        { grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ || true; } | xargs -r sudo rm -f
+        sudo apt-get update
+        read -r -a packages <<< "$(printf '%s' "$PACKAGES" | tr '[:space:]' ' ')"
+        if [ "${#packages[@]}" -gt 0 ]; then
+          sudo apt-get install -y "${packages[@]}"
+        fi

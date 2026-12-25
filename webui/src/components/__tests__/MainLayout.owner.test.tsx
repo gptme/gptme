@@ -1,19 +1,41 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { observable } from '@legendapp/state';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
+import { ChatNavigationProvider, useChatReturnPath } from '@/contexts/ChatNavigationContext';
 import MainLayout from '../MainLayout';
 import { serverRegistry$ } from '@/stores/servers';
-import { rightSidebarActiveTab$, rightSidebarVisible$ } from '@/stores/sidebar';
+import {
+  closeAllRightSidebarTabs,
+  openRightSidebarTab,
+  openToolBlockInPanel,
+  rightSidebarActiveTab$,
+  rightSidebarOpenTabs$,
+  rightSidebarVisible$,
+  setRightSidebarSheetOpen,
+} from '@/stores/sidebar';
+import { SettingsProvider } from '@/contexts/SettingsContext';
+import {
+  conversations$,
+  initConversation,
+  updateConversation,
+  updateConversationName,
+} from '@/stores/conversations';
 
+const mockStep = jest.fn().mockResolvedValue(undefined);
+const mockApi = { step: mockStep };
+const mockConnected$ = observable(true);
 jest.mock('@/contexts/ApiContext', () => ({
-  useApi: () => ({ api: {}, isConnected$: observable(true) }),
+  useApi: () => ({ api: mockApi, isConnected$: mockConnected$ }),
 }));
 
 jest.mock('@/hooks/useConnectionStatus', () => ({
   useConnectionStatus: () => 'connected',
 }));
 
+let mockPrimaryLoading = false;
+let mockPrimaryError = false;
+let mockPrimaryHasNextPage = false;
 jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
   useConversationsInfiniteQuery: () => ({
     data: {
@@ -24,19 +46,20 @@ jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
         },
       ],
     },
-    isError: false,
-    error: null,
-    isLoading: false,
+    isError: mockPrimaryError,
+    error: mockPrimaryError ? new Error('Primary unavailable') : null,
+    isLoading: mockPrimaryLoading,
     isFetching: false,
     fetchNextPage: jest.fn(),
-    hasNextPage: false,
+    hasNextPage: mockPrimaryHasNextPage,
     refetch: jest.fn(),
   }),
 }));
 
+let mockSecondaryConversations: { id: string; name: string; serverId: string }[] = [];
 jest.mock('@/hooks/useMultiServerConversations', () => ({
   useSecondaryServerConversations: () => ({
-    secondaryConversations: [],
+    secondaryConversations: mockSecondaryConversations,
     connectedServerCount: 1,
   }),
 }));
@@ -88,8 +111,12 @@ jest.mock('@/components/ui/resizable', () => {
 });
 
 jest.mock('@/components/ui/sheet', () => ({
-  Sheet: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  SheetContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  Sheet: ({ children, open }: { children: React.ReactNode; open?: boolean }) => (
+    <div data-open={String(!!open)}>{children}</div>
+  ),
+  SheetContent: ({ children, side }: { children: React.ReactNode; side?: string }) => (
+    <div data-side={side}>{children}</div>
+  ),
   SheetHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   SheetTitle: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
@@ -106,11 +133,27 @@ jest.mock('@/components/TaskCreationDialog', () => ({ TaskCreationDialog: () => 
 jest.mock('@/components/WelcomeView', () => ({
   WelcomeView: () => <div data-testid="new-chat-composer" />,
 }));
+// Detail responses keyed by opaque catalog ID; the hook records what it was asked for.
+const mockExternalDetails: Record<string, unknown> = {};
+const mockExternalDetailRequests: (string | null | undefined)[] = [];
+let mockExternalDetailError: Error | null = null;
 jest.mock('@/components/ExternalSessionDetail', () => ({
+  ...jest.requireActual('@/components/ExternalSessionDetail'),
   ExternalSessionDetail: () => null,
+  useExternalSessionDetail: (sessionId: string | null | undefined) => {
+    mockExternalDetailRequests.push(sessionId);
+    return {
+      data: sessionId ? mockExternalDetails[sessionId] : undefined,
+      error: mockExternalDetailError,
+      isLoading: false,
+    };
+  },
 }));
 jest.mock('@/components/SplitConversationView', () => ({ SplitConversationView: () => null }));
 jest.mock('@/components/TaskDetails', () => ({ TaskDetails: () => null }));
+jest.mock('@/components/GptodoTasksView', () => ({
+  GptodoTasksView: () => <div data-testid="gptodo-overview" />,
+}));
 jest.mock('@/components/AgentsView', () => ({ AgentsView: () => null }));
 jest.mock('@/components/WorkspacesView', () => ({ WorkspacesView: () => null }));
 jest.mock('../ConversationSettings', () => ({
@@ -130,16 +173,48 @@ jest.mock('../ConversationSettings', () => ({
 const SERVER_ID = 'server-1';
 const SECONDARY_SERVER_ID = 'server-2';
 
+function Location() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const returnPath = useChatReturnPath();
+  return (
+    <>
+      <output data-testid="location">
+        {location.pathname}
+        {location.search}
+      </output>
+      <button onClick={() => navigate('/external-sessions')}>External</button>
+      <button onClick={() => navigate(returnPath)}>Chat</button>
+    </>
+  );
+}
+
+function RoutedLayout({ conversationId }: { conversationId?: string }) {
+  const location = useLocation();
+  return location.pathname === '/external-sessions' ? null : (
+    <MainLayout conversationId={conversationId} />
+  );
+}
+
 function renderLayout(path: string, conversationId: string | undefined = 'conv-1') {
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <MainLayout conversationId={conversationId || undefined} />
-    </MemoryRouter>
+    <SettingsProvider>
+      <MemoryRouter initialEntries={[path]}>
+        <ChatNavigationProvider>
+          <RoutedLayout conversationId={conversationId || undefined} />
+          <Location />
+        </ChatNavigationProvider>
+      </MemoryRouter>
+    </SettingsProvider>
   );
 }
 
 describe('MainLayout right sidebar owner threading', () => {
   beforeEach(() => {
+    mockSecondaryConversations = [];
+    mockPrimaryLoading = false;
+    mockPrimaryError = false;
+    mockPrimaryHasNextPage = false;
     rightSidebarVisible$.set(true);
     rightSidebarActiveTab$.set('settings');
     serverRegistry$.set({
@@ -184,6 +259,12 @@ describe('MainLayout right sidebar owner threading', () => {
     }
   );
 
+  it('shows the read-only workspace task overview on the Tasks landing page', () => {
+    renderLayout('/tasks', '');
+    expect(screen.getByTestId('gptodo-overview')).toBeVisible();
+    expect(screen.queryByText('No task selected')).not.toBeInTheDocument();
+  });
+
   it('retains the ordinary new-chat composer without an agent history filter', () => {
     renderLayout('/chat', '');
     expect(screen.getByTestId('new-chat-composer')).toBeInTheDocument();
@@ -204,6 +285,169 @@ describe('MainLayout right sidebar owner threading', () => {
     );
   });
 
+  it('pins a bare secondary conversation URL to its resolved owner for Chat return navigation', async () => {
+    mockSecondaryConversations = [
+      { id: 'remote-only', name: 'Remote chat', serverId: SECONDARY_SERVER_ID },
+    ];
+    renderLayout('/chat/remote-only?demo=1&step=false', 'remote-only');
+
+    await waitFor(() =>
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        `/chat/remote-only?demo=1&step=false&server=${SECONDARY_SERVER_ID}`
+      )
+    );
+    expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+      `remote-only:${SECONDARY_SERVER_ID}`
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'External' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      `/chat/remote-only?demo=1&server=${SECONDARY_SERVER_ID}`
+    );
+  });
+
+  it('does not pin a provisional secondary match before the primary list finishes loading', () => {
+    mockPrimaryLoading = true;
+    mockSecondaryConversations = [
+      { id: 'remote-only', name: 'Remote chat', serverId: SECONDARY_SERVER_ID },
+    ];
+    renderLayout('/chat/remote-only', 'remote-only');
+    expect(screen.getByTestId('location').textContent).toBe('/chat/remote-only');
+  });
+
+  it('does not pin a secondary owner while unfetched primary pages may contain the same id', () => {
+    mockPrimaryHasNextPage = true;
+    mockSecondaryConversations = [
+      { id: 'remote-only', name: 'Remote chat', serverId: SECONDARY_SERVER_ID },
+    ];
+    renderLayout('/chat/remote-only', 'remote-only');
+    expect(screen.getByTestId('location').textContent).toBe('/chat/remote-only');
+    expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+      `remote-only:${SECONDARY_SERVER_ID}`
+    );
+  });
+
+  it.each(['loading', 'error', 'paginated'])(
+    'does not invent a primary owner on Chat return while the primary list is %s',
+    async (state) => {
+      mockPrimaryLoading = state === 'loading';
+      mockPrimaryError = state === 'error';
+      mockPrimaryHasNextPage = state === 'paginated';
+      mockSecondaryConversations = [
+        { id: 'remote-only', name: 'Remote chat', serverId: SECONDARY_SERVER_ID },
+      ];
+      renderLayout('/chat/remote-only', 'remote-only');
+      await waitFor(() =>
+        expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+          `remote-only:${SECONDARY_SERVER_ID}`
+        )
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'External' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
+      expect(screen.getByTestId('location').textContent).toBe('/chat/remote-only');
+      expect(screen.getByTestId('settings-panel')).toHaveTextContent(
+        `remote-only:${SECONDARY_SERVER_ID}`
+      );
+    }
+  );
+
+  it('does not fire an LLM step from a bare ?step=true link (no user gesture)', () => {
+    jest.useFakeTimers();
+    mockStep.mockClear();
+    initConversation('conv-1');
+    const view = renderLayout(`/chat/conv-1?step=true&server=${SECONDARY_SERVER_ID}`);
+    act(() => conversations$.get('conv-1')!.isConnected.set(true));
+    act(() => jest.advanceTimersByTime(200));
+    expect(mockStep).not.toHaveBeenCalled();
+    view.unmount();
+    jest.useRealTimers();
+  });
+
+  it('pins the conversation owner without starting a step for a legacy ?step=true link', async () => {
+    mockStep.mockClear();
+    initConversation('conv-1');
+    conversations$.get('conv-1')!.isConnected.set(true);
+    const view = renderLayout('/chat/conv-1?step=true&demo=1');
+
+    await waitFor(() =>
+      expect(screen.getByTestId('location').textContent).toBe(
+        `/chat/conv-1?step=true&demo=1&server=${SERVER_ID}`
+      )
+    );
+    expect(mockStep).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('puts the name the server gives a new conversation into the window title', async () => {
+    renderLayout('/chat/conv-1');
+    act(() => {
+      updateConversation('conv-1', { serverId: SERVER_ID } as never);
+      updateConversationName('conv-1', 'Dancing Sad Rat');
+    });
+    await waitFor(() => expect(document.title).toContain('Dancing Sad Rat'));
+    act(() => updateConversationName('conv-1', 'Simple Sum Question'));
+    await waitFor(() => expect(document.title).toContain('Simple Sum Question'));
+    act(() => conversations$.delete('conv-1'));
+  });
+
+  it('does not title a secondary-server route with the primary server copy of the same id', () => {
+    // The primary list holds conv-1 ("Same ID chat"); the secondary list has not
+    // loaded yet. The title menu must not read the primary copy's name/starred
+    // while it mutates the secondary server.
+    mockSecondaryConversations = [];
+    renderLayout(`/chat/conv-1?server=${SECONDARY_SERVER_ID}`);
+
+    expect(screen.getByTestId('conversation-title-bar-name')).not.toHaveTextContent('Same ID chat');
+  });
+
+  it.each([
+    [SERVER_ID, SERVER_ID, true],
+    [SERVER_ID, SECONDARY_SERVER_ID, false],
+    [SECONDARY_SERVER_ID, SECONDARY_SERVER_ID, true],
+    [SECONDARY_SERVER_ID, SERVER_ID, false],
+  ])(
+    'scopes an ownerless store chat on active %s to route %s (matches: %s)',
+    (activeId, routeId, matches) => {
+      // initConversation does not assign serverId. A fresh chat has no API
+      // list entry yet, but its store name belongs to the active server.
+      serverRegistry$.activeServerId.set(activeId);
+      initConversation('fresh-ownerless');
+      conversations$.get('fresh-ownerless')!.data.name.set('Fresh store chat');
+      expect(conversations$.get('fresh-ownerless')!.serverId.peek()).toBeUndefined();
+      renderLayout(`/chat/fresh-ownerless?server=${routeId}`, 'fresh-ownerless');
+
+      expect(screen.getByTestId('conversation-title-bar-name')).toHaveTextContent(
+        matches ? 'Fresh store chat' : 'Loading...'
+      );
+      expect(screen.getByTestId('settings-panel')).toHaveTextContent(`fresh-ownerless:${routeId}`);
+    }
+  );
+
+  it('does not reuse a cached summary for another empty chat on the same server', async () => {
+    // Two store-only chats with identical (empty) content, as two fresh chats are.
+    localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+    for (const id of ['empty-a', 'empty-b']) {
+      initConversation(id);
+      updateConversation(id, { serverId: SERVER_ID });
+    }
+    const layout = (id: string) => (
+      <SettingsProvider>
+        <MemoryRouter initialEntries={[`/chat/empty-a?server=${SERVER_ID}`]}>
+          <MainLayout conversationId={id} />
+        </MemoryRouter>
+      </SettingsProvider>
+    );
+    const view = render(layout('empty-a'));
+    await waitFor(() => expect(document.title).toContain('id=empty-a '));
+
+    view.rerender(layout('empty-b'));
+
+    await waitFor(() => expect(document.title).toContain('id=empty-b '));
+    expect(screen.getByTestId('settings-panel')).toHaveTextContent(`empty-b:${SERVER_ID}`);
+    view.unmount();
+    localStorage.clear();
+  });
+
   it('lets the explicit server URL parameter override the summary owner', async () => {
     renderLayout(`/chat/conv-1?server=${SECONDARY_SERVER_ID}`);
 
@@ -212,5 +456,200 @@ describe('MainLayout right sidebar owner threading', () => {
         `conv-1:${SECONDARY_SERVER_ID}`
       )
     );
+  });
+
+  describe('window title', () => {
+    afterEach(() => {
+      localStorage.clear();
+      for (const key of Object.keys(mockExternalDetails)) delete mockExternalDetails[key];
+      mockExternalDetailRequests.length = 0;
+      mockExternalDetailError = null;
+    });
+
+    const EXTERNAL_SOURCE_ID = '0f3c9a2e-5b1d-4e8a-9c7f-2d6b8e1a4c30';
+    function setExternalDetail(transcript: Record<string, unknown>) {
+      mockExternalDetails['ext-opaque'] = { id: 'ext-opaque', transcript };
+    }
+
+    it('attributes an external transcript to its source harness and full source id', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      setExternalDetail({
+        harness: 'claude-code',
+        session_id: EXTERNAL_SOURCE_ID,
+        session_name: 'Fix the parser',
+      });
+      renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() =>
+        expect(document.title).toBe(
+          `gptme [gptme-session:v1 harness=claude-code id=${EXTERNAL_SOURCE_ID} server=${SERVER_ID}]`
+        )
+      );
+      // The viewer's opaque catalog ID is never the identity.
+      expect(document.title).not.toContain('ext-opaque');
+    });
+
+    it('scopes an external transcript to the active server it is loaded from', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'title-id' }));
+      serverRegistry$.activeServerId.set(SECONDARY_SERVER_ID);
+      setExternalDetail({ harness: 'codex', session_id: 'rollout-1', session_name: 'Codex run' });
+      renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() =>
+        expect(document.title).toBe(
+          `gptme [gptme-session:v1 harness=codex id=rollout-1 server=${SECONDARY_SERVER_ID}] Codex run`
+        )
+      );
+    });
+
+    it('shows no marker while the transcript or its source identity is missing', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      document.title = 'stale';
+      renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() => expect(document.title).toBe('gptme'));
+
+      setExternalDetail({ harness: 'claude-code', session_name: 'No id' });
+      document.title = 'stale';
+      renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() => expect(document.title).toBe('gptme'));
+    });
+
+    it('clears the marker when a refetch fails with cached transcript data', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      setExternalDetail({ harness: 'codex', session_id: EXTERNAL_SOURCE_ID });
+      const { rerender } = renderLayout('/chat?external=ext-opaque', '');
+      await waitFor(() => expect(document.title).toContain('[gptme-session:v1'));
+      mockExternalDetailError = new Error('refetch failed');
+      rerender(
+        <SettingsProvider>
+          <MemoryRouter initialEntries={['/chat?external=ext-opaque']}>
+            <MainLayout />
+          </MemoryRouter>
+        </SettingsProvider>
+      );
+      await waitFor(() => expect(document.title).toBe('gptme'));
+    });
+
+    it('attributes the rendered conversation, not an external param it overrides', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      setExternalDetail({ harness: 'claude-code', session_id: EXTERNAL_SOURCE_ID });
+      renderLayout(`/chat/conv-1?external=ext-opaque&server=${SERVER_ID}`);
+      await waitFor(() =>
+        expect(document.title).toBe(
+          `gptme [gptme-session:v1 harness=gptme id=conv-1 server=${SERVER_ID}]`
+        )
+      );
+      expect(mockExternalDetailRequests).not.toContain('ext-opaque');
+    });
+
+    it('keeps the historical session-title format by default', async () => {
+      renderLayout('/chat/conv-1');
+      await waitFor(() => expect(document.title).toBe('gptme - Same ID chat'));
+    });
+
+    it('marks the viewed session with its full id and owning server in id mode', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      renderLayout(`/chat/conv-1?server=${SERVER_ID}`);
+      await waitFor(() =>
+        expect(document.title).toBe(
+          `gptme [gptme-session:v1 harness=gptme id=conv-1 server=${SERVER_ID}]`
+        )
+      );
+    });
+
+    it('names the server the conversation is loaded from, not the summary owner', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      renderLayout(`/chat/conv-1?server=${SECONDARY_SERVER_ID}`);
+      await waitFor(() =>
+        expect(document.title).toBe(
+          `gptme [gptme-session:v1 harness=gptme id=conv-1 server=${SECONDARY_SERVER_ID}]`
+        )
+      );
+    });
+
+    it('never shows a human-readable label in id mode on non-session views', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'id' }));
+      document.title = 'stale';
+      renderLayout('/agents', '');
+      await waitFor(() => expect(document.title).toBe('gptme'));
+    });
+
+    it('drops the session marker on non-session views and on unmount', async () => {
+      localStorage.setItem('gptme-settings', JSON.stringify({ windowTitleMode: 'title-id' }));
+      const { unmount } = renderLayout('/chat/conv-1');
+      await waitFor(() => expect(document.title).toContain('[gptme-session:v1'));
+      unmount();
+      expect(document.title).toBe('gptme');
+
+      document.title = 'stale';
+      renderLayout('/agents', '');
+      await waitFor(() => expect(document.title).toBe('gptme'));
+    });
+  });
+});
+
+describe('MainLayout mobile right sheet choice', () => {
+  const desktopWidth = window.innerWidth;
+  const bottomSheet = () => document.querySelector('[data-open="true"] > [data-side="bottom"]');
+  const sideSheet = () => document.querySelector('[data-open="true"] > [data-side="right"]');
+  const openToolBlock = () =>
+    act(() =>
+      openToolBlockInPanel({
+        conversationId: 'conv-1',
+        messageIndex: 1,
+        blockIndex: 0,
+        lang: 'stdout',
+        text: 'output',
+      })
+    );
+
+  beforeEach(() => {
+    window.innerWidth = 390;
+    act(() => closeAllRightSidebarTabs());
+  });
+  afterEach(() => {
+    window.innerWidth = desktopWidth;
+  });
+
+  async function renderChat() {
+    renderLayout('/chat/conv-1');
+    await waitFor(() => expect(screen.getByTestId('conversation-content')).toBeInTheDocument());
+  }
+
+  it('opens tool output in the bottom sheet after another tab was dismissed', async () => {
+    await renderChat();
+    act(() => openRightSidebarTab('settings'));
+    expect(sideSheet()).not.toBeNull();
+    act(() => setRightSidebarSheetOpen(false));
+    expect(sideSheet()).toBeNull();
+
+    openToolBlock();
+
+    expect(rightSidebarOpenTabs$.peek()).toEqual(['settings', 'step']);
+    expect(bottomSheet()).not.toBeNull();
+    expect(sideSheet()).toBeNull();
+
+    // Dismissing drops the Step tab and activates the leftover one; the closing sheet must keep
+    // its bottom tree instead of swapping to a side sheet mid exit animation.
+    act(() => setRightSidebarSheetOpen(false));
+    expect(rightSidebarOpenTabs$.peek()).toEqual(['settings']);
+    expect(document.querySelector('[data-side="bottom"]')).not.toBeNull();
+    expect(document.querySelector('[data-side="right"]')).toBeNull();
+  });
+
+  it('stays a side sheet while switching tabs, so panels are not remounted', async () => {
+    await renderChat();
+    openToolBlock();
+    expect(bottomSheet()).not.toBeNull();
+
+    act(() => openRightSidebarTab('settings'));
+    const settingsPanel = screen.getByTestId('settings-panel');
+    act(() => openRightSidebarTab('step'));
+
+    expect(sideSheet()).not.toBeNull();
+    expect(screen.getByTestId('settings-panel')).toBe(settingsPanel);
+
+    // Dismissal must not swap trees either, or the side sheet would lose its exit animation.
+    act(() => setRightSidebarSheetOpen(false));
+    expect(document.querySelector('[data-side="right"]')).not.toBeNull();
+    expect(document.querySelector('[data-side="bottom"]')).toBeNull();
   });
 });

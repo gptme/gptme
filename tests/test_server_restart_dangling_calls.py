@@ -614,6 +614,7 @@ def test_older_call_is_closed_in_compacted_view_and_full_history(client):
     assert closed[0].timestamp == closed[1].timestamp
 
 
+@pytest.mark.usefixtures("manual_approval")
 @pytest.mark.parametrize("endpoint", ["step", "rerun"])
 def test_discarded_approval_is_closed_before_the_new_user_turn(client, endpoint):
     """A new turn that discards an unanswered approval keeps its call answered.

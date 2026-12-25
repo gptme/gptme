@@ -15,8 +15,8 @@ on the other servers' entries.
 
 from __future__ import annotations
 
-import errno
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -30,6 +30,7 @@ import tomlkit.items
 import tomllib
 
 from ..util.file_write import (
+    _NO_REPLACE_ERRNOS,
     _rewrite_in_place,
     write_private_text,
     write_text_preserving_original,
@@ -75,20 +76,27 @@ class InstallError(Exception):
 
 
 def _which(cmd: str, path: str | None = None) -> str | None:
-    """``shutil.which`` that never resolves a binary from the working directory.
+    """``shutil.which`` without implicit cwd or relative PATH lookup on Windows.
 
     On Windows ``shutil.which`` searches the current directory first, so a
     ``gptme-mcp-server.exe`` or ``claude.exe`` planted in a repository would be
-    recorded in a client's config and later run by it.
+    recorded in a client's config and later run by it. Explicit absolute search
+    entries are still honoured, even when they name the working directory.
     """
     found = shutil.which(cmd, path=path)
     if not (found and _WINDOWS):
         return found
     cwd = os.path.normcase(os.path.abspath(os.getcwd()))
-    if os.path.normcase(os.path.dirname(os.path.abspath(found))) != cwd:
+    if (
+        os.path.isabs(found)
+        and os.path.normcase(os.path.dirname(os.path.abspath(found))) != cwd
+    ):
         return found
-    # The working directory shadowed the real search path. `shutil.which` cannot
-    # be told to skip it, so look through the remaining entries ourselves.
+    # The hit came from the cwd or a relative entry (possibly a subdirectory).
+    # `shutil.which` cannot skip the cwd, so search the entries ourselves.
+    # Relative entries (".", "bin") resolve against the cwd, so they are skipped;
+    # an absolute entry is kept even when it is the working directory, e.g. a
+    # user running from `.venv\Scripts`.
     extensions = [
         ext for ext in os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").split(";") if ext
     ]
@@ -99,7 +107,7 @@ def _which(cmd: str, path: str | None = None) -> str | None:
     )
     search = path if path is not None else os.environ.get("PATH", "")
     for entry in search.split(os.pathsep):
-        if not entry or os.path.normcase(os.path.abspath(entry)) == cwd:
+        if not os.path.isabs(entry):
             continue
         for name in names:
             candidate = os.path.join(entry, name)
@@ -285,10 +293,12 @@ def _write_text(path: Path, text: str, original: str) -> None:
             try:
                 write_text_preserving_original(path, text, newline="")
             except OSError as e:
-                if e.errno != errno.EBUSY:
+                if e.errno not in _NO_REPLACE_ERRNOS:
                     raise
-                # A writable single-file bind mount cannot be replaced. Keep
-                # its inode and access rules rather than creating a new file.
+                # The file cannot be replaced (a single-file bind mount, or a
+                # directory we may not write), but it may still be writable.
+                # Keep its inode and access rules rather than creating a new
+                # file; an unwritable file still fails when opened.
                 target = path.resolve()
                 _rewrite_in_place(target, target.stat(), text.encode("utf-8"))
         else:
@@ -394,9 +404,26 @@ def _edit_codex(
     expected = {k: v for k, v in before.items() if k != "mcp_servers"}
     if servers or keep_empty:
         expected["mcp_servers"] = servers
-    if after != expected:
+    if not _toml_equiv(after, expected):
         raise InstallError(by_hand)
     _write_text(path, new_text, text)
+
+
+def _toml_equiv(left: Any, right: Any) -> bool:
+    """Like ``==`` for parsed TOML, except corresponding NaN values match.
+
+    ``tomllib`` turns ``nan``, ``+nan`` and ``-nan`` into IEEE NaN, which is not
+    equal to itself. The installer still has to reject a real unrelated change.
+    """
+    if isinstance(left, float) and isinstance(right, float):
+        return (math.isnan(left) and math.isnan(right)) or left == right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _toml_equiv(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(map(_toml_equiv, left, right))
+    return left == right
 
 
 def _codex_servers(text: str, path: Path) -> dict[str, Any]:

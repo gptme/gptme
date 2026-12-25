@@ -14,12 +14,28 @@ if TYPE_CHECKING:
     from .models import _ModelDictMeta  # fmt: skip
 
 OPENAI_MODELS_DEPRECATED: dict[str, "_ModelDictMeta"] = {
+    # Shut down 2026-12-11: https://developers.openai.com/api/docs/deprecations
+    "gpt-5-mini": {
+        "context": 400_000,
+        "max_output": 128_000,
+        "price_input": 0.25,  # $0.025 for cached inputs
+        "price_output": 2,
+        "supports_vision": True,
+        "supports_reasoning": True,
+        "supports_responses_api": True,
+        "supports_parallel_tool_calls": True,
+        "supports_strict_tools": True,
+        "preferred_edit_format": "diff",
+        "knowledge_cutoff": datetime(2024, 5, 31, tzinfo=timezone.utc),
+        "deprecated": True,
+    },
     # GPT-4o (dated versions, superseded by gpt-4o latest)
     # strict mode introduced in gpt-4o-2024-08-06; the 05-13 snapshot predates it
     "gpt-4o-2024-08-06": {
         "context": 128_000,
         "price_input": 2.5,
         "price_output": 10,
+        "supports_vision": True,
         "supports_strict_tools": True,
         "knowledge_cutoff": datetime(2023, 10, 1, tzinfo=timezone.utc),
         "deprecated": True,
@@ -28,6 +44,7 @@ OPENAI_MODELS_DEPRECATED: dict[str, "_ModelDictMeta"] = {
         "context": 128_000,
         "price_input": 5,
         "price_output": 15,
+        "supports_vision": True,
         "knowledge_cutoff": datetime(2023, 10, 1, tzinfo=timezone.utc),
         "deprecated": True,
     },
@@ -36,6 +53,7 @@ OPENAI_MODELS_DEPRECATED: dict[str, "_ModelDictMeta"] = {
         "context": 128_000,
         "price_input": 0.15,
         "price_output": 0.6,
+        "supports_vision": True,
         "supports_strict_tools": True,
         "knowledge_cutoff": datetime(2023, 10, 1, tzinfo=timezone.utc),
         "deprecated": True,

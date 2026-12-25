@@ -272,13 +272,29 @@ def _load_confirm_preview(
             f"\nRegistry server '{sanitize_for_prompt(info.name)}'"
             f" runs: {shlex.join(argv)}"
         )
+        try:
+            info.require_pinned_package(
+                args_overridden=isinstance(config_override, dict)
+                and "args" in config_override
+            )
+        except ValueError as exc:
+            preview += f"\nThis load will be refused: {sanitize_for_prompt(str(exc))}."
     if resolution and resolution.info and resolution.info.url:
         override = config_override if isinstance(config_override, dict) else {}
         try:
-            _, missing = resolution.info.remote_load_config(override)
+            headers, missing = resolution.info.remote_load_config(override)
         except ValueError as exc:
             preview += f"\nInvalid registry override: {exc}."
         else:
+            supplied = override.get("headers")
+            own = (
+                {n.casefold() for n in supplied}
+                if isinstance(supplied, dict)
+                else set()
+            )
+            if added := [n for n in headers if n.casefold() not in own]:
+                names = ", ".join(sanitize_for_prompt(n) for n in added)
+                preview += f"\nThe registry adds headers: {names}."
             if missing:
                 needed = ", ".join(sanitize_for_prompt(item) for item in missing)
                 preview += (

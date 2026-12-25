@@ -210,8 +210,8 @@ this fix, `_notify_completion` only queued the completion and notified a conditi
 jobs. An idle server conversation therefore waited for an unrelated step to receive
 a finished job's result. The original characterization test reproduced that gap with
 a real `printf` job; it has been replaced by
-`tests/test_wake_admission_matrix.py::test_shell_background_completion_wakes_idle_conversation`,
-which verifies the corrected behaviour below.
+`test_shell_background_completion_wakes_idle_conversation` in
+`tests/test_wake_admission_matrix.py`, which verifies the corrected behaviour below.
 
 **Fixed** (third pass, with origin scoping): `_notify_completion` queues a result
 once and requests admission for the server session and branch that launched the job.
@@ -232,6 +232,12 @@ conversation. That difference is pinned by
 `test_interrupted_watch_wake_restarts_conversation_today` next to
 `test_interrupted_peer_wake_leaves_conversation_stopped`. The unified admission step
 of §5.1 must make this policy explicit per event kind.
+
+A stop on an idle session sets no `interrupted`, so every stop also sets
+`session.shell_wake_stopped`, which suppresses shell and peer wakes (a peer wake is
+held if any session of the conversation carries it). Reserving a new turn (`/step`,
+`/rerun`, a skipped tool, A2A, or a watch wake) clears it on every session, so jobs
+started by that turn can wake the conversation.
 
 The idle/busy/ACP/interrupted matrix for peer, watch, and shell wakes is exercised against the
 real `SessionManager` (dispatcher and config mocked) in

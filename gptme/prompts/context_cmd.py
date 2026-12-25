@@ -46,6 +46,37 @@ def _truncate_context_output(
     return truncated + truncation_notice
 
 
+CONTEXT_CMD_TIMEOUT = 60
+
+
+def _as_text(output: str | bytes | None) -> str:
+    """Partial output on ``TimeoutExpired`` can be raw bytes even in text mode."""
+    if output is None:
+        return ""
+    if isinstance(output, bytes):
+        return output.decode("utf-8", errors="replace")
+    return output
+
+
+def _context_error_block(cmd: str, stdout: str, stderr: str, header: str) -> str:
+    """Render partial stdout plus an error header and stderr preview.
+
+    The LLM sees what worked and what failed, so it can self-recover. Stdout is
+    truncated to prevent context explosion; stderr is capped for safety.
+    """
+    output = _truncate_context_output(stdout)
+    if output:
+        output += "\n\n"
+    output += f"## Context Generation Error ({header})"
+    stderr_stripped = stderr.strip()
+    if stderr_stripped:
+        stderr_preview = stderr_stripped[:500]
+        if len(stderr_stripped) > 500:
+            stderr_preview += "\n... (truncated)"
+        output += f"\n\n{stderr_preview}"
+    return md_codeblock(cmd, output)
+
+
 def get_project_context_cmd_output(
     cmd: str, workspace: Path, *, initial_prompt: str | None = None
 ) -> str | None:
@@ -85,7 +116,7 @@ def get_project_context_cmd_output(
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            timeout=60,
+            timeout=CONTEXT_CMD_TIMEOUT,
             env=env,
         )
         duration = time.time() - start
@@ -102,20 +133,18 @@ def get_project_context_cmd_output(
                 )
             return md_codeblock(cmd, output)
         logger.warning(f"Context command '{cmd}' exited with code {result.returncode}")
-        # Include both stdout (partial results) and stderr (error details)
-        # so LLM can see what worked and what failed for self-recovery
-        # Truncate stdout to prevent context explosion, truncate stderr for safety
-        output = _truncate_context_output(result.stdout)
-        if output:
-            output += "\n\n"
-        output += f"## Context Generation Error (exit {result.returncode})"
-        stderr_stripped = result.stderr.strip()
-        if stderr_stripped:
-            stderr_preview = stderr_stripped[:500]
-            if len(stderr_stripped) > 500:
-                stderr_preview += "\n... (truncated)"
-            output += f"\n\n{stderr_preview}"
-        return md_codeblock(cmd, output)
+        return _context_error_block(
+            cmd, result.stdout, result.stderr, f"exit {result.returncode}"
+        )
+    except subprocess.TimeoutExpired as e:
+        # Keep the section so the LLM knows computed context is missing.
+        logger.error(f"Context command '{cmd}' timed out after {e.timeout}s")
+        return _context_error_block(
+            cmd,
+            _as_text(e.stdout),
+            _as_text(e.stderr),
+            f"timed out after {e.timeout:g}s",
+        )
     except Exception as e:
         logger.error(f"Error running context command: {e}")
     return None

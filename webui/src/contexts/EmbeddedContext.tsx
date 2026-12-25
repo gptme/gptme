@@ -12,16 +12,33 @@ import {
 import {
   getEmbeddedParentOrigin,
   isEmbeddedContextEventAllowed,
+  parseEmbeddedAccount,
   parseEmbeddedContextMessage,
   parseSeedPromptMessage,
+  type EmbeddedAccount,
   type EmbeddedMenuItem,
   type SeedPrompt,
 } from '@/lib/embeddedContext';
 import { isEmbeddedMode } from '@/utils/viteEnv';
 
-interface EmbeddedContextValue {
+interface HostChatOptions {
+  /** The host renders its own guidance while the default local preset is disconnected. */
+  hideLocalConnectionHelp?: boolean;
+  /**
+   * Hide the webui's own Admin entry (the server session-admin view at `/admin`).
+   * Hosts that serve their own page at that path (e.g. gptme.ai's service admin)
+   * set this so non-admin users aren't sent to a dead end.
+   */
+  hideAdminNav?: boolean;
+  /** Return the host's credits page for a message that ran out of host credits. */
+  getCreditPurchaseUrl?: (error: string, serverUrl: string) => string | undefined;
+}
+
+interface EmbeddedContextValue extends HostChatOptions {
   isEmbedded: boolean;
   menuItems: EmbeddedMenuItem[];
+  /** The signed-in user, when the host has one. */
+  account?: EmbeddedAccount | null;
   parentOrigin: string | null;
   sendAction: (action: string, itemId?: string) => void;
   /** Returns the pending seed prompt and clears it (one-shot). */
@@ -36,9 +53,15 @@ const EmbeddedContext = createContext<EmbeddedContextValue>({
   consumeSeedPrompt: () => null,
 });
 
-export const EmbeddedContextProvider: FC<PropsWithChildren> = ({ children }) => {
+export const EmbeddedContextProvider: FC<PropsWithChildren<HostChatOptions>> = ({
+  children,
+  hideLocalConnectionHelp,
+  hideAdminNav,
+  getCreditPurchaseUrl,
+}) => {
   const isEmbedded = isEmbeddedMode;
   const [menuItems, setMenuItems] = useState<EmbeddedMenuItem[]>([]);
+  const [account, setAccount] = useState<EmbeddedAccount | null>(null);
   const [parentOrigin, setParentOrigin] = useState<string | null>(null);
   // Ref so the message handler closure always reads the latest confirmed origin
   const parentOriginRef = useRef<string | null>(null);
@@ -106,6 +129,8 @@ export const EmbeddedContextProvider: FC<PropsWithChildren> = ({ children }) => 
       }
 
       setMenuItems(parsedItems);
+      // Each context message replaces the last, so signing out clears the row.
+      setAccount(parseEmbeddedAccount(event.data, event.origin));
     };
 
     window.addEventListener('message', handleMessage);
@@ -157,12 +182,26 @@ export const EmbeddedContextProvider: FC<PropsWithChildren> = ({ children }) => 
   const value = useMemo(
     () => ({
       isEmbedded,
+      hideLocalConnectionHelp,
+      hideAdminNav,
+      getCreditPurchaseUrl,
       menuItems,
+      account,
       parentOrigin,
       sendAction,
       consumeSeedPrompt,
     }),
-    [isEmbedded, menuItems, parentOrigin, sendAction, consumeSeedPrompt]
+    [
+      isEmbedded,
+      hideLocalConnectionHelp,
+      hideAdminNav,
+      getCreditPurchaseUrl,
+      menuItems,
+      account,
+      parentOrigin,
+      sendAction,
+      consumeSeedPrompt,
+    ]
   );
 
   return <EmbeddedContext.Provider value={value}>{children}</EmbeddedContext.Provider>;
