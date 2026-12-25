@@ -9,6 +9,7 @@ from typing import cast
 import pytest
 
 import gptme.tools.patch_many as patch_many_tool
+from gptme.logmanager import _current_log_var
 from gptme.message import Message
 from gptme.tools import clear_tools, get_tool, init_tools
 from gptme.tools.patch import DIVIDER, ORIGINAL, UPDATED, Patch
@@ -19,6 +20,15 @@ from gptme.tools.patch_many import (
     execute_patch_many,
     execute_patch_many_impl,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_current_conversation():
+    """A conversation left over from another test would keep file history here,
+    which calls the `os.replace` and `Path.unlink` these tests count and break."""
+    token = _current_log_var.set(None)
+    yield
+    _current_log_var.reset(token)
 
 
 def _patch_text(original: str, updated: str) -> str:

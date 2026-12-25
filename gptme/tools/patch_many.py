@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from ..hooks import HookType, trigger_hook
 from ..message import Message
+from ..util import file_history
 from ..util.ask_execute import execute_with_confirmation
 from ..util.workspace import (
     check_not_conversation_config,
@@ -500,7 +501,18 @@ def execute_patch_many_impl(
             content=current[path],
         )
     cleanup_errors: list[str] = []
-    error = _publish_patches(order, contents, originals, modes, cleanup_errors)
+    for path in order:
+        file_history.before_write(path)
+    error: str | None = "not published"
+    try:
+        error = _publish_patches(order, contents, originals, modes, cleanup_errors)
+    finally:
+        # After a failure `forget` keeps the entry of a file that did change.
+        for path in order:
+            if error:
+                file_history.forget(path)
+            else:
+                file_history.after_write(path)
     if not error:
         for path in order:
             yield from trigger_hook(

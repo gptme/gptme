@@ -98,6 +98,58 @@ def turns_of_tail(messages, n: int) -> tuple[list[str], tuple[str, int] | None]:
 _GIT_READ = re.compile(
     r"git (?:status|log|show|diff|blame|ls-files|rev-parse)\b(?!.*--output)[^;&|<>$`\n]*"
 )
+_CD = re.compile(r"cd [\w./~-]+")
+# Output that goes to no file: `2>/dev/null`, `2>&1`.
+_NO_FILE_REDIRECT = re.compile(r"\s2>(?:\s?/dev/null|&1)(?=\s|$)")
+
+
+def _only_reads(command: str) -> bool:
+    """Whether every part of a shell command is known to only read."""
+    from ..tools.shell_validation import is_allowlisted
+
+    text = _NO_FILE_REDIRECT.sub("", command.strip())
+    return is_allowlisted(text) or all(
+        _CD.fullmatch(part) or _GIT_READ.fullmatch(part) or is_allowlisted(part)
+        for part in map(str.strip, text.split("&&"))
+    )
+
+
+# gptme's own file tools, whose earlier versions are kept.
+_FILE_TOOLS = ("save", "append", "patch", "patch_many", "morph", "hashline_edit")
+
+
+def _tool_uses_in_turn(messages, turn: str, from_index: int):
+    """Tool calls the assistant made in ``turn``, at or after ``from_index``."""
+    from ..tools.base import ToolUse
+    from .content import is_message_command
+
+    current = None
+    for i, m in enumerate(messages):
+        if m.role == "user" and not is_message_command(m.content):
+            current = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
+        elif m.role == "assistant" and current == turn and i >= from_index:
+            yield from ToolUse.iter_from_content(m.content)
+
+
+def edits_without_history(
+    logdir: Path, messages, turn: str, *, from_index: int = 0
+) -> list[str]:
+    """File edits of ``turn`` when nothing at all was kept for it.
+
+    That is a turn from before a fork, from an older gptme, or one that was
+    dropped for its age or size. ``/undo`` must not stay silent about its files.
+    """
+    if (Path(logdir) / HISTORY_DIR / turn).exists():
+        return []
+    found: list[str] = []
+    for use in _tool_uses_in_turn(messages, turn, from_index):
+        if use.tool in _FILE_TOOLS:
+            # A code block's arguments start with the tool's own name.
+            target = (use.kwargs or {}).get("path") or " ".join(
+                use.args or []
+            ).removeprefix(f"{use.tool} ")
+            found.append(f"{use.tool} {target}".strip())
+    return list(dict.fromkeys(found))
 
 
 def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
@@ -107,27 +159,25 @@ def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
     the commands in the part that was removed, and earlier turns that share the
     id (old messages without a timestamp) stay out.
     """
-    from ..tools.base import ToolUse
-    from ..tools.shell_validation import is_allowlisted
-    from .content import is_message_command
+    from ..tools import get_tool
 
     found: list[str] = []
-    current = None
-    for i, m in enumerate(messages):
-        if m.role == "user" and not is_message_command(m.content):
-            current = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
-        elif m.role == "assistant" and current == turn and i >= from_index:
-            for use in ToolUse.iter_from_content(m.content):
-                if use.tool not in ("shell", "tmux", "ipython"):
-                    continue
-                # Native tool calls carry their input in kwargs, not content.
-                arg = "code" if use.tool == "ipython" else "command"
-                text = use.content or str((use.kwargs or {}).get(arg, ""))
-                # Everything but commands known to only read: a missed one would
-                # look as if /undo had taken it back.
-                reads = is_allowlisted(text) or _GIT_READ.fullmatch(text.strip())
-                if use.tool != "shell" or not reads:
-                    found.append((text.strip().splitlines() or [""])[0][:80])
+    for use in _tool_uses_in_turn(messages, turn, from_index):
+        if use.tool in ("shell", "tmux", "ipython"):
+            # Native tool calls carry their input in kwargs, not content.
+            arg = "code" if use.tool == "ipython" else "command"
+            text = use.content or str((use.kwargs or {}).get(arg, ""))
+            # Everything but commands known to only read: a missed one would
+            # look as if /undo had taken it back.
+            if use.tool != "shell" or not _only_reads(text):
+                found.append((text.strip().splitlines() or [""])[0][:80])
+        elif use.tool == "convert":
+            kwargs = use.kwargs or {}
+            if str(kwargs.get("dry_run", "")).lower() != "true":
+                found.append(f"convert {kwargs.get('output_path', '')}".strip())
+        elif (spec := get_tool(use.tool)) and spec.is_mcp:
+            if "read-only" not in spec.hints:
+                found.append(use.tool)
     return found
 
 
