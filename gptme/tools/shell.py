@@ -561,6 +561,8 @@ def _pipe_has_other_holder(
         cleared &= _running_processes()
         pipe = os.readlink(f"/proc/self/fd/{fd}")
         session = os.getsid(shell_pid)
+        cgroup = Path(f"/proc/{shell_pid}/cgroup").read_bytes()
+        unsure = False
         # A process that exits during the scan may have handed the pipe to a
         # child the listing missed, so look again for new ones.
         for _ in range(3):
@@ -572,12 +574,18 @@ def _pipe_has_other_holder(
                 try:
                     fds = os.listdir(f"/proc/{pid}/fd")
                 except PermissionError:
-                    # Another user's process: ours only if started from the shell.
+                    # Another user's process, started since the last call. One that
+                    # left the shell's session may be a daemon that still has the
+                    # pipe: count it once, so its startup errors are waited for
+                    # without slowing every later command. It is still in the
+                    # shell's cgroup, unlike cron or a system service.
                     try:
                         if os.getsid(pid) == session:
                             return True
+                        if Path(f"/proc/{pid}/cgroup").read_bytes() == cgroup:
+                            unsure = True
                         cleared.add(process)
-                    except ProcessLookupError:
+                    except (FileNotFoundError, ProcessLookupError):
                         exited = True
                     continue
                 except (FileNotFoundError, ProcessLookupError):
@@ -595,7 +603,7 @@ def _pipe_has_other_holder(
                 else:
                     exited = True
             if not exited:
-                return False
+                return unsure
     except OSError:
         pass
     return True

@@ -270,3 +270,50 @@ def test_unreadable_process_is_not_remembered_as_harmless(
         shell.run("kill %1", output=False)
     finally:
         shell.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
+def test_detached_unreadable_process_is_waited_for_once(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A daemon that detached and changed user may still report a startup error."""
+    import gptme.tools.shell as shell_module
+
+    shell = ShellSession()
+    try:
+        _rc, out, _err = shell.run("setsid sleep 5 & echo $!", output=False)
+        real = shell_module.os.listdir
+
+        def listdir(path: str) -> list[str]:
+            if str(path) == f"/proc/{out}/fd":
+                raise PermissionError(path)
+            return real(path)
+
+        def holder() -> bool:
+            return shell_module._pipe_has_other_holder(
+                shell.stderr_fd, shell.process.pid, shell._cleared_processes
+            )
+
+        with monkeypatch.context() as patch:
+            patch.setattr(shell_module.os, "listdir", listdir)
+            assert holder()
+            assert int(out) in {pid for pid, _ in shell._cleared_processes}
+
+            # The same process in another cgroup is not from this shell.
+            shell._cleared_processes = {
+                p for p in shell._cleared_processes if p[0] != int(out)
+            }
+            read = shell_module.Path.read_bytes
+            patch.setattr(
+                shell_module.Path,
+                "read_bytes",
+                lambda path: (
+                    b"0::/system.slice/cron.service\n"
+                    if str(path) == f"/proc/{out}/cgroup"
+                    else read(path)
+                ),
+            )
+            assert not holder()
+        shell.run(f"kill {out}", output=False)
+    finally:
+        shell.close()
