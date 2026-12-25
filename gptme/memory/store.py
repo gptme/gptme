@@ -369,6 +369,11 @@ def _is_memory_filename(destination: str) -> bool:
     return re.fullmatch(r"[^/\\:?#()\s]+\.md", destination) is not None
 
 
+def _is_typed_path(wanted: str) -> bool:
+    """Whether ``wanted`` is written as a path; "/" counts on Windows too."""
+    return "/" in wanted or os.sep in wanted or wanted.startswith("~")
+
+
 class MemoryStore:
     """Reads union every root (nearest layer wins on name); writes target one scope."""
 
@@ -675,7 +680,7 @@ class MemoryStore:
         wanted_folded = _fold(wanted)
         # A typed path may be relative or start with "~"; entry paths are absolute.
         as_path = None
-        if os.sep in wanted or wanted.startswith("~"):
+        if _is_typed_path(wanted):
             as_path = os.path.realpath(os.path.expanduser(wanted))
         found: list[MemoryEntry] = []
         roots = [r for r in self.roots if scope in (None, r.scope)]

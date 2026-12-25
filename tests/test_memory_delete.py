@@ -208,6 +208,18 @@ def test_delete_accepts_the_path_as_a_user_types_it(roots, monkeypatch, form):
     assert not path.exists()
 
 
+def test_a_forward_slash_path_is_a_path_where_the_separator_is_a_backslash(
+    monkeypatch,
+):
+    from gptme.memory import store
+
+    monkeypatch.setattr(store.os, "sep", "\\")
+
+    assert store._is_typed_path("./memory/note.md")
+    assert store._is_typed_path("memory\\note.md")
+    assert not store._is_typed_path("note")
+
+
 def test_delete_prints_no_terminal_controls_from_a_file_name(roots):
     path = save(roots[0], "note")
     hostile = path.rename(path.with_name("evil\x1b[2Jname.md"))
