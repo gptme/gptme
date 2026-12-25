@@ -36,6 +36,7 @@ import logging
 import os
 import secrets
 import socket
+import sys
 import threading
 import time
 import webbrowser
@@ -216,7 +217,10 @@ def _is_port_available(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         # As http.server.HTTPServer binds: a TIME_WAIT left by a closed callback
         # connection is not a listener and must not block the next sign-in.
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Not on Windows, where SO_REUSEADDR also lets a bind pass over a live
+        # listener, which would make this check always succeed.
+        if sys.platform != "win32":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", port))
             return True

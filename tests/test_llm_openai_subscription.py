@@ -1739,3 +1739,32 @@ def test_port_with_only_a_closed_connection_in_time_wait_is_available():
         busy.bind(("127.0.0.1", port))
         busy.listen()
         assert not llm_openai_subscription._is_port_available(port)
+
+
+def test_port_check_does_not_set_reuseaddr_on_windows(monkeypatch):
+    """On Windows SO_REUSEADDR lets a bind pass over a live listener, so the
+    probe must not set it there."""
+    options: list[tuple[int, int, int]] = []
+
+    class FakeSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def setsockopt(self, level, name, value):
+            options.append((level, name, value))
+
+        def bind(self, addr):
+            pass
+
+    monkeypatch.setattr(
+        llm_openai_subscription.socket, "socket", lambda *a: FakeSocket()
+    )
+    monkeypatch.setattr(llm_openai_subscription.sys, "platform", "win32")
+    assert llm_openai_subscription._is_port_available(1455)
+    assert options == []
+    monkeypatch.setattr(llm_openai_subscription.sys, "platform", "linux")
+    assert llm_openai_subscription._is_port_available(1455)
+    assert [o[1] for o in options] == [socket.SO_REUSEADDR]

@@ -2614,6 +2614,29 @@ describe('SetupWizard', () => {
     }
   });
 
+  it('keeps the storing error when the timeout cancel finds one', async () => {
+    let answer = (_: unknown) => {};
+    mockPendingSignIn(() => new Promise((resolve) => (answer = resolve)));
+    await reachProviderStep();
+    const now = jest.spyOn(Date, 'now');
+    try {
+      const start = Date.now();
+      fireEvent.click(connectButton());
+      await screen.findByText(/sign in with your browser/i);
+      now.mockReturnValue(start + 6 * 60 * 1000);
+      await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']), { timeout: 4000 });
+      answer({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'error', error: 'Read-only file system' }),
+      });
+      await screen.findByText(/read-only file system/i);
+      expect(screen.queryByText(/sign-in timed out/i)).not.toBeInTheDocument();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('renders a clickable OAuth URL while subscription sign-in is pending', async () => {
     const oauthUrl = 'https://auth.openai.com/oauth/authorize?code_challenge=abc';
     mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {

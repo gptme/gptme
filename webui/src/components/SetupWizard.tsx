@@ -735,7 +735,7 @@ export function SetupWizard() {
         'Could not cancel the sign-in on the server. Do not finish it in your browser if you no longer want it.'
       );
     }
-    return { connected };
+    return { connected, failure };
   };
 
   const cancelSubscriptionConnect = async () => {
@@ -815,7 +815,10 @@ export function SetupWizard() {
         if (Date.now() - startedAt > SUBSCRIPTION_POLL_TIMEOUT_MS) {
           stopped = true;
           const ended = await cancelSubscriptionConnect();
-          if (!ended?.connected) setSubscriptionError('Sign-in timed out. Please try again.');
+          // A storing failure the cancel found is the real reason; keep it.
+          if (!ended?.connected && !ended?.failure) {
+            setSubscriptionError('Sign-in timed out. Please try again.');
+          }
           return;
         }
         try {
