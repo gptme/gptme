@@ -257,7 +257,7 @@ def rag_search(
         project: Project name to restrict the search to. Must match the project
             used when indexing. When omitted, searches the global index.
     """
-    cmd = ["gptme-rag", "search", query]
+    cmd = ["gptme-rag", "search"]
     if return_full:
         # full document content, without syntax highlighting
         cmd.extend(["--format", "full", "--raw"])
@@ -268,6 +268,7 @@ def rag_search(
     if persist_dir is not None:
         cmd.extend(["--persist-dir", str(persist_dir)])
 
+    cmd.extend(["--", query])
     result = _run_rag_cmd(cmd)
     return result.stdout.strip()
 

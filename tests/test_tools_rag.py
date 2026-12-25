@@ -621,6 +621,28 @@ def test_rag_search_with_project_passes_persist_dir(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    "query", ["ordinary query", "-literal query", "--literal-query"]
+)
+def test_rag_search_keeps_query_after_option_terminator(query):
+    with (
+        patch("gptme.tools.rag._run_rag_cmd") as run,
+        patch("gptme.tools.rag._project_persist_dir", return_value=Path("/tmp/index")),
+    ):
+        run.return_value.stdout = "results"
+        assert (
+            rag_search(query, top_k=3, return_full=True, project="myproject")
+            == "results"
+        )
+
+    cmd = run.call_args.args[0]
+    assert cmd[-2:] == ["--", query]
+    assert cmd[cmd.index("--n-results") + 1] == "3"
+    assert cmd[cmd.index("--persist-dir") + 1] == "/tmp/index"
+    assert cmd[cmd.index("--format") + 1] == "full"
+    assert "--raw" in cmd
+
+
 def test_rag_search_top_k_uses_n_results_flag():
     """top_k maps to gptme-rag's --n-results option, which is the real flag."""
     mock_proc = MagicMock()
