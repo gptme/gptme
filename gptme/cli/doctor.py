@@ -51,6 +51,7 @@ from ..util.install import (
     get_extras_install_command,
     get_upgrade_command,
 )
+from ..util.stdio import allow_unencodable_stdout
 
 # NOTE: gptme.llm (providers/models/validate) is imported inside the checks that
 # need it: it costs ~100+ ms and `gptme-doctor --help` does not use it.
@@ -2722,6 +2723,7 @@ def main(verbose: bool = False, output_json: bool = False, fix: bool = False):
         gptme-doctor --json       # Machine-readable output
         gptme-doctor --fix        # Repair config corruption and provider setup
     """
+    allow_unencodable_stdout()
     sys.exit(doctor(verbose, output_json, fix))
 
 

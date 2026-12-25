@@ -47,6 +47,8 @@ from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 import click
 
 from ..util.git_cmd import GIT_CMD
+from ..util.stdio import allow_unencodable_stdout
+from ..util.terminal import set_env_hint
 
 if TYPE_CHECKING:
     from click.shell_completion import CompletionItem
@@ -233,6 +235,7 @@ if _parent_prog := os.environ.get("GPTME_PARENT_PROG"):
 @click.option("-v", "--verbose", is_flag=True, help="Enable verbose output.")
 def main(verbose: bool = False):
     """Utility commands for gptme."""
+    allow_unencodable_stdout()
 
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
@@ -294,10 +297,14 @@ def providers_list(discover: bool = True, as_json: bool = False):
         return
 
     if not config.user.providers:
+        from ..config.user import get_user_config_paths  # fmt: skip
+        from ..util import path_with_tilde  # fmt: skip
+
         click.echo("📭 No custom providers configured")
         click.echo()
         click.echo("Run `gptme providers add` to configure one interactively, or")
-        click.echo("add manually to your gptme.toml:")
+        # Not gptme.toml: a project cannot define providers.
+        click.echo(f"add manually to {path_with_tilde(get_user_config_paths()[0])}:")
         click.echo()
         click.echo("[[providers]]")
         click.echo('name = "my-provider"')
@@ -2131,7 +2138,7 @@ def models_test(model_name: str | None, as_json: bool):
             else:
                 click.echo(f"❌ {result['error']}")
                 click.echo()
-                click.echo(f"Set it with: export {env_var}=your-api-key")
+                click.echo(f"Set it with: {set_env_hint(env_var, 'your-api-key')}")
                 click.echo("Or add to ~/.config/gptme/config.toml under [env]")
             sys.exit(1)
         result["api_key_env"] = env_var

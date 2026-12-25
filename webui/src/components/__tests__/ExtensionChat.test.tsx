@@ -929,3 +929,17 @@ it('reports a final drop and offers Reconnect when the server is busy but no str
   expect(screen.getAllByText(/Lost the extension connection/)).toHaveLength(4);
   expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
 });
+
+it('does not send on the Enter that accepts an IME candidate', async () => {
+  render(<ExtensionChat />);
+  await screen.findByText('● Connected');
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'こんにちは' } });
+
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 }); // WebKit
+  expect(input).toHaveValue('こんにちは');
+
+  await act(async () => void fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 }));
+  expect(input).toHaveValue('');
+});

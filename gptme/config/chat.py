@@ -974,6 +974,10 @@ class ChatConfig:
         }
         if self.mcp is not None:
             config_dict["mcp"] = self.mcp.to_dict()
+        # Releases without this key refuse the whole config, which would strand
+        # conversations after a rollback. Missing already means False.
+        if not self.implicit_watch:
+            config_dict.pop("implicit_watch", None)
 
         # Save chat-specific settings into [chat] table
         for k in list(config_dict):

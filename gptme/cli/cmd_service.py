@@ -42,6 +42,8 @@ _XML10_FORBIDDEN = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\u
 
 import click
 
+from ..util.stdio import allow_unencodable_stdout
+
 # Allowed characters for the agent name: matches systemd/launchd unit-name conventions.
 _NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 
@@ -526,6 +528,7 @@ def cli() -> None:
     Run `gptme service init` to scaffold a systemd user service for a
     headless gptme agent.
     """
+    allow_unencodable_stdout()
 
 
 @cli.command(

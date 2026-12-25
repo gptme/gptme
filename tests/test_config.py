@@ -4856,3 +4856,16 @@ def test_malformed_mcp_flag_helper_still_disables_a_null_flag(tmp_path, caplog):
         _disable_malformed_mcp_flags(mcp, tmp_path / "config.toml")
     assert mcp == {"enabled": False, "auto_start": False}
     assert "must be true or false" in caplog.text
+
+
+def test_chat_config_default_implicit_watch_is_not_saved(tmp_path):
+    """Releases without the key refuse the whole conversation config, so only
+    write it when it says something (rolling back after an upgrade)."""
+    from gptme.config import ChatConfig
+
+    logdir = tmp_path / "conv"
+    ChatConfig(_logdir=logdir).save()
+    assert "implicit_watch" not in (logdir / "config.toml").read_text()
+
+    ChatConfig(_logdir=logdir, implicit_watch=True).save()
+    assert ChatConfig.from_logdir(logdir).implicit_watch is True
