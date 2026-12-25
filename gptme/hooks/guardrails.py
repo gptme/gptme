@@ -1119,7 +1119,7 @@ def _shell_text_block_reason(
         # gptme's confirmation chain would auto-run under auto-confirm.
         return (
             f"{reason} [rule: {decision.rule}; the rule asked for "
-            "confirmation, which gptme's guardrail treats as a block]"
+            f"confirmation{_ASK_IS_A_BLOCK}]"
         )
     return f"{reason} [rule: {decision.rule}]"
 
@@ -1195,6 +1195,8 @@ def _tmux_block_reason(tool_use: "ToolUse") -> str | None:
 
 _GUARDRAILS_MODE_ENV = "GPTME_GUARDRAILS"
 _VALID_MODES = {"shadow", "enforce", "off"}
+# Ends the reason for a rule that answered ``ask``; not true in shadow mode.
+_ASK_IS_A_BLOCK = ", which gptme's guardrail treats as a block"
 
 
 def _get_mode() -> str:
@@ -1219,6 +1221,7 @@ def _warn_not_blocked(block_reason: str) -> None:
     reason = block_reason.removeprefix("Blocked: ").replace(" blocked: ", ": ", 1)
     reason = re.sub(r"\b(is|are) blocked\.", r"\1 risky.", reason, count=1)
     reason = reason.replace(" (fail closed)", "").rstrip()
+    reason = reason.replace(_ASK_IS_A_BLOCK, "")
     if not reason.endswith("."):
         reason += "."
     logger.warning(

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from gptme import guards
 from gptme.hooks import HookType, get_hooks
 from gptme.hooks.auto_confirm import register as register_auto_confirm
 from gptme.hooks.guardrails import guardrail_hook
@@ -198,6 +199,22 @@ def test_shadow_warning_when_the_check_itself_fails(
 
     assert guardrail_hook(ToolUse("shell", [], "ls")) is None
     assert "guardrail check failed internally. Not blocked: " in caplog.text
+
+
+def test_shadow_warning_when_a_rule_asks_for_confirmation(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(guards, "_rules", {})
+    guards.register_rule("p", lambda *_: guards.Decision("ask", "Sure?", "p"))
+    tool_use = ToolUse("shell", [], "ls")
+
+    monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+    assert guardrail_hook(tool_use) is None
+    assert (
+        "Guardrail warning: Sure? [rule: p; the rule asked for confirmation]. "
+        "Not blocked: " in caplog.text
+    )
+    assert "as a block" not in caplog.text
 
 
 @pytest.mark.parametrize("shape", ["native", "markdown"])

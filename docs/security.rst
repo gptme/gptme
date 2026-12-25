@@ -158,8 +158,9 @@ your model provider, and tools like the shell and browser can send it anywhere e
 - ``GPTME_GUARDRAILS=enforce`` blocks reads of common secret paths such as
   ``~/.ssh`` and ``.env``, commands that print credentials (``env``,
   ``set -x``), and clearly destructive commands (``rm -rf /``,
-  ``curl … | bash``) sent through the tmux tool. By default gptme only warns
-  about them. The shell tool refuses such destructive commands in every mode.
+  ``curl … | bash``) sent through other tools than the shell tool: tmux, watch
+  and ipython. By default gptme only warns about them. The shell tool itself
+  refuses such destructive commands in every mode.
 - With a router such as OpenRouter, "your model provider" can be any of several
   third-party hosts, with different data policies, jurisdictions, and
   trustworthiness. Pin hosts you trust for sensitive work; see
