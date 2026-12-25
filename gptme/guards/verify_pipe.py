@@ -87,8 +87,11 @@ def _could_be_relevant(command: str) -> bool:
     return _RELEVANT_RE.search(normalized) is not None
 
 
+# The rest of the header line after `<<'EOF'` is live shell code and is kept;
+# only the body lines up to the delimiter are data.
 _QUOTED_HEREDOC_RE = re.compile(
-    r"<<-?[ \t]*(['\"])(\w+)\1[^\n]*\n.*?^[ \t]*\2[ \t]*$", re.DOTALL | re.MULTILINE
+    r"(?P<head><<-?[ \t]*(?P<q>['\"])(?P<d>\w+)(?P=q)[^\n]*)\n.*?^[ \t]*(?P=d)[ \t]*$",
+    re.DOTALL | re.MULTILINE,
 )
 # Message text handed to a data-only option: a `|` there is data. Quoted text
 # elsewhere (`bash -c '...'`, `eval "..."`) stays visible as a possible pipe.
@@ -123,7 +126,7 @@ def _has_pipe(command: str) -> bool:
     Quoted heredoc bodies and message text given to a data option are not a
     pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard.
     """
-    text = _QUOTED_HEREDOC_RE.sub("", command)
+    text = _QUOTED_HEREDOC_RE.sub(r"\g<head>", command)
     # Strip a span only where it starts outside any quote: inside one it could
     # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
     quote_at = _quote_state_at(text)

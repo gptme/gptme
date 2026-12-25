@@ -412,6 +412,8 @@ def test_reader_environment_set_in_prior_segment_is_refused(
         "GLOBIGNORE=x; cat *",
         "export GLOBIGNORE=x",
         "printf -v GLOBIGNORE x",
+        "eval 'GLOBIGNORE=x'",
+        "eval 'RIPGREP_CONFIG_PATH=/tmp/rgcfg'",
         "read POSIXLY_CORRECT",
     ],
 )

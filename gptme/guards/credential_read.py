@@ -197,6 +197,15 @@ def _sets_reader_env(words: tuple[Word, ...]) -> bool:
         if w.fragments
     ):
         return True
+    if any(w.value == "eval" for w in words):
+        # The string eval runs is shell text: look for the setting inside it.
+        text = " ".join(w.value for w in words)
+        if (
+            _READER_EVAL_ASSIGN_RE.search(text)
+            or _BARE_SETTING_IN_STRING_RE.search(text)
+            or _DOTGLOB_RE.search(text)
+        ):
+            return True
     i = 0
     while i < len(words) and (
         words[i].value in _SETTING_PREFIXES or _ASSIGNMENT_RE.match(words[i].value)
@@ -217,9 +226,6 @@ def _sets_reader_env(words: tuple[Word, ...]) -> bool:
         return any(w.value == "dotglob" for w in rest) and not any(
             w.value == "-u" for w in rest
         )
-    if any(w.value == "eval" for w in words[:i]) or head == "eval":
-        text = " ".join(w.value for w in words)
-        return bool(_BARE_SETTING_IN_STRING_RE.search(text) or _DOTGLOB_RE.search(text))
     return False
 
 

@@ -419,3 +419,15 @@ def test_real_pipe_beside_a_heredoc_message_is_still_refused() -> None:
 def test_data_option_quote_cannot_hide_a_real_pipe() -> None:
     command = 'echo " -m \'"; (pytest | tail) && git push; echo "\'"'
     assert guard.evaluate(command) == guard.UNSUPPORTED_REASON
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -F - <<'EOF'; pytest | tail && git commit -m \"$(date)\"\nmsg\nEOF",
+        "git commit -F - <<'EOF'; pytest | tail && bash -c 'git push'\nmsg\nEOF",
+    ],
+)
+def test_heredoc_header_line_is_live_code(command: str) -> None:
+    # Text after `<<'EOF'` on the same line runs; only the body is data.
+    assert guard.evaluate(command) is not None
