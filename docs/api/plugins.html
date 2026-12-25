@@ -760,9 +760,11 @@ entry-point plugins that want to provide tools without a separate module.</p>
 <dt class="sig sig-object py" id="gptme.plugins.detect_install_environment">
 <span class="sig-prename descclassname"><span class="pre">gptme.plugins.</span></span><span class="sig-name descname"><span class="pre">detect_install_environment</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></span><a class="headerlink" href="#gptme.plugins.detect_install_environment" title="Link to this definition">#</a></dt>
 <dd><p>Detect how gptme is installed.</p>
+<p>pipx and uv each leave a file in the environments they make. Variables such as
+PIPX_HOME or a “uv” in the path only say that the tool is used on this computer.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Returns<span class="colon">:</span></dt>
-<dd class="field-odd"><p>‘pipx’, ‘uvx’, ‘venv’, or ‘system’</p>
+<dd class="field-odd"><p>‘pipx’, ‘uvx’ (also for <cite>uv tool install</cite>), ‘venv’, or ‘system’</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
 <dd class="field-even"><p>Environment type</p>
@@ -834,19 +836,8 @@ returned list.</p></li>
 <dl class="py function">
 <dt class="sig sig-object py" id="gptme.plugins.get_install_instructions">
 <span class="sig-prename descclassname"><span class="pre">gptme.plugins.</span></span><span class="sig-name descname"><span class="pre">get_install_instructions</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">plugin_path</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Path</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">env_type</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></span><a class="headerlink" href="#gptme.plugins.get_install_instructions" title="Link to this definition">#</a></dt>
-<dd><p>Get installation instructions for a plugin based on the environment.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><ul class="simple">
-<li><p><strong>plugin_path</strong> – Path to the plugin directory (with pyproject.toml)</p></li>
-<li><p><strong>env_type</strong> – Environment type (‘pipx’, ‘uvx’, ‘venv’, ‘system’).
-If None, auto-detects using detect_install_environment()</p></li>
-</ul>
-</dd>
-<dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>Installation command string</p>
-</dd>
-</dl>
+<dd><p>Old name of <cite>gptme.util.install.get_plugin_install_command</cite>, kept for plugins.</p>
+<p><code class="docutils literal notranslate"><span class="pre">env_type</span></code> is ignored: the command is for the environment gptme runs in.</p>
 </dd></dl>
 
 <dl class="py function">
