@@ -360,7 +360,7 @@ export function InlineToolConfirmation({
                   </code>
                   ?
                 </h3>
-                <span className="ml-auto text-xs text-amber-600 dark:text-amber-400">
+                <span className="ml-auto text-xs text-amber-600 coarse:hidden dark:text-amber-400">
                   Press Enter to execute
                 </span>
               </div>
@@ -419,7 +419,7 @@ export function InlineToolConfirmation({
                             size="sm"
                             onClick={() => setIsEditing(!isEditing)}
                             disabled={confirmLoading}
-                            className="h-7 px-2 text-xs"
+                            className="h-7 px-2 text-xs coarse:h-11"
                           >
                             <Edit className="mr-1 h-3.5 w-3.5" />
                             {isEditing ? 'Cancel' : 'Edit'}
@@ -430,7 +430,7 @@ export function InlineToolConfirmation({
                           size="sm"
                           onClick={handleSkip}
                           disabled={confirmLoading}
-                          className="h-7 px-2 text-xs"
+                          className="h-7 px-2 text-xs coarse:h-11"
                         >
                           <SkipForward className="mr-1 h-3.5 w-3.5" />
                           Skip
@@ -445,7 +445,7 @@ export function InlineToolConfirmation({
                             size="sm"
                             onClick={handleAcceptAll}
                             disabled={confirmLoading}
-                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 coarse:h-11 dark:text-amber-300 dark:hover:bg-amber-900/30"
                             title="Auto-accept the remaining tool confirmations until you send the next message"
                           >
                             <ChevronsRight className="mr-1 h-3.5 w-3.5" />
@@ -460,7 +460,7 @@ export function InlineToolConfirmation({
                             size="sm"
                             onClick={handleAcceptSession}
                             disabled={confirmLoading}
-                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                            className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-100 coarse:h-11 dark:text-amber-300 dark:hover:bg-amber-900/30"
                             title="Auto-accept tool confirmations in this conversation on every turn until you choose Ask again"
                           >
                             <ShieldCheck className="mr-1 h-3.5 w-3.5" />
@@ -474,7 +474,7 @@ export function InlineToolConfirmation({
                             onClick={isEditing ? handleEdit : handleConfirm}
                             disabled={confirmLoading}
                             size="sm"
-                            className="h-7 rounded-r-none border-r-0 bg-amber-600 px-2 text-xs text-white hover:bg-amber-700"
+                            className="h-7 rounded-r-none border-r-0 bg-amber-600 px-2 text-xs text-white hover:bg-amber-700 coarse:h-11"
                           >
                             {confirmLoading && (
                               <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -489,7 +489,7 @@ export function InlineToolConfirmation({
                                 <Button
                                   disabled={confirmLoading}
                                   size="sm"
-                                  className="h-7 rounded-l-none border-l border-amber-500 bg-amber-600 px-1.5 text-white hover:bg-amber-700"
+                                  className="h-7 rounded-l-none border-l border-amber-500 bg-amber-600 px-1.5 text-white hover:bg-amber-700 coarse:h-11 coarse:min-w-11"
                                   title="Auto-confirm multiple tools"
                                 >
                                   <ChevronDown className="h-3.5 w-3.5" />
@@ -521,13 +521,13 @@ export function InlineToolConfirmation({
                                         onChange={(e) =>
                                           setCustomCount(parseInt(e.target.value, 10) || 1)
                                         }
-                                        className="h-6 w-14 px-1 text-xs"
+                                        className="h-6 w-14 px-1 text-xs coarse:h-11 coarse:w-16"
                                         autoFocus
                                       />
                                       <Button
                                         size="sm"
                                         variant="ghost"
-                                        className="h-6 px-2 text-xs"
+                                        className="h-6 px-2 text-xs coarse:h-11"
                                         onClick={() => {
                                           handleAuto(customCount);
                                           setShowCustomInput(false);
