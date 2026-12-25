@@ -2564,6 +2564,21 @@ describe('SetupWizard', () => {
     }
   });
 
+  it('shows the error when the cancel finds that storing the credentials failed', async () => {
+    mockPendingSignIn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'error', error: 'Read-only file system' }),
+    }));
+    await reachProviderStep();
+    fireEvent.click(connectButton());
+    await screen.findByText(/sign in with your browser/i);
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+    await screen.findByText(/read-only file system/i);
+    expect(connectButton()).not.toBeDisabled();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
   it('asks again while the server is still storing the credentials', async () => {
     const answers = [
       { ok: false, status: 503 },

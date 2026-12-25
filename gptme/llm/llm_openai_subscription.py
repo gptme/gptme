@@ -214,6 +214,9 @@ def _load_tokens() -> SubscriptionAuth | None:
 def _is_port_available(port: int) -> bool:
     """Check if a port is available."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        # As http.server.HTTPServer binds: a TIME_WAIT left by a closed callback
+        # connection is not a listener and must not block the next sign-in.
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", port))
             return True

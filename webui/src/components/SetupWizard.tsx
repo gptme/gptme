@@ -697,6 +697,7 @@ export function SetupWizard() {
   const cancelSubscriptionTask = async ({ baseUrl, authHeader, taskId }: SubscriptionAttempt) => {
     let connected = false;
     let cancelled = false;
+    let failure: string | null = null;
     try {
       // 503: the credentials are still being stored; the server waits ten seconds
       // per request for that to end, so ask again before judging the outcome.
@@ -709,6 +710,13 @@ export function SetupWizard() {
         connected = resp.status === 409;
         // 404: the server no longer knows the sign-in, so there is none to cancel.
         cancelled = resp.ok || resp.status === 404;
+        // 200 with status 'error': storing the credentials failed, so the sign-in
+        // is over, but the user has to hear why.
+        const body: unknown = resp.ok ? await resp.json().catch(() => null) : null;
+        if (body && typeof body === 'object' && (body as { status?: unknown }).status === 'error') {
+          const error = (body as { error?: unknown }).error;
+          failure = typeof error === 'string' && error ? error : 'The sign-in failed.';
+        }
         break;
       }
     } catch {
@@ -720,6 +728,8 @@ export function SetupWizard() {
       toast.info('The sign-in had already gone through, so the subscription is connected.');
       completeSetup();
       setStep((current) => (current === 'provider' ? 'complete' : current));
+    } else if (failure) {
+      setSubscriptionError(failure);
     } else if (!cancelled) {
       toast.warning(
         'Could not cancel the sign-in on the server. Do not finish it in your browser if you no longer want it.'
