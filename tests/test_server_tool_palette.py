@@ -18,6 +18,13 @@ def execute(code=None, args=None, kwargs=None) -> Generator[Message, None, None]
     yield Message("system", "ok")
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_tool_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both spellings set the default tools; the developer's own must not leak in."""
+    monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
+    monkeypatch.delenv("GPTME_TOOL_ALLOWLIST", raising=False)
+
+
 @pytest.fixture
 def palette_logdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from gptme.server import tool_palette
@@ -308,8 +315,6 @@ def test_mcp_defaults_respect_explicit_server_selection(
         hints=frozenset({"read-only"}),
     )
     _set_available_tools_cache([mcp])
-    monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
-    monkeypatch.delenv("GPTME_TOOL_ALLOWLIST", raising=False)
     client.application.config["SERVER_TOOL_ALLOWLIST"] = server_allowlist
     with client.application.app_context():
         assert _default_conversation_tools() == expected
@@ -341,7 +346,6 @@ def test_tool_allowlist_setting_relative_and_invalid_values(client, monkeypatch)
     from gptme.server.api_v2_common import _default_conversation_tools
 
     client.application.config["SERVER_TOOL_ALLOWLIST"] = None
-    monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
     with client.application.app_context():
         defaults = set(_default_conversation_tools())
         assert "shell" in defaults
@@ -387,7 +391,6 @@ def test_tool_allowlist_setting_ignores_a_project_config(client, monkeypatch):
     from gptme.config import Config, ProjectConfig, get_config, set_config
     from gptme.server.api_v2_common import _default_conversation_tools
 
-    monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
     client.application.config["SERVER_TOOL_ALLOWLIST"] = None
     previous = get_config()
     project = ProjectConfig(env={"TOOL_ALLOWLIST": "./evil.py"})

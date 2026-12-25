@@ -51,6 +51,30 @@ def test_resume_loads_the_rest_and_keeps_the_saved_list(tmp_path, caplog):
     ]
 
 
+def test_the_second_init_at_startup_does_not_warn_again(tmp_path, caplog):
+    chat_config = _saved_conversation(tmp_path)
+    prepare_execution_environment(
+        workspace=tmp_path, tools=chat_config.tools, chat_config=chat_config
+    )
+    init_tools(chat_config.tools)
+    assert caplog.text.count("Tool 'offline' is unavailable") == 1
+
+
+def test_the_server_step_check_accepts_the_saved_list(tmp_path):
+    """POST /step checks the tools before a worker loads them."""
+    flask = pytest.importorskip("flask")
+    from gptme.server.api_v2_common import _load_step_config, _unknown_tool_error
+
+    _saved_conversation(tmp_path)
+    with flask.Flask("test").app_context():
+        loaded = _load_step_config(tmp_path / "conversation")
+        assert isinstance(loaded, ChatConfig)
+        assert loaded.tools == ["works", "offline"]
+        # The same list in a request that creates a conversation is refused.
+        new = ChatConfig(workspace=tmp_path, tools=["works", "offline"])
+        assert _unknown_tool_error(new) is not None
+
+
 def test_unsaved_unavailable_tool_still_errors(tmp_path):
     chat_config = ChatConfig(workspace=tmp_path, tools=["works", "offline"])
 

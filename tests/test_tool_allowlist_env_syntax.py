@@ -152,3 +152,33 @@ def test_env_preset_cannot_be_combined_with_other_tools(tmp_path, monkeypatch):
         setup_config_from_cli(
             workspace=workspace, logdir=tmp_path / "logs", interactive=False
         )
+
+
+@pytest.mark.parametrize(
+    ("value", "loaded", "not_loaded"),
+    [
+        ("-shell", "save", "shell"),
+        ("+form", "form", "read"),
+        ("save, patch", "patch", "shell"),
+        ("none", None, "save"),
+        ("+form,-shell", "shell", "form"),  # invalid: the defaults
+    ],
+)
+def test_init_tools_reads_the_setting_like_the_cli(
+    monkeypatch, value, loaded, not_loaded
+):
+    """gptme-server and gptme-util reach init_tools() without the CLI's config
+    setup; "-shell" was looked up there as a tool called "-shell"."""
+    from gptme.config import Config, set_config
+    from gptme.tools import clear_tools, get_tools, init_tools
+
+    monkeypatch.setenv("TOOL_ALLOWLIST", value)
+    set_config(Config())
+    clear_tools()
+    try:
+        init_tools(include_mcp=False)
+        names = {t.name for t in get_tools()}
+    finally:
+        clear_tools()
+    assert loaded is None or loaded in names
+    assert not_loaded not in names

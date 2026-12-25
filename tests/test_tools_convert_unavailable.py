@@ -155,3 +155,16 @@ def test_no_extension_advice_when_it_cannot_help(
     assert result.error is not None
     assert "not supported" in result.error
     assert "python-magic" not in result.error
+
+
+@pytest.mark.parametrize("vision", [True, False])
+def test_instructions_name_view_image_only_with_the_vision_tool(vision):
+    from gptme.tools import get_available_tools, tools_loaded_as
+    from gptme.tools.convert import tool
+
+    names = {"convert", "vision"} if vision else {"convert"}
+    loaded = [t for t in get_available_tools() if t.name in names]
+    with tools_loaded_as(loaded):
+        prompt = tool.get_tool_prompt(False, "markdown")
+    assert "does no OCR" in prompt
+    assert ("`view_image`" in prompt) is vision

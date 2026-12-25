@@ -260,7 +260,12 @@ def _unknown_tool_error(
     ``fresh_workspace``: the conversation gets a new, empty workspace, so no
     project config applies whatever ``chat_config.workspace`` currently points at.
     """
-    from ..tools import UnknownToolError, get_available_tools, get_toolchain
+    from ..tools import (
+        UnknownToolError,
+        get_available_tools,
+        get_toolchain,
+        unavailable_tools,
+    )
     from ..tools._allowlist import (
         is_hint_pattern,
         is_tool_file_path,
@@ -286,12 +291,17 @@ def _unknown_tool_error(
         # init_tools() passes (["hashline_edit", "read*"] must resolve "read");
         # drop only globs matching no built-in, which may match MCP tools.
         builtin = get_available_tools(include_mcp=False)
+        # init_tools() skips saved tools that cannot run on this machine.
+        skipped = unavailable_tools(chat_config._saved_tools, include_mcp=False)
         names = [
             t
             for t in candidates
-            if is_hint_pattern(t)
-            or not _is_glob(t)
-            or matching_allowlist_tools(t, builtin)
+            if t not in skipped
+            and (
+                is_hint_pattern(t)
+                or not _is_glob(t)
+                or matching_allowlist_tools(t, builtin)
+            )
         ]
         if all(is_hint_pattern(t) for t in names):
             return None
@@ -328,36 +338,17 @@ def _configured_default_tools() -> list[str] | None:
     request threads are reused, so the current config can hold another
     conversation's project, and an entry may name a tool file to load.
     """
-    from ..config.cli_setup import parse_tool_specs
+    from ..config.cli_setup import tools_from_setting
     from ..tools import get_toolchain
 
     config = Config(user=load_user_config(), project=None)
     value = config.get_env("TOOL_ALLOWLIST")
     if not value:
         return None
-    if not value.strip(", "):
-        return []  # only separators: selects nothing, as in the CLI
-    try:
-        spec = parse_tool_specs([value])
-        if spec is None:
-            return None
-        names = [t for t in spec.lstrip("+-").split(",") if t]
-        if spec.startswith(("+", "-")):
-            defaults = [
-                t.name for t in get_toolchain(None, strict=False) if not t.is_mcp
-            ]
-            if spec.startswith("-"):
-                names = [t for t in defaults if t not in names]
-            else:
-                names = list(dict.fromkeys([*defaults, *names]))
-        get_toolchain(names, strict=False)  # rejects a preset mixed with tools
-        return names
-    except ValueError as e:
-        # Same as the CLI: a bad ambient value must not block every new chat.
-        logger.warning(
-            "Ignoring invalid TOOL_ALLOWLIST %r: %s. Using default tools.", value, e
-        )
-        return None
+    # MCP tools join a new conversation only when they are named.
+    return tools_from_setting(
+        value, lambda: [t for t in get_toolchain(None, strict=False) if not t.is_mcp]
+    )
 
 
 def _default_conversation_tools() -> list[str]:

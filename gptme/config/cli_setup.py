@@ -5,7 +5,7 @@ resolving precedence between CLI args, saved configs, env vars, and defaults.
 """
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -30,7 +30,7 @@ from .core import (
 )
 
 if TYPE_CHECKING:
-    from ..tools.base import ToolFormat
+    from ..tools.base import ToolFormat, ToolSpec
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +182,44 @@ def parse_tool_specs(specs: Iterable[str]) -> str | None:
         return "-" + ",".join(excluded_tools) if excluded_tools else None
 
     return ",".join(tools_list) if tools_list else None
+
+
+def tools_from_setting(
+    value: str, default_tools: "Callable[[], list[ToolSpec]]"
+) -> list[str] | None:
+    """The tools a ``TOOL_ALLOWLIST`` value names, or None for the defaults.
+
+    ``default_tools`` is what ``+a`` adds to and ``-a`` removes from.
+
+    For callers outside :func:`setup_config_from_cli`, which resolves the value
+    itself. An invalid value warns and means the defaults, as it does there: it
+    is ambient configuration and must not make every start fail.
+    """
+    if not value.strip(", "):
+        return []  # only separators: selects nothing
+    try:
+        spec = parse_tool_specs([value])
+        if spec is None:
+            return None
+        names = [t for t in spec.lstrip("+-").split(",") if t]
+        if spec.startswith(("+", "-")):
+            defaults = [t.name for t in default_tools()]
+            if spec.startswith("+"):
+                names = list(dict.fromkeys([*defaults, *names]))
+            else:
+                if unknown := [t for t in names if t not in defaults]:
+                    logger.warning(
+                        "Tool(s) %s are not in the default toolset and cannot be excluded",
+                        ", ".join(unknown),
+                    )
+                names = [t for t in defaults if t not in names]
+        expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
+        return names
+    except ValueError as e:
+        logger.warning(
+            "Ignoring invalid TOOL_ALLOWLIST %r: %s. Using default tools.", value, e
+        )
+        return None
 
 
 def setup_config_from_cli(

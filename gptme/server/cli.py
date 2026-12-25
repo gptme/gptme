@@ -396,6 +396,11 @@ def serve(
             server=True,
         )
     except (ValueError, KeyError) as e:
+        from ..tools import UnknownToolError  # fmt: skip
+
+        if isinstance(e, UnknownToolError):
+            # --tools or TOOL_ALLOWLIST names a tool that isn't there.
+            raise click.ClickException(str(e)) from e
         error_msg = str(e)
         is_config_error = (
             "No API key found" in error_msg

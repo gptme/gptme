@@ -648,7 +648,12 @@ def init_tools(
         if allowlist is None:
             env_allowlist = config.get_env("TOOL_ALLOWLIST")
             if env_allowlist:
-                allowlist = env_allowlist.split(",")
+                from ..config.cli_setup import tools_from_setting  # fmt: skip
+
+                allowlist = tools_from_setting(
+                    env_allowlist,
+                    lambda: get_toolchain(None, strict=False, include_mcp=include_mcp),
+                )
             elif config.chat and config.chat.tools is not None:
                 allowlist = config.chat.tools
 
@@ -660,6 +665,8 @@ def init_tools(
             saved_tools = config.chat._saved_tools
 
         allowlist = expand_tool_allowlist_presets(allowlist)
+        # Startup initializes the same list twice; report skipped tools once.
+        repeated = tools_initialized() and get_session_allowlist() == allowlist
         # The permission boundary keeps skipped names: a tool that becomes
         # available during the conversation may still be enabled.
         set_session_allowlist(allowlist)
@@ -669,7 +676,7 @@ def init_tools(
         if allowlist and saved_tools:
             unavailable = unavailable_tools(saved_tools, include_mcp=include_mcp)
             for name in allowlist:
-                if name in unavailable:
+                if name in unavailable and not repeated:
                     logger.warning("%s Skipping.", unavailable[name])
             allowlist = [name for name in allowlist if name not in unavailable]
 

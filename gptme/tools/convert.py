@@ -1414,8 +1414,8 @@ tool = ToolSpec(
     instructions=(
         "Convert files offline: render PDFs as images, extract document text, "
         "make video thumbnails, or reformat images. Falls back to available "
-        "converters. It does no OCR: to read text from a picture, use "
-        "`view_image`.\n\n"
+        "converters. It does no OCR, so it cannot read text from a picture"
+        "{% if tools: vision %}: use `view_image` for that{% endif %}.\n\n"
         "The `output_path` extension selects the format (e.g. `.png`, `.jpg`, "
         "`.txt`, `.md`). Use `quality` low/medium/high where supported. "
         "For each new conversion, first pass `dry_run` = true to inspect "
