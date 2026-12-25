@@ -180,6 +180,7 @@ repository itself uses only the label trigger.
 2. **Permissions** - The bot can push branches and write to issues and PRs, so protect your allowlist
 3. **API Keys** - Store API keys as repository secrets, never in code
 4. **Review Changes** - Always review bot-created PRs before merging
+5. **Text from strangers** - The allowlist decides who can start the bot, not whose text it reads. It reads the whole issue or PR, including comments and the diff, and it can run commands with the workflow's token and API keys. Someone else's comment can contain instructions meant for the bot, so read the thread before you trigger it on a public repository
 
 ## Troubleshooting
 
