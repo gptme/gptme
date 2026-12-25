@@ -68,7 +68,6 @@ let mockStepRoles = new Map<
     count?: number;
     tools?: string[];
     responseIndex?: number;
-    viewed?: { path: string; source: string; name: string }[];
   }
 >();
 
@@ -502,30 +501,6 @@ describe('step role recomputation', () => {
     });
 
     expect(mockBuildStepRoles).toHaveBeenCalledTimes(1);
-    view.unmount();
-  });
-
-  it('follows a changed list of images for a reply already on screen', () => {
-    const viewed = (name: string) => [{ path: name, source: `/ws/${name}`, name }];
-    mockConversation$.data.log.set([
-      message('user', 'Chart it'),
-      message('assistant', 'Saved a.png and b.png'),
-    ]);
-    mockStepRoles = new Map([[1, { type: 'response', viewed: viewed('a.png') }]]);
-    const view = renderComponent();
-    expect(screen.getByAltText('a.png')).toBeInTheDocument();
-    act(() => mockConversation$.pendingElicitation.set({} as PendingElicitation));
-    expect(screen.queryByAltText('a.png')).not.toBeInTheDocument();
-
-    mockStepRoles = new Map([[1, { type: 'response', viewed: viewed('b.png') }]]);
-    act(() => mockConversation$.data.log.push(message('user', 'Thanks')));
-    expect(screen.getByAltText('b.png')).toBeInTheDocument();
-    expect(screen.queryByAltText('a.png')).not.toBeInTheDocument();
-    // The flat view (grouping off) still gets the image.
-    mockSettings.groupTurns = false;
-    act(() => view.rerender(<ConversationContent conversationId="demo/test" />));
-    expect(screen.getByAltText('b.png')).toBeInTheDocument();
-    delete mockSettings.groupTurns;
     view.unmount();
   });
 

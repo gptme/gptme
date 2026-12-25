@@ -85,12 +85,23 @@ jest.mock('@/contexts/ApiContext', () => ({
   }),
 }));
 jest.mock('@/stores/serverClients', () => ({ getClientForServer: () => null }));
+const mockSettings: Record<string, unknown> = {
+  showHiddenMessages: false,
+  showInitialSystem: false,
+  blocksDefaultOpen: true,
+};
 jest.mock('@/contexts/SettingsContext', () => ({
-  useSettings: () => ({
-    settings: { showHiddenMessages: false, showInitialSystem: false, blocksDefaultOpen: true },
-    updateSettings: jest.fn(),
-  }),
+  useSettings: () => ({ settings: mockSettings, updateSettings: jest.fn() }),
 }));
+// Set to replace the computed step roles.
+let mockStepRoles: Map<number, unknown> | null = null;
+jest.mock('@/utils/stepGrouping', () => {
+  const actual = jest.requireActual('@/utils/stepGrouping');
+  return {
+    ...actual,
+    buildStepRoles: (...args: unknown[]) => mockStepRoles ?? actual.buildStepRoles(...args),
+  };
+});
 jest.mock('@/hooks/useModels', () => ({ useModels: () => ({ defaultModel: undefined }) }));
 jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ cancelQueries: jest.fn(), invalidateQueries: jest.fn() }),
@@ -346,6 +357,32 @@ describe('streaming a tool turn (gptme/gptme#5736)', () => {
     expect(transient.map((node) => node.text)).toEqual([stepCollapse]);
     expect(remounted).toEqual([]);
     expect(staleToolWarnings()).toEqual([]);
+  });
+
+  it('follows a changed list of images for a reply already on screen', async () => {
+    const viewed = (name: string) => [{ path: name, source: `/ws/${name}`, name }];
+    const state = conversations$.get(ID)!;
+    const add = (role: 'user' | 'assistant', content: string, second: number) =>
+      act(() => {
+        state.data.log.push({ role, content, timestamp: `2026-12-07T10:00:0${second}Z` });
+      });
+    mockStepRoles = new Map([[1, { type: 'response', viewed: viewed('a.png') }]]);
+    const view = await renderView();
+    add('assistant', 'Saved a.png and b.png', 1);
+    expect(view.getByAltText('a.png')).toBeInTheDocument();
+    act(() => state.pendingElicitation.set({} as never));
+    expect(view.queryByAltText('a.png')).not.toBeInTheDocument();
+
+    mockStepRoles = new Map([[1, { type: 'response', viewed: viewed('b.png') }]]);
+    add('user', 'Thanks', 2);
+    expect(view.getByAltText('b.png')).toBeInTheDocument();
+    expect(view.queryByAltText('a.png')).not.toBeInTheDocument();
+    // The flat view (grouping off) still gets the image.
+    mockSettings.groupTurns = false;
+    act(() => view.rerender(<ConversationContent conversationId={ID} />));
+    expect(view.getByAltText('b.png')).toBeInTheDocument();
+    delete mockSettings.groupTurns;
+    mockStepRoles = null;
   });
 
   it('runs every tool of an auto-confirmed batch through executing state', async () => {
