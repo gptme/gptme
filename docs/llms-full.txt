@@ -23002,7 +23002,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 374,012 source lines · 570,744 test lines · generated 2026-12-25T22:48:57+00:00
+Profile: **monorepo** · 374,012 source lines · 570,753 test lines · generated 2026-12-25T23:32:38+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23013,9 +23013,9 @@ Counts exclude prose and configuration files.
 | 6,590 | `gptme/server/api_v2.py` | Server | 83 |
 | 5,969 | `gptme/tui/app.py` | Core | 71 |
 | 4,473 | `gptme/tools/shell.py` | Tools | 45 |
-| 4,222 | `gptme/server/session_step.py` | Server | 81 |
+| 4,222 | `gptme/server/session_step.py` | Server | 80 |
 | 3,837 | `gptme/llm/llm_openai.py` | LLM | 61 |
-| 3,770 | `gptme/logmanager/manager.py` | Core | 67 |
+| 3,770 | `gptme/logmanager/manager.py` | Core | 66 |
 | 3,351 | `webui/src/utils/api.ts` | Web UI | 32 |
 | 3,128 | `gptme/tools/subagent/api.py` | Tools | 40 |
 | 2,999 | `gptme/tools/computer.py` | Tools | 6 |
@@ -23023,7 +23023,7 @@ Counts exclude prose and configuration files.
 | 2,651 | `gptme/tools/shell_background.py` | Tools | 24 |
 | 2,644 | `gptme/acp/agent.py` | Core | 21 |
 | 2,402 | `gptme/tools/subagent/execution.py` | Tools | 36 |
-| 2,326 | `gptme/cli/util.py` | Core | 26 |
+| 2,326 | `gptme/cli/util.py` | Core | 25 |
 | 2,305 | `gptme/llm/llm_anthropic.py` | LLM | 41 |
 
 # Over threshold
@@ -23037,8 +23037,8 @@ Counts exclude prose and configuration files.
 |---:|---:|---:|---|
 | 60398 | 6,590 | 83 | `gptme/server/api_v2.py` |
 | 50649 | 5,969 | 71 | `gptme/tui/app.py` |
-| 38232 | 4,222 | 81 | `gptme/server/session_step.py` |
-| 31088 | 3,770 | 67 | `gptme/logmanager/manager.py` |
+| 37998 | 4,222 | 80 | `gptme/server/session_step.py` |
+| 30859 | 3,770 | 66 | `gptme/logmanager/manager.py` |
 | 30337 | 4,473 | 45 | `gptme/tools/shell.py` |
 | 30213 | 3,837 | 61 | `gptme/llm/llm_openai.py` |
 | 20029 | 3,128 | 40 | `gptme/tools/subagent/api.py` |
@@ -23047,8 +23047,8 @@ Counts exclude prose and configuration files.
 | 14938 | 2,305 | 41 | `gptme/llm/llm_anthropic.py` |
 | 14611 | 2,402 | 36 | `gptme/tools/subagent/execution.py` |
 | 14155 | 2,831 | 24 | `gptme/cli/doctor.py` |
-| 13316 | 1,985 | 44 | `gptme/chat.py` |
 | 13255 | 2,651 | 24 | `gptme/tools/shell_background.py` |
+| 13167 | 1,985 | 43 | `gptme/chat.py` |
 | 12691 | 1,982 | 40 | `gptme/cli/main.py` |
 
 # By group
@@ -23066,7 +23066,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 728 | 0 | 0% | 2026-12-25 |
 | .github | 88 | 0 | 0% | 2026-12-25 |
-| Tests | 0 | 487,317 | 100% | 2026-12-25 |
+| Tests | 0 | 487,326 | 100% | 2026-12-25 |
 
 # Trend (weekly git samples)
 
@@ -23079,7 +23079,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 6f46b8b654 | 374,012 | 570,744 | `gptme/server/api_v2.py` (6,590) |
+| 2026-W52 | a1ec435251 | 374,012 | 570,753 | `gptme/server/api_v2.py` (6,590) |
 
 
    :parser: myst_parser.parsers.docutils_
