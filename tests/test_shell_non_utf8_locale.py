@@ -1,4 +1,4 @@
-"""Shell commands must reach bash as UTF-8 whatever the locale encoding is.
+"""Commands reach bash, and its output comes back, whatever the locale encoding is.
 
 On Windows the locale encoding is the ANSI code page, often cp1252, which has
 no CJK or emoji. A C locale with UTF-8 mode and locale coercion off gives a
@@ -107,25 +107,29 @@ def _compile_latin1_locale(tmp_path):
     return locale_dir
 
 
-LATIN1_CAT_SCRIPT = """
+LATIN1_SCRIPT = """
+import os
 from pathlib import Path
 from gptme.tools.shell import ShellSession
-Path("über.txt").write_text("hallo\\n", encoding="utf-8")
+
+# escapes keep this argv ASCII, so the Latin-1 child reads the intended characters
+Path("\\xfcber.txt").write_text("hallo\\n", encoding="utf-8")
+Path("\\xfcber").mkdir()
+Path("utf8.txt").write_text("\\xe4 \\u65e5\\n", encoding="utf-8")
+folder = os.path.abspath("\\xfcber")
 s = ShellSession()
 try:
-    rc, out, err = s.run("cat über.txt", output=False)
-    print(rc, out.strip())
-finally:
-    s.close()
-"""
-
-
-LATIN1_SORT_SCRIPT = """
-from gptme.tools.shell import ShellSession
-s = ShellSession()
-try:
-    rc, out, err = s.run("printf 'ä\\nz\\na\\n' | sort", output=False)
-    print(rc, out.strip().splitlines())
+    for command in (
+        "cat \\xfcber.txt",
+        "cat \\xfcber.txt && echo '\\u65e5\\u672c'",
+        "ls -d \\xfc*.txt",
+        "printf '\\xe4\\nz\\na\\n' | sort",
+        "cat utf8.txt",
+        "cd \\xfcber && echo in",
+    ):
+        rc, out, err = s.run(command, output=False)
+        print(rc, ascii(out.split()))
+    print(s._cwd == folder)
 finally:
     s.close()
 """
@@ -136,7 +140,8 @@ finally:
     shutil.which("bash") is None or shutil.which("localedef") is None,
     reason="needs bash and localedef",
 )
-def test_latin1_locale_finds_umlaut_filename(tmp_path):
+def test_latin1_locale_names_and_output(tmp_path):
+    """bash finds the files Python wrote, and its output comes back readable."""
     locale_dir = _compile_latin1_locale(tmp_path)
     workdir = tmp_path / "work"
     workdir.mkdir()
@@ -150,7 +155,7 @@ def test_latin1_locale_finds_umlaut_filename(tmp_path):
     )
     env.pop("XDG_CONFIG_HOME", None)
     result = subprocess.run(
-        [sys.executable, "-c", LATIN1_CAT_SCRIPT],
+        [sys.executable, "-c", LATIN1_SCRIPT],
         env=env,
         cwd=workdir,
         capture_output=True,
@@ -158,34 +163,12 @@ def test_latin1_locale_finds_umlaut_filename(tmp_path):
         check=False,
     )
     stderr = result.stderr.decode("utf-8", "replace")
-    assert "UnicodeEncodeError" not in stderr, stderr
-    assert result.stdout.decode("utf-8").strip() == "0 hallo", stderr
-
-
-@pytest.mark.slow
-@pytest.mark.skipif(
-    shutil.which("bash") is None or shutil.which("localedef") is None,
-    reason="needs bash and localedef",
-)
-def test_latin1_locale_sort_with_umlaut(tmp_path):
-    locale_dir = _compile_latin1_locale(tmp_path)
-    env = dict(
-        os.environ,
-        LOCPATH=str(locale_dir),
-        LC_ALL="de_DE.ISO-8859-1",
-        PYTHONUTF8="0",
-        PYTHONIOENCODING="utf-8",
-        HOME=str(tmp_path),
-    )
-    env.pop("XDG_CONFIG_HOME", None)
-    result = subprocess.run(
-        [sys.executable, "-c", LATIN1_SORT_SCRIPT],
-        env=env,
-        cwd=tmp_path,
-        capture_output=True,
-        timeout=120,
-        check=False,
-    )
-    stderr = result.stderr.decode("utf-8", "replace")
-    assert "UnicodeEncodeError" not in stderr, stderr
-    assert result.stdout.decode("utf-8").strip() == "0 ['a', 'ä', 'z']", stderr
+    assert result.stdout.decode().splitlines() == [
+        "0 ['hallo']",
+        "0 ['hallo', '\\u65e5\\u672c']",
+        "0 ['\\xfcber.txt']",
+        "0 ['a', '\\xe4', 'z']",
+        "0 ['\\xe4', '\\u65e5']",
+        "0 ['in']",
+        "True",
+    ], stderr

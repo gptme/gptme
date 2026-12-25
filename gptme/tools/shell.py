@@ -616,21 +616,26 @@ def _record_shell_pgid(pid: int) -> None:
         logger.debug("could not record shell pgid in %s", path, exc_info=True)
 
 
-def _shell_encoding() -> str:
-    """Return the encoding to use for the persistent bash process.
+def _filesystem_bytes(exc: UnicodeError) -> tuple[str | bytes, int]:
+    """Codec error handler for the text to and from bash.
 
-    On Windows, bash reads UTF-8 while the locale default is often cp1252.
-    On POSIX, match Python's filesystem encoding so filenames created via
-    ``os.fsencode`` (e.g. umlauts on a Latin-1 locale) match what bash sees,
-    falling back to UTF-8 when the filesystem encoding is ASCII (e.g. LC_ALL=C
-    with locale coercion disabled).
+    Python names files in the filesystem encoding, so bash must get its commands in
+    it. What that encoding lacks (an emoji on Latin-1) goes out as UTF-8. Output is
+    read as UTF-8, and bytes that aren't UTF-8 in the filesystem encoding.
     """
-    if sys.platform == "win32":
-        return "utf-8"
-    enc = sys.getfilesystemencoding()
-    if codecs.lookup(enc).name == "ascii":
-        return "utf-8"
-    return enc
+    if isinstance(exc, UnicodeEncodeError):
+        text = exc.object[exc.start : exc.end]
+        return text.encode("utf-8", "surrogateescape"), exc.end
+    if isinstance(exc, UnicodeDecodeError):
+        raw = exc.object[exc.start : exc.end]
+        encoding = sys.getfilesystemencoding()
+        if codecs.lookup(encoding).name in ("utf-8", "ascii"):
+            return "\ufffd", exc.end
+        return raw.decode(encoding, "replace"), exc.end
+    raise exc
+
+
+codecs.register_error("gptme-filesystem", _filesystem_bytes)
 
 
 class ShellSession:
@@ -746,9 +751,9 @@ class ShellSession:
                 stderr=subprocess.PIPE,
                 bufsize=0,  # Unbuffered
                 universal_newlines=True,
-                # bash reads UTF-8 on Windows; on POSIX match the filesystem
-                # encoding so non-UTF-8 locales (e.g. Latin-1) find filenames
-                encoding=_shell_encoding(),
+                # As Python names files: UTF-8 on Windows, whatever its code page
+                encoding=sys.getfilesystemencoding(),
+                errors="gptme-filesystem",
                 cwd=self._cwd,  # Use explicit workspace dir (thread-safe)
                 env=sandbox_env,  # None → inherit; dict → sanitized env
                 **popen_kwargs,
@@ -825,11 +830,9 @@ class ShellSession:
         (gptme/gptme#5045). Unlike sourcing a host temporary file, this works in
         a sandbox's private /tmp and keeps top-level ``return`` invalid.
         """
-        cmd = f"builtin eval -- {shlex.quote(full_command)} </dev/null\n"
-        try:
-            return cmd.encode(encoding, errors)
-        except UnicodeEncodeError:
-            return cmd.encode("utf-8", errors)
+        return f"builtin eval -- {shlex.quote(full_command)} </dev/null\n".encode(
+            encoding, errors
+        )
 
     def active_output(self) -> tuple[str, str]:
         """Return the output captured so far by the active pipe command."""
@@ -1491,8 +1494,8 @@ class ShellSession:
         # sequence (fd numbers reused), so the tail flush must use the decoders
         # this command actually read with.
         stdout_fd, stderr_fd = self.stdout_fd, self.stderr_fd
-        stdout_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        stderr_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        stdout_decoder = codecs.getincrementaldecoder("utf-8")("gptme-filesystem")
+        stderr_decoder = codecs.getincrementaldecoder("utf-8")("gptme-filesystem")
         self._output_decoders = {
             stdout_fd: stdout_decoder,
             stderr_fd: stderr_decoder,
@@ -1529,7 +1532,7 @@ class ShellSession:
             self._output_decoders = {}
         if fd not in self._output_decoders:
             self._output_decoders[fd] = codecs.getincrementaldecoder("utf-8")(
-                errors="replace"
+                errors="gptme-filesystem"
             )
         return self._output_decoders[fd].decode(raw)
 
@@ -1745,7 +1748,7 @@ class ShellSession:
                             if cwd_match:
                                 self._set_cwd(
                                     bytes.fromhex(cwd_match.group(1)).decode(
-                                        errors="surrogateescape"
+                                        sys.getfilesystemencoding(), "surrogateescape"
                                     )
                                 )
 
@@ -2301,7 +2304,7 @@ class ShellSession:
                             if cwd_match:
                                 self._set_cwd(
                                     bytes.fromhex(cwd_match.group(1)).decode(
-                                        errors="surrogateescape"
+                                        sys.getfilesystemencoding(), "surrogateescape"
                                     )
                                 )
 
