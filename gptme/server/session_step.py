@@ -2513,7 +2513,7 @@ def step(
 
                     # The model may start writing a tool result itself: stop
                     # there (gptme/gptme#6520).
-                    if token == "`" and (cut := cut_while_streaming(output)):
+                    if token in "`g" and (cut := cut_while_streaming(output)):
                         output, invented = cut, True
                         tooluses = list(
                             ToolUse.iter_from_content(

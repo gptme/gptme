@@ -599,12 +599,14 @@ def _complete_hook(
             owner = _owning_manager(messages, kwargs.get("manager"))
             history = _history_messages(messages, owner)
             # The answer with this call is being corrected: one more step
-            # (gptme.util.unrun_results). Read the log, not the prepared view,
-            # which merges system messages and drops their metadata.
+            # (gptme.util.unrun_results). Match the text: a prepared view
+            # merges system messages and drops their metadata.
+            from ..util.unrun_results import CORRECTION_PREFIX
+
             after_reply = itertools.takewhile(
                 lambda m: m.role != "assistant", reversed(history)
             )
-            if any((m.metadata or {}).get("unrun_correction") for m in after_reply):
+            if any(CORRECTION_PREFIX in m.content for m in after_reply):
                 return
             episode = current_episode(history)
             from ..util.persist import (

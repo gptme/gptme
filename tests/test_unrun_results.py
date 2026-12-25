@@ -99,6 +99,7 @@ def test_unbacked_test_claim_is_corrected(history):
         ("All tests pass now.", [ran("pytest", code=1), ran("pytest", "3 passed")]),
         ("All tests pass.", [ran("./check.sh", "Ran 4 tests\n\nOK")]),
         ("All tests pass.", [ran("./check.sh", "All 9 assertions passed.")]),
+        ("All tests pass.", [ran("pytest", code=1), ran("./check.sh", "3 passed")]),
         ("All tests pass.", [ran("pytest -q", "3 passed"), ran("grep -c x y", code=1)]),
         (
             "All tests pass.",
@@ -242,3 +243,14 @@ def test_native_call_text_and_checkpoints_are_not_answers():
         "user", "Write a checkpoint.", metadata={"compaction_checkpoint_view": ""}
     )
     assert correction_after_step(messages) is None
+
+
+def test_complete_sees_the_correction_in_a_merged_view():
+    from gptme.tools.complete import complete_hook
+
+    note = correction_after_step(chat("All tests pass."))
+    assert note is not None
+    merged = chat("All tests pass.\n\n```complete\n```") + [
+        Message("system", f"Task complete.\n\n{note.content}")
+    ]
+    assert list(complete_hook(merged)) == []

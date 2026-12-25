@@ -1240,7 +1240,7 @@ def _reply_stream(
 
             # The model may start writing a tool result itself: stop there
             # (gptme/gptme#6520).
-            if char == "`" and (cut := cut_while_streaming(output)) is not None:
+            if char in "`g" and (cut := cut_while_streaming(output)) is not None:
                 output, invented = cut, True
                 # The backtick that completed the match is not shown.
                 normal_display_buffer.clear()

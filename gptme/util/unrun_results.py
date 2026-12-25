@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
     from ..message import Message
 
+CORRECTION_PREFIX = "<system>gptme check: "
 REMOVED_MARKER = "*[gptme removed a tool result that the model wrote itself]*"
 
 # gptme's own framing of tool results. Every alternative must be followed by the
@@ -94,9 +95,10 @@ def cut_while_streaming(output: str) -> str | None:
     """:func:`cut_invented_result` for a partial reply, checked once per fence.
 
     The invented output begins on the line after the framing, so only the first
-    backtick of a line can complete a match.
+    backtick of a line, or the patch tool's note, can complete a match.
     """
-    if output[output.rfind("\n") + 1 :].lstrip() != "`":
+    line = output[output.rfind("\n") + 1 :].lstrip()
+    if line not in ("`", "Note: The patch was big"):
         return None
     return cut_invented_result(output)
 
@@ -127,6 +129,7 @@ _TEST_COMMAND = re.compile(
     r"|\b(?:cargo|go|deno|dotnet) test\b|\b(?:npm|pnpm|yarn|bun)(?: run)? test"
     r"|\bmake [\w-]*test|\b(?:python3?|node|bash|sh)\s+(?:-\S+\s+)*\S*test\S*\.\w+"
 )
+_WRAPPER = re.compile(r"\s*(?:cd [^&;\n]*(?:&&|;)\s*)?(?:\./|(?:ba)?sh |make\b|just\b)")
 _TESTS_FAILED = re.compile(
     r"^Return code: [1-9]\d*$|^FAILED\b|^FAIL:|\b[1-9]\d* failed\b|\bRan 0 tests\b"
     r"|\bNO TESTS RAN\b|^Process interrupted|^Command (?:timed out|exceeded)",
@@ -214,7 +217,9 @@ def _test_claim_problem(history: list[Message]) -> str | None:
             if re.search(r"\(\d+ lines?\)$", command):
                 command = _called_command(history, msg) or command
             if _TEST_COMMAND.search(command):
-                report = (command, msg)
+                # A later wrapper script that reported is the newer run.
+                if report is None or not _WRAPPER.match(report[0]):
+                    report = (command, msg)
                 break
         if report is None and _TEST_OUTPUT.search(output):
             report = (command or "another tool", msg)
@@ -266,7 +271,9 @@ def _correction(kind: str, text: str) -> Message:
     from ..message import Message
 
     return Message(
-        "system", f"<system>{text}</system>", metadata={"unrun_correction": kind}
+        "system",
+        f"{CORRECTION_PREFIX}{text}</system>",
+        metadata={"unrun_correction": kind},
     )
 
 
