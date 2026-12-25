@@ -1203,7 +1203,9 @@ describe('first use', () => {
     await send('why?');
     expect(portPosted.at(-1)).toMatchObject({ type: 'SEND_AND_STEP', selection: 'eat fish' });
     await worker({ type: 'ACCEPTED' });
-    expect(sent).toContainEqual({ type: 'SELECTION', selection: '' });
+    // The worker clears its own copy before ACCEPTED; a second write could erase a newer selection.
+    expect(sent).not.toContainEqual({ type: 'SELECTION', selection: '' });
+    expect(screen.queryByText(/eat fish/)).not.toBeInTheDocument();
     await worker({ type: 'ERROR', error: 'SSE connection lost' });
     expect(screen.queryByText(/eat fish/)).not.toBeInTheDocument();
   });
@@ -1299,7 +1301,7 @@ describe('first use', () => {
     expect(content).toContain('> eat fish');
     expect(content).toContain('Page: Heron');
     await worker({ type: 'STARTED' });
-    expect(sent).toContainEqual({ type: 'SELECTION', selection: '' });
+    expect(sent).not.toContainEqual({ type: 'SELECTION', selection: '' });
     expect(screen.queryByText(/^Page: Heron/)).not.toBeInTheDocument();
   });
 

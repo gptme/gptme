@@ -558,9 +558,14 @@ export default function ExtensionChat() {
     const sent = sentContextRef.current;
     sentContextRef.current = null;
     if (!sent) return;
-    if (sent.selection !== null && selectionRef.current === sent.selection) clearSelection();
+    // The worker already cleared its copy if it still held this selection, before it
+    // sent ACCEPTED. Writing '' to it again here could erase a newer selection that
+    // it has stored but not yet broadcast, so only this panel's copy is reset.
+    if (sent.selection !== null && selectionRef.current === sent.selection) {
+      dispatch({ type: 'SET_SELECTION', text: null });
+    }
     if (sent.page && pageRef.current === sent.page) setPage(null);
-  }, [clearSelection]);
+  }, []);
 
   const openStream = useCallback(
     (
