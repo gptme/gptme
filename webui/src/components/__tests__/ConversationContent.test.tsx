@@ -31,6 +31,7 @@ declare global {
 }
 global.__virtualWindow = Infinity;
 const mockScrollToIndex = jest.fn();
+const mockScrollToEnd = jest.fn();
 
 // Track the count passed to the virtualizer so tests can assert that
 // hidden/system/collapsed messages are excluded from the virtualizer geometry.
@@ -52,6 +53,7 @@ jest.mock('@tanstack/react-virtual', () => ({
       getTotalSize: () => opts.count * 150,
       getVirtualItems: () => items,
       scrollToIndex: mockScrollToIndex,
+      scrollToEnd: mockScrollToEnd,
       measureElement: () => {},
     };
   },
@@ -1318,7 +1320,7 @@ describe('virtual message list', () => {
 //
 // When InlineToolExecution renders below the virtualizer it adds height outside
 // the virtual list.  scrollToBottom must:
-//   (a) call scrollToIndex to ensure the last virtual item is rendered, AND
+//   (a) call scrollToEnd to ensure the last virtual item is rendered, AND
 //   (b) set container.scrollTop = scrollHeight - clientHeight so the card
 //       itself is also in view.
 //
@@ -1337,7 +1339,7 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
   beforeEach(() => {
     mockConversation$.set(makeConversationState().peek());
     jest.clearAllMocks();
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
     mockIsDemoMode.mockReturnValue(false);
     isConnected$.set(true);
     lastConnectionResult$.set(null);
@@ -1365,16 +1367,13 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       jest.advanceTimersByTime(50);
     });
     expect(screen.queryByText(/running/i)).not.toBeInTheDocument();
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
 
     act(() => {
       jest.advanceTimersByTime(EXECUTING_CARD_DELAY_MS + 50);
     });
     expect(screen.getByText(/running/i)).toBeInTheDocument();
-    expect(mockScrollToIndex).toHaveBeenCalledWith(
-      expect.any(Number),
-      expect.objectContaining({ align: 'end' })
-    );
+    expect(mockScrollToEnd).toHaveBeenCalled();
 
     jest.useRealTimers();
   });
@@ -1385,12 +1384,12 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     expect(screen.queryByRole('code', { name: /shell/i })).toBeNull();
   });
 
-  it('scrollToIndex is called when executingTool$ transitions null → set', () => {
+  it('scrollToEnd is called when executingTool$ transitions null → set', () => {
     jest.useFakeTimers();
 
     mockConversation$.data.log.set([message('user', 'Run it'), message('assistant', 'Sure')]);
     renderComponent();
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
 
     act(() => {
       mockConversation$.executingTool.set(makeExecutingTool());
@@ -1402,15 +1401,12 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       jest.advanceTimersByTime(50);
     });
 
-    expect(mockScrollToIndex).toHaveBeenCalledWith(
-      expect.any(Number),
-      expect.objectContaining({ align: 'end' })
-    );
+    expect(mockScrollToEnd).toHaveBeenCalled();
 
     jest.useRealTimers();
   });
 
-  it('container.scrollTop is set to scrollHeight - clientHeight after scrollToIndex', () => {
+  it('container.scrollTop is set to scrollHeight - clientHeight after scrollToEnd', () => {
     jest.useFakeTimers();
 
     mockConversation$.data.log.set([message('user', 'hello'), message('assistant', 'world')]);
@@ -1488,12 +1484,9 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       jest.advanceTimersByTime(50);
     });
 
-    // scrollToIndex must have been called for both executingTool transitions
+    // scrollToEnd must have been called for both executingTool transitions
     // (plus initial renders — exact count is intentionally not checked here)
-    expect(mockScrollToIndex).toHaveBeenCalledWith(
-      expect.any(Number),
-      expect.objectContaining({ align: 'end' })
-    );
+    expect(mockScrollToEnd).toHaveBeenCalled();
     // Final scrollTop must reflect the most recent programmatic scroll —
     // the key regression guard: the older cycle's cleanup must not have
     // prematurely cleared isAutoScrolling$ while the newer cycle's rAF was
@@ -1548,7 +1541,7 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       },
     });
 
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
     act(() => {
       mockConversation$.executingTool.set(makeExecutingTool());
     });
@@ -1559,8 +1552,8 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
 
     // rAF2 detected the drift (scrollTop=50 < true-bottom=200) and set
     // autoScrollAborted$.  Verify: a second executingTool transition must NOT
-    // call scrollToIndex because the abort guard fires first.
-    mockScrollToIndex.mockClear();
+    // call scrollToEnd because the abort guard fires first.
+    mockScrollToEnd.mockClear();
     act(() => {
       mockConversation$.executingTool.set({ ...makeExecutingTool(), id: 'tool-2' });
     });
@@ -1568,7 +1561,7 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       jest.advanceTimersByTime(50);
     });
 
-    expect(mockScrollToIndex).not.toHaveBeenCalled();
+    expect(mockScrollToEnd).not.toHaveBeenCalled();
 
     jest.useRealTimers();
   });
@@ -1578,12 +1571,12 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     // isAutoScrolling$=true (which blocks onScroll) and the first inner rAF that
     // would otherwise assign scrollTop = scrollHeight - clientHeight.
     //
-    // Mechanism: scrollTopSnapshot is captured before scrollToIndex.  If scrollTop
+    // Mechanism: scrollTopSnapshot is captured before scrollToEnd.  If scrollTop
     // drops below that snapshot by the time rAF1 fires, the scroll was user-initiated
-    // (scrollToIndex never moves the viewport backward).  rAF1 sets autoScrollAborted$
+    // (scrollToEnd never moves the viewport backward).  rAF1 sets autoScrollAborted$
     // and returns without snapping — the user's position is preserved.
     //
-    // We simulate the user scroll via mockScrollToIndex: immediately after the
+    // We simulate the user scroll via mockScrollToEnd: immediately after the
     // virtualizer call (still inside the isAutoScrolling$ lock), we set currentScrollTop
     // below the snapshot value (200 → 50).  rAF1 sees scrollTop=50 < snapshot=200
     // and must abort without assigning scrollTop.
@@ -1599,7 +1592,7 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => 600 });
     Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 400 });
 
-    // Start at true bottom (snapshot = 200).  scrollToIndex immediately drops
+    // Start at true bottom (snapshot = 200).  scrollToEnd immediately drops
     // scrollTop to 50 — simulating the user scrolling up during the lock window.
     let snappedToBottom = false;
     let currentScrollTop = 200;
@@ -1614,11 +1607,11 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
       },
     });
 
-    mockScrollToIndex.mockImplementationOnce(() => {
+    mockScrollToEnd.mockImplementationOnce(() => {
       currentScrollTop = 50;
     });
 
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
     act(() => {
       mockConversation$.executingTool.set(makeExecutingTool());
     });
@@ -1631,14 +1624,14 @@ describe('scroll stability during tool execution (gptme#3440)', () => {
     expect(snappedToBottom).toBe(false);
 
     // autoScrollAborted$ must be set — a second transition must not auto-scroll.
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
     act(() => {
       mockConversation$.executingTool.set({ ...makeExecutingTool(), id: 'tool-2' });
     });
     act(() => {
       jest.advanceTimersByTime(50);
     });
-    expect(mockScrollToIndex).not.toHaveBeenCalled();
+    expect(mockScrollToEnd).not.toHaveBeenCalled();
 
     jest.useRealTimers();
   });
@@ -1787,24 +1780,24 @@ describe('floating composer clearance (gptme-cloud#1474)', () => {
 
     // Sending clears the textarea. The composer shrinks after scrollToBottom
     // took its snapshot and before its next frame checks for a user scroll.
-    mockScrollToIndex.mockImplementationOnce(() => resizeComposer(composer, 120));
+    mockScrollToEnd.mockImplementationOnce(() => resizeComposer(composer, 120));
     act(() => {
       mockConversation$.data.log.push(message('user', 'a very long draft'));
     });
     act(() => {
       jest.advanceTimersByTime(50);
     });
-    expect(mockScrollToIndex).toHaveBeenCalled();
+    expect(mockScrollToEnd).toHaveBeenCalled();
 
     // The reply streams in: auto-scroll must still follow it.
-    mockScrollToIndex.mockClear();
+    mockScrollToEnd.mockClear();
     act(() => {
       mockConversation$.data.log.push(message('assistant', 'streamed reply'));
     });
     act(() => {
       jest.advanceTimersByTime(50);
     });
-    expect(mockScrollToIndex).toHaveBeenCalled();
+    expect(mockScrollToEnd).toHaveBeenCalled();
 
     jest.useRealTimers();
   });

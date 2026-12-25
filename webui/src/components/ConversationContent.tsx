@@ -711,16 +711,20 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // the ongoing programmatic scroll as manual and abort auto-scroll.
     const gen = ++scrollGenRef.current;
     const jumpGen = jumpGenRef.current;
-    // Snapshot position before programmatic scroll.  scrollToIndex only moves the
-    // viewport downward (toward the last item); if scrollTop drops below this value
+    // Snapshot position before programmatic scroll.  scrollToEnd only moves the
+    // viewport downward (to the end of the list); if scrollTop drops below this value
     // in the first rAF, the user dragged the viewport up while isAutoScrolling$
     // blocked onScroll — honour their position instead of snapping to the bottom.
     const scrollTopSnapshot = scrollContainerRef.current?.scrollTop ?? 0;
     // Composer resizes move scrollTop without the user (gptme-cloud#1474);
     // discount those moves when comparing against the snapshot.
     const composerShiftAtSnapshot = composerScrollShiftRef.current;
-    // scrollToIndex ensures the last virtual item is rendered before measuring.
-    virtualizerRef.current.scrollToIndex(count - 1, { align: 'end' });
+    // scrollToEnd ensures the last virtual item is rendered before measuring.
+    // Not scrollToIndex(count - 1): the virtualizer re-aims an index scroll for
+    // a few frames, and once a new row arrives in that time the index is no
+    // longer the last one. It then moves up to that row's end, short of the
+    // bottom spacer, and the check below takes it for the user scrolling up.
+    virtualizerRef.current.scrollToEnd();
     // A second rAF scrolls the container to its true bottom so elements below
     // the virtual list (InlineToolExecution card, completion badge, bottom pad)
     // are also in view.  isAutoScrolling$ stays true across both frames so the
@@ -1129,7 +1133,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const count = visibleMessageIndicesRef.current.length;
     if (count > 0) {
       isAutoScrolling$.set(true);
-      virtualizerRef.current.scrollToIndex(count - 1, { align: 'end', behavior: 'smooth' });
+      virtualizerRef.current.scrollToEnd({ behavior: 'smooth' });
       const container = scrollContainerRef.current;
       if (container) {
         container.addEventListener('scrollend', () => isAutoScrolling$.set(false), {
