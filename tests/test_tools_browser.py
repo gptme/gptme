@@ -568,7 +568,7 @@ class TestReadPdfUrl:
         # Create a minimal mock for pypdf
         mock_response = MagicMock()
         mock_response.url = "https://example.com/doc.pdf"
-        mock_response.content = b"fake pdf content"
+        mock_response.raw.read1.side_effect = [b"fake pdf content", b""]
         mock_response.url = "https://example.com/doc.pdf"
         mock_requests.Session.return_value.request.return_value = mock_response
         mock_requests.RequestException = Exception
@@ -593,7 +593,7 @@ class TestReadPdfUrl:
 
         mock_response = MagicMock()
         mock_response.url = "https://example.com/doc.pdf"
-        mock_response.content = b"fake"
+        mock_response.raw.read1.side_effect = [b"fake", b""]
         mock_response.url = "https://example.com/doc.pdf"
         mock_requests.Session.return_value.request.return_value = mock_response
         mock_requests.RequestException = Exception
@@ -623,7 +623,7 @@ class TestReadPdfUrl:
 
         mock_response = MagicMock()
         mock_response.url = "https://example.com/doc.pdf"
-        mock_response.content = b"fake"
+        mock_response.raw.read1.side_effect = [b"fake", b""]
         mock_response.url = "https://example.com/doc.pdf"
         mock_requests.Session.return_value.request.return_value = mock_response
         mock_requests.RequestException = Exception
@@ -652,7 +652,7 @@ class TestReadPdfUrl:
 
         mock_response = MagicMock()
         mock_response.url = "https://example.com/doc.pdf"
-        mock_response.content = b"fake"
+        mock_response.raw.read1.side_effect = [b"fake", b""]
         mock_response.url = "https://example.com/doc.pdf"
         mock_requests.Session.return_value.request.return_value = mock_response
         mock_requests.RequestException = Exception
@@ -676,7 +676,7 @@ class TestReadPdfUrl:
 
         mock_response = MagicMock()
         mock_response.url = "https://example.com/doc.pdf"
-        mock_response.content = b"fake"
+        mock_response.raw.read1.side_effect = [b"fake", b""]
         mock_response.url = "https://example.com/doc.pdf"
         mock_requests.Session.return_value.request.return_value = mock_response
         mock_requests.RequestException = Exception
