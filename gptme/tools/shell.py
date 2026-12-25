@@ -1655,9 +1655,9 @@ class ShellSession:
             )
         # Git Bash's own form (/c/Users/me) is not a path Python can open.
         # Cygwin's bash has no ``pwd -W``, but it has cygpath.
-        pwd = "pwd -P"
+        pwd = "builtin pwd -P"
         if _is_windows:  # pragma: no cover - Windows only
-            pwd = "{ pwd -W || cygpath -am . || pwd -P; } 2>/dev/null"
+            pwd = "{ builtin pwd -W || cygpath -am . || builtin pwd -P; } 2>/dev/null"
         full_command += snapshot_trap
         # Tracing the user turned on (`set -x`, `set -v`) is paused while the
         # wrapper itself runs. Otherwise bash echoes the wrapper, completion
