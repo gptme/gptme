@@ -190,11 +190,10 @@ async fn restart_sidecar_with_lan(
     if let Some(child) = child {
         let old_pid = child.pid();
         log::info!("Stopping gptme-server for LAN rebind (lan_ip: {lan_ip:?})");
-        crate::kill_subprocesses(old_pid);
         // A stale child handle (process already exited) is not fatal: the
         // port-free wait and loopback fallback below still run.
-        if let Err(e) = child.kill() {
-            log::warn!("Failed to kill old sidecar child (may have already exited): {e}");
+        if let Err(e) = crate::stop_sidecar(child, crate::SIDECAR_STOP_GRACE) {
+            log::warn!("Failed to stop old sidecar (PID {old_pid}, may have already exited): {e}");
         }
     }
     server.owns_port.store(false, Ordering::Relaxed);

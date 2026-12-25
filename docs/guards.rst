@@ -47,7 +47,7 @@ Inside gptme
 ------------
 
 These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
-``GPTME_GUARDRAILS`` selects ``shadow`` (default, log only), ``enforce`` or
+``GPTME_GUARDRAILS`` selects ``shadow`` (default, warn only), ``enforce`` or
 ``off``. Every rule above is part of ``gptme.guards``, so other harnesses get
 the same rules gptme does.
 

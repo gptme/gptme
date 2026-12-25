@@ -5,6 +5,7 @@ import pytest
 
 from gptme.llm import llm_openai
 from gptme.llm.models import get_model
+from gptme.llm.models.effort import validate_reasoning_effort
 from gptme.message import Message
 
 
@@ -34,7 +35,11 @@ def test_sampling_helpers_keep_model_overrides():
     assert llm_openai._get_top_p("moonshot", moonshot, top_p=0.82) == 0.95
 
 
-def test_kimi_k3_sends_configured_reasoning_effort(monkeypatch):
+@pytest.mark.parametrize(
+    "model",
+    ["moonshot/kimi-k3", "moonshot/kimi-k3.1-pro", "moonshot/kimi-k3.2-flash"],
+)
+def test_kimi_k3_sends_configured_reasoning_effort(monkeypatch, model):
     monkeypatch.setenv("GPTME_THINKING_EFFORT", "high")
     completion = SimpleNamespace(
         usage=None,
@@ -63,7 +68,7 @@ def test_kimi_k3_sends_configured_reasoning_effort(monkeypatch):
 
     result, _ = llm_openai.chat(
         [Message(role="user", content="Solve this.")],
-        "moonshot/kimi-k3",
+        model,
         None,
     )
 
@@ -75,13 +80,23 @@ def test_kimi_k3_sends_configured_reasoning_effort(monkeypatch):
     }
 
 
-def test_kimi_k3_rejects_unsupported_reasoning_effort(monkeypatch):
-    monkeypatch.setenv("GPTME_THINKING_EFFORT", "medium")
+@pytest.mark.parametrize("effort", ["medium", "xhigh"])
+@pytest.mark.parametrize("model", ["moonshot/kimi-k3", "moonshot/kimi-k3.1-pro"])
+def test_kimi_k3_rejects_unsupported_reasoning_effort(monkeypatch, model, effort):
+    monkeypatch.setenv("GPTME_THINKING_EFFORT", effort)
 
     with pytest.raises(ValueError, match="Kimi K3 reasoning effort"):
-        llm_openai.extra_body(
-            "moonshot", get_model("moonshot/kimi-k3"), max_tokens=None
-        )
+        llm_openai.extra_body("moonshot", get_model(model), max_tokens=None)
+
+
+@pytest.mark.parametrize("effort", ["medium", "xhigh"])
+def test_kimi_k3_2_flash_accepts_more_reasoning_efforts(monkeypatch, effort):
+    monkeypatch.setenv("GPTME_THINKING_EFFORT", effort)
+    model = get_model("moonshot/kimi-k3.2-flash")
+
+    validate_reasoning_effort(model, effort)
+    body = llm_openai.extra_body("moonshot", model, max_tokens=None)
+    assert body["reasoning_effort"] == effort
 
 
 def test_chat_completions_forwards_caller_sampling_values(monkeypatch):

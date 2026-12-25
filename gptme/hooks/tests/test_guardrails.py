@@ -1079,7 +1079,7 @@ class TestReadSecretPathSeam:
 
         assert not data.denied
 
-    def test_shadow_logs_but_does_not_deny(self, monkeypatch, caplog):
+    def test_shadow_warns_but_does_not_deny(self, monkeypatch, caplog):
         """Shadow mode must not change behavior for reads either."""
         monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
         import logging
@@ -1096,7 +1096,7 @@ class TestReadSecretPathSeam:
             self._fire(data)
 
         assert not data.denied
-        assert "would block" in caplog.text
+        assert "Guardrail warning: Secret path access: " in caplog.text
 
     def test_off_does_not_deny(self, monkeypatch):
         monkeypatch.setenv("GPTME_GUARDRAILS", "off")

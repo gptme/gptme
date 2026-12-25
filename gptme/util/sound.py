@@ -29,6 +29,7 @@ from ._sound_sounddevice import (
     resample_audio,
     stop_sounddevice_audio,
 )
+from .output_scope import detach_output
 
 log = logging.getLogger(__name__)
 
@@ -172,6 +173,7 @@ def ensure_playback_thread() -> None:
             playback_thread = threading.Thread(
                 target=_audio_player_thread_fn, daemon=True
             )
+            detach_output(playback_thread)  # one player for all conversations
             playback_thread.start()
 
 

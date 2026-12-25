@@ -60,7 +60,7 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 # suffixes (`5s`, `.5s`, `1h30m`), or the unbounded spellings `inf`/`infinity`.
 # It never begins with another letter.
 _TIMEOUT_DURATION = re.compile(r"(?:\+?[.0-9][0-9A-Za-z.]*|inf(?:inity)?)")
-_REASON = "Credential output blocked: shell tracing or variable-value dump."
+_REASON = "Credential output blocked: set -x, env and the like can show secrets."
 _BUDGET_REASON = (
     "Credential output blocked: this command has too many nested shells to "
     "check. Split it into smaller commands."

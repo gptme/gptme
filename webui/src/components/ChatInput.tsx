@@ -14,7 +14,8 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PromptTextarea } from '@/components/PromptTextarea';
-import { SubmitButton, WorkspaceBadge } from '@/components/ChatInputControls';
+import { SubmitButton } from '@/components/ChatInputControls';
+import { NewChatFolder } from '@/components/NewChatFolder';
 import {
   useState,
   useEffect,
@@ -60,12 +61,13 @@ import {
 } from '@/stores/conversations';
 import { isTurnRunning } from '@/utils/turnState';
 import { selectedAgent$, rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
-import { useWorkspaces } from '@/hooks/useWorkspaces';
+import { useNewChatWorkspaces } from '@/hooks/useNewChatWorkspaces';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
 import { WorkspaceSelector } from '@/components/WorkspaceSelector';
 import type { WorkspaceProject, Agent } from '@/utils/workspaceUtils';
 import { useModels } from '@/hooks/useModels';
 import { useToast } from '@/components/ui/use-toast';
+import { acceptFiles, droppedFolders } from '@/utils/attachments';
 import { useAgents } from '@/hooks/useAgents';
 import { useFileAutocomplete } from '@/hooks/useFileAutocomplete';
 import { FileAutocomplete } from '@/components/FileAutocomplete';
@@ -923,9 +925,9 @@ export const ChatInput: FC<Props> = ({
   }, [editMode, editFileKey, replaceAttachedFiles]);
 
   // Always buffer files locally — upload happens on send, not on attach
-  const attachFiles = useCallback((files: FileList | File[]) => {
+  const attachFiles = useCallback((files: FileList | File[], folders?: Set<File>) => {
     if (uploadInFlight.current) return;
-    const fileArray = Array.from(files);
+    const fileArray = acceptFiles(Array.from(files), attachedFilesRef.current, folders);
     if (fileArray.length === 0) return;
     setAttachedFiles((prev) => [
       ...prev,
@@ -970,9 +972,7 @@ export const ChatInput: FC<Props> = ({
       e.preventDefault();
       e.stopPropagation();
       setIsDragOver(false);
-      if (e.dataTransfer.files.length > 0) {
-        attachFiles(e.dataTransfer.files);
-      }
+      attachFiles(e.dataTransfer.files, droppedFolders(e.dataTransfer));
     },
     [attachFiles]
   );
@@ -981,7 +981,7 @@ export const ChatInput: FC<Props> = ({
   const connectionStatus = useConnectionStatus();
 
   // Get available workspaces and agents using reusable hooks
-  const { workspaces: availableWorkspaces, addCustomWorkspace } = useWorkspaces(false);
+  const newChatWorkspaces = useNewChatWorkspaces(!conversationId);
   const { agents: availableAgents } = useAgents(false);
 
   // File autocomplete for @ mentions
@@ -1907,12 +1907,12 @@ export const ChatInput: FC<Props> = ({
                           setTemperature={setTemperature}
                           topP={topP}
                           setTopP={setTopP}
-                          availableWorkspaces={availableWorkspaces}
+                          availableWorkspaces={newChatWorkspaces.workspaces}
                           isDisabled={isDisabled}
                           showWorkspaceSelector={!conversationId}
                           onAddWorkspace={(path: string) => {
                             console.log('[ChatInput] Adding new workspace:', path);
-                            addCustomWorkspace(path);
+                            newChatWorkspaces.addCustomWorkspace(path);
                           }}
                           onOpenChatSettings={
                             conversationId
@@ -1934,16 +1934,15 @@ export const ChatInput: FC<Props> = ({
                         />
                       )}
 
-                      {/* Workspace badge for new conversations */}
-                      {!conversationId &&
-                        selectedWorkspace &&
-                        selectedWorkspace !== '.' &&
-                        workspaceExplicitlySelected && (
-                          <WorkspaceBadge
-                            workspace={selectedWorkspace}
-                            onRemove={() => handleWorkspaceChange('.')}
-                          />
-                        )}
+                      {!conversationId && (
+                        <NewChatFolder
+                          workspace={selectedWorkspace}
+                          isExplicit={workspaceExplicitlySelected}
+                          serverDirectory={newChatWorkspaces.serverDirectory}
+                          isDisabled={isDisabled}
+                          onChange={handleWorkspaceChange}
+                        />
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1">

@@ -36,8 +36,8 @@ jest.mock('@/hooks/useModels', () => ({
     isLoading: false,
   }),
 }));
-jest.mock('@/hooks/useWorkspaces', () => ({
-  useWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
+jest.mock('@/hooks/useNewChatWorkspaces', () => ({
+  useNewChatWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
 }));
 jest.mock('@/hooks/useAgents', () => ({ useAgents: () => ({ agents: [], isLoading: false }) }));
 jest.mock('@/hooks/useFileAutocomplete', () => ({

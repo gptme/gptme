@@ -256,7 +256,8 @@ export const WelcomeView = () => {
       chat: {
         model: options.model,
         reasoning_effort: options.reasoningEffort,
-        workspace: options.workspace || '.',
+        // '.' means no choice; sent as is, the server would take its own directory.
+        workspace: options.workspace === '.' ? undefined : options.workspace,
       },
     });
     if (mountedRef.current) navigate(chatRoute(conversationId));
