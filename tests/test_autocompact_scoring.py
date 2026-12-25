@@ -450,17 +450,38 @@ class TestBatchRelevanceScoringEquivalence:
         from gptme.tools.autocompact import scoring
 
         # Same byte stream under NUL-delimited framing, different message split.
-        log_a = [Message("user", "a\0system\x00b"), Message("user", "c")]
-        log_b = [Message("user", "a"), Message("system", "b\0user\x00c")]
+        # Trailing padding puts index 1 beyond the prune age, so a user message
+        # (5.0) and a system message without paths (<= 0.0) score differently.
+        pad = [Message("assistant", f"pad {i}") for i in range(5)]
+        log_a = [Message("user", "a\0system\x00b"), Message("user", "c"), *pad]
+        log_b = [Message("user", "a"), Message("system", "b\0user\x00c"), *pad]
         assert scoring._log_scoring_digest(log_a) != scoring._log_scoring_digest(log_b)
 
         scoring._LAST_SCORES_CACHE = None
         scores_a = scoring.score_tool_outputs_relevance(log_a, [1])
         scores_b = scoring.score_tool_outputs_relevance(log_b, [1])
         assert scores_a == {1: 5.0}  # user message
-        assert scores_b == {1: 5.0}  # system message, scored on its own content
-        assert scoring._LAST_SCORES_CACHE is not None
-        assert scoring._LAST_SCORES_CACHE[0] == scoring._log_scoring_digest(log_b)
+        assert scores_b[1] < 5.0  # system message, scored on its own content
+        assert scores_b == {1: scoring.score_tool_output_relevance(log_b[1], 1, log_b)}
+
+    def test_prune_keeps_output_when_precomputed_scores_miss_its_index(self):
+        from gptme.message import Message
+        from gptme.tools.autocompact import engine
+
+        body = "\n".join(f"row {i}: value={i * 3}" for i in range(400))
+        log = [
+            Message("user", "build it"),
+            Message("assistant", "running"),
+            Message("system", f"{body}\nWrote /tmp/build/report.json", call_id="c1"),
+            *[Message("assistant", f"step {i}") for i in range(6)],
+        ]
+        # Natural scoring would stub the stale output; a score dict that lacks
+        # its index must keep it (fail safe) instead of raising KeyError.
+        stubbed, saved = engine.prune_stale_tool_outputs(log, "gpt-4")
+        assert stubbed[2].content != log[2].content, "fixture must be stale"
+        kept, saved = engine.prune_stale_tool_outputs(log, "gpt-4", scores={})
+        assert kept[2].content == log[2].content
+        assert saved == 0
 
     def test_batch_cache_hit_uses_one_entry_when_slot_is_replaced(self):
         from gptme.message import Message

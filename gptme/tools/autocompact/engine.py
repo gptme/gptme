@@ -193,7 +193,7 @@ def prune_stale_tool_outputs(
     tokens_saved = 0
 
     for idx, msg_tokens in candidates:
-        relevance = scores[idx] if scores is not None else 5.0
+        relevance = scores.get(idx, 5.0) if scores is not None else 5.0
         if relevance < _PRUNE_SCORE_THRESHOLD:
             msg = log[idx]
             stub = _stale_output_stub(
@@ -294,7 +294,7 @@ def shadow_prune_stale_tool_outputs(
             )
             continue
 
-        relevance = scores[idx] if scores is not None else 5.0
+        relevance = scores.get(idx, 5.0) if scores is not None else 5.0
 
         if relevance < _PRUNE_SCORE_THRESHOLD:
             # Match the persisted / estimate stub, not the no-logdir one-liner.
