@@ -275,6 +275,7 @@ def test_get_model_openrouter_subprovider_suffix_not_in_static():
         ("xai", "grok-4.6"),
         ("deepseek", "deepseek-v4-flash"),
         ("groq", "openai/gpt-oss-120b"),
+        ("moonshot", "kimi-k3.1-pro"),
         ("openai-subscription", "gpt-6-astra"),
         ("grok-subscription", "grok-4.6"),
     ],
@@ -738,8 +739,14 @@ class TestClosestModelMatch:
         assert props["price_input"] == 0.3
         assert props["price_output"] == 1.2
 
-    def test_fast_tier_borrows_fast_card(self):
+    def test_fast_tier_borrows_fast_card(self, monkeypatch):
         """fast is a tier, so grok-5-fast must not inherit grok-4.6."""
+        # xAI has no current fast model, and deprecated ones are not borrowed from.
+        monkeypatch.setitem(
+            MODELS["xai"],
+            "grok-4-1-fast",
+            {**MODELS["xai"]["grok-4-1-fast"], "deprecated": False},
+        )
         fast = get_model("xai/grok-5-fast")
         card = get_model("xai/grok-4-1-fast")
         assert fast.model == "grok-5-fast"

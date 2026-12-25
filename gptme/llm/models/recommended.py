@@ -42,6 +42,7 @@ RECOMMENDED_MODELS: dict[str, str] = {
     "deepseek": "deepseek-v4-flash",
     "opencode-go": "deepseek-v4.1-flash",
     "groq": "openai/gpt-oss-120b",
+    "moonshot": "kimi-k3.1-pro",
 }
 
 # Cheaper/faster model per provider used for summaries, titles, and other
@@ -52,7 +53,7 @@ SUMMARY_MODELS: dict[str, str] = {
     "openrouter": "deepseek/deepseek-v4.1-flash",
     "gemini": "gemini-3.8-flash",
     "deepseek": "deepseek-v4-flash",
-    "xai": "grok-4-1-fast",
+    "xai": "grok-4.3",
 }
 
 RecommendedFormat = Literal["table", "rst", "markdown", "json"]

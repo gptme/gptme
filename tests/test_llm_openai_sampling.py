@@ -34,7 +34,8 @@ def test_sampling_helpers_keep_model_overrides():
     assert llm_openai._get_top_p("moonshot", moonshot, top_p=0.82) == 0.95
 
 
-def test_kimi_k3_sends_configured_reasoning_effort(monkeypatch):
+@pytest.mark.parametrize("model", ["moonshot/kimi-k3", "moonshot/kimi-k3.1-pro"])
+def test_kimi_k3_sends_configured_reasoning_effort(monkeypatch, model):
     monkeypatch.setenv("GPTME_THINKING_EFFORT", "high")
     completion = SimpleNamespace(
         usage=None,
@@ -63,7 +64,7 @@ def test_kimi_k3_sends_configured_reasoning_effort(monkeypatch):
 
     result, _ = llm_openai.chat(
         [Message(role="user", content="Solve this.")],
-        "moonshot/kimi-k3",
+        model,
         None,
     )
 

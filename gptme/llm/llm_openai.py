@@ -50,6 +50,7 @@ from .models import (
     infer_supports_mid_system,
     is_custom_provider,
 )
+from .models.effort import is_kimi_k3
 from .openai_responses import (
     ContentPart,
     MessageContent,
@@ -1920,7 +1921,7 @@ def _resolve_reasoning_effort(provider: Provider, model_meta: ModelMeta) -> str 
             {"low", "medium", "high", "xhigh", "max"},
             "MiniMax-M3.1-Flash",
         )
-    elif provider == "moonshot" and model_meta.model == "kimi-k3":
+    elif is_kimi_k3(model_meta):
         valid_set, label = _KIMI_K3_REASONING_EFFORTS, "Kimi K3"
     elif not model_meta.supports_reasoning:
         return None
@@ -3334,7 +3335,7 @@ def _transform_msgs_for_special_provider(
     # representation before historical messages go back to the provider.
     # OpenRouter and OpenAI-compatible plugins need it on tool-call turns;
     # K3 requires it on every turn.
-    preserve_all_reasoning = model.provider == "moonshot" and model.model == "kimi-k3"
+    preserve_all_reasoning = is_kimi_k3(model)
     if (
         model.supports_reasoning
         and (model.provider == "openrouter" or is_plugin_provider(model.provider_key))

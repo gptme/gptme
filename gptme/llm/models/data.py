@@ -686,6 +686,28 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
+        # https://docs.x.ai/developers/models/grok-4.3 — the cheapest listed one.
+        "grok-4.3": {
+            "context": 1_000_000,
+            "max_output": 30_000,
+            "price_input": 1.25,
+            "price_output": 2.5,
+            "price_cache_read": 0.2,
+            "price_tiers": (
+                PriceTier(
+                    min_prompt_tokens=200_000,
+                    price_input=2.5,
+                    price_output=5,
+                    price_cache_read=0.4,
+                ),
+            ),
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "preferred_edit_format": "diff",
+        },
+        # No longer on xAI's list of models. Since 2026-05-15 it answers most of
+        # these names with grok-4.3, at the price of grok-4.3:
+        # https://docs.x.ai/developers/migration/may-15-retirement
         "grok-4-1-fast": {
             "context": 2_000_000,
             "max_output": 30_000,
@@ -694,6 +716,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_vision": True,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
+            "deprecated": True,
         },
         "grok-code-fast-1": {
             "context": 256_000,
@@ -702,6 +725,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 1.5,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
+            "deprecated": True,
         },
         "grok-4-fast": {
             "context": 2_000_000,
@@ -711,6 +735,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "supports_vision": True,
             "preferred_edit_format": "diff",
+            "deprecated": True,
         },
         "grok-4": {
             "context": 256_000,
@@ -720,6 +745,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "supports_vision": True,
             "preferred_edit_format": "diff",
+            "deprecated": True,
         },
         "grok-3": {
             "context": 131_072,
@@ -729,6 +755,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "supports_vision": True,
             "preferred_edit_format": "diff",
+            "deprecated": True,
         },
         "grok-3-mini": {
             "context": 131_072,
@@ -737,6 +764,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 0.5,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
+            "deprecated": True,
         },
         "grok-2-vision-1212": {
             "context": 32_768,
@@ -745,6 +773,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 10,
             "supports_vision": True,
             "preferred_edit_format": "whole",
+            "deprecated": True,
         },
     },
     "openrouter": {
@@ -960,6 +989,18 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         # Kimi docs list 256K context for k2.6/k2.5. max_completion_tokens
         # is constrained by input + output fitting within that context; the
         # 32K K2.5 guide value is a default, not a documented hard output cap.
+        "kimi-k3.1-pro": {
+            "context": 1_048_576,
+            "max_output": 1_048_576,
+            "price_input": 2.00,
+            "price_output": 10.00,
+            "price_cache_read": 0.20,
+            "supports_reasoning": True,
+            "supports_vision": True,
+            "supports_parallel_tool_calls": True,
+            "supports_strict_tools": True,
+            "preferred_edit_format": "diff",
+        },
         "kimi-k3": {
             "context": 1_048_576,
             "max_output": 1_048_576,
@@ -971,6 +1012,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_strict_tools": True,
             "preferred_edit_format": "diff",
         },
+        # The K2 models are closed to accounts registered since 2026-11-01, and
+        # retired at the end of December 2026:
+        # https://platform.kimi.ai/docs/models
         "kimi-k2.6": {
             "context": 262_144,
             "max_output": 262_144,
@@ -978,6 +1022,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 2.40,
             "supports_vision": True,
             "preferred_edit_format": "diff",
+            "deprecated": True,
         },
         # Text-only: 0905-era K2 snapshot (OpenRouter delisted it 2026-12-07)
         # (vision arrived with kimi-k2.5). Moonshot-pinned OpenRouter image request
@@ -988,6 +1033,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_input": 0.38,
             "price_output": 1.52,
             "preferred_edit_format": "diff",
+            "deprecated": True,
         },
     },
     "nvidia": {},

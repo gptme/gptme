@@ -123,10 +123,10 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "opencode-go": "opencode-go/deepseek-v4.1-flash",
     "gemini": "gemini/gemini-4-hydrogen",
     "groq": "groq/openai/gpt-oss-120b",
-    "xai": "xai/grok-3-mini",
+    "xai": "xai/grok-4.3",
     "grok-subscription": "grok-subscription/grok-4.6",
     "deepseek": "deepseek/deepseek-v4-flash",
-    "moonshot": "moonshot/kimi-k2.6",
+    "moonshot": "moonshot/kimi-k3.1-pro",
 }
 
 # Mapping from provider name to the environment variable that holds its API key.
