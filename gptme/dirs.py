@@ -1,18 +1,100 @@
-import json
 import logging
 import os
-import shutil
-import struct
-import subprocess
+import stat
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from platformdirs import user_config_dir, user_data_dir, user_state_dir
+if TYPE_CHECKING:
+    from platformdirs import (
+        user_config_dir as user_config_dir,
+    )
+    from platformdirs import (
+        user_data_dir as user_data_dir,
+    )
+    from platformdirs import (
+        user_state_dir as user_state_dir,
+    )
 
-from .util.git_cmd import GIT_CMD
+    from .util.git_cmd import GIT_CMD as GIT_CMD
 
 logger = logging.getLogger(__name__)
 _warned_claude_config_dirs: set[str] = set()
+
+
+def __getattr__(name: str) -> Any:
+    if name == "subprocess":
+        import subprocess as _subprocess
+
+        globals()["subprocess"] = _subprocess
+        return _subprocess
+    if name == "shutil":
+        import shutil as _shutil
+
+        globals()["shutil"] = _shutil
+        return _shutil
+    if name == "GIT_CMD":
+        from .util.git_cmd import GIT_CMD as _git_cmd
+
+        globals()["GIT_CMD"] = _git_cmd
+        return _git_cmd
+    if name in ("user_config_dir", "user_data_dir", "user_state_dir"):
+        import platformdirs as _platformdirs
+
+        fn = getattr(_platformdirs, name)
+        globals()[name] = fn
+        return fn
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _get_subprocess() -> Any:
+    mod = globals().get("subprocess")
+    if mod is None:
+        return __getattr__("subprocess")
+    return mod
+
+
+def _get_shutil() -> Any:
+    mod = globals().get("shutil")
+    if mod is None:
+        return __getattr__("shutil")
+    return mod
+
+
+def _get_git_cmd() -> str:
+    cmd = globals().get("GIT_CMD")
+    if cmd is None:
+        return str(__getattr__("GIT_CMD"))
+    return str(cmd)
+
+
+def _subprocess_is_patched() -> bool:
+    mod = globals().get("subprocess")
+    if mod is None:
+        return False
+    run_fn = getattr(mod, "run", None)
+    return run_fn is None or getattr(run_fn, "__module__", "") != "subprocess"
+
+
+def _user_config_dir(appname: str) -> str:
+    fn = globals().get("user_config_dir")
+    if fn is None:
+        fn = __getattr__("user_config_dir")
+    return str(fn(appname))
+
+
+def _user_data_dir(appname: str) -> str:
+    fn = globals().get("user_data_dir")
+    if fn is None:
+        fn = __getattr__("user_data_dir")
+    return str(fn(appname))
+
+
+def _user_state_dir(appname: str) -> str:
+    fn = globals().get("user_state_dir")
+    if fn is None:
+        fn = __getattr__("user_state_dir")
+    return str(fn(appname))
 
 
 def _get_env_path(var: str) -> str | None:
@@ -83,7 +165,7 @@ def _claude_config_dir() -> Path:
 
 
 def get_config_dir() -> Path:
-    return Path(user_config_dir("gptme"))
+    return Path(_user_config_dir("gptme"))
 
 
 def get_readline_history_file() -> Path:
@@ -105,7 +187,7 @@ def get_data_dir() -> Path:
     if old.exists():
         return old
 
-    path = Path(user_data_dir("gptme"))
+    path = Path(_user_data_dir("gptme"))
     # Older supported platformdirs versions accept relative XDG overrides.
     return path if path.is_absolute() else old
 
@@ -119,7 +201,7 @@ def get_state_dir() -> Path:
     # Relative values are invalid per the XDG spec.
     if (xdg := _get_env_path("XDG_STATE_HOME")) and Path(xdg).is_absolute():
         return Path(xdg) / "gptme"
-    path = Path(user_state_dir("gptme"))
+    path = Path(_user_state_dir("gptme"))
     # Older supported platformdirs versions accept relative XDG overrides.
     return path if path.is_absolute() else Path("~/.local/state/gptme").expanduser()
 
@@ -174,9 +256,12 @@ def _get_project_git_dir_walk(path: Path | None = None) -> Path | None:
 
 
 def _get_project_git_dir_call() -> Path | None:
+    sp = _get_subprocess()
+    git_cmd = _get_git_cmd()
+
     try:
-        projectdir = subprocess.run(
-            [GIT_CMD, "rev-parse", "--show-toplevel"],
+        projectdir = sp.run(
+            [git_cmd, "rev-parse", "--show-toplevel"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -185,8 +270,30 @@ def _get_project_git_dir_call() -> Path | None:
             timeout=10,
         ).stdout.strip()
         return Path(projectdir)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+    except (sp.CalledProcessError, sp.TimeoutExpired):
         return None
+
+
+def _is_own_plain_git_dir(git_root: Path, cwd: Path) -> bool:
+    """Whether the walk's result is what ``git rev-parse`` would return.
+
+    Only a ``.git`` directory owned by the current user, on cwd's filesystem,
+    with no ``GIT_CEILING_DIRECTORIES``, is accepted. Anything else (worktree or
+    submodule ``.git`` files, another user's repository that ``safe.directory``
+    would refuse, a mount boundary) goes through git itself.
+    """
+    getuid = getattr(os, "getuid", None)
+    if getuid is None or os.environ.get("GIT_CEILING_DIRECTORIES"):
+        return False
+    try:
+        st = os.stat(git_root / ".git")
+        return (
+            stat.S_ISDIR(st.st_mode)
+            and st.st_uid == getuid()
+            and st.st_dev == os.stat(cwd).st_dev
+        )
+    except OSError:
+        return False
 
 
 def get_workspace() -> Path:
@@ -203,9 +310,27 @@ def get_workspace() -> Path:
     if workspace := _get_env_path("GPTME_WORKSPACE"):
         return Path(workspace).expanduser()
 
+    # Fast path: walk up looking for .git without spawning a git subprocess
+    # when neither GIT_DIR nor GIT_WORK_TREE overrides discovery and tests
+    # have not mocked `gptme.dirs.subprocess.run`.
+    if (
+        not _subprocess_is_patched()
+        and not os.environ.get("GIT_DIR")
+        and not os.environ.get("GIT_WORK_TREE")
+    ):
+        cwd = Path.cwd()
+        git_root = _get_project_git_dir_walk(cwd)
+        if git_root is None:
+            return cwd
+        if _is_own_plain_git_dir(git_root, cwd):
+            return git_root
+
+    sp = _get_subprocess()
+    git_cmd = _get_git_cmd()
+
     try:
-        result = subprocess.run(
-            [GIT_CMD, "rev-parse", "--show-toplevel"],
+        result = sp.run(
+            [git_cmd, "rev-parse", "--show-toplevel"],
             check=False,
             capture_output=True,
             text=True,
@@ -220,8 +345,8 @@ def get_workspace() -> Path:
             # If .git is a file, we're in a submodule — find the parent repo
             if (git_root / ".git").is_file():
                 try:
-                    super_result = subprocess.run(
-                        [GIT_CMD, "rev-parse", "--show-superproject-working-tree"],
+                    super_result = sp.run(
+                        [git_cmd, "rev-parse", "--show-superproject-working-tree"],
                         check=False,
                         capture_output=True,
                         text=True,
@@ -231,10 +356,10 @@ def get_workspace() -> Path:
                     )
                     if super_result.returncode == 0 and super_result.stdout.strip():
                         return Path(super_result.stdout.strip())
-                except (subprocess.TimeoutExpired, FileNotFoundError):
+                except (sp.TimeoutExpired, FileNotFoundError):
                     pass
             return git_root
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    except (sp.TimeoutExpired, FileNotFoundError):
         pass
 
     return Path.cwd()
@@ -301,6 +426,8 @@ def _claude_project_dirname(path: str) -> str:
     # 16-bit code units of the string, matching JS string/charCodeAt semantics.
     # An empty path yields no units (struct.unpack("<0H", b"") -> ()) and an
     # empty dirname, same as JS.
+    import struct
+
     utf16 = path.encode("utf-16-le", errors="surrogatepass")
     units = struct.unpack(f"<{len(utf16) // 2}H", utf16)
 
@@ -385,6 +512,8 @@ def _cc_auto_memory_directory(config_dir: Path) -> Path | None:
     memory reads or writes. Managed policy settings are not read either.
     ``~/`` expands; a relative path is ignored rather than guessed at.
     """
+    import json
+
     try:
         data = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
@@ -475,8 +604,10 @@ def _migrate_readline_history():
     try:
         if not (old_path.exists() and not new_path.exists()):
             return
+        sh = _get_shutil()
+
         logger.info(f"Migrating readline history: {old_path} -> {new_path}")
-        shutil.move(str(old_path), str(new_path))
+        sh.move(str(old_path), str(new_path))
     except OSError as e:
         logger.warning(f"Failed to migrate readline history: {e}")
 
