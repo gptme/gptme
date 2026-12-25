@@ -325,7 +325,7 @@ def test_login_escapes_rich_markup_in_url_and_device_fields() -> None:
     runner = CliRunner()
     with (
         patch(
-            "gptme.cli.auth.requests.post",
+            "requests.post",
             side_effect=[
                 _resp(200, auth_payload),
                 _resp(200, {"access_token": "tok", "sub": "user[/qux]"}),
