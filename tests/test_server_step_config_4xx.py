@@ -121,8 +121,10 @@ def test_step_unknown_saved_tool_is_skipped(tmp_path, step_client):
         headers=headers,
     )
     # Tool setup passed; the step goes on to the model, which has no key here.
-    assert "nosuch_tool_xyz" not in str(resp.get_json())
-    assert resp.status_code != 400
+    body = str(resp.get_json())
+    assert resp.status_code != 400, body
+    assert "nosuch_tool_xyz" not in body
+    assert "OPENAI_API_KEY" in body
 
 
 def test_step_missing_tool_file_returns_400(tmp_path, step_client):
