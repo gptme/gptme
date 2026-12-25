@@ -140,7 +140,7 @@ For more history, see the [Timeline](https://gptme.org/docs/timeline.html) and [
   <details>
   <summary>Features</summary>
   <ul>
-    <li> Textual-based <code>gptme-tui</code> (<code>pipx install 'gptme[tui]'</code>)
+    <li> Textual-based <code>gptme-tui</code> (<code>uv tool install 'gptme[tui]'</code>)
     <li> Queue prompts while the agent is working
     <li> Collapsible tool output
     <li> Status bar with model, token usage, and agent state
@@ -309,7 +309,7 @@ enabled = ["my_plugin"]
   Claude Desktop, Cursor, or any other MCP client.
 
 ```sh
-pipx install gptme  # MCP support included by default
+uv tool install gptme  # MCP support included by default
 
 # Run gptme as an MCP server over stdio
 gptme-mcp-server --tools shell,ipython,save,read
@@ -321,7 +321,7 @@ for a ready-to-paste Claude Desktop configuration and MCP client setup.
 **[ACP (Agent Client Protocol)][docs-acp]** — connect a terminal UI, editor, or script to gptme.
 
 ```sh
-pipx install 'gptme[acp]'
+uv tool install 'gptme[acp]'
 ```
 
 Configure your client to launch `gptme-acp` to stream replies and review tool calls. To drive gptme or another ACP agent from Python, install `gptme[acp]` in your project environment and follow the [Python client example](https://gptme.org/docs/acp.html#use-gptme-as-a-python-client).
