@@ -353,6 +353,18 @@ def handle_cmd(
     directly counts as approved by them. A user-role message is not enough:
     subagent prompts and queued prompts can be written by a model.
     """
+    if cmd.startswith("!"):
+        shell_cmd = cmd[1:].strip()
+        logger.debug(f"Executing shell shortcut: {shell_cmd}")
+        yield from _run_cmd(
+            "shell",
+            shell_cmd.split(),
+            f"shell {shell_cmd}",
+            manager,
+            from_user=from_user,
+        )
+        return
+
     cmd = cmd.lstrip("/")
     logger.debug(f"Executing command: {cmd}")
     # Slash-only input (e.g. "/") classifies as a command via

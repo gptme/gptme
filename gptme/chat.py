@@ -452,6 +452,10 @@ def chat(
         # Initialize workspace
         if not is_output_json() and not is_output_quiet():
             console.log(f"Using workspace: {path_with_tilde(workspace)}")
+            from .prompts.workspace import format_other_agent_files_notice
+
+            if agent_notice := format_other_agent_files_notice(workspace):
+                console.log(agent_notice)
         require_workspace_exists(workspace)
         os.chdir(workspace)
 

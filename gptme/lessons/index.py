@@ -453,6 +453,16 @@ class LessonIndex:
         if gptme_project_skills_dir.exists():
             dirs.append(gptme_project_skills_dir)
 
+        # Project-local Claude Code and cross-platform skills (.claude/skills/, .agents/skills/)
+        # Pure Markdown instructions (same trust model as CLAUDE.md and .cursor/rules);
+        # no scripts or commands are executed on load.
+        for project_skills_dir in (
+            workspace / ".claude" / "skills",
+            workspace / ".agents" / "skills",
+        ):
+            if project_skills_dir.exists() and project_skills_dir not in dirs:
+                dirs.append(project_skills_dir)
+
         # Cursor rules directory (.cursor/)
         cursor_dir = workspace / ".cursor"
         if cursor_dir.exists():

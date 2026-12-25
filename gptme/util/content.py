@@ -1,10 +1,11 @@
 def is_message_command(content: str) -> bool:
     """
-    Check if message content is a command (starts with / and first word has exactly one slash).
+    Check if message content is a command (starts with / and first word has
+    exactly one slash, or starts with ! followed by a shell command).
 
     Examples:
-        /shell, /log, /python - these are commands (returns True)
-        /path/to/file.md - this is a file path (returns False)
+        /shell, /log, /python, !ls, !git status - these are commands (returns True)
+        /path/to/file.md, !, !! - these are not commands (returns False)
 
     Args:
         content: Message content to check
@@ -12,7 +13,13 @@ def is_message_command(content: str) -> bool:
     Returns:
         True if content is a command, False otherwise
     """
-    if not content or not content.startswith("/"):
+    if not content:
+        return False
+
+    if content.startswith("!"):
+        return not content.startswith("!!") and bool(content[1:].strip())
+
+    if not content.startswith("/"):
         return False
 
     words = content.split()

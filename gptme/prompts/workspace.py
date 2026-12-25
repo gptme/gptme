@@ -1362,3 +1362,51 @@ def prompt_workspace(
             cmd_output := get_project_context_cmd_output(project.context_cmd, workspace)
         ):
             yield Message("system", "## Computed context\n\n" + cmd_output)
+
+
+def _dir_has_entries(path: Path) -> bool:
+    try:
+        return path.is_dir() and any(path.iterdir())
+    except OSError:
+        return False
+
+
+def format_other_agent_files_notice(workspace: Path) -> str | None:
+    """Summarize in one line which other-agent files in *workspace* gptme uses or skips."""
+    used: list[str] = [
+        filename for filename in AGENT_FILES if (workspace / filename).is_file()
+    ]
+
+    cursor_rules = workspace / ".cursor" / "rules"
+    try:
+        if cursor_rules.is_dir() and any(cursor_rules.glob("*.mdc")):
+            used.append(".cursor/rules")
+    except OSError:
+        pass
+
+    used.extend(
+        skills_rel
+        for skills_rel in (".claude/skills", ".agents/skills")
+        if _dir_has_entries(workspace / skills_rel)
+    )
+
+    skipped: list[str] = [
+        rel_file
+        for rel_file in (".mcp.json", ".cursor/mcp.json", ".codex/config.toml")
+        if (workspace / rel_file).is_file()
+    ]
+    skipped.extend(
+        rel_dir
+        for rel_dir in (".claude/agents", ".codex/rules", ".codex/skills")
+        if _dir_has_entries(workspace / rel_dir)
+    )
+
+    if not used and not skipped:
+        return None
+    if used and skipped:
+        return (
+            f"Agent files: using {', '.join(used)} (not loaded: {', '.join(skipped)})"
+        )
+    if used:
+        return f"Agent files: using {', '.join(used)}"
+    return f"Agent files: not loaded: {', '.join(skipped)}"
