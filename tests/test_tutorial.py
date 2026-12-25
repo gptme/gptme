@@ -1,6 +1,7 @@
 """Unit tests for the gptme-tutorial command validators."""
 
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -293,3 +294,20 @@ def test_main_does_not_count_skipped_task(
 
     assert result.exit_code == 0
     assert "0/1 task(s) done" in result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no /dev/tty on Windows")
+def test_main_without_terminal_explains_instead_of_crashing() -> None:
+    result = subprocess.run(
+        [sys.executable, "-c", "from gptme.cli.cmd_tutorial import main; main()"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        start_new_session=True,  # no controlling terminal, so /dev/tty fails
+    )
+    assert result.returncode == 1
+    assert "needs a terminal" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Tutorial complete!" not in result.stdout

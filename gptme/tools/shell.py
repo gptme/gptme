@@ -729,6 +729,8 @@ class ShellSession:
                 stderr=subprocess.PIPE,
                 bufsize=0,  # Unbuffered
                 universal_newlines=True,
+                # bash reads UTF-8; the locale default is cp1252 on Windows
+                encoding="utf-8",
                 cwd=self._cwd,  # Use explicit workspace dir (thread-safe)
                 env=sandbox_env,  # None → inherit; dict → sanitized env
                 **popen_kwargs,
