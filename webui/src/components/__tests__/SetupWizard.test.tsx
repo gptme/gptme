@@ -2605,4 +2605,64 @@ describe('SetupWizard', () => {
       jest.useRealTimers();
     }
   });
+
+  it('lets the user cancel subscription sign-in to unblock other provider actions', async () => {
+    mockConnect.mockImplementation(async () => {
+      isConnected$.set(true);
+    });
+    mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      const href = String(url);
+      const method = init?.method ?? 'GET';
+      if (href.endsWith('/api/v2/user/subscription-connect') && method === 'POST') {
+        return {
+          ok: true,
+          status: 202,
+          json: async () => ({ task_id: 'cancel-task', status: 'pending' }),
+        };
+      }
+      if (href.includes('/api/v2/user/subscription-connect/') && method === 'GET') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'pending' }),
+        };
+      }
+      if (href.endsWith('/api/v2/models')) {
+        return { ok: true, status: 200, json: async () => ({ models: [], recommended: [] }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ provider_configured: false }),
+      };
+    });
+
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }));
+    fireEvent.click(screen.getByRole('button', { name: /monitor local/i }));
+    fireEvent.click(screen.getByRole('button', { name: /connect/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('setup-wizard-provider')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-connect'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('setup-wizard-subscription-cancel')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /i configured a provider/i })).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('setup-wizard-subscription-cancel')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /i configured a provider/i })).not.toBeDisabled();
+  });
 });

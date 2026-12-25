@@ -715,6 +715,13 @@ export function SetupWizard() {
     setSubscriptionError(message);
   };
 
+  const cancelSubscriptionConnect = () => {
+    stopSubscriptionPoll();
+    setSubscriptionConnecting(false);
+    setSubscriptionTaskId(null);
+    setSubscriptionOauthUrl(null);
+  };
+
   const handleSubscriptionConnect = async () => {
     setSubscriptionConnecting(true);
     setSubscriptionError(null);
@@ -1457,24 +1464,35 @@ export function SetupWizard() {
                       {subscriptionError}
                     </div>
                   )}
-                  <Button
-                    onClick={() => void handleSubscriptionConnect()}
-                    disabled={providerBusy}
-                    className="gap-2"
-                    data-testid="setup-wizard-subscription-connect"
-                  >
-                    {subscriptionConnecting ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        Waiting for sign-in…
-                      </>
-                    ) : (
-                      <>
-                        Connect with subscription
-                        <ExternalLink className="h-4 w-4" />
-                      </>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      onClick={() => void handleSubscriptionConnect()}
+                      disabled={providerBusy}
+                      className="gap-2"
+                      data-testid="setup-wizard-subscription-connect"
+                    >
+                      {subscriptionConnecting ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Waiting for sign-in…
+                        </>
+                      ) : (
+                        <>
+                          Connect with subscription
+                          <ExternalLink className="h-4 w-4" />
+                        </>
+                      )}
+                    </Button>
+                    {subscriptionConnecting && (
+                      <Button
+                        variant="outline"
+                        onClick={cancelSubscriptionConnect}
+                        data-testid="setup-wizard-subscription-cancel"
+                      >
+                        Cancel
+                      </Button>
                     )}
-                  </Button>
+                  </div>
                 </div>
               </div>
             )}
