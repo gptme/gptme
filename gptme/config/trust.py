@@ -660,6 +660,11 @@ def disable_prompts() -> None:
     _prompts_disabled = True
 
 
+def can_prompt() -> bool:
+    """True when a person can answer on this process's terminal; never in the server."""
+    return _can_prompt(None)
+
+
 def _can_prompt(interactive: bool | None) -> bool:
     """True only when this process can actually ask the user."""
     if interactive is None:
