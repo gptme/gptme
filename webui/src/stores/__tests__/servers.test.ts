@@ -1,5 +1,10 @@
 import { describe, it, expect } from '@jest/globals';
-import { DEFAULT_SERVER_CONFIG, serverIdForUrl, type ServerRegistry } from '@/types/servers';
+import {
+  DEFAULT_SERVER_CONFIG,
+  serverIdForUrl,
+  type ServerConfig,
+  type ServerRegistry,
+} from '@/types/servers';
 import {
   deriveServerName,
   probeSameOriginServer,
@@ -789,5 +794,57 @@ describe('server ids', () => {
     const second = addServer(instance);
     expect(second.id).not.toBe(first.id);
     expect(serverRegistry$.get().servers.map((s) => s.id)).toEqual(['preset', first.id, second.id]);
+  });
+});
+
+describe('the desktop app’s own server (sidecarManaged)', () => {
+  const entry = (id: string, baseUrl: string, extra: Partial<ServerConfig> = {}): ServerConfig => ({
+    id,
+    name: id,
+    baseUrl,
+    authToken: null,
+    useAuthToken: false,
+    createdAt: 0,
+    lastUsedAt: 0,
+    ...extra,
+  });
+  let previous: ServerRegistry;
+  beforeEach(() => {
+    previous = serverRegistry$.peek();
+  });
+  afterEach(() => {
+    serverRegistry$.set(previous);
+  });
+  const setServers = (servers: ServerConfig[]) =>
+    serverRegistry$.set({ servers, activeServerId: servers[0].id, connectedServerIds: [] });
+  const get = (id: string) => serverRegistry$.peek().servers.find((s) => s.id === id)!;
+
+  it('moves onto a port the user saved a server on, and both stay editable', () => {
+    setServers([
+      entry('local', 'http://127.0.0.1:5703', { sidecarManaged: true }),
+      entry('mine', 'http://127.0.0.1:5712', { authToken: 'own', useAuthToken: true }),
+    ]);
+
+    updateServer('local', { baseUrl: 'http://127.0.0.1:5712', sidecarManaged: true });
+    expect(get('local').baseUrl).toBe('http://127.0.0.1:5712');
+
+    // The settings dialog always submits the URL, also for a rename or a new token.
+    updateServer('mine', { name: 'Renamed', baseUrl: 'http://127.0.0.1:5712', authToken: 'x' });
+    updateServer('local', { name: 'Local', baseUrl: 'http://127.0.0.1:5712' });
+    expect(get('mine')).toMatchObject({ name: 'Renamed', authToken: 'x' });
+    expect(get('local')).toMatchObject({ name: 'Local', sidecarManaged: true });
+  });
+
+  it('still refuses a duplicate URL between two of the user’s own servers', () => {
+    setServers([entry('a', 'http://127.0.0.1:5703'), entry('b', 'https://b.example')]);
+    expect(() => updateServer('b', { baseUrl: 'http://127.0.0.1:5703' })).toThrow('already exists');
+  });
+
+  it('stops following the app’s server once the URL is edited by hand', () => {
+    setServers([entry('local', 'http://127.0.0.1:5703', { sidecarManaged: true })]);
+    updateServer('local', { baseUrl: 'http://127.0.0.1:5703', name: 'Same URL' });
+    expect(get('local').sidecarManaged).toBe(true);
+    updateServer('local', { baseUrl: 'http://127.0.0.1:8080' });
+    expect(get('local').sidecarManaged).toBe(false);
   });
 });
