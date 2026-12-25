@@ -684,3 +684,30 @@ def test_no_conversations_is_said(tmp_path, user_config):
     result = _run(str(empty))
     assert result.exit_code == 0, result.output
     assert "No conversations found" in result.output
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires os.mkfifo")
+def test_fifo_conversation_config_is_unverified_not_hanging(tmp_path, user_config):
+    conv = tmp_path / "logs" / "a"
+    conv.mkdir(parents=True)
+    os.mkfifo(conv / "config.toml")
+
+    result = _run(str(tmp_path / "logs"))
+    assert result.exit_code == 1, result.output
+    assert "not a regular file" in result.output
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires os.mkfifo")
+def test_fifo_project_config_is_unverified_not_hanging(tmp_path, user_config):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    os.mkfifo(workspace / "gptme.toml")
+    _conv(
+        tmp_path / "logs",
+        "a",
+        f'[chat]\nworkspace = "{workspace.as_posix()}"\n' + INHERITED,
+    )
+
+    result = _run(str(tmp_path / "logs"))
+    assert result.exit_code == 1, result.output
+    assert "1 unverified" in result.output

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -174,10 +175,14 @@ def ensure_project_config_readable(workspace: Path) -> None:
         for name in ("gptme.toml", "gptme.local.toml"):
             path = directory / name
             try:
-                path.read_bytes()
+                st = os.stat(path)
             except (FileNotFoundError, NotADirectoryError):
                 if path.is_symlink():  # a broken link is an existing config
                     raise
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(f"not a regular file: {path}")
+            path.read_bytes()
             # Any other OSError (permissions, a directory, I/O) propagates.
 
 
@@ -282,8 +287,13 @@ def plan_file(
     layer and may raise ``OSError``/``ValueError``.
     """
     try:
-        if path.is_symlink():
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
             return FileReport(path, SKIPPED, reason="config.toml is a symlink")
+        if not stat.S_ISREG(st.st_mode):
+            return FileReport(
+                path, UNVERIFIED, reason="config.toml is not a regular file"
+            )
         if _is_user_config(path):
             return FileReport(
                 path, UNVERIFIED, reason="this is your user config, not a conversation"
@@ -385,7 +395,10 @@ def apply_file(report: FileReport) -> FileReport:
 def _replace_file(report: FileReport) -> FileReport:
     """Compare-and-replace; the caller holds the lock and handles ``OSError``."""
     path = report.path
-    if path.is_symlink() or path.read_bytes() != report._original:
+    if (
+        not stat.S_ISREG(os.lstat(path).st_mode)
+        or path.read_bytes() != report._original
+    ):
         report.status = CHANGED
         report.reason = "file changed since it was read; not written"
         return report
@@ -412,7 +425,10 @@ def _replace_file(report: FileReport) -> FileReport:
             os.fsync(handle.fileno())
         os.chmod(tmp_name, mode)
         # Narrow the race again right before the swap.
-        if path.read_bytes() != report._original:
+        if (
+            not stat.S_ISREG(os.lstat(path).st_mode)
+            or path.read_bytes() != report._original
+        ):
             report.status = CHANGED
             report.reason = "file changed since it was read; not written"
             return report
