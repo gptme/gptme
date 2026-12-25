@@ -70,7 +70,10 @@ export function equation_line_start(p, char, write) {
     return true;
   }
   if (state === -1) {
-    // Not a marker: the held characters are equation text.
+    // Not a marker: the held characters are equation text. Only the first
+    // line after the opener can end it, so a later `+ b` line of a closed
+    // equation stays math. A blank line says nothing and keeps the check.
+    if (held[1] !== '\n') p.eq_literal = '';
     p.text += p.pending;
     p.pending = char;
     return true;

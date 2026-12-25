@@ -788,6 +788,25 @@ describe('an unclosed equation before a block marker', () => {
       expect(div.textContent?.endsWith('next')).toBe(true);
     });
 
+    it(`keeps a later line that looks like a list item inside a closed equation (${how})`, () => {
+      const div = parse('so $$\nE = a\n+ b\n- c\n$$\n\nnext', streaming);
+      expect(div.querySelector('equation-block')?.textContent).toBe('\nE = a\n+ b\n- c\n');
+      expect(div.querySelector('li')).toBeNull();
+      expect(div.textContent?.endsWith('next')).toBe(true);
+    });
+
+    it(`still ends after a blank line before the next list item (${how})`, () => {
+      const div = parse('- a $$\n\n- b', streaming);
+      expect(div.querySelector('equation-block')).toBeNull();
+      expect(items(div)).toContain('b');
+    });
+
+    it(`ends at the next list item after a code span in the equation (${how})`, () => {
+      const div = parse('- pid: $$ (see `ps`)\n- ppid: 42', streaming);
+      expect(div.querySelector('equation-block')).toBeNull();
+      expect(items(div)).toHaveLength(2);
+    });
+
     it(`keeps a display equation that starts its own line (${how})`, () => {
       const div = parse('- $$\n- x\n$$\n', streaming);
       expect(div.querySelector('equation-block')?.textContent).toBe('\n- x\n');

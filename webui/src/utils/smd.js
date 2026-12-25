@@ -319,7 +319,9 @@ function end_token(p) {
  * @param   {string } [literal] For an equation: its opening delimiter
  * @returns {void   } */
 function add_token(p, token, literal) {
-  p.eq_literal = (p.line_has_text && literal) || '';
+  // A token opened inside an open equation (a code span) must not forget its opener.
+  if (literal !== undefined || (p.token !== EQUATION_BLOCK && p.token !== EQUATION_INLINE))
+    p.eq_literal = (p.line_has_text && literal) || '';
   /*
 	 If a list doesn't start with a list item
 	 it means that there was a newline after the list:
