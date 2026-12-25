@@ -425,7 +425,8 @@ describe('ApiProvider mobile auto-connect', () => {
         expect(mockUpdateServer).not.toHaveBeenCalled();
       });
 
-      it('leaves it alone when nothing answers on 5700', async () => {
+      it('marks it when what holds 5700 cannot be read from here (not a gptme server)', async () => {
+        // An unrelated program does not answer the preflight, so `fetch` rejects.
         const fetchMock = jest.fn().mockRejectedValue(new TypeError('fetch failed'));
         (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
         unmarkedLocal();
@@ -433,9 +434,9 @@ describe('ApiProvider mobile auto-connect', () => {
 
         renderProvider();
 
-        await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(mockUpdateServer).not.toHaveBeenCalled();
+        await waitFor(() => {
+          expect(mockUpdateServer).toHaveBeenCalledWith('server-1', { sidecarManaged: true });
+        });
       });
 
       it('sends the token only to the URL the entry was saved with', async () => {
@@ -525,6 +526,10 @@ describe('ApiProvider mobile auto-connect', () => {
           authToken: 'cd'.repeat(32),
         },
       ]);
+      // Their own server accepts it.
+      (globalThis as unknown as { fetch: unknown }).fetch = jest
+        .fn()
+        .mockResolvedValue({ status: 200 });
       sidecarOn(5712);
 
       renderProvider();
@@ -544,6 +549,10 @@ describe('ApiProvider mobile auto-connect', () => {
           authToken: 'users-own_token-base64',
         },
       ]);
+      // Their own server accepts it.
+      (globalThis as unknown as { fetch: unknown }).fetch = jest
+        .fn()
+        .mockResolvedValue({ status: 200 });
       sidecarOn(5712);
 
       renderProvider();
@@ -619,6 +628,44 @@ describe('ApiProvider mobile auto-connect', () => {
       await act(async () => {
         await connectFromProbe(
           { baseUrl: 'http://127.0.0.1:5703', authToken: 'previous-launch-token' },
+          'server-1'
+        ).catch(() => undefined);
+      });
+
+      expect(mockGetClientForServerConfig).toHaveBeenCalledWith(
+        'server-1',
+        expect.objectContaining({ baseUrl: 'http://127.0.0.1:5712', authToken: 'sidecar-token' })
+      );
+    });
+
+    it('switching to an unmarked, tokenless Local connects to this launch’s sidecar', async () => {
+      // The preset was never selected since the app moved off 5700, so no sync
+      // has marked it; `switchServer` passes its stored URL and no token back in.
+      withServers(
+        [
+          { id: 'server-1', name: 'Local', baseUrl: 'http://127.0.0.1:5700', authToken: null },
+          { id: 'server-2', name: 'Remote', baseUrl: 'https://gptme.example', authToken: 'r' },
+        ],
+        'server-2'
+      );
+      sidecarOn(5712);
+      mockUpdateServer.mockImplementation(() => undefined);
+      let connectFromProbe!: ReturnType<typeof useApi>['connect'];
+      function ConnectProbe() {
+        connectFromProbe = useApi().connect;
+        return null;
+      }
+      render(
+        <ApiProvider queryClient={new QueryClient()}>
+          <ConnectProbe />
+        </ApiProvider>
+      );
+      await waitFor(() => expect(mockUseTauriServerStatus).toHaveBeenCalled());
+      mockGetClientForServerConfig.mockClear();
+
+      await act(async () => {
+        await connectFromProbe(
+          { baseUrl: 'http://127.0.0.1:5700', authToken: null },
           'server-1'
         ).catch(() => undefined);
       });

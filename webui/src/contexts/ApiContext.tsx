@@ -259,18 +259,21 @@ export function ApiProvider({
         : activeServerRef.current;
       let client: IApiClient;
       if (activeServer) {
+        const sidecarManaged = Boolean(activeServer.sidecarManaged);
+        const ownCredential = hasOwnCredential(activeServer, tauriServerStatus?.port);
         // `switchServer` passes the entry's stored URL and token back in. For the
         // app's own server both may date from an earlier launch (another port, an
         // old token), so they are not the caller's choice and must not win over
-        // the running sidecar.
+        // the running sidecar. That holds for a marked entry and for an unmarked
+        // default-port one without a credential of the user's own (the preset, or
+        // an earlier build's entry), which the registry sync only reaches while
+        // it is selected.
         const passedStoredSidecarValues =
-          Boolean(activeServer.sidecarManaged) &&
+          (sidecarManaged || (isDefaultLoopbackTarget(activeServer.baseUrl) && !ownCredential)) &&
           config?.baseUrl === activeServer.baseUrl &&
-          config?.authToken === activeServer.authToken;
+          (config?.authToken ?? null) === (activeServer.authToken ?? null);
         const callerBaseUrl = passedStoredSidecarValues ? undefined : config?.baseUrl;
         const callerAuthToken = passedStoredSidecarValues ? undefined : config?.authToken;
-        const sidecarManaged = Boolean(activeServer.sidecarManaged);
-        const ownCredential = hasOwnCredential(activeServer, tauriServerStatus?.port);
 
         const updates: Partial<ServerConfig> = {
           ...(config?.baseUrl !== undefined && { baseUrl: config.baseUrl }),
@@ -814,14 +817,14 @@ export function ApiProvider({
   // the app's token from a build that did not mark it, and the two look alike.
   // The app's token rotates every launch, so what holds 5700 now refuses it; the
   // user's own token is accepted by their server. Ask it once, and mark the
-  // entry only when the token is refused, so the app's server is followed.
+  // entry unless the token is accepted, so the app's server is followed.
   //
   // Only the selected entry is asked, at the URL the user saved: that is where
   // the app is about to send its token anyway, so the probe discloses nothing
   // new. An unselected entry is asked once the user selects it. A user's own
-  // token that a foreign server on 5700 refuses cannot be told from the app's
-  // old token; the entry is unreachable with it either way, so it follows the
-  // app's server.
+  // token that what holds 5700 refuses or cannot be asked cannot be told from
+  // the app's old token; the entry is unusable with it either way, so it
+  // follows the app's server.
   const probedUnmarkedRef = useRef(new Set<string>());
   useEffect(() => {
     if (!tauriServerStatus || tauriServerStatus.existing_server_detected) return;
@@ -835,6 +838,18 @@ export function ApiProvider({
     if (probedUnmarkedRef.current.has(key)) return;
     probedUnmarkedRef.current.add(key);
     const { id, authToken } = server;
+    // Re-read: the entry may have been edited while the request was out. A
+    // refusal only says something about the URL and token that were asked.
+    const markIfUnchanged = () => {
+      const current = serverRegistry$.get().servers.find((s) => s.id === id);
+      if (
+        current?.authToken === authToken &&
+        current.baseUrl.replace(/\/+$/, '') === probedUrl &&
+        !current.sidecarManaged
+      ) {
+        updateServer(id, { sidecarManaged: true });
+      }
+    };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3000);
     void fetch(`${probedUrl}/api/v2/conversations?limit=1`, {
@@ -843,20 +858,14 @@ export function ApiProvider({
     })
       .finally(() => clearTimeout(timer))
       .then((response) => {
-        if (response.status !== 401 && response.status !== 403) return;
-        // Re-read: the entry may have been edited while the request was out. A
-        // refusal only says something about the URL and token that were asked.
-        const current = serverRegistry$.get().servers.find((s) => s.id === id);
-        if (
-          current?.authToken === authToken &&
-          current.baseUrl.replace(/\/+$/, '') === probedUrl &&
-          !current.sidecarManaged
-        ) {
-          updateServer(id, { sidecarManaged: true });
-        }
+        if (response.status === 401 || response.status === 403) markIfUnchanged();
       })
       .catch(() => {
-        // Nothing answered (or too slowly): leave the entry as the user's own.
+        // Not readable from here: no answer, too slow, or a program that is not a
+        // gptme server and so refuses the preflight the webview sends first.
+        // The app cannot use what holds 5700 with this token either, so the
+        // entry follows the app's own server.
+        markIfUnchanged();
       });
   }, [activeServer, tauriServerStatus]);
 
