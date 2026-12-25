@@ -111,6 +111,14 @@ def test_helper_behind_a_helper_of_conftest_runs_all(repo: Path) -> None:
     assert "tests/conftest.py" in reasons[0]
 
 
+def test_package_of_a_module_conftest_loads_runs_all(repo: Path) -> None:
+    # `from gptme.pkg.a import X` runs gptme/pkg/__init__.py too (gptme/gptme#7086).
+    _write(repo, "tests/conftest.py", "from gptme.pkg.a import X\n")
+    selected, reasons = cat.select(["gptme/pkg/__init__.py"], repo)
+    assert selected is None
+    assert reasons == ["gptme.pkg: loaded by tests/conftest.py, running all"]
+
+
 def test_module_at_the_top_of_conftest_runs_all_one_in_a_fixture_does_not(
     repo: Path,
 ) -> None:
