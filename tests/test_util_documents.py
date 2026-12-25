@@ -495,6 +495,42 @@ def test_convert_without_output_shows_the_document(tmp_path):
     assert "`output_path` is required" in show(tmp_path / "a.png").content
 
 
+def test_long_spreadsheet_is_shown_in_part_and_converted_whole(tmp_path):
+    from gptme.tools.convert import _execute_convert
+
+    rows = "".join(f"<row><c><v>{i}</v></c></row>" for i in range(30_000))
+    path = _one_sheet(tmp_path / "long.xlsx", rows)
+    msg = _execute_convert(None, None, {"input_path": str(path)})
+    assert "pass an `output_path` ending in `.txt`" in msg.content
+    out = tmp_path / "long.txt"
+    kwargs = {"input_path": str(path), "output_path": str(out)}
+    msg = _execute_convert(None, None, kwargs)
+    assert "| 29999 |" in out.read_text(), msg.content
+
+
+def test_saved_copy_is_shown_under_the_name_of_the_file(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from gptme.logmanager import LogManager
+    from gptme.message import Message
+    from gptme.util.file_storage import store_file
+
+    good, scan = _docx(tmp_path / "letter.docx"), _scan(tmp_path / "scan.pdf")
+    bad = tmp_path / "bad.docx"
+    bad.write_bytes(b"x")
+    files = [good, scan, bad]
+    hashes = {str(f): store_file(tmp_path, f)[0] for f in files}
+    monkeypatch.setattr(
+        LogManager, "get_current_log", lambda: SimpleNamespace(logdir=tmp_path)
+    )
+    msg = Message("user", "?", files=[*files], file_hashes=hashes)
+    text = embed_attached_file_content(msg).content
+    assert "Text extracted from letter.docx" in text
+    assert "scan.pdf has 2 pages" in text
+    assert "Cannot read bad.docx: bad.docx is not a valid DOCX" in text
+    assert not [h for h in hashes.values() if h in text]
+
+
 def test_document_is_extracted_once_until_it_changes(tmp_path):
     path = _docx(tmp_path / "letter.docx")
     first = document_to_text(path)

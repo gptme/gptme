@@ -260,7 +260,7 @@ def _read_text_capped(f: Path) -> str:
 
 
 def _read_stored_content_capped(
-    logdir: Path, file_hash: str, suffix: str
+    logdir: Path, file_hash: str, suffix: str, name: str
 ) -> str | None:
     """Like ``read_stored_content``, but reads at most the content cap."""
     from .file_storage import get_stored_path
@@ -272,7 +272,7 @@ def _read_stored_content_capped(
 
     if suffix.lower() in DOCUMENT_SUFFIXES:
         # The snapshot taken when the message was written, not the live file.
-        return _document_text(stored_path, stored_path.name)
+        return _document_text(stored_path, name)
     try:
         return _read_text_capped(stored_path)
     except (UnicodeDecodeError, OSError):
@@ -386,10 +386,12 @@ def _document_text(path: Path, name: str) -> str:
     try:
         doc = document_to_text(path)
     except DocumentError as e:
-        return f"Cannot read {name}: {e}"
+        # A saved copy is named after its hash, which means nothing to the user.
+        return f"Cannot read {name}: {str(e).replace(path.name, name)}"
     header = f"Text extracted from {name} ({doc.summary}"
     header += ", truncated)" if doc.truncated else ")"
-    return header + "\n\n" + _check_content_size(doc.text, str(path))
+    text = doc.text.replace(path.name, name) if doc.scanned else doc.text
+    return header + "\n\n" + _check_content_size(text, name)
 
 
 def textfile_as_codeblock(
@@ -476,7 +478,7 @@ def embed_attached_file_content(
             )
             if file_hash:
                 stored_content = _read_stored_content_capped(
-                    logdir, file_hash, f.suffix
+                    logdir, file_hash, f.suffix, f.name
                 )
                 from .file_storage import get_stored_path  # fmt: skip
 

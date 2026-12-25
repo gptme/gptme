@@ -907,7 +907,7 @@ def _docx_expanded_size_error(src: Path) -> str | None:
 
 
 class DocumentToTextConverter(Converter):
-    """DOCX → plain text or markdown; ODT and DOC → text via LibreOffice."""
+    """Word, Excel, PowerPoint and OpenDocument → text; DOC via LibreOffice."""
 
     name = "document-to-text"
     supported = [
@@ -922,11 +922,12 @@ class DocumentToTextConverter(Converter):
 
     def can_handle(self, src_mime: str, dest_ext: str) -> bool:
         doc_mimes = (
-            "application/vnd.openxmlformats-officedocument.wordprocessingml",
+            "application/vnd.openxmlformats-officedocument.",
+            "application/vnd.ms-excel.sheet.macroenabled",
             "application/msword",
-            "application/vnd.oasis.opendocument.text",
+            "application/vnd.oasis.opendocument.",
         )
-        return any(src_mime.startswith(m) for m in doc_mimes) and dest_ext.lstrip(
+        return src_mime.lower().startswith(doc_mimes) and dest_ext.lstrip(
             "."
         ).lower() in ("txt", "md")
 
@@ -942,15 +943,23 @@ class DocumentToTextConverter(Converter):
 
         if error := _source_error(src):
             return ConversionResult(False, None, self.name, error=error)
-        if error := _docx_expanded_size_error(src):
-            return ConversionResult(False, None, self.name, error=error)
         avail = get_availability()
         warnings: list[str] = []
+        suffix = src.suffix.lower()
+        # LibreOffice keeps more of a text document than our reader does.
+        built_in = is_document(src) and not (suffix == ".odt" and avail.libreoffice)
+        if (suffix == ".docx" or not built_in) and (
+            error := _docx_expanded_size_error(src)
+        ):
+            return ConversionResult(False, None, self.name, error=error)
 
-        is_docx = src.suffix.lower() == ".docx"
-        if is_docx:
+        if built_in:
             try:
-                text = _docx_to_text(src, markdown=dest.suffix.lower() == ".md")
+                text = (
+                    _docx_to_text(src, markdown=dest.suffix.lower() == ".md")
+                    if suffix == ".docx"
+                    else document_to_text(src).text
+                )
             except (DocumentError, OSError) as e:
                 warnings.append(str(e))
             else:
@@ -1024,7 +1033,7 @@ class DocumentToTextConverter(Converter):
             output_path=None,
             converter_used=self.name,
             error=warnings.pop()
-            if is_docx
+            if built_in
             else f"Converting {src.suffix!r} files requires LibreOffice (not installed)",
             warnings=warnings,
         )
@@ -1238,7 +1247,10 @@ def _show_document(src: Path) -> Message:
     if is_scanned_pdf(src):
         # Attached, its pages reach a model that can see as pictures.
         return Message("system", document_to_text(src).text.strip(), files=[src])
-    return Message("system", document_as_codeblock(src))
+    text = document_as_codeblock(src)
+    if "[Content truncated from " in text[-200:]:
+        text += "\n\nFor the rest, pass an `output_path` ending in `.txt` and read that file."
+    return Message("system", text)
 
 
 def _execute_convert(
