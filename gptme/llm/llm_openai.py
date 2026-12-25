@@ -3541,6 +3541,12 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
                 entry_error = e
         if entry_error and not models:
             raise entry_error
+        if entry_error:
+            skipped = len(raw_models) - len(models)
+            logger.warning(
+                f"Skipped {skipped} unreadable {provider} model(s); "
+                f"the rest are listed. Last error: {entry_error}"
+            )
         return models
     except Exception as e:
         # Also a catalog entry we cannot read: fetching it again will not help.

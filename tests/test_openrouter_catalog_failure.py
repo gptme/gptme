@@ -90,15 +90,20 @@ def test_repeated_failure_keeps_its_http_status(network) -> None:
         None,
     ],
 )
-def test_one_unreadable_entry_does_not_hide_the_others(network, bad) -> None:
+def test_one_unreadable_entry_does_not_hide_the_others(
+    network, bad, caplog: pytest.LogCaptureFixture
+) -> None:
     good = {"pricing": {"prompt": "0.000001"}, "context_length": None}
     network.down = False
     network.body = json.dumps(
         {"data": [{"id": "a/first", **good}, bad, {"id": "a/last", **good}]}
     ).encode()
-    models = _list()
+    with caplog.at_level("WARNING", logger=llm_openai.logger.name):
+        models = _list()
     assert [m.model for m in models] == ["a/first", "a/last"]
     assert [m.context for m in models] == [128_000, 128_000]
+    # The dropped model must not vanish silently at the default log level.
+    assert "Skipped 1 unreadable" in caplog.text
 
 
 def test_retried_after_a_while(network, monkeypatch: pytest.MonkeyPatch) -> None:
