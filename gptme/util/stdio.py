@@ -6,7 +6,7 @@ import codecs
 import io
 import os
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import IO, TYPE_CHECKING, TextIO
 
 if TYPE_CHECKING:
@@ -115,7 +115,17 @@ def reserve_json_stdout(until_exit: bool = True) -> Iterator[None]:
             yield
         finally:
             try:
-                stdout.flush()  # still to stderr
+                try:
+                    stdout.flush()  # still to stderr
+                except OSError:
+                    # stderr is gone. What is still buffered was meant for it:
+                    # drop it, or the restored fd 1 would carry it to stdout.
+                    devnull = os.open(os.devnull, os.O_WRONLY)
+                    os.dup2(devnull, 1)
+                    os.close(devnull)
+                    with suppress(OSError):
+                        stdout.flush()
+                    raise
             finally:
                 try:
                     _json_stdout.close()  # flushes, but leaves the fd open

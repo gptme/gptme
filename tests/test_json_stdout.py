@@ -226,4 +226,4 @@ print("host", flush=True)
 """,
         tmp_path,
     )
-    assert result.stdout.endswith("host\n")
+    assert result.stdout == "host\n"
