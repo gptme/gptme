@@ -250,6 +250,54 @@ def get_trusted_origins(app: flask.Flask) -> set[str]:
     return set(app.config.get("COOKIE_TRUSTED_ORIGINS", ()))
 
 
+def _is_trusted_origin(source: str | None) -> bool:
+    """Whether *source* is the server's own origin or a configured one."""
+    origin = _normalize_origin(source)
+    return origin is not None and (
+        origin == _request_origin() or origin in get_trusted_origins(flask.current_app)
+    )
+
+
+def validate_websocket_origin():
+    """Reject a browser WebSocket handshake from another origin.
+
+    The handshake is a ``GET``, so :func:`validate_cookie_origin` skips it, and
+    browsers apply no CORS to WebSockets: without this check any same-site page
+    could open one with the user's auth cookie. Call it from every WebSocket
+    view that has no per-connection credential of its own.
+
+    It also applies when auth is disabled, where the server cannot see whether a
+    proxy authenticated the request with a cookie. Browsers always send
+    ``Origin`` on a handshake, so a request without one is a non-browser client.
+    A ``Bearer`` header is exempt because browsers cannot attach one.
+    ``Origin: null`` (any sandboxed document) is rejected.
+
+    Returns:
+        A 403 response, or ``None`` to let the handshake proceed.
+    """
+    if request.headers.get("Authorization", "").lower().startswith("bearer"):
+        return None
+    source = request.headers.get("Origin")
+    if source is None or _is_trusted_origin(source):
+        return None
+
+    logger.warning(
+        "Rejected WebSocket handshake for %s from origin %r", request.path, source
+    )
+    return (
+        jsonify(
+            {
+                "error": (
+                    "Cross-origin WebSocket rejected: connect from the server's "
+                    "own origin, or trust the origin with: "
+                    "gptme-server serve --cors-origin <origin>"
+                )
+            }
+        ),
+        403,
+    )
+
+
 def validate_cookie_origin():
     """Flask ``before_request`` hook blocking cross-origin cookie-auth writes.
 
@@ -280,10 +328,7 @@ def validate_cookie_origin():
         return None
 
     source = origin_header if origin_header is not None else referer_header
-    origin = _normalize_origin(source)
-    if origin is not None and (
-        origin == _request_origin() or origin in get_trusted_origins(flask.current_app)
-    ):
+    if _is_trusted_origin(source):
         return None
 
     logger.warning(

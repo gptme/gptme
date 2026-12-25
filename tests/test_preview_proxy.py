@@ -7,6 +7,7 @@ Covers:
 - ``_check_port`` boundary conditions.
 """
 
+import contextlib
 import socket
 import threading
 from contextlib import contextmanager
@@ -714,3 +715,212 @@ class TestHeaderHelpers:
         )
         assert ("X-Custom", "keep") in forwarded
         assert ("Content-Type", "text/html") in forwarded
+
+
+# ---------------------------------------------------------------------------
+# WebSocket handshakes through a real Werkzeug server
+# ---------------------------------------------------------------------------
+
+
+_WS_TOKEN = "preview-ws-token"
+
+
+@contextmanager
+def _upgrade_echo_server(response: bytes | None = None):
+    """Accept connections, answer with *response* (a plain 101), then echo bytes.
+
+    Yields ``(port, requests)`` where *requests* collects the raw handshakes.
+    """
+    listener = socket.create_server(("127.0.0.1", 0))
+    requests: list[bytes] = []
+
+    def _serve():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(5)
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    head += chunk
+                requests.append(head)
+                conn.sendall(
+                    response
+                    or b"HTTP/1.1 101 Switching Protocols\r\n"
+                    b"Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+                )
+                if data := conn.recv(4096):
+                    conn.sendall(b"echo:" + data)
+
+    threading.Thread(target=_serve, daemon=True).start()
+    try:
+        yield listener.getsockname()[1], requests
+    finally:
+        listener.close()
+
+
+@pytest.fixture(params=["auth", "no-auth"])
+def preview_ws(request, monkeypatch):
+    """Handshake with a served app; returns ``(status, echoed, upstream_requests)``."""
+    from werkzeug.serving import make_server
+
+    from gptme.server import auth
+    from gptme.server.app import create_app
+
+    monkeypatch.setattr(auth, "_server_token", _WS_TOKEN)
+    monkeypatch.setattr(auth, "_auth_enabled", True)
+    if request.param == "no-auth":
+        monkeypatch.setenv("GPTME_DISABLE_AUTH", "true")
+    else:
+        monkeypatch.delenv("GPTME_DISABLE_AUTH", raising=False)
+    app = create_app(cors_origin="http://trusted.example")
+    monkeypatch.setattr(auth, "_auth_enabled", request.param == "auth")
+
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def _connect(origin: str | None, *, path: str = "hmr", bearer: bool = False):
+        own = f"http://127.0.0.1:{server.server_port}"
+        with _upgrade_echo_server() as (port, requests):
+            lines = [
+                f"GET /preview/{port}/{path} HTTP/1.1",
+                f"Host: 127.0.0.1:{server.server_port}",
+                "Connection: keep-alive, Upgrade",
+                "Upgrade: websocket",
+                "Sec-WebSocket-Version: 13",
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+                f"Authorization: Bearer {_WS_TOKEN}"
+                if bearer
+                else f"Cookie: gptme_auth={_WS_TOKEN}",
+            ]
+            if origin is not None:
+                lines.append(f"Origin: {own if origin == 'own' else origin}")
+            with socket.create_connection(
+                ("127.0.0.1", server.server_port), timeout=5
+            ) as sock:
+                sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    head += chunk
+                status = int(head.split(b" ", 2)[1])
+                echoed = b""
+                if status == 101:
+                    sock.sendall(b"ping")
+                    echoed = sock.recv(4096)
+            return status, echoed, list(requests)
+
+    try:
+        yield _connect
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("path", ["", "hmr"])
+@pytest.mark.parametrize("origin", ["own", "http://trusted.example", None])
+def test_websocket_from_allowed_origin_reaches_the_target(preview_ws, origin, path):
+    status, echoed, requests = preview_ws(origin, path=path)
+
+    assert (status, echoed) == (101, b"echo:ping")
+    assert requests[0].startswith(f"GET /{path} HTTP/1.1".encode())
+    assert _WS_TOKEN.encode() not in requests[0]
+
+
+@pytest.mark.parametrize(
+    "origin", ["http://127.0.0.1:8888", "https://evil.example", "null", ""]
+)
+def test_websocket_from_other_origin_is_rejected(preview_ws, origin):
+    status, _, requests = preview_ws(origin)
+
+    assert status == 403
+    assert requests == []
+
+
+def test_websocket_with_bearer_header_skips_the_origin_check(preview_ws):
+    status, echoed, _ = preview_ws("https://client.example", bearer=True)
+
+    assert (status, echoed) == (101, b"echo:ping")
+
+
+def _read_handshake(raw: bytes, *, chunk: int = 7) -> bytes | None:
+    """Feed *raw* to the handshake reader in small pieces, then close."""
+    from gptme.server.preview_proxy_api import _read_handshake_response
+
+    ours, theirs = socket.socketpair()
+
+    def feed() -> None:
+        # In a thread: a large input would fill the socket buffer before we read.
+        # The reader may hang up early, which ends the feed.
+        with contextlib.suppress(OSError):
+            for i in range(0, len(raw), chunk):
+                theirs.sendall(raw[i : i + chunk])
+            theirs.shutdown(socket.SHUT_WR)
+
+    with ours, theirs:
+        threading.Thread(target=feed, daemon=True).start()
+        result = _read_handshake_response(ours)
+        rest = b""
+        while result is not None and (data := ours.recv(4096)):
+            rest += data
+        return None if result is None else result + rest
+
+
+@pytest.mark.parametrize("eol", [b"\r\n", b"\n"])
+@pytest.mark.parametrize(
+    "header",
+    [
+        b"Set-Cookie: gptme_auth=x; Path=/preview/",
+        b"SET-COOKIE : gptme_auth=x",
+        b"Set-Cookie: a=b;<eol> Path=/preview/",
+        b"Clear-Site-Data: *",
+        b"Content-Security-Policy: sandbox",
+    ],
+)
+def test_handshake_response_drops_origin_wide_headers(header, eol):
+    frame = b"\x81\x04Set-"
+    raw = eol.join(
+        [b"HTTP/1.1 101 OK", b"Upgrade: websocket", header, b"X-App: 1", b"", b""]
+    ).replace(b"<eol>", eol)
+
+    assert _read_handshake(raw + frame) == (
+        b"HTTP/1.1 101 OK\r\nUpgrade: websocket\r\nX-App: 1\r\n\r\n" + frame
+    )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 101 OK\r\nSet-Cookie: a=b\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nSet-Cookie: a=b\r\n\r\n",
+        b"HTTP/1.1 101 OK\r\nUpgrade: websocket\r\n",
+        b"not http\r\n\r\n",
+        b"",
+    ],
+)
+def test_other_handshake_responses_are_refused(raw):
+    assert _read_handshake(raw) is None
+
+
+def test_endless_handshake_response_is_refused():
+    assert (
+        _read_handshake(b"HTTP/1.1 101 OK\r\nX: " + b"a" * 100_000, chunk=4096) is None
+    )
+
+
+def test_refused_websocket_gets_a_502(preview_ws, monkeypatch):
+    refusal = b"HTTP/1.1 403 Forbidden\r\nSet-Cookie: a=b\r\nContent-Length: 0\r\n\r\n"
+    original = _upgrade_echo_server
+    monkeypatch.setitem(globals(), "_upgrade_echo_server", lambda: original(refusal))
+
+    status, _, requests = preview_ws("own")
+
+    assert status == 502
+    assert len(requests) == 1

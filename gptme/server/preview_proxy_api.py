@@ -46,6 +46,9 @@ Security
 - A small set of well-known ports are explicitly blocked (e.g. gptme-server
   itself on 5700, raw x11vnc on 5900).
 - ``require_auth`` applied to every route.
+- Browser WebSocket handshakes must come from the server's own origin or a
+  ``--cors-origin``. Preview documents are sandboxed and so send
+  ``Origin: null``, which is refused: any site can produce it.
 - HTML-like responses get ``Content-Security-Policy: sandbox`` *without*
   ``allow-same-origin``, so preview documents run in an opaque origin and
   cannot inherit API privileges. Upstream CSP is stripped so a malicious
@@ -81,6 +84,7 @@ import re
 import select
 import socket
 import threading
+import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlencode
 
@@ -90,7 +94,7 @@ import requests as req_lib
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-from .auth import require_auth
+from .auth import require_auth, validate_websocket_origin
 
 logger = logging.getLogger(__name__)
 
@@ -546,6 +550,49 @@ def _build_upstream_request_line(
     return raw.encode("latin-1")
 
 
+# Upper bound on a target's handshake response, and how long to wait for it.
+_MAX_HANDSHAKE_BYTES = 65536
+_HANDSHAKE_TIMEOUT = 30.0
+
+
+def _read_handshake_response(target_sock: socket.socket) -> bytes | None:
+    """Read the target's ``101`` response, without its origin-wide headers.
+
+    Browsers store cookies and policies from a handshake response too, so it
+    loses the same credential and isolation headers as an HTTP response. Bytes
+    received after the header block (early WebSocket frames) are kept unchanged.
+
+    Returns ``None`` for anything but a well-formed ``101``. That includes interim
+    ``1xx`` responses, which would let a second, unfiltered block through.
+    """
+    deadline = time.monotonic() + _HANDSHAKE_TIMEOUT
+    data = b""
+    # A bare LF also ends a header line for browsers.
+    while not (end := re.search(rb"\r?\n\r?\n", data)):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or len(data) >= _MAX_HANDSHAKE_BYTES:
+            return None
+        target_sock.settimeout(remaining)
+        chunk = target_sock.recv(4096)
+        if not chunk:
+            return None
+        data += chunk
+
+    status, *lines = re.split(rb"\r\n|\n|\r", data[: end.start()])
+    if not re.match(rb"HTTP/1\.[01] 101(?: |$)", status):
+        return None
+    kept = [status]
+    dropping = False
+    for line in lines:
+        # A line starting with whitespace continues the previous header.
+        if not line.startswith((b" ", b"\t")):
+            name = line.split(b":", 1)[0].strip().lower().decode("latin-1")
+            dropping = name in _CREDENTIAL_RESPONSE_STRIP | _ISOLATION_STRIP
+        if not dropping:
+            kept.append(line)
+    return b"\r\n".join(kept) + b"\r\n\r\n" + data[end.end() :]
+
+
 def _pump_bidirectional(client_sock: socket.socket, target_sock: socket.socket) -> None:
     """Forward bytes between *client_sock* and *target_sock* until both close.
 
@@ -600,7 +647,8 @@ def _websocket_tunnel(
     request, then pumps bytes bidirectionally until both sides close.
 
     Returns a 501 response when the WSGI transport does not expose a raw socket.
-    Returns a 502 response when the target port is unreachable.
+    Returns a 502 response when the target port is unreachable or does not
+    answer the upgrade with ``101``.
     """
     client_sock = _get_raw_client_socket(environ)
     if client_sock is None:
@@ -628,9 +676,21 @@ def _websocket_tunnel(
         logger.warning("preview_proxy: cannot connect to 127.0.0.1:%d — %s", port, exc)
         return _json_error(f"target unreachable: {exc}", 502)
 
-    target_sock.sendall(raw_request)
-    _pump_bidirectional(client_sock, target_sock)
-    target_sock.close()
+    with target_sock:
+        try:
+            target_sock.sendall(raw_request)
+            handshake = _read_handshake_response(target_sock)
+        except OSError as exc:
+            logger.warning("preview_proxy: WS handshake with port %d — %s", port, exc)
+            handshake = None
+        if handshake is None:
+            return _json_error("target did not accept the WebSocket", 502)
+        target_sock.settimeout(5)
+        try:
+            client_sock.sendall(handshake)
+        except OSError:
+            return flask.Response(status=101)  # the client is gone
+        _pump_bidirectional(client_sock, target_sock)
 
     # The socket is already closed; the WSGI layer must not write any body.
     # Returning a minimal 101 response satisfies Flask's response contract even
@@ -710,14 +770,29 @@ _PROXY_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
     "/preview/<int:port>/<path:subpath>",
     methods=_PROXY_METHODS,
 )
+# websocket=True: Werkzeug routes an Upgrade request as ws://, and the plain
+# HTTP rules above reject it with WebsocketMismatch (400) before the view runs.
+@preview_proxy_api.route(
+    "/preview/<int:port>/",
+    defaults={"subpath": ""},
+    methods=["GET"],
+    websocket=True,
+)
+@preview_proxy_api.route(
+    "/preview/<int:port>/<path:subpath>",
+    methods=["GET"],
+    websocket=True,
+)
 @require_auth
-def preview_proxy(port: int, subpath: str) -> flask.Response:
+def preview_proxy(port: int, subpath: str) -> flask.typing.ResponseReturnValue:
     """Proxy HTTP/WebSocket to a loopback port (Traefik Option A path)."""
     err = _check_port(port)
     if err:
         return _json_error(err, 400)
 
     if _is_websocket_upgrade(flask.request):
+        if error := validate_websocket_origin():
+            return error
         return _websocket_tunnel(port, subpath, flask.request.environ)
 
     return _http_stream_proxy(port, subpath)

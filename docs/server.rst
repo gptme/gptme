@@ -525,6 +525,11 @@ header are allowed for non-browser clients. Requests with an
 browser request cannot set one; an empty or invalid bearer token is rejected
 rather than falling back to the cookie.
 
+WebSocket connections to ``/preview/{port}/`` follow a similar rule, because
+browsers apply no CORS to them: a handshake whose ``Origin`` is neither the
+server's own nor a named ``--cors-origin`` gets ``403``. This also applies when
+auth is disabled.
+
 **2. Clickjacking**
 
 The bundled UI is served with ``X-Frame-Options: SAMEORIGIN`` and
