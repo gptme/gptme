@@ -72,6 +72,17 @@ def viewed_path(logdir: Path) -> Path:
     return logdir / VIEWED_FILENAME
 
 
+def viewed_stamp(logdir: Path | None) -> tuple[int, int] | None:
+    """Cheap change marker for the viewed file: another TUI wrote it when this moves."""
+    if logdir is None:
+        return None
+    try:
+        st = viewed_path(logdir).stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
 def load_viewed(logdir: Path | None, *, strict_io: bool = False) -> set[WorkKey]:
     if logdir is None:
         return set()

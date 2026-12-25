@@ -134,6 +134,7 @@ from .work import (
     load_viewed,
     needs_attention,
     save_viewed,
+    viewed_stamp,
     work_key,
 )
 
@@ -3160,6 +3161,7 @@ class GptmeApp(App):
         # Opened transcripts belong to this TUI, not the model delivery queues.
         self._work_viewed: set[tuple[str, str, str, float, str]] = set()
         self._viewed_logdir: Path | None = None
+        self._viewed_stamp: tuple[int, int] | None = None
         self.tool_format: ToolFormat = tool_format
         self.workspace = workspace or manager.workspace
         self.auto_confirm = auto_confirm
@@ -4100,10 +4102,16 @@ class GptmeApp(App):
 
     def _reload_viewed_if_needed(self) -> None:
         logdir = self.manager.logdir
+        stamp = viewed_stamp(logdir)
         if logdir == self._viewed_logdir:
-            return
+            if stamp == self._viewed_stamp:
+                return
+            # Another TUI on this conversation saved markers: keep ours too.
+            self._work_viewed |= load_viewed(logdir)
+        else:
+            self._work_viewed = load_viewed(logdir)
         self._viewed_logdir = logdir
-        self._work_viewed = load_viewed(logdir)
+        self._viewed_stamp = stamp
 
     def _mark_child_viewed(
         self,

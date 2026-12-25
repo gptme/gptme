@@ -603,6 +603,31 @@ async def test_mark_viewed_merges_markers_from_another_tui(
 
 @pytest.mark.slow
 @pytest.mark.asyncio
+async def test_indicator_picks_up_markers_saved_by_another_tui(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure opened in TUI A stops counting as attention in TUI B."""
+    manager = _manager(tmp_path)
+    child = replace(_child(tmp_path), status="failure", elapsed_s=14)
+    monkeypatch.setattr(
+        "gptme.tools.subagent.subagent_snapshots", lambda *a, **kw: [child]
+    )
+    monkeypatch.setattr("gptme.tools.watch.watch_snapshots", lambda *a, **kw: [])
+    app = GptmeApp(manager, workspace=tmp_path)
+    async with app.run_test():
+        await app._update_work_indicator()
+        assert "attention" in str(
+            app.screen_stack[0].query_one("#work-indicator", Static).render()
+        )
+        assert save_viewed(manager.logdir, {work_key(manager.logdir, None, child)})
+        await app._update_work_indicator()
+        assert "attention" not in str(
+            app.screen_stack[0].query_one("#work-indicator", Static).render()
+        )
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
 async def test_viewed_marker_survives_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
