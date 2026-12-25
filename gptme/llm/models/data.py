@@ -608,8 +608,21 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 0.36,
             "supports_reasoning": True,
         },
-        # Shut down on 2026-08-16 except for enterprise contracts:
-        # https://console.groq.com/docs/deprecations
+        "qwen/qwen3.8-27b": {
+            "context": 131_072,
+            "max_output": 16_384,
+            "price_input": 0.80,
+            "price_output": 4.00,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+        },
+        # The Llama models were shut down on 2026-08-16 except for enterprise
+        # contracts: https://console.groq.com/docs/deprecations
+        "llama-3.1-8b-instant": {
+            "context": 131_072,
+            "max_output": 131_072,
+            "deprecated": True,
+        },
         "llama-3.3-70b-versatile": {
             "context": 128_000,
             "max_output": 32_768,

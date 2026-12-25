@@ -248,10 +248,11 @@ inference. Current catalog: https://openrouter.ai/models?max_price=0
     export GROQ_API_KEY="your-key"
     gptme "hello" -m groq --system short -t shell,patch,save
 
-Groq's free plan allows `8,000 tokens a minute <https://console.groq.com/docs/rate-limits>`_.
-gptme's default instructions and tools use nearly all of that in the first message, so
-this command loads short instructions and three tools (about 1,500 tokens). For longer
-work, use a paid Groq plan or one of the providers above.
+Groq's free plan allows `8,000 tokens a minute and 100 requests a day
+<https://console.groq.com/docs/rate-limits>`_. gptme's default instructions and tools use
+nearly all of those tokens in the first message, so this command loads short instructions
+and three tools (about 1,500 tokens). Every step gptme takes is a request. For longer work,
+use a paid Groq plan or one of the providers above.
 
 .. tip::
 

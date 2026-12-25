@@ -229,7 +229,7 @@ behaviour silently:
 
 **How well populated is this?** Unevenly, and it is worth being explicit about:
 
-- ``default_tool_format`` is set to ``tool`` on 116 of the 143 models in the
+- ``default_tool_format`` is set to ``tool`` on 118 of the 145 models in the
   bundled registry. This is stamped **per provider**, not per model: every
   provider that talks the OpenAI-compatible function-calling API gets it
   (``openai``, ``openai-subscription``, ``gemini``, ``xai``, ``groq``,
@@ -243,14 +243,14 @@ behaviour silently:
   the same ``tool`` default applied at resolution time instead, including on
   dynamic-fetch fallbacks.
 
-- ``supports_parallel_tool_calls`` is set on 83 entries: Claude Haiku 5.5, the Claude Fable 5.x
+- ``supports_parallel_tool_calls`` is set on 84 entries: Claude Haiku 5.5, the Claude Fable 5.x
   and Opus/Sonnet 4.x/5.x families, the OpenRouter Claude Opus/Sonnet aliases,
   Kimi K3, the GPT-4.1/GPT-5/GPT-6
   families, verified Gemini models (and the OpenRouter Gemini 3.5 Flash alias;
   lite and experimental Gemini variants are excluded via
   ``PARALLEL_TOOL_CALL_EXCEPTIONS``), xAI Grok (excluding the older
   ``grok-2-vision-1212``; including ``grok-subscription``), Groq's
-  ``llama-3.3-70b-versatile``, DeepSeek chat/reasoner/Flash, and the
+  ``llama-3.3-70b-versatile`` and ``qwen/qwen3.8-27b``, DeepSeek chat/reasoner/Flash, and the
   OpenRouter DeepSeek V4 aliases including the new V4.1 Flash, and OpenCode Go's
   DeepSeek V4.1 Flash/V4 Pro. Deliberate
   omissions are meaningful: Claude Haiku 4.5
