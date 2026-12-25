@@ -112,9 +112,13 @@ describe('ApiClient silent event stream', () => {
     }
   );
 
-  it.each([true, false])(
-    'gives up a message sent while the stream was down once it is back (answered: %s)',
-    async (answered) => {
+  it.each([
+    [true, false],
+    [false, false],
+    [false, true],
+  ])(
+    'gives up a message sent while the stream was down once it is back (answered: %s, sent after the new stream was created: %s)',
+    async (answered, afterCreated) => {
       const originalFetch = global.fetch;
       let signal: AbortSignal | undefined;
       let answer: (response: unknown) => void = () => {};
@@ -131,10 +135,14 @@ describe('ApiClient silent event stream', () => {
         client.setConnected(true);
         MockEventSource.instances[0].onerror!();
         const settled = jest.fn();
-        client
-          .sendMessage('conv-1', { role: 'user', content: 'hi' })
-          .then(() => settled('done'), settled);
+        const send = () =>
+          client
+            .sendMessage('conv-1', { role: 'user', content: 'hi' })
+            .then(() => settled('done'), settled);
+        if (!afterCreated) send();
         await jest.advanceTimersByTimeAsync(2_000);
+        expect(MockEventSource.instances).toHaveLength(2);
+        if (afterCreated) send();
         const stream = MockEventSource.instances[1];
         stream.emit({ type: 'connected', session_id: 'session-1', event_cursor: 'session-1:3' });
         await jest.advanceTimersByTimeAsync(5_000);

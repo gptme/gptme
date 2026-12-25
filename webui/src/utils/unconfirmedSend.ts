@@ -12,6 +12,7 @@ export const isRejectedSend = (error: unknown) =>
 
 /** Whether the event stream has shown the prompt sent at `timestamp` as saved. */
 export const isKnownSaved = (conversationId: string, timestamp?: string) =>
+  timestamp !== undefined &&
   !!conversations$
     .get(conversationId)
     ?.data.log.peek()

@@ -152,7 +152,11 @@ export function showOnScreen(id: string, client: StreamClient): () => void {
   chats.set(id, chat);
   if (!chat.paused) holdSlot(id, client);
   scheduleCheck();
+  let released = false;
   return () => {
+    // Twice (e.g. React StrictMode unmounting again) must not count another pane away.
+    if (released) return;
+    released = true;
     chat.panes -= 1;
     if (chat.panes > 0) return;
     chat.idleChecks = 0;

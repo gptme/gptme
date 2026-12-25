@@ -38,6 +38,16 @@ describe('backgroundStreams', () => {
     jest.useRealTimers();
   });
 
+  it('counts a pane away once, however often it is released', async () => {
+    const first = show('a');
+    show('a'); // a second pane on the same chat, still on screen
+    first();
+    first();
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(closeEventStream).not.toHaveBeenCalled();
+    expect(connected('a')).toBe(true);
+  });
+
   it('closes the stream of an idle chat that left the screen', async () => {
     const hide = show('a');
     await jest.advanceTimersByTimeAsync(60_000);

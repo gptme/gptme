@@ -3189,19 +3189,48 @@ def _create_conversation(
     )
 
 
-# The `client_id`s of the last messages saved, so that one sent again because its
-# answer got lost or came late isn't saved twice. Oldest first.
-_saved_client_ids: dict[tuple[str, str], None] = {}
+# The `client_id`s of the last messages saved, with the time each was saved at, so
+# that one sent again because its answer got lost or came late isn't saved twice.
+# Oldest first. A message since deleted or cut away no longer counts as saved. A
+# command leaves no message in the log, so its id has no time and always counts.
+_saved_client_ids: dict[tuple[str, str, str], datetime | None] = {}
 _saved_client_ids_lock = threading.Lock()
 
 
-def _remember_client_id(conversation_id: str, client_id: str | None) -> None:
+def _remember_client_id(
+    conversation_id: str, client_id: str | None, branch: str, msg: Message | None
+) -> None:
     if client_id is None:
         return
     with _saved_client_ids_lock:
-        _saved_client_ids[conversation_id, client_id] = None
+        _saved_client_ids[conversation_id, branch, client_id] = (
+            msg.timestamp if msg else None
+        )
         if len(_saved_client_ids) > 1000:
             del _saved_client_ids[next(iter(_saved_client_ids))]
+
+
+def _client_id_still_saved(
+    logdir: Path, conversation_id: str, client_id: str, branch: str
+) -> bool:
+    """Whether the message sent with this id is still in the conversation."""
+    key = (conversation_id, branch, client_id)
+    with _saved_client_ids_lock:
+        if key not in _saved_client_ids:
+            return False
+        saved_at = _saved_client_ids[key]
+    if saved_at is None:
+        return True
+    try:
+        log = LogManager.load(logdir, branch=branch)
+    except Exception:
+        # Let the normal path report what is wrong with the conversation.
+        return False
+    if any(m.timestamp == saved_at for m in log.log.messages):
+        return True
+    with _saved_client_ids_lock:
+        _saved_client_ids.pop(key, None)
+    return False
 
 
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
@@ -3292,7 +3321,9 @@ def api_conversation_post(conversation_id: str):
                 404,
             )
 
-        if client_id and (conversation_id, client_id) in _saved_client_ids:
+        if client_id and _client_id_still_saved(
+            logdir, conversation_id, client_id, branch
+        ):
             return flask.jsonify({"status": "ok"})
 
         # Current-epoch tools only: the WebUI posts the next message before
@@ -3372,7 +3403,7 @@ def api_conversation_post(conversation_id: str):
 
             append_steer_prompts(logdir, _append_steered, branch=log.current_branch)
             msg = log.append(msg)
-            _remember_client_id(conversation_id, client_id)
+            _remember_client_id(conversation_id, client_id, branch, msg)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
@@ -3395,7 +3426,7 @@ def api_conversation_post(conversation_id: str):
     responses: list[Message] = []
     try:
         msg = log.append(msg)
-        _remember_client_id(conversation_id, client_id)
+        _remember_client_id(conversation_id, client_id, branch, None)
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:

@@ -1799,7 +1799,6 @@ export class ApiClient {
       console.log(`[ApiClient] Connecting to event stream without auth: ${url.toString()}`);
     }
 
-    const olderPosts = [...(this.unansweredPosts.get(conversationId) ?? [])];
     const eventSource = new EventSource(url.toString(), { withCredentials: true });
     this.eventSources.set(conversationId, eventSource);
 
@@ -1951,11 +1950,16 @@ export class ApiClient {
               sessionIdTimeout: undefined,
             });
             reconnectCount = 0; // Reset reconnect count after the server handshake succeeds
-            if (olderPosts.length > 0) {
-              setTimeout(
-                () => this.giveUpPosts(conversationId, olderPosts),
-                ANSWER_AFTER_RECONNECT_MS
-              );
+            {
+              // Everything sent before this greeting went out on the old connection,
+              // also what was sent after this stream was created but before it answered.
+              const olderPosts = [...(this.unansweredPosts.get(conversationId) ?? [])];
+              if (olderPosts.length > 0) {
+                setTimeout(
+                  () => this.giveUpPosts(conversationId, olderPosts),
+                  ANSWER_AFTER_RECONNECT_MS
+                );
+              }
             }
             {
               const dead = this.deadStreamRetries.get(conversationId);

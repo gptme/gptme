@@ -2,7 +2,7 @@ import { conversations$, initConversation, updateConversationData } from '@/stor
 import type { ConversationResponse } from '@/types/api';
 import type { Message } from '@/types/conversation';
 import { mergeReconnectSnapshot, SAVED_BUT_UNFINISHED } from '@/utils/api';
-import { adoptOwnPrompt } from '@/utils/unconfirmedSend';
+import { adoptOwnPrompt, isKnownSaved } from '@/utils/unconfirmedSend';
 
 const ID = 'own-prompt';
 const old: Message = { role: 'user', content: 'old', timestamp: '2026-12-24T10:00:00Z' };
@@ -76,5 +76,17 @@ describe('adoptOwnPrompt', () => {
     });
     expect(log).toHaveLength(2);
     expect(log[1]).toMatchObject({ _status: 'failed', _retry: { persistence: 'saved' } });
+  });
+});
+
+describe('isKnownSaved', () => {
+  it('knows no row without a timestamp as saved', () => {
+    const saved: Message = {
+      role: 'user',
+      content: 'yes',
+      _retry: { persistence: 'saved', options: {} },
+    };
+    load([old, saved]);
+    expect(isKnownSaved(ID, undefined)).toBe(false);
   });
 });

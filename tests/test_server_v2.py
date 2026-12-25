@@ -9037,6 +9037,30 @@ def test_v2_message_sent_again_is_saved_once(client: FlaskClient, content: str):
     assert post("b") == ["b"]  # the same words, but another message
 
 
+def test_v2_message_sent_again_after_it_was_deleted_is_saved_again(
+    client: FlaskClient,
+):
+    """Another window removed the message before the sender's Retry came."""
+    conv_id = create_conversation(client)["conversation_id"]
+
+    def count() -> int:
+        log = client.get(f"/api/v2/conversations/{conv_id}").get_json()["log"]
+        return len([m for m in log if m["content"] == "hello"])
+
+    body = {"role": "user", "content": "hello", "client_id": "lost-answer"}
+    assert client.post(f"/api/v2/conversations/{conv_id}", json=body).status_code == 200
+    log = client.get(f"/api/v2/conversations/{conv_id}").get_json()["log"]
+    index = max(i for i, m in enumerate(log) if m["content"] == "hello")
+    assert (
+        client.delete(f"/api/v2/conversations/{conv_id}/messages/{index}").status_code
+        == 200
+    )
+    assert count() == 0
+
+    assert client.post(f"/api/v2/conversations/{conv_id}", json=body).status_code == 200
+    assert count() == 1
+
+
 @pytest.mark.parametrize("content", ["hello", "/help"])
 @pytest.mark.parametrize(
     ("sent", "echoed"), [("abc-1", "abc-1"), (None, None), (7, None), ("x" * 101, None)]
