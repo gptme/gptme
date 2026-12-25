@@ -90,6 +90,7 @@ jobs:
             - 'scripts/Dockerfile.eval'
             - 'scripts/Dockerfile.eval.dockerignore'
             - '.dockerignore'
+            - 'scripts/check_npm_optional_deps.cjs'
             - 'scripts/stamp_dev_version.sh'
             - 'pyproject.toml'
             - 'uv.lock'

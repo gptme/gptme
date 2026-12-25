@@ -26,7 +26,9 @@ const libc =
 // matching this os/cpu and, when known, this libc. Lockfiles often omit `libc`;
 // then fall back to the package name so a -musl build is not expected on glibc.
 function wanted(name, meta) {
-  if (!meta.optional || (!meta.os && !meta.cpu)) return false;
+  // npm writes devOptional when a package is both optional and in the dev tree.
+  const optional = meta.optional || meta.devOptional;
+  if (!optional || (!meta.os && !meta.cpu)) return false;
   if (meta.os && !meta.os.includes(process.platform)) return false;
   if (meta.cpu && !meta.cpu.includes(process.arch)) return false;
   if (meta.libc) return meta.libc.includes(libc);
