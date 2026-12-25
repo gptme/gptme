@@ -1649,6 +1649,33 @@ describe('useConversation', () => {
     }
   );
 
+  it('keeps a message that waits for its turn when another one is retried', async () => {
+    conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+    sendMessageApi.mockRejectedValueOnce(new ApiClientError('Invalid request', 400));
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Rejected' });
+    });
+    const failed = conversations$.get('chat-placeholder')!.data.log.get().at(-1)!;
+    let release: () => void = () => {};
+    sendMessageApi.mockReturnValueOnce(new Promise<void>((resolve) => (release = resolve)));
+    await act(async () => {
+      const actions = [
+        result.current.sendMessage({ message: 'Slow' }),
+        result.current.sendMessage({ message: 'Waiting' }),
+        result.current.retryMessage(failed),
+      ];
+      release();
+      await Promise.all(actions);
+    });
+    expect(sendMessageApi.mock.calls.map(([, message]) => message.content)).toEqual([
+      'Rejected',
+      'Slow',
+      'Waiting',
+      'Rejected',
+    ]);
+  });
+
   it('resends a definitely rejected save with the original settings and files', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
     sendMessageApi.mockRejectedValueOnce(new ApiClientError('Invalid request', 400));

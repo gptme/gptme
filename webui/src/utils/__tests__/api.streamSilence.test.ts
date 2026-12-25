@@ -70,7 +70,7 @@ describe('ApiClient silent event stream', () => {
     expect(MockEventSource.instances[1].url).toContain('cursor=session-1%3A3');
   });
 
-  it.each(['sendMessage', 'step'] as const)(
+  it.each(['sendMessage', 'step', 'steerConversation'] as const)(
     'gives up a %s that hangs on the dead connection, but not a slow one',
     async (request) => {
       const originalFetch = global.fetch;
@@ -87,7 +87,9 @@ describe('ApiClient silent event stream', () => {
         const sending =
           request === 'step'
             ? client.step('conv-1')
-            : client.sendMessage('conv-1', { role: 'user', content: 'hi' });
+            : request === 'steerConversation'
+              ? client.steerConversation('conv-1', 'hi')
+              : client.sendMessage('conv-1', { role: 'user', content: 'hi' });
         sending.then(() => settled('done'), settled);
         for (let i = 0; i < 8; i++) {
           await jest.advanceTimersByTimeAsync(15_000);

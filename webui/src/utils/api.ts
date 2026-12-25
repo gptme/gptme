@@ -2939,16 +2939,20 @@ export class ApiClient {
     // Not fetchJson: an older server answers with HTML, and the status must
     // survive so the message can be queued instead.
     const url = `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/steer`;
-    const response = await fetch(
-      url,
-      withLocalAddressSpace(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(this.authHeader ? { Authorization: this.authHeader } : {}),
-        },
-        body: JSON.stringify({ content }),
-      })
+    const controller = new AbortController();
+    const response = await this.postWhileAlive(logfile, controller, () =>
+      fetch(
+        url,
+        withLocalAddressSpace(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(this.authHeader ? { Authorization: this.authHeader } : {}),
+          },
+          body: JSON.stringify({ content }),
+          signal: controller.signal,
+        })
+      )
     );
     if (!response.ok) {
       throw new ApiClientError(`Steer failed: HTTP ${response.status}`, response.status);

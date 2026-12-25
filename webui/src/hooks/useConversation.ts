@@ -1683,7 +1683,8 @@ export function useConversation(conversationId: string, serverId?: string) {
       });
       return;
     }
-    await runGeneration(async (epoch) => {
+    // Queued like a send: it must not cancel a message still waiting for its turn.
+    await runQueuedSend(async (epoch) => {
       // Reuse the optimistic entry, uploaded paths, and original generation settings.
       // Another Retry may have completed while this one waited on the chain.
       showMainForLiveEvent(conversationId);
