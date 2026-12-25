@@ -280,6 +280,11 @@ class MessageMetadata(TypedDict, total=False):
     # Parser active when the assistant message was generated. Replay must not
     # infer executable syntax from examples in another tool format.
     tool_format: Literal["markdown", "xml", "tool"]
+    # The reply was cut where the model wrote a tool result itself, and the
+    # correction that a step appended for that or for an unbacked claim
+    # (gptme.util.unrun_results).
+    invented_result_removed: bool
+    unrun_correction: Literal["invented", "claim"]
     # The subprovider that actually served the request, in @provider suffix form
     # (e.g. "openrouter/deepseek/deepseek-v4-flash-0731@together"). Only set when
     # it differs from `model`, i.e. when OpenRouter auto-routed to a provider

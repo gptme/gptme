@@ -28,6 +28,11 @@ from ..tools import ToolSpec, ToolUse, get_tool_format
 from ..util import console
 from ..util.terminal import reply_line_done, reply_wrote
 from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
+from ..util.unrun_results import (
+    REMOVED_MARKER,
+    cut_invented_result,
+    cut_while_streaming,
+)
 from .models import (
     MODELS,
     PROVIDERS_OPENAI,
@@ -636,6 +641,11 @@ def _reply_after_hooks(
     except Exception as exc:
         mark_llm_reply_origin(exc)
         raise
+    if (cut := cut_invented_result(response, generation_msgs)) is not None:
+        response = cut
+        metadata = cast(
+            MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
+        )
     if not json_mode and not is_output_quiet():
         rprint(" " * shutil.get_terminal_size().columns, end="\r")
         rprint(f"{prompt_assistant(agent_name)}: ", end="")
@@ -1054,6 +1064,8 @@ def _reply_stream(
     emit_active = on_token is not None or _chunk_hooks_active
 
     chunk_hook_emitted = False
+    # Set when the reply was cut where the model wrote a tool result itself.
+    invented = False
 
     def _emit_chunk(text: str) -> None:
         nonlocal chunk_hook_emitted
@@ -1102,6 +1114,29 @@ def _reply_stream(
             else:
                 reply_wrote(str(part))
 
+    def _flush_normal(keep_fence_prefix: bool = False) -> None:
+        """Show buffered normal chars, optionally holding back a fence prefix.
+
+        A line of backticks may still turn out to be the fence of a tool result
+        the model is writing itself. Showing it before the cut is decided would
+        leave it on screen, so a chunk boundary waits for the next char.
+        """
+        text = "".join(normal_display_buffer)
+        line = text[text.rfind("\n") + 1 :]
+        # All backticks, or a fence that has started: it may still be a result.
+        if (
+            keep_fence_prefix
+            and line
+            and (not line.strip("`") or line.startswith("```"))
+        ):
+            normal_display_buffer[:] = list(line)
+            text = text[: -len(line)]
+            if not text:
+                return
+        else:
+            normal_display_buffer.clear()
+        _display_normal(text)
+
     # Creation can itself send a request (plugin/non-generator adapters).
     try:
         stream = _stream(
@@ -1131,6 +1166,21 @@ def _reply_stream(
                 print_clear()
                 if display_enabled:
                     rprint(f"{prompt_assistant(agent_name)}: \n", end="")
+
+            # The model may start writing a tool result itself: stop before the
+            # fence that opens it is shown or emitted (gptme/gptme#6520). A
+            # header line above it is out by then; holding every line back until
+            # the next one would delay all streaming.
+            if (
+                char == "\n"
+                and (cut := cut_while_streaming(output + char, messages)) is not None
+            ):
+                output, invented = cut, True
+                normal_display_buffer.clear()
+                line_buffer.clear()
+                think_display_buffer.clear()
+                _drain_toolbreak_stream(stream)
+                break
 
             # Capture thinking state before the tag-detection update below so
             # we can tell whether a transition happened at this newline.
@@ -1266,8 +1316,7 @@ def _reply_stream(
             # of bursty terminal rendering (per-char syscall overhead).
             if _is_chunk_end and display_enabled:
                 if normal_display_buffer:
-                    _display_normal("".join(normal_display_buffer))
-                    normal_display_buffer.clear()
+                    _flush_normal(keep_fence_prefix=True)
                 sys.stdout.flush()
 
             # Trigger tool detection at cheap format-specific breakpoints.
@@ -1307,6 +1356,13 @@ def _reply_stream(
         if emit_active and line_buffer and not are_thinking:
             _emit_chunk("".join(line_buffer))
             line_buffer.clear()
+        if not invented and (cut := cut_invented_result(output, messages)) is not None:
+            output, invented = cut, True
+        if invented:
+            if display_enabled:
+                rprint(Text(f"\n{REMOVED_MARKER}"), end="")
+            if on_token is not None:
+                on_token(f"\n{REMOVED_MARKER}")
 
     except Exception as exc:
         setattr(exc, _LLM_CHUNK_HOOK_EMITTED_ATTR, chunk_hook_emitted)
@@ -1415,7 +1471,12 @@ def _reply_stream(
         )
         raise err
 
-    return Message("assistant", output, metadata=stream.metadata)
+    metadata = stream.metadata
+    if invented:
+        metadata = cast(
+            MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
+        )
+    return Message("assistant", output, metadata=metadata)
 
 
 @trace_function(name="llm.summarize", attributes={"component": "llm"})

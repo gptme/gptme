@@ -39,6 +39,7 @@ from ..util.auto_naming import generate_conversation_id
 from ..util.context import md_codeblock
 from ..util.install import get_extras_install_command
 from ..util.interrupt import ToolInterrupt
+from ..util.unrun_results import correction_after_step
 from . import reopen
 from .adapter import (
     acp_content_to_gptme_message,
@@ -1953,6 +1954,13 @@ class GptmeAgent:
                         # passing it triggers a Pydantic ValidationError caught by the
                         # exception handler, which then returns stop_reason="cancelled".
                         return response_msgs, "max_turn_requests"
+
+                    # A reply that reports what no tool did gets one more step.
+                    if correction := correction_after_step(list(step_log), workspace):
+                        step_log.append(correction)
+                        response_msgs.append(correction)
+                        turn.completed = list(response_msgs)
+                        continue
 
                     assistant_content = next(
                         (

@@ -135,6 +135,7 @@ from ..util.notification_ready import subscribe as subscribe_notifications
 from ..util.program_status import Kind, State, encode_report
 from ..util.terminal import POP_TITLE, PUSH_TITLE, app_title, title_sequence
 from ..util.tokens import len_tokens
+from ..util.unrun_results import correction_after_step
 from .statusline import LogStats, build_payload, run_statusline
 
 if TYPE_CHECKING:
@@ -5403,6 +5404,13 @@ class GptmeApp(App):
                         # prompt and has to decide whether to continue.
                         self._terminal_outcome = "idle"
                     break
+                # A reply that reports what no tool did gets one more step.
+                if correction := correction_after_step(
+                    manager.log.messages, self.workspace
+                ):
+                    manager.append(correction)
+                    self.call_from_thread(self._on_step_message, correction)
+                    continue
                 # continue stepping while the last assistant msg has runnable tools
                 if response is None:
                     break

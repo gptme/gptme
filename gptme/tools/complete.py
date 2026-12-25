@@ -640,6 +640,12 @@ def _complete_hook(
             # compacted view that lost the anchor and earlier pushbacks.
             owner = _owning_manager(messages, kwargs.get("manager"))
             history = _history_messages(messages, owner)
+            # The answer with this call is being corrected: one more step
+            # (gptme.util.unrun_results).
+            from ..util.unrun_results import awaits_correction
+
+            if awaits_correction(history):
+                return
             episode = current_episode(history)
             from ..util.persist import (
                 already_pushed_back,

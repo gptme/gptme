@@ -607,3 +607,115 @@ def test_server_step_names_the_rejected_key(conversation, monkeypatch):
     assert event["error"].startswith("openai rejected the API key (401: ")
     assert "the OPENAI_API_KEY environment variable" in event["error"]
     assert "sk-very-secret" not in event["error"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "corrected"),
+    [
+        ("All tests pass.", False),
+        ('@complete(call_1): {"result": "All tests pass."}', True),
+    ],
+)
+def test_a_wake_up_does_not_reopen_a_finished_answer(
+    conversation, monkeypatch, answer, corrected
+):
+    """Only a reply with tool calls is checked at the start of the next step."""
+    _, _, manager = conversation
+    # As a server step writes it; the process default may be another format.
+    manager.append(Message("assistant", answer, metadata={"tool_format": "tool"}))
+    manager.append(Message("system", "A background job finished."))
+    manager.write()
+    sent: list[Message] = []
+
+    def complete(messages, *a, **kw):
+        sent.extend(messages)
+        return "Noted.", None
+
+    monkeypatch.setattr("gptme.server.session_step._chat_complete", complete)
+    run_step(conversation)
+    assert sent
+    assert any("gptme check: " in m.content for m in sent) is corrected
+
+
+def test_a_turn_post_prompt_does_not_hide_an_unbacked_claim(conversation, monkeypatch):
+    """A hook may add a user-role message before the step ends."""
+    name, _, _ = conversation
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.TURN_POST:
+            yield Message("user", "Commit your changes.")
+
+    monkeypatch.setattr("gptme.server.session_step.trigger_hook", trigger)
+    monkeypatch.setattr(
+        "gptme.server.session_step._chat_complete",
+        lambda *a, **kw: ("All tests pass.", None),
+    )
+    run_step(conversation)
+    saved = [m.content for m in LogManager.load(name, lock=False).log.messages]
+    assert "Commit your changes." in saved
+    assert any(m.startswith("<system>gptme check: ") for m in saved)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        '@complete(call_1): {"result": "All tests pass."}',
+        "Running them.\n\n"
+        '@shell(call_1): {"command": "pytest"}\n\n'
+        "Ran command: `pytest`\n\n```stdout\n5 passed\n```\n",
+    ],
+    ids=["claim", "invented"],
+)
+def test_a_turn_post_prompt_does_not_hide_the_correction_of_a_tool_reply(
+    conversation, monkeypatch, reply
+):
+    """The step after the tools still corrects the reply the hook spoke after."""
+    name, session, _ = conversation
+    prompts = iter([Message("user", "Commit your changes.")])
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.TURN_POST:
+            yield from prompts
+
+    replies = iter([reply, "Noted."])
+    monkeypatch.setattr("gptme.server.session_step.trigger_hook", trigger)
+    monkeypatch.setattr(
+        "gptme.server.session_step._chat_complete",
+        lambda *a, **kw: (next(replies), None),
+    )
+    monkeypatch.setattr(
+        "gptme.server.session_step.start_tool_execution", lambda *a, **kw: None
+    )
+    run_step(conversation)
+    session.pending_tools.clear()  # as if the tool had run
+    run_step(conversation)
+    saved = [m.content for m in LogManager.load(name, lock=False).log.messages]
+    assert "Commit your changes." in saved
+    assert any(m.startswith("<system>gptme check: ") for m in saved)
+
+
+def test_a_replaced_step_does_not_write_a_correction(conversation, monkeypatch):
+    """Another step may take over while the hooks before the check run."""
+    name, session, manager = conversation
+    manager.append(
+        Message(
+            "assistant",
+            '@complete(call_1): {"result": "All tests pass."}',
+            metadata={"tool_format": "tool"},
+        )
+    )
+    manager.append(Message("user", "Go on.", metadata={"harness_nudge": True}))
+    manager.write()
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.TURN_PRE:
+            session.step_seq += 1
+        return []
+
+    monkeypatch.setattr("gptme.server.session_step.trigger_hook", trigger)
+    monkeypatch.setattr(
+        "gptme.server.session_step._chat_complete", lambda *a, **kw: ("Noted.", None)
+    )
+    run_step(conversation)
+    saved = [m.content for m in LogManager.load(name, lock=False).log.messages]
+    assert not any(m.startswith("<system>gptme check: ") for m in saved)

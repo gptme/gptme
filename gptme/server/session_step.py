@@ -60,6 +60,12 @@ from ..tools.base import toolcall_re, unanswered_call_ids
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
+from ..util.turn_state import has_pending_tooluse, mid_turn_hook_msg
+from ..util.unrun_results import (
+    correction_after_step,
+    cut_invented_result,
+    cut_while_streaming,
+)
 from ..util.workspace import current_workspace, start_workspace_context
 from .acp_session_runtime import (
     AcpPromptNotSent,
@@ -556,6 +562,8 @@ def _fire_post_hook(
             manager.log = LogManager.load(
                 conversation_id, branch=branch, lock=False
             ).log
+            if kind == HookType.STEP_POST:
+                msg = mid_turn_hook_msg(msg)
             _append_and_notify(manager, session, msg)
             manager.write()
 
@@ -2274,6 +2282,17 @@ def step(
 
     # Trigger STEP_PRE hook BEFORE preparing messages
     # This ensures hook messages are included in the LLM input
+    # The previous reply of this turn may need correcting before the next one.
+    # Appended before STEP_PRE, so `complete` sees it and lets the turn go on.
+    # Only after tools: a wake-up must not reopen an answer that ended its turn.
+    if has_pending_tooluse(manager.log) and (
+        correction := correction_after_step(manager.log.messages, workspace)
+    ):
+        with SessionManager.conversation_lock(conversation_id), session.step_lock:
+            if session.step_seq == my_step_seq and not session.interrupted:
+                _append_and_notify(manager, session, correction)
+                manager.write()
+
     try:
         if pre_msgs := trigger_hook(
             HookType.STEP_PRE,
@@ -2437,6 +2456,7 @@ def step(
             input_digest = input_log_digest(manager.log.messages)
             output = ""
             tooluses = []
+            invented = False
             # Handle streaming vs non-streaming differently
             metadata = None
 
@@ -2553,6 +2573,20 @@ def step(
                     output += token
                     sse_token_batch.append(token)
 
+                    # The model may start writing a tool result itself: stop
+                    # there (gptme/gptme#6520).
+                    if token == "\n" and (
+                        cut := cut_while_streaming(output, generation_msgs, tool_format)
+                    ):
+                        output, invented = cut, True
+                        tooluses = list(
+                            ToolUse.iter_from_content(
+                                output, tool_format_override=tool_format
+                            )
+                        )
+                        sse_token_batch.clear()
+                        break
+
                     # Flush batch: on newline (tool detection needs it) or at batch cap
                     if token == "\n" or len(sse_token_batch) >= _SSE_BATCH_SIZE:
                         _flush_sse_batch()
@@ -2584,6 +2618,14 @@ def step(
             # Flush any remaining buffered tokens before completion
             _flush_sse_batch()
 
+            if not invented and (
+                cut := cut_invented_result(output, generation_msgs, tool_format)
+            ):
+                output, invented = cut, True
+                tooluses = list(
+                    ToolUse.iter_from_content(output, tool_format_override=tool_format)
+                )
+
             # Capture metadata from stream after iteration completes
             if (
                 stream_wrapper is not None
@@ -2608,6 +2650,8 @@ def step(
                 **(metadata or {}),
                 "tool_format": tool_format,
             }
+            if invented:
+                replay_metadata["invented_result_removed"] = True
             msg = Message("assistant", output, metadata=replay_metadata)
             anchor_context_usage(msg, input_count, input_digest, model_meta.full)
 
@@ -2694,11 +2738,19 @@ def step(
         # earlier hooks' output. An interrupt can replace this step while a hook
         # runs, so ownership is re-checked under the same hold as each write.
         checkpoint_requested = False
+        # A tool-free reply that reports what no tool did gets one more step.
+        # Judged before TURN_POST, whose hooks may add messages of their own.
+        correction = None
+        if not tooluses:
+            correction = correction_after_step(manager.log.messages, workspace)
         for hook_msg in trigger_hook(HookType.TURN_POST, manager=manager):
             # Appends must serialize with resume/A2A writers like the reply above.
             with SessionManager.conversation_lock(conversation_id), session.step_lock:
                 if session.step_seq != my_step_seq or session.interrupted:
                     return
+                # Its tools have yet to run, so a reply with calls is not the last.
+                if tooluses:
+                    hook_msg = mid_turn_hook_msg(hook_msg)
                 _append_and_notify(manager, session, hook_msg)
                 if hook_msg.role == "user" and "compaction_checkpoint_view" in (
                     hook_msg.metadata or {}
@@ -2830,10 +2882,21 @@ def step(
             if tooluses:
                 save_pending_approvals(conversation_id)
 
+        if checkpoint_requested or session.pending_tools:
+            correction = None
+        if correction:
+            with SessionManager.conversation_lock(conversation_id), session.step_lock:
+                if session.step_seq == my_step_seq and not session.interrupted:
+                    _append_and_notify(manager, session, correction)
+                    manager.write()
+                else:
+                    correction = None
+
         # A tool-free response ends the invocation only after prior tools have
         # drained. TURN_POST and generation_complete happen before this boundary.
         if (
             not tooluses
+            and correction is None
             and not session.pending_tools
             and not any(
                 session._executing_tool_epochs.get(tool_id, session.step_seq)
@@ -2879,7 +2942,11 @@ def step(
                 if (
                     session.step_seq == my_step_seq
                     and not session.interrupted
-                    and (checkpoint_requested or session.checkpoint_needs_continuation)
+                    and (
+                        checkpoint_requested
+                        or session.checkpoint_needs_continuation
+                        or correction is not None
+                    )
                 ):
                     if not checkpoint_requested:
                         session.checkpoint_needs_continuation = False
