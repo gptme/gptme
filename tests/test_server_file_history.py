@@ -161,3 +161,26 @@ def test_refuses_what_it_did_not_keep(client, conversation):
     assert client.post(url("nobody", turn, "take-back"), json={}).status_code == 404
     # A form post from another page carries no JSON body.
     assert client.post(url(conversation_id, turn, "take-back")).status_code == 400
+
+
+def test_take_back_is_refused_while_a_terminal_owns_the_chat(
+    client, conversation, monkeypatch
+):
+    from contextlib import contextmanager
+
+    from gptme.logmanager.manager import ConversationLockedError
+
+    conversation_id, turn, changed, created = conversation
+
+    @contextmanager
+    def owned_elsewhere(logdir):
+        raise ConversationLockedError(f"Another gptme instance is using {logdir}")
+        yield
+
+    monkeypatch.setattr(
+        "gptme.server.file_history_api.hold_conversation", owned_elsewhere
+    )
+    for action in ("take-back", "put-back"):
+        refused = client.post(url(conversation_id, turn, action), json={})
+        assert refused.status_code == 409, refused.get_json()
+    assert changed.read_text() == "after\n" and created.exists()

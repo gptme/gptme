@@ -16,6 +16,8 @@ import flask
 from pydantic import BaseModel, Field
 
 from ..logmanager import LogManager
+from ..logmanager.locking import hold_conversation
+from ..logmanager.manager import ConversationLockedError
 from ..util import file_history
 from ..util.content import is_message_command
 from .api_v2_common import _validate_conversation_id, server_error
@@ -212,7 +214,17 @@ def _restore(conversation_id: str, turn: str, put_back: bool):
                 ), 409
             if not (manager.logdir / file_history.HISTORY_DIR / turn).is_dir():
                 return flask.jsonify({"error": "Nothing kept for this turn"}), 404
-            done = restore(manager.logdir, turn, force=body.get("force") is True)
+            try:
+                # A terminal may have the same chat open: its tools write these
+                # files too. Refused while another process owns the conversation.
+                with hold_conversation(manager.logdir):
+                    done = restore(
+                        manager.logdir, turn, force=body.get("force") is True
+                    )
+            except ConversationLockedError:
+                return flask.jsonify(
+                    {"error": "This conversation is open in another gptme"}
+                ), 409
         response = TakeBackResponse(
             done=[_display(p, manager.workspace) for p in done.changed + done.created],
             changed_since=[_display(p, manager.workspace) for p in done.changed_since],
