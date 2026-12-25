@@ -402,6 +402,8 @@ function end_tokens_to_len(p, len) {
     const literal = opening_literal(p.tokens[p.len]);
     if (literal && p.renderer.unwrap_token) {
       p.len -= 1;
+      if (p.mid_bold_len > p.len) p.mid_bold_len = 0;
+      if (p.dollar_len > p.len) p.dollar_len = 0;
       p.token = /** @type {Token} */ (p.tokens[p.len]);
       p.renderer.unwrap_token(p.renderer.data, literal);
     } else {

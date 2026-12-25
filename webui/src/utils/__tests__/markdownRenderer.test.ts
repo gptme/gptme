@@ -893,3 +893,10 @@ describe('characters that are not markdown stay in the text', () => {
     });
   }
 });
+
+describe('unwrapped emphasis resets parser depth markers', () => {
+  it('a mid-bold italic unwrapped at a link end does not leak into the next link', () => {
+    const html = parse('[**a *b] and [***x**y*](u)').innerHTML;
+    expect(html).toContain('<strong><em>x</em></strong><em>y</em>');
+  });
+});
