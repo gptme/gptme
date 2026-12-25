@@ -23,8 +23,9 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
@@ -46,6 +47,7 @@ MAX_TOTAL_BYTES = 200 * 1024 * 1024  # unpacked size of all parts read
 MAX_PAGES = 500
 MAX_CELLS = 200_000
 MAX_CHARS = 2_000_000
+MAX_FORM_FIELDS = 5_000  # per page
 MAX_SCAN_IMAGES = 10  # pictures of scanned pages given to the model
 MAX_SCAN_PIXELS = 100_000_000
 MAX_PDF_SECONDS = 30.0  # checked between pages; one hostile page can still take longer
@@ -269,6 +271,54 @@ def _open_pdf(path: Path) -> pypdf.PdfReader:
     return reader
 
 
+def _form_values(page: pypdf.PageObject, has_text: bool) -> str:
+    """What was typed or ticked in the form fields of a page.
+
+    A PDF keeps these beside the page's text, so ``extract_text`` gives an empty
+    form. Fields that were left empty are only counted.
+    """
+    filled: list[str] = []
+    fields = 0
+    for ref in islice(page.get("/Annots") or [], MAX_FORM_FIELDS):
+        widget = ref.get_object()
+        if not hasattr(widget, "get") or widget.get("/Subtype") != "/Widget":
+            continue
+        # A widget takes what it does not say itself from its parents.
+        found: dict[str, Any] = {}
+        node, depth = widget, 0
+        while hasattr(node, "get") and depth < 20:
+            for key in ("/FT", "/Ff", "/V", "/T", "/TU"):
+                if key not in found and node.get(key) is not None:
+                    found[key] = node[key].get_object()
+            node, depth = node.get("/Parent"), depth + 1
+            node = node.get_object() if node is not None else None
+        kind, flags = found.get("/FT"), int(found.get("/Ff") or 0)
+        value = found.get("/V")
+        if kind == "/Btn":
+            if flags & 0x10000:  # a push button holds nothing
+                continue
+            state = str(widget.get("/AS") or value or "/Off")
+            text = "" if state == "/Off" else "ticked"
+            if text and flags & 0x8000:  # one of several radio buttons
+                text = state.lstrip("/")
+        elif kind in ("/Tx", "/Ch"):
+            if flags & 0x2000 and kind == "/Tx":  # a password
+                value = "(hidden)" if value else ""
+            values = value if isinstance(value, list) else [value]
+            text = ", ".join(str(v) for v in values if isinstance(v, str)).strip()
+        else:  # a signature
+            continue
+        fields += 1
+        if text:
+            label = found.get("/TU") or found.get("/T") or "field"
+            filled.append(f"{' '.join(str(label).split())}: {text}")
+    if filled:
+        return "[Filled in on this page's form]\n" + "\n".join(filled)
+    if fields and has_text:
+        return f"[{_n(fields, 'form field')} on this page, none filled in]"
+    return ""
+
+
 def read_pdf(path: Path) -> tuple[list[str], int, str]:
     """Text of each page, the number of pages, and why it stopped early ("")."""
     pages: list[str] = []
@@ -284,7 +334,9 @@ def read_pdf(path: Path) -> tuple[list[str], int, str]:
                 return pages, total, "the time limit"
             if chars > MAX_CHARS:
                 return pages, total, "the size limit"
-            pages.append((page.extract_text() or "").strip())
+            text = (page.extract_text() or "").strip()
+            form = _form_values(page, bool(text))
+            pages.append(f"{text}\n\n{form}".strip())
             chars += len(pages[-1])
     except (DocumentError, OSError):
         raise

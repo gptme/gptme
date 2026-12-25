@@ -180,6 +180,92 @@ def test_pdf_scan_says_there_is_no_text(tmp_path):
     assert "scanned" in doc.summary
 
 
+def _form_pdf(path: Path, *fields: dict) -> Path:
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject
+
+    writer = PdfWriter(clone_from=_minimal_pdf(path, "Name Amount"))
+    refs = [
+        writer._add_object(
+            DictionaryObject(
+                {NameObject("/Subtype"): NameObject("/Widget")}
+                | {NameObject(k): v for k, v in field.items()}
+            )
+        )
+        for field in fields
+    ]
+    writer.pages[0][NameObject("/Annots")] = ArrayObject(refs)
+    writer.write(path)
+    return path
+
+
+def test_filled_pdf_form_shows_what_was_typed(tmp_path):
+    """The page's text holds only the labels, so the form looked empty."""
+    from pypdf.generic import (
+        ArrayObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+        TextStringObject,
+    )
+
+    name, text = NameObject, TextStringObject
+    parent = DictionaryObject(
+        {name("/FT"): name("/Tx"), name("/T"): text("city"), name("/V"): text("Lund")}
+    )
+    src = _form_pdf(
+        tmp_path / "form.pdf",
+        {
+            "/FT": name("/Tx"),
+            "/T": text("f1"),
+            "/TU": text("Your name"),
+            "/V": text("Karin Berg"),
+        },
+        {"/FT": name("/Tx"), "/T": text("empty")},
+        {"/FT": name("/Btn"), "/T": text("agree"), "/AS": name("/Yes")},
+        {"/FT": name("/Btn"), "/T": text("newsletter"), "/AS": name("/Off")},
+        {
+            "/FT": name("/Btn"),
+            "/T": text("size"),
+            "/Ff": NumberObject(0x8000),
+            "/AS": name("/Large"),
+        },
+        {"/FT": name("/Btn"), "/T": text("print"), "/Ff": NumberObject(0x10000)},
+        {
+            "/FT": name("/Ch"),
+            "/T": text("days"),
+            "/V": ArrayObject([text("Mon"), text("Tue")]),
+        },
+        {
+            "/FT": name("/Tx"),
+            "/T": text("pin"),
+            "/Ff": NumberObject(0x2000),
+            "/V": text("1234"),
+        },
+        {"/Parent": parent},
+    )
+    said = document_to_text(src).text
+    for line in (
+        "Your name: Karin Berg",
+        "agree: ticked",
+        "size: Large",
+        "days: Mon, Tue",
+        "city: Lund",
+    ):
+        assert line in said.splitlines()
+    for word in ("newsletter", "print", "empty", "1234"):
+        assert word not in said
+
+
+def test_empty_pdf_form_says_so(tmp_path):
+    from pypdf.generic import NameObject, TextStringObject
+
+    src = _form_pdf(
+        tmp_path / "form.pdf", {"/FT": NameObject("/Tx"), "/T": TextStringObject("a")}
+    )
+    assert "[1 form field on this page, none filled in]" in document_to_text(src).text
+
+
 def test_password_protected_pdf(tmp_path):
     from pypdf import PdfWriter
 
