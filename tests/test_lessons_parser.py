@@ -879,6 +879,35 @@ Standards that apply across languages.
             assert "javascript" in keywords
             assert "api" in keywords  # From directory context
 
+    @pytest.mark.parametrize(
+        ("globs", "expected_globs", "expected_keywords"),
+        [
+            ("*.py,*.sql", ["*.py", "*.sql"], {"python", "sql"}),
+            (
+                "src/**/*.ts, web/**/*.vue",
+                ["src/**/*.ts", "web/**/*.vue"],
+                {"typescript", "vue"},
+            ),
+            (
+                "**/*.{rs,toml},*.py",
+                ["**/*.{rs,toml}", "*.py"],
+                {"rust", "toml", "python"},
+            ),
+        ],
+    )
+    def test_parse_mdc_with_comma_separated_globs(
+        self, tmp_path, globs, expected_globs, expected_keywords
+    ):
+        """Cursor writes several globs as one unquoted, comma-separated value."""
+        path = tmp_path / "rule.mdc"
+        path.write_text(
+            f"---\ndescription: Rule\nglobs: {globs}\nalwaysApply: false\n---\n"
+            "# Rule\n\nBody\n"
+        )
+        metadata = parse_lesson(path).metadata
+        assert metadata.globs == expected_globs
+        assert expected_keywords <= set(metadata.keywords)
+
     def test_parse_md_with_globs_field(self):
         """Test that .md files with globs field are treated as Cursor format."""
         with tempfile.TemporaryDirectory() as tmpdir:

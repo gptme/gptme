@@ -106,6 +106,12 @@ def _extract_description(content: str) -> str:
     return ""
 
 
+def _split_globs(value: str) -> list[str]:
+    """Split Cursor's comma-separated ``globs`` value, keeping ``{a,b}`` whole."""
+    parts = re.findall(r"(?:\{[^{}]*\}|[^,])+", value)
+    return [part.strip() for part in parts if part.strip()]
+
+
 def _glob_to_keywords(glob_pattern: str) -> list[str]:
     """Convert a file glob pattern to likely keywords.
 
@@ -119,6 +125,7 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
         '**/*.py' -> ['python', 'python code']
         '**/*.ts' -> ['typescript', 'typescript code']
         'src/api/**/*.js' -> ['javascript', 'api', 'backend']
+        '**/*.{ts,tsx}' -> ['typescript', 'typescript code', 'react', 'frontend']
     """
     keywords = []
 
@@ -154,10 +161,12 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
     }
 
     # Extract file extension
-    ext_match = re.search(r"\*\.(\w+)", glob_pattern)
+    ext_match = re.search(r"\*\.(?:(\w+)|\{([^{}]*)\})", glob_pattern)
     if ext_match:
-        ext = f".{ext_match.group(1)}"
-        keywords.extend(ext_map.get(ext, [ext_match.group(1)]))
+        # Either one extension or a brace list: "*.py" / "*.{ts,tsx}"
+        for name in (ext_match.group(1) or ext_match.group(2)).split(","):
+            if name := name.strip():
+                keywords.extend(ext_map.get(f".{name}", [name]))
 
     # Extract directory names for context
     # e.g., 'src/api/**/*.js' -> add 'api'
@@ -208,10 +217,10 @@ def _translate_cursor_metadata(frontmatter: dict) -> LessonMetadata:
 
     # Translate globs to keywords
     # Note: YAML parses empty values (e.g., "globs:") as None, not missing
-    # Validate: bare string "globs: *.py" must become ["*.py"], not char iteration
+    # Cursor itself writes a bare string: "globs: *.py" or "globs: *.py,*.sql"
     globs = frontmatter.get("globs") or []
     if isinstance(globs, str):
-        globs = [globs]
+        globs = _split_globs(globs)
     elif not isinstance(globs, list):
         globs = []
     keywords = []
