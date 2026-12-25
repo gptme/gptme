@@ -662,6 +662,7 @@ def stub_key_validation(
     Patch at the api_v2 import site so the function uses the stub.
     """
     from gptme.llm.validate import ApiKeyValidationStatus
+    from gptme.server.session_models import SessionManager
 
     validation_status = ApiKeyValidationStatus[status]
     monkeypatch.setattr(
@@ -671,6 +672,12 @@ def stub_key_validation(
     # A saved key also sets up the running server; don't keep a client with a fake key.
     monkeypatch.setattr("gptme.llm.init_llm", lambda provider: None)
     monkeypatch.setattr("gptme.server.api_v2.rebuild_client", lambda provider: None)
+    # Saving a model changes the server default, a class attribute: put it back afterwards.
+    monkeypatch.setattr(
+        SessionManager,
+        "_server_default_model_full",
+        SessionManager._server_default_model_full,
+    )
 
 
 @pytest.mark.parametrize(
