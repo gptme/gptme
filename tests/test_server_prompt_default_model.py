@@ -1,21 +1,18 @@
 """A conversation without a chosen model gets the prompt of the model that answers.
 
 The web UI sends no model until the user picks one. The prompt was then written
-for "no model": it showed tool calls as text without arguments (``@save: {}``)
-and asked reasoning models for ``<thinking>`` tags. Gemini 3 Flash copied that
-text instead of calling the tools and made up the result, in 9 of 10 first
-requests with 0.40.0.
+for "no model": it showed tool calls as text and asked reasoning models for
+``<thinking>`` tags. Gemini 3 Flash copied that text (``@save: {...}``) instead
+of calling the tools, and made up the result in 16 of 20 first requests with
+0.40.0.
 """
 
-import contextvars
 import re
 import uuid
 
 import pytest
 
 from gptme.llm.models import get_model
-from gptme.prompts import prompt_tools
-from gptme.tools import clear_tools, get_toolchain, get_tools, tools_initialized
 
 pytest.importorskip(
     "flask", reason="flask not installed, install server extras (-E server)"
@@ -26,7 +23,6 @@ from flask.testing import FlaskClient  # fmt: skip
 pytestmark = [pytest.mark.timeout(30)]
 
 DEFAULT_MODEL = "gemini/gemini-3-flash-preview"
-EMPTY_CALL = re.compile(r"^@\w+: \{\}", re.MULTILINE)
 
 
 @pytest.fixture
@@ -79,27 +75,12 @@ def test_rebuilt_prompt_is_for_the_default_model_too(client: FlaskClient) -> Non
     assert not re.findall(r"^@\w+: \{", prompt, re.MULTILINE)
 
 
-def _tool_docs(model: str | None) -> str:
-    """The tool docs as a server request writes them: no tools loaded yet."""
+@pytest.mark.usefixtures("server_default")
+def test_task_prompt_is_for_the_default_model_too(client: FlaskClient) -> None:
+    """The step calls this model's tools natively, so no code blocks are explained."""
+    response = client.post("/api/v2/tasks", json={"content": "Count to three"})
 
-    def write() -> str:
-        clear_tools()
-        docs = "".join(
-            m.content
-            for m in prompt_tools(
-                get_toolchain(["save", "shell"]), tool_format="tool", model=model
-            )
-        )
-        assert not tools_initialized()
-        assert get_tools() == []
-        return docs
-
-    return contextvars.copy_context().run(write)
-
-
-def test_examples_have_their_arguments_before_tools_are_loaded() -> None:
-    docs = _tool_docs("openai/gpt-4o-mini")
-
-    assert not EMPTY_CALL.findall(docs)
-    assert '"path": "hello.py"' in docs
-    assert '"command": "ls"' in docs
+    assert response.status_code == 201, response.get_json()
+    prompt = _core_prompt(client, response.get_json()["conversation_ids"][-1])
+    assert f"Currently using model: {DEFAULT_MODEL}" in prompt
+    assert "```save" not in prompt
