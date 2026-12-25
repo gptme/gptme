@@ -205,6 +205,9 @@ def test_function_only_tool_without_ipython_is_called_directly(caplog):
     assert results[0].call_id == "call-sub"
     assert "not available for execution" not in results[0].content
     assert "missing required argument(s) code" in results[0].content
+    # It also says what `code` is, with an example call.
+    assert "- `code`: Exactly one call" in results[0].content
+    assert "subagent(" in results[0].content
     assert "--tools +subagent" not in results[0].content
 
 
