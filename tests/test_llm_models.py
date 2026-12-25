@@ -1071,6 +1071,69 @@ def test_openai_compatible_constructor_keeps_valid_context_length():
     assert meta.context == 32768
 
 
+@pytest.mark.parametrize(
+    "bad_value",
+    ["4096", 4096.5, -1, 0, None, True, False, [0], {}],
+)
+def test_listing_converters_reject_invalid_context_and_max_output(bad_value):
+    """Both listing converters drop a non-int or non-positive context_length and
+    max_completion_tokens (top-level and under top_provider) instead of passing it on."""
+    from gptme.llm.llm_openai import (
+        _openai_compatible_model_to_modelmeta,
+        openrouter_model_to_modelmeta,
+    )
+
+    compat = _openai_compatible_model_to_modelmeta(
+        {
+            "id": "some-model",
+            "context_length": bad_value,
+            "max_completion_tokens": bad_value,
+        },
+        provider_name="custom",
+    )
+    assert compat.context == 128_000
+    assert compat.max_output is None
+
+    router = openrouter_model_to_modelmeta(
+        {
+            "id": "vendor/some-model",
+            "context_length": bad_value,
+            "max_completion_tokens": bad_value,
+            "top_provider": {"max_completion_tokens": bad_value},
+            "pricing": {"prompt": "0", "completion": "0"},
+            "architecture": {"input_modalities": ["text"]},
+            "supported_parameters": [],
+        }
+    )
+    assert router.context == 128_000
+    assert router.max_output is None
+
+
+def test_listing_converters_keep_valid_max_output():
+    from gptme.llm.llm_openai import (
+        _openai_compatible_model_to_modelmeta,
+        openrouter_model_to_modelmeta,
+    )
+
+    compat = _openai_compatible_model_to_modelmeta(
+        {"id": "m", "context_length": 32768, "max_completion_tokens": 4096},
+        provider_name="custom",
+    )
+    assert (compat.context, compat.max_output) == (32768, 4096)
+
+    router = openrouter_model_to_modelmeta(
+        {
+            "id": "vendor/m",
+            "context_length": 32768,
+            "top_provider": {"max_completion_tokens": 2048},
+            "pricing": {"prompt": "0", "completion": "0"},
+            "architecture": {"input_modalities": ["text"]},
+            "supported_parameters": [],
+        }
+    )
+    assert (router.context, router.max_output) == (32768, 2048)
+
+
 def test_model_to_dict_serializes_default_tool_format():
     """A stamped model serializes default_tool_format; unstamped omits it."""
     from gptme.llm.models.listing import model_to_dict
