@@ -1213,13 +1213,18 @@ def _warn_not_blocked(block_reason: str) -> None:
     """Tell the user about a match in shadow mode, where the guardrail only warns.
 
     The reasons are written for a refusal ("Secret path access blocked: ...",
-    "Blocked: ..."), which would be wrong here. Don't say that the call ran, either: the user may
-    still decline it.
+    "Blocked: ...", "... operations are blocked.", "... (fail closed)"), which would be
+    wrong here. Don't say that the call ran, either: the user may still decline it.
     """
+    reason = block_reason.removeprefix("Blocked: ").replace(" blocked: ", ": ", 1)
+    reason = re.sub(r"\b(is|are) blocked\.", r"\1 risky.", reason, count=1)
+    reason = reason.replace(" (fail closed)", "").rstrip()
+    if not reason.endswith("."):
+        reason += "."
     logger.warning(
         "Guardrail warning: %s Not blocked: guardrails only warn by default. "
         "Set GPTME_GUARDRAILS=enforce to block this, or =off to hide the warning.",
-        block_reason.removeprefix("Blocked: ").replace(" blocked: ", ": ", 1),
+        reason,
     )
 
 
