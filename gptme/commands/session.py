@@ -222,21 +222,23 @@ def cmd_undo(ctx: CommandContext) -> None:
     from ..util import file_history
 
     messages = ctx.manager.log.messages
+    cut = len(messages) - n
     turns, partial = file_history.turns_of_tail(messages, n)
     ctx.manager.undo(n)
     # The chat loop waits for the user instead of answering what is last now.
     ctx.manager.undone_to = turn_messages(ctx.manager.log)
     for turn in turns:
-        for command_line in file_history.commands_in_turn(messages, turn):
+        for command_line in file_history.commands_in_turn(
+            messages, turn, from_index=cut
+        ):
             print(
                 f"Not taken back, this command may have changed files: {command_line}"
             )
-        _offer_take_back(ctx.manager.logdir, turn)
+        _offer_take_back(ctx.manager.logdir, turn, keep=tuple(turns))
     # Files go back only with the whole turn; a part would leave the
     # conversation saying a file was written that no longer is. Commands in the
     # removed part still ran, so they are named even though its files stay.
     if partial:
-        cut = len(messages) - n
         for command_line in file_history.commands_in_turn(
             messages, partial[0], from_index=cut
         ):
@@ -250,11 +252,23 @@ def cmd_undo(ctx: CommandContext) -> None:
             )
 
 
-def _offer_take_back(logdir: Path, turn: str) -> None:
-    """Name the files a turn changed and, with somebody at the keyboard, offer them back."""
+def _agrees(question: str) -> bool:
+    """Ask in the terminal; Ctrl-C and Ctrl-D mean no."""
+    from ..util.prompt import prompt_alert
+
+    try:
+        return prompt_alert(question) in ("y", "yes")
+    except (KeyboardInterrupt, EOFError):
+        return False
+
+
+def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> None:
+    """Name the files a turn changed and, with somebody at the keyboard, offer them back.
+
+    ``keep`` are the turns this undo still offers; making room must not drop them.
+    """
     from ..config.trust import can_prompt
     from ..util import file_history
-    from ..util.prompt import prompt_alert
 
     found = file_history.changes(logdir, turn)
     if found is None:
@@ -271,16 +285,16 @@ def _offer_take_back(logdir: Path, turn: str) -> None:
     if not can_prompt():
         print("Files were not taken back, because there is no terminal to ask in.")
         return
-    if prompt_alert("Take the files back too? [y/N]") not in ("y", "yes"):
+    if not _agrees("Take the files back too? [y/N]"):
         return
-    done = file_history.take_back(logdir, turn)
+    done = file_history.take_back(logdir, turn, keep=keep)
     print(f"Took back {len(done.changed) + len(done.created)} file(s).")
     for path in done.failed:
         print(f"  could not write back {path}; it was left as it is")
     if done.changed_since:
         names = ", ".join(str(p) for p in done.changed_since)
-        if prompt_alert(f"Changed since: {names}. Overwrite? [y/N]") in ("y", "yes"):
-            forced = file_history.take_back(logdir, turn, force=True)
+        if _agrees(f"Changed since: {names}. Overwrite? [y/N]"):
+            forced = file_history.take_back(logdir, turn, force=True, keep=keep)
             print(f"Took back {len(forced.changed) + len(forced.created)} more.")
             for path in forced.failed:
                 print(f"  could not write back {path}; it was left as it is")

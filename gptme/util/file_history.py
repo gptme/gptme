@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from ..logmanager import LogManager
 
 logger = logging.getLogger(__name__)
@@ -68,7 +70,9 @@ def turns_of_tail(messages, n: int) -> tuple[list[str], tuple[str, int] | None]:
         for i, m in enumerate(messages)
         if m.role == "user" and not is_message_command(m.content)
     ]
-    whole = [turn for i, turn in starts if i >= cut][::-1]
+    # Messages from before gptme stored timestamps all get the file's, so ids can
+    # repeat; each is offered once.
+    whole = list(dict.fromkeys(turn for i, turn in reversed(starts) if i >= cut))
     before = [(i, turn) for i, turn in starts if i < cut]
     partial = None
     if before and 0 <= cut < len(messages) and all(i != cut for i, _ in starts):
@@ -80,8 +84,9 @@ def turns_of_tail(messages, n: int) -> tuple[list[str], tuple[str, int] | None]:
 def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
     """Commands run in ``turn`` that may have changed files gptme can't take back.
 
-    Only messages at or after ``from_index`` count, so a partly undone turn can
-    report the commands in the part that was removed.
+    Only messages at or after ``from_index`` count: a partly undone turn reports
+    the commands in the part that was removed, and earlier turns that share the
+    id (old messages without a timestamp) stay out.
     """
     from ..hooks.auto_snapshots import is_mutating_shell_payload
     from ..tools.base import ToolUse
@@ -282,12 +287,15 @@ def changes(logdir: Path, turn: str) -> TurnChanges | None:
     return result if result.paths else None
 
 
-def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
+def take_back(
+    logdir: Path, turn: str, force: bool = False, keep: Iterable[str] = ()
+) -> TurnChanges:
     """Restore what ``turn`` changed. Returns what was taken back.
 
     Files changed since by somebody else are skipped unless ``force``; their
     paths are in ``changed_since`` of the result. What the take-back replaces
     is kept in a turn of its own (``<turn>-back``), so it can be taken back too.
+    Turns in ``keep`` are not dropped to make room for that.
     """
     from .file_write import write_bytes_preserving_original
 
@@ -330,5 +338,6 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
         _save(back_dir, back)
         _save(turn_dir, manifest)
     _save(back_dir, back)
-    prune(turn_dir.parent, keep=(turn_dir, back_dir))
+    still_offered = (turn_dir.with_name(name) for name in keep)
+    prune(turn_dir.parent, keep=(turn_dir, back_dir, *still_offered))
     return done
