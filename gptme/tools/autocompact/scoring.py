@@ -537,10 +537,15 @@ def _log_scoring_digest(log: list[Message]) -> bytes:
     h = hashlib.blake2b(digest_size=16)
     h.update(f"{len(log)}\0".encode())
     for msg in log:
-        h.update(msg.role.encode())
+        # Length-prefix every field so content containing NUL bytes cannot
+        # shift a message boundary and collide with a different log.
+        role = msg.role.encode()
+        content = msg.content.encode("utf-8", errors="surrogatepass")
+        h.update(f"{len(role)}\0".encode())
+        h.update(role)
         h.update(b"\x01" if msg.pinned else b"\x00")
-        h.update(msg.content.encode("utf-8", errors="surrogatepass"))
-        h.update(b"\0")
+        h.update(f"{len(content)}\0".encode())
+        h.update(content)
     return h.digest()
 
 
@@ -627,12 +632,11 @@ def score_tool_outputs_relevance(
         return {}
 
     digest = _log_scoring_digest(log)
-    if (
-        _LAST_SCORES_CACHE is not None
-        and _LAST_SCORES_CACHE[0] == digest
-        and _LAST_SCORES_CACHE[1] == target_indices
-    ):
-        return dict(_LAST_SCORES_CACHE[2])
+    # Read the shared slot once: server conversations run in separate threads
+    # and another one may replace the entry between the check and the copy.
+    cached = _LAST_SCORES_CACHE
+    if cached is not None and cached[0] == digest and cached[1] == target_indices:
+        return dict(cached[2])
 
     scores: dict[int, float] = {}
     pending: dict[int, set[str]] = {}

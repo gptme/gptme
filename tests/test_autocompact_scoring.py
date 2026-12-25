@@ -444,3 +444,45 @@ class TestBatchRelevanceScoringEquivalence:
         s3 = scoring.score_tool_outputs_relevance(log, [2])
         assert s3[2] == 5.0
         assert calls == 2
+
+    def test_digest_does_not_collide_when_content_contains_nul(self):
+        from gptme.message import Message
+        from gptme.tools.autocompact import scoring
+
+        # Same byte stream under NUL-delimited framing, different message split.
+        log_a = [Message("user", "a\0system\x00b"), Message("user", "c")]
+        log_b = [Message("user", "a"), Message("system", "b\0user\x00c")]
+        assert scoring._log_scoring_digest(log_a) != scoring._log_scoring_digest(log_b)
+
+        scoring._LAST_SCORES_CACHE = None
+        scores_a = scoring.score_tool_outputs_relevance(log_a, [1])
+        scores_b = scoring.score_tool_outputs_relevance(log_b, [1])
+        assert scores_a == {1: 5.0}  # user message
+        assert scores_b == {1: 5.0}  # system message, scored on its own content
+        assert scoring._LAST_SCORES_CACHE is not None
+        assert scoring._LAST_SCORES_CACHE[0] == scoring._log_scoring_digest(log_b)
+
+    def test_batch_cache_hit_uses_one_entry_when_slot_is_replaced(self):
+        from gptme.message import Message
+        from gptme.tools.autocompact import scoring
+
+        log = [Message("user", "run"), Message("assistant", "ok")]
+        digest = scoring._log_scoring_digest(log)
+        targets = frozenset({0})
+        mine = {0: 1.0}
+        other = (b"other", frozenset({9}), {9: 2.0})
+
+        class SwappingKey(bytes):
+            """Another conversation replaces the shared slot while it is compared."""
+
+            def __eq__(self, o):
+                scoring._LAST_SCORES_CACHE = other
+                return bytes.__eq__(self, o)
+
+            __hash__ = bytes.__hash__
+
+        scoring._LAST_SCORES_CACHE = (SwappingKey(digest), targets, mine)
+        try:
+            assert scoring.score_tool_outputs_relevance(log, [0]) == mine
+        finally:
+            scoring._LAST_SCORES_CACHE = None
