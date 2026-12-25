@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 from gptme.cli.cmd_service import _read_model_from_unit_file, cli
 
 
-def _run_init(tmp_path: Path, *args: str) -> None:
-    """Run `gptme service init` into a temp work+output dir."""
+def _run_init(tmp_path: Path, *args: str) -> str:
+    """Run `gptme service init` into a temp work+output dir and return its output."""
     out_dir = tmp_path / "systemd"
     runner = CliRunner()
     result = runner.invoke(
@@ -39,6 +39,7 @@ def _run_init(tmp_path: Path, *args: str) -> None:
         ],
     )
     assert result.exit_code == 0, result.output
+    return result.output
 
 
 def test_generates_service_and_timer(tmp_path: Path) -> None:
@@ -1405,6 +1406,9 @@ def test_force_replaces_only_our_former_default_model(
     _run_init(
         tmp_path, "--output-dir", str(out), "--platform", "linux", "--model", saved
     )
-    _run_init(tmp_path, "--output-dir", str(out), "--platform", "linux", "--force")
+    output = _run_init(
+        tmp_path, "--output-dir", str(out), "--platform", "linux", "--force"
+    )
     unit = next(out.glob("*.service")).read_text()
     assert f'"GPTME_AGENT_MODEL={expected or saved}"' in unit
+    assert (f"Replaced model {saved!r}" in output) == (expected is not None)

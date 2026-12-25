@@ -665,7 +665,12 @@ def init(
                     if preserved:
                         break
         if preserved == "gpt-4o-mini":
-            # Our own former default, shut down 2027-01-14: nobody chose it.
+            # Our own former default, shut down 2027-01-14.
+            click.echo(
+                f"  Replaced model {preserved!r}, which OpenAI switches off on "
+                f"2027-01-14, with {_DEFAULT_MODEL!r} (pass --model to override)",
+                err=True,
+            )
             preserved = None
         if preserved:
             model = preserved
