@@ -995,6 +995,7 @@ describe('first use', () => {
     const ask = async (value: string) => {
       fireEvent.change(input, { target: { value } });
       fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await worker({ type: 'STARTED' });
       await worker({ type: 'REPLY', content: 'ok' });
       await worker({ type: 'STEP_COMPLETE' });
       return portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content;
@@ -1011,6 +1012,18 @@ describe('first use', () => {
     expect(await ask('third')).toBe('third');
   });
 
+  it('keeps the selection and the page when the question never reached the server', async () => {
+    answers.GET_SELECTION = { lastSelection: 'kept words' };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'explain' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await worker({ type: 'ERROR', error: 'postMessage failed: 500' });
+    expect(sent).not.toContainEqual({ type: 'SELECTION', selection: '' });
+    expect(screen.getByRole('button', { name: 'Ask without the selection' })).toBeInTheDocument();
+  });
+
   it('sends the open page once, when asked to, and hides it on reopening', async () => {
     const page = {
       title: 'Heron\nfacts',
@@ -1025,6 +1038,7 @@ describe('first use', () => {
     const ask = async (value: string) => {
       fireEvent.change(screen.getByRole('textbox'), { target: { value } });
       fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await worker({ type: 'STARTED' });
       await worker({ type: 'REPLY', content: 'ok' });
       await worker({ type: 'STEP_COMPLETE' });
       return portPosted.filter((m) => m.type === 'SEND_AND_STEP').at(-1)?.content;
@@ -1123,6 +1137,26 @@ describe('first use', () => {
 
     await worker({ type: 'STEP_COMPLETE' });
     await act(async () => jest.advanceTimersByTimeAsync(0));
+    expect(pings()).toBe(before + 1);
+  });
+
+  it('reconnects at once when the server changes while only a decision is awaited', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'write it' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await worker({ type: 'REPLY' });
+    await worker({
+      type: 'TOOL_PENDING',
+      tool: { toolId: 't1', title: 'save a.txt', body: 'the body' },
+    });
+    await worker({ type: 'STEP_COMPLETE' });
+    expect(screen.getByRole('group', { name: 'Approve save a.txt' })).toBeInTheDocument();
+    const pings = () => sent.filter((m) => m.type === 'PING').length;
+    const before = pings();
+
+    onSettings({ serverUrl: { newValue: 'http://other:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
     expect(pings()).toBe(before + 1);
   });
 });

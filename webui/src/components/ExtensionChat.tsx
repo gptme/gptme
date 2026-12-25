@@ -486,6 +486,8 @@ export default function ExtensionChat() {
   const busyRef = useRef(false);
   // Settings changed during a turn; connect again once it ends.
   const settingsChangedRef = useRef(false);
+  // Waiting only for the user's decision on a tool: nothing is streaming to lose.
+  const onlyApprovalRef = useRef(false);
   const runningToolsRef = useRef<string[]>([]);
   const convIdRef = useRef('');
   // Bumped by every live event and send, so a slow log reload can tell the panel moved on.
@@ -529,7 +531,13 @@ export default function ExtensionChat() {
   }, []);
 
   const openStream = useCallback(
-    (convId: string, request: { type: 'SEND_AND_STEP' | 'ATTACH'; content?: string }) => {
+    (
+      convId: string,
+      request: { type: 'SEND_AND_STEP' | 'ATTACH'; content?: string },
+      // Once the server has taken the question: the first moment it is safe to
+      // forget the page and selection that went with it.
+      onStarted?: () => void
+    ) => {
       dropStream();
       const port = chrome.runtime.connect({ name: 'gptme-stream' });
       streamPortRef.current = port;
@@ -599,6 +607,7 @@ export default function ExtensionChat() {
         }
         if (msg.type === 'STARTED') {
           pendingRef.current = false;
+          onStarted?.();
         } else if (msg.type === 'GENERATING') {
           dispatch({ type: 'STREAM_START' });
         } else if (msg.type === 'SNAPSHOT') {
@@ -800,8 +809,10 @@ export default function ExtensionChat() {
       clearTimeout(settle);
       settle = setTimeout(() => {
         // Reconnecting mid-turn would drop the answer and unlock Send while the
-        // server still works on it: wait until the turn has ended.
-        if (busyRef.current) settingsChangedRef.current = true;
+        // server still works on it: wait until the turn has ended. A card waiting
+        // for a decision is the exception: the worker now talks to the new
+        // server, so Run and Skip could never reach the old one.
+        if (busyRef.current && !onlyApprovalRef.current) settingsChangedRef.current = true;
         else void connect();
       }, 200);
     }
@@ -893,9 +904,21 @@ export default function ExtensionChat() {
     state.runningTools.length > 0;
   useEffect(() => {
     busyRef.current = busy;
+    onlyApprovalRef.current =
+      awaitingApproval &&
+      !state.stream.generating &&
+      !state.serverGenerating &&
+      state.runningTools.length === 0;
     runningToolsRef.current = state.runningTools;
     convIdRef.current = state.convId;
-  }, [busy, state.convId, state.runningTools]);
+  }, [
+    busy,
+    awaitingApproval,
+    state.stream.generating,
+    state.serverGenerating,
+    state.convId,
+    state.runningTools,
+  ]);
   useEffect(() => {
     if (busy || !settingsChangedRef.current) return;
     settingsChangedRef.current = false;
@@ -983,14 +1006,17 @@ export default function ExtensionChat() {
     recoverAttemptsRef.current = 0;
     input.value = '';
     const content = withContext(text, state.selection, page);
-    // The conversation has them now; the next question may be about something else.
-    if (state.selection) clearSelection();
-    setPage(null);
-    setPageError(null);
+    const hadSelection = Boolean(state.selection);
     dispatch({ type: 'ADD_MESSAGE', msg: { role: 'user', content: text } });
     dispatch({ type: 'STREAM_START' });
 
-    openStream(state.convId, { type: 'SEND_AND_STEP', content });
+    // The conversation has them once the server took the question; if sending
+    // fails they stay, so a retry carries the same context.
+    openStream(state.convId, { type: 'SEND_AND_STEP', content }, () => {
+      if (hadSelection) clearSelection();
+      setPage(null);
+      setPageError(null);
+    });
   }, [
     openStream,
     clearSelection,
