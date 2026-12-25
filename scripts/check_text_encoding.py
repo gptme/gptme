@@ -24,10 +24,11 @@ _TEXT_MODE = re.compile(r"[rwaxt+]{1,3}")
 
 def _opens_text_mode(node: ast.Call) -> bool:
     """True for ``.open("w")`` / ``.open(mode="a")``, not for ``.open(name)``."""
+    # ``Path.open`` takes the mode first, so a ``mode=`` keyword beside a
+    # positional argument (``zf.open(name, mode="w")``) is not a ``Path``.
     mode = node.args[0] if node.args else None
-    for kw in node.keywords:
-        if kw.arg == "mode":
-            mode = kw.value
+    if not node.args:
+        mode = next((kw.value for kw in node.keywords if kw.arg == "mode"), None)
     return (
         isinstance(mode, ast.Constant)
         and isinstance(mode.value, str)

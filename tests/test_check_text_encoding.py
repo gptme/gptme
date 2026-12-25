@@ -42,6 +42,7 @@ def test_flags_calls_without_encoding(call: str):
         "p.open('a', encoding='utf-8')",
         "p.open('r', -1, 'utf-8')",
         "p.open('rb')",
+        "zf.open(name, mode='w')",
         "zf.open(name)",
         "webbrowser.open(url)",
         "p.open(mode)",

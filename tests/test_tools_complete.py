@@ -577,7 +577,11 @@ class TestCompleteHookVerification:
                 list(complete_hook(messages, workspace=tmp_path))
 
         run.assert_called_once()
-        assert run.call_args.kwargs["script_content"].startswith("#!/bin/sh\n# caf")
+        # the snapshot written back is byte-identical to the file the user approved
+        assert (
+            run.call_args.kwargs["script_content"].encode("utf-8", "surrogateescape")
+            == script.read_bytes()
+        )
 
     def test_discovered_command_uses_shell_sandbox_policy(self, monkeypatch, tmp_path):
         """Inferred argv is wrapped by the same sandbox policy as shell."""

@@ -2,7 +2,6 @@
 
 import contextlib
 import json
-import locale
 import logging
 import os
 import re
@@ -343,7 +342,9 @@ def _run_verify_cmd(
         fd, snapshot_path = tempfile.mkstemp(prefix="gptme-verify-", suffix=".sh")
         try:
             os.fchmod(fd, 0o700)
-            with os.fdopen(fd, "w", encoding="utf-8") as snapshot:
+            with os.fdopen(
+                fd, "w", encoding="utf-8", errors="surrogateescape"
+            ) as snapshot:
                 snapshot.write(script_content)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -680,17 +681,13 @@ def _complete_hook(
                     # Snapshot the script before confirmation so the content that
                     # the user approves is exactly what gets validated and run.
                     try:
-                        raw_script = Path(verify_cmd).read_bytes()
-                        try:
-                            script_content = raw_script.decode("utf-8")
-                        except UnicodeDecodeError:
-                            # Saved in the machine's codec before UTF-8 was the
-                            # default: keep verifying it, as the snapshot is
-                            # rewritten as UTF-8 below.
-                            script_content = raw_script.decode(
-                                locale.getpreferredencoding(False) or "utf-8",
-                                errors="replace",
-                            )
+                        # surrogateescape keeps a script saved in another
+                        # codec byte-identical when the snapshot is written back.
+                        script_content = (
+                            Path(verify_cmd)
+                            .read_bytes()
+                            .decode("utf-8", errors="surrogateescape")
+                        )
                     except OSError:
                         logger.warning(
                             "Completion verification script could not be read; "
