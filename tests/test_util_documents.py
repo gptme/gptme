@@ -881,3 +881,40 @@ def test_a_filled_form_on_a_scan_keeps_the_scan_a_scan(tmp_path):
     assert documents.is_scanned_pdf(src)
     assert "no text layer" in doc.text
     assert "name: Karin Berg" in doc.text.splitlines()
+
+
+def test_empty_cells_at_the_last_column_are_not_padded(tmp_path, monkeypatch):
+    """A row of `<c r="XFD1"/>` was padded with 16k strings and then dropped."""
+    comparisons: list[int] = []
+
+    class Column(int):
+        def __gt__(self, other):  # `len(values) < col` is asked once per pad
+            comparisons.append(1)
+            return int.__gt__(self, other)
+
+    real = documents._column_index
+    monkeypatch.setattr(
+        documents,
+        "_column_index",
+        lambda ref: None if (col := real(ref)) is None else Column(col),
+    )
+    kept = '<row><c r="B2" t="inlineStr"><is><t>kept</t></is></c></row>'
+    rows = '<row><c r="XFD1"/></row>' * 50 + kept
+    doc = document_to_text(_one_sheet(tmp_path / "wide.xlsx", rows))
+    assert "kept" in doc.text
+    assert len(comparisons) < 10
+
+
+def test_convert_scanned_pdf_without_pdftotext_does_not_claim_to_try_it(
+    tmp_path, monkeypatch
+):
+    from gptme.tools import convert
+
+    avail = convert.ToolAvailability()
+    avail.pypdf, avail.pdftotext = True, False
+    monkeypatch.setattr(convert, "get_availability", lambda: avail)
+    src = _minimal_pdf(tmp_path / "scan.pdf", None)
+    result = convert.PDFToTextConverter()._convert(src, tmp_path / "out.txt")
+    assert not result.success
+    assert "trying pdftotext" not in (result.error or "")
+    assert "pdftotext" in (result.error or "")

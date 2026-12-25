@@ -775,12 +775,13 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
                 cells += 1
                 if cells > MAX_CELLS:
                     break
+                value = _cell_value(c, shared, date_styles, date1904, formulas=formulas)
                 col = _column_index(c.get("r", ""))
+                if col is not None and not value:
+                    continue  # padding for an empty cell costs and shows nothing
                 while col is not None and len(values) < col:
                     values.append("")
-                values.append(
-                    _cell_value(c, shared, date_styles, date1904, formulas=formulas)
-                )
+                values.append(value)
             if cells > MAX_CELLS:
                 out.add(f"[... stopped after {MAX_CELLS} cells]")
                 out.truncated = True

@@ -808,6 +808,9 @@ class PDFToTextConverter(Converter):
                     )
                 warnings.append(
                     "pypdf extracted no text (scanned PDF?); trying pdftotext"
+                    if avail.pdftotext
+                    else "pypdf extracted no text (scanned PDF?), and pdftotext "
+                    "(poppler-utils) is not installed to try another reader"
                 )
             except (DocumentError, OSError) as e:
                 warnings.append(f"pypdf failed: {e}")
