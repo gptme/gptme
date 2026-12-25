@@ -123,7 +123,8 @@ class MessageCreateRequest(BaseModel):
     branch: str = Field("main", description="Conversation branch")
     client_id: str | None = Field(
         None,
-        description="Echoed in the message_added event (up to 100 characters)",
+        description="Echoed in the message_added event (up to 100 characters). "
+        "A message sent again with the same id is not saved twice.",
     )
 
 

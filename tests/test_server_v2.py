@@ -9015,6 +9015,29 @@ def test_v2_conversation_config_patch_rejected_restore_creates_no_workspace(
 
 
 @pytest.mark.parametrize("content", ["hello", "/help"])
+def test_v2_message_sent_again_is_saved_once(client: FlaskClient, content: str):
+    """A client whose answer got lost sends the message again with its id."""
+    from gptme.server.api_v2_sessions import SessionManager
+
+    conv_id = create_conversation(client)["conversation_id"]
+
+    def post(client_id: str) -> list[str]:
+        """Send it, and return the ids of the messages this added."""
+        with unittest.mock.patch.object(SessionManager, "add_event") as add_event:
+            response = client.post(
+                f"/api/v2/conversations/{conv_id}",
+                json={"role": "user", "content": content, "client_id": client_id},
+            )
+        assert response.status_code == 200
+        events = [call.args[1] for call in add_event.call_args_list]
+        return [e["client_id"] for e in events if "client_id" in e]
+
+    assert post("a") == ["a"]
+    assert post("a") == []
+    assert post("b") == ["b"]  # the same words, but another message
+
+
+@pytest.mark.parametrize("content", ["hello", "/help"])
 @pytest.mark.parametrize(
     ("sent", "echoed"), [("abc-1", "abc-1"), (None, None), (7, None), ("x" * 101, None)]
 )

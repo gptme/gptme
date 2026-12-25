@@ -55,6 +55,15 @@ describe('adoptOwnPrompt', () => {
     expect(state().hasMoreBefore.get()).toBe(true);
   });
 
+  it('corrects a row that was given up before the server saved it', () => {
+    load([old, { ...own, _retry: { persistence: 'rejected', options: {} } }]);
+    expect(adoptOwnPrompt(ID, event, 'mine')).toBe(true);
+    expect(state().data.log.get()[1]).toMatchObject({
+      _error: SAVED_BUT_UNFINISHED,
+      _retry: { persistence: 'saved' },
+    });
+  });
+
   it('keeps Retry when the history is read again, though the server has its own time', () => {
     load([old, own]);
     adoptOwnPrompt(ID, event, 'mine');

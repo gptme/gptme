@@ -909,7 +909,7 @@ it('uses server order for positional edits/deletes after a late new-chat upload 
   });
   const log = conversations$.get(id)!.data.log.get();
   expect(log.map((entry) => entry.content)).toEqual(serverLog.map((entry) => entry.content));
-  expect(get).toHaveBeenCalledWith(id);
+  expect(get).toHaveBeenCalledWith(id, undefined, expect.anything());
   expect(conversations$.get(id)!.isGenerating.get()).toBe(true);
   const edit = jest.spyOn(mockClient, 'editMessage').mockResolvedValue({
     ...conversations$.get(id)!.data.get(),
@@ -1173,7 +1173,7 @@ it('preserves Retry metadata and sends started during upload-order reconciliatio
   };
   state.data.log.set([original, saved]);
   resolveUpload({ files: [{ path: 'attachments/one.txt' }] });
-  await waitFor(() => expect(get).toHaveBeenCalledWith(id));
+  await waitFor(() => expect(get).toHaveBeenCalledWith(id, undefined, expect.anything()));
   const pending = {
     role: 'user' as const,
     content: 'send started during GET',

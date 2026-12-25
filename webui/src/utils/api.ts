@@ -120,6 +120,8 @@ function currentLogRevision(conversationId: string): number {
 
 /** The server pings every 15 s; three missed pings mean the connection is dead. */
 const EVENT_STREAM_SILENCE_MS = 45_000;
+/** Time for a request sent before the event stream reconnected to still get its answer. */
+const ANSWER_AFTER_RECONNECT_MS = 10_000;
 
 /**
  * Verbose event-stream logging (keep-alive pings). Enable from the browser
@@ -1022,8 +1024,9 @@ export class ApiClient {
   }
 
   /**
-   * Run a POST of a chat. It has no deadline (a slash command can take minutes), but
-   * is given up when the chat's event stream shows that the connection is dead.
+   * Run a request the chat's next message waits for. It has no deadline (a slash
+   * command can take minutes), but is given up when the chat's event stream shows
+   * that the connection is dead: it goes silent, or had to connect anew meanwhile.
    */
   private async postWhileAlive<T>(
     conversationId: string,
@@ -1036,6 +1039,15 @@ export class ApiClient {
       return await post();
     } finally {
       posts.delete(controller);
+    }
+  }
+
+  /** Give up those of `posts` that are still unanswered. */
+  private giveUpPosts(conversationId: string, posts: AbortController[]): void {
+    for (const post of posts) {
+      // An answered step's controller lives on, so don't abort that one.
+      if (!this.unansweredPosts.get(conversationId)?.has(post)) continue;
+      post.abort(new ApiClientError('The connection was lost'));
     }
   }
 
@@ -1684,9 +1696,11 @@ export class ApiClient {
       );
     };
 
-    // Create a timeout that will reconnect if we don't get a session ID after 5 seconds
-    const sessionIdTimeout = window.setTimeout(() => {
-      if (!this.sessions$.has(conversationId)) {
+    // Reconnect if the server doesn't greet us in time. Not only while we have no session
+    // ID: a reconnect that reuses one can hang on a dead connection just the same.
+    // Later attempts get longer, for a server that is slow rather than gone.
+    const sessionIdTimeout = window.setTimeout(
+      () => {
         console.log(
           `[ApiClient] Timed out waiting for session ID for ${conversationId}, reconnecting`
         );
@@ -1715,8 +1729,9 @@ export class ApiClient {
           });
           callbacks.onError?.('Timed out waiting for event stream session');
         }
-      }
-    }, 5000);
+      },
+      5000 * (reconnectAttempt + 1)
+    );
     this.eventStreamTimers.set(conversationId, {
       ...this.eventStreamTimers.get(conversationId),
       sessionIdTimeout,
@@ -1782,6 +1797,7 @@ export class ApiClient {
       console.log(`[ApiClient] Connecting to event stream without auth: ${url.toString()}`);
     }
 
+    const olderPosts = [...(this.unansweredPosts.get(conversationId) ?? [])];
     const eventSource = new EventSource(url.toString(), { withCredentials: true });
     this.eventSources.set(conversationId, eventSource);
 
@@ -1805,9 +1821,7 @@ export class ApiClient {
       window.clearTimeout(timers?.silenceTimer);
       const silenceTimer = window.setTimeout(() => {
         console.warn(`[ApiClient] Event stream for ${conversationId} went silent, reconnecting`);
-        for (const post of this.unansweredPosts.get(conversationId) ?? []) {
-          post.abort(new ApiClientError('The connection was lost'));
-        }
+        this.giveUpPosts(conversationId, [...(this.unansweredPosts.get(conversationId) ?? [])]);
         handleStreamError(true);
       }, EVENT_STREAM_SILENCE_MS);
       this.eventStreamTimers.set(conversationId, { ...timers, silenceTimer });
@@ -1935,6 +1949,12 @@ export class ApiClient {
               sessionIdTimeout: undefined,
             });
             reconnectCount = 0; // Reset reconnect count after the server handshake succeeds
+            if (olderPosts.length > 0) {
+              setTimeout(
+                () => this.giveUpPosts(conversationId, olderPosts),
+                ANSWER_AFTER_RECONNECT_MS
+              );
+            }
             {
               const dead = this.deadStreamRetries.get(conversationId);
               if (dead?.timer !== undefined) window.clearTimeout(dead.timer);
@@ -2385,7 +2405,10 @@ export class ApiClient {
     // Keep positional mutations blocked on GET failure or a repeatedly stale GET.
     state?.historyOrderUncertain.set(true);
     const applyIfUnchanged = async (revision: number): Promise<boolean> => {
-      const data = await this.getConversation(conversationId);
+      const controller = new AbortController();
+      const data = await this.postWhileAlive(conversationId, controller, () =>
+        this.getConversation(conversationId, undefined, { signal: controller.signal })
+      );
       if (currentLogRevision(conversationId) !== revision) {
         return false;
       }

@@ -104,6 +104,64 @@ describe('ApiClient silent event stream', () => {
     }
   );
 
+  it.each([true, false])(
+    'gives up a message sent while the stream was down once it is back (answered: %s)',
+    async (answered) => {
+      const originalFetch = global.fetch;
+      let signal: AbortSignal | undefined;
+      let answer: (response: unknown) => void = () => {};
+      global.fetch = jest.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise((resolve, reject) => {
+            answer = resolve;
+            signal = init?.signal ?? undefined;
+            signal?.addEventListener('abort', () => reject(signal!.reason));
+          })
+      ) as never;
+      try {
+        const client = await subscribe();
+        client.setConnected(true);
+        MockEventSource.instances[0].onerror!();
+        const settled = jest.fn();
+        client
+          .sendMessage('conv-1', { role: 'user', content: 'hi' })
+          .then(() => settled('done'), settled);
+        await jest.advanceTimersByTimeAsync(2_000);
+        const stream = MockEventSource.instances[1];
+        stream.emit({ type: 'connected', session_id: 'session-1', event_cursor: 'session-1:3' });
+        await jest.advanceTimersByTimeAsync(5_000);
+        expect(settled).not.toHaveBeenCalled();
+        if (answered) {
+          answer({
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({ status: 'ok' }),
+            text: async () => '{"status":"ok"}',
+          });
+        }
+        await jest.advanceTimersByTimeAsync(6_000);
+        expect(settled).toHaveBeenCalledWith(
+          answered ? 'done' : expect.objectContaining({ message: 'The connection was lost' })
+        );
+        expect(signal!.aborted).toBe(!answered);
+      } finally {
+        global.fetch = originalFetch;
+      }
+    }
+  );
+
+  it('tries again when a reconnect hangs on a dead connection', async () => {
+    await subscribe();
+    MockEventSource.instances[0].onerror!();
+    await jest.advanceTimersByTimeAsync(1_500);
+    expect(MockEventSource.instances).toHaveLength(2); // never answers, and reports no error
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(MockEventSource.instances[1].close).toHaveBeenCalled();
+    expect(MockEventSource.instances).toHaveLength(3);
+    expect(MockEventSource.instances[2].url).toContain('cursor=session-1%3A3');
+  });
+
   it('does not reopen a stream the app closed', async () => {
     const client = await subscribe();
     client.closeEventStream('conv-1');

@@ -28,11 +28,13 @@ export function adoptOwnPrompt(conversationId: string, message: Message, sendId:
   const own = log.find((entry) => entry._sendId === sendId);
   if (!state || !own) return false;
   const saved: Message = { ...own, _savedAt: message.timestamp };
-  if (own._retry?.persistence === 'unknown') {
+  // Also a "rejected" one: the server saved it after the history was looked at.
+  const unsaved = ['unknown', 'rejected'].includes(own._retry?.persistence ?? '');
+  if (own._retry && unsaved) {
     saved._retry = { ...own._retry, persistence: 'saved' };
     if (own._status === 'failed') saved._error = SAVED_BUT_UNFINISHED;
   }
-  if (log.at(-1) === own || own._retry?.persistence !== 'unknown') {
+  if (log.at(-1) === own || !unsaved) {
     state.data.log[log.indexOf(own)].set(saved);
   } else {
     replaceLogWindow(

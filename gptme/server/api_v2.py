@@ -3189,6 +3189,21 @@ def _create_conversation(
     )
 
 
+# The `client_id`s of the last messages saved, so that one sent again because its
+# answer got lost or came late isn't saved twice. Oldest first.
+_saved_client_ids: dict[tuple[str, str], None] = {}
+_saved_client_ids_lock = threading.Lock()
+
+
+def _remember_client_id(conversation_id: str, client_id: str | None) -> None:
+    if client_id is None:
+        return
+    with _saved_client_ids_lock:
+        _saved_client_ids[conversation_id, client_id] = None
+        if len(_saved_client_ids) > 1000:
+            del _saved_client_ids[next(iter(_saved_client_ids))]
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
 @require_auth
 @api_doc(
@@ -3246,6 +3261,10 @@ def api_conversation_post(conversation_id: str):
     if files_result is not None and (error := _too_many_attachments(len(files_result))):
         return error
 
+    client_id = req_json.get("client_id")
+    if not isinstance(client_id, str) or not 0 < len(client_id) <= 100:
+        client_id = None
+
     def message_added(msg: Message, log: LogManager) -> MessageAddedEvent:
         event: MessageAddedEvent = {
             "type": "message_added",
@@ -3253,8 +3272,7 @@ def api_conversation_post(conversation_id: str):
         }
         # Echoed, so a client recognizes its own message here even if the answer
         # to this request gets lost.
-        client_id = req_json.get("client_id")
-        if isinstance(client_id, str) and 0 < len(client_id) <= 100:
+        if client_id is not None:
             event["client_id"] = client_id
         return event
 
@@ -3273,6 +3291,9 @@ def api_conversation_post(conversation_id: str):
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
+
+        if client_id and (conversation_id, client_id) in _saved_client_ids:
+            return flask.jsonify({"status": "ok"})
 
         # Current-epoch tools only: the WebUI posts the next message before
         # /step, so a tool revoked by /interrupt must not block it.
@@ -3351,6 +3372,7 @@ def api_conversation_post(conversation_id: str):
 
             append_steer_prompts(logdir, _append_steered, branch=log.current_branch)
             msg = log.append(msg)
+            _remember_client_id(conversation_id, client_id)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
@@ -3373,6 +3395,7 @@ def api_conversation_post(conversation_id: str):
     responses: list[Message] = []
     try:
         msg = log.append(msg)
+        _remember_client_id(conversation_id, client_id)
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
