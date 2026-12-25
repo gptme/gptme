@@ -1885,6 +1885,25 @@ describe('SetupWizard', () => {
     expect(restarted).toBe(true);
   });
 
+  it('does not restart the app server while checking a different local server', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: false },
+    }));
+    // The app's own server runs on 5712; the checked one is the user's on 5700.
+    await reachProviderStep(5712);
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /the server still finds no provider/i
+    );
+    expect(mockInvokeTauri).not.toHaveBeenCalledWith('stop_server');
+  });
+
   it('claims the restart when start_server launched one even if nothing was stopped', async () => {
     // A server the app did not start (or a crash that already lost the child)
     // makes stop_server reject. start_server still launches a fresh sidecar that
@@ -2343,14 +2362,14 @@ describe('SetupWizard', () => {
     expect(screen.queryByText('[object Object]')).not.toBeInTheDocument();
   });
 
-  async function reachProviderStep() {
+  async function reachProviderStep(sidecarPort = 5700) {
     mockIsTauriEnvironment.mockReturnValue(true);
     mockUseTauriServerStatus.mockReturnValue({
       isLoading: false,
       managesLocalServer: true,
       serverStatus: {
         running: true,
-        port: 5700,
+        port: sidecarPort,
         port_available: false,
         manages_local_server: true,
       },

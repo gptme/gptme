@@ -653,10 +653,13 @@ export function SetupWizard() {
         return;
       }
       // The server reads its config when it starts, so an edited file only
-      // counts after a restart. Only restart the local sidecar when the wizard
-      // is actually checking a local server, not a cloud or remote one.
+      // counts after a restart. Only restart the app's own server when that is
+      // the one being checked: another loopback port is the user's own server.
       const canRestartCheckedServer =
-        canManageApiKeyInApp && isLocalApiBaseUrl(connectionConfig.baseUrl);
+        canManageApiKeyInApp &&
+        isLocalApiBaseUrl(connectionConfig.baseUrl) &&
+        new URL(connectionConfig.baseUrl, window.location.origin).port ===
+          String(serverStatus?.port);
       let restarted = false;
       if (canRestartCheckedServer) {
         restarted = await restartServer();
