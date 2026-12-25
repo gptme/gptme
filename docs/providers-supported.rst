@@ -358,7 +358,7 @@ Groq
 .. code-block:: sh
 
     export GROQ_API_KEY="gsk_..."
-    gptme "hello" -m groq/llama-3.3-70b-versatile
+    gptme "hello" -m groq/openai/gpt-oss-120b
 
 Or store the key via the interactive setup:
 
@@ -381,8 +381,15 @@ Or in ``~/.config/gptme/config.toml``:
 
 Popular Groq models:
 
-- ``groq/llama-3.3-70b-versatile`` — fast 70B Llama 3.3
-- ``groq/llama-3.1-8b-instant`` — fastest, smallest
+- ``groq/openai/gpt-oss-120b`` — the default for ``-m groq``
+- ``groq/openai/gpt-oss-20b`` — faster and cheaper
+
+Groq shut down ``llama-3.3-70b-versatile`` and ``llama-3.1-8b-instant`` on 16 August 2026,
+except for enterprise contracts. If your config still names one of them, replace it with a
+model from this list.
+
+On Groq's free plan, start gptme with ``--system short -t shell,patch,save``: its limit of
+8,000 tokens a minute is too small for gptme's default instructions and tools plus any work.
 
 Subscriptions
 -------------

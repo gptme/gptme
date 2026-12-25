@@ -16,6 +16,7 @@ from gptme.llm import get_model_from_api_key
         ("sk-ant-test", "anthropic", "ANTHROPIC_API_KEY"),
         ("sk-or-test", "openrouter", "OPENROUTER_API_KEY"),
         ("sk-test", "openai", "OPENAI_API_KEY"),
+        ("gsk_test", "groq", "GROQ_API_KEY"),
     ],
 )
 def test_detect_api_key_provider(api_key: str, provider: str, env_var: str) -> None:

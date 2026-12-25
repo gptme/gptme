@@ -229,7 +229,7 @@ behaviour silently:
 
 **How well populated is this?** Unevenly, and it is worth being explicit about:
 
-- ``default_tool_format`` is set to ``tool`` on 114 of the 141 models in the
+- ``default_tool_format`` is set to ``tool`` on 116 of the 143 models in the
   bundled registry. This is stamped **per provider**, not per model: every
   provider that talks the OpenAI-compatible function-calling API gets it
   (``openai``, ``openai-subscription``, ``gemini``, ``xai``, ``groq``,
@@ -255,9 +255,9 @@ behaviour silently:
   DeepSeek V4.1 Flash/V4 Pro. Deliberate
   omissions are meaningful: Claude Haiku 4.5
   carries an explicit comment that it does *not* emit multiple tool calls per
-  response. Moonshot Kimi K2/K2.6, OpenRouter Qwen/Llama/Kimi K2, and Groq's
-  gpt-oss models (not in this registry) stay unset because provider docs do not
-  clearly document parallel tool calls for those IDs.
+  response. Moonshot Kimi K2/K2.6 and OpenRouter Qwen/Llama/Kimi K2 stay unset
+  because provider docs do not clearly document parallel tool calls for those IDs,
+  and Groq's gpt-oss models because Groq's docs say they don't support them.
 
 - ``supports_strict_tools`` is set on 28 entries: the OpenAI models (GPT-4o/4.1/5/6
   families, o-series) and Kimi K3. DeepSeek documents a ``strict`` mode, but it

@@ -593,6 +593,23 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # openai/gpt-oss-* No). Stamp per-model, not via PARALLEL_TOOL_PROVIDERS.
     # https://console.groq.com/docs/tool-use/overview#supported-models
     "groq": {
+        # https://console.groq.com/docs/model/openai/gpt-oss-120b
+        "openai/gpt-oss-120b": {
+            "context": 131_072,
+            "max_output": 65_536,
+            "price_input": 0.33,
+            "price_output": 0.71,
+            "supports_reasoning": True,
+        },
+        "openai/gpt-oss-20b": {
+            "context": 131_072,
+            "max_output": 65_536,
+            "price_input": 0.17,
+            "price_output": 0.36,
+            "supports_reasoning": True,
+        },
+        # Shut down on 2026-08-16 except for enterprise contracts:
+        # https://console.groq.com/docs/deprecations
         "llama-3.3-70b-versatile": {
             "context": 128_000,
             "max_output": 32_768,
@@ -600,6 +617,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 0.79,
             "preferred_edit_format": "diff",
             "supports_parallel_tool_calls": True,
+            "deprecated": True,
         },
     },
     # https://docs.x.ai/docs/models

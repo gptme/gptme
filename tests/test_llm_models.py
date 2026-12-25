@@ -274,7 +274,7 @@ def test_get_model_openrouter_subprovider_suffix_not_in_static():
         ("openrouter", "deepseek/deepseek-v4.1-flash"),
         ("xai", "grok-4.6"),
         ("deepseek", "deepseek-v4-flash"),
-        ("groq", "llama-3.3-70b-versatile"),
+        ("groq", "openai/gpt-oss-120b"),
         ("openai-subscription", "gpt-6-astra"),
         ("grok-subscription", "grok-4.6"),
     ],
@@ -421,10 +421,12 @@ def test_get_model_provider_only_deepseek():
 
 
 def test_get_model_provider_only_groq():
-    """Test that 'gptme -m groq' resolves to llama-3.3-70b-versatile."""
+    """Test that 'gptme -m groq' resolves to a model Groq still serves."""
     model = get_model("groq")
     assert model.provider == "groq"
-    assert model.model == "llama-3.3-70b-versatile"
+    assert model.model == "openai/gpt-oss-120b"
+    assert not model.deprecated
+    assert PROVIDER_DEFAULT_MODELS["groq"] == model.full
 
 
 @patch("gptme.llm.models.listing._get_configured_providers")
