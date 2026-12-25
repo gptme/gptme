@@ -91,7 +91,11 @@ def _parse_options_with_llm(content: str) -> dict | None:
     # Parse with the fast model of the provider in use, which has a key
     from ..llm.models import get_default_model_summary
 
-    fast_model = get_default_model_summary()
+    try:
+        fast_model = get_default_model_summary()
+    except Exception as e:  # e.g. a summary model that can't be resolved
+        logger.debug(f"Form auto-detection found no model: {e}")
+        return None
     if fast_model is None:
         logger.warning("No model for form auto-detection")
         return None

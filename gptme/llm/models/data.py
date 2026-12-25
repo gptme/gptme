@@ -1062,6 +1062,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             ),
             "supports_vision": True,
             "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
             "preferred_edit_format": "diff",
         },
         # OpenAI shuts it down 2027-01-14

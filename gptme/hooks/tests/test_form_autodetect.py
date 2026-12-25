@@ -381,3 +381,18 @@ def test_options_are_parsed_by_the_provider_in_use(default, expected):
         _parse_options_with_llm("1. a\n2. b")
 
     assert c.call_args.kwargs["model"] == expected
+
+
+def test_a_summary_model_that_cannot_be_resolved_skips_detection():
+    from gptme.hooks.form_autodetect import _parse_options_with_llm
+
+    with (
+        patch(
+            "gptme.llm.models.get_default_model_summary",
+            side_effect=ValueError("no default_model configured"),
+        ),
+        patch("gptme.llm._chat_complete") as c,
+    ):
+        assert _parse_options_with_llm("1. a\n2. b") is None
+
+    c.assert_not_called()
