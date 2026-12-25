@@ -20,6 +20,7 @@ from ..config.user import get_user_config_paths
 from ..llm import get_model_from_api_key, list_available_providers
 from ..llm.models import PROVIDERS, get_default_model, get_recommended_model
 from ..util import console, path_with_tilde
+from ..util.install import get_browser_setup_commands
 
 
 def setup():
@@ -482,7 +483,7 @@ def _check_optional_dependencies():
             "name": "playwright",
             "check_type": "python",
             "purpose": "Advanced web browsing with browser automation",
-            "install": "pip install playwright && playwright install",
+            "install": get_browser_setup_commands(),
         },
         {
             "name": "lynx",
@@ -568,7 +569,7 @@ def _check_optional_dependencies():
             install_table.add_column("Install Command", style="green")
 
             for dep in missing_deps:
-                install_table.add_row(dep["name"], dep["install"])
+                install_table.add_row(dep["name"], escape(dep["install"]))
 
             console.print()
             console.print(install_table)
@@ -600,7 +601,7 @@ def _prompt_api_key() -> tuple[str, str, str]:  # pragma: no cover
         console.print("[red]Invalid API key format. Please try again.[/red]")
         console.print(
             "[dim]Supported formats: OpenAI (sk-...), Anthropic (sk-ant-...), "
-            "OpenRouter (sk-or-...), Gemini (AIza... or AQ....)[/dim]"
+            "OpenRouter (sk-or-...), Gemini (AIza... or AQ....), Groq (gsk_...)[/dim]"
         )
         return _prompt_api_key()
 
@@ -702,7 +703,7 @@ def _choose_first_run_auth() -> str:
         "  2. Grok SuperGrok subscription [dim](browser sign-in, no API key)[/dim]\n"
         "  3. OpenRouter [dim](browser sign-in, access 300+ models, no API key required)[/dim]\n"
         "  4. gptme.ai [dim](device sign-in, hosted service)[/dim]\n"
-        "  5. Provider API key [dim](OpenAI, Anthropic, OpenRouter, Gemini)[/dim]\n"
+        "  5. Provider API key [dim](OpenAI, Anthropic, OpenRouter, Gemini, Groq)[/dim]\n"
         "  6. Custom OpenAI-compatible provider"
     )
     return Prompt.ask("Connection", choices=["1", "2", "3", "4", "5", "6"], default="1")
@@ -717,6 +718,7 @@ def _show_api_key_sources() -> None:  # pragma: no cover
     providers_table.add_row("Anthropic", "https://console.anthropic.com/settings/keys")
     providers_table.add_row("OpenRouter", "https://openrouter.ai/settings/keys")
     providers_table.add_row("Gemini", "https://aistudio.google.com/app/apikey")
+    providers_table.add_row("Groq", "https://console.groq.com/keys")
     console.print()
     console.print(providers_table)
     console.print()
@@ -832,5 +834,13 @@ def ask_for_api_key(require_default_model: bool = False):  # pragma: no cover
             border_style="green",
         )
     )
+
+    if provider == "groq":
+        # The default prompt and tools nearly fill the free plan's minute.
+        console.print(
+            "Groq's free plan allows few tokens per minute. If you hit the limit, "
+            "start gptme with:\n"
+            "  gptme -m groq --system short -t shell,patch,save"
+        )
 
     return provider, api_key

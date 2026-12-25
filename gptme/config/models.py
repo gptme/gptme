@@ -1123,7 +1123,7 @@ class ProjectConfig:
         elif context_selector_data:
             # Create ContextConfig with selector from old config
             selector = ContextSelectorConfig.from_dict(context_selector_data)
-            context = ContextConfig(enabled=False, selector=selector)
+            context = ContextConfig(selector=selector)
         else:
             # No config, use defaults
             context = ContextConfig()

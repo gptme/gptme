@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from .app import GptmeApp
 
 from ..cli.completion import complete_model
+from ..commands.resume_prompt import ResumePromptArgs, append_cli_resume_prompt
 from ..config import setup_config_from_cli
 from ..config.trust import sanitize_for_prompt
 from ..dirs import get_logs_dir
@@ -32,6 +33,7 @@ from ..util.conversation_ids import (
     conversation_id_error,
     conversation_id_lookup_error,
 )
+from ..util.install import get_extras_install_command
 from ..util.multiprompt import group_prompt_args, parse_args_keeping_dash_text
 from ..util.useredit import split_command
 
@@ -399,7 +401,7 @@ def _run_acp(
         from .acp import AcpApp
     except ImportError as e:
         raise click.ClickException(
-            "ACP mode requires both extras: pipx install 'gptme[tui,acp]'"
+            "ACP mode requires both extras: " + get_extras_install_command("tui", "acp")
         ) from e
 
     # ChatInput resolves file completions relative to the process cwd.
@@ -521,8 +523,8 @@ def main(
         from .app import GptmeApp
     except ImportError as e:
         raise click.ClickException(
-            "The TUI requires the 'textual' package. "
-            "Install with: pipx install 'gptme[tui]'"
+            "The TUI requires the 'textual' package. Install with: "
+            + get_extras_install_command("tui")
         ) from e
 
     from ..tools.mcp_adapter import close_mcp_clients
@@ -590,6 +592,14 @@ def main(
         # UnreadableConversationError (a ValueError): the transcript has bytes
         # but no readable rows; it was left untouched.
         raise click.ClickException(str(e)) from e
+    # A resume keeps the persisted system prompt. When -m switched the model,
+    # append a replacement prompt for the new model/tool format, as /model does.
+    if is_existing:
+        config._cli_resume_prompt = ResumePromptArgs()
+        append_cli_resume_prompt(
+            manager, model=config.chat.model, tool_format=config.chat.tool_format
+        )
+
     os.chdir(workspace_path)
 
     app = GptmeApp(

@@ -18,6 +18,7 @@ import {
   stepGroupMembers$,
   stepGroupResponses$,
 } from '@/stores/sidebar';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { ConversationContent } from '../ConversationContent';
 import { EXECUTING_CARD_DELAY_MS } from '../InlineToolExecution';
 import { CONNECTION_GRACE_MS } from '@/hooks/useConnectionStatus';
@@ -184,6 +185,7 @@ jest.mock('react-router-dom', () => {
   };
 });
 
+let mockPrimaryBaseUrl = 'http://localhost:5700';
 jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({
     api: {
@@ -220,7 +222,7 @@ jest.mock('@/contexts/ApiContext', () => ({
         checkConnection: mockCheckConnection,
         getUserInfo: mockGetUserInfo,
         userInfo$: mockUserInfo$,
-        baseUrl: 'http://localhost:5700',
+        baseUrl: mockPrimaryBaseUrl,
       };
     },
     connectionConfig: {
@@ -1042,6 +1044,24 @@ describe('server disconnected banner — removed server', () => {
   it('shows banner when serverId refers to a server no longer in the registry', () => {
     render(<ConversationContent conversationId="demo/test" serverId="removed-server" />);
     expect(screen.getByText(/server not connected/i)).toBeInTheDocument();
+    expect(screen.getByText(/no longer registered/i)).toBeInTheDocument();
+  });
+
+  it('leaves a missing server to a host only while the local preset stands in for it', () => {
+    const pane = (host: boolean) => (
+      <EmbeddedContextProvider hideLocalConnectionHelp={host}>
+        <ConversationContent conversationId="demo/test" serverId="removed-server" />
+      </EmbeddedContextProvider>
+    );
+    const { rerender } = render(pane(true));
+    expect(screen.queryByText(/server not connected/i)).toBeNull();
+
+    rerender(pane(false));
+    expect(screen.getByText(/no longer registered/i)).toBeInTheDocument();
+
+    mockPrimaryBaseUrl = 'https://other.example.com';
+    rerender(pane(true));
+    mockPrimaryBaseUrl = 'http://localhost:5700';
     expect(screen.getByText(/no longer registered/i)).toBeInTheDocument();
   });
 

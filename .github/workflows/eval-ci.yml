@@ -49,9 +49,11 @@ jobs:
           echo "available=true" >> "$GITHUB_OUTPUT"
         fi
 
-    - uses: astral-sh/setup-uv@v7
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       if: steps.check_key.outputs.available == 'true'
       with:
+        version: latest-known
+        prune-cache: true
         python-version: '3.12'
 
     - name: Install gptme from PR branch

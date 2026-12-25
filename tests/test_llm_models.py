@@ -274,7 +274,7 @@ def test_get_model_openrouter_subprovider_suffix_not_in_static():
         ("openrouter", "deepseek/deepseek-v4.1-flash"),
         ("xai", "grok-4.6"),
         ("deepseek", "deepseek-v4-flash"),
-        ("groq", "llama-3.3-70b-versatile"),
+        ("groq", "openai/gpt-oss-120b"),
         ("openai-subscription", "gpt-6-astra"),
         ("grok-subscription", "grok-4.6"),
     ],
@@ -421,10 +421,21 @@ def test_get_model_provider_only_deepseek():
 
 
 def test_get_model_provider_only_groq():
-    """Test that 'gptme -m groq' resolves to llama-3.3-70b-versatile."""
+    """Test that 'gptme -m groq' resolves to a model Groq still serves."""
     model = get_model("groq")
     assert model.provider == "groq"
-    assert model.model == "llama-3.3-70b-versatile"
+    assert model.model == "openai/gpt-oss-120b"
+    assert not model.deprecated
+    assert PROVIDER_DEFAULT_MODELS["groq"] == model.full
+
+
+@pytest.mark.parametrize("name", ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"])
+def test_retired_groq_models_keep_their_prices(name):
+    """Enterprise contracts still use them, and a price of 0 hides their costs."""
+    model = get_model(f"groq/{name}")
+    assert model.deprecated
+    assert model.price_input > 0
+    assert model.price_output > 0
 
 
 @patch("gptme.llm.models.listing._get_configured_providers")
@@ -775,6 +786,17 @@ class TestClosestModelMatch:
         assert local.context == 128_000
         assert local.default_tool_format == "tool"
         assert "llama-3-not-listed" not in caplog.text
+
+    def test_local_fallback_names_the_assumed_context(self, caplog):
+        """The assumed context is the part a local user can fix, so name it."""
+        from gptme.llm.models.resolution import _logged_warnings
+
+        _logged_warnings.clear()
+        with caplog.at_level(logging.DEBUG, logger="gptme.llm.models.resolution"):
+            get_model("local/llama-3-not-listed")
+        assert "llama-3-not-listed" in caplog.text
+        assert "128000" in caplog.text
+        assert "context_budget" in caplog.text
 
     @patch(
         "gptme.llm.models.listing._get_models_for_provider",

@@ -2,6 +2,7 @@ import { observable } from '@legendapp/state';
 import {
   DEFAULT_SERVER_CONFIG,
   generateServerId,
+  serverIdForUrl,
   type ServerConfig,
   type ServerRegistry,
 } from '@/types/servers';
@@ -83,7 +84,7 @@ export function retargetPresetLocalToBundledOrigin(
   });
   if (!preset) return;
   if (normalizeUrl(preset.baseUrl) === normalizeUrl(origin)) return;
-  preset.baseUrl = origin;
+  moveServerTo(registry, preset, origin);
 }
 
 /** Discover the serving API, not a hostname heuristic. Never follow redirects
@@ -162,7 +163,7 @@ export function adoptSameOriginServer(
   );
   const target = existing ??
     preset ?? {
-      id: generateServerId(),
+      id: newServerId(registry, origin),
       name: new URL(origin).host,
       baseUrl: origin,
       authToken: null,
@@ -177,7 +178,7 @@ export function adoptSameOriginServer(
     target.useAuthToken = false;
     target.sseToken = null;
   }
-  target.baseUrl = origin;
+  moveServerTo(registry, target, origin);
   target.isPageServer = true;
   if (!existing || target.isPreset) target.name = new URL(origin).host;
   if (!existing) target.isPreset = true;
@@ -303,7 +304,8 @@ function migrateFromLegacy(): ServerRegistry {
   }
 
   const localServer: ServerConfig = {
-    id: generateServerId(),
+    // The same in every new browser, so a link copied to another one resolves.
+    id: serverIdForUrl(normalizeUrl(baseUrl)),
     name: 'Local',
     baseUrl,
     authToken,
@@ -386,6 +388,29 @@ function keepPageServerSelected(incoming: ServerRegistry): void {
 /** Normalize URL for duplicate detection: lowercase, strip trailing slash */
 function normalizeUrl(url: string): string {
   return url.toLowerCase().replace(/\/+$/, '');
+}
+
+/** The id for a new entry. Another entry can hold the one made from this URL if
+ *  its own URL was edited after it was added. */
+function newServerId(registry: ServerRegistry, baseUrl: string): string {
+  const id = serverIdForUrl(normalizeUrl(baseUrl));
+  return registry.servers.some((s) => s.id === id) ? generateServerId() : id;
+}
+
+/** Point an entry at another server. An id made from the old URL is made again,
+ *  or it would name a different server here than in another browser. An id from
+ *  before ids were made from URLs stays, so links that carry it keep working. */
+function moveServerTo(registry: ServerRegistry, server: ServerConfig, baseUrl: string): void {
+  const oldId = server.id;
+  const moved = normalizeUrl(server.baseUrl) !== normalizeUrl(baseUrl);
+  if (moved && oldId === serverIdForUrl(normalizeUrl(server.baseUrl))) {
+    server.id = newServerId(registry, baseUrl);
+    if (registry.activeServerId === oldId) registry.activeServerId = server.id;
+    registry.connectedServerIds = registry.connectedServerIds.map((id) =>
+      id === oldId ? server.id : id
+    );
+  }
+  server.baseUrl = baseUrl;
 }
 
 // Initialize the observable
@@ -508,7 +533,7 @@ export function addServer(
 
   const server: ServerConfig = {
     ...config,
-    id: generateServerId(),
+    id: newServerId(registry, config.baseUrl),
     createdAt: Date.now(),
     lastUsedAt: Date.now(),
   };

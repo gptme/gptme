@@ -44,6 +44,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .util.install import get_extras_install_command
 from .util.workspace import get_sandbox_root
 
 logger = logging.getLogger(__name__)
@@ -198,7 +199,8 @@ class SandboxConfig:
             return True, "no-op sandbox (passthrough)"
         if self.backend == "wasmtime":
             if importlib.util.find_spec("wasmtime") is None:
-                return False, "wasmtime not installed. Run: pip install wasmtime"
+                command = get_extras_install_command("sandbox")
+                return False, f"wasmtime not installed. Run: {command}"
             return True, "wasmtime Python bindings available"
         if self.backend == "docker":
             tool = "docker"

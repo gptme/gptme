@@ -42,9 +42,8 @@ def cmd_rename(ctx: CommandContext) -> None:
     """Rename the conversation."""
     # rename the conversation
     print("Renaming conversation")
-    if ctx.args:
-        new_name = ctx.args[0]
-    else:
+    new_name = " ".join(ctx.args)
+    if not new_name:
         new_name = input("New name (leave empty to auto-generate): ").strip()
     _rename(ctx.manager, new_name)
 
@@ -212,6 +211,8 @@ def cmd_edit(ctx: CommandContext) -> None:
 @command("undo")
 def cmd_undo(ctx: CommandContext) -> None:
     """Undo the last action(s)."""
+    from ..message import turn_messages  # fmt: skip
+
     # auto_undo already removed the '/undo' command itself
     # if int, undo n messages. Restrict to ASCII decimals: str.isdigit() is also
     # true for non-ASCII digits such as '²' or '३', where int() either raises or
@@ -219,6 +220,8 @@ def cmd_undo(ctx: CommandContext) -> None:
     arg = ctx.args[0] if ctx.args else ""
     n = int(arg) if arg.isascii() and arg.isdecimal() else 1
     ctx.manager.undo(n)
+    # The chat loop waits for the user instead of answering what is last now.
+    ctx.manager.undone_to = turn_messages(ctx.manager.log)
 
 
 @command("clear", aliases=["cls"])
@@ -349,6 +352,12 @@ def _edit_until_valid(text: str) -> list["Message"] | None:
         try:
             text = edit_text_with_editor(text, "toml")
         except (KeyboardInterrupt, EOFError):
+            return None
+        except OSError as e:
+            print(f"Can't edit: {e}")
+            return None
+        except RuntimeError as e:  # also how vim cancels (:cq)
+            print(e)
             return None
         try:
             return toml_to_msgs(text)

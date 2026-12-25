@@ -38,6 +38,36 @@ class MemoryFrontmatterError(MemoryParseError):
     """Raised when strict parsing is required but the YAML is invalid."""
 
 
+# Zero-width and bidi characters can reorder or hide part of displayed text:
+# a file name with U+202E reads backwards in a confirmation prompt.
+_REORDERING = "\u200b\u2028-\u202e\u2060-\u2069\ufeff"
+# Joiners and direction marks. Persian, Hindi and emoji need them in prose, but
+# in a name they only make two different names look the same. So do the other
+# default-ignorable characters: soft hyphen, combining grapheme joiner, Arabic
+# letter mark, Mongolian vowel separator, Hangul fillers, variation selectors
+# and tag characters.
+_JOINING = "\u200c-\u200f\u00ad\u034f\u061c\u180e\u115f\u1160\u180b-\u180f\u3164\uffa0\ufe00-\ufe0f\U000e0000-\U000e007f\U000e0100-\U000e01ef"
+_UNSAFE_DISPLAY_RE = re.compile(f"[\x00-\x1f\x7f-\x9f{_REORDERING}{_JOINING}]")
+# A backslash that an escape could be mistaken for is doubled, so the six
+# characters ``\u202e`` typed into a name differ from a real U+202E. Other
+# backslashes, such as a Windows path, print as they are. A run is matched from
+# its first backslash only: without ``(?<!\\)`` the failing lookahead is retried
+# from every backslash of a long run, which is quadratic.
+DISGUISED_NAME_RE = re.compile(
+    "(?<!\\\\)\\\\+(?=u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}"
+    f"|[{_REORDERING}{_JOINING}])"
+    f"|[{_REORDERING}{_JOINING}]"
+)
+DISGUISED_TEXT_RE = re.compile(f"[{_REORDERING}]")
+
+
+def printable(text: str, pattern: re.Pattern[str] = _UNSAFE_DISPLAY_RE) -> str:
+    """Show characters that could disguise displayed text as visible escapes."""
+    return pattern.sub(
+        lambda m: m.group().encode("unicode_escape").decode("ascii"), text
+    )
+
+
 def slugify(name: str) -> str:
     """Convert a name to a safe filename slug (``My Fact!`` → ``my-fact``)."""
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower().strip()).strip("-")

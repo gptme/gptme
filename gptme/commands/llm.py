@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
     from ..config import ChatConfig
     from ..message import Message
+    from ..prompts import ContextMode
     from ..tools import ToolFormat
 
 
@@ -75,8 +76,14 @@ def _replacement_prompt(
     model: str,
     tool_format: "ToolFormat",
     previous_messages: "Iterable[Message]",
+    context_mode: "ContextMode | None" = None,
+    context_include: list[str] | None = None,
 ) -> list["Message"]:
-    """Generate a replacement startup prompt after runtime configuration changes."""
+    """Generate a replacement startup prompt after runtime configuration changes.
+
+    The prompt choices recorded with the conversation (``--system``,
+    ``--no-workspace``, ``--context-include``) carry over unless overridden.
+    """
     from ..config import (  # fmt: skip
         get_config,
         get_project_config,
@@ -86,20 +93,30 @@ def _replacement_prompt(
     from ..profiles import get_profile  # fmt: skip
     from ..prompts import get_prompt  # fmt: skip
     from ..tools import get_tools  # fmt: skip
+    from .resume_prompt import (  # fmt: skip
+        ResumePromptArgs,
+        saved_prompt_args,
+        stamp_prompt_args,
+    )
 
+    previous_messages = list(previous_messages)
+    saved = saved_prompt_args(previous_messages)
+    if context_mode is None:
+        context_mode, context_include = saved.context_mode, saved.context_include
+    system_prompt = chat_config.system_prompt or saved.system_prompt
     # A full reload would clear loaded tools and discard the active chat config.
     set_config(replace(get_config(), user=load_user_config()))
     project_config = get_project_config(chat_config.workspace)
     prompt = (project_config.system if project_config else None) or "full"
-    if chat_config.system_prompt:
-        prompt = chat_config.system_prompt
+    if system_prompt:
+        prompt = system_prompt
     # Carry the conversation's persisted agent profile into the replacement:
     # otherwise a runtime /model or /tools switch silently drops the profile
     # that the superseded startup prompt used to carry.
     profile = (
         get_profile(chat_config.agent_profile) if chat_config.agent_profile else None
     )
-    return get_prompt(
+    messages = get_prompt(
         get_tools(),
         prompt=prompt,
         interactive=chat_config.interactive,
@@ -108,8 +125,13 @@ def _replacement_prompt(
         workspace=chat_config.workspace,
         agent_path=chat_config.agent,
         profile=profile,
+        context_mode=context_mode,
+        context_include=context_include,
         prompt_generation=uuid4().hex,
         previous_messages=previous_messages,
+    )
+    return stamp_prompt_args(
+        messages, ResumePromptArgs(system_prompt, context_mode, context_include)
     )
 
 
@@ -117,14 +139,34 @@ def _replacement_prompt(
 def cmd_model(ctx: CommandContext) -> "Generator[Message, None, None]":
     """Show or switch the current model."""
     from ..config import ChatConfig  # fmt: skip
+    from ..llm import get_provider_from_model, init_llm  # fmt: skip
     from ..llm.models import (  # fmt: skip
         get_default_model,
+        get_model,
         set_default_model,
     )
     from ..tools.base import get_tool_format, set_tool_format  # fmt: skip
 
     if ctx.args:
         new_model = ctx.args[0]
+        # Start the provider before anything is switched or saved. Otherwise a
+        # typo or a missing key ends the session at the next message, and the
+        # saved model keeps the conversation from being resumed. Providers
+        # (plugins too) raise whatever they like here.
+        try:
+            provider = get_provider_from_model(get_model(new_model).full)
+            init_llm(provider)
+            if provider == "openai-subscription":
+                # Its init succeeds without a login
+                from ..llm.llm_openai_subscription import get_auth  # fmt: skip
+
+                get_auth()
+        except Exception as e:
+            reason = e.args[0] if isinstance(e, KeyError) and e.args else e
+            print(f"Can't switch to {new_model}: {reason}")
+            if current := get_default_model():
+                print(f"Still using {current.full}. Use /models to list models.")
+            return
         current_tool_format = get_tool_format()
         set_default_model(new_model)
         model_meta = get_default_model()

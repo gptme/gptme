@@ -386,10 +386,38 @@ def setup_config_from_cli(
         and resolved_tool_allowlist[0] in TOOL_PRESETS
     )
 
+    # Resuming with ``-m <other-model>`` switches models like ``/model`` does,
+    # so the tool format follows the new model the same way: its
+    # default_tool_format, otherwise the saved one. An explicit --tool-format
+    # or TOOL_FORMAT still wins. Without a differing -m, the saved format stays.
+    # Full names, so an alias of the saved model is no switch.
+    cli_resume_model = existing_chat_config is not None and model is not None
+    cli_model_changed = False
+    if existing_chat_config is not None and model is not None:
+        from ..prompts import _full_model_name  # fmt: skip
+
+        cli_model_changed = _full_model_name(model) != _full_model_name(
+            existing_chat_config.model
+        )
+
     # Handle tool_format with similar precedence
     if tool_format is not None:
         # CLI override always takes precedence
         resolved_tool_format = tool_format
+    elif (
+        cli_model_changed and existing_chat_config and existing_chat_config.tool_format
+    ):
+        # resolution_config carries the chat's own [env] even where the
+        # frontend (TUI) has not attached config.chat yet.
+        env_tool_format = resolution_config.get_env("TOOL_FORMAT")
+        model_tool_format = _get_model_default_tool_format(resolved_model)
+        if env_tool_format:
+            resolved_tool_format = cast("ToolFormat", env_tool_format)
+        elif model_tool_format:
+            resolved_tool_format = cast("ToolFormat", model_tool_format)
+        else:
+            # /model keeps the current format when the new model has no default.
+            resolved_tool_format = existing_chat_config.tool_format
     elif existing_chat_config and existing_chat_config.tool_format:
         # When resuming, use saved conversation tool_format unless CLI override provided
         resolved_tool_format = existing_chat_config.tool_format
@@ -524,5 +552,16 @@ def setup_config_from_cli(
         if tools != list(config.chat.tools):
             config.chat = replace(config.chat, tools=tools)
         logger.debug("Adjusted non-interactive tool allowlist")
+    # Runtime-only: a resume that switched models via -m must append a
+    # replacement system prompt, as /model does, or the persisted prompt keeps
+    # instructions for the previous model and tool format.
+    config._cli_resume_model_changed = cli_model_changed if cli_resume_model else None
+    if existing_chat_config is not None:
+        # The server leaves a defaulted format unsaved; name the one it used.
+        config._cli_resume_saved_format = (
+            existing_chat_config.tool_format
+            or _get_model_default_tool_format(existing_chat_config.model)
+            or "markdown"
+        )
     set_config(config)
     return config

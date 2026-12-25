@@ -215,6 +215,11 @@ class _GetTokenizer:
 get_tokenizer = _GetTokenizer()
 
 
+def tokenizer_loaded(model: str) -> bool:
+    """Whether ``len_tokens`` counts exactly for this model. Never loads anything."""
+    return model in _tokenizer_cache
+
+
 _PROVIDER_PREFIXES = (
     "openai/",
     "openrouter/openai/",

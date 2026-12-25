@@ -35,6 +35,7 @@ from mcp.client.streamable_http import (
 from gptme.circuit_breaker import CircuitBreaker
 from gptme.config import Config, get_config
 from gptme.dirs import get_state_dir
+from gptme.util.output_scope import detach_output
 
 from .connectors import with_stored_secrets
 from .imports import needs_scrub, scrub_error
@@ -59,6 +60,9 @@ logger = logging.getLogger(__name__)
 
 # Bound close() waits for the in-flight operation and for transport teardown.
 MCP_CLOSE_TIMEOUT_S = 5.0
+# How long close() waits for leftover cleanup tasks, and again once cancelled;
+# twice this for all of them together.
+_SETTLE_TIMEOUT_S = 0.5
 # The session DELETE is a courtesy to the server; never let it hold up a close.
 MCP_SESSION_DELETE_TIMEOUT_S = 2.0
 _T = TypeVar("_T")
@@ -86,28 +90,53 @@ def _initialize_timeout(auth: httpx.Auth | None) -> float:
     return MCP_INITIALIZE_TIMEOUT_S if auth is None else MCP_INITIALIZE_OAUTH_TIMEOUT_S
 
 
-async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
-    """Follow ``nextCursor`` so that tools beyond the first page are not lost."""
+_ResultT = TypeVar("_ResultT", bound=types.PaginatedResult)
+_ItemT = TypeVar("_ItemT")
+
+
+async def _paginate_list(
+    fetch: Callable[..., Awaitable[_ResultT]],
+    attr: str,
+    get_items: Callable[[_ResultT], list[_ItemT]],
+    key: Callable[[_ItemT], str],
+    method: str,
+) -> _ResultT:
+    """Follow ``nextCursor`` so that items beyond the first page are not lost."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _TOOL_LIST_TIMEOUT_S
-    result = await asyncio.wait_for(session.list_tools(), timeout=10.0)
-    tools = list(result.tools)
+    result = await asyncio.wait_for(fetch(), timeout=10.0)
+    items: list[_ItemT] = list(get_items(result))
+    seen_keys = {key(item) for item in items}
     cursor = result.nextCursor
-    seen: set[str] = set()
+    seen_cursors: set[str] = set()
     while cursor is not None:
-        if cursor in seen or len(seen) >= _MAX_TOOL_LIST_PAGES:
-            logger.warning("MCP tools/list pagination did not end, stopping early")
+        if cursor in seen_cursors or len(seen_cursors) >= _MAX_TOOL_LIST_PAGES:
+            logger.warning("MCP %s pagination did not end, stopping early", method)
             break
-        seen.add(cursor)
+        seen_cursors.add(cursor)
         page = await asyncio.wait_for(
-            session.list_tools(params=types.PaginatedRequestParams(cursor=cursor)),
+            fetch(params=types.PaginatedRequestParams(cursor=cursor)),
             timeout=min(10.0, deadline - loop.time()),
         )
-        # A server that ignores the cursor sends the same tools again.
-        names = {tool.name for tool in tools}
-        tools.extend(tool for tool in page.tools if tool.name not in names)
+        # A server that ignores the cursor sends the same items again.
+        for item in get_items(page):
+            item_key = key(item)
+            if item_key not in seen_keys:
+                seen_keys.add(item_key)
+                items.append(item)
         cursor = page.nextCursor
-    return result.model_copy(update={"tools": tools, "nextCursor": None})
+    return result.model_copy(update={attr: items, "nextCursor": None})
+
+
+async def _list_all_tools(session: ClientSession) -> types.ListToolsResult:
+    """Follow ``nextCursor`` so that tools beyond the first page are not lost."""
+    return await _paginate_list(
+        session.list_tools,
+        "tools",
+        lambda r: r.tools,
+        lambda t: t.name,
+        "tools/list",
+    )
 
 
 class MCPErrorText(str):
@@ -588,6 +617,7 @@ class _StdioServerErrlog:
         self._thread = threading.Thread(
             target=self._pump, name=f"mcp-stderr-{server_name}", daemon=True
         )
+        detach_output(self._thread)  # outlives the call that starts the server
         self._thread.start()
 
     def close_writer(self) -> None:
@@ -1336,10 +1366,11 @@ class MCPClient:
                 )
                 return
             self._interrupt_ops.clear()
+            connected = not self.loop.is_closed() and (
+                self._connection_task is not None or self.stack is not None
+            )
             try:
-                if not self.loop.is_closed() and (
-                    self._connection_task is not None or self.stack is not None
-                ):
+                if connected:
                     self.loop.run_until_complete(self._close_connection())
             except TimeoutError:
                 logger.warning("MCP client transport close timed out")
@@ -1358,10 +1389,46 @@ class MCPClient:
                 self._oauth_provider = None
                 self._close_errlog(wait=True)
                 if not self.loop.is_closed():
-                    self.loop.close()
+                    try:
+                        if connected:
+                            self.loop.run_until_complete(self._settle_loop())
+                    except (asyncio.CancelledError, Exception):
+                        logger.debug("MCP loop cleanup raised", exc_info=True)
+                    finally:
+                        self.loop.close()
         finally:
             if acquired:
                 self._op_lock.release()
+
+    @staticmethod
+    async def _settle_loop() -> None:
+        """Let tasks still on the loop finish before it is closed.
+
+        The SDK's HTTP streams can leave a generator's cleanup behind. Closing
+        the loop on it prints "Task was destroyed but it is pending!".
+
+        Finishing one generator can drop the one it was reading from, whose
+        cleanup then gets a task of its own, so look again until none is left.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 2 * _SETTLE_TIMEOUT_S
+
+        def time_left() -> float:
+            return max(0.0, min(_SETTLE_TIMEOUT_S, deadline - loop.time()))
+
+        while time_left():
+            await asyncio.sleep(0)  # cleanup of a just dropped generator gets its task
+            tasks = asyncio.all_tasks() - {asyncio.current_task()}
+            if not tasks:
+                return
+            _, pending = await asyncio.wait(tasks, timeout=time_left())
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.wait(pending, timeout=time_left())
+            for task in tasks:
+                if task.done() and not task.cancelled() and task.exception():
+                    logger.debug("MCP cleanup task failed: %s", type(task.exception()))
 
     async def _unless_transport_closed(self, coro: Coroutine[Any, Any, Any]) -> Any:
         """Await ``coro``, failing fast if the stdio server's stdout closes.
@@ -1497,7 +1564,13 @@ class MCPClient:
             if session is None:
                 raise RuntimeError("Should not be None")
 
-            result = await asyncio.wait_for(session.list_resources(), timeout=10.0)
+            result = await _paginate_list(
+                session.list_resources,
+                "resources",
+                lambda res: res.resources,
+                lambda r: str(r.uri),
+                "resources/list",
+            )
             logger.debug(f"Resources: {result}")
             return result
 
@@ -1550,8 +1623,12 @@ class MCPClient:
             if session is None:
                 raise RuntimeError("Should not be None")
 
-            result = await asyncio.wait_for(
-                session.list_resource_templates(), timeout=10.0
+            result = await _paginate_list(
+                session.list_resource_templates,
+                "resourceTemplates",
+                lambda res: res.resourceTemplates,
+                lambda t: t.uriTemplate,
+                "resources/templates/list",
             )
             logger.debug(f"Resource templates: {result}")
             return result
@@ -1575,7 +1652,13 @@ class MCPClient:
             if session is None:
                 raise RuntimeError("Should not be None")
 
-            result = await asyncio.wait_for(session.list_prompts(), timeout=10.0)
+            result = await _paginate_list(
+                session.list_prompts,
+                "prompts",
+                lambda res: res.prompts,
+                lambda p: p.name,
+                "prompts/list",
+            )
             logger.debug(f"Prompts: {result}")
             return result
 

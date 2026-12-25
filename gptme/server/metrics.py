@@ -125,7 +125,10 @@ def metrics_view() -> flask.Response:
 
     if not _available:
         return flask.Response("prometheus_client not installed\n", status=503)
+    from .api_v2 import _finish_listing_for_metrics  # deferred: imports this module
+
     output = generate_latest()
+    _finish_listing_for_metrics()  # for the next scrape
     return flask.Response(output, mimetype=CONTENT_TYPE_LATEST)
 
 
