@@ -504,9 +504,12 @@ def test_undo_asks_in_a_terminal_but_never_on_the_servers(
     file.write_text("before\n")
     write_text_preserving_original(file, "after\n", newline="\n")
     asked: list[str] = []
-    monkeypatch.setattr(
-        "gptme.util.prompt.prompt_alert", lambda q: asked.append(q) or "y"
-    )
+
+    def answer(question: str) -> str:
+        asked.append(question)
+        return "y"
+
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", answer)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(trust, "_prompts_disabled", False)
     if server:
@@ -516,3 +519,83 @@ def test_undo_asks_in_a_terminal_but_never_on_the_servers(
 
     assert len(asked) == (0 if server else 1)
     assert file.read_text() == ("after\n" if server else "before\n")
+
+
+def test_undoing_several_turns_offers_each_despite_the_age_limit(
+    manager, tmp_path, monkeypatch
+):
+    # A conversation resumed after two weeks: taking back the newer turn made
+    # room by dropping the older one before it was offered.
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+    from gptme.config import trust
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_text("a0\n")
+    b.write_text("b0\n")
+    write(a, "a1\n")
+    manager.append(Message("user", "second"))
+    write(b, "b1\n")
+    history = manager.logdir / file_history.HISTORY_DIR
+    old = time.time() - file_history.MAX_AGE_SECONDS - 10
+    for turn_dir in history.iterdir():
+        os.utime(turn_dir, (old, old))
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", lambda _: "y")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust, "_prompts_disabled", False)
+
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+
+    assert (a.read_text(), b.read_text()) == ("a0\n", "b0\n")
+
+
+def test_undo_with_equal_timestamps_names_only_the_removed_commands(
+    manager, capsys, monkeypatch
+):
+    # Old conversations have no timestamps: every message gets the file's.
+    from datetime import datetime, timezone
+
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    same = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    for name in ("one", "two", "three"):
+        manager.append(Message("user", name, timestamp=same))
+        manager.append(
+            Message("assistant", f"```shell\ntouch {name}.txt\n```", timestamp=same)
+        )
+    cmd_undo(CommandContext(args=["4"], full_args="4", manager=manager))
+    out = capsys.readouterr().out
+    named = [ln.split(": ")[1] for ln in out.splitlines() if "may have" in ln]
+    assert named == ["touch two.txt", "touch three.txt"]
+
+
+def test_ctrl_c_at_the_question_means_no_and_the_next_turn_is_still_offered(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+    from gptme.config import trust
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    write(a, "a1\n")
+    manager.append(Message("user", "second"))
+    write(b, "b1\n")
+    answers = iter([KeyboardInterrupt, "y"])
+
+    def answer(_question):
+        reply = next(answers)
+        if reply is KeyboardInterrupt:
+            raise KeyboardInterrupt
+        return reply
+
+    monkeypatch.setattr("gptme.util.prompt.prompt_alert", answer)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust, "_prompts_disabled", False)
+
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+
+    assert b.exists()  # the newer turn: Ctrl-C keeps it
+    assert not a.exists()
+    assert "Took back 1 file(s)." in capsys.readouterr().out
