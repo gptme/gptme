@@ -641,6 +641,26 @@ def _trusted_checkout(workspace: Path) -> CheckoutTrust | None:
     return root, owner
 
 
+def _has_foreign_config(root: Path, owner: int) -> bool:
+    """Whether another user wrote a project config file in this checkout.
+
+    The owner of the directory does not vouch for it in a shared one: in ``/tmp``
+    any local user can plant a ``.git`` and a ``gptme.toml``, and for a session
+    run by root both ``/tmp`` and the workspace below it belong to root.
+    """
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    trusted = {getuid(), 0, owner}
+    return any(
+        # The link and its target separately, as for agent files.
+        _file_owner_uid(folder / name, follow_symlinks=follow) not in {None, *trusted}
+        for folder in (root, root / ".github")
+        for name in ("gptme.toml", "gptme.local.toml")
+        for follow in (False, True)
+    )
+
+
 def _capture_checkout_trust(
     *workspaces: Path | None,
 ) -> dict[str, CheckoutTrustMetadata]:
