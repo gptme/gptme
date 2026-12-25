@@ -343,10 +343,11 @@ def new_session(command: str) -> Message:
             continue
 
     # set session size
-    cmd = ["tmux", "resize-window", "-t", session_id, "-x", "120", "-y", "40"]
+    target = _exact_target(session_id)
+    cmd = ["tmux", "resize-window", "-t", target, "-x", "120", "-y", "40"]
     _run_tmux_command_with_retry(cmd)
 
-    cmd = ["tmux", "send-keys", "-t", session_id, command, "Enter"]
+    cmd = ["tmux", "send-keys", "-t", target, command, "Enter"]
     _run_tmux_command_with_retry(cmd)
 
     # sleep 1s and capture output

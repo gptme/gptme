@@ -188,6 +188,30 @@ def test_inspect_pane_shorthand_stays_in_the_gptme_namespace(
     assert tmux.inspect_pane("1").content == tmux.inspect_pane("gptme_1").content
 
 
+def test_new_session_does_not_target_a_longer_name(
+    panes: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ID scan skips gptme_2_worker, so the new gptme_2 must be named exactly."""
+    tmux.subprocess.run(
+        ["tmux", "new-session", "-d", "-s", "gptme_2_worker", "stty -echo; cat"],
+        check=True,
+    )
+    run_with_retry = tmux._run_tmux_command_with_retry
+    targets = {}
+
+    def record(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        targets[cmd[1]] = cmd[cmd.index("-t") + 1]
+        return run_with_retry(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(tmux, "_run_tmux_command_with_retry", record)
+
+    message = tmux.new_session("echo NEW_SESSION_MARKER")
+    assert "in session gptme_2." in message.content
+    assert targets == {"resize-window": "=gptme_2:", "send-keys": "=gptme_2:"}
+    wait_for("gptme_2", "NEW_SESSION_MARKER")
+    assert "NEW_SESSION_MARKER" not in tmux._capture_pane("gptme_2_worker")
+
+
 @pytest.mark.parametrize("target", ["1", "gptme_1", "gptme_1:0", "gptme_1:0.0"])
 def test_session_window_and_pane_targets_still_resolve(
     panes: dict[str, str], target: str
