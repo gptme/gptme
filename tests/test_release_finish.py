@@ -389,6 +389,27 @@ def test_a_failed_poll_counts_the_time_it_really_took(monkeypatch) -> None:
     assert polls["n"] < 36
 
 
+def test_files_that_arrived_during_failed_polls_are_found_by_the_last_reading() -> None:
+    """Mac files land, then the last poll hits a 502: the release is complete."""
+    gh = FakeGh(without("aarch64"), age_hours=2.9)
+
+    def sleep(seconds: float) -> None:
+        gh.names = FULL
+        gh.flaky[("release", "view", TAG)] = 1  # the next read fails
+
+    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=sleep, poll_seconds=900) == 0
+    assert gh.latest == TAG
+    assert not gh.issues
+
+
+def test_the_issue_does_not_claim_latest_when_a_newer_release_was_left_alone() -> None:
+    gh = FakeGh(without("aarch64"), age_hours=3.5, latest="v0.41.0")
+    assert rf.finish(TAG, gh=gh, checks_passed=True) == 1
+    assert gh.latest == "v0.41.0"
+    assert "was made latest" not in gh.issues[0]
+    assert gh.ran("issue", "create")
+
+
 def test_a_gh_timeout_is_a_runtime_error_not_a_crash(monkeypatch) -> None:
     import subprocess
 

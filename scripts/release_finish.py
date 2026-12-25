@@ -147,6 +147,8 @@ class PromoteFailed(RuntimeError):
     """gh could not tell what is latest or could not change it, after retries."""
 
 
+MARKED = "marked latest"
+
 # What `gh release view` says when the repository has no latest release at all.
 _NO_LATEST = ("release not found", "no releases found")
 
@@ -188,7 +190,7 @@ def mark_latest(
             if newer_stable_is_latest(tag, current):
                 return f"{current} is newer and already latest: left as it is"
             gh("release", "edit", tag, "--latest")
-            return "marked latest"
+            return MARKED
         except RuntimeError as exc:
             print(f"::warning::marking {tag} latest, try {i + 1}/{tries}: {exc}")
             last = exc
@@ -273,9 +275,14 @@ def give_up(
 ) -> int:
     lacks = format_missing(snap.miss)
     if snap.updater_ok:
-        outcome = f"{mark_latest(tag, snap.rel, gh, sleep=sleep)} without them"
-        issue_outcome = "so it was made latest with what there is"
-        title_tail = "was made latest without all of its files"
+        marked = mark_latest(tag, snap.rel, gh, sleep=sleep)
+        outcome = f"{marked} without them"
+        if marked == MARKED:
+            issue_outcome = "so it was made latest with what there is"
+            title_tail = "was made latest without all of its files"
+        else:  # a newer stable release is latest: this one was not touched
+            issue_outcome = f"and it was not made latest ({marked})"
+            title_tail = "is not latest: its files are missing"
     else:
         outcome = "left as it is: latest.json names no desktop system"
         issue_outcome = f"and {LEFT_ALONE}"
@@ -378,6 +385,7 @@ def _finish(
     if not wait or snap.rel["isPrerelease"] or snap.rel["isDraft"]:
         return 0  # a prerelease is never latest: nothing to wait for
 
+    stale = False  # the last poll failed: snap is an older reading
     while snap.age < max_wait_hours:
         asked = time.monotonic()
         sleep(poll_seconds)
@@ -391,13 +399,29 @@ def _finish(
             # timeout alone is 120 s), or the deadline slips past the job limit.
             spent = max(time.monotonic() - asked, poll_seconds)
             snap = snap._replace(age=snap.age + spent / 3600)
+            stale = True
             continue
+        stale = False
         if not snap.miss:
             print(
                 f"{tag}: every file is there; {mark_latest(tag, snap.rel, gh, sleep=sleep)}"
             )
             return 0
 
+    if stale:
+        # The deadline came by counting failed polls: decide on a fresh reading
+        # if there is one (the files may have arrived since the last good one).
+        try:
+            snap = snapshot(tag, gh)
+        except READ_ERRORS as exc:
+            print(f"::warning::last reading of {tag} failed too: {exc}")
+        else:
+            if not snap.miss:
+                print(
+                    f"{tag}: every file is there; "
+                    f"{mark_latest(tag, snap.rel, gh, sleep=sleep)}"
+                )
+                return 0
     return give_up(tag, snap, max_wait_hours, gh, sleep)
 
 
