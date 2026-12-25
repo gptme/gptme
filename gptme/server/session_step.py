@@ -3369,13 +3369,10 @@ def start_tool_execution(
                         if call_index is not None:
                             execute_kwargs["call_index"] = call_index
                         # Subagents this call starts may run unasked only if the
-                        # user waived approval for everything (#6729).
+                        # user waived approval for the whole session. A step's
+                        # ``auto_confirm`` (True or N) covers its own calls (#6729).
                         set_confirmation_waived(
                             tool_exec.approval_source == SOURCE_SESSION_POLICY
-                            or (
-                                tool_exec.approval_source == SOURCE_TURN
-                                and session.auto_confirm_all
-                            )
                         )
                         tool_outputs = list(tooluse.execute(**execute_kwargs))
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000

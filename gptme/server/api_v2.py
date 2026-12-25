@@ -3194,7 +3194,6 @@ def _create_conversation(
     if type(auto_confirm) is bool:
         if auto_confirm:
             session.auto_confirm_count = 999
-            session.auto_confirm_all = True
     elif auto_confirm > 0:
         session.auto_confirm_count = auto_confirm
 

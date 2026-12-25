@@ -814,12 +814,12 @@ def test_config_file_write_cannot_self_grant_next_turn(
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize(
     ("grant", "subagents_ask"),
-    [("policy", False), (True, False), (3, True)],
+    [("policy", False), (True, True), (3, True)],
 )
 def test_only_an_unlimited_grant_reaches_subagents(
     init_, setup_conversation, mock_generation, monkeypatch, grant, subagents_ask
 ):
-    """A grant for the next N calls does not cover what a subagent runs (#6729)."""
+    """Approving one call or N calls does not cover what a subagent runs (#6729)."""
     from gptme.message import Message
 
     # gptme.hooks exports the confirm() function under this module's name.

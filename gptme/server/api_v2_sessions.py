@@ -790,7 +790,6 @@ def api_conversation_step(conversation_id: str):
         if stream is None:
             stream = chat_config.stream
         # bool is a subclass of int: True grants one call, False none.
-        session.auto_confirm_all = auto_confirm is True
         session.auto_confirm_count = -1 if auto_confirm is False else int(auto_confirm)
         auto_confirm_enabled = session.auto_confirm_count > 0
         if use_acp and not session.use_acp:
