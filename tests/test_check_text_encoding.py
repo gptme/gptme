@@ -24,6 +24,8 @@ missing_encoding = _MOD.missing_encoding
         "p.write_text(data=s, errors='replace')",
         "self.p.open('a')",
         "p.open(mode='w+')",
+        "self.p.open()",
+        "p.open(newline='')",
     ],
 )
 def test_flags_calls_without_encoding(call: str):
@@ -46,6 +48,8 @@ def test_flags_calls_without_encoding(call: str):
         "zf.open(name)",
         "webbrowser.open(url)",
         "p.open(mode)",
+        "tarfile.open(fileobj=f)",
+        "p.open(encoding='utf-8')",
     ],
 )
 def test_accepts_calls_with_encoding(call: str):

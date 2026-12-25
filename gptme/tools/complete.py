@@ -681,12 +681,11 @@ def _complete_hook(
                     # Snapshot the script before confirmation so the content that
                     # the user approves is exactly what gets validated and run.
                     try:
-                        # surrogateescape keeps a script saved in another
-                        # codec byte-identical when the snapshot is written back.
-                        script_content = (
-                            Path(verify_cmd)
-                            .read_bytes()
-                            .decode("utf-8", errors="surrogateescape")
+                        # surrogateescape keeps bytes of a script saved in
+                        # another codec; text-mode reading keeps the \r\n -> \n
+                        # translation, so the snapshot stays runnable.
+                        script_content = Path(verify_cmd).read_text(
+                            encoding="utf-8", errors="surrogateescape"
                         )
                     except OSError:
                         logger.warning(

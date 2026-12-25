@@ -41,7 +41,7 @@ def load_conversations() -> tuple[list[str], list[list[dict]]]:
     names = []
     logs_new = []
     for log in logs:
-        with log.open() as f:
+        with log.open(encoding="utf-8") as f:
             msgs = [json.loads(line) for line in f]
         names.append(log.parent.name)
         logs_new.append(msgs)

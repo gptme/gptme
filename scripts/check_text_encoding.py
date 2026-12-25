@@ -7,7 +7,8 @@ can fail to load on another. Ruff's PLW1514 has the same aim, but it only
 reports receivers it can infer to be a ``Path`` and misses ``self.path``,
 ``tmp`` and most function results. These method names need no inference.
 ``.open()`` is only checked when its mode is a text-mode string literal
-(``.open("a")``), since ``zipfile.open(name)`` and friends share the name.
+(``.open("a")``) or absent from a call with no positional argument
+(``self.path.open()``), since ``zipfile.open(name)`` and friends share the name.
 
 Tests are not checked: their fixtures are written and read on one machine.
 """
@@ -20,6 +21,7 @@ from pathlib import Path
 # Positional arguments that come before ``encoding`` in each signature.
 ARGS_BEFORE_ENCODING = {"read_text": 0, "write_text": 1, "open": 2}
 _TEXT_MODE = re.compile(r"[rwaxt+]{1,3}")
+_PATH_OPEN_KEYWORDS = {"newline", "errors", "buffering"}
 
 
 def _opens_text_mode(node: ast.Call) -> bool:
@@ -28,7 +30,12 @@ def _opens_text_mode(node: ast.Call) -> bool:
     # positional argument (``zf.open(name, mode="w")``) is not a ``Path``.
     mode = node.args[0] if node.args else None
     if not node.args:
-        mode = next((kw.value for kw in node.keywords if kw.arg == "mode"), None)
+        keywords = {kw.arg: kw.value for kw in node.keywords}
+        # No mode at all is the default "r", but only when every keyword is a
+        # ``Path.open`` one: ``tarfile.open(fileobj=f)`` is not.
+        if "mode" not in keywords and keywords.keys() <= _PATH_OPEN_KEYWORDS:
+            return True
+        mode = keywords.get("mode")
     return (
         isinstance(mode, ast.Constant)
         and isinstance(mode.value, str)
