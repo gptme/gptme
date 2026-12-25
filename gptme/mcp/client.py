@@ -35,6 +35,7 @@ from mcp.client.streamable_http import (
 from gptme.circuit_breaker import CircuitBreaker
 from gptme.config import Config, get_config
 from gptme.dirs import get_state_dir
+from gptme.util.output_scope import detach_output
 
 from .connectors import with_stored_secrets
 from .imports import needs_scrub, scrub_error
@@ -611,6 +612,7 @@ class _StdioServerErrlog:
         self._thread = threading.Thread(
             target=self._pump, name=f"mcp-stderr-{server_name}", daemon=True
         )
+        detach_output(self._thread)  # outlives the call that starts the server
         self._thread.start()
 
     def close_writer(self) -> None:
