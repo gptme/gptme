@@ -7818,6 +7818,7 @@ Rename the conversation.
 .. code-block:: text
 
    /rename new-name    # Rename to specific name
+   /rename My budget   # The name may contain spaces
    /rename             # Interactive mode, enter empty for auto-generate
    /rename auto        # Auto-generate name using LLM
 
@@ -22944,7 +22945,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 369,039 source lines · 560,780 test lines · generated 2026-12-25T01:51:08+00:00
+Profile: **monorepo** · 369,038 source lines · 560,793 test lines · generated 2026-12-25T02:49:26+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22997,7 +22998,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 137,749 | 11,724 | 8% | 2026-12-24 |
+| Core | 137,748 | 11,724 | 8% | 2026-12-24 |
 | Tools | 66,875 | 0 | 0% | 2026-12-24 |
 | Web UI | 63,605 | 68,652 | 52% | 2026-12-24 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
@@ -23008,7 +23009,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 726 | 0 | 0% | 2026-12-24 |
 | .github | 88 | 0 | 0% | 2026-12-24 |
-| Tests | 0 | 479,631 | 100% | 2026-12-24 |
+| Tests | 0 | 479,644 | 100% | 2026-12-24 |
 
 # Trend (weekly git samples)
 
@@ -23021,7 +23022,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 3d4665018c | 369,039 | 560,780 | `gptme/server/api_v2.py` (6,486) |
+| 2026-W52 | c5f4ef5560 | 369,038 | 560,793 | `gptme/server/api_v2.py` (6,486) |
 
 
    :parser: myst_parser.parsers.docutils_
