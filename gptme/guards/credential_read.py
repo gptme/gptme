@@ -128,6 +128,17 @@ _NAMES_LONG = {
     "fixed-strings", "perl-regexp", "no-messages", "recursive",
     "dereference-recursive", "hidden",
 }  # fmt: skip
+# Long options that neither add a path nor widen what is read. They keep the
+# search "not value-free" (only the _NAMES_LONG flags are) but must not make
+# `grep --color=never TODO file` unresolvable. Unknown long options still are.
+_NEUTRAL_LONG = {
+    "color", "colour", "no-heading", "heading", "include", "max-count", "type",
+    "type-not", "binary-files", "text", "null", "byte-offset", "only-matching",
+    "context", "before-context", "after-context", "no-line-number", "column",
+    "line-buffered", "pretty", "smart-case", "case-sensitive", "word-regexp",
+    "line-regexp", "invert-match", "no-ignore-case", "trim", "stats", "json",
+    "max-columns", "no-messages", "initial-tab", "unix-byte-offsets",
+}  # fmt: skip
 _NAMES_ONLY = {"l", "c", "q", "files-with-matches", "count", "quiet", "silent"}
 # Value-taking short options; their argument is never a path operand.
 _VALUE_SHORT = {"grep": set("efmABCdD"), "rg": set("efmABCgtTjMEr")}
@@ -141,8 +152,9 @@ READ_REASON = (
     "for the user to run."
 )
 WRAPPER_REASON = (
-    "Blocked: a credential file is passed to a wrapper or interpreter this "
-    "guard does not interpret. Run the read directly so it can be checked."
+    "Blocked: a reader runs behind a wrapper or interpreter this guard does "
+    "not interpret, so reaching a credential file (.env or config.local.toml) "
+    "cannot be ruled out. Run the read directly so it can be checked."
 )
 UNSUPPORTED_REASON = (
     "Blocked: the command mentions a credential file and uses shell syntax "
@@ -348,6 +360,8 @@ class _Search:
                     has_pattern_flag = True
                     self.clean = False
                     i += 0 if eq else 1
+                elif name in _NEUTRAL_LONG:
+                    self.clean = False
                 elif name not in _NAMES_LONG:
                     # GNU grep accepts long-option abbreviations. Guessing an
                     # unknown option is nonrecursive would silently miss reads.
@@ -525,12 +539,46 @@ def _segment_reaches(name: str, args: list[Word], cwd: str | None) -> tuple[bool
     operands.extend(_after_equals(w) for w in args if "=" in w.value)
     search = None
     if name == "diff" and any(_is_recursive_diff_flag(w.value) for w in args):
+        operands = _diff_operands(args)
         # `diff -r` opens every file under both trees and prints differing
         # lines (and whole one-sided files with -N). Walk it like `grep -r`,
         # ignoring -x/--exclude so an exclusion can never hide a credential.
         search = _Search("grep", [], cwd)
         search.recursive = search.follow_links = True
     return any(_operand_reaches(w, cwd, search) for w in operands), False
+
+
+_DIFF_VALUE_SHORT = set("xXIUCFLWDS")
+_DIFF_VALUE_LONG = (
+    "exclude", "exclude-from", "ignore-matching-lines", "label", "width",
+    "starting-file", "ifdef", "show-function-line", "from-file", "to-file",
+)  # fmt: skip
+
+
+def _diff_operands(args: list[Word]) -> list[Word]:
+    """Paths of a recursive diff: option values (`-x '*.log'`) are not paths."""
+    operands: list[Word] = []
+    i = 0
+    while i < len(args):
+        arg = args[i].value
+        if arg == "--":
+            operands.extend(args[i + 1 :])
+            break
+        if arg.startswith("--"):
+            name, eq, _ = arg[2:].partition("=")
+            if name in ("from-file", "to-file") and eq:
+                operands.append(_after_equals(args[i]))
+            elif name in _DIFF_VALUE_LONG and not eq:
+                i += 1  # the value is the next argument
+        elif arg.startswith("-") and len(arg) > 1:
+            for j, ch in enumerate(arg[1:], 1):
+                if ch in _DIFF_VALUE_SHORT:
+                    i += 0 if arg[j + 1 :] else 1  # attached value or next arg
+                    break
+        else:
+            operands.append(args[i])
+        i += 1
+    return operands
 
 
 def _is_recursive_diff_flag(arg: str) -> bool:

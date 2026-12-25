@@ -1299,3 +1299,43 @@ def test_recursive_diff_of_clean_trees_and_plain_diff_are_allowed(
     (tmp_path / "old" / "a.txt").write_text("x\n", encoding="utf-8")
     assert not _denied("diff -ruN old new", tmp_path)
     assert not _denied("diff old/a.txt new/a.txt", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep --color=never TODO src/a.py",
+        "grep -rn --include='*.py' foo src",
+        "rg --no-heading foo src",
+        "rg --max-count=5 --type=py foo src",
+        "diff -r -x '*.log' src src",
+        "diff -ru --exclude=*.pyc src src",
+        "diff -r -U 3 src src",
+    ],
+)
+def test_reach_neutral_options_do_not_make_a_clean_search_unresolvable(
+    tmp_path: Path, command: str
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("x\n", encoding="utf-8")
+    assert not _denied(command, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep --color=never -rn KEY .",
+        "grep -rn --include='*.py' KEY .",
+        "rg --no-heading --hidden KEY .",
+        "diff -r -x '*.log' old new",
+        "diff -ru --exclude=*.pyc old new",
+    ],
+)
+def test_reach_neutral_options_still_deny_a_reachable_credential(
+    tmp_path: Path, command: str
+) -> None:
+    for d in ("old", "new"):
+        (tmp_path / d).mkdir()
+    (tmp_path / "old" / ".env").write_text("KEY=secret\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("KEY=secret\n", encoding="utf-8")
+    assert _denied(command, tmp_path)

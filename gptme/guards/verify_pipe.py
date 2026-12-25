@@ -120,21 +120,37 @@ def _quote_state_at(text: str) -> list[str]:
     return states
 
 
-# A heredoc fed to one of these is code, not message text: its body runs.
-_HEREDOC_CODE_CONSUMERS = _NESTED_SHELLS | {"source", "."}
+# A heredoc body is message text only when the header line hands it to git or
+# gh; anywhere else it may be code a shell, ssh, su or sudo -s will run.
+_HEREDOC_DATA_CONSUMERS = {"git", "gh"}
+# ...and never when the same line also feeds a shell (`git ... | bash`).
+_HEREDOC_CODE_CONSUMERS = _NESTED_SHELLS | {
+    "source",
+    ".",
+    "fish",
+    "ssh",
+    "su",
+    "sudo",
+    "doas",
+}
 
 
 def _heredoc_data_only(match: re.Match[str]) -> str:
-    """Drop a quoted heredoc body unless a shell reads it as code."""
+    """Drop a quoted heredoc body only when it is message text for git/gh."""
     head = match.group("head")
     # The header line around `<<` names the consumer (`env bash`, `sudo sh -s`,
     # `source /dev/stdin`, a trailing `| bash`).
     line_start = match.string.rfind("\n", 0, match.start()) + 1
     line = match.string[line_start : match.start()] + head
-    words = re.split(r"[\s;&|()]+", line.replace("<<", " "))
-    if any(w.rsplit("/", 1)[-1] in _HEREDOC_CODE_CONSUMERS for w in words):
-        return match.group(0)
-    return head
+    words = [
+        w.strip("'\"").rsplit("/", 1)[-1]
+        for w in re.split(r"[\s;&|()]+", line.replace("<<", " "))
+    ]
+    if _HEREDOC_DATA_CONSUMERS & set(words) and not _HEREDOC_CODE_CONSUMERS & set(
+        words
+    ):
+        return head
+    return match.group(0)
 
 
 def _has_pipe(command: str) -> bool:
@@ -254,13 +270,16 @@ def _is_claim(stage: Stage) -> bool:
     return False
 
 
-def _outside_grammar(stage: Stage) -> bool:
+def _outside_grammar(stage: Stage, heredoc: bool = False) -> bool:
     """Refuse keywords and possible shell/trap invocations, including data words."""
     lead = _head_index(stage)
     if lead < len(stage) and stage[lead].value in _KEYWORDS | {"source", "."}:
         return True  # `source`/`.` run a file or heredoc as code in this shell
     # Nested publication text and persistent traps are not modelled.
-    return any(_basename(word) in _NESTED_SHELLS | {"trap"} for word in stage)
+    if any(_basename(word) in _NESTED_SHELLS | {"trap"} for word in stage):
+        return True
+    # With a heredoc present, ssh/su/sudo/fish may run its body as code.
+    return heredoc and any(_basename(word) in _HEREDOC_CODE_CONSUMERS for word in stage)
 
 
 def _set_effect(pipeline: Pipeline) -> SetEffect | Literal["unknown"]:
@@ -352,7 +371,9 @@ def evaluate(command: str) -> str | None:
         return UNSUPPORTED_REASON if _has_pipe(command) else None
 
     stages = [stage for pipeline in pipelines for stage in pipeline.stages]
-    if _has_pipe(command) and any(_outside_grammar(stage) for stage in stages):
+    if _has_pipe(command) and any(
+        _outside_grammar(stage, "<<" in command) for stage in stages
+    ):
         return UNSUPPORTED_REASON
 
     pipefail = _pipefail_before(pipelines)

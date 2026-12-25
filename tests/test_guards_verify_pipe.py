@@ -446,3 +446,16 @@ def test_heredoc_header_line_is_live_code(command: str) -> None:
 def test_masked_pipeline_in_a_heredoc_fed_to_a_shell_is_refused(command: str) -> None:
     # The body is code when a shell reads it, so a pipe in it is not message text.
     assert guard.evaluate(command) == guard.UNSUPPORTED_REASON
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ssh host <<'EOF'\npytest | tail && git push\nEOF",
+        "ssh host 'bash -s' <<'EOF'\npytest | tail && git push\nEOF",
+        "sudo -s <<'EOF'\npytest | tail && git push\nEOF",
+        "fish <<'EOF'\npytest | tail && git push\nEOF",
+    ],
+)
+def test_heredoc_fed_to_any_other_consumer_is_not_message_text(command: str) -> None:
+    assert guard.evaluate(command) == guard.UNSUPPORTED_REASON
