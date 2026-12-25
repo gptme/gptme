@@ -1003,7 +1003,9 @@ def _fold_mid_system(
             else:
                 # Fold subsequent system messages into user-role wrapper
                 yield msg.replace(
-                    role="user", content=f"<system>\n{msg.content}\n</system>"
+                    role="user",
+                    content=f"<system>\n{msg.content}\n</system>",
+                    call_id=None,
                 )
         else:
             if msg.role != "system":

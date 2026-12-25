@@ -332,3 +332,4 @@ def test_gemini_gets_one_system_message(
     assert "project instructions" in rest
     assert "a tool result" in rest
     assert "a saved result" in rest
+    assert not any("call_id" in m for m in sent)
