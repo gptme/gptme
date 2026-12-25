@@ -36,6 +36,11 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.npmrc",
     "~/.pypirc",
     "~/.git-credentials",
+    "~/.pgpass",
+    "~/.my.cnf",
+    "~/.vault-token",
+    "~/.claude/.credentials.json",
+    "~/.codex/auth.json",
     "~/.config/gh",  # gh stores oauth_token in hosts.yml without a keyring
     "~/.config/hub",
     "~/.cargo/credentials.toml",
