@@ -18,7 +18,7 @@ def no_system_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """A frozen Linux build on a machine without ca-certificates."""
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(ca_bundle.platform, "system", lambda: "Linux")
-    for var in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+    for var in ("SSL_CERT_FILE", "SSL_CERT_DIR", ca_bundle._FALLBACK_MARKER):
         # setenv first so teardown removes a value the code under test sets.
         monkeypatch.setenv(var, "")
         monkeypatch.delenv(var)
@@ -70,12 +70,33 @@ def test_keeps_user_cert_dir(no_system_store, monkeypatch: pytest.MonkeyPatch):
     assert "SSL_CERT_FILE" not in os.environ
 
 
-def test_replaces_stale_cert_file(no_system_store, monkeypatch: pytest.MonkeyPatch):
+def test_replaces_stale_fallback_cert_file(
+    no_system_store, monkeypatch: pytest.MonkeyPatch
+):
     # A previous onefile run's extraction dir is gone, but a shell child that
-    # outlived it (tmux) still exports the path.
-    monkeypatch.setenv("SSL_CERT_FILE", str(no_system_store / "_MEI123" / "cert.pem"))
+    # outlived it (tmux) still exports the path and the marker.
+    stale = str(no_system_store / "_MEI123" / "cert.pem")
+    monkeypatch.setenv("SSL_CERT_FILE", stale)
+    monkeypatch.setenv(ca_bundle._FALLBACK_MARKER, stale)
     assert ca_bundle.use_certifi_without_system_store() == certifi.where()
     assert os.environ["SSL_CERT_FILE"] == certifi.where()
+    assert os.environ[ca_bundle._FALLBACK_MARKER] == certifi.where()
+
+
+def test_keeps_missing_user_cert_file(no_system_store, monkeypatch: pytest.MonkeyPatch):
+    # A private-CA mount that is gone must fail the connection, not widen trust.
+    missing = str(no_system_store / "private-ca" / "ca.pem")
+    monkeypatch.setenv("SSL_CERT_FILE", missing)
+    assert ca_bundle.use_certifi_without_system_store() is None
+    assert os.environ["SSL_CERT_FILE"] == missing
+
+
+def test_keeps_missing_user_cert_dir(no_system_store, monkeypatch: pytest.MonkeyPatch):
+    missing = str(no_system_store / "private-certs")
+    monkeypatch.setenv("SSL_CERT_DIR", missing)
+    assert ca_bundle.use_certifi_without_system_store() is None
+    assert os.environ["SSL_CERT_DIR"] == missing
+    assert "SSL_CERT_FILE" not in os.environ
 
 
 def test_private_ca_from_user_dotenv_wins(
@@ -141,12 +162,14 @@ def test_os_trust_store_platforms_untouched(
     assert ca_bundle.use_certifi_without_system_store() is None
 
 
-def test_drops_stale_cert_file_even_with_a_system_store(
+def test_drops_stale_fallback_cert_file_even_with_a_system_store(
     no_system_store, monkeypatch: pytest.MonkeyPatch
 ):
     bundle = no_system_store / "ca-certificates.crt"
     bundle.write_text("")
     monkeypatch.setattr(ca_bundle, "_CA_FILE_CANDIDATES", (str(bundle),))
-    monkeypatch.setenv("SSL_CERT_FILE", str(no_system_store / "_MEI123" / "cert.pem"))
+    stale = str(no_system_store / "_MEI123" / "cert.pem")
+    monkeypatch.setenv("SSL_CERT_FILE", stale)
+    monkeypatch.setenv(ca_bundle._FALLBACK_MARKER, stale)
     assert ca_bundle.use_certifi_without_system_store() is None
     assert "SSL_CERT_FILE" not in os.environ

@@ -25,6 +25,9 @@ _CA_FILE_CANDIDATES = (
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/ssl/ca-bundle.pem",
 )
+# Records the value this module put in SSL_CERT_FILE, so a later run can tell
+# its own stale path from a user's override (the variable is inherited by children).
+_FALLBACK_MARKER = "GPTME_CERTIFI_FALLBACK_FILE"
 _HASHED_CERT = re.compile(r"[0-9a-fA-F]{8}\.\d")
 
 
@@ -46,26 +49,30 @@ def use_certifi_without_system_store() -> str | None:
     """Point ``SSL_CERT_FILE`` at certifi's bundle if a frozen Linux build has no CA store.
 
     Returns the bundle path when the fallback was applied, else ``None``. Does
-    nothing when the user set ``SSL_CERT_FILE``/``SSL_CERT_DIR`` to an existing
-    path, when a system store exists, outside a frozen build, or on
-    Windows/macOS, where httpx2 uses the OS trust store.
+    nothing when the user set ``SSL_CERT_FILE``/``SSL_CERT_DIR`` (even to a path
+    that is missing), when a system store exists, outside a frozen build, or on
+    Windows/macOS, where httpx2 uses the OS trust store. A stale value left by
+    an earlier run of this fallback is replaced.
     """
     if not getattr(sys, "frozen", False):
         return None
     if platform.system() in ("Windows", "Darwin"):
         return None
-    # A variable naming a path that is gone is not the user's choice: in onefile
-    # mode our own fallback points into a temp dir that dies with the server, and
-    # shell children (e.g. a long-lived tmux) keep the stale value. Drop it, since
-    # httpx2 would fail on it even where a system store exists.
+    # Only drop a value this fallback set itself. In onefile mode it points into a
+    # temp dir that dies with the server, and shell children (e.g. a long-lived
+    # tmux) keep the stale value, which httpx2 would fail on even where a system
+    # store exists. A user's own override that names a missing path is kept: the
+    # connection must fail rather than silently trust public roots instead.
     cert_file = os.environ.get("SSL_CERT_FILE")
-    if cert_file and not os.path.isfile(cert_file):
+    if (
+        cert_file
+        and cert_file == os.environ.get(_FALLBACK_MARKER)
+        and not os.path.isfile(cert_file)
+    ):
         del os.environ["SSL_CERT_FILE"]
+        del os.environ[_FALLBACK_MARKER]
         cert_file = None
     cert_dir = os.environ.get("SSL_CERT_DIR")
-    if cert_dir and not os.path.isdir(cert_dir):
-        del os.environ["SSL_CERT_DIR"]
-        cert_dir = None
     if cert_file or cert_dir:
         return None
     if _has_system_ca_store():
@@ -79,5 +86,6 @@ def use_certifi_without_system_store() -> str | None:
     if not os.path.isfile(bundle):
         return None
     os.environ["SSL_CERT_FILE"] = bundle
+    os.environ[_FALLBACK_MARKER] = bundle
     logger.info("No system CA certificates found; using the bundled %s", bundle)
     return bundle
