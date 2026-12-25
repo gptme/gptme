@@ -3630,7 +3630,7 @@ def _openai_compatible_model_to_modelmeta(
 ) -> ModelMeta:
     """Convert OpenAI-compatible model data to ModelMeta."""
 
-    model_id = model_data.get("id", model_data.get("name", "unknown"))
+    model_id = model_data.get("id") or model_data.get("name") or "unknown"
 
     context = model_data.get("context_length") or 128_000
 

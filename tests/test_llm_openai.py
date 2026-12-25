@@ -5921,6 +5921,31 @@ def test_openai_compatible_unreadable_entry_does_not_hide_the_others(bad, caplog
         assert all(m.context == 128_000 for m in models)
 
 
+@pytest.mark.parametrize(
+    ("entry", "vision"),
+    [
+        (
+            {
+                "id": "m",
+                "architecture": {
+                    "input_modalities": None,
+                    "modality": "text+image->text",
+                },
+            },
+            True,
+        ),
+        ({"id": "m", "architecture": {"modality": None}}, False),
+        ({"id": None, "name": "m"}, False),
+    ],
+)
+def test_openai_compatible_null_field_reads_as_absent(entry, vision):
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    model = _openai_compatible_model_to_modelmeta(entry, "myserver")
+    assert model.model == "m"
+    assert model.supports_vision is vision
+
+
 # Gemini's OpenAI-compatible endpoint attaches an opaque thought signature to
 # each function call and rejects the next request (HTTP 400, "Function call is
 # missing a thought_signature") unless it is sent back on that call.
