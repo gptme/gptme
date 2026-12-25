@@ -11,7 +11,7 @@ import pytest
 from gptme.config import get_config, setup_config_from_cli
 from gptme.message import Message
 from gptme.tools import clear_tools, execute_msg, init_tools
-from gptme.tools.base import set_tool_format
+from gptme.tools.base import get_tool_format, set_tool_format
 from gptme.tools.subagent.execution import _resolve_profile_tools
 
 
@@ -40,6 +40,7 @@ def test_cli_read_default_and_explorer(
     monkeypatch.delenv("TOOL_ALLOWLIST", raising=False)
     monkeypatch.delenv("GPTME_TOOL_ALLOWLIST", raising=False)
     previous = get_config().chat
+    previous_format = get_tool_format()
     clear_tools()
     try:
         config = setup_config_from_cli(
@@ -79,6 +80,7 @@ def test_cli_read_default_and_explorer(
     finally:
         clear_tools()
         get_config().chat = previous
+        set_tool_format(previous_format)
 
 
 @pytest.mark.slow

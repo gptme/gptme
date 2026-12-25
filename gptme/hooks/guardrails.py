@@ -30,9 +30,10 @@ BELOW the model and ABOVE the OS that:
 **Modes** (set via ``GPTME_GUARDRAILS`` env var):
   ``shadow``  — warn about what ``enforce`` would block, return ``None`` (allow,
                 fall through).
-                This is the default — zero behavior change, fully observable.
-                Exception: ``read`` of a secret path is denied in shadow mode
-                too, because ``read`` has no confirmation step to fall back on.
+                This is the default and is fully observable. Exception: the
+                ``read`` tool is denied in shadow mode too (secret paths, and
+                a guardrail check that fails internally), because ``read`` has
+                no confirmation step to fall back on.
   ``enforce`` — return ``ConfirmationResult.skip(reason)`` to block execution.
   ``off``     — return ``None`` always (hook is a no-op; disable fully).
 
@@ -1256,7 +1257,8 @@ def guardrail_hook(
     """Deterministic pre-execution guardrail hook (TOOL_CONFIRM, priority 200).
 
     In shadow mode (default) — warns about what it would block but returns ``None``
-    to fall through to the next hook (no behavior change).
+    to fall through to the next hook, except for ``read``, which is blocked as in
+    enforce mode (see ``_blocks_in_shadow``).
 
     In enforce mode — returns ``ConfirmationResult.skip(reason)`` to prevent
     the tool from running.
