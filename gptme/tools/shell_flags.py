@@ -31,6 +31,14 @@ turned off.
 import shlex
 from dataclasses import dataclass, field
 
+from .shell_heredoc import (
+    _ANSI_C,
+    _COMMENT,
+    _SINGLE,
+    _UNQUOTED,
+    _shell_context,
+)
+
 __all__ = ["FlagSpec", "PERMITTED_FLAGS", "flags_permitted"]
 
 
@@ -393,6 +401,72 @@ _REDIRECTIONS = frozenset({"<", ">", ">>", "<<", "<<-", "<<<", ">|", "<>", "&>",
 
 _GLOB_METACHARS = "*?["
 
+# Allowlisted binaries with options that run a program or write a file.
+_CAN_RUN_OR_WRITE = frozenset({"ag", "file", "find", "rg", "sort", "tree", "uniq"})
+
+# Stands in a command for a character through which bash can still add an option.
+_EXPANSION = "\ue001"
+
+# The same for a quoted or escaped operator. It is text to bash, but shlex drops
+# the quotes, and the word would pass for a pipe or a redirection.
+_LITERAL = "\ue002"
+_QUOTABLE_OPERATORS = frozenset("|&;<>")
+
+
+def _mark_words(cmd: str) -> str:
+    """Mark what the flag check would misread once the quotes are gone.
+
+    A quoted or escaped operator becomes ``_LITERAL``, and a character through
+    which bash can still add an option becomes ``_EXPANSION``.
+
+    Bash expands braces and globs after validation. An unquoted brace list can
+    spell any word, and a glob with nothing before it, or a ``-``, can match a
+    file named ``--pre=sh``. ``src*`` keeps the text it starts with.
+    """
+    ctx = _shell_context(cmd)
+    out: list[str] = []
+    word = ""  # the current word so far, without its quotes
+    i = 0
+    while i < len(cmd):
+        char = cmd[i]
+        if char == "\\" and ctx[i] not in (_SINGLE, _COMMENT) and i + 1 < len(cmd):
+            # shlex ends ``$'...'`` at an escaped quote and would then take
+            # what follows for quoted text or a comment.
+            if ctx[i] == _ANSI_C:
+                out.append("xx")
+            elif cmd[i + 1] in _QUOTABLE_OPERATORS:
+                out.append("\\" + _LITERAL)
+            else:
+                out.append(cmd[i : i + 2])
+            if cmd[i + 1] != "\n":
+                word += cmd[i + 1]
+            i += 2
+            continue
+        if ctx[i] == _UNQUOTED:
+            # ``${name}`` is a parameter, ``$${a,b}`` a brace list after ``$$``.
+            parameter = word.endswith("$") and not word.endswith("$$")
+            if (char == "{" and not parameter) or (
+                char in _GLOB_METACHARS and (not word or word.startswith("-"))
+            ):
+                out.append(_EXPANSION)
+                word += char
+                i += 1
+                continue
+            if char.isspace() or char in "|&;<>()":
+                word = ""
+            elif not (char == "$" and cmd[i + 1 : i + 2] in ("'", '"')):
+                word += char
+        elif ctx[i] != _COMMENT:
+            if char not in "'\"$":
+                word += char
+            if char in _QUOTABLE_OPERATORS:
+                out.append(_LITERAL)
+                i += 1
+                continue
+        out.append(char)
+        i += 1
+    return "".join(out)
+
 
 def _lex(cmd: str) -> list[str] | None:
     """Tokenise a command, keeping shell operators as separate tokens.
@@ -566,6 +640,8 @@ def _check_flag_token(token: str, spec: FlagSpec) -> tuple[bool, bool]:
 def _check_segment(segment: list[str]) -> bool:
     """Validate every flag in one pipeline segment against its binary."""
     binary = segment[0]
+    if binary in _CAN_RUN_OR_WRITE and any(_EXPANSION in token for token in segment):
+        return False
     spec = PERMITTED_FLAGS.get(binary)
     if spec is None:
         # Unknown binary: fail closed if it is given anything flag-shaped.
@@ -626,10 +702,12 @@ def flags_permitted(cmd: str) -> bool:
     """Check that every flag in ``cmd`` is permitted for its binary.
 
     Returns False when any token that looks like a flag is not in its
-    binary's permitted set, or when the command cannot be parsed. A False
-    result does not forbid the command — it makes it require confirmation.
+    binary's permitted set, when bash could still add an option to a binary that
+    can run programs or write files (see :func:`_mark_words`), or when the
+    command cannot be parsed. A False result does not forbid the command — it
+    makes it require confirmation.
     """
-    for line in _split_lines(cmd):
+    for line in _split_lines(_mark_words(cmd)):
         tokens = _lex(line)
         if tokens is None:
             return False
