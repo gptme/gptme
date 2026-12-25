@@ -70,7 +70,9 @@ def resolve_roots(
 
     candidates: list[MemoryRoot] = []
     project = ws / "memory"
-    if project.is_dir():
+    # A checked-in ``memory/`` symlink must not pull a directory from outside
+    # the workspace (e.g. the user's own memory) into the prompt.
+    if project.is_dir() and project.resolve().is_relative_to(ws):
         candidates.append(MemoryRoot("project", project))
     # A rejected CLAUDE_CONFIG_DIR means the user pointed away from ~/.claude;
     # reading that profile's memory anyway would cross profiles.
