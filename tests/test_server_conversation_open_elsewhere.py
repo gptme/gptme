@@ -185,6 +185,9 @@ def test_own_lock_and_short_probes_are_not_another_owner(
         # `gptme-util chats clean` holds the lock for a moment while it looks.
         with other_process(logdir, _PROBE):
             assert not held_by_another_process(logdir)
+        (logdir / ".lock").write_text("")  # touched, but no owner yet
+        with other_process(logdir, _PROBE):
+            assert not held_by_another_process(logdir)
 
     with other_process(logdir):
         assert held_by_another_process(logdir)
@@ -289,6 +292,33 @@ def test_refused_rerun_leaves_no_tools_waiting(
     with patch("gptme.server.api_v2_sessions.start_tool_execution") as execute:
         response = client.post(f"{url}/rerun", json=body)
     assert response.status_code == 200, response.get_json()
+    execute.assert_called_once()
+
+
+def test_refused_confirm_can_be_clicked_again(
+    client, conversation, monkeypatch
+) -> None:
+    """The terminal wins the lock after admission: the approval is taken back."""
+    url, logdir, session_id = conversation
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setitem(client.application.config, "PROPAGATE_EXCEPTIONS", False)
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    tool = ToolExecution(tool_id="t", tooluse=ToolUse("shell", [], "echo hi"))
+    session.pending_tools["t"] = tool
+    body = {"session_id": session_id, "tool_id": "t", "action": "confirm"}
+    with (
+        other_process(logdir),
+        patch("gptme.server.api_v2_common.held_by_another_process", return_value=False),
+    ):
+        assert client.post(f"{url}/tool/confirm", json=body).status_code == 500
+    assert session.pending_tools == {"t": tool}
+    assert not session.handled_tools
+    assert not session._executing_tools
+
+    with patch("gptme.server.api_v2_sessions.start_tool_execution") as execute:
+        response = client.post(f"{url}/tool/confirm", json=body)
+    assert response.get_json()["message"] == "Tool confirmed"
     execute.assert_called_once()
 
 

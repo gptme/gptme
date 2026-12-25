@@ -101,12 +101,14 @@ def held_by_another_process(logdir: Path) -> bool:
             else:
                 LogManager._platform_unlock(fd)
                 return False
-            # An owner writes its PID under the gate. Our own PID, or a dead
-            # one, is left over from an earlier owner: whoever has the lock now
+            # An owner writes its PID under the gate. No PID, our own or a dead
+            # one is left over from an earlier owner: whoever has the lock now
             # is a short probe (cleanup, peer discovery), not an owner.
             try:
                 pid = int(fd.read())
-            except (OSError, ValueError):
+            except ValueError:
+                return False
+            except OSError:  # Windows: the locked byte can't be read
                 return True
     if pid == os.getpid():
         return False

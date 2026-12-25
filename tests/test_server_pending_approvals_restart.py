@@ -180,6 +180,49 @@ def test_restored_approval_needs_a_click_each_even_under_session_policy(client):
     assert _connect(client, conversation_id)["pending_tools"] == []
 
 
+def test_second_restored_call_can_be_approved_while_the_first_runs(client):
+    from gptme.server import session_step
+
+    conversation_id = _waiting(client)
+    _restart(conversation_id)
+    tools = [t["tool_id"] for t in _connect(client, conversation_id)["pending_tools"]]
+    first_runs, finish = threading.Event(), threading.Event()
+    ran: list[str] = []
+    threads: list[threading.Thread] = []
+
+    def execute(self, *args, **kwargs):
+        ran.append(self.kwargs["command"])
+        if len(ran) == 1:
+            first_runs.set()
+            assert finish.wait(10)
+        yield Message("system", "ran", call_id=self.call_id)
+
+    def start(*args, **kwargs):
+        threads.append(session_step.start_tool_execution(*args, **kwargs))
+        return threads[-1]
+
+    with (
+        patch("gptme.server.session_step.prepare_execution_environment"),
+        patch("gptme.server.api_v2_sessions.start_tool_execution", side_effect=start),
+        patch("gptme.server.session_step._start_step_thread") as generate,
+        patch.object(ToolUse, "execute", execute),
+    ):
+        for tool_id in tools:
+            response = client.post(
+                f"/api/v2/conversations/{conversation_id}/tool/confirm",
+                json={"tool_id": tool_id, "action": "confirm"},
+            )
+            assert response.json["message"] == "Tool confirmed"
+            assert first_runs.wait(10)
+        finish.set()
+        for thread in threads:
+            thread.join(10)
+            assert not thread.is_alive()
+    assert ran == ["echo a", "echo b"]
+    generate.assert_called_once()
+    assert _connect(client, conversation_id)["pending_tools"] == []
+
+
 def test_call_killed_while_running_is_not_offered_as_not_run(client):
     """The record is dropped before the tool starts, so a crash cannot lie."""
     conversation_id = _waiting(client)
