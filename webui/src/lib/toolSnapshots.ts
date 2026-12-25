@@ -35,7 +35,7 @@ type ToolSnapshot = Pick<
 const TURN_SILENCE_MS = 5000;
 export const trackToolTurn = (
   api: Pick<ApiClient, 'subscribeToEvents' | 'refreshEventState'>,
-  // True from a local Stop until the server settles it: older snapshots don't count.
+  // True from a local Stop until the server settles it.
   stopUnsettled: { readonly current: boolean }
 ) => ({
   subscribeToEvents: (id: string, callbacks: StreamCallbacks) => {
@@ -53,8 +53,12 @@ export const trackToolTurn = (
         void api.refreshEventState(id).catch(() => {});
       }, TURN_SILENCE_MS);
     };
-    const fromSnapshot = (state: ToolSnapshot) =>
-      setOpen(state.generating || state.pendingTools.length > 0 || !!state.executingTools?.length);
+    const fromSnapshot = (state: ToolSnapshot) => {
+      const open =
+        state.generating || state.pendingTools.length > 0 || !!state.executingTools?.length;
+      // It may be older than a Stop, so until that is settled it can only close the turn.
+      if (!open || !stopUnsettled.current) setOpen(open);
+    };
     return api.subscribeToEvents(id, {
       ...callbacks,
       onMessageStart: () => {
@@ -91,7 +95,7 @@ export const trackToolTurn = (
       },
       onToolState: (state) => {
         callbacks.onToolState?.(state);
-        if (!stopUnsettled.current) fromSnapshot(state);
+        fromSnapshot(state);
       },
       onReconnectState: (state) => {
         callbacks.onReconnectState?.(state);

@@ -3130,12 +3130,22 @@ describe('useConversation', () => {
     await act(async () => {
       await result.current.interruptGeneration();
     });
-    act(() => eventHandlers!.onToolState!({ generating: true, pendingTools: [] }));
+    const running = { generating: true, pendingTools: [] };
+    act(() => eventHandlers!.onToolState!(running));
+    expect(conv$.toolTurnOpen.get()).toBe(false);
+    act(() => eventHandlers!.onReconnectState!({ ...running, resumed: true, reconnectAttempt: 1 }));
+    expect(conv$.toolTurnOpen.get()).toBe(false);
+
+    // Another viewer's turn whose end was missed: a snapshot can still close it.
+    act(() => eventHandlers!.onMessageStart!());
+    act(() => eventHandlers!.onToolExecuting!('theirs'));
+    expect(conv$.toolTurnOpen.get()).toBe(true);
+    act(() => eventHandlers!.onToolState!({ generating: false, pendingTools: [] }));
     expect(conv$.toolTurnOpen.get()).toBe(false);
 
     // Once the server has settled the Stop, its snapshots decide again.
     act(() => eventHandlers!.onInterrupted!());
-    act(() => eventHandlers!.onToolState!({ generating: true, pendingTools: [] }));
+    act(() => eventHandlers!.onToolState!(running));
     expect(conv$.toolTurnOpen.get()).toBe(true);
   });
 
