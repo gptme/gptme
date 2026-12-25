@@ -33,6 +33,8 @@ from ..config.user import (
     get_user_config_paths,
 )
 from ..credentials import STORED_CREDENTIALS_SOURCE, get_stored_api_key
+from ..util.stdio import allow_unencodable_stdout
+from ..util.terminal import set_env_hint
 
 # NOTE: gptme.llm (providers/models/validate) is imported inside the functions
 # that need it: it costs ~100+ ms and `gptme-onboard --help` does not use it.
@@ -196,7 +198,9 @@ def _show_provider_status(providers: dict[str, tuple[bool, str | None]]) -> None
     # Show all builtin providers plus any additional (e.g. OAuth) providers
     # detected in `providers` that aren't in the builtin list, so a
     # configured OAuth provider isn't silently omitted from the table.
-    all_providers = list(PROVIDERS) + [p for p in providers if p not in PROVIDERS]
+    # The offline "mock" provider needs no setup and is not one to sign up for.
+    all_providers: list[str] = [p for p in PROVIDERS if p != "mock"]
+    all_providers += [p for p in providers if p not in PROVIDERS]
     for provider in all_providers:
         has_key, preview = providers.get(provider, (False, None))
         if has_key:
@@ -519,9 +523,9 @@ def _run_wizard(check_only: bool = False) -> int:
         )
         console.print("  [cyan]gptme-auth grok-subscription[/cyan]      # SuperGrok")
         console.print("\n[bold]Option 2[/bold] — set an API key:")
-        console.print("  export ANTHROPIC_API_KEY='sk-ant-...'")
-        console.print("  export OPENAI_API_KEY='sk-...'")
-        console.print("  export OPENROUTER_API_KEY='sk-or-...'")
+        console.print(f"  {set_env_hint('ANTHROPIC_API_KEY', 'sk-ant-...')}")
+        console.print(f"  {set_env_hint('OPENAI_API_KEY', 'sk-...')}")
+        console.print(f"  {set_env_hint('OPENROUTER_API_KEY', 'sk-or-...')}")
         console.print(
             "\nThen re-run [bold]gptme-onboard[/bold] or just start with [bold]gptme[/bold]."
         )
@@ -624,6 +628,7 @@ def main(check: bool = False, verbose: bool = False) -> None:
     - Create initial configuration
     - Test connectivity
     """
+    allow_unencodable_stdout()
     if verbose:
         logging.basicConfig(level=logging.DEBUG)
 

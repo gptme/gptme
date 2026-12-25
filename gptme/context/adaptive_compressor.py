@@ -66,8 +66,17 @@ def extract_code_blocks(content: str) -> tuple[str, list[tuple[str, str]]]:
     code_blocks: list[tuple[str, str]] = []
     code_block_pattern = r"```[\s\S]*?```"
 
+    # Reserve literals in prose and inside fences: restoration must never
+    # substitute a marker embedded in an already restored block.
+    reserved = set(re.findall(r"__CODE_BLOCK_[0-9]+__", content))
+    next_index = 0
+
     def replacer(match: re.Match[str]) -> str:
-        marker = f"__CODE_BLOCK_{len(code_blocks)}__"
+        nonlocal next_index
+        while f"__CODE_BLOCK_{next_index}__" in reserved:
+            next_index += 1
+        marker = f"__CODE_BLOCK_{next_index}__"
+        next_index += 1
         code_blocks.append((marker, match.group(0)))
         return marker
 

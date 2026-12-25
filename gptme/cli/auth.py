@@ -20,6 +20,7 @@ import click
 from rich.console import Console
 
 from ..constants import DEFAULT_SERVICE_URL, is_supabase_service_url
+from ..util.stdio import allow_unencodable_stdout
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -60,6 +61,7 @@ def _print_callback_hint(port: int) -> None:
 @click.group()
 def main():
     """Authenticate with various gptme providers."""
+    allow_unencodable_stdout()
 
 
 @main.command("login")

@@ -23,7 +23,31 @@ from pathlib import Path
 
 import click
 
+from ..dirs import _claude_config_dir, claude_config_dir_rejected
+
 logger = logging.getLogger(__name__)
+
+
+def _resolve_global_settings_path() -> Path | None:
+    """Return the global Claude settings.json path, or None if CLAUDE_CONFIG_DIR is rejected."""
+    if claude_config_dir_rejected(os.environ.get("CLAUDE_CONFIG_DIR")):
+        return None
+    return _claude_config_dir() / "settings.json"
+
+
+def _resolve_hooks_settings_path(workspace: Path, global_install: bool) -> Path:
+    """Resolve the target settings.json path, refusing --global when CLAUDE_CONFIG_DIR is rejected."""
+    if not global_install:
+        return workspace / ".claude" / "settings.json"
+    resolved = _resolve_global_settings_path()
+    if resolved is None:
+        click.echo(
+            "❌ Refusing --global because CLAUDE_CONFIG_DIR is invalid.",
+            err=True,
+        )
+        sys.exit(1)
+    return resolved
+
 
 # Hook command that CC will invoke
 _HOOK_COMMAND = "gptme-util hooks run"
@@ -103,10 +127,7 @@ def install(workspace: Path, global_install: bool, force: bool) -> None:
             )
             sys.exit(1)
 
-    if global_install:
-        settings_path = Path.home() / ".claude" / "settings.json"
-    else:
-        settings_path = workspace / ".claude" / "settings.json"
+    settings_path = _resolve_hooks_settings_path(workspace, global_install)
 
     settings_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -189,10 +210,7 @@ def uninstall(workspace: Path, global_install: bool) -> None:
     """Remove gptme lesson injection hooks from a Claude Code settings.json."""
     workspace = workspace.resolve()
 
-    if global_install:
-        settings_path = Path.home() / ".claude" / "settings.json"
-    else:
-        settings_path = workspace / ".claude" / "settings.json"
+    settings_path = _resolve_hooks_settings_path(workspace, global_install)
 
     if not settings_path.exists():
         click.echo(f"ℹ  No settings file found at {settings_path}.")
@@ -233,10 +251,15 @@ def status(workspace: Path) -> None:
     """Show gptme hook installation status for a workspace."""
     workspace = workspace.resolve()
 
-    paths_to_check = [
+    paths_to_check: list[tuple[str, Path]] = [
         ("workspace", workspace / ".claude" / "settings.json"),
-        ("global", Path.home() / ".claude" / "settings.json"),
     ]
+    global_path = _resolve_global_settings_path()
+    if global_path is not None:
+        paths_to_check.append(("global", global_path))
+    else:
+        click.echo("[global] disabled (CLAUDE_CONFIG_DIR is invalid)")
+        click.echo()
 
     for scope, settings_path in paths_to_check:
         click.echo(f"[{scope}] {settings_path}")

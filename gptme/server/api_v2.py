@@ -2007,6 +2007,47 @@ def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput
         return _session_catalog_scan_cache
 
 
+def _get_cached_conversations_full(
+    *, force_refresh: bool = False
+) -> list[ConversationMeta]:
+    """Return the full non-detail conversation list, using ``_conversations_cache``."""
+    global \
+        _conversations_cache, \
+        _conversations_cache_logs_dir, \
+        _conversations_cache_time, \
+        _conversations_cache_complete
+    logs_dir = conversations_module.get_logs_dir()
+    if not force_refresh:
+        # Snapshot list and flag together: a concurrent capped legacy fill
+        # must never pair its list with an earlier fill's complete flag.
+        with _conversations_cache_lock:
+            _cached = _conversations_cache
+            _cached_complete = _conversations_cache_complete
+            _cached_logs_dir = _conversations_cache_logs_dir
+            _cached_time = _conversations_cache_time
+        if (
+            _cached is not None
+            and _cached_complete
+            and _cached_logs_dir == logs_dir
+            and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
+        ):
+            record_cache_result(hit=True)
+            return _cached
+    with _conversations_cache_lock:
+        fill_generation = _conversations_cache_generation
+    full_list = list(get_user_conversations(detail=False))
+    with _conversations_cache_lock:
+        if _conversations_cache_generation == fill_generation:
+            _conversations_cache = full_list
+            _conversations_cache_logs_dir = logs_dir
+            _conversations_cache_time = time.monotonic()
+            _conversations_cache_complete = True
+    record_cache_result(hit=False)
+    n_msgs = sum(c.messages for c in full_list)
+    update_conversation_metrics(len(full_list), n_msgs)
+    return full_list
+
+
 @v2_api.route("/api/v2/session-catalog")
 @require_auth
 @api_doc_simple(
@@ -2076,9 +2117,10 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
     days = min(days, 365)
     cutoff = datetime.now(tz=timezone.utc).timestamp() - days * 86400
 
+    force_refresh = request.args.get("refresh", "").lower() in ("1", "true", "yes")
     native: list[NativeSessionInput] = []
     # Newest first, so stop at the first conversation older than the window.
-    for conv in get_user_conversations(detail=False):
+    for conv in _get_cached_conversations_full(force_refresh=force_refresh):
         if conv.modified < cutoff:
             break
         native.append(
@@ -2109,7 +2151,7 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
             live_states[native_session.id] = "running"
 
     external: list[ExternalSessionInput] = []
-    if request.args.get("refresh", "").lower() in ("1", "true", "yes"):
+    if force_refresh:
         reset_external_session_provider_cache()
     provider = get_external_session_provider()
     if provider is None:
@@ -2461,34 +2503,7 @@ def api_conversations():
         # Load full list (use cache when possible for the common non-search, non-detail case)
         full_list: list[ConversationMeta]
         if not search and not detail:
-            # Snapshot list and flag together: a concurrent capped legacy fill
-            # must never pair its list with an earlier fill's complete flag.
-            with _conversations_cache_lock:
-                _cached = _conversations_cache
-                _cached_complete = _conversations_cache_complete
-                _cached_logs_dir = _conversations_cache_logs_dir
-                _cached_time = _conversations_cache_time
-            if (
-                _cached is not None
-                and _cached_complete
-                and _cached_logs_dir == logs_dir
-                and (time.monotonic() - _cached_time) < _CONVERSATIONS_CACHE_TTL
-            ):
-                full_list = _cached
-                record_cache_result(hit=True)
-            else:
-                with _conversations_cache_lock:
-                    fill_generation = _conversations_cache_generation
-                full_list = list(get_user_conversations(detail=False))
-                with _conversations_cache_lock:
-                    if _conversations_cache_generation == fill_generation:
-                        _conversations_cache = full_list
-                        _conversations_cache_logs_dir = logs_dir
-                        _conversations_cache_time = time.monotonic()
-                        _conversations_cache_complete = True
-                record_cache_result(hit=False)
-                n_msgs = sum(c.messages for c in full_list)
-                update_conversation_metrics(len(full_list), n_msgs)
+            full_list = _get_cached_conversations_full()
         elif search:
             full_list = [
                 conv
@@ -3078,7 +3093,12 @@ def _create_conversation(
         discard_stranded_steers(logdir)
 
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
-        chat_config = ChatConfig.load_or_create(logdir, request_config)
+        try:
+            chat_config = ChatConfig.load_or_create(logdir, request_config)
+        except ValueError as exc:  # InvalidConfigError from the workspace gptme.toml
+            shutil.rmtree(logdir, ignore_errors=True)
+            _invalidate_conversations_cache()
+            return flask.jsonify({"error": str(exc)}), 400
 
         # Honor the TOOL_FORMAT env/config setting like the CLI does when the
         # request leaves it unset; persisted below so steps use the same format.
@@ -4330,6 +4350,10 @@ def _get_provider_health_response(force: bool) -> dict[str, object]:
             force = False
 
     try:
+        if force:
+            from ..llm.llm_openai import forget_catalog_failure  # fmt: skip
+
+            forget_catalog_failure()  # the user asked to try again now
         available = list_available_providers()
         provider_names = [str(p) for p, _ in available]
         response: dict[str, object] = {
@@ -4772,13 +4796,19 @@ def api_conversation_config_patch(conversation_id: str):
                 )
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
-        config = Config.from_workspace(workspace=chat_config.workspace)
+        try:
+            config = Config.from_workspace(workspace=chat_config.workspace)
+        except ValueError as exc:
+            return flask.jsonify({"error": str(exc)}), 400
         config.chat = chat_config
         set_config(config)
 
         # Initialize tools in this thread before saving: a saved tool that
         # cannot load (the patch left `tools` alone) refuses the request
         # without changing it. Sending valid `tools` repairs the conversation.
+        from ..tools import clear_tools
+
+        clear_tools()
         try:
             init_tools(chat_config.tools)
         except ValueError as exc:

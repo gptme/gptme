@@ -80,6 +80,48 @@ def _nudge_metadata() -> MessageMetadata:
     return {"harness_nudge": True}
 
 
+def _is_empty_reply_marker(m: "Message") -> bool:
+    return m.role == "system" and (m.metadata or {}).get("empty_reply") is True
+
+
+def is_turn_end_marker(m: "Message") -> bool:
+    """A hidden marker that chat's step() leaves instead of an empty last reply."""
+    return (
+        m.role == "system"
+        and m.ui_only
+        and not {"session_stop_outcome", "empty_reply"}.isdisjoint(m.metadata or {})
+    )
+
+
+def ended_on_empty_reply(messages: "list[Message]") -> bool:
+    """Whether the last reply was empty (only system messages after the marker).
+
+    chat.step ends the turn on an empty reply after a tool result instead of
+    replaying it (gptme/gptme#7024); the last assistant message then still holds
+    the previous tool call.
+    """
+    for m in reversed(messages):
+        if m.role != "system":
+            return False
+        if _is_empty_reply_marker(m):
+            return True
+    return False
+
+
+def answered_auto_reply_nudge(messages: "list[Message]") -> bool:
+    """Whether the last prompt (system notices aside) is an auto-reply nudge.
+
+    An empty answer to it is the same no-tool reply as a text answer.
+    """
+    last = next((m for m in reversed(messages) if m.role != "system"), None)
+    return (
+        last is not None
+        and last.role == "user"
+        and _is_harness_user_message(last)
+        and _is_auto_reply_message(last)
+    )
+
+
 _DEFAULT_BLOCK_BUDGET = 3
 
 
@@ -1002,11 +1044,13 @@ def auto_reply_hook(
     if not last_assistant_msg:
         return
 
+    # An empty last reply (see ended_on_empty_reply) is a reply without tools.
+    empty_reply = ended_on_empty_reply(manager.log.messages)
     tool_uses = list(ToolUse.iter_from_content(last_assistant_msg.content))
-    if tool_uses:
+    if tool_uses and not empty_reply:
         return  # Has tools, no need to prompt
 
-    answer = last_assistant_msg.content
+    answer = "" if empty_reply else last_assistant_msg.content
     if stop_on_answer:
         from ..context.compress import remove_reasoning
 
@@ -1029,7 +1073,7 @@ def auto_reply_hook(
             # Stop counting when we hit an assistant message with tools
             if list(ToolUse.iter_from_content(msg.content)):
                 break
-        else:
+        elif not _is_empty_reply_marker(msg):
             break
 
     # Exit after 2 consecutive auto-replies without tools

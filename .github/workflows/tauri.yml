@@ -10,6 +10,9 @@ on:
       - '.github/actions/setup-tauri-apt/**'
   pull_request:
     branches: [ master ]
+    # ready_for_review is not in the default pull_request types; it starts the
+    # jobs that drafts skip.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'tauri/**'
       - 'webui/**'
@@ -152,7 +155,7 @@ jobs:
   test:
     name: Test (unit + IPC)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tauri == 'true') }}
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tauri == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -207,7 +210,7 @@ jobs:
     timeout-minutes: 25
     needs: [lint, test]
     # lint/test are skipped on web-UI-only PRs; E2E must still run there.
-    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.test.result != 'failure' }}
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && needs.lint.result != 'failure' && needs.test.result != 'failure')
     env:
       TAURI_DRIVER_VERSION: 2.0.6
 
@@ -268,7 +271,10 @@ jobs:
           npm ci
           npm run build
 
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          prune-cache: true
 
       - name: Build sidecar binary
         # Tauri bundles webui/dist itself via frontendDist. Keep the API
@@ -311,7 +317,7 @@ jobs:
   build:
     name: Build (${{ matrix.platform }})
     needs: [changes, validate-macos-recovery]
-    if: ${{ !cancelled() && needs.changes.result != 'failure' && (!inputs.macos_only || needs.validate-macos-recovery.result == 'success') }}
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && (!cancelled() && needs.changes.result != 'failure' && (!inputs.macos_only || needs.validate-macos-recovery.result == 'success'))
     strategy:
       fail-fast: false
       matrix:
@@ -430,8 +436,10 @@ jobs:
         with:
           packages: python3-dev build-essential libffi-dev
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: latest-known
+          prune-cache: true
           python-version: '3.13'
 
       - name: Install dependencies
