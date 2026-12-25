@@ -161,8 +161,9 @@ def test_tests_that_join_the_folder_onto_the_root_are_selected(
         'subprocess.run([sys.executable, "-m",\n    "gptme", "hi"])\n',
         'subprocess.run([sys.executable, "-m" , "gptme", "hi"])\n',
         'cmd = f"env {env} {sys.executable} -m gptme.tui.main -m mock/echo"\n',
+        'await spawn(sys.executable, "-m", "gptme.acp", cwd=ws)\n',
     ],
-    ids=["argv", "argv-space-before-comma", "command-line"],
+    ids=["argv", "argv-space-before-comma", "command-line", "positional-args"],
 )
 def test_tests_that_start_gptme_are_selected_for_any_module(
     repo: Path, source: str
@@ -177,6 +178,18 @@ def test_tests_that_start_gptme_are_selected_for_any_module(
     assert cat.select(["tests/test_a.py"], repo)[0] == ["tests/test_a.py"]
     _write(repo, "gptme/alone.py")
     assert cat.select(["gptme/alone.py"], repo)[0] is None
+
+
+def test_a_test_that_only_quotes_a_gptme_command_is_not_selected(repo: Path) -> None:
+    # Fixture text is a string constant, not a command the test runs.
+    _write(
+        repo,
+        "tests/test_quotes.py",
+        'FIXTURE = \'subprocess.run([sys.executable, "-m", "gptme"])\'\n'
+        'LINE = "{sys.executable} -m gptme.tui.main"\n',
+    )
+    selected, _ = cat.select(["gptme/other.py"], repo)
+    assert selected == ["tests/test_other.py"]
 
 
 def test_deleted_test_file_selects_nothing(repo: Path) -> None:

@@ -224,11 +224,49 @@ def names_for(rel_path: str) -> set[str]:
     return names
 
 
-#: ``sys.executable, "-m", "gptme"``, or ``f"{sys.executable} -m gptme"`` in a command
-#: line: the test runs all of gptme and imports none of it.
-STARTS_GPTME = re.compile(
-    r"""["']-m["']\s*,\s*["']gptme[\w.]*["']|\{sys\.executable\} -m gptme\b"""
-)
+def _is_gptme_module(node: ast.expr) -> bool:
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and re.fullmatch(r"gptme(\.\w+)*", node.value) is not None
+    )
+
+
+def starts_gptme(source: str) -> bool:
+    """Whether the code builds an ``-m gptme`` command: the test runs all of gptme and
+    imports none of it.
+
+    Reads the syntax tree, not the text: a fixture that quotes such a command in a
+    string (this module's own tests) does not start anything.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        # ["-m", "gptme"] in an argv list or tuple, or f(..., "-m", "gptme", ...).
+        if isinstance(node, (ast.List, ast.Tuple, ast.Call)):
+            elts = node.args if isinstance(node, ast.Call) else node.elts
+            for flag, module in zip(elts, elts[1:]):
+                if (
+                    isinstance(flag, ast.Constant)
+                    and flag.value == "-m"
+                    and _is_gptme_module(module)
+                ):
+                    return True
+        # f"{sys.executable} -m gptme" in a command line.
+        elif isinstance(node, ast.JoinedStr):
+            values = node.values
+            for head, tail in zip(values, values[1:]):
+                if (
+                    isinstance(head, ast.FormattedValue)
+                    and ast.unparse(head.value) == "sys.executable"
+                    and isinstance(tail, ast.Constant)
+                    and isinstance(tail.value, str)
+                    and re.match(r" -m gptme\b", tail.value)
+                ):
+                    return True
+    return False
 
 
 def select(
@@ -260,7 +298,7 @@ def select(
             below = [m for m in importers if m.startswith(f"{pkg}.")]
             importers[pkg].update(*(importers[m] for m in below))
 
-    starts_gptme = {t for t in tests if STARTS_GPTME.search(sources.get(t) or "")}
+    starts_gptme_tests = {t for t in tests if starts_gptme(sources.get(t) or "")}
     every = loaded_for_every_test(files, sources, imports, known, helpers)
     why = {path: "changed" for path in changed if path in tests}
     for path in changed:
@@ -301,7 +339,7 @@ def select(
             return None, [f"{path}: no test found for it, running all"]
         # After the check above: these few tests alone are no reason to skip the rest.
         if path.startswith("gptme/") and path not in tests:
-            for test in starts_gptme:
+            for test in starts_gptme_tests:
                 found.setdefault(test, "starts gptme in a subprocess")
         for test, reason in found.items():
             why.setdefault(test, reason)
