@@ -5838,7 +5838,10 @@ def api_subscription_connect_cancel(task_id: str):
                 return flask.jsonify(_public_subscription_task(task))
             finished = task["finished"]
         # Storing can still fail: answer once it is known whether it went through.
-        if not finished.wait(max(0.0, deadline - time.monotonic())):
+        # A worker that is gone without storing a result must not spin this loop.
+        if finished.is_set() or not finished.wait(
+            max(0.0, deadline - time.monotonic())
+        ):
             return flask.jsonify(
                 {"error": "The credentials are still being stored, try again"}
             ), 503
