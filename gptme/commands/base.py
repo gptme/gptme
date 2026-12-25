@@ -413,12 +413,22 @@ def _run_cmd(
         yield from tooluse.execute(log=manager.log, workspace=manager.workspace)
     else:
         manager.undo(1, quiet=True)
+        msg = "Unknown command. Use /help to see available commands."
+        if name in _OTHER_AGENT_COMMANDS:
+            msg = f"Unknown command. {_OTHER_AGENT_COMMANDS[name]}"
         if is_output_json():
-            _emit_json_command_output(
-                "Unknown command. Use /help to see available commands."
-            )
+            _emit_json_command_output(msg)
         else:
-            print("Unknown command. Use /help to see available commands.")
+            print(msg)
+
+
+# Commands people type by habit from other agents, and what gptme does instead.
+_OTHER_AGENT_COMMANDS = {
+    "init": "gptme reads AGENTS.md, CLAUDE.md and Cursor rules at start; "
+    "run `gptme-init` in a shell to create an AGENTS.md.",
+    "resume": "Start gptme with `gptme --resume` for the last conversation "
+    "here, or `gptme --name NAME` for another one.",
+}
 
 
 def get_commands_with_descriptions() -> list[tuple[str, str]]:

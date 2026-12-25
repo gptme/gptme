@@ -405,8 +405,7 @@ def execute_mcp(
     if code is None and kwargs:
         code = kwargs.get("command")
     if not code:
-        yield Message("system", "No command provided")
-        return
+        code = "list"  # bare /mcp shows the servers, as in other agents
 
     try:
         # Parse command and arguments

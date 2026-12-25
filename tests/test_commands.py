@@ -1278,3 +1278,18 @@ def test_help_examples_run(mock_manager, tmp_path, capsys):
     for example in examples:
         name, _, code = example.strip().removeprefix("/").partition(" ")
         assert ToolUse(name, [], code).is_runnable, example
+
+
+@pytest.mark.parametrize(
+    ("command", "hint"), [("/init", "gptme-init"), ("/resume", "gptme --resume")]
+)
+def test_other_agent_command_points_at_gptme_way(
+    clean_registry, mock_manager, capsys, command: str, hint: str
+):
+    """/init and /resume from other agents name what gptme does instead."""
+    with patch("gptme.tools.ToolUse") as MockToolUse:
+        MockToolUse.return_value.is_runnable = False
+        list(handle_cmd(command, mock_manager))
+    out = capsys.readouterr().out
+    assert out.startswith("Unknown command.")
+    assert hint in out

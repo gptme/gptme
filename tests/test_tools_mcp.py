@@ -10,6 +10,8 @@ Tests cover:
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from gptme.config import Config, MCPConfig, MCPServerConfig
 from gptme.hooks import ConfirmationResult
 from gptme.tools.mcp import (
@@ -32,15 +34,11 @@ from gptme.tools.mcp import (
 class TestExecuteMcpDispatch:
     """Tests for execute_mcp command routing."""
 
-    def test_no_code_returns_error(self):
-        msgs = list(execute_mcp(None, None, None))
-        assert len(msgs) == 1
-        assert "No command" in msgs[0].content
-
-    def test_empty_code_returns_error(self):
-        msgs = list(execute_mcp("", None, None))
-        assert len(msgs) == 1
-        assert "No command" in msgs[0].content
+    @pytest.mark.parametrize("code", [None, ""])
+    @patch("gptme.tools.mcp.list_loaded_servers", return_value="servers")
+    def test_bare_mcp_lists_servers(self, mock_list, code):
+        msgs = list(execute_mcp(code, None, None))
+        assert [m.content for m in msgs] == ["servers"]
 
     @patch("gptme.tools.mcp.search_mcp_servers")
     def test_search_command(self, mock_search):
