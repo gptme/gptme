@@ -1,12 +1,15 @@
 """A command returns at once, unless something can still write to its stderr."""
 
+import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
 
+from gptme.tools import shell_process
 from gptme.tools.shell import ShellSession
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX bash transport")
@@ -210,19 +213,63 @@ def test_user_function_does_not_break_restored_state(tmp_path: Path, name: str):
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
 def test_reused_pid_is_looked_at_again():
     """A pid remembered as harmless can come back as a job holding the pipe."""
-    from gptme.tools.shell import _pipe_has_other_holder
+    from gptme.tools.shell import _pipe_has_other_holder, _running_processes
 
     shell = ShellSession()
     try:
         _rc, out, _err = shell.run("sleep 5 & echo $!", output=False)
         # As if an older process with this pid had been cleared before.
-        shell._cleared_processes = {(int(out), 1)}
+        others = {p for p in _running_processes() if p[0] != int(out)}
+        shell._cleared_processes = others | {(int(out), 1)}
         assert _pipe_has_other_holder(
             shell.stderr_fd, shell.process.pid, shell._cleared_processes
         )
         shell.run("kill %1", output=False)
     finally:
         shell.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
+def test_gptme_itself_is_not_a_holder():
+    """gptme reads the pipe, so it holds it too, cleared or not."""
+    from gptme.tools.shell import _pipe_has_other_holder, _running_processes
+
+    shell = ShellSession()
+    try:
+        # As if gptme's /proc entry got a new inode and dropped out of the set.
+        cleared = {p for p in _running_processes() if p[0] != os.getpid()}
+        assert not _pipe_has_other_holder(shell.stderr_fd, shell.process.pid, cleared)
+    finally:
+        shell.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
+def test_sandbox_wrappers_are_not_holders():
+    """Under a sandbox the Popen pid is a wrapper; it and the Bash below hold the pipe."""
+    from gptme.tools.shell import _pipe_has_other_holder, _running_processes
+
+    read_end, write_end = os.pipe()
+    wrapped = subprocess.Popen(
+        ["sh", "-c", "bash -c 'read -t 30; :'; :"],
+        stdin=subprocess.PIPE,
+        stderr=write_end,
+    )
+    os.close(write_end)
+    try:
+        deadline = time.monotonic() + 5
+        while not shell_process._child_pids(wrapped.pid):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        shell = ShellSession.__new__(ShellSession)
+        shell.process, shell._shell_wrapped, shell._command_parent = wrapped, True, None
+        chain = shell._shell_chain()
+        assert chain == [wrapped.pid, *shell_process._child_pids(wrapped.pid)]
+        cleared = {p for p in _running_processes() if p[0] not in chain}
+        assert not _pipe_has_other_holder(read_end, wrapped.pid, set(cleared), chain)
+        assert _pipe_has_other_holder(read_end, wrapped.pid, cleared)
+    finally:
+        wrapped.communicate(b"\n", timeout=5)
+        os.close(read_end)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")

@@ -75,7 +75,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
@@ -543,7 +543,10 @@ def _running_processes() -> set[tuple[int, int]]:
 
 
 def _pipe_has_other_holder(
-    fd: int, shell_pid: int, cleared: set[tuple[int, int]]
+    fd: int,
+    shell_pid: int,
+    cleared: set[tuple[int, int]],
+    shell_chain: Iterable[int] = (),
 ) -> bool:
     """Whether a process besides gptme and the shell has the pipe at ``fd`` open.
 
@@ -553,10 +556,12 @@ def _pipe_has_other_holder(
 
     ``cleared`` holds the processes known not to have it. A pipe is inherited at
     birth, so they stay cleared until they exit, and each call looks only at
-    processes that are new since the last one.
+    processes that are new since the last one. ``shell_chain`` is a sandbox's
+    wrappers and the Bash under them, which have it as the shell does.
     """
     if not _is_linux:
         return True
+    own = {os.getpid(), shell_pid, *shell_chain}
     try:
         cleared &= _running_processes()
         pipe = os.readlink(f"/proc/self/fd/{fd}")
@@ -569,7 +574,7 @@ def _pipe_has_other_holder(
             exited = False
             for process in _running_processes() - cleared:
                 pid = process[0]
-                if pid == shell_pid:
+                if pid in own:
                     continue
                 try:
                     fds = os.listdir(f"/proc/{pid}/fd")
@@ -1041,6 +1046,18 @@ class ShellSession:
         if pid != process.pid:
             self._command_parent = (process, pid)
         return pid
+
+    def _shell_chain(self) -> list[int]:
+        """The Popen pid, any sandbox wrappers under it, and the Bash below them."""
+        parent, current = self._command_parent_pid(), self.process.pid
+        chain = [current]
+        while current != parent and len(chain) < 5:
+            children = _child_pids(current)
+            if len(children) != 1:
+                break
+            current = children[0]
+            chain.append(current)
+        return chain
 
     def _run_commands(
         self, commands: list[str], output: bool, timeout: float | None
@@ -2390,6 +2407,7 @@ class ShellSession:
                                 self.stderr_fd,
                                 self.process.pid,
                                 self._cleared_processes,
+                                self._shell_chain(),
                             )
                             drain_wait, drain_tries = (0.1, 2) if late else (0, 1)
                             drain_empty_count = 0
