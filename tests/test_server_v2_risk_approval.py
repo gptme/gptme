@@ -446,6 +446,36 @@ def test_rerun_assesses_against_its_execution_directory(
     assert bool(started) is (not outside)
 
 
+def test_rerun_sends_the_guardrail_warning_for_its_directory(
+    client, monkeypatch, tmp_path
+):
+    """The rerun is built in a request thread, which knows only the published cwd."""
+    monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    conversation_id = f"risk-rerun-warning-{uuid.uuid4().hex}"
+    url = f"/api/v2/conversations/{conversation_id}"
+    created = client.put(url, json={"prompt": "You are a helpful assistant."})
+    session_id = created.get_json()["session_id"]
+    _publish_directory(conversation_id, ssh)
+    client.post(
+        url, json={"role": "assistant", "content": "```shell\ncat ./my-key\n```"}
+    )
+
+    response = client.post(f"{url}/rerun", json={"session_id": session_id})
+    assert response.status_code == 200, response.get_json()
+
+    # What a client gets when it reconnects, not only the live event.
+    from gptme.server.session_models import SessionManager
+
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    (tool,) = session.pending_tools.values()
+    warning = tool.to_pending_dict()["tooluse"]["guardrail_warning"]
+    assert warning.startswith("Secret path access: shell command references")
+
+
 @pytest.mark.parametrize("feature_outside", [False, True])
 def test_rerun_assesses_against_the_requested_branch_directory(
     client, monkeypatch, tmp_path, feature_outside
