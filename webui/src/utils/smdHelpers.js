@@ -2,6 +2,8 @@
 Pure helpers of the streaming markdown parser (smd.js).
 */
 
+import { EQUATION_BLOCK, EQUATION_INLINE } from './smd';
+
 /**
  * @param {number} charcode
  * @returns {boolean} */
@@ -72,10 +74,14 @@ export function equation_line_start(p, char, write) {
     p.text = '';
   }
   p.eq_literal = '';
-  p.len -= 1;
-  p.token = /** @type {import('./smd').Token} */ (p.tokens[p.len]);
-  if (renderer.unwrap_token) renderer.unwrap_token(renderer.data, '');
-  else renderer.end_token(renderer.data);
+  // A `$PPID` inside the `$$` is an equation too: unwrap every open one.
+  do {
+    p.len -= 1;
+    p.token = /** @type {import('./smd').Token} */ (p.tokens[p.len]);
+    if (renderer.unwrap_token) renderer.unwrap_token(renderer.data, '');
+    else renderer.end_token(renderer.data);
+  } while (p.token === EQUATION_BLOCK || p.token === EQUATION_INLINE);
+  if (p.dollar_len > p.len) p.dollar_len = 0;
   p.pending = '\n';
   write(p, held.slice(1));
   return true;

@@ -990,6 +990,12 @@ describe('an unclosed equation before a block marker', () => {
       expect(parse('a $$\n-\n\nb', streaming).textContent).toBe('a $$\n-b');
     });
 
+    it(`ends at the next list item with a $ equation inside the $$ (${how})`, () => {
+      const div = parse('- pid: $$ $PPID\n- ppid: 42', streaming);
+      expect(div.querySelector('equation-block, equation-inline')).toBeNull();
+      expect(items(div)).toEqual(['pid: $$ $PPID', 'ppid: 42']);
+    });
+
     it(`ends at the next list item after a code span in the equation (${how})`, () => {
       const div = parse('- pid: $$ (see `ps`)\n- ppid: 42', streaming);
       expect(div.querySelector('equation-block')).toBeNull();
