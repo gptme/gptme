@@ -4,6 +4,7 @@ Common types and utilities for the gptme server API.
 
 import logging
 import os
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 
@@ -43,6 +44,29 @@ _REDACT_SENTINEL = "***"
 
 # env/header keys whose values are secrets in MCP server configs.
 _MCP_SECRET_KEY_RE = MCP_SECRET_KEY_RE
+
+# Line breaks inside a multi-line TOML string, while secrets are matched line by
+# line. TOML allows neither of these two control characters in a file.
+_FOLDED_BREAKS = {ord("\n"): "\x00", ord("\r"): "\x01"}
+_TOML_STRING_OR_COMMENT_RE = re.compile(
+    r'''"""(?:[^\\]|\\.)*?"""|\'{3}.*?\'{3}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*''',
+    re.DOTALL,
+)
+
+
+def fold_multiline_strings(content: str) -> str:
+    """Put every multi-line string of a TOML text on one line."""
+    return _TOML_STRING_OR_COMMENT_RE.sub(
+        lambda m: (
+            m[0].translate(_FOLDED_BREAKS) if m[0].startswith(('"""', "'''")) else m[0]
+        ),
+        content,
+    )
+
+
+def unfold_multiline_strings(content: str) -> str:
+    """Undo :func:`fold_multiline_strings`."""
+    return content.replace("\x00", "\n").replace("\x01", "\r")
 
 
 def _redact_mcp_secret_values(values: dict) -> dict:
