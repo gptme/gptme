@@ -214,8 +214,8 @@ feature, runs tests, and creates a pull request:
 Scheduled Automation
 --------------------
 
-cron and systemd don't use your shell's ``PATH``, so the examples give the full path
-of gptme. ``command -v gptme`` prints yours.
+cron and systemd don't use your shell's ``PATH``, so the examples say where gptme is.
+``command -v gptme`` prints yours.
 
 cron
 ~~~~
@@ -227,8 +227,8 @@ Run gptme on a schedule using cron:
    # Edit your crontab
    crontab -e
 
-   # cron doesn't read your shell profile, so say where gptme is (see: which gptme).
-   # An API key you export there is missing too: put it in gptme's config file.
+   # An API key that you export in your shell profile is missing here: put it in
+   # gptme's config file.
    PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
 
    # Run a daily summary every day at 8 AM
