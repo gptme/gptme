@@ -50,6 +50,34 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.config/gptme",
 )
 
+# Agent CLIs that keep a login file under a directory an environment variable can
+# move: (variable, credential file name). The default spellings are in
+# ``_SECRET_HOME_DIRS``.
+_AGENT_CREDENTIAL_ENV: tuple[tuple[str, str], ...] = (
+    ("CLAUDE_CONFIG_DIR", ".credentials.json"),
+    ("CODEX_HOME", "auth.json"),
+)
+
+
+def _agent_credential_files() -> list[str]:
+    """Login files of agent CLIs, at the directory the environment points them to.
+
+    ``CLAUDE_CONFIG_DIR`` and ``CODEX_HOME`` move the file, so the default entries
+    alone leave the login file of a relocated profile readable. A value that is
+    not absolute after ``~`` expansion is ignored, as Claude Code's own resolver
+    does.
+    """
+    files = []
+    for var, name in _AGENT_CREDENTIAL_ENV:
+        raw = os.environ.get(var, "").strip()
+        if not raw:
+            continue
+        directory = os.path.expanduser(raw)
+        if os.path.isabs(directory):
+            files.append(os.path.join(directory, name))
+    return files
+
+
 # Absolute path prefixes that are always sensitive.
 _SECRET_ABS_PREFIXES: tuple[str, ...] = (
     "/etc/shadow",
@@ -159,6 +187,9 @@ def _is_secret_path(
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
+            return True
+    for secret_file in _agent_credential_files():
+        if _path_has_prefix(expanded, _normalize_path_token(secret_file)):
             return True
 
     for prefix in _SECRET_ABS_PREFIXES:

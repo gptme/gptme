@@ -1143,6 +1143,61 @@ class TestFileToolSecretPaths:
 
         assert not _is_secret_path(path)
 
+    @pytest.mark.parametrize(
+        ("var", "name", "command_form"),
+        [
+            ("CLAUDE_CONFIG_DIR", ".credentials.json", "cat {dir}/.credentials.json"),
+            ("CODEX_HOME", "auth.json", "cat {dir}/auth.json"),
+            ("CLAUDE_CONFIG_DIR", ".credentials.json", "cat ${var}/.credentials.json"),
+            ("CODEX_HOME", "auth.json", "head -c 20 ${{{var}}}/auth.json"),
+        ],
+    )
+    def test_relocated_agent_login_file_is_secret(
+        self, tmp_path, monkeypatch, var, name, command_form
+    ):
+        """``CLAUDE_CONFIG_DIR`` / ``CODEX_HOME`` move the login file; guard follows."""
+        from gptme.guards.secret_path import detect
+        from gptme.hooks.guardrails import _is_secret_path
+
+        profile = tmp_path / "profile"
+        monkeypatch.setenv(var, str(profile))
+        assert _is_secret_path(str(profile / name))
+        command = command_form.format(dir=profile, var=var)
+        assert detect(command, tmp_path) is not None
+
+    @pytest.mark.parametrize("var", ["CLAUDE_CONFIG_DIR", "CODEX_HOME"])
+    def test_relocated_agent_dir_keeps_other_files_readable(
+        self, tmp_path, monkeypatch, var
+    ):
+        from gptme.hooks.guardrails import _is_secret_path
+
+        profile = tmp_path / "profile"
+        monkeypatch.setenv(var, str(profile))
+        assert not _is_secret_path(str(profile / "settings.json"))
+        assert not _is_secret_path(str(profile / "config.toml"))
+        # The default location stays protected whatever the variable says.
+        assert _is_secret_path("~/.claude/.credentials.json")
+        assert _is_secret_path("~/.codex/auth.json")
+
+    @pytest.mark.parametrize("value", ["", "  ", "relative/dir"])
+    def test_unusable_agent_dir_value_adds_no_entry(self, monkeypatch, value):
+        from gptme.guards.secret_path import _agent_credential_files
+
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+        monkeypatch.setenv("CODEX_HOME", value)
+        assert _agent_credential_files() == []
+
+    def test_agent_dir_tilde_value_is_expanded(self, monkeypatch):
+        from pathlib import Path
+
+        from gptme.guards.secret_path import _agent_credential_files
+
+        monkeypatch.setenv("CODEX_HOME", "~/alt-codex")
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        assert _agent_credential_files() == [
+            str(Path.home() / "alt-codex" / "auth.json")
+        ]
+
     def test_deleted_cwd_does_not_break_the_guard(self, tmp_path, monkeypatch):
         """A removed process cwd must not raise out of the hook."""
         from gptme.hooks.guardrails import guardrail_hook
