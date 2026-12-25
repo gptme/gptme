@@ -3116,6 +3116,35 @@ def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
     return started
 
 
+def refresh_guardrail_warnings(
+    conversation_id: str, session: ConversationSession, branch: str
+) -> None:
+    """Work out again what the guardrail warns about for the calls that still wait.
+
+    A call before them may have changed the directory their paths resolve against.
+    Takes the conversation lock only to read and publish: the check itself can ask tmux.
+    """
+    with SessionManager.conversation_lock(conversation_id):
+        waiting = [
+            tool
+            for tool_id, tool in session.pending_tools.items()
+            if tool.branch == branch
+            and not tool.auto_confirm
+            and tool_id not in session.handled_tools
+        ]
+    changed = False
+    for tool in waiting:
+        warning = guardrail_warning(tool.tooluse)
+        if warning != tool.guardrail_warning:
+            tool.guardrail_warning = warning
+            changed = True
+    if changed:
+        from .api_v2_sessions import _publish_tool_state
+
+        # Not another tool_pending: clients ring and notify for each of those.
+        _publish_tool_state(conversation_id)
+
+
 def start_tool_execution(
     conversation_id: str,
     session: ConversationSession,
@@ -3776,6 +3805,7 @@ def start_tool_execution(
                 # conversation is now idle, dispatch any sibling branch's queued
                 # follow-up.
                 _drain_pending_tool_continuations(conversation_id)
+                refresh_guardrail_warnings(conversation_id, session, branch)
         except Exception as e:
             # An approval reserves dispatch before this worker starts. Startup
             # can fail before pop() claims the tool; then the still-pending call

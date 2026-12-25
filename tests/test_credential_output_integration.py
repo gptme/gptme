@@ -20,6 +20,7 @@ from gptme.message import Message
 from gptme.tools.base import ToolUse, using_current_tool_use
 from gptme.tools.shell import get_shell_command
 from gptme.util.ask_execute import execute_with_confirmation
+from gptme.util.workspace import workspace_scope
 
 SYNTHETIC_MARKER = "GPTME_SYNTHETIC_CREDENTIAL_OUTPUT_EXECUTED"
 COMMANDS = ["printenv", "bash -x -c 'printf synthetic-only'"]
@@ -333,8 +334,10 @@ def test_guardrail_warning_resolves_paths_where_the_call_will_run(
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
     call = ToolUse(tool="shell", args=[], content="cat ./my-key")
-    assert guardrail_warning(call, tmp_path) is None
-    assert "Secret path access" in (guardrail_warning(call, ssh) or "")
+    with workspace_scope(tmp_path):
+        assert guardrail_warning(call) is None
+    with workspace_scope(ssh):
+        assert "Secret path access" in (guardrail_warning(call) or "")
 
 
 def test_guardrail_warning_says_when_the_check_failed(

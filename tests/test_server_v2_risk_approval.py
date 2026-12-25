@@ -381,6 +381,79 @@ def test_queued_call_is_assessed_after_manual_approval(
             ]
 
 
+@pytest.mark.timeout(30)
+def test_waiting_call_gets_its_warning_after_a_cd(
+    init_, setup_conversation, mock_generation, monkeypatch, tmp_path
+):
+    """The call before it moved the shell, so the card has to warn now."""
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".ssh").mkdir()
+    port, conversation_id, session_id = setup_conversation
+    url = f"http://localhost:{port}/api/v2/conversations/{conversation_id}"
+    headers = {"Authorization": "Bearer test-token-for-server-thread"}
+    calls = ("cd ~/.ssh", "cat ./my-key")
+    reply = "\n\n".join(shell(c).to_output("markdown") for c in calls)
+
+    def pending():
+        session = SessionManager.get_session(session_id)
+        assert session is not None
+        return list(session.pending_tools.values())
+
+    def wait_until(predicate):
+        deadline = time.monotonic() + 15
+        while not predicate():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+
+    def snapshots():
+        return [
+            call.args[1]["pending_tools"]
+            for call in add_event.call_args_list
+            if call.args[1].get("type") == "tool_state"
+        ]
+
+    with (
+        unittest.mock.patch.object(
+            SessionManager, "add_event", wraps=SessionManager.add_event
+        ) as add_event,
+        unittest.mock.patch(
+            "gptme.server.session_step._stream", mock_generation([reply, "done"])
+        ),
+        unittest.mock.patch(
+            "gptme.server.session_step._try_auto_name_and_notify", return_value=None
+        ),
+    ):
+        requests.post(
+            url, json={"role": "user", "content": "go"}, headers=headers
+        ).raise_for_status()
+        requests.post(
+            f"{url}/step", json={"session_id": session_id}, headers=headers
+        ).raise_for_status()
+        wait_until(lambda: len(pending()) == 2)
+        cd, cat = pending()
+        assert cat.guardrail_warning is None
+        requests.post(
+            f"{url}/tool/confirm",
+            json={
+                "session_id": session_id,
+                "tool_id": cd.tool_id,
+                "action": "confirm",
+            },
+            headers=headers,
+        ).raise_for_status()
+        wait_until(
+            lambda: any(
+                sent["tool_id"] == cat.tool_id
+                and "'./my-key'" in sent["tooluse"].get("guardrail_warning", "")
+                for snapshot in snapshots()
+                for sent in snapshot
+            )
+        )
+
+
 @pytest.mark.timeout(20)
 def test_rerun_of_auto_approved_call_does_not_deadlock(client, monkeypatch):
     """Dispatch takes step_lock, so rerun must not hold it while dispatching."""

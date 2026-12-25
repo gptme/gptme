@@ -1341,22 +1341,19 @@ def _tool_block_reason(
     return block_reason or _helper_call_secret_path_reason(tool_use)
 
 
-def guardrail_warning(tool_use: "ToolUse", cwd: Path | None = None) -> str | None:
+def guardrail_warning(tool_use: "ToolUse") -> str | None:
     """The warning to show next to a call that waits for approval, or None.
 
     The hooks below warn in the log, when the call is already approved. A client
     that asks for the approval elsewhere (the web UI) needs the reason before that.
-    ``cwd`` is where the call will run, if that isn't the current workspace.
+    Paths resolve against the current workspace.
 
     Only for shadow mode: ``enforce`` refuses the call itself, ``off`` says nothing.
     """
-    from ..util.workspace import workspace_scope
-
     if _get_mode() != "shadow":
         return None
     try:
-        with workspace_scope(cwd):
-            block_reason = _tool_block_reason(tool_use, None, None)
+        block_reason = _tool_block_reason(tool_use, None, None)
     except Exception:
         logger.exception("Guardrail check failed")
         block_reason = "guardrail check failed internally"

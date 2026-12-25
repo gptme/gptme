@@ -21,7 +21,6 @@ from flask import request
 
 from ..config import ChatConfig, Config
 from ..dirs import get_logs_dir
-from ..hooks.guardrails import guardrail_warning
 from ..hooks.server_elicit import cancel_pending as cancel_pending_elicitations
 from ..hooks.server_elicit import list_pending_events as list_pending_elicitations
 from ..llm.models import get_default_model, get_model
@@ -97,6 +96,7 @@ from .session_step import (  # noqa: F401
     _start_acp_step_thread,
     _start_step_thread,
     close_acp_runtime_bg,
+    refresh_guardrail_warnings,
     resolve_hook_confirmation,
     resolve_hook_elicitation,
     start_session_health_monitor,
@@ -1510,7 +1510,6 @@ def api_conversation_rerun(conversation_id: str):
                     tooluse=tooluse,
                     workspace=chat_config.workspace,
                     **approval_fields(turn_auto, policy_auto, risk),
-                    guardrail_warning=guardrail_warning(tooluse, cwd),
                     branch=branch,
                     assistant_msg_timestamp=last_assistant.timestamp,
                     step_seq=session.step_seq,
@@ -1558,13 +1557,17 @@ def api_conversation_rerun(conversation_id: str):
         if superseded:
             _publish_tool_state(conversation_id)
 
-        return flask.jsonify(
+        waits = not all(t.auto_confirm for t in list(session.pending_tools.values()))
+        response = flask.jsonify(
             {
                 "status": "ok",
                 "message": f"Re-running {len(tooluses)} tool(s)",
                 "tool_ids": list(session.pending_tools),
             }
         )
+    if waits:  # outside the locks: the check can ask tmux
+        refresh_guardrail_warnings(conversation_id, session, branch)
+    return response
 
 
 @sessions_api.route(
