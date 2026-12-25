@@ -126,6 +126,31 @@ def test_pptx_slides_in_order(tmp_path):
     assert "--- Slide 2 of 2 ---" in doc.text
 
 
+def test_pptx_follows_the_presentation_order(tmp_path):
+    def slide(t):
+        return f"<p:sld {A} xmlns:p='x'><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sld>"
+
+    r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    path = _zip(
+        tmp_path / "moved.pptx",
+        {
+            "ppt/presentation.xml": f"<p:presentation xmlns:p='x' xmlns:r='{r}'>"
+            "<p:sldIdLst><p:sldId id='256' r:id='rId3'/><p:sldId id='257' r:id='rId2'/>"
+            "</p:sldIdLst></p:presentation>",
+            "ppt/_rels/presentation.xml.rels": "<Relationships>"
+            "<Relationship Id='rId2' Target='slides/slide1.xml'/>"
+            "<Relationship Id='rId3' Target='slides/slide7.xml'/></Relationships>",
+            "ppt/slides/slide1.xml": slide("first part"),
+            "ppt/slides/slide7.xml": slide("moved to front"),
+            "ppt/slides/slide9.xml": slide("orphan"),
+        },
+    )
+    doc = document_to_text(path)
+    assert doc.text.index("moved to front") < doc.text.index("first part")
+    assert "orphan" not in doc.text
+    assert "--- Slide 2 of 2 ---" in doc.text
+
+
 def test_pdf_text_by_page(tmp_path):
     doc = document_to_text(_minimal_pdf(tmp_path / "invoice.pdf", "Total 99 EUR"))
     assert "--- Page 1 of 1 ---" in doc.text

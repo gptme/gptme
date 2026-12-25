@@ -495,8 +495,28 @@ def _serial_to_date(v: str, date1904: bool) -> str:
 # --- PowerPoint --------------------------------------------------------------
 
 
+def _pptx_slide_order(r: _ZipReader) -> list[str] | None:
+    """Slide parts in presentation order (``p:sldIdLst``); None without one."""
+    if not (r.has("ppt/presentation.xml") and r.has("ppt/_rels/presentation.xml.rels")):
+        return None
+    rels = {
+        rel.get("Id", ""): "ppt/"
+        + rel.get("Target", "").lstrip("/").removeprefix("ppt/")
+        for rel in r.xml("ppt/_rels/presentation.xml.rels")
+    }
+    # sldId carries a plain ``id`` too; the relationship is the namespaced one.
+    order = [
+        rels.get(next((v for k, v in e.attrib.items() if k.endswith("}id")), ""), "")
+        for e in r.xml("ppt/presentation.xml").iter()
+        if _local(e.tag) == "sldId"
+    ]
+    return [n for n in order if r.has(n)] or None
+
+
 def _pptx(r: _ZipReader) -> DocumentText:
-    slides = sorted(
+    # Part numbers don't follow moved or deleted slides; the presentation's own
+    # list does, and leaves out orphaned parts.
+    slides = _pptx_slide_order(r) or sorted(
         (n for n in r.names() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
         key=lambda n: int(re.findall(r"\d+", n)[-1]),
     )
