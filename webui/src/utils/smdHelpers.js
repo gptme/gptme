@@ -33,11 +33,13 @@ export function underscore_flanking(left, right) {
 
 /**
  * How far a line is from opening a list item, quote or heading.
+ * The indent is capped, so that a long run of spaces is not held (and copied
+ * again for every character) until the line is known.
  * @param   {string} line Text after the newline, as far as it is known
  * @returns {1 | 0 | -1} 1 a block marker, 0 could still become one, -1 not one */
 export function block_marker_state(line) {
-  if (/^[ \t]*(?:[-*+] |>|#{1,6} |\d{1,9}\. )/.test(line)) return 1;
-  return /^[ \t]*(?:[-*+]|#{1,6}|\d{1,9}\.?)?$/.test(line) ? 0 : -1;
+  if (/^[ \t]{0,40}(?:[-*+] |>|#{1,6} |\d{1,9}\. )/.test(line)) return 1;
+  return /^[ \t]{0,40}(?:[-*+]|#{1,6}|\d{1,9}\.?)?$/.test(line) ? 0 : -1;
 }
 
 /**

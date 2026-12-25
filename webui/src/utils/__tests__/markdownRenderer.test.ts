@@ -949,6 +949,16 @@ describe('an unclosed equation before a block marker', () => {
       }
     });
 
+    it(`reads a very long run of spaces in linear time (${how})`, () => {
+      const start = performance.now();
+      const div = parse(`a $$\n${' '.repeat(200_000)}x\n$$\n\nnext`, streaming);
+      expect(performance.now() - start).toBeLessThan(5_000);
+      expect(div.querySelector('equation-block')?.textContent?.replace(/\s+/g, ' ')).toBe(
+        '$$ x $$'
+      );
+      expect(div.textContent?.endsWith('next')).toBe(true);
+    });
+
     it(`ends at the next quote line (${how})`, () => {
       for (const next of ['> more', '>more']) {
         const div = parse(`> echo $$\n${next}`, streaming);
