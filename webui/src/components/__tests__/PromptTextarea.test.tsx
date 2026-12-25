@@ -30,18 +30,24 @@ describe('PromptTextarea', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it('does not submit on Enter while composing (IME)', () => {
+  it.each(['Enter', 'ArrowDown', 'Escape'])('leaves %s to the IME while composing', (key) => {
     const onSubmit = jest.fn();
+    const onEscape = jest.fn();
+    const onKeyDownCapture = jest.fn(() => false);
     render(
       <PromptTextarea
-        value="hi"
+        value="@ni"
         onValueChange={jest.fn()}
         onSubmit={onSubmit}
+        onEscape={onEscape}
+        onKeyDownCapture={onKeyDownCapture}
         aria-label="Prompt"
       />
     );
-    fireEvent.keyDown(screen.getByLabelText('Prompt'), { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(screen.getByLabelText('Prompt'), { key, isComposing: true });
+    expect(onKeyDownCapture).not.toHaveBeenCalled();
     expect(onSubmit).not.toHaveBeenCalled();
+    expect(onEscape).not.toHaveBeenCalled();
   });
 
   it('calls onEscape on Escape', () => {
