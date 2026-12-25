@@ -57,14 +57,15 @@ def test_output_survives_when_the_replacement_shell_cannot_start(monkeypatch):
 
 
 @posix_only
-def test_missing_bash_reports_the_original_error(tmp_path, monkeypatch):
+def test_missing_bash_says_what_to_install(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.delenv("GPTME_SHELL_MEMORY_LIMIT", raising=False)
     # A sandbox wrapper would fail first on this PATH, or launch instead of bash.
     monkeypatch.delenv("GPTME_SANDBOX", raising=False)
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(RuntimeError, match="needs bash") as error:
         ShellSession()
+    assert isinstance(error.value.__cause__, FileNotFoundError)
     # A failed start must not leave its state snapshot behind.
     assert not list(tmp_path.glob("gptme-shell-state-*"))
 
