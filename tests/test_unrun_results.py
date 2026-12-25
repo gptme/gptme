@@ -213,6 +213,8 @@ def ran(command, output="", code=0):
         [ran("cat CHANGELOG.md", "the old checks passed")],
         [ran("pytest", "1 failed", code=1), ran("pip install -U pytest", "ok")],
         [ran("cd w && cat pytest.ini", "[pytest]")],
+        [ran("find . -name pytest.ini -exec cat {} +", "[pytest]")],
+        [ran("pytest"), ran("find t -exec pytest -q {} +", "1 failed", code=1)],
     ],
 )
 def test_unbacked_test_claim_is_corrected(history):
@@ -265,6 +267,9 @@ def test_common_words_far_from_a_claim_do_not_hide_it(reply):
         ("No tests passed.", []),
         ("Once that is in, and the cache is cleared, check all tests pass.", []),
         ("Run `pytest` to check that the tests pass.", []),
+        ("3 of 5 tests passed; 2 still fail.", [ran("pytest", "2 failed", code=1)]),
+        ("4 tests pass, but one fails.", [ran("pytest", "1 failed", code=1)]),
+        ("All tests pass.", [ran("find t -name 'test_*.py' -exec pytest {} +", "ok")]),
     ],
 )
 def test_backed_or_hedged_claims_pass(reply, history):

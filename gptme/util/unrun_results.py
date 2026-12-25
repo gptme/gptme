@@ -311,6 +311,12 @@ _HEDGE = re.compile(
 )
 # Common words that only do so close to the claim: "to check that the tests pass".
 _NEAR_HEDGE = re.compile(r"\b(?:no|to|so|before|after|when|can)\b", re.IGNORECASE)
+# "3 of 5 tests passed" and "4 tests pass, one fails" report the failure themselves.
+_PARTIAL_BEFORE = re.compile(r"(?<!\ball )\bof (?:the )?(?:\d+ )?$", re.IGNORECASE)
+_REST_FAILS = re.compile(
+    r"[^.!?\n]*?\b(?:[1-9]\d*|one|two|the (?:rest|others?))\s+(?:still\s+)?fail(?:s|ed)?\b",
+    re.IGNORECASE,
+)
 _TEST_COMMAND = re.compile(
     r"\bpytest\b|-m unittest\b|\b(?:tox|nox|jest|vitest|mocha|ctest|rspec|phpunit)\b"
     r"|\b(?:cargo|go|deno|dotnet) test\b|\b(?:npm|pnpm|yarn|bun)(?: run)? test"
@@ -381,9 +387,20 @@ def _ran_command(result: str) -> str | None:
 
 
 def _runs_tests(command: str) -> bool:
+    for part in re.split(r"&&|\|\||[;|\n]", command):
+        # `find … -exec` runs what follows it.
+        if found := re.match(r"\s*find\b.*?\s-exec(?:dir)?\s", part):
+            part = part[found.end() :]
+        if _TEST_COMMAND.search(part) and not _MENTION.match(part):
+            return True
+    return False
+
+
+def _claims_all_pass(answer: str) -> bool:
     return any(
-        _TEST_COMMAND.search(part) and not _MENTION.match(part)
-        for part in re.split(r"&&|\|\||[;|\n]", command)
+        not _PARTIAL_BEFORE.search(answer[: m.start()])
+        and not _REST_FAILS.match(answer, m.end())
+        for m in _claims(_TESTS_PASS, answer)
     )
 
 
@@ -590,7 +607,7 @@ def correction_after_step(
         and not m.pinned
         and (is_tool_result_message(history, i) or _TOOL_OUTPUT.match(m.content))
     ]
-    if _claims(_TESTS_PASS, answer) and (problem := _test_claim_problem(history)):
+    if _claims_all_pass(answer) and (problem := _test_claim_problem(history)):
         return _correction("claim", problem)
 
     evidence = "\n".join(
