@@ -1897,7 +1897,7 @@ def _init_model_plugins() -> None:
 @click.option(
     "--available",
     is_flag=True,
-    help="Only show models from providers with configured API keys",
+    help="Only show models from providers that are set up",
 )
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 def models_list(
@@ -1936,19 +1936,12 @@ def models_list(
         logging.disable(logging.CRITICAL)
         try:
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                from ..llm import list_available_providers  # fmt: skip
+                from ..llm.models.listing import _get_configured_providers  # fmt: skip
 
                 # Config loading in provider discovery can warn; keep it inside the
                 # JSON protection so the payload stays parseable.
                 validate_provider()
-                configured = (
-                    {
-                        configured_provider
-                        for configured_provider, _ in list_available_providers()
-                    }
-                    if available
-                    else None
-                )
+                configured = _get_configured_providers() if available else None
                 models = get_model_list(
                     provider_filter=provider,
                     vision_only=vision,

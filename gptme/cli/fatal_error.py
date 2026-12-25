@@ -34,9 +34,21 @@ def _format_fatal_error(e: BaseException) -> str:
     """Message text for a fatal error, without KeyError's repr-style quoting."""
     if isinstance(e, KeyError) and len(e.args) == 1 and isinstance(e.args[0], str):
         return e.args[0]
+    from ..llm.credential_errors import describe_provider_failure
+
+    return describe_provider_failure(e)
+
+
+def _is_users_to_fix(e: BaseException) -> bool:
+    """A failed request that the user's key, account, model or address explains."""
+    from ..llm.credential_errors import _status_code, describe_unsendable_request
     from ..llm.recovery import describe_connection_failure
 
-    return describe_connection_failure(e) or str(e)
+    if not getattr(e, "_gptme_from_llm_reply", False):
+        return False
+    return _status_code(e) in (401, 402, 403, 404, 429) or bool(
+        describe_connection_failure(e) or describe_unsendable_request(e)
+    )
 
 
 def _missing_model_hint(e: BaseException) -> str | None:
@@ -78,6 +90,10 @@ def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
     if isinstance(e, NoProviderError) and not verbose:
         # A new user's first run, not a crash: only say what to do next.
         logger.error(str(e))
+        return
+    if not verbose and _is_users_to_fix(e):
+        # A rejected key or a mistyped model is not a crash in gptme.
+        logger.error(_format_fatal_error(e))
         return
 
     logger.error("Fatal error occurred")

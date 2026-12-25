@@ -30,6 +30,7 @@ from .llm import (
     is_llm_reply_error,
     reply,
 )
+from .llm.credential_errors import describe_provider_failure
 from .llm.models import get_default_model, get_model
 from .logmanager import Log, LogManager, prepare_messages
 from .message import (
@@ -873,10 +874,9 @@ def _run_chat_loop_inner(
                 parked = 0
             if not interactive:
                 raise
-            logger.error("%s %s", LLM_REQUEST_FAILED_PREFIX, e)
-            if not is_output_json() and not is_output_quiet():
-                console.log(f"[red]{LLM_REQUEST_FAILED_PREFIX}[/red] {e}")
-            manager.append(Message("system", f"{LLM_REQUEST_FAILED_PREFIX} {e}"))
+            reason = describe_provider_failure(e)
+            logger.error("%s %s", LLM_REQUEST_FAILED_PREFIX, reason)
+            manager.append(Message("system", f"{LLM_REQUEST_FAILED_PREFIX} {reason}"))
             hold_queued_prompts = True
             parked_waiting = True
             if parked and not is_output_json() and not is_output_quiet():

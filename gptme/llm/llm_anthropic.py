@@ -43,6 +43,7 @@ from .retry_policy import (
     DEFAULT_BASE_DELAY,
     SDK_MAX_RETRIES,
     get_max_retries,
+    outlasts_retries,
     retry_delay_for_error,
 )
 from .utils import (
@@ -746,7 +747,11 @@ def _handle_anthropic_transient_error(
         should_retry = True
 
     # Re-raise if not transient or max retries reached
-    if not should_retry or attempt == max_retries - 1:
+    if (
+        not should_retry
+        or attempt == max_retries - 1
+        or outlasts_retries(e, max_retries - 1 - attempt)
+    ):
         raise e
 
     delay = retry_delay_for_error(e, attempt, base_delay)
@@ -757,7 +762,11 @@ def _handle_anthropic_transient_error(
     )
     if status_code in [200, "200"]:
         logger.warning(f"Status code was strangely 200. Error details: {e}")
-    if backoff_wait(delay, generation, abort=request_aborted):
+    # Imported here: recovery imports the adapters' shared helpers.
+    from .recovery import notify_retry, retry_wait_aborted
+
+    notify_retry(attempt + 1, max_retries, e, delay)
+    if backoff_wait(delay, generation, retry_wait_aborted):
         if request_aborted():
             raise RequestAborted("Subagent cancelled during provider retry") from e
         logger.warning("Retry backoff aborted, re-raising original error")

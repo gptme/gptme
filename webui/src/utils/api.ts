@@ -19,7 +19,7 @@ import type {
   VoiceSessionTicket,
   VoiceStatus,
 } from '@/types/api';
-import type { ConversationSummary, Message, ToolUse } from '@/types/conversation';
+import type { ConversationSummary, GenerationRetry, Message, ToolUse } from '@/types/conversation';
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { isTauriAndroid } from '@/utils/tauri';
@@ -447,7 +447,12 @@ export function getApiErrorPresentation(
       .match(/^(?:error:\s*)?(?:error code|http(?: status)?)\s*:?\s*(401|402)\b/i)?.[1];
     if (status === '402' || /^(?:error:\s*)?payment required\b/i.test(message.trim())) {
       title = 'Payment required';
-    } else if (status === '401' || /^(?:error:\s*)?unauthori[sz]ed\b/i.test(message.trim())) {
+    } else if (
+      status === '401' ||
+      /^(?:error:\s*)?unauthori[sz]ed\b/i.test(message.trim()) ||
+      // The server's own text (credential_errors.py), which names the key to replace.
+      /^(?:error:\s*)?\S+ rejected the (?:api key|sign-in) \(401\b/i.test(message.trim())
+    ) {
       title = 'Authentication failed';
     }
   }
@@ -1515,6 +1520,7 @@ export class ApiClient {
     callbacks: {
       onMessageStart: () => void;
       onToken: (token: string) => void;
+      onGenerationRetry?: (retry: GenerationRetry) => void;
       onMessageComplete: (message: Message) => void;
       onMessageAdded: (message: Message) => void;
       onToolPending: (toolId: string, tooluse: ToolUse, auto_confirm: boolean) => void;
@@ -1781,6 +1787,15 @@ export class ApiClient {
           case 'generation_progress':
             //console.log(`[ApiClient] Generation progress:`, data.token);
             callbacks.onToken(data.token);
+            break;
+
+          case 'generation_retry':
+            callbacks.onGenerationRetry?.({
+              attempt: data.attempt,
+              maxAttempts: data.max_attempts,
+              delay: data.delay,
+              reason: data.reason,
+            });
             break;
 
           case 'generation_complete':

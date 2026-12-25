@@ -14,7 +14,7 @@ import {
 import { useConversation } from '../useConversation';
 import { HOST_ANALYTICS_EVENT, type HostAnalyticsDetail } from '@/lib/hostAnalytics';
 import { ApiClient, ApiClientError, type ToolConfirmResult } from '@/utils/api';
-import type { Message } from '@/types/conversation';
+import type { Message, GenerationRetry } from '@/types/conversation';
 import { request } from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -88,6 +88,7 @@ describe('useConversation', () => {
           pendingElicitations?: { id: string; type: string; prompt: string; options?: string[] }[];
         }) => void;
         onMessageStart?: () => void;
+        onGenerationRetry?: (info: GenerationRetry) => void;
         onToken?: (token: string) => void;
         onMessageComplete?: (message: Message) => void;
         onMessageAdded?: (message: Message) => void;
@@ -472,6 +473,23 @@ describe('useConversation', () => {
       await waitFor(() => expect(screen.queryByTestId('inline-elicitation')).toBeNull());
     }
   );
+
+  it('ignores a retry notice that arrives after Stop', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const retry = { attempt: 1, maxAttempts: 11, delay: 4, reason: 'Error code: 500' };
+    const notice = () => conversations$.get('chat-placeholder')!.generationRetry.get();
+    act(() => eventHandlers!.onMessageStart!());
+    act(() => eventHandlers!.onGenerationRetry!(retry));
+    expect(notice()).toEqual(retry);
+
+    await act(async () => {
+      await result.current.interruptGeneration();
+    });
+    act(() => eventHandlers!.onGenerationRetry!(retry));
+
+    expect(notice()).toBeFalsy();
+  });
 
   it('clears a pending elicit request on interrupt', async () => {
     renderHook(() => useConversation('chat-placeholder'));

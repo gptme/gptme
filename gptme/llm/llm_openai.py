@@ -85,6 +85,7 @@ from .retry_policy import (
     SDK_MAX_RETRIES,
     get_max_retries,
     is_quota_exhausted,
+    outlasts_retries,
     retry_delay_for_error,
 )
 from .utils import (
@@ -353,7 +354,9 @@ def _record_usage(
             return bare
         return None
 
-    counts = _extract_usage_token_counts(usage)
+    counts = _extract_usage_token_counts(
+        usage, hides_reasoning=model.startswith("gemini/")
+    )
     input_tokens = counts.input_tokens
     output_tokens = counts.output_tokens
     cache_read_tokens = counts.cache_read_tokens
@@ -1207,12 +1210,23 @@ def _handle_openai_transient_error(
                     # or gateway (e.g. the gptme.ai LLM gateway). Non-transient:
                     # the account/key needs a top-up or switch, retrying will not
                     # help. See: https://github.com/gptme/gptme-cloud/issues/61
+                    from .recovery import restore_provider_reason  # fmt: skip
+
+                    restore_provider_reason(e)  # str(e) can be just the code
                     logger.warning(
                         "402 payment required — the provider or gateway reports "
                         "the account is out of credits. Top up or switch the API "
                         "key / account; gptme will not retry. Detail: %s",
-                        combined_error[:500],
+                        str(e)[:500],
                     )
+            elif e.status_code == 400 and (
+                "does not support tools" in combined_error  # Ollama
+                or "tool choice requires" in combined_error  # vLLM
+            ):
+                logger.warning(
+                    "The server does not accept native tool calls for this model. "
+                    "Start gptme with --tool-format markdown to use tools without them."
+                )
     elif isinstance(e, APIError):
         # Plain APIError: the OpenAI SDK raises this (not APIStatusError) when
         # an OpenAI-compatible provider sends an error inside an HTTP-200
@@ -1245,7 +1259,11 @@ def _handle_openai_transient_error(
             should_retry = True
 
     # Re-raise if not transient or max retries reached
-    if not should_retry or attempt == max_retries - 1:
+    if (
+        not should_retry
+        or attempt == max_retries - 1
+        or outlasts_retries(e, max_retries - 1 - attempt)
+    ):
         raise e
 
     delay = retry_delay_for_error(e, attempt, base_delay)
@@ -1254,7 +1272,11 @@ def _handle_openai_transient_error(
         f"OpenAI API transient error (status {status_code}), "
         f"retrying in {delay}s (attempt {attempt + 1}/{max_retries})"
     )
-    if backoff_wait(delay, generation, abort=request_aborted):
+    # Imported here: recovery imports the adapters' shared helpers.
+    from .recovery import notify_retry, retry_wait_aborted
+
+    notify_retry(attempt + 1, max_retries, e, delay)
+    if backoff_wait(delay, generation, retry_wait_aborted):
         if request_aborted():
             raise RequestAborted("Subagent cancelled during provider retry") from e
         logger.warning("Retry backoff aborted, re-raising original error")

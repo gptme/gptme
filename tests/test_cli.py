@@ -621,6 +621,24 @@ def test_model_rejects_unknown_provider_before_context_cmd(
     assert "Traceback" not in result.output
 
 
+@pytest.mark.parametrize("provider", ["local", "azure", "moonshot"])
+def test_provider_without_default_model_asks_for_one(
+    monkeypatch, tmp_path: Path, runner: CliRunner, provider: str
+):
+    """A bare provider name that has no default model ended in a traceback."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(
+        "gptme.prompts.get_prompt",
+        lambda **kwargs: pytest.fail("get_prompt was called before model validation"),
+    )
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+
+    result = runner.invoke(cli.main, ["-m", provider, "--non-interactive", "hello"])
+
+    assert result.exit_code == 2, result.output
+    assert f"gptme -m {provider}/your-model-name" in " ".join(result.output.split())
+
+
 def test_model_rejects_unknown_bare_name_before_context_cmd(
     monkeypatch, tmp_path: Path, runner: CliRunner
 ):

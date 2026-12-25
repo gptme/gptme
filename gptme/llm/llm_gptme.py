@@ -226,10 +226,13 @@ def _get_token_path(service_url: str | None = None) -> Path:
     return _TOKEN_DIR / f"gptme-cloud-{url_hash}.json"
 
 
-def _load_token(service_url: str | None = None) -> dict | None:
+def _load_token(
+    service_url: str | None = None, *, allow_expired: bool = False
+) -> dict | None:
     """Load Device Flow token from disk.
 
-    Returns the token dict if valid, None otherwise.
+    Returns the token dict if valid, None otherwise. With ``allow_expired`` an
+    expired token is returned too, to tell "was signed in" from "never was".
     """
     token_path = _get_token_path(service_url)
     if not token_path.exists():
@@ -276,7 +279,7 @@ def _load_token(service_url: str | None = None) -> dict | None:
     except (OverflowError, OSError, ValueError):
         logger.warning("gptme token has out-of-range expires_at, treating as expired")
         return None
-    if not expires_at or time.time() > expires_at - 60:
+    if not allow_expired and (not expires_at or time.time() > expires_at - 60):
         if expires_at:
             logger.warning(
                 "gptme token expired, run `gptme-auth login` to re-authenticate"

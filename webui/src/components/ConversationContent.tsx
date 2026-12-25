@@ -101,6 +101,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const reconnectMaxAttempts = use$(() => conversation$?.reconnectMaxAttempts.get() ?? null);
   const reconnectRetryInMs = use$(() => conversation$?.reconnectRetryInMs.get() ?? null);
   const connectionError = use$(() => conversation$?.connectionError.get() ?? null);
+  const generationRetry = use$(() => conversation$?.generationRetry?.get() ?? null);
   const hasMoreBefore = use$(() => conversation$?.hasMoreBefore.get() ?? false);
   const elicitationSubmitting = use$(() => conversation$?.elicitationSubmitting.get() ?? false);
   // State to track when to auto-focus the input
@@ -1779,6 +1780,20 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                   <span className="truncate">{connectionError || 'Event stream disconnected'}</span>
                 </div>
               )}
+            </div>
+          )}
+          {generationRetry && (
+            <div
+              role="status"
+              className="mb-2 flex items-start gap-2 rounded-md border border-border bg-background/95 px-3 py-2 text-sm text-muted-foreground shadow-sm"
+            >
+              <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-amber-500" />
+              <span className="min-w-0 break-words">
+                Model request failed:{' '}
+                {generationRetry.reason.replace(/[.?!]?$/, (end) => end || '.')} Retrying (attempt{' '}
+                {generationRetry.attempt + 1} of {generationRetry.maxAttempts}, pause{' '}
+                {Math.ceil(generationRetry.delay)}s).
+              </span>
             </div>
           )}
           <ChatInput

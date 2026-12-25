@@ -519,3 +519,91 @@ def test_queued_step_post_precedes_dispatch(
         ) == 1
     else:
         assert events == ["post", "queued hook output", "checkpoint request"]
+
+
+def test_server_step_reports_retried_model_request(conversation, monkeypatch):
+    """An adapter retry is announced, and Stop ends its backoff."""
+    import requests
+
+    from gptme.llm.recovery import generation_gate_aborted, notify_retry
+
+    _, session, _ = conversation
+    gate: list[bool] = []
+
+    def flaky(messages, *a, **kw):
+        notify_retry(1, 5, requests.exceptions.ConnectionError("refused"), 2.0)
+        gate.append(generation_gate_aborted())
+        with session.step_lock:
+            session.interrupted = True
+        gate.append(generation_gate_aborted())
+        with session.step_lock:
+            session.interrupted = False
+        return "Hi there.", None
+
+    monkeypatch.setattr("gptme.server.session_step._chat_complete", flaky)
+    cursor = session.events_count
+    run_step(conversation)
+
+    assert gate == [False, True]
+    [retry] = [
+        e for e in session.get_events_since(cursor) if e["type"] == "generation_retry"
+    ]
+    assert (retry["attempt"], retry["max_attempts"], retry["delay"]) == (1, 5, 2.0)
+    assert retry["reason"]
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_adapter_retry_loop_notifies(provider, monkeypatch):
+    """The adapters' own retry loops report each retry to the bound consumer."""
+    import importlib
+
+    import httpx
+
+    from gptme.llm.recovery import recovery_notifications
+
+    module = importlib.import_module(f"gptme.llm.llm_{provider}")
+    sdk = pytest.importorskip(provider)
+    monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+    monkeypatch.setattr(module, "backoff_wait", lambda *a: False)
+    error = sdk.APIConnectionError(request=httpx.Request("POST", "http://x"))
+    notices: list = []
+    with recovery_notifications(notices.append, adapter_retries=True):
+        getattr(module, f"_handle_{provider}_transient_error")(error, 0, 3, 1.0)
+
+    [notice] = notices
+    assert (notice.attempt, notice.max_attempts, notice.error) == (1, 3, error)
+
+    # In the TUI such a loop belongs to a hook or tool, not to the reply.
+    with recovery_notifications(notices.append):
+        getattr(module, f"_handle_{provider}_transient_error")(error, 0, 3, 1.0)
+    assert notices == [notice]
+
+
+def test_server_step_names_the_rejected_key(conversation, monkeypatch):
+    """The web UI shows the same advice as the terminal."""
+    import httpx2
+    import openai
+
+    _, session, _ = conversation
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-very-secret")
+    monkeypatch.delenv("GPTME_OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_PROXY_API_KEY", raising=False)
+    monkeypatch.delenv("GPTME_LLM_PROXY_API_KEY", raising=False)
+
+    def rejected(*args, **kwargs):
+        raise openai.AuthenticationError(
+            "Error code: 401 - Incorrect API key provided.",
+            response=httpx2.Response(
+                401, request=httpx2.Request("POST", "https://example.com/v1")
+            ),
+            body={"message": "Incorrect API key provided."},
+        )
+
+    monkeypatch.setattr("gptme.server.session_step._chat_complete", rejected)
+    cursor = session.events_count
+    run_step(conversation)
+
+    [event] = [e for e in session.get_events_since(cursor) if e["type"] == "error"]
+    assert event["error"].startswith("openai rejected the API key (401: ")
+    assert "the OPENAI_API_KEY environment variable" in event["error"]
+    assert "sk-very-secret" not in event["error"]

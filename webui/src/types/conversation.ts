@@ -135,3 +135,12 @@ export interface GenerateCallbacks {
   onToolOutput?: (message: Message) => void;
   onError?: (error: string) => void;
 }
+
+/** A failed model request that the server is about to attempt again. */
+export interface GenerationRetry {
+  attempt: number;
+  maxAttempts: number;
+  /** Seconds until the next attempt. */
+  delay: number;
+  reason: string;
+}

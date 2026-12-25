@@ -35,6 +35,13 @@ from ..hooks import HookType, get_hooks, trigger_hook
 from ..hooks.confirm import ConfirmationResult
 from ..hooks.guardrails import guardrail_warning
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
+from ..llm.credential_errors import describe_provider_failure, tag_provider
+from ..llm.recovery import (
+    RetryNotice,
+    describe_failed_attempt,
+    generation_gate,
+    recovery_notifications,
+)
 from ..logmanager import LogManager, prepare_messages
 from ..logmanager.locking import hold_conversation
 from ..message import Message, MessageMetadata
@@ -1056,6 +1063,9 @@ def classify_generation_error(error_message: str) -> str:
             "Payment required — the model account has no credits left. "
             "Add credits or switch models, then retry."
         )
+    # describe_rejected_credentials' text already says what to do: only label it
+    if re.match(r"^\S+ rejected the (?:api key|sign-in) \(401:", lowered):
+        return f"Authentication failed — {error_message}"
     if (
         status_code == "401"
         or re.match(r"^(?:error:\s*)?unauthori[sz]ed\b", lowered)
@@ -2560,6 +2570,7 @@ def step(
 
             except Exception as error:
                 mark_llm_reply_origin(error, output_emitted=bool(output))
+                tag_provider(error, model_meta.full)
                 raise
 
             # Flush any remaining buffered tokens before completion
@@ -2594,14 +2605,38 @@ def step(
 
             return msg
 
-        msg = recover_reply(
-            manager,
-            msgs,
-            model_meta.full,
-            generate,
-            lambda messages: prepare_messages(messages, logdir=manager.logdir),
-            retry_guard=overflow_guard,
-        )
+        def notify_retry(notice: RetryNotice) -> None:
+            # Without this the client only sees a spinner while attempts fail.
+            if retry_allowed():
+                SessionManager.add_event(
+                    conversation_id,
+                    {
+                        "type": "generation_retry",
+                        "attempt": notice.attempt,
+                        "max_attempts": notice.max_attempts,
+                        "delay": notice.delay,
+                        "reason": describe_failed_attempt(notice.error)
+                        or type(notice.error).__name__,
+                    },
+                )
+
+        def stop_retrying() -> None:
+            if not retry_allowed():
+                raise InterruptedError("Step no longer owns generation")
+
+        # The gate ends a retry backoff on Stop, before another paid request.
+        with (
+            recovery_notifications(notify_retry, adapter_retries=True),
+            generation_gate(stop_retrying),
+        ):
+            msg = recover_reply(
+                manager,
+                msgs,
+                model_meta.full,
+                generate,
+                lambda messages: prepare_messages(messages, logdir=manager.logdir),
+                retry_guard=overflow_guard,
+            )
 
         # A successful retry can race an interrupt or replacement step: the last
         # overflow_guard check finished before this point, so re-verify ownership
@@ -2896,7 +2931,7 @@ def step(
             skill_outcome = "failed"
             skill_error_type = type(e).__name__
             logger.exception(f"Error during step execution: {e}")
-            error_message = str(e) or "Generation failed"
+            error_message = describe_provider_failure(e) or "Generation failed"
             session.last_error = error_message
             try:
                 # Same stale manager as the reply commit: serialize with

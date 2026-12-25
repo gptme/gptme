@@ -989,7 +989,12 @@ def stream(
     max_stream_retries = max(0, min(max_stream_retries, 100))
     # reply() owns the recovery loop when active; nested adapter retries must
     # not multiply its request allowance. Keep the direct-adapter policy intact.
-    from .recovery import recovery_active, reserve_recovery_request
+    from .recovery import (
+        generation_gate_aborted,
+        notify_retry,
+        recovery_active,
+        reserve_recovery_request,
+    )
 
     if recovery_active():
         max_stream_retries = 0
@@ -1095,7 +1100,8 @@ def stream(
                         attempts,
                         max_stream_retries,
                     )
-                    if backoff_wait(delay, generation):
+                    notify_retry(attempts, max_stream_retries + 1, e, delay)
+                    if backoff_wait(delay, generation, generation_gate_aborted):
                         raise
         finally:
             # Runs on every exit path: normal return, exception, or GeneratorExit

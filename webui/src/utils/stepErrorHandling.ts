@@ -23,3 +23,7 @@ export function toastStepStartError(toast: StepErrorToast, error: unknown): void
     description: getStepStartErrorMessage(error),
   });
 }
+
+// Delays between step() retries when the server still holds the generating
+// reservation (409) after the message is persisted.
+export const STEP_409_BACKOFF_MS = [250, 500, 1000, 2000];

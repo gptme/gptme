@@ -8,6 +8,8 @@ import {
   setCurrentBranch,
   setConnected,
   setConnectionStatus,
+  setGenerating,
+  setGenerationRetry,
   toAbsoluteIndex,
   toLocalIndex,
 } from '../conversations';
@@ -263,5 +265,34 @@ describe('connection status transitions', () => {
     expect(conv?.connectionStatus.get()).toBe('reconnecting');
     expect(conv?.reconnectAttempt.get()).toBe(2);
     expect(conv?.reconnectMaxAttempts.get()).toBe(5);
+  });
+});
+
+describe('generation retry notice', () => {
+  const retry = { attempt: 1, maxAttempts: 5, delay: 8, reason: 'Provider overloaded' };
+
+  it('survives a reconnect snapshot that confirms the running generation', () => {
+    const id = 'retry-reconnect';
+    initConversation(id);
+    setGenerating(id, true);
+    setGenerationRetry(id, retry);
+
+    setGenerating(id, true);
+
+    expect(conversations$.get(id).generationRetry.get()).toEqual(retry);
+  });
+
+  it('is dropped when the generation ends or a new one starts', () => {
+    const id = 'retry-transition';
+    initConversation(id);
+    setGenerating(id, true);
+    setGenerationRetry(id, retry);
+
+    setGenerating(id, false);
+    expect(conversations$.get(id).generationRetry.get()).toBeNull();
+
+    setGenerationRetry(id, retry);
+    setGenerating(id, true);
+    expect(conversations$.get(id).generationRetry.get()).toBeNull();
   });
 });

@@ -26,6 +26,7 @@ from ..message import (
 from ..telemetry import trace_function
 from ..tools import ToolSpec, ToolUse, get_tool_format
 from ..util import console
+from ..util.terminal import reply_line_done, reply_wrote
 from ..util.tool_display import ToolCallDisplay, ToolCodeDisplay
 from .models import (
     MODELS,
@@ -531,6 +532,7 @@ def reply(
         )
     )
 
+    from .credential_errors import tag_provider
     from .recovery import check_generation_gate, recover_generation
 
     # Hooks can be slow: let the caller abort (e.g. on Stop) before any request.
@@ -557,20 +559,24 @@ def reply(
     # The strict request allowance surrounds all attempts, not each replay.
     # Hooks above run once; only provider work below is replayed.
     with request_limits(model, max_input_bytes, max_provider_requests):
-        return recover_generation(
-            lambda: _reply_after_hooks(
-                generation_msgs,
-                model,
-                stream,
-                tools,
-                output_schema,
-                on_token,
-                on_thinking,
-                max_tokens,
-                temperature,
-                top_p,
+        try:
+            return recover_generation(
+                lambda: _reply_after_hooks(
+                    generation_msgs,
+                    model,
+                    stream,
+                    tools,
+                    output_schema,
+                    on_token,
+                    on_thinking,
+                    max_tokens,
+                    temperature,
+                    top_p,
+                )
             )
-        )
+        except Exception as e:
+            tag_provider(e, model)
+            raise
 
 
 def _reply_after_hooks(
@@ -1091,6 +1097,10 @@ def _reply_stream(
     def _display_normal(text: str) -> None:
         for part in tool_display.feed(text):
             _print_reply_part(part)
+            if isinstance(part, ToolCodeDisplay):
+                reply_line_done()  # renders whole lines
+            else:
+                reply_wrote(str(part))
 
     # Creation can itself send a request (plugin/non-generator adapters).
     try:
@@ -1354,6 +1364,7 @@ def _reply_stream(
             if pending := tool_display.finish():
                 rprint(Text(pending), end="")
         print_clear()
+        reply_line_done()
         if first_token_time:
             end_time = time.time()
             gen_time = max(
