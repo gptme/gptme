@@ -143,6 +143,21 @@ _MESSAGE_FIELD_NAMES = frozenset(
 )
 
 
+def workspace_for_logdir(logdir: Path) -> Path:
+    """Workspace of the conversation in *logdir*, read without loading its log."""
+    ws = logdir / "workspace"
+    if ws.is_symlink() or ws.exists():
+        return ws.resolve()
+    # Fallback: if symlink creation failed (e.g. Windows without symlink privileges),
+    # retrieve the canonical workspace from the saved chat config.
+    try:
+        from ..config.chat import ChatConfig
+
+        return ChatConfig.from_logdir(logdir).workspace
+    except Exception:
+        return ws.resolve()
+
+
 def conversation_name_error(value: str) -> str | None:
     """Return a validation error for unsafe conversation names, if any."""
     return conversation_id_error(value)
@@ -1525,18 +1540,13 @@ def _is_backup_branch(name: str, branches: Iterable[str]) -> bool:
     return False
 
 
-def _legacy_alias_hash(file_hashes: dict[str, str], key: str) -> str | None:
-    """Return a hash stored under another spelling of the attachment at ``key``."""
-    for path, digest in file_hashes.items():
-        if path != key and attachment_hash_key(Path(path)) == key:
-            return digest
-    return None
-
-
-def _has_unclaimed_attachment(
+def _legacy_alias_hashes(
     files: list[Path | URI], file_hashes: dict[str, str]
-) -> bool:
-    """True if a local attachment has neither its own hash nor a legacy alias.
+) -> dict[str, str]:
+    """Map attachments to a hash stored under another spelling of their path.
+
+    Empty if a local attachment has neither its own hash nor a legacy alias.
+    Resolves each stored path once: a message can carry hundreds of files.
 
     A legacy log keeps one attach-time hash per file. An alias is matched by
     resolving it *today*, so a retargeted symlink can point at another attached
@@ -1545,10 +1555,17 @@ def _has_unclaimed_attachment(
     Missing or inaccessible attachments still count: they may have owned an
     alias when attached, regardless of whether they can be snapshotted today.
     """
-    keys = {attachment_hash_key(Path(path)) for path in file_hashes}
-    return any(
-        not isinstance(f, URI) and attachment_hash_key(f) not in keys for f in files
-    )
+    keys = {path: attachment_hash_key(Path(path)) for path in file_hashes}
+    claimed = set(keys.values())
+    if any(
+        not isinstance(f, URI) and attachment_hash_key(f) not in claimed for f in files
+    ):
+        return {}
+    aliases: dict[str, str] = {}
+    for path, key in keys.items():
+        if path != key:
+            aliases.setdefault(key, file_hashes[path])
+    return aliases
 
 
 class ConversationLockedError(RuntimeError):
@@ -1935,17 +1952,7 @@ class LogManager:
     @property
     def workspace(self) -> Path:
         """Path to workspace directory (resolves symlink if exists)."""
-        ws = self.logdir / "workspace"
-        if ws.is_symlink() or ws.exists():
-            return ws.resolve()
-        # Fallback: if symlink creation failed (e.g. Windows without symlink privileges),
-        # retrieve the canonical workspace from the saved chat config.
-        try:
-            from ..config.chat import ChatConfig
-
-            return ChatConfig.from_logdir(self.logdir).workspace
-        except Exception:
-            return ws.resolve()
+        return workspace_for_logdir(self.logdir)
 
     @property
     def log(self) -> Log:
@@ -2104,8 +2111,10 @@ class LogManager:
 
         file_hashes = dict(msg.file_hashes)  # Start with existing hashes
         # Judged on the hashes as loaded: the loop adds snapshots as it goes.
-        trust_aliases = preserve_existing and not _has_unclaimed_attachment(
-            msg.files, msg.file_hashes
+        aliases = (
+            _legacy_alias_hashes(msg.files, msg.file_hashes)
+            if preserve_existing
+            else {}
         )
         for filepath in msg.files:
             # Skip URIs - they can't be stored locally
@@ -2113,16 +2122,15 @@ class LogManager:
                 continue
             try:
                 key = attachment_hash_key(filepath)
-                if trust_aliases:
-                    # Before #5991 the attach-time hash was keyed by the path
-                    # as typed, so a reload missed it and snapshotted the
-                    # file's current content under the resolved key. That
-                    # alias is the version the user attached: adopt it.
-                    alias_hash = _legacy_alias_hash(file_hashes, key)
-                    if alias_hash and get_stored_path(
-                        self.logdir, alias_hash, filepath.suffix
-                    ):
-                        file_hashes[key] = alias_hash
+                # Before #5991 the attach-time hash was keyed by the path as
+                # typed, so a reload missed it and snapshotted the file's
+                # current content under the resolved key. That alias is the
+                # version the user attached: adopt it.
+                alias_hash = aliases.get(key)
+                if alias_hash and get_stored_path(
+                    self.logdir, alias_hash, filepath.suffix
+                ):
+                    file_hashes[key] = alias_hash
                 existing_hash = file_hashes.get(key)
                 if (
                     preserve_existing

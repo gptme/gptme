@@ -63,6 +63,7 @@ Configuration:
 
 import atexit
 import codecs
+import functools
 import logging
 import math
 import os
@@ -76,8 +77,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -198,6 +199,7 @@ if TYPE_CHECKING:
     from ..logmanager import LogManager
 
 _is_windows = os.name == "nt"
+_is_linux = sys.platform.startswith("linux")
 
 
 def _restart_on_timeout(command: str) -> bool:
@@ -561,6 +563,122 @@ def _strip_shell_return_marker(raw: bytes, delimiter: str) -> bytes:
     return raw
 
 
+def _running_processes() -> set[tuple[int, int]]:
+    """Every process as (pid, inode of its /proc entry).
+
+    A reused pid gets a new inode. Unlike the start time, it comes with the
+    listing, without a read per process.
+    """
+    if not _is_linux:
+        return set()
+    with os.scandir("/proc") as entries:
+        return {(int(e.name), e.inode()) for e in entries if e.name.isdigit()}
+
+
+@functools.lru_cache(maxsize=1)
+def _proc_hides_other_users() -> bool:
+    """Whether ``/proc`` is mounted with ``hidepid``, hiding other users' processes."""
+    if not _is_linux:
+        return True
+    try:
+        mountinfo = Path("/proc/self/mountinfo").read_text(encoding="utf-8")
+    except OSError:
+        return True
+    for line in mountinfo.splitlines():
+        before, sep, after = line.partition(" - ")
+        if not sep:
+            continue
+        fields = before.split()
+        if len(fields) < 6 or fields[4] != "/proc":
+            continue
+        after_fields = after.split()
+        if not after_fields or after_fields[0] != "proc":
+            continue
+        options = fields[5].split(",") + (
+            after_fields[2].split(",") if len(after_fields) >= 3 else []
+        )
+        for opt in options:
+            if opt.startswith("hidepid=") and opt.removeprefix("hidepid=") not in (
+                "0",
+                "off",
+            ):
+                return True
+        return False
+    return True
+
+
+def _pipe_has_other_holder(
+    fd: int,
+    shell_pid: int,
+    cleared: set[tuple[int, int]],
+    shell_chain: Iterable[int] = (),
+) -> bool:
+    """Whether a process besides gptme and the shell has the pipe at ``fd`` open.
+
+    Only such a process (a background job, a daemon, a ``2> >(filter)``) can still
+    write to it once the shell has reported completion. True when in doubt, and
+    always on platforms without a Linux ``/proc``.
+
+    ``cleared`` holds the processes known not to have it. A pipe is inherited at
+    birth, so they stay cleared until they exit, and each call looks only at
+    processes that are new since the last one. ``shell_chain`` is a sandbox's
+    wrappers and the Bash under them, which have it as the shell does.
+    """
+    if not _is_linux or _proc_hides_other_users():
+        return True
+    own = {os.getpid(), shell_pid, *shell_chain}
+    try:
+        cleared &= _running_processes()
+        pipe = os.readlink(f"/proc/self/fd/{fd}")
+        session = os.getsid(shell_pid)
+        cgroup = Path(f"/proc/{shell_pid}/cgroup").read_bytes()
+        unsure = False
+        # A process that exits during the scan may have handed the pipe to a
+        # child the listing missed, so look again for new ones.
+        for _ in range(3):
+            exited = False
+            for process in _running_processes() - cleared:
+                pid = process[0]
+                if pid in own:
+                    continue
+                try:
+                    fds = os.listdir(f"/proc/{pid}/fd")
+                except PermissionError:
+                    # Another user's process, started since the last call. One that
+                    # left the shell's session may be a daemon that still has the
+                    # pipe: count it once, so its startup errors are waited for
+                    # without slowing every later command. It is still in the
+                    # shell's cgroup, unlike cron or a system service.
+                    try:
+                        if os.getsid(pid) == session:
+                            return True
+                        if Path(f"/proc/{pid}/cgroup").read_bytes() == cgroup:
+                            unsure = True
+                        cleared.add(process)
+                    except (FileNotFoundError, ProcessLookupError):
+                        exited = True
+                    continue
+                except (FileNotFoundError, ProcessLookupError):
+                    exited = True
+                    continue
+                readable = True
+                for other in fds:
+                    try:
+                        if os.readlink(f"/proc/{pid}/fd/{other}") == pipe:
+                            return True
+                    except OSError:
+                        readable = False
+                if readable:
+                    cleared.add(process)
+                else:
+                    exited = True
+            if not exited:
+                return unsure
+    except OSError:
+        pass
+    return True
+
+
 def _wait_readable(fds: list[int], timeout: float | None) -> list[int]:
     """Return the subset of `fds` that are readable, waiting up to `timeout` seconds.
 
@@ -652,6 +770,8 @@ class ShellSession:
     process: subprocess.Popen
     stdout_fd: int
     stderr_fd: int
+    # Processes that cannot write to our stderr pipe.
+    _cleared_processes: set[tuple[int, int]]
     delimiter: str
     start_marker: str  # Fix for Issue #408: Add start marker to prevent output mixing
     _cwd: str | None  # Workspace directory for this session (thread-safe)
@@ -782,6 +902,10 @@ class ShellSession:
         with self._lifecycle_lock:
             if self._closed:
                 raise RuntimeError("Shell session is closed")
+            # Whatever runs before the shell does cannot have inherited its pipes.
+            self._cleared_processes = set()
+            with suppress(OSError):  # no /proc: every command keeps the timed wait
+                self._cleared_processes = _running_processes()
             try:
                 self.process = subprocess.Popen(
                     shell_cmd,
@@ -1055,6 +1179,18 @@ class ShellSession:
         if pid != process.pid:
             self._command_parent = (process, pid)
         return pid
+
+    def _shell_chain(self) -> list[int]:
+        """The Popen pid, any sandbox wrappers under it, and the Bash below them."""
+        parent, current = self._command_parent_pid(), self.process.pid
+        chain = [current]
+        while current != parent and len(chain) < 5:
+            children = _child_pids(current)
+            if len(children) != 1:
+                break
+            current = children[0]
+            chain.append(current)
+        return chain
 
     def _run_commands(
         self, commands: list[str], output: bool, timeout: float | None
@@ -1477,7 +1613,7 @@ class ShellSession:
         else:
             assert select is not None
             while True:
-                pre_drain_rlist = _wait_readable([self.stderr_fd], 0.05)
+                pre_drain_rlist = _wait_readable([self.stderr_fd], 0)
                 if not pre_drain_rlist:
                     break
                 pre_drain_data = os.read(self.stderr_fd, 2**16).decode(
@@ -1538,7 +1674,7 @@ class ShellSession:
             f"{restore_trap}"
             f"{snapshot}"
             f"__gptme_pwd=$({pwd} | od -An -v -tx1 | "
-            "tr -d ' \n'); __gptme_pwd=${__gptme_pwd%0a}; printf "
+            "tr -d ' \n'); __gptme_pwd=${__gptme_pwd%0a}; builtin printf "
             f'"ReturnCode:%s PWDHEX:%s {delimiter_pattern}\\n" '
             '"$__gptme_rc" "$__gptme_pwd"\n'
         )
@@ -2519,17 +2655,27 @@ class ShellSession:
                                 )
 
                             # Issue #408: Drain any remaining stderr before
-                            # returning. Use multiple attempts to ensure stderr
-                            # has time to arrive from bash. Bound the drain by
+                            # returning. Bash itself is done writing, so only
+                            # give stderr time to arrive if another process can
+                            # still write to it. Bound the drain by
                             # the byte cap as well — a command that floods
                             # stderr after signalling completion must not
                             # bypass the cap (bob-ai-review P1).
+                            late = _pipe_has_other_holder(
+                                self.stderr_fd,
+                                self.process.pid,
+                                self._cleared_processes,
+                                self._shell_chain(),
+                            )
+                            drain_wait, drain_tries = (0.1, 2) if late else (0, 1)
                             drain_empty_count = 0
                             while (
-                                drain_empty_count < 2
+                                drain_empty_count < drain_tries
                                 and captured_bytes <= max_output_bytes
                             ):
-                                drain_rlist = _wait_readable([self.stderr_fd], 0.1)
+                                drain_rlist = _wait_readable(
+                                    [self.stderr_fd], drain_wait
+                                )
                                 if not drain_rlist:
                                     drain_empty_count += 1
                                     continue
@@ -3147,7 +3293,7 @@ def _shell_state_snapshot_cmd(state_path: str) -> str:
     quoted = shlex.quote(state_path)
     quoted_tmp = shlex.quote(state_path + ".tmp")
     return (
-        f"{{ printf 'cd -- %q\\n' \"$(pwd -P)\"; export -p; }} > {quoted_tmp} "
+        f"{{ builtin printf 'cd -- %q\\n' \"$(builtin pwd -P)\"; builtin export -p; }} > {quoted_tmp} "
         f"2>/dev/null && mv -f {quoted_tmp} {quoted} || true"
     )
 

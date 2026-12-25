@@ -27,6 +27,7 @@ import {
 import { ToolFoldRow } from './ToolFoldRow';
 import { ReplyImages, ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
+import { useStableActions } from '@/hooks/useStableActions';
 import { useReadingAnchor } from '@/hooks/useReadingAnchor';
 import { BranchIndicator } from './BranchIndicator';
 import { computeForkPoints } from '@/utils/branchUtils';
@@ -335,6 +336,16 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     const offset = conversation$?.logOffset?.get() ?? 0;
     const revision = conversation$?.logRevision?.get() ?? 0;
     return `${count}:${offset}:${revision}`;
+  });
+
+  // Index of the last reply that names its model. Only this value (not the log)
+  // is read by the header, so streamed tokens don't re-render it.
+  const lastModelIndex$ = useObservable(() => {
+    const log = conversation$?.data.log.get() ?? [];
+    for (let i = log.length - 1; i >= 0; i--) {
+      if (log[i].role === 'assistant' && log[i].metadata?.model) return i;
+    }
+    return -1;
   });
 
   // Recompute step roles when the message structure or visibility settings change.
@@ -1184,28 +1195,39 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     isScrolledUp$.set(false);
   };
 
-  const handleForkMessage = useCallback(
-    async (index: number) => {
-      const forkedConversationId = await forkConversation(index);
-      if (!forkedConversationId) return;
+  const handleForkMessage = async (index: number) => {
+    const forkedConversationId = await forkConversation(index);
+    if (!forkedConversationId) return;
 
-      await queryClient.invalidateQueries({
-        predicate: (query) => {
-          const key = query.queryKey[0];
-          return typeof key === 'string' && key.startsWith('conversation');
-        },
-      });
+    await queryClient.invalidateQueries({
+      predicate: (query) => {
+        const key = query.queryKey[0];
+        return typeof key === 'string' && key.startsWith('conversation');
+      },
+    });
 
-      const params = new URLSearchParams(window.location.search);
-      params.delete('split');
-      if (serverId) {
-        params.set('server', serverId);
-      } else {
-        params.delete('server');
-      }
-      navigate(chatRoute(forkedConversationId, params.toString()));
+    const params = new URLSearchParams(window.location.search);
+    params.delete('split');
+    if (serverId) {
+      params.set('server', serverId);
+    } else {
+      params.delete('server');
+    }
+    navigate(chatRoute(forkedConversationId, params.toString()));
+  };
+
+  // Every message row gets these as props. This view re-renders on each scroll
+  // step and row measurement, so new functions would re-render every row.
+  const messageActions = useStableActions(
+    {
+      onRetry: retryMessage,
+      onEdit: editMessage,
+      onDelete: deleteMessage,
+      onRerun: rerunFromMessage,
+      onRegenerate: regenerateMessage,
+      onFork: handleForkMessage,
     },
-    [forkConversation, navigate, queryClient, serverId]
+    [conversationId, serverClient]
   );
 
   // Only surface the event-stream banner for a genuine problem: an established
@@ -1399,19 +1421,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       >
         <Memo>
           {() => {
-            const log = conversation$.data.log.get();
-            let activeModel: string | undefined;
-            let activeResolvedModel: string | undefined;
-            if (log) {
-              for (let i = log.length - 1; i >= 0; i--) {
-                const msg = log[i];
-                if (msg.role === 'assistant' && msg.metadata?.model) {
-                  activeModel = msg.metadata.model;
-                  activeResolvedModel = msg.metadata.resolved_model;
-                  break;
-                }
-              }
-            }
+            const index = lastModelIndex$.get();
+            const metadata = index >= 0 ? conversation$.data.log[index].metadata.get() : undefined;
+            const activeModel = metadata?.model;
+            const activeResolvedModel = metadata?.resolved_model;
             return (
               <OpenConversationPathButton
                 logdir={conversation$.data.logdir.get()}
@@ -1639,12 +1652,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               agentAvatarUrl,
               agentName,
               agentColor,
-              onRetry: isReadOnly ? undefined : retryMessage,
-              onEdit: isReadOnly ? undefined : editMessage,
-              onDelete: isReadOnly ? undefined : deleteMessage,
-              onRerun: isReadOnly ? undefined : rerunFromMessage,
-              onRegenerate: isReadOnly ? undefined : regenerateMessage,
-              onFork: isReadOnly ? undefined : handleForkMessage,
+              ...(isReadOnly ? undefined : messageActions),
               messageIndex: absoluteIndex,
               hideAvatar:
                 (stepRole?.type === 'group-start' && expandedGroups.has(stepRole.groupId)) ||

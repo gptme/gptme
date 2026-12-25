@@ -69,7 +69,7 @@ export function isSystemErrorContent(content: string | undefined): boolean {
 }
 
 /** Tool provenance is independent of the model's native/markdown/XML format. */
-function hasToolProvenance(message: Message | StreamingMessage): boolean {
+function hasToolProvenance(message: Pick<Message, 'call_id' | 'metadata'>): boolean {
   return Boolean(
     message.call_id ||
     message.metadata?.tool_call != null ||
@@ -773,6 +773,14 @@ const ChatMessageComponent: FC<Props> = ({
   const isError$ = useObservable(() => isSystemErrorContent(previousContent$.get()));
   const isSuccess$ = useObservable(() => isSystemSuccessContent(previousContent$.get()));
 
+  // Everything in this row that renders per message rather than per token reads
+  // single fields: `message$.get()` would re-render it for each streamed token.
+  const isEmptyAssistant$ = useObservable(
+    () => message$.role.get() === 'assistant' && !message$.content.get()
+  );
+  const isFromTool = () =>
+    hasToolProvenance({ call_id: message$.call_id.get(), metadata: message$.metadata.get() });
+
   const copied$ = useObservable(false);
 
   const handleCopy = async () => {
@@ -909,12 +917,12 @@ const ChatMessageComponent: FC<Props> = ({
                       }`}
                     >
                       <Memo>
-                        {() => {
-                          const msg = message$.get() as Message;
-                          return (
-                            <MessageMetaLabel timestamp={msg?.timestamp} metadata={msg?.metadata} />
-                          );
-                        }}
+                        {() => (
+                          <MessageMetaLabel
+                            timestamp={message$.timestamp.get()}
+                            metadata={message$.metadata.get()}
+                          />
+                        )}
                       </Memo>
                       {onEdit &&
                         messageIndex !== undefined &&
@@ -1057,7 +1065,7 @@ const ChatMessageComponent: FC<Props> = ({
                       ) : (
                         <>
                           <ResultRow
-                            stable={hasToolProvenance(message$.get())}
+                            stable={isFromTool()}
                             tool={resultTool}
                             summary={resultSummary}
                             lines={resultLines}
@@ -1069,12 +1077,13 @@ const ChatMessageComponent: FC<Props> = ({
                             <Memo>
                               {() => {
                                 const role = message$.role.get();
-                                const content = message$.content.get() ?? '';
+                                const content =
+                                  role === 'system' ? (message$.content.get() ?? '') : '';
                                 // Tool results may embed a third-party 402 body;
                                 // only a step-level error is a provider refusal.
                                 if (
                                   role === 'system' &&
-                                  !hasToolProvenance(message$.get()) &&
+                                  !isFromTool() &&
                                   isSystemErrorContent(content)
                                 ) {
                                   const presentation = getApiErrorPresentation(content);
@@ -1110,7 +1119,7 @@ const ChatMessageComponent: FC<Props> = ({
                                   }
                                 }
 
-                                const isEmptyAssistantMessage = role === 'assistant' && !content;
+                                const isEmptyAssistantMessage = isEmptyAssistant$.get();
 
                                 const className =
                                   'chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]';
@@ -1140,6 +1149,12 @@ const ChatMessageComponent: FC<Props> = ({
                         appended rows), and `Memo` ignores prop changes. */}
                     <Computed>
                       {() => {
+                        // Replies only show a failed status; skip their streamed content.
+                        if (
+                          message$.role.get() === 'assistant' &&
+                          message$._status.get() !== 'failed'
+                        )
+                          return null;
                         const msg = message$.get() as Message | undefined;
                         if (!msg) return null;
                         const failed = msg._status === 'failed';

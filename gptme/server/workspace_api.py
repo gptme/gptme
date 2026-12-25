@@ -22,7 +22,8 @@ from flask import request
 from pydantic import BaseModel, Field
 from werkzeug.exceptions import HTTPException
 
-from ..logmanager import LogManager
+from ..dirs import get_logs_dir
+from ..logmanager.manager import workspace_for_logdir
 from ..util.file_storage import get_stored_path
 from .api_v2_agents import INITIAL_WORKING_DIRECTORY
 from .api_v2_common import (
@@ -232,6 +233,31 @@ _DIR_OPEN_FLAGS = (
     | getattr(os, "O_DIRECTORY", 0)
     | getattr(os, "O_NOFOLLOW", 0)
 )
+
+
+@dataclass(frozen=True)
+class _ConversationDirs:
+    """The paths a file endpoint needs from a conversation."""
+
+    logdir: Path
+
+    @property
+    def workspace(self) -> Path:
+        return workspace_for_logdir(self.logdir)
+
+
+def _find_conversation(conversation_id: str) -> _ConversationDirs:
+    """Locate a conversation as ``LogManager.load(id, lock=False)`` would.
+
+    The file endpoints only need the log and workspace directories, so this
+    skips parsing every message of the transcript and its branches. Raises
+    ``FileNotFoundError`` when the main transcript is missing, as ``load`` does.
+    """
+    logdir = get_logs_dir() / conversation_id
+    logfile = logdir / "conversation.jsonl"
+    if not logfile.exists():
+        raise FileNotFoundError(f"Could not find logfile {logfile}")
+    return _ConversationDirs(logdir.resolve())
 
 
 def _raise_swapped(path: Path, e: OSError) -> NoReturn:
@@ -722,9 +748,9 @@ def browse_workspace(
     if error := _validate_conversation_id(conversation_id):
         return error
     try:
-        # Load the conversation to get its workspace
+        # Find the conversation to get its workspace
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = _find_conversation(conversation_id)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
 
@@ -814,7 +840,7 @@ def upload_files(conversation_id: str):
         return error
     try:
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = _find_conversation(conversation_id)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
         attachments_dir = manager.logdir / "attachments"
@@ -971,7 +997,7 @@ def serve_conversation_file(conversation_id: str, filepath: str):
         return error
     try:
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = _find_conversation(conversation_id)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
         logdir = manager.logdir
@@ -1063,9 +1089,9 @@ def preview_file(conversation_id: str, filepath: str):
     if error := _validate_conversation_id(conversation_id):
         return error
     try:
-        # Load the conversation to get its workspace
+        # Find the conversation to get its workspace
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = _find_conversation(conversation_id)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
         root_param = flask.request.args.get("root", "workspace")
@@ -1174,7 +1200,7 @@ def download_file(conversation_id: str, filepath: str):
         return error
     try:
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = _find_conversation(conversation_id)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
         root_param = flask.request.args.get("root", "workspace")

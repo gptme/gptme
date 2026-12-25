@@ -9,6 +9,7 @@ import { observable } from '@legendapp/state';
 import type { Message } from '@/types/conversation';
 import { conversations$, initConversation, removeMessage } from '@/stores/conversations';
 import { ConversationContent } from '../ConversationContent';
+import * as AvatarMod from '../MessageAvatar';
 
 jest.mock('@tanstack/react-virtual', () => ({
   // Render every row with the keys the component asks for, like the real one.
@@ -103,12 +104,13 @@ jest.mock('@/utils/stepGrouping', () => {
   };
 });
 jest.mock('@/hooks/useModels', () => ({ useModels: () => ({ defaultModel: undefined }) }));
-jest.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({ cancelQueries: jest.fn(), invalidateQueries: jest.fn() }),
-}));
+// Same object on every render, like the real hooks.
+const mockQueryClient = { cancelQueries: jest.fn(), invalidateQueries: jest.fn() };
+const mockNavigate = jest.fn();
+jest.mock('@tanstack/react-query', () => ({ useQueryClient: () => mockQueryClient }));
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
-  useNavigate: () => jest.fn(),
+  useNavigate: () => mockNavigate,
   useSearchParams: () => [new URLSearchParams(), jest.fn()],
 }));
 jest.mock('../ChatInput', () => ({ ChatInput: () => <div data-testid="chat-input" /> }));
@@ -345,6 +347,20 @@ describe('streaming a tool turn (gptme/gptme#5736)', () => {
       expect(top).toBe(change === 'content growth' ? 280 : 50);
     }
   );
+
+  // Scrolling and row measurements re-render the whole view many times a second.
+  it('does not render message rows again when only the view re-renders', async () => {
+    const view = await renderView();
+    const avatar = jest.spyOn(AvatarMod, 'MessageAvatar');
+
+    view.rerender(<ConversationContent conversationId={ID} />);
+    expect(avatar).not.toHaveBeenCalled();
+
+    // Rows still take changed props.
+    view.rerender(<ConversationContent conversationId={ID} isReadOnly />);
+    expect(avatar).toHaveBeenCalled();
+    avatar.mockRestore();
+  });
 
   it('shows no flashing tool UI for a fast auto-confirmed tool', async () => {
     const view = await renderView();
