@@ -2,9 +2,9 @@ import * as smd from '@/utils/smd';
 import { highlightCode } from '@/utils/highlightUtils';
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { Brain } from 'lucide-react';
 import { codeBlockLabelHtml } from '@/utils/codeBlockIcons';
+import { iconHtml } from '@/utils/iconHtml';
 import { createRemoteImagePlaceholder, isRemoteImageUrl } from '@/utils/remoteImages';
 import { TabbedCodeBlock } from '@/components/TabbedCodeBlock';
 import { ToolPreview } from '@/components/ToolPreview';
@@ -173,9 +173,7 @@ export function customRenderer(
           // Render the thinking summary with a lucide icon (smd.js sets the text
           // "Thinking" right after via add_text), matching the code-block labels.
           const summary = document.createElement('summary');
-          summary.innerHTML = `<span class="codeblock-icon">${renderToStaticMarkup(
-            createElement(Brain, { size: 14 })
-          )}</span>`;
+          summary.innerHTML = `<span class="codeblock-icon">${iconHtml(Brain)}</span>`;
           data.nodes[++data.index] = parent.appendChild(summary);
           break;
         }

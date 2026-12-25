@@ -29,6 +29,7 @@ from ._sound_sounddevice import (
     resample_audio,
     stop_sounddevice_audio,
 )
+from .output_scope import detach_output
 
 log = logging.getLogger(__name__)
 
@@ -172,6 +173,7 @@ def ensure_playback_thread() -> None:
             playback_thread = threading.Thread(
                 target=_audio_player_thread_fn, daemon=True
             )
+            detach_output(playback_thread)  # one player for all conversations
             playback_thread.start()
 
 
@@ -375,11 +377,10 @@ def print_bell():
     sys.stdout.write("\a")
     sys.stdout.flush()
 
-    # If audio is available and GPTME_DING is enabled, play the ding sound
-    if is_audio_available() and get_config().get_env_bool("GPTME_DING"):
+    # Only who asked for the ding needs to hear that it can't be played
+    if not get_config().get_env_bool("GPTME_DING"):
+        return
+    if is_audio_available():
         play_ding()
     else:
-        if not is_audio_available():
-            log.info("Audio not available, skipping ding sound playback")
-        else:
-            log.debug("GPTME_DING not set, skipping ding sound playback")
+        log.info("Audio not available, skipping ding sound playback")

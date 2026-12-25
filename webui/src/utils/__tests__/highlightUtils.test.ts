@@ -1,4 +1,4 @@
-import hljs from 'highlight.js';
+import hljs from 'highlight.js/lib/core';
 import { highlightCode, detectLanguageFromContent } from '../highlightUtils';
 
 describe('highlightCode', () => {
@@ -12,6 +12,13 @@ describe('highlightCode', () => {
     const result = highlightCode(code, 'python');
     expect(result.language).toBe('python');
     expect(result.code).toContain('class');
+  });
+
+  it('highlights Kotlin with its own grammar', () => {
+    const result = highlightCode('fun main() { val x = 1 }', 'kt');
+    // Auto-detection would report the grammar it guessed instead.
+    expect(result.language).toBe('kt');
+    expect(result.code).toContain('hljs-keyword');
   });
 
   // gptme tool invocation tag mappings
