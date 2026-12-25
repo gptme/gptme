@@ -177,6 +177,7 @@ const TaskCreationDialog: FC<Props> = ({ open, onOpenChange, onTaskCreated }) =>
                   onWorkspaceChange={(workspace) => handleInputChange('workspace', workspace)}
                   workspaces={workspaces}
                   placeholder="Choose a workspace"
+                  defaultWorkspaceLabel="New folder for this task"
                   showConversationCount={true}
                   allowCustomPath={true}
                   onAddWorkspace={(path: string) => {

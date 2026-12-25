@@ -120,8 +120,13 @@ jest.mock('@/hooks/useModels', () => ({
   }),
 }));
 
-jest.mock('@/hooks/useWorkspaces', () => ({
-  useWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
+const mockProject = { path: '/home/me/proj', name: 'proj', conversationCount: 0, lastUsed: '' };
+jest.mock('@/hooks/useNewChatWorkspaces', () => ({
+  useNewChatWorkspaces: () => ({
+    workspaces: [mockProject],
+    serverDirectory: mockProject,
+    addCustomWorkspace: jest.fn(),
+  }),
 }));
 
 jest.mock('@/hooks/useFileAutocomplete', () => ({
@@ -963,6 +968,31 @@ describe('ChatInput', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Return to composer' }));
     expect(screen.getByText('draft.txt')).toBeInTheDocument();
     expect(screen.getByText('Queued: needs reattach')).toBeInTheDocument();
+  });
+
+  it('sends a new chat to the project chosen under the message box', async () => {
+    const onSend = jest.fn();
+    render(<ChatInput onSend={onSend} autoFocus$={observable(false)} />);
+
+    fireEvent.keyDown(screen.getByRole('button', { name: /^Folder for this chat/ }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^proj/ }));
+    const badge = await screen.findByRole('button', { name: 'Remove workspace proj' });
+
+    const input = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(input, { target: { value: 'Explore my project' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        'Explore my project',
+        expect.objectContaining({ workspace: '/home/me/proj' })
+      )
+    );
+
+    // The choice is shared between composers; leave none behind.
+    fireEvent.click(badge);
+    expect(screen.getByRole('button', { name: /^Folder for this chat/ })).toBeInTheDocument();
   });
 
   it('labels the composer and disables empty sends', async () => {
