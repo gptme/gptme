@@ -22,7 +22,7 @@ import {
   type ToolFoldView,
 } from '@/utils/inlineToolFolds';
 import { ToolFoldRow } from './ToolFoldRow';
-import { ViewedImageThumbnails } from './ViewedImageThumbnails';
+import { ReplyImages, ViewedImageThumbnails } from './ViewedImageThumbnails';
 import { useConversation } from '@/hooks/useConversation';
 import { useReadingAnchor } from '@/hooks/useReadingAnchor';
 import { BranchIndicator } from './BranchIndicator';
@@ -377,13 +377,17 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
     // buildStepRoles emits absolute-indexed keys (localIdx + logOffset).
     // Convert to a plain Record so Legend State can do fine-grained key diffing;
     // rows subscribe to stepRoles$[absoluteIndex] and only re-render on their key changing.
+    const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     if (!doGroupTurns) {
-      stepRoles$.set({});
+      // Steps stay visible without grouping; only the images a reply is about
+      // still need their role, so keep those entries alone.
+      stepRoles$.set(
+        Object.fromEntries([...roles].filter(([, role]) => role.type === 'response' && role.viewed))
+      );
       stepGroupMembers$[conversationId].set({});
       stepGroupResponses$[conversationId].set({});
       return;
     }
-    const roles = buildStepRoles(messages as Message[], isHidden, logOffset);
     stepRoles$.set(Object.fromEntries(roles) as Record<number, StepRole>);
     stepGroupMembers$[conversationId].set(groupMemberIndices(roles));
     stepGroupResponses$[conversationId].set(
@@ -1657,6 +1661,24 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                     />
                   ) : (
                     <ChatMessage message$={msg$} {...messageProps} />
+                  )}
+                  {stepRole?.type === 'response' && stepRole.viewed && (
+                    <ReplyImages
+                      // The image arrives after the last scroll; follow it too.
+                      onImageLoad={followExecutingCard}
+                      images={stepRole.viewed}
+                      message$={msg$}
+                      // The last message may still turn out to be another step.
+                      isUnfinished={() =>
+                        !nextMessage$ &&
+                        (conversation$.isGenerating.get() ||
+                          !!conversation$.pendingTool.get() ||
+                          !!conversation$.executingTool.get() ||
+                          !!conversation$.pendingElicitation.get())
+                      }
+                      conversationId={conversationId}
+                      serverId={serverId}
+                    />
                   )}
                   {/* Branch indicator at fork points */}
                   <Memo>

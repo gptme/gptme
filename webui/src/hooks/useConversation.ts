@@ -53,6 +53,7 @@ import {
   ApiClientError,
   AttachmentUploadError,
   getApiErrorPresentation,
+  isProviderRefusalTitle,
   getClientGeneration,
   sameLogMessage,
 } from '@/utils/api';
@@ -156,7 +157,9 @@ export function useConversation(conversationId: string, serverId?: string) {
         }
       } catch (error) {
         const { title, description } = getApiErrorPresentation(error);
-        if (timestamp && (title === 'Payment required' || title === 'Authentication failed')) {
+        // Retry looks for the row the server saves, which has its own words.
+        const raw = error instanceof Error ? error.message : description;
+        if (timestamp && isProviderRefusalTitle(title)) {
           showMainForLiveEvent(conversationId);
           const log$ = conversation$?.data.log;
           const index = log$?.peek().findIndex((message) => message.timestamp === timestamp) ?? -1;
@@ -164,7 +167,7 @@ export function useConversation(conversationId: string, serverId?: string) {
           if (retry && log$) {
             log$[index]._retry.set({
               ...retry,
-              diagnostics: [...new Set([...(retry.diagnostics ?? []), `Error: ${description}`])],
+              diagnostics: [...new Set([...(retry.diagnostics ?? []), `Error: ${raw}`])],
               continuation: log$
                 .peek()
                 .slice(index + 1)
@@ -850,7 +853,7 @@ export function useConversation(conversationId: string, serverId?: string) {
 
               // Transport errors share this callback but do not mean the
               // generation was refused. The server may still be working.
-              if (title === 'Payment required' || title === 'Authentication failed') {
+              if (isProviderRefusalTitle(title)) {
                 // The server persists a system error before emitting `error`.
                 // A step whose HTTP response has not landed yet is still the
                 // newest request the server could be failing, so prefer the
@@ -874,10 +877,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                             .slice(index + 1)
                             .map(({ role, content, timestamp }) => ({ role, content, timestamp })),
                       diagnostics: [
-                        ...new Set([
-                          ...(userMessage._retry.diagnostics ?? []),
-                          `Error: ${description}`,
-                        ]),
+                        ...new Set([...(userMessage._retry.diagnostics ?? []), `Error: ${error}`]),
                       ],
                     });
                   }
@@ -887,7 +887,7 @@ export function useConversation(conversationId: string, serverId?: string) {
               // Keep a recovery candidate separate from active ownership. Only a
               // reconnect handshake reporting an active turn may restore it; a new
               // send/Stop invalidates it. Repeated connection errors retain it.
-              const refused = title === 'Payment required' || title === 'Authentication failed';
+              const refused = isProviderRefusalTitle(title);
               conversation$?.disconnectedGenerationPrompt.set(
                 refused
                   ? undefined
@@ -951,10 +951,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 console.error('[useConversation] Error triggering initial step:', error);
                 setGenerating(conversationId, false);
                 const { title, description } = getApiErrorPresentation(error);
-                if (
-                  prompt?.timestamp &&
-                  (title === 'Payment required' || title === 'Authentication failed')
-                ) {
+                if (prompt?.timestamp && isProviderRefusalTitle(title)) {
                   setMessageStatus(conversationId, prompt.timestamp, 'failed', description);
                 }
                 toastStepStartError(toast, error);

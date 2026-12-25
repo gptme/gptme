@@ -96,12 +96,21 @@ jest.mock('@/stores/conversations', () => {
   };
 });
 
+// The server's provider status; the badge only reacts to a definite `false`.
+const mockFetchProviderConfigured = jest.fn();
+jest.mock('@/utils/providerStatus', () => ({
+  fetchProviderConfigured: (...args: unknown[]) => mockFetchProviderConfigured(...args),
+}));
+
 const mockSaveDefaultModel = jest.fn();
 let mockDefaultModel = '';
 let mockModelsLoading = false;
 let mockModels: ModelInfo[] = [];
 
 beforeEach(() => {
+  mockFetchProviderConfigured.mockReset();
+  // Unresolved: other tests see an unknown provider status, as before it was read.
+  mockFetchProviderConfigured.mockReturnValue(new Promise(() => {}));
   mockDefaultModel = '';
   mockModelsLoading = false;
   mockModels = [];
@@ -1402,6 +1411,47 @@ describe('Model selector (gptme#3440)', () => {
     expect(badge).toHaveTextContent('gpt-4o');
     // Must NOT show any variant of the legacy hardcoded fallback
     expect(badge).not.toHaveTextContent('claude-sonnet');
+  });
+
+  it('says there is no provider instead of showing a fallback model that cannot answer', async () => {
+    mockFetchProviderConfigured.mockResolvedValue(false);
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(<ChatInput conversationId="conv-a" onSend={jest.fn()} autoFocus$={observable(false)} />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('model-selector')).toHaveTextContent('No provider')
+    );
+    expect(screen.getByTestId('model-selector')).not.toHaveTextContent('claude-sonnet');
+  });
+
+  it("does not apply the active server's provider status to another server's conversation", async () => {
+    mockFetchProviderConfigured.mockResolvedValue(false);
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        serverId="secondary"
+        onSend={jest.fn()}
+        autoFocus$={observable(false)}
+      />
+    );
+
+    await act(async () => {});
+    expect(mockFetchProviderConfigured).not.toHaveBeenCalled();
+    expect(screen.getByTestId('model-selector')).not.toHaveTextContent('No provider');
+  });
+
+  it('keeps the fallback model when the server cannot say whether it has a provider', async () => {
+    mockFetchProviderConfigured.mockRejectedValue(new Error('Failed to verify provider status'));
+    mockConversation$.set({ isGenerating: false, executingTool: null, chatConfig: null });
+
+    render(<ChatInput conversationId="conv-a" onSend={jest.fn()} autoFocus$={observable(false)} />);
+
+    await waitFor(() => expect(mockFetchProviderConfigured).toHaveBeenCalled());
+    await act(async () => {}); // let the rejection settle
+    expect(screen.getByTestId('model-selector')).toHaveTextContent('claude-sonnet-4-6');
   });
 
   it('shows a loading skeleton before chatConfig loads (not the wrong fallback model)', () => {

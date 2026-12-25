@@ -481,6 +481,28 @@ function isProviderCreditLimitDump(message: string): boolean {
   return hasProviderPayload && (hasCreditSignal || hasPaymentStatus);
 }
 
+/** Shown on the user's message when the server has no LLM provider at all. */
+export const NO_PROVIDER_ERROR_DESCRIPTION =
+  'No LLM provider is configured on this server, so there is nothing to answer this message. Add an API key, or sign in to gptme.ai, then retry.';
+
+const NO_PROVIDER_SERVER_ERROR = /^(?:error:\s*)?no model specified and no default model set\b/i;
+
+/**
+ * A refusal the user must act on, as opposed to a transport error: it is kept
+ * on the message that triggered it instead of vanishing with a toast.
+ */
+export function isProviderRefusalTitle(title: string): boolean {
+  return (
+    title === 'Payment required' ||
+    title === 'Authentication failed' ||
+    title === 'Provider not configured'
+  );
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+}
+
 export function getApiErrorPresentation(
   error: unknown,
   options?: {
@@ -510,10 +532,18 @@ export function getApiErrorPresentation(
     description = error;
   }
 
+  // The server answers 400 when no provider (and so no default model) exists.
+  // No model can answer then, so say that instead of the model detail.
+  if (title !== 'Payment required' && title !== 'Authentication failed') {
+    if (NO_PROVIDER_SERVER_ERROR.test(errorText(error).trim())) {
+      return { title: 'Provider not configured', description: NO_PROVIDER_ERROR_DESCRIPTION };
+    }
+  }
+
   // SSE sends provider text directly; HTTP can wrap the same text in a 500
   // ApiClientError. Classify both transports alike, without overriding an
   // explicit payment/authentication status or inspecting fallback prose.
-  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const message = errorText(error);
   if (title !== 'Payment required' && title !== 'Authentication failed') {
     // Require an HTTP/provider status label, not a port or subprocess exit code.
     // Plain reason phrases are accepted only at the start of the error text.
