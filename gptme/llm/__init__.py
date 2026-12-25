@@ -123,10 +123,10 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "opencode-go": "opencode-go/deepseek-v4.1-flash",
     "gemini": "gemini/gemini-4-hydrogen",
     "groq": "groq/openai/gpt-oss-120b",
-    "xai": "xai/grok-3-mini",
+    "xai": "xai/grok-4.3",
     "grok-subscription": "grok-subscription/grok-4.6",
-    "deepseek": "deepseek/deepseek-v4-flash",
-    "moonshot": "moonshot/kimi-k2.6",
+    "deepseek": "deepseek/deepseek-flash",
+    "moonshot": "moonshot/kimi-k3.1-pro",
 }
 
 # Mapping from provider name to the environment variable that holds its API key.
@@ -239,6 +239,21 @@ def init_llm(provider: Provider):
             init_openai(provider, config)
     else:
         logger.debug(f"Provider {provider} already initialized or unknown")
+
+
+def rebuild_client(provider: Provider) -> None:
+    """Build the client of a provider with an API key anew, after its key changed.
+
+    ``init_llm`` keeps an existing client, and with it the old key.
+    """
+    if provider == "anthropic":
+        from .llm_anthropic import init as init_anthropic
+
+        init_anthropic(get_config())
+    else:
+        from .llm_openai import init as init_openai
+
+        init_openai(provider, get_config())
 
 
 def _get_agent_name(config: Config) -> str | None:

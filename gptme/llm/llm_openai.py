@@ -50,6 +50,7 @@ from .models import (
     infer_supports_mid_system,
     is_custom_provider,
 )
+from .models.effort import is_kimi_k3, kimi_k3_effort_levels
 from .openai_responses import (
     ContentPart,
     MessageContent,
@@ -1869,7 +1870,6 @@ _VALID_QUANTIZATIONS = {
     "fp32",
     "unknown",
 }
-_KIMI_K3_REASONING_EFFORTS = {"low", "high", "max"}
 # OpenAI ``reasoning_effort`` (Chat Completions) / ``reasoning.effort``
 # (Responses API). Mirrors the openai SDK's ``ReasoningEffort`` literal; which
 # subset a given model accepts is enforced server-side (``none`` needs
@@ -1920,8 +1920,8 @@ def _resolve_reasoning_effort(provider: Provider, model_meta: ModelMeta) -> str 
             {"low", "medium", "high", "xhigh", "max"},
             "MiniMax-M3.1-Flash",
         )
-    elif provider == "moonshot" and model_meta.model == "kimi-k3":
-        valid_set, label = _KIMI_K3_REASONING_EFFORTS, "Kimi K3"
+    elif is_kimi_k3(model_meta):
+        valid_set, label = set(kimi_k3_effort_levels(model_meta)), "Kimi K3"
     elif not model_meta.supports_reasoning:
         return None
     elif provider == "openai":
@@ -3334,7 +3334,7 @@ def _transform_msgs_for_special_provider(
     # representation before historical messages go back to the provider.
     # OpenRouter and OpenAI-compatible plugins need it on tool-call turns;
     # K3 requires it on every turn.
-    preserve_all_reasoning = model.provider == "moonshot" and model.model == "kimi-k3"
+    preserve_all_reasoning = is_kimi_k3(model)
     if (
         model.supports_reasoning
         and (model.provider == "openrouter" or is_plugin_provider(model.provider_key))
@@ -3530,10 +3530,30 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
 
         # Convert raw models to ModelMeta objects
         raw_models = data.get("data", [])
-        return [
-            openrouter_model_to_modelmeta(model, proxied=proxied)
-            for model in raw_models
-        ]
+        models = []
+        entry_error: Exception | None = None
+        for model in raw_models:
+            try:
+                models.append(openrouter_model_to_modelmeta(model, proxied=proxied))
+            except (
+                AttributeError,
+                KeyError,
+                TypeError,
+                ValueError,
+                OverflowError,
+            ) as e:
+                # One entry we cannot read must not hide all the other models.
+                logger.debug(f"Skipping unreadable {provider} model {model!r}: {e}")
+                entry_error = e
+        if entry_error and not models:
+            raise entry_error
+        if entry_error:
+            skipped = len(raw_models) - len(models)
+            logger.warning(
+                f"Skipped {skipped} unreadable {provider} model(s); "
+                f"the rest are listed. Last error: {entry_error}"
+            )
+        return models
     except Exception as e:
         # Also a catalog entry we cannot read: fetching it again will not help.
         logger.error(f"Failed to retrieve models from {provider}: {e}")
@@ -3710,7 +3730,7 @@ def openrouter_model_to_modelmeta(
     return ModelMeta(
         provider="openrouter",
         model=model_id,
-        context=model_data.get("context_length", 128_000),
+        context=model_data.get("context_length") or 128_000,
         max_output=model_data.get("max_completion_tokens")
         or (model_data.get("top_provider") or {}).get("max_completion_tokens"),
         supports_streaming=True,  # Most OpenRouter models support streaming

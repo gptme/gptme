@@ -398,15 +398,12 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   const handleCreateTask = useCallback(
     async (taskRequest: CreateTaskRequest) => {
-      try {
-        const newTask = await createTaskMutation.mutateAsync(taskRequest);
-        // A completed request must not navigate the newly selected server.
-        if (getPrimaryClient() !== api) return;
-        setShowCreateTaskDialog(false);
-        navigate(`/tasks/${newTask.id}`, { replace: true });
-      } catch (err) {
-        console.error('Error creating task:', err);
-      }
+      // The dialog shows a failure
+      const newTask = await createTaskMutation.mutateAsync(taskRequest);
+      // A completed request must not navigate the newly selected server.
+      if (getPrimaryClient() !== api) return;
+      setShowCreateTaskDialog(false);
+      navigate(`/tasks/${newTask.id}`, { replace: true });
     },
     [createTaskMutation, api, navigate]
   );

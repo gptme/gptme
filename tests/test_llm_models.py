@@ -273,8 +273,9 @@ def test_get_model_openrouter_subprovider_suffix_not_in_static():
         ("gemini", "gemini-4-hydrogen"),
         ("openrouter", "deepseek/deepseek-v4.1-flash"),
         ("xai", "grok-4.6"),
-        ("deepseek", "deepseek-v4-flash"),
+        ("deepseek", "deepseek-flash"),
         ("groq", "openai/gpt-oss-120b"),
+        ("moonshot", "kimi-k3.1-pro"),
         ("openai-subscription", "gpt-6-astra"),
         ("grok-subscription", "grok-4.6"),
     ],
@@ -417,7 +418,7 @@ def test_get_model_provider_only_deepseek():
     """Test that 'gptme -m deepseek' resolves to deepseek-v4-flash."""
     model = get_model("deepseek")
     assert model.provider == "deepseek"
-    assert model.model == "deepseek-v4-flash"
+    assert model.model == "deepseek-flash"
 
 
 def test_get_model_provider_only_groq():
@@ -534,6 +535,12 @@ def test_kimi_k3_metadata():
     assert model.supports_strict_tools is True
     assert model.price_input == 3.0
     assert model.price_output == 15.0
+
+
+def test_kimi_k2_7_code_does_not_borrow_from_k3():
+    """Older accounts can still use it; K3's 1M context would overfill it."""
+    model = get_model("moonshot/kimi-k2.7-code")
+    assert model.context == 262_144
 
 
 def test_moonshot_kimi_k2_is_text_only():
@@ -738,15 +745,36 @@ class TestClosestModelMatch:
         assert props["price_input"] == 0.3
         assert props["price_output"] == 1.2
 
-    def test_fast_tier_borrows_fast_card(self):
-        """fast is a tier, so grok-5-fast must not inherit grok-4.6."""
+    def test_fast_tier_borrows_fast_card(self, monkeypatch):
+        """fast is a tier: a current fast model is a better match than grok-4.6."""
+        card = {**MODELS["xai"]["grok-4.3"], "price_input": 0.2, "context": 2_000_000}
+        monkeypatch.setitem(MODELS["xai"], "grok-4.4-fast", card)
         fast = get_model("xai/grok-5-fast")
-        card = get_model("xai/grok-4-1-fast")
         assert fast.model == "grok-5-fast"
-        assert fast.price_input == card.price_input == 0.2
-        assert fast.context == card.context == 2_000_000
-        assert fast.max_output == card.max_output
-        assert fast.price_input != get_model("xai/grok-4.6").price_input
+        assert fast.price_input == 0.2
+        assert fast.context == 2_000_000
+
+    def test_fast_name_without_a_current_fast_model(self):
+        """xAI has retired its fast models, so the newest one is the estimate."""
+        fast = get_model("xai/grok-5-fast")
+        newest = get_model("xai/grok-4.6")
+        assert fast.price_input == newest.price_input
+        assert fast.context == newest.context
+
+    @pytest.mark.parametrize(
+        "name", ["grok-4-1-fast", "grok-4-fast", "grok-4", "grok-3"]
+    )
+    def test_retired_grok_names_carry_the_card_of_grok_4_3(self, name):
+        """xAI answers them with grok-4.3 and bills its price."""
+        retired = get_model(f"xai/{name}")
+        current = get_model("xai/grok-4.3")
+        assert retired.model == name
+        assert retired.deprecated
+        assert retired.context == current.context
+        assert retired.max_output == current.max_output
+        assert retired.price_input == current.price_input
+        assert retired.price_output == current.price_output
+        assert retired.price_tiers == current.price_tiers
 
     def test_closest_warning_names_borrowed_model(self, caplog):
         from gptme.llm.models.resolution import _logged_warnings

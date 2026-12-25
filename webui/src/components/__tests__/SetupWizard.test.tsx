@@ -1227,7 +1227,8 @@ describe('SetupWizard', () => {
     expect(
       screen.queryByRole('heading', { name: /configure a provider/i })
     ).not.toBeInTheDocument();
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const statusChecks = mockFetch.mock.calls.filter(([url]) => String(url).endsWith('/api/v2'));
+    expect(statusChecks).toHaveLength(1);
   });
 
   it('supports cloud setup on remote-only tauri builds', async () => {
@@ -1662,6 +1663,90 @@ describe('SetupWizard', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
     });
+  });
+
+  it.each([
+    { name: 'finishes when the server uses the key at once', configured: true, restart: false },
+    { name: 'asks for a restart when an older server does not', configured: false, restart: false },
+    { name: 'asks for a restart when the server says so', configured: true, restart: true },
+  ])('saves an API key from the browser and $name', async ({ configured, restart }) => {
+    let saved = false;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v2/user/api-key')) saved = true;
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.endsWith('/api/v2/models')
+            ? { models: [], recommended: [] }
+            : {
+                status: 'ok',
+                provider_configured: saved && configured,
+                restart_required: restart,
+              },
+      };
+    });
+    isConnected$.set(true);
+    setupWizard$.step.set('provider');
+    setupWizard$.open.set(true);
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.change(await screen.findByLabelText(/api key/i), {
+      target: { value: 'sk-ant-test-key' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save api key$/i }));
+
+    if (configured && !restart) {
+      expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
+    } else {
+      expect(await screen.findByText(/restart gptme-server/i)).toBeInTheDocument();
+    }
+    expect(saved).toBe(true);
+    expect(mockInvokeTauri).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for a restart when the check after saving gets no answer', async () => {
+    let saved = false;
+    let answers = false;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v2/user/api-key')) {
+        saved = true;
+      } else if (saved && !answers && !url.endsWith('/api/v2/models')) {
+        throw new TypeError('Failed to fetch');
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.endsWith('/api/v2/models')
+            ? { models: [], recommended: [] }
+            : { status: 'ok', provider_configured: saved, restart_required: false },
+      };
+    });
+    isConnected$.set(true);
+    setupWizard$.step.set('provider');
+    setupWizard$.open.set(true);
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.change(await screen.findByLabelText(/api key/i), {
+      target: { value: 'sk-ant-test-key' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save api key$/i }));
+
+    expect(await screen.findByText(/did not answer the check/i)).toBeInTheDocument();
+    expect(screen.queryByText(/restart gptme-server/i)).not.toBeInTheDocument();
+
+    answers = true;
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+    expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
   });
 
   it('saves an API key when pressing Enter in the API key field', async () => {
