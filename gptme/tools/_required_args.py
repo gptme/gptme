@@ -16,10 +16,9 @@ if TYPE_CHECKING:
 
 _OPTIONAL = re.compile(r"(typing\.)?Optional\[")
 _UNION = re.compile(r"(typing\.)?Union\[")
-_NONE = re.compile(r"\bNone\b")
 
 
-def _top_level_union_members(text: str) -> list[str]:
+def _top_level_union_members(text: str, separators: str = "|") -> list[str]:
     """Split ``str | None`` at the ``|`` outside brackets (``dict[str, int | None]`` stays whole)."""
     members, depth, start = [], 0, 0
     for i, char in enumerate(text):
@@ -27,7 +26,7 @@ def _top_level_union_members(text: str) -> list[str]:
             depth += 1
         elif char == "]":
             depth -= 1
-        elif char == "|" and depth == 0:
+        elif char in separators and depth == 0:
             members.append(text[start:i].strip())
             start = i + 1
     members.append(text[start:].strip())
@@ -46,8 +45,10 @@ def _type_text_accepts_null(text: str) -> bool:
         return True
     if _OPTIONAL.match(text):
         return True
-    if _UNION.match(text):
-        return bool(_NONE.search(text))
+    if (match := _UNION.match(text)) and text.endswith("]"):
+        # ``Union[list[None], str]`` is not nullable: look at the top-level members only.
+        inner = text[match.end() : -1]
+        return "None" in _top_level_union_members(inner, separators=",|")
     return "None" in _top_level_union_members(text)
 
 
