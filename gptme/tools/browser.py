@@ -954,7 +954,6 @@ def _read_pdf_url(
     url: str,
     max_pages: int | None = None,
     response: "requests.Response | None" = None,
-    body: bytes | None = None,
 ) -> str:
     """Read PDF content from URL using pypdf.
 
@@ -983,11 +982,18 @@ def _read_pdf_url(
             logger.info(f"Downloading PDF from: {url}")
             # Manual redirect following: every hop is allowlist-checked
             # before the request is made.
-            response = _request_allowlisted("GET", url, timeout=30)
+            response = _request_allowlisted("GET", url, timeout=30, stream=True)
         response.raise_for_status()
 
-        # Read PDF
-        pdf_file = BytesIO(response.content if body is None else body)
+        from . import _browser_plain as plain
+
+        seconds = plain.MAX_PDF_SECONDS
+        body, cut = plain._read_body(
+            response, time.monotonic() + seconds, plain.MAX_PDF_BYTES, seconds
+        )
+        if cut:
+            return f"Error reading PDF: it stopped {cut}"
+        pdf_file = BytesIO(body)
         reader = pypdf.PdfReader(pdf_file)
         total_pages = len(reader.pages)
 
@@ -1105,12 +1111,8 @@ def _read_url_plain(url: str, max_pages: int | None = None) -> str:
         ) as response:
             content_type = response.headers.get("Content-Type", "").lower()
             if content_type.startswith("application/pdf"):
-                # The same limits as for a page, then this response's body:
-                # a redirect may have set a cookie.
-                body, cut = _browser_plain._read_body(response, deadline)
-                if cut:
-                    raise RuntimeError(f"Could not read {url}: the PDF stopped {cut}")
-                return _read_pdf_url(response.url, max_pages, response, body)
+                # This response, not a new one: a redirect may have set a cookie.
+                return _read_pdf_url(response.url, max_pages, response=response)
             return _browser_plain.fetch(response, url, deadline)
     except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as e:
         raise RuntimeError(f"Could not read {url}: {e}") from e

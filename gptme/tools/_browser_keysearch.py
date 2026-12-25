@@ -45,7 +45,13 @@ def _model(engine: KeyEngine) -> str:
 
 
 def _anthropic_answer(data: dict[str, Any]) -> str:
+    if data.get("stop_reason") == "pause_turn":
+        return "Error: the search did not finish"
     blocks = data.get("content") or []
+    # What Claude says before its first search only announces the search.
+    kinds = [b.get("type") for b in blocks]
+    if "server_tool_use" in kinds:
+        blocks = blocks[kinds.index("server_tool_use") :]
     text = "".join(b.get("text") or "" for b in blocks if b.get("type") == "text")
     sources = [
         (c.get("title") or "", c.get("url") or "")
@@ -123,7 +129,12 @@ def search_with_key(query: str, engine: KeyEngine) -> str:
         if engine == "openai":
             from openai import OpenAI
 
-            client_oa = OpenAI(api_key=key, timeout=_TIMEOUT)
+            from ..llm.llm_openai import OPENAI_DEFAULT_BASE_URL
+
+            # Explicit, or the SDK sends the OpenAI key to OPENAI_BASE_URL.
+            client_oa = OpenAI(
+                api_key=key, base_url=OPENAI_DEFAULT_BASE_URL, timeout=_TIMEOUT
+            )
             result = client_oa.responses.create(
                 model=model, tools=[{"type": "web_search"}], input=prompt
             )

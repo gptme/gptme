@@ -616,3 +616,36 @@ class TestBrowserThreadConstants:
     def test_timeout_is_reasonable(self):
         # Should be between 5 and 120 seconds
         assert 5 <= TIMEOUT <= 120
+
+
+# =============================================================================
+# A browser that does not start
+
+
+def test_failed_launch_has_stopped_playwright_before_raising(monkeypatch):
+    """Exiting while the thread still stops Playwright segfaults the interpreter."""
+    pw = MagicMock()
+    pw.chromium.launch.side_effect = OSError("no")
+    stopped: list[int] = []
+    pw.stop.side_effect = lambda: (time.sleep(0.3), stopped.append(1))
+    monkeypatch.setattr(
+        "gptme.tools._browser_thread.sync_playwright",
+        lambda: MagicMock(start=lambda: pw),
+    )
+    monkeypatch.delenv("GPTME_BROWSER_CDP_URL", raising=False)
+    with pytest.raises(OSError, match="no"):
+        BrowserThread()
+    assert stopped
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_playwright_that_does_not_start_raises_at_once(monkeypatch):
+    def start():
+        raise Exception("Connection closed while reading from the driver")
+
+    monkeypatch.setattr(
+        "gptme.tools._browser_thread.sync_playwright",
+        lambda: MagicMock(start=start),
+    )
+    with pytest.raises(Exception, match="Connection closed"):
+        BrowserThread()

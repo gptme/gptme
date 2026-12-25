@@ -204,7 +204,7 @@ def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:
 _BROWSER_CHECK = (
     "from playwright.sync_api import sync_playwright\n"
     "with sync_playwright() as p:\n"
-    "    p.chromium.launch().close()\n"
+    "    p.{engine}.launch().close()\n"
 )
 
 
@@ -213,8 +213,8 @@ def _run(command: str, dry_run: bool) -> bool:
     return dry_run or subprocess.run(command, shell=True, check=False).returncode == 0
 
 
-def _browser_starts() -> subprocess.CompletedProcess[str]:
-    command = [sys.executable, "-c", _BROWSER_CHECK]
+def _browser_starts(engine: str) -> subprocess.CompletedProcess[str]:
+    command = [sys.executable, "-c", _BROWSER_CHECK.format(engine=engine)]
     try:
         return subprocess.run(
             command, capture_output=True, text=True, timeout=120, check=False
@@ -229,7 +229,11 @@ def setup_browser(dry_run: bool = False) -> bool:
     Each step runs only when it is needed, and the browser is started at the end
     to show that it works. Returns whether it does.
     """
-    browser = "chromium-headless-shell"
+    from ..config import get_config
+
+    engine = (get_config().get_env("BROWSER_ENGINE") or "").strip().lower()
+    engine = "firefox" if engine == "firefox" else "chromium"
+    browser = "firefox" if engine == "firefox" else "chromium-headless-shell"
     if detect_install_environment() == "uvx" and _runs_from_uv_cache():
         print("gptme runs from uvx, so there is nothing to install into. Instead:")
         print(get_browser_setup_commands(browser))
@@ -253,14 +257,14 @@ def setup_browser(dry_run: bool = False) -> bool:
         return False
     if dry_run:
         return True
-    check = _browser_starts()
+    check = _browser_starts(engine)
     if check.returncode != 0 and sys.platform.startswith("linux"):
         # Most often the system libraries the browser needs are missing.
         deps = _shell_join(
             [sys.executable, "-m", "playwright", "install-deps", browser]
         )
         if _run(sudo + deps, dry_run):
-            check = _browser_starts()
+            check = _browser_starts(engine)
     if check.returncode != 0:
         lines = (check.stderr or check.stdout).strip().splitlines()
         print("The browser does not start:", *lines[-5:], sep="\n  ")

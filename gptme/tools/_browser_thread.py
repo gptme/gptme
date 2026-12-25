@@ -295,6 +295,9 @@ class BrowserThread:
         if not self.ready.wait(timeout=TIMEOUT):
             raise TimeoutError("Browser failed to start")
         if self._init_error:
+            # The thread is still stopping Playwright. A process that exits
+            # meanwhile crashes, so let it finish first.
+            self.thread.join(timeout=TIMEOUT)
             raise self._init_error
 
         logger.debug("Browser thread started")
@@ -424,8 +427,9 @@ class BrowserThread:
                 except Empty:
                     # Timeout on queue.get, continue waiting
                     continue
-        except Exception:
+        except Exception as e:
             logger.exception("Fatal error in browser thread")
+            self._init_error = e  # Playwright itself did not start
             self.ready.set()  # Prevent hanging in __init__
             raise
         finally:

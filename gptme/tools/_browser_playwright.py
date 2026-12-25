@@ -1551,7 +1551,7 @@ def html_to_markdown(html: str) -> str:
         from ._browser_markdown import convert
     except ImportError as e:
         raise RuntimeError(
-            f"{e}. It belongs to gptme's browser extra. Install it with: "
+            f"{e}. gptme depends on it. Reinstall with: "
             + get_extras_install_command("browser")
         ) from e
     return convert(html)

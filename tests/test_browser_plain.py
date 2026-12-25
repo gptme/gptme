@@ -242,8 +242,8 @@ def test_max_pages_reaches_a_pdf_the_head_check_missed(site, monkeypatch):
     monkeypatch.setattr(
         browser,
         "_read_pdf_url",
-        lambda url, max_pages=None, response=None, body=None: seen.append(
-            (max_pages, body)
+        lambda url, max_pages=None, response=None: seen.append(
+            (max_pages, response.content)
         ),
     )
 
@@ -252,16 +252,21 @@ def test_max_pages_reaches_a_pdf_the_head_check_missed(site, monkeypatch):
     assert seen == [(0, b"%PDF-1.4")]
 
 
-def test_a_pdf_has_the_same_size_and_time_limits_as_a_page(site, monkeypatch):
-    monkeypatch.setattr(browser, "_is_pdf_url", lambda url: False)
-    monkeypatch.setattr(plain, "MAX_BYTES", 4)
-    with pytest.raises(RuntimeError, match="the PDF stopped after"):
-        browser.read_url(site + "/pdf")
-    monkeypatch.setattr(plain, "MAX_BYTES", 5 * 2**20)
-    monkeypatch.setattr(plain, "MAX_SECONDS", 1)
+@pytest.mark.parametrize("head_check", [True, False])
+def test_a_pdf_has_size_and_time_limits(site, monkeypatch, head_check):
+    # Both ways in: the URL or HEAD says PDF, or only the GET's response does.
+    if not head_check:
+        monkeypatch.setattr(browser, "_is_pdf_url", lambda url: False)
+    monkeypatch.setattr(browser, "has_pypdf", True)
+    monkeypatch.setattr(plain, "MAX_PDF_BYTES", 4)
+    assert browser.read_url(site + "/pdf").startswith(
+        "Error reading PDF: it stopped after 0 MB"
+    )
+    monkeypatch.setattr(plain, "MAX_PDF_BYTES", 50 * 2**20)
+    monkeypatch.setattr(plain, "MAX_PDF_SECONDS", 1)
     started = time.monotonic()
-    with pytest.raises(RuntimeError, match="the PDF stopped after 1 seconds"):
-        browser.read_url(site + "/endless-pdf")
+    result = browser.read_url(site + "/endless-pdf")
+    assert result == "Error reading PDF: it stopped after 1 seconds"
     assert time.monotonic() - started < 10
 
 
@@ -299,3 +304,15 @@ def test_redirects_count_against_the_time_limit(site, monkeypatch, get_only):
 
     with pytest.raises(RuntimeError, match="took too long"):
         browser.read_url(site + "/redirect")
+
+
+def test_blank_lines_collapse_outside_code_in_one_pass():
+    text = "a\n\n\n\nb\n````\n```\n\n\n\nx\n````\n\n \n\nuse ``` here\n\n\nc"
+    assert plain._collapse_blank_lines(text) == (
+        "a\n\nb\n````\n```\n\n\n\nx\n````\n\nuse ``` here\n\nc"
+    )
+    # Fences that are never closed must not be searched for to the end each time.
+    unclosed = "```x text\n" * 100_000
+    started = time.monotonic()
+    plain._collapse_blank_lines(unclosed)
+    assert time.monotonic() - started < 5

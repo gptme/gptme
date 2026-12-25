@@ -151,5 +151,5 @@ def test_needs_no_installed_programs(monkeypatch):
 def test_missing_package_says_what_to_install(monkeypatch):
     monkeypatch.delitem(sys.modules, "gptme.tools._browser_markdown", raising=False)
     monkeypatch.setitem(sys.modules, "markdownify", None)
-    with pytest.raises(RuntimeError, match=r"Install it with: .*gptme\[browser\]"):
+    with pytest.raises(RuntimeError, match=r"Reinstall with: .*gptme\[browser\]"):
         html_to_markdown("<h1>Works</h1>")
