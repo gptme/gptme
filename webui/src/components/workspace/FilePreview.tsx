@@ -33,6 +33,11 @@ const OFFICE_KINDS: Record<string, string> = {
   zip: 'a ZIP archive',
 };
 
+// A long text file loads this much first; "Show more" asks for four times as much,
+// up to the server's limit (MAX_PREVIEW_BYTES).
+const FIRST_TEXT_BYTES = 256 * 1024;
+const MAX_TEXT_BYTES = 10 * 1024 * 1024;
+
 // Files that get the rendered Preview tab, by extension or MIME type.
 function previewLanguageFor(file: FileType): 'markdown' | 'html' | null {
   const fileName = file.name.toLowerCase();
@@ -96,6 +101,8 @@ export function FilePreview({
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [viewerAttempt, setViewerAttempt] = useState(0);
+  // How much of a long text file to load (the panel mounts a new preview per file).
+  const [textBytes, setTextBytes] = useState(FIRST_TEXT_BYTES);
   const activeControllerRef = useRef<AbortController | null>(null);
 
   const { previewFile, downloadFile } = useWorkspaceApi(serverId);
@@ -111,7 +118,7 @@ export function FilePreview({
       setLoading(true);
       setError(null);
       setDownloadError(null);
-      const data = await previewFile(conversationId, file.path, root, controller.signal);
+      const data = await previewFile(conversationId, file.path, root, controller.signal, textBytes);
       if (controller.signal.aborted) {
         // Revoke any blob URL that was created before the abort was detected.
         if (
@@ -132,7 +139,7 @@ export function FilePreview({
         setLoading(false);
       }
     }
-  }, [file.path, conversationId, previewFile, root]);
+  }, [file.path, conversationId, previewFile, root, textBytes]);
 
   const handleDownload = useCallback(async () => {
     try {
@@ -210,6 +217,11 @@ export function FilePreview({
               language={previewLanguage ?? (file.mime_type?.split('/')[1] || 'plaintext')}
               truncated={preview.truncated}
               totalSize={preview.total_size}
+              onShowMore={
+                textBytes < MAX_TEXT_BYTES
+                  ? () => setTextBytes(Math.min(textBytes * 4, MAX_TEXT_BYTES))
+                  : undefined
+              }
             />
           </div>
         </div>

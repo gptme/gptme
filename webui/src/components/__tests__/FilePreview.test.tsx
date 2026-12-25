@@ -185,6 +185,21 @@ describe('FilePreview', () => {
     );
   });
 
+  it('loads the start of a long file, then more on "Show more"', async () => {
+    mockPreviewFile.mockResolvedValue({
+      type: 'text',
+      content: 'x = 1',
+      truncated: true,
+      total_size: 2 * 1024 * 1024,
+    });
+
+    render(<FilePreview file={textFile} conversationId={conversationId} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await waitFor(() => expect(mockPreviewFile).toHaveBeenCalledTimes(2));
+    expect(mockPreviewFile.mock.calls.map((call) => call[4])).toEqual([256 * 1024, 1024 * 1024]);
+  });
+
   it('shows no truncation notice for a complete file', async () => {
     mockPreviewFile.mockResolvedValue({ type: 'text', content: 'x = 1' });
 

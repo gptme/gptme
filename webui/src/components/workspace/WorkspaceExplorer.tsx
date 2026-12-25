@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Loader2 } from 'lucide-react';
+import { FileArchive, Loader2, RefreshCw } from 'lucide-react';
 import { useApi } from '@/contexts/ApiContext';
 import { useWorkspaceApi } from '@/utils/workspaceApi';
 import { FileList } from './FileList';
@@ -7,10 +7,13 @@ import { FilePreview } from './FilePreview';
 import { PathSegments } from './PathSegments';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
+import { Button } from '@/components/ui/button';
 import type { FileType } from '@/types/workspace';
 import type { WorkspaceRoot } from '@/stores/workspaceExplorer';
 import { workspaceNavigateTo$ } from '@/stores/workspaceExplorer';
 import { use$ } from '@legendapp/state/react';
+
+const LIST_REFRESH_MS = 5000;
 
 interface WorkspaceExplorerProps {
   conversationId: string;
@@ -37,11 +40,13 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeRoot, setActiveRoot] = useState<WorkspaceRoot>('workspace');
+  const [zipError, setZipError] = useState<string | null>(null);
+  const [zipping, setZipping] = useState(false);
 
   const [workspaceRoot, setWorkspaceRoot] = useState<string>('');
   const { getClient } = useApi();
   const api = getClient(serverId);
-  const { listWorkspace } = useWorkspaceApi(serverId);
+  const { listWorkspace, downloadFolderZip } = useWorkspaceApi(serverId);
 
   // Only the latest listing request may update state: switching root, path or
   // show-hidden while a request is pending must not let the older response win.
@@ -101,36 +106,49 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
     setSelectedFile(null);
   }, [navigateTo, props.conversationId, props.serverId]);
 
-  const loadFiles = useCallback(async () => {
-    const requestId = ++latestRequestRef.current;
-    const isCurrent = () => requestId === latestRequestRef.current;
-    try {
-      setLoading(true);
-      setError(null);
-      const data = await listWorkspace(conversationId, currentPath, showHidden, activeRoot);
-      if (isCurrent()) {
-        setFiles(data);
-        const pending = pendingSelectRef.current;
-        // On mount, the initial listing may still be current for another directory
-        // or conversation.
-        if (
-          pending?.conversationId === conversationId &&
-          pending.root === activeRoot &&
-          pending.path === currentPath
-        ) {
-          pendingSelectRef.current = null;
-          setSelectedFile(data.find((f) => f.type === 'file' && f.name === pending.name) ?? null);
+  // `silent`: the periodic re-read keeps the list on screen and ignores errors.
+  const loadFiles = useCallback(
+    async (silent = false) => {
+      const requestId = ++latestRequestRef.current;
+      const isCurrent = () => requestId === latestRequestRef.current;
+      try {
+        if (!silent) {
+          setLoading(true);
+          setError(null);
         }
+        const data = await listWorkspace(conversationId, currentPath, showHidden, activeRoot);
+        if (isCurrent()) {
+          setFiles(data);
+          // A file gptme wrote again: the preview reads it again (keyed on `modified`).
+          setSelectedFile((selected) => {
+            const now = selected && data.find((f) => f.path === selected.path);
+            return now && (now.modified !== selected.modified || now.size !== selected.size)
+              ? now
+              : selected;
+          });
+          const pending = pendingSelectRef.current;
+          // On mount, the initial listing may still be current for another directory
+          // or conversation.
+          if (
+            pending?.conversationId === conversationId &&
+            pending.root === activeRoot &&
+            pending.path === currentPath
+          ) {
+            pendingSelectRef.current = null;
+            setSelectedFile(data.find((f) => f.type === 'file' && f.name === pending.name) ?? null);
+          }
+        }
+      } catch (err) {
+        if (!isCurrent() || silent) return;
+        pendingSelectRef.current = null;
+        console.error('Error loading workspace:', err);
+        setError(err instanceof Error ? err.message : 'Failed to load workspace');
+      } finally {
+        if (isCurrent()) setLoading(false);
       }
-    } catch (err) {
-      if (!isCurrent()) return;
-      pendingSelectRef.current = null;
-      console.error('Error loading workspace:', err);
-      setError(err instanceof Error ? err.message : 'Failed to load workspace');
-    } finally {
-      if (isCurrent()) setLoading(false);
-    }
-  }, [conversationId, currentPath, showHidden, activeRoot, listWorkspace]);
+    },
+    [conversationId, currentPath, showHidden, activeRoot, listWorkspace]
+  );
 
   // Load chat config to get workspace root path
   useEffect(() => {
@@ -151,6 +169,28 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
   useEffect(() => {
     loadFiles();
   }, [loadFiles, navigationCount]);
+
+  // Follow what gptme writes: read the folder again every few seconds while the
+  // page is visible and nothing else is loading.
+  useEffect(() => {
+    if (loading) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') loadFiles(true);
+    }, LIST_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [loadFiles, loading]);
+
+  const handleZip = async () => {
+    setZipError(null);
+    setZipping(true);
+    try {
+      await downloadFolderZip(conversationId, currentPath, showHidden, activeRoot);
+    } catch (err) {
+      setZipError(err instanceof Error ? err.message : 'Download failed');
+    } finally {
+      setZipping(false);
+    }
+  };
 
   const handleFileClick = (file: FileType) => {
     setSelectedFile(file);
@@ -202,10 +242,38 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
           onNavigate={handleDirectoryClick}
         />
         <div className="flex items-center space-x-2">
+          <Button
+            variant="ghost"
+            size="icon"
+            title="Read the folder again"
+            aria-label="Read the folder again"
+            onClick={() => loadFiles()}
+          >
+            <RefreshCw className="h-4 w-4" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            title="Download all as ZIP"
+            aria-label="Download all as ZIP"
+            disabled={zipping}
+            onClick={handleZip}
+          >
+            {zipping ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <FileArchive className="h-4 w-4" />
+            )}
+          </Button>
           <Switch id="show-hidden" checked={showHidden} onCheckedChange={setShowHidden} />
           <Label htmlFor="show-hidden">Show hidden files</Label>
         </div>
       </div>
+      {zipError && (
+        <div role="alert" className="border-b px-4 py-2 text-sm text-destructive">
+          {zipError}
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="max-h-[45%] w-full shrink-0 overflow-hidden border-b">
@@ -231,6 +299,8 @@ export function WorkspaceExplorer(props: WorkspaceExplorerProps) {
         <div className="min-h-0 w-full flex-1 overflow-hidden">
           {selectedFile ? (
             <FilePreview
+              // A new preview when gptme writes the open file again.
+              key={`${selectedFile.path}:${selectedFile.modified}`}
               file={selectedFile}
               conversationId={conversationId}
               root={activeRoot}

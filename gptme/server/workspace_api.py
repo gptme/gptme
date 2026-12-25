@@ -8,6 +8,8 @@ import mimetypes
 import os
 import re
 import shutil
+import tempfile
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,6 +39,9 @@ logger = logging.getLogger(__name__)
 # Maximum bytes returned for text-file preview to avoid OOM on huge files.
 MAX_PREVIEW_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_MEDIA_PREVIEW_BYTES = 50 * 1024 * 1024  # the browser holds all of it in memory
+# "Download all as ZIP": the archive is built before it is sent.
+MAX_ZIP_BYTES = 200 * 1024 * 1024
+MAX_ZIP_FILES = 5000
 
 # Files the web UI plays or pages through. By extension, not mimetypes: that
 # calls a TypeScript file (.ts) video, and differs between platforms.
@@ -457,6 +462,111 @@ def allocate_attachment_path(
         if candidate not in reserved_names and not os.path.lexists(candidate_path):
             return candidate_path
     raise ValueError(f"Could not allocate unique name for {filename}")
+
+
+@workspace_api.route("/api/v2/conversations/<string:conversation_id>/workspace-zip")
+@require_auth
+@api_doc_simple(
+    responses={
+        200: None,  # application/zip
+        400: ErrorResponse,
+        404: ErrorResponse,
+        413: ErrorResponse,
+        500: ErrorResponse,
+    },
+    tags=["workspace"],
+)
+def download_zip(conversation_id: str):
+    """Download a workspace folder as a ZIP archive.
+
+    ``?path=`` names the folder (default: the workspace itself), ``?root=``
+    and ``?show_hidden=`` work as for browsing. Symlinks and special files are
+    left out. Above MAX_ZIP_FILES files or MAX_ZIP_BYTES the answer is 413.
+    """
+    if error := _validate_conversation_id(conversation_id):
+        return error
+    try:
+        try:
+            manager = LogManager.load(conversation_id, lock=False)
+        except FileNotFoundError:
+            return flask.jsonify({"error": "Conversation not found"}), 404
+        root_param = request.args.get("root", "workspace")
+        if root_param not in ("workspace", "attachments"):
+            return flask.jsonify(
+                {"error": "root must be 'workspace' or 'attachments'"}
+            ), 400
+        if root_param == "attachments":
+            workspace = manager.logdir / "attachments"
+            workspace.mkdir(parents=True, exist_ok=True)
+        else:
+            workspace = manager.workspace
+        if not workspace.is_dir():
+            return flask.jsonify({"error": "Workspace not found"}), 404
+
+        folder = safe_workspace_path(workspace, request.args.get("path") or None)
+        if not folder.is_dir():
+            return flask.jsonify({"error": "Folder not found"}), 404
+        show_hidden = request.args.get("show_hidden", "").lower() == "true"
+
+        files: list[Path] = []
+        total = 0
+        # os.walk does not descend into symlinked folders.
+        for dirpath, dirnames, filenames in os.walk(folder):
+            if not show_hidden:
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            dirnames.sort()
+            for name in sorted(filenames):
+                if not show_hidden and name.startswith("."):
+                    continue
+                fp = Path(dirpath) / name
+                st = fp.lstat()
+                if not S_ISREG(st.st_mode):
+                    continue
+                files.append(fp)
+                total += st.st_size
+                if len(files) > MAX_ZIP_FILES or total > MAX_ZIP_BYTES:
+                    return flask.jsonify(
+                        {
+                            "error": (
+                                f"This folder has more than {MAX_ZIP_FILES} files or "
+                                f"{MAX_ZIP_BYTES // (1024 * 1024)} MB, too much for one "
+                                "ZIP. Open a smaller folder and download that."
+                            )
+                        }
+                    ), 413
+
+        buf = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for fp in files:
+                try:
+                    # Without following symlinks: a file swapped since the walk is skipped.
+                    fobj = _open_preview(workspace, fp)
+                except FileNotFoundError:
+                    continue
+                arcname = fp.relative_to(folder).as_posix()
+                with fobj, zf.open(arcname, "w", force_zip64=True) as out:
+                    shutil.copyfileobj(fobj, out)
+        buf.seek(0)
+        name = folder.name if folder != workspace.resolve() else "workspace"
+        return flask.send_file(
+            buf,
+            mimetype="application/zip",
+            as_attachment=True,
+            download_name=f"{name}.zip",
+        )
+
+    except ValueError as e:
+        return flask.jsonify({"error": str(e)}), 400
+    except FileNotFoundError:
+        return flask.jsonify({"error": "Folder not found"}), 404
+    except OSError as e:
+        if e.errno == errno.ENAMETOOLONG:
+            return flask.jsonify({"error": str(e)}), 400
+        logger.exception("Error zipping folder")
+        return server_error(e)
+    except Exception as e:
+        logger.exception("Error zipping folder")
+        return server_error(e)
 
 
 def list_directory(
@@ -941,10 +1051,14 @@ def preview_file(conversation_id: str, filepath: str):
                 # Text files — cap preview to avoid OOM on huge files.
                 # Read in binary mode so MAX_PREVIEW_BYTES is a hard byte limit,
                 # not a character limit (which would be up to 4× larger for UTF-8).
-                raw = fb.read(MAX_PREVIEW_BYTES)
+                # ?max_bytes asks for a shorter start ("Show more" asks again).
+                limit = MAX_PREVIEW_BYTES
+                if (wanted := request.args.get("max_bytes", type=int)) and wanted > 0:
+                    limit = min(wanted, MAX_PREVIEW_BYTES)
+                raw = fb.read(limit)
                 content = raw.decode("utf-8", errors="replace")
                 resp: dict = {"type": "text", "content": content}
-                if st.st_size > MAX_PREVIEW_BYTES:
+                if st.st_size > limit:
                     resp["truncated"] = True
                     resp["total_size"] = st.st_size
                 return flask.jsonify(resp)

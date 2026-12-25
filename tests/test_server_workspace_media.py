@@ -46,3 +46,71 @@ def test_too_large_to_hold_in_the_page(client, workspace, monkeypatch):
     monkeypatch.setattr("gptme.server.workspace_api.MAX_MEDIA_PREVIEW_BYTES", 3)
     (workspace / "film.mp4").write_bytes(b"0123456789")
     assert preview(client, "film.mp4").get_json()["type"] == "binary"
+
+
+def test_text_start_and_show_more(client, workspace):
+    (workspace / "big.log").write_text("x" * 100)
+    first = client.get(
+        "/api/v2/conversations/conv/workspace/big.log/preview?max_bytes=10"
+    ).get_json()
+    assert first == {
+        "type": "text",
+        "content": "x" * 10,
+        "truncated": True,
+        "total_size": 100,
+    }
+    more = client.get(
+        "/api/v2/conversations/conv/workspace/big.log/preview?max_bytes=1000"
+    ).get_json()
+    assert more == {"type": "text", "content": "x" * 100}
+
+
+def _zip(client, query=""):
+    import io
+    import zipfile
+
+    response = client.get(f"/api/v2/conversations/conv/workspace-zip{query}")
+    if response.status_code != 200:
+        return response.status_code, response.get_json()
+    assert response.mimetype == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(response.data)) as zf:
+        return response.headers["Content-Disposition"], {
+            n: zf.read(n) for n in zf.namelist()
+        }
+
+
+def test_zip_of_a_folder(client, workspace, tmp_path):
+    site = workspace / "site"
+    (site / "css").mkdir(parents=True)
+    (site / "index.html").write_text("<h1>hi</h1>")
+    (site / "css" / "a.css").write_text("h1{}")
+    (site / ".env").write_text("SECRET=1")
+    (tmp_path / "outside.txt").write_text("not yours")
+    (site / "link.txt").symlink_to(tmp_path / "outside.txt")
+    (site / "linkdir").symlink_to(tmp_path)
+
+    disposition, files = _zip(client, "?path=site")
+    assert "site.zip" in disposition
+    assert files == {"css/a.css": b"h1{}", "index.html": b"<h1>hi</h1>"}
+
+    _, files = _zip(client, "?path=site&show_hidden=true")
+    assert set(files) == {"css/a.css", "index.html", ".env"}
+
+    disposition, files = _zip(client)
+    assert "workspace.zip" in disposition
+    assert "site/index.html" in files
+
+
+def test_zip_refuses_too_much_in_words(client, workspace, monkeypatch):
+    monkeypatch.setattr("gptme.server.workspace_api.MAX_ZIP_FILES", 1)
+    (workspace / "a.txt").write_text("a")
+    (workspace / "b.txt").write_text("b")
+    status, body = _zip(client)
+    assert status == 413
+    assert "more than 1 files" in body["error"]
+
+
+@pytest.mark.parametrize("query", ["?path=../..", "?path=nope", "?root=etc"])
+def test_zip_outside_or_missing(client, workspace, query):
+    status, _ = _zip(client, query)
+    assert status in (400, 404)

@@ -4,6 +4,7 @@ import type { FileType } from '@/types/workspace';
 import { workspaceNavigateTo$ } from '@/stores/workspaceExplorer';
 
 const mockListWorkspace = jest.fn();
+const mockDownloadFolderZip = jest.fn();
 const mockWorkspaceServer = jest.fn();
 const mockGetClient = jest.fn();
 const mockClient = {
@@ -13,7 +14,7 @@ const mockClient = {
 jest.mock('@/utils/workspaceApi', () => ({
   useWorkspaceApi: (serverId?: string) => {
     mockWorkspaceServer(serverId);
-    return { listWorkspace: mockListWorkspace };
+    return { listWorkspace: mockListWorkspace, downloadFolderZip: mockDownloadFolderZip };
   },
 }));
 
@@ -27,7 +28,11 @@ jest.mock('@/contexts/ApiContext', () => ({
 }));
 
 jest.mock('../workspace/FilePreview', () => ({
-  FilePreview: ({ file }: { file: FileType }) => <div data-testid="file-preview">{file.name}</div>,
+  FilePreview: ({ file }: { file: FileType }) => (
+    <div data-testid="file-preview" data-modified={file.modified}>
+      {file.name}
+    </div>
+  ),
 }));
 
 function deferred<T>() {
@@ -330,5 +335,64 @@ describe('WorkspaceExplorer external navigation', () => {
     });
 
     expect(await screen.findByTestId('file-preview')).toHaveTextContent('.env');
+  });
+});
+
+describe('WorkspaceExplorer follows the folder', () => {
+  beforeEach(() => {
+    mockListWorkspace.mockReset();
+    mockDownloadFolderZip.mockReset();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('shows a file gptme writes while the panel is open', async () => {
+    jest.useFakeTimers();
+    mockListWorkspace.mockResolvedValueOnce([file('a.txt')]);
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    expect(await screen.findByText('a.txt')).toBeInTheDocument();
+
+    mockListWorkspace.mockResolvedValue([file('a.txt'), file('report.pdf')]);
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+    });
+    expect(await screen.findByText('report.pdf')).toBeInTheDocument();
+  });
+
+  it('opens the rewritten file again, and keeps the list when a re-read fails', async () => {
+    jest.useFakeTimers();
+    mockListWorkspace.mockResolvedValueOnce([file('a.txt')]);
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    fireEvent.click(await screen.findByText('a.txt'));
+
+    const rewritten = { ...file('a.txt'), modified: '2026-12-25T02:00:00Z', size: 9 };
+    mockListWorkspace.mockResolvedValueOnce([rewritten]);
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+    });
+    expect(screen.getByTestId('file-preview')).toHaveAttribute(
+      'data-modified',
+      '2026-12-25T02:00:00Z'
+    );
+
+    mockListWorkspace.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+    });
+    expect(screen.getAllByText('a.txt')).toHaveLength(2); // list and preview
+    expect(screen.queryByText('offline')).not.toBeInTheDocument();
+  });
+
+  it('downloads the open folder as a ZIP and says why it could not', async () => {
+    mockListWorkspace.mockResolvedValue([file('a.txt')]);
+    mockDownloadFolderZip.mockRejectedValue(new Error('This folder has more than 5000 files'));
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    await screen.findByText('a.txt');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download all as ZIP' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('more than 5000 files');
+    expect(mockDownloadFolderZip).toHaveBeenCalledWith('conv-1', '', false, 'workspace');
   });
 });
