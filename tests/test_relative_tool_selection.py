@@ -152,6 +152,29 @@ def test_saved_unknown_tool_is_not_silently_dropped(tmp_path, saved):
         init_tools(resumed.chat.tools, interactive=True)
 
 
+@pytest.mark.parametrize("selection", ["+typo_tool", "+./missing.py"])
+def test_invalid_relative_override_preserves_saved_selection(tmp_path, selection):
+    logdir = tmp_path / "logs"
+    ChatConfig(_logdir=logdir, tools=["shell"]).save()
+    before = (logdir / "config.toml").read_bytes()
+
+    with pytest.raises(ValueError, match="typo_tool|missing.py"):
+        _setup(tmp_path, selection, True)
+
+    assert (logdir / "config.toml").read_bytes() == before
+    assert ChatConfig.from_logdir(logdir).tools == ["shell"]
+
+
+def test_relative_save_omits_false_implicit_watch(tmp_path):
+    config = _setup(tmp_path, "+read", True)
+    path = tmp_path / "logs" / "config.toml"
+    assert "implicit_watch" not in path.read_text()
+    assert config.chat
+    config.chat.save()
+    assert "implicit_watch" not in path.read_text()
+    assert ChatConfig.from_logdir(path.parent).tools == ["+read"]
+
+
 def test_historical_concrete_list_stays_frozen(tmp_path):
     ChatConfig(_logdir=tmp_path / "logs", tools=["shell"]).save()
     with _inject_default():

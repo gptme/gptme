@@ -825,7 +825,7 @@ class ChatConfig:
         if self._relative_tool_spec is not None:
             chat = config_dict.setdefault("chat", {})
             chat["tools"] = [self._relative_tool_spec]
-            chat["implicit_watch"] = False
+            chat.pop("implicit_watch", None)
         mcp_dict = config_dict.get("mcp")
         if isinstance(mcp_dict, dict) and mcp_dict_has_secret_values(mcp_dict):
             try:
