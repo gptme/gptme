@@ -618,9 +618,12 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         },
         # The Llama models were shut down on 2026-08-16 except for enterprise
         # contracts: https://console.groq.com/docs/deprecations
+        # Prices are the last public ones; Groq now quotes them on request.
         "llama-3.1-8b-instant": {
             "context": 131_072,
             "max_output": 131_072,
+            "price_input": 0.05,
+            "price_output": 0.08,
             "deprecated": True,
         },
         "llama-3.3-70b-versatile": {

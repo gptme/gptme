@@ -835,4 +835,12 @@ def ask_for_api_key(require_default_model: bool = False):  # pragma: no cover
         )
     )
 
+    if provider == "groq":
+        # The default prompt and tools nearly fill the free plan's minute.
+        console.print(
+            "Groq's free plan allows few tokens per minute. If you hit the limit, "
+            "start gptme with:\n"
+            "  gptme -m groq --system short -t shell,patch,save"
+        )
+
     return provider, api_key

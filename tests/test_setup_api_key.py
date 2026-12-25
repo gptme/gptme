@@ -95,7 +95,7 @@ def test_prompt_unknown_key_shows_both_gemini_formats(capsys) -> None:
     assert "AQ." in output
 
 
-def test_setup_retries_rejected_groq_key_and_saves_the_accepted_one() -> None:
+def test_setup_retries_rejected_groq_key_and_saves_the_accepted_one(capsys) -> None:
     rejected = "gsk_rejected"
     accepted = "gsk_accepted"
     with (
@@ -118,3 +118,5 @@ def test_setup_retries_rejected_groq_key_and_saves_the_accepted_one() -> None:
         for key in (rejected, accepted)
     ]
     save.assert_called_once_with("env.GROQ_API_KEY", accepted, local=True)
+    # A default start nearly fills the free plan's minute, so setup names a smaller one.
+    assert "gptme -m groq --system short -t shell,patch,save" in capsys.readouterr().out

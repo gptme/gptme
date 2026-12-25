@@ -429,6 +429,15 @@ def test_get_model_provider_only_groq():
     assert PROVIDER_DEFAULT_MODELS["groq"] == model.full
 
 
+@pytest.mark.parametrize("name", ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"])
+def test_retired_groq_models_keep_their_prices(name):
+    """Enterprise contracts still use them, and a price of 0 hides their costs."""
+    model = get_model(f"groq/{name}")
+    assert model.deprecated
+    assert model.price_input > 0
+    assert model.price_output > 0
+
+
 @patch("gptme.llm.models.listing._get_configured_providers")
 def test_list_models_available_only(mock_configured, capsys):
     """Test that --available filters to only configured providers."""
