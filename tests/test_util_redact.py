@@ -372,6 +372,7 @@ VENDOR_LITERALS_ALONE = (
     "ASIA" + "ABCDEFGHIJKLMNOP",
     "glpat-" + "abcdefABCDEF123456",
     "AIza" + "SyA1234567890abcdefghijklmnopqrstu",
+    "gsk_" + "a" * 32,
     "ya29." + "a0AfH6SMBx1234567890ab",
     "npm_" + "abcdefghijklmnopqrstuvwxyz0123",
     "dckr_pat_" + "abcdefABCDEF1234",

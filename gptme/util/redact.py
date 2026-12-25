@@ -607,6 +607,7 @@ _OUTPUT_LINE_MARKERS = (
     "asia",
     "glpat-",
     "aiza",
+    "gsk_",
     "ya29.",
     "npm_",
     "dckr_pat_",
