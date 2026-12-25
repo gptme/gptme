@@ -451,24 +451,16 @@ def prompt_tools(
 ) -> Generator[Message, None, None]:
     """Generate the tools overview prompt.
 
-    For reasoning models using native tool-calling (tool_format="tool"), examples are skipped
-    per OpenAI best practices for function calling:
-    https://platform.openai.com/docs/guides/function-calling#best-practices-for-defining-functions
+    For native tool-calling (tool_format="tool"), examples are skipped because
+    providers receive structured JSON tool schemas and text-format examples
+    (e.g. `@shell: {}`) are redundant and bloat every step's input prefix.
 
-    For text-based formats (markdown/xml), examples are kept even for reasoning models,
-    since they serve as documentation in the system prompt rather than few-shot examples.
+    For text-based formats (markdown/xml), examples are kept because they serve
+    as syntax documentation in the system prompt.
     """
-    # Only skip examples for native tool-calling format with reasoning models.
-    # For markdown/xml, examples are part of the system prompt text and still useful
-    # as documentation. The OpenAI guideline specifically targets native function schemas.
-    if examples and model and tool_format == "tool":
-        model_meta = get_model(model)
-        if model_meta.supports_reasoning:
-            logger.debug(
-                "Skipping tool examples for reasoning model %s (native tool-calling format)",
-                model,
-            )
-            examples = False
+    if examples and tool_format == "tool":
+        logger.debug("Skipping tool examples for native tool-calling format")
+        examples = False
 
     # Don't describe tools the model has no way to call: function-only tools
     # (e.g. subagent) are invoked through ipython, so without it their docs and
