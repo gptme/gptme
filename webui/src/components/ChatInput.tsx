@@ -1980,7 +1980,7 @@ export const ChatInput: FC<Props> = ({
                         </Button>
                       )}
                       <SubmitButton
-                        isBusy={conversation?.pendingTool ? 'you' : isBusy}
+                        isBusy={isBusy}
                         isDisabled={isDisabled || isSteering}
                         hasText={!!message.trim() || attachedFiles.length > 0}
                         steers={canSteer && !attachedFiles.length}

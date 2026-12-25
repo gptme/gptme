@@ -1,39 +1,12 @@
 /**
  * A job with the tab closed stops at the first tool that needs an answer. The
- * page says so: the composer stops spinning, and the approval card says it
- * waits and which choice lets the job go on without the user.
+ * approval card says so, and which choice lets the job go on without the user.
  */
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
-import { SubmitButton } from '../ChatInputControls';
 import { InlineToolConfirmation } from '../InlineToolConfirmation';
 import type { ExecutingTool, PendingTool } from '@/stores/conversations';
-
-describe('composer while a tool waits for an answer', () => {
-  it('shows a still Stop, not a spinning one', () => {
-    render(<SubmitButton isBusy="you" isDisabled={false} hasText={false} />);
-
-    const stop = screen.getByRole('button', { name: 'Stop generation' });
-    expect(stop).toBeEnabled();
-    expect(stop.className).not.toMatch(/animate-/);
-    expect(stop.querySelector('.animate-spin')).toBeNull();
-  });
-
-  it('still spins while the model works', () => {
-    render(<SubmitButton isBusy={true} isDisabled={false} hasText={false} />);
-
-    expect(
-      screen.getByRole('button', { name: 'Stop generation' }).querySelector('.animate-spin')
-    ).not.toBeNull();
-  });
-
-  it('queues typed text, as before', () => {
-    render(<SubmitButton isBusy="you" isDisabled={false} hasText={true} />);
-
-    expect(screen.getByRole('button', { name: 'Queue message' })).toBeEnabled();
-  });
-});
 
 describe('approval card', () => {
   const renderCard = (onAcceptSession?: jest.Mock, onConfirm: jest.Mock = jest.fn()) => {
