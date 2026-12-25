@@ -494,9 +494,6 @@ def _warn_if_prompt_was_cut(
     )
 
 
-ALLOWED_FILE_EXTS = ["jpg", "jpeg", "png", "gif", "webp"]
-
-
 def _make_response_format(output_schema):
     """Convert a Pydantic schema to OpenAI response_format.
 
