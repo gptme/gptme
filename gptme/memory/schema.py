@@ -38,6 +38,25 @@ class MemoryFrontmatterError(MemoryParseError):
     """Raised when strict parsing is required but the YAML is invalid."""
 
 
+# Zero-width and bidi characters can reorder or hide part of displayed text:
+# a file name with U+202E reads backwards in a confirmation prompt.
+_DISGUISING = "\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff"
+_UNSAFE_DISPLAY_RE = re.compile(f"[\x00-\x1f\x7f-\x9f{_DISGUISING}]")
+_DISGUISING_RE = re.compile(f"[{_DISGUISING}]")
+
+
+def printable(text: str, *, controls: bool = True) -> str:
+    """Show characters that could disguise displayed text as visible escapes.
+
+    ``controls=False`` leaves C0/C1 controls alone, for callers that strip
+    them first.
+    """
+    pattern = _UNSAFE_DISPLAY_RE if controls else _DISGUISING_RE
+    return pattern.sub(
+        lambda m: m.group().encode("unicode_escape").decode("ascii"), text
+    )
+
+
 def slugify(name: str) -> str:
     """Convert a name to a safe filename slug (``My Fact!`` → ``my-fact``)."""
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower().strip()).strip("-")

@@ -20,7 +20,7 @@ from typing import Literal
 
 import click
 
-from ..memory.schema import STATUSES
+from ..memory.schema import STATUSES, printable
 
 # C0/C1 controls. ``keep_newlines`` still drops ESC/CSI/CR (CR overwrites the
 # current terminal line) but preserves \t and \n so markdown stays readable.
@@ -29,9 +29,14 @@ _UNSAFE_CONTROLS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def _clean(value: str, *, keep_newlines: bool = False) -> str:
-    """Strip terminal controls from untrusted memory text."""
-    pattern = _UNSAFE_CONTROLS_RE if keep_newlines else _ALL_CONTROLS_RE
-    return pattern.sub("", value)
+    """Strip terminal controls from untrusted memory text.
+
+    A single-line value (a name, a description, a path) also shows bidi and
+    zero-width characters as escapes, so a prompt names what the user reads.
+    """
+    if keep_newlines:
+        return _UNSAFE_CONTROLS_RE.sub("", value)
+    return printable(_ALL_CONTROLS_RE.sub("", value), controls=False)
 
 
 def _as_str_list(value: object) -> list[str]:
