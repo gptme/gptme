@@ -1776,7 +1776,7 @@ export const ChatInput: FC<Props> = ({
                       size="sm"
                       className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
                       onClick={() => fileInputRef.current?.click()}
-                      title="Attach files"
+                      title="Attach files (PDF, Word, Excel and PowerPoint are read as text)"
                       disabled={isDisabled}
                     >
                       <Paperclip className="mr-0.5 h-2.5 w-2.5" />
@@ -1883,7 +1883,7 @@ export const ChatInput: FC<Props> = ({
                         className="h-5 rounded-sm px-1.5 text-[10px] text-muted-foreground transition-all hover:bg-accent hover:text-muted-foreground hover:opacity-100"
                         disabled={isDisabled}
                         onClick={() => fileInputRef.current?.click()}
-                        title="Attach files"
+                        title="Attach files (PDF, Word, Excel and PowerPoint are read as text)"
                         aria-label="Attach files"
                       >
                         <Paperclip className="mr-0.5 h-2.5 w-2.5" />
