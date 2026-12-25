@@ -221,6 +221,8 @@ class TurnChanges:
     not_kept: list[Path] = field(default_factory=list)
     # Changed by somebody else since gptme's last write in this turn.
     changed_since: list[Path] = field(default_factory=list)
+    # Could not be written back (a hard link, a folder others can write to).
+    failed: list[Path] = field(default_factory=list)
 
     @property
     def paths(self) -> list[Path]:
@@ -253,6 +255,8 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
     paths are in ``changed_since`` of the result. What the take-back replaces
     is kept in a turn of its own (``<turn>-back``), so it can be taken back too.
     """
+    from .file_write import write_bytes_preserving_original
+
     turn_dir = Path(logdir) / HISTORY_DIR / turn
     manifest = _load(turn_dir)
     back_dir = turn_dir.with_name(f"{turn}-back-{time.time_ns()}")
@@ -275,7 +279,13 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
             undo["blob"] = hashlib.sha256(key.encode()).hexdigest()[:24]
             shutil.copyfile(path, back_dir / undo["blob"])
         if entry["existed"]:
-            shutil.copyfile(turn_dir / entry["blob"], path)
+            data = (turn_dir / entry["blob"]).read_bytes()
+            try:
+                write_bytes_preserving_original(path, data)
+            except (OSError, ValueError) as exc:
+                logger.warning(f"Could not take back {path}: {exc}")
+                done.failed.append(path)
+                continue
             done.changed.append(path)
         else:
             path.unlink(missing_ok=True)

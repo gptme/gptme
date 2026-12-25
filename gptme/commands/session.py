@@ -260,6 +260,8 @@ def _offer_take_back(logdir: Path, turn: str) -> None:
         return
     done = file_history.take_back(logdir, turn)
     print(f"Took back {len(done.changed) + len(done.created)} file(s).")
+    for path in done.failed:
+        print(f"  could not write back {path}; it was left as it is")
     if done.changed_since:
         names = ", ".join(str(p) for p in done.changed_since)
         if prompt_alert(f"Changed since: {names}. Overwrite? [y/N]") in ("y", "yes"):

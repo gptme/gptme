@@ -120,7 +120,11 @@ def write_text_preserving_original(
 
 
 def _write_text_preserving_original(path: Path, content: str, *, newline: str) -> None:
-    """Stage UTF-8 text beside its resolved destination, then replace on success.
+    write_bytes_preserving_original(path, _encode(content, newline))
+
+
+def write_bytes_preserving_original(path: Path, data: bytes) -> None:
+    """Stage ``data`` beside its resolved destination, then replace on success.
 
     Symlinks retain their target semantics. Hard-linked destinations are refused:
     replacing just one name would silently split aliases. This is not an fsync or
@@ -144,7 +148,7 @@ def _write_text_preserving_original(path: Path, content: str, *, newline: str) -
         # metadata from listxattr(). Replacing the inode could silently drop
         # either, so rewrite the existing inode, which keeps all of it.
         if os.name == "nt" or sys.platform == "darwin":
-            _rewrite_in_place(path, info, _encode(content, newline))
+            _rewrite_in_place(path, info, data)
             return
         if info.st_nlink > 1:
             raise ValueError(f"Cannot safely replace hard-linked file `{path}`")
@@ -182,12 +186,12 @@ def _write_text_preserving_original(path: Path, content: str, *, newline: str) -
                     raise ValueError(
                         f"Cannot safely preserve ownership metadata for `{path}`"
                     )
-            stream = os.fdopen(fd, "w", encoding="utf-8", newline=newline)
+            stream = os.fdopen(fd, "wb")
         except BaseException:
             os.close(fd)
             raise
         with stream:
-            stream.write(content)
+            stream.write(data)
         if info is not None:
             os.chmod(temporary, stat.S_IMODE(info.st_mode))
         os.replace(temporary, path)

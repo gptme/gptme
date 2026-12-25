@@ -1,6 +1,7 @@
 """Keeping and taking back what gptme's own file tools changed in a turn."""
 
 import os
+import sys
 import time
 
 import pytest
@@ -219,3 +220,23 @@ def test_turns_of_tail_cuts_only_the_turn_it_enters():
     assert file_history.turns_of_tail(msgs, 2) == ([t2], None)
     assert file_history.turns_of_tail(msgs, 1) == ([], (t2, 2))
     assert file_history.turns_of_tail(msgs, 3) == ([t2], (t1, 4))
+
+
+def test_take_back_restores_the_exact_bytes(manager, tmp_path):
+    f = tmp_path / "latin1.txt"
+    original = "Grüße\r\nzweite\r\n".encode("latin-1")
+    f.write_bytes(original)
+    write(f, "replaced\n")
+    file_history.take_back(manager.logdir, file_history.turn_id(manager))
+    assert f.read_bytes() == original
+
+
+def test_a_file_that_cannot_be_written_back_is_reported(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    os.link(f, tmp_path / "alias.txt")  # hard links are refused on Linux
+    done = file_history.take_back(manager.logdir, file_history.turn_id(manager))
+    if os.name == "posix" and sys.platform != "darwin":
+        assert done.failed == [f.resolve()]
+        assert f.read_text() == "after\n"
