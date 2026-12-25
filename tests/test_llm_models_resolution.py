@@ -126,7 +126,7 @@ class TestGetSummaryModel:
             ("openai", "luna"),
             ("anthropic", "haiku"),
             ("gemini", "flash"),
-            ("deepseek", "deepseek-v4-flash"),
+            ("deepseek", "deepseek-flash"),
             ("xai", "grok-4.3"),
         ],
     )

@@ -1001,6 +1001,18 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_strict_tools": True,
             "preferred_edit_format": "diff",
         },
+        "kimi-k3.1-pro-highspeed": {
+            "context": 1_048_576,
+            "max_output": 1_048_576,
+            "price_input": 4.00,
+            "price_output": 20.00,
+            "price_cache_read": 0.20,
+            "supports_reasoning": True,
+            "supports_vision": True,
+            "supports_parallel_tool_calls": True,
+            "supports_strict_tools": True,
+            "preferred_edit_format": "diff",
+        },
         "kimi-k3": {
             "context": 1_048_576,
             "max_output": 1_048_576,
@@ -1015,6 +1027,26 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         # The K2 models are closed to accounts registered since 2026-11-01, and
         # retired at the end of December 2026:
         # https://platform.kimi.ai/docs/models
+        "kimi-k2.7-code": {
+            "context": 262_144,
+            "max_output": 262_144,
+            "price_input": 0.95,
+            "price_output": 4.00,
+            "price_cache_read": 0.19,
+            "supports_vision": True,
+            "preferred_edit_format": "diff",
+            "deprecated": True,
+        },
+        "kimi-k2.7-code-highspeed": {
+            "context": 262_144,
+            "max_output": 262_144,
+            "price_input": 1.90,
+            "price_output": 8.00,
+            "price_cache_read": 0.38,
+            "supports_vision": True,
+            "preferred_edit_format": "diff",
+            "deprecated": True,
+        },
         "kimi-k2.6": {
             "context": 262_144,
             "max_output": 262_144,

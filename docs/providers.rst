@@ -44,8 +44,8 @@ To select a provider and model, run ``gptme`` with the ``-m``/``--model`` flag s
     gptme "hello" -m anthropic  # will use provider default
     gptme "hello" -m openrouter/x-ai/grok-4
     gptme "hello" -m openrouter/deepseek/deepseek-v4-flash@together  # pin to Together subprovider
-    gptme "hello" -m deepseek/deepseek-v4-flash
-    gptme "hello" -m xai/grok-4
+    gptme "hello" -m deepseek/deepseek-flash
+    gptme "hello" -m xai/grok-4.6
     gptme "hello" -m grok-subscription/grok-4.6  # uses your SuperGrok subscription
     gptme "hello" -m gemini  # uses the current recommended Gemini model
     gptme "hello" -m groq/openai/gpt-oss-120b
@@ -202,7 +202,7 @@ to each provider's parameter:
    * - OpenRouter
      - ``reasoning.effort`` (replaces the default ``reasoning.max_tokens`` budget)
      - ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``
-   * - Moonshot Kimi K3
+   * - Moonshot Kimi K3 and K3.1 Pro
      - ``reasoning_effort``
      - ``low``, ``high``, ``max``
    * - OpenAI Subscription (Codex)

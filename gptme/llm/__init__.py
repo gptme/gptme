@@ -125,7 +125,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "groq": "groq/openai/gpt-oss-120b",
     "xai": "xai/grok-4.3",
     "grok-subscription": "grok-subscription/grok-4.6",
-    "deepseek": "deepseek/deepseek-v4-flash",
+    "deepseek": "deepseek/deepseek-flash",
     "moonshot": "moonshot/kimi-k3.1-pro",
 }
 

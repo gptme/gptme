@@ -160,7 +160,7 @@ Use DeepSeek's official API with ``deepseek/<model>``:
 .. code-block:: sh
 
     export DEEPSEEK_API_KEY="your-api-key"   # or: gptme '/account setup deepseek'
-    gptme "hello" -m deepseek/deepseek-v4-flash
+    gptme "hello" -m deepseek/deepseek-flash
 
 DeepSeek models are also available through :ref:`openrouter`, where hosts differ
 in reliability and data policy; see :ref:`openrouter-hosts`.

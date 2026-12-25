@@ -273,7 +273,7 @@ def test_get_model_openrouter_subprovider_suffix_not_in_static():
         ("gemini", "gemini-4-hydrogen"),
         ("openrouter", "deepseek/deepseek-v4.1-flash"),
         ("xai", "grok-4.6"),
-        ("deepseek", "deepseek-v4-flash"),
+        ("deepseek", "deepseek-flash"),
         ("groq", "openai/gpt-oss-120b"),
         ("moonshot", "kimi-k3.1-pro"),
         ("openai-subscription", "gpt-6-astra"),
@@ -418,7 +418,7 @@ def test_get_model_provider_only_deepseek():
     """Test that 'gptme -m deepseek' resolves to deepseek-v4-flash."""
     model = get_model("deepseek")
     assert model.provider == "deepseek"
-    assert model.model == "deepseek-v4-flash"
+    assert model.model == "deepseek-flash"
 
 
 def test_get_model_provider_only_groq():
@@ -535,6 +535,12 @@ def test_kimi_k3_metadata():
     assert model.supports_strict_tools is True
     assert model.price_input == 3.0
     assert model.price_output == 15.0
+
+
+def test_kimi_k2_7_code_does_not_borrow_from_k3():
+    """Older accounts can still use it; K3's 1M context would overfill it."""
+    model = get_model("moonshot/kimi-k2.7-code")
+    assert model.context == 262_144
 
 
 def test_moonshot_kimi_k2_is_text_only():
