@@ -3205,7 +3205,7 @@ def test_windows_reader_recovers_when_one_pipe_eof(monkeypatch, closed_fd):
     assert rc == 3
     assert stdout == ""
     assert "shell exited" in stderr
-    restart.assert_called_once_with()
+    restart.assert_called_once_with(preserve_jobs=False)
 
 
 @pytest.mark.slow
@@ -3382,8 +3382,8 @@ def test_run_tail_flush_uses_pre_restart_decoders(monkeypatch):
     shell = ShellSession()
     real_restart = shell.restart
 
-    def restart_with_unreused_fds() -> None:
-        real_restart()
+    def restart_with_unreused_fds(*, preserve_jobs: bool = False) -> None:
+        real_restart(preserve_jobs=preserve_jobs)
         # Simulate the OS handing out fresh descriptor numbers after the
         # restart, so the old stdout/stderr fd keys no longer exist.
         shell._output_decoders = {
