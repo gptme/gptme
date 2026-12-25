@@ -34,6 +34,12 @@ FLOWS = {
 REAL_FLOWS = {name: getattr(mod, func) for name, (mod, func) in FLOWS.items()}
 
 
+def _replace_post(monkeypatch, mod, post) -> None:
+    """Replace ``requests.post`` for *mod* only, not for every thread's requests."""
+    scoped = SimpleNamespace(**{**vars(requests), "post": post})
+    monkeypatch.setattr(mod, "requests", scoped)
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -89,7 +95,7 @@ def flow(request, client, monkeypatch, tmp_path):  # noqa: F811
             status_code=200, json=lambda: body, raise_for_status=lambda: None
         )
 
-    monkeypatch.setattr(mod.requests, "post", post)
+    _replace_post(monkeypatch, mod, post)
 
     def start() -> str:
         resp = client.post(URL, json={"provider": provider}, headers=auth_headers())
@@ -283,9 +289,9 @@ def test_terminal_sign_in_without_cancel_is_unchanged(provider, monkeypatch):
     if provider != "openrouter":
         monkeypatch.setattr(mod, "_save_tokens", lambda auth: stored.append("tokens"))
     body = {"access_token": "a", "refresh_token": "r", "key": "sk-or-v1-x"}
-    monkeypatch.setattr(
-        mod.requests,
-        "post",
+    _replace_post(
+        monkeypatch,
+        mod,
         lambda *a, **kw: SimpleNamespace(
             status_code=200, json=lambda: body, raise_for_status=lambda: None
         ),
