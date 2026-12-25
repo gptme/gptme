@@ -1491,13 +1491,17 @@ export function parser_write(p, chunk) {
         continue;
       /* Newline */
       case '\n':
-        // Only a `$` equation ends with its line; `\(` and `$$` blocks keep newlines as text.
-        if (p.token === EQUATION_BLOCK || (p.token === EQUATION_INLINE && p.dollar_len !== p.len))
+        // A `$` equation ends with its line; `\(` and `$$` blocks keep single newlines as
+        // text and end at a blank line, as TeX math does.
+        if (
+          (p.token === EQUATION_BLOCK || (p.token === EQUATION_INLINE && p.dollar_len !== p.len)) &&
+          char !== '\n'
+        )
           break;
 
         add_text(p);
-        // An unclosed `$HOME` must not take the lines after it along.
-        if (p.token === EQUATION_INLINE && p.dollar_len === p.len) end_token(p);
+        // An unclosed `$HOME` or `$$` must not take the paragraphs after it along.
+        if (p.token === EQUATION_INLINE || p.token === EQUATION_BLOCK) end_token(p);
         p.token = LINE_BREAK;
         p.blockquote_idx = 0;
         p.pending = char;
@@ -1756,7 +1760,7 @@ export function parser_write(p, chunk) {
         p.token === EQUATION_BLOCK ||
         p.token === EQUATION_INLINE
       )
-        break;
+        continue; // `break` would end the whole chunk loop
 
       p.token = MAYBE_URL;
       continue;

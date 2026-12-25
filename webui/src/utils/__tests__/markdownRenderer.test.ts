@@ -843,6 +843,20 @@ describe('characters that are not markdown stay in the text', () => {
       expect(parse('__a _b__ c', streaming).textContent).toBe('a b_ c');
     });
 
+    it(`text after " h" inside a $ equation or strikethrough is kept (${how})`, () => {
+      expect(parse('echo $HOME has it ok', streaming).textContent).toBe('echo $HOME has it ok');
+      expect(parse('~~strike has it ok~~', streaming).textContent).toBe('strike has it ok');
+    });
+
+    it(`an unclosed $$ or \\( ends at a blank line (${how})`, () => {
+      for (const open of ['$$', '\\(']) {
+        const div = parse(`echo ${open} is not math\n\n# Next\n\nthen **bold**`, streaming);
+        expect(div.textContent).toBe(`echo ${open} is not math` + 'Next' + 'then bold');
+        expect(div.querySelector('h1')).toHaveTextContent('Next');
+        expect(div.querySelector('strong')).toHaveTextContent('bold');
+      }
+    });
+
     it(`a * after a space cannot close an emphasis (${how})`, () => {
       expect(parse('match *.py and *.js files', streaming).textContent).toBe(
         'match *.py and *.js files'
