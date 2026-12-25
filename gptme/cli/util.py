@@ -1515,6 +1515,21 @@ def tools_list(available: bool, langtags: bool, compact: bool, as_json: bool):
     )
 
 
+@tools.command("setup")
+@click.argument("tool", type=click.Choice(["browser"]))
+@click.option("--dry-run", is_flag=True, help="Print the commands without running them")
+def tools_setup(tool: str, dry_run: bool):
+    """Install what a tool needs, then check that it works.
+
+    For the browser: the browser extra, the browser itself, and on Linux the
+    system libraries it needs (asks for sudo if they are missing).
+    """
+    from ..util.install import setup_browser
+
+    if not setup_browser(dry_run=dry_run):
+        sys.exit(1)
+
+
 @tools.command("info")
 @click.argument("tool_name")
 @click.option("-v", "--verbose", is_flag=True, help="Show full output (not truncated)")

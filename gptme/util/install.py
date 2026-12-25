@@ -1,8 +1,10 @@
 """Utilities for detecting installation environment and generating install commands."""
 
+import ctypes.util
 import importlib.util
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -197,3 +199,71 @@ def get_browser_setup_commands(browser: str = "chromium-headless-shell") -> str:
             f"{browser}\n{extra}  # start gptme like this from now on"
         )
     return f"{extra}\n{get_browser_install_command(browser)}"
+
+
+_BROWSER_CHECK = (
+    "from playwright.sync_api import sync_playwright\n"
+    "with sync_playwright() as p:\n"
+    "    p.chromium.launch().close()\n"
+)
+
+
+def _run(command: str, dry_run: bool) -> bool:
+    print(f"$ {command}", flush=True)
+    return dry_run or subprocess.run(command, shell=True, check=False).returncode == 0
+
+
+def _browser_starts() -> subprocess.CompletedProcess[str]:
+    command = [sys.executable, "-c", _BROWSER_CHECK]
+    try:
+        return subprocess.run(
+            command, capture_output=True, text=True, timeout=120, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(command, 1, "", "no start in 120 s")
+
+
+def setup_browser(dry_run: bool = False) -> bool:
+    """Make the full browser tool work: the extra, the browser, the system libraries.
+
+    Each step runs only when it is needed, and the browser is started at the end
+    to show that it works. Returns whether it does.
+    """
+    browser = "chromium-headless-shell"
+    if detect_install_environment() == "uvx" and _runs_from_uv_cache():
+        print("gptme runs from uvx, so there is nothing to install into. Instead:")
+        print(get_browser_setup_commands(browser))
+        return False
+    if importlib.util.find_spec("playwright") is None and not _run(
+        get_extras_install_command("browser"), dry_run
+    ):
+        return False
+    sudo = "" if os.name == "nt" or os.geteuid() == 0 else "sudo "
+    if (
+        sys.platform.startswith("linux")
+        and ctypes.util.find_library("atomic") is None
+        and shutil.which("apt-get")
+        # Playwright's own driver needs it; slim images such as Debian's lack it.
+        and not _run(
+            f"{sudo}apt-get update -qq && {sudo}apt-get install -y libatomic1", dry_run
+        )
+    ):
+        return False
+    if not _run(get_browser_install_command(browser), dry_run):
+        return False
+    if dry_run:
+        return True
+    check = _browser_starts()
+    if check.returncode != 0 and sys.platform.startswith("linux"):
+        # Most often the system libraries the browser needs are missing.
+        deps = _shell_join(
+            [sys.executable, "-m", "playwright", "install-deps", browser]
+        )
+        if _run(sudo + deps, dry_run):
+            check = _browser_starts()
+    if check.returncode != 0:
+        lines = (check.stderr or check.stdout).strip().splitlines()
+        print("The browser does not start:", *lines[-5:], sep="\n  ")
+        return False
+    print("The browser works: gptme can now click, fill in forms and take screenshots.")
+    return True
