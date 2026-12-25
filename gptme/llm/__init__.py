@@ -613,7 +613,7 @@ def _reply_after_hooks(
     except Exception as exc:
         mark_llm_reply_origin(exc)
         raise
-    if (cut := cut_invented_result(response)) is not None:
+    if (cut := cut_invented_result(response, generation_msgs)) is not None:
         response = cut
         metadata = cast(
             MessageMetadata, {**(metadata or {}), "invented_result_removed": True}
@@ -1194,6 +1194,14 @@ def _reply_stream(
             assert len(char) == 1
             output += char
 
+            # The model may start writing a tool result itself: stop there
+            # (gptme/gptme#6520).
+            if char == "\n" and (cut := cut_while_streaming(output)) is not None:
+                output, invented = cut, True
+                line_buffer.clear()
+                _drain_toolbreak_stream(stream)
+                break
+
             # Fire token callback (used by ACP path for incremental streaming).
             # We buffer each line and only flush to on_token once we confirm the
             # line is not a thinking-tag delimiter.  This prevents the opening
@@ -1238,16 +1246,6 @@ def _reply_stream(
                     normal_display_buffer.clear()
                 sys.stdout.flush()
 
-            # The model may start writing a tool result itself: stop there
-            # (gptme/gptme#6520).
-            if char in "`g" and (cut := cut_while_streaming(output)) is not None:
-                output, invented = cut, True
-                # The backtick that completed the match is not shown.
-                normal_display_buffer.clear()
-                line_buffer.clear()
-                _drain_toolbreak_stream(stream)
-                break
-
             # Trigger tool detection at cheap format-specific breakpoints.
             # Markdown tools need line completion; XML/tool formats can finish
             # before a trailing newline, so waiting only for "\n" can leak
@@ -1285,7 +1283,7 @@ def _reply_stream(
         if emit_active and line_buffer and not are_thinking:
             _emit_chunk("".join(line_buffer))
             line_buffer.clear()
-        if not invented and (cut := cut_invented_result(output)) is not None:
+        if not invented and (cut := cut_invented_result(output, messages)) is not None:
             output, invented = cut, True
         if invented:
             if display_enabled:

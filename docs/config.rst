@@ -630,7 +630,7 @@ Besides the configuration files, gptme supports several environment variables to
 - ``GPTME_AUTO_INCLUDE_PATHS`` - Restore legacy implicit local-path inclusion in prompts (default: false). Otherwise use explicit ``@path`` attachments; see :ref:`prompt-attachments`.
 - ``GPTME_DISABLE_PATH_INCLUDE`` - Disable all text-discovered local paths and URLs, including explicit ``@path`` attachments (default: false). Overrides ``GPTME_AUTO_INCLUDE_PATHS``; configured prompt files and existing message attachments remain independent.
 - ``GPTME_FRESH`` - Enable fresh context mode (default: false)
-- ``GPTME_CHECK_CLAIMS`` - When a final answer says tests pass, or names a file it saved, and the tool results do not back it, the model gets one correction step. Set to ``0`` to turn this off. A tool result that the model writes itself is always removed.
+- ``GPTME_CHECK_CLAIMS`` - When a final answer says tests pass, names a file it saved or shows an output, and the tool results do not back it, the model gets one correction step. Set to ``0`` to turn this off. A tool result that the model writes itself is always removed.
 - ``GPTME_BREAK_ON_TOOLUSE`` - Interrupt generation when tool use occurs in stream. Default is model-dependent: ``false`` for capable models that support parallel tool calls (e.g. claude-sonnet-4-6, gpt-4o), ``true`` for others. Set to ``0`` to force parallel tool calls, ``1`` to force single tool call per response.
 - ``GPTME_PATCH_RECOVERY`` - Return file content in error for non-matching patches (default: false)
 - ``GPTME_SUGGEST_LLM`` - Enable LLM-powered prompt completion (default: false)

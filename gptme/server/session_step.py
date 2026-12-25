@@ -2507,13 +2507,11 @@ def step(
                     output += token
                     sse_token_batch.append(token)
 
-                    # Flush batch: on newline (tool detection needs it) or at batch cap
-                    if token == "\n" or len(sse_token_batch) >= _SSE_BATCH_SIZE:
-                        _flush_sse_batch()
-
                     # The model may start writing a tool result itself: stop
                     # there (gptme/gptme#6520).
-                    if token in "`g" and (cut := cut_while_streaming(output)):
+                    if token == "\n" and (
+                        cut := cut_while_streaming(output, tool_format)
+                    ):
                         output, invented = cut, True
                         tooluses = list(
                             ToolUse.iter_from_content(
@@ -2522,6 +2520,10 @@ def step(
                         )
                         sse_token_batch.clear()
                         break
+
+                    # Flush batch: on newline (tool detection needs it) or at batch cap
+                    if token == "\n" or len(sse_token_batch) >= _SSE_BATCH_SIZE:
+                        _flush_sse_batch()
 
                     # Check for complete tool uses on \n.
                     # For native "tool" format, multiple calls arrive as separate
@@ -2549,7 +2551,9 @@ def step(
             # Flush any remaining buffered tokens before completion
             _flush_sse_batch()
 
-            if not invented and (cut := cut_invented_result(output)) is not None:
+            if not invented and (
+                cut := cut_invented_result(output, generation_msgs, tool_format)
+            ):
                 output, invented = cut, True
                 tooluses = list(
                     ToolUse.iter_from_content(output, tool_format_override=tool_format)

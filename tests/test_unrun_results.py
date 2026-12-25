@@ -11,6 +11,7 @@ from gptme.util.unrun_results import (
     cut_invented_result,
 )
 
+CALL = "```shell\npython a.py\n```"
 RESULT = "Ran command: `python test_a.py`\n\n```stdout\nOK\n```"
 
 
@@ -37,6 +38,13 @@ def _tools():
         ),
         (f"Saved to test_a.py{RESULT}", "Saved to test_a.py"),
         ("Ran command:\n```bash\npython a.py\n```\n\n```stdout\n1\n```", ""),
+        # The framings in the traces of gptme/gptme#6520 and #6490.
+        (f"{CALL}Saved to a.py\n\n{RESULT}", CALL),
+        (f'{CALL}\nCaused: exit code 0\n\n```json\n{{"a": 1}}\n```', CALL),
+        (f"{CALL}\n\n```stdout\n1\n```\nDone.", CALL),
+        (f'{CALL}\n\n```json\n{{"a": 1}}\n```', CALL),
+        (f"I look.{CALL}\nP\n{RESULT}", f"I look.{CALL}\nP"),
+        (f"{CALL}\nThe output is:\n```\n1\n```", CALL),
     ],
 )
 def test_invented_result_is_cut(reply, kept):
@@ -53,10 +61,45 @@ def test_invented_result_is_cut(reply, kept):
         f"```save notes.md\n# Notes\n\n{RESULT}\n```",
         "> Ran command: `ls`\n\n```stdout\nx\n```",
         "Ran command: `ls` returned nothing, as expected.",
+        f"{CALL}\nThis should print:\n```\n1\n```",
+        f"{CALL}\n\nThe config it reads:\n```json\n{{}}\n```",
+        f"{CALL}\n\n{CALL}",
+        f"````text\n{CALL}\n\n```stdout\n1\n```\n````",
+        f"<thinking>\n{CALL}\n\n```stdout\n1\n```\n</thinking>\nDone.",
     ],
 )
 def test_quoted_results_stay(reply):
     assert cut_invented_result(reply) is None
+
+
+def test_an_example_beside_native_calls_stays():
+    reply = f"Usage:\n{CALL}\nOutput:\n```json\n{{}}\n```"
+    assert cut_invented_result(reply) is not None
+    assert cut_invented_result(reply, tool_format="tool") is None
+
+
+def test_a_faithful_copy_of_a_result_stays():
+    real = [ran("cat a", "Clay\nGlass -> West")]
+    copy = "Ran command: `cat a`\n\n```stdout\nClay\nGlass -> {}\n```\n\nDone."
+    assert cut_invented_result(copy.format("West"), real) is None
+    assert cut_invented_result(copy.format("Staff help"), real) == REMOVED_MARKER
+
+
+@pytest.mark.parametrize(
+    ("shown", "corrected"),
+    [
+        ("The SRT output is:\n\n```\n1\n00:00:00,000 --> 00:00:00,600\n```", True),
+        ("It prints:\n```\nUnknown option: --srt\n```", False),
+        ("The output should be:\n```\n00:00:00,000 --> 00:00:00,600\n```", False),
+        ("To use it:\n```\npython captions.py --srt --trim\n```", False),
+        ("The output format:\n```python\nprint(1)\n```", False),
+    ],
+)
+def test_an_output_shown_to_the_user_must_exist(shown, corrected):
+    history = [ran("python captions.py --srt", "Unknown option: --srt", code=1)]
+    assert (correction_after_step(chat(shown, *history)) is not None) is corrected
+    # Without any tool result it is an explanation.
+    assert correction_after_step(chat(shown)) is None
 
 
 def chat(reply, *history, **metadata):

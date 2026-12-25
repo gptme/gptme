@@ -2,12 +2,13 @@
 
 Two checks, both against what the tools really returned:
 
-- A reply that contains gptme's own tool-result text ("Ran command: …" and the
-  output block) was written by the model, not by a tool. It is cut there, so it
-  never shows as a result (:func:`cut_invented_result`, gptme/gptme#6520).
-- A final answer that says tests pass or names a file it saved, when the tool
-  results say otherwise, gets one correction round
-  (:func:`correction_after_step`, gptme/gptme#6541).
+- A reply that goes on after a tool call with "the output", or that holds gptme's
+  own result text ("Ran command: …" and the output block) with lines no tool
+  returned, was written by the model. It is cut there, so it never shows as a
+  result (:func:`cut_invented_result`, gptme/gptme#6520).
+- A final answer that says tests pass, names a file it saved or shows an output,
+  when the tool results say otherwise, gets one correction round
+  (:func:`correction_after_step`, gptme/gptme#6541, gptme/gptme#6490).
 
 ``GPTME_CHECK_CLAIMS=0`` turns the second check off.
 """
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from ..codeblock import _line_fence_states
 
@@ -35,7 +36,27 @@ _FRAMING = re.compile(
     r"|Executed code block\.[ \t]*\n\s*`"
     r"|Patch successfully applied to `[^`\n]+`\nNote: The patch was big"
 )
-_MARKERS = ("Ran ", "Executed code block.", "Patch successfully applied to `")
+# gptme's result text glued to the fence that closes the call.
+_GLUED = re.compile(
+    r"^`{3,}(?=Ran (?:allowlisted )?command: ?`|Saved to |Appended to "
+    r"|Patch successfully applied to |Error during execution: |Executed code block\.)",
+    re.MULTILINE,
+)
+# Fences that only tool results use, and those that hold an output if the line
+# before says so.
+_RESULT_LANGS = ("stdout", "stderr")
+_PLAIN_LANGS = ("", "json", "text", "txt", "console", "output")
+_ANNOUNCED = re.compile(
+    r"\b(?:exit code|return code|outputs?|results?|prints?|printed|shows?|"
+    r"returns?|returned|produces?|produced)\b",
+    re.IGNORECASE,
+)
+# An output that is only expected or illustrated.
+_SUPPOSED = re.compile(
+    r"\b(?:expect\w*|should|would|will|could|may|might|if|when|once|like|"
+    r"e\.g|for example|example|sample|format|template|before|planned)\b",
+    re.IGNORECASE,
+)
 # Reasoning and XML tool calls, where the fence parser sees plain text.
 _UNPARSED_BLOCKS = (
     ("<think>", "</think>"),
@@ -45,62 +66,154 @@ _UNPARSED_BLOCKS = (
 )
 
 
-def may_start_invented_result(text: str) -> bool:
-    """Cheap pre-check for streaming callers, before parsing fences."""
-    return any(marker in text for marker in _MARKERS)
+def _in_unparsed_block(text: str, at: int) -> bool:
+    before = text[:at]
+    return any(before.count(o) > before.count(c) for o, c in _UNPARSED_BLOCKS)
 
 
-def invented_result_start(text: str) -> int | None:
-    """Where the model starts writing a tool result itself, or None.
-
-    Text inside code blocks and tool calls is left alone: a saved file or a
-    quoted log may well contain these words.
-    """
-    if not may_start_invented_result(text):
-        return None
-    matches = list(_FRAMING.finditer(text))
-    if not matches:
-        return None
+def _blocks(text: str) -> list[tuple[str, int, int | None]]:
+    """Top-level code blocks: language, first line and closing line."""
+    found: list[tuple[str, int, int | None]] = []
+    lines = text.split("\n")
     states = _line_fence_states(text)
-    for match in matches:
-        start = match.start()
-        row = text.count("\n", 0, start)
-        line_start = text.rfind("\n", 0, start) + 1
-        prefix = text[line_start:start]
-        before = text[:start]
-        if any(before.count(o) > before.count(c) for o, c in _UNPARSED_BLOCKS):
+    lang = ""
+    start = None
+    for row, (depth, is_delimiter, _) in enumerate(states):
+        if not is_delimiter:
             continue
-        depth, is_delimiter, _ = states[row]
-        if is_delimiter and re.fullmatch(r"`{3,}", prefix):
-            # gptme's framing glued onto a closing fence.
-            return start
-        # `Ran command: …` in inline code, a quote or a list is a mention.
-        if prefix and (prefix[-1] in " \t`\"'([*_-" or prefix.startswith(">")):
+        if depth == 0:
+            start = row
+            lang = (lines[row].strip().lstrip("`").split() or [""])[0].lower()
+        elif start is not None and (row + 1 == len(states) or states[row + 1][0] == 0):
+            found.append((lang, start, row))
+            start = None
+    if start is not None:
+        found.append((lang, start, None))
+    return found
+
+
+def _announced(line: str) -> bool:
+    """Whether ``line`` introduces the block after it as a real output."""
+    return bool(_ANNOUNCED.search(line)) and not _SUPPOSED.search(line)
+
+
+def _result_after_call(text: str, tool_format: str | None = None) -> int | None:
+    """Where a markdown reply goes on after a tool call with its "output".
+
+    The call only runs once the reply has ended, so nothing there can be real.
+    """
+    from ..tools import get_tool_for_langtag
+    from ..tools.base import get_tool_format
+
+    if "```" not in text or (tool_format or get_tool_format()) != "markdown":
+        return None
+    if (glued := _GLUED.search(text)) and not _in_unparsed_block(text, glued.start()):
+        return glued.end()
+    # A fence glued to the text before it still opens a call. The length stays the same.
+    text = re.sub(r"[^\s`](?=```[a-z]+\n)", "\n", text)
+    lines = text.split("\n")
+    call_end: int | None = None
+    for lang, first, last in _blocks(text):
+        if lang and get_tool_for_langtag(lang):
+            call_end = last
             continue
-        if depth == 0 and not is_delimiter:
-            return start
+        if call_end is None:
+            continue
+        between = [r for r in range(call_end + 1, first) if lines[r].strip()]
+        said = lines[between[-1]] if between else ""
+        framed = said.startswith(("Ran ", "Executed ")) or _announced(said)
+        # An untagged fence with nothing before it may just be a stray closer.
+        if lang in _RESULT_LANGS or (
+            lang in _PLAIN_LANGS
+            and ((len(between) == 1 and framed) or (lang and not between))
+        ):
+            row = between[-1] if framed else first
+            at = sum(len(line) + 1 for line in lines[:row])
+            if not _in_unparsed_block(text, at):
+                return at
     return None
 
 
-def cut_invented_result(text: str) -> str | None:
+def _squeeze(line: str) -> str:
+    return re.sub(r"\s+", " ", line).strip(" `")
+
+
+def _is_copy(result: str, messages: Sequence[Message]) -> bool:
+    """Whether the output shown in ``result`` is what a tool really returned."""
+    body: list[str] = []
+    lines = result.split("\n")
+    if blocks := [b for b in _blocks(result) if b[0] != "bash"]:
+        _, first, last = blocks[0]
+        body = lines[first + 1 : last]
+    else:
+        body = [line for line in lines[1:] if line.startswith("`")][:1]
+    real = {
+        _squeeze(line)
+        for m in messages
+        if m.role == "system" and not m.pinned
+        for line in m.content.split("\n")
+    }
+    return bool(body) and all(_squeeze(line) in real for line in body if line.strip())
+
+
+def invented_result_start(
+    text: str, messages: Sequence[Message] = (), tool_format: str | None = None
+) -> int | None:
+    """Where the model starts writing a tool result itself, or None.
+
+    Text inside code blocks and tool calls is left alone: a saved file or a
+    quoted log may well contain gptme's words. So is a faithful copy of a result
+    in ``messages``, which some models put at the start of each reply.
+    """
+    after_call = _result_after_call(text, tool_format)
+    matches = list(_FRAMING.finditer(text))
+    states = _line_fence_states(text) if matches else []
+    for match in matches:
+        start = match.start()
+        if after_call is not None and start >= after_call:
+            break
+        row = text.count("\n", 0, start)
+        line_start = text.rfind("\n", 0, start) + 1
+        prefix = text[line_start:start]
+        if _in_unparsed_block(text, start):
+            continue
+        depth, is_delimiter, _ = states[row]
+        glued = is_delimiter and re.fullmatch(r"`{3,}", prefix)
+        # `Ran command: …` in inline code, a quote or a list is a mention.
+        mention = prefix and (prefix[-1] in " \t`\"'([*_-" or prefix.startswith(">"))
+        if (
+            glued or (depth == 0 and not is_delimiter and not mention)
+        ) and not _is_copy(text[start:], messages):
+            return start
+    return after_call
+
+
+def cut_invented_result(
+    text: str, messages: Sequence[Message] = (), tool_format: str | None = None
+) -> str | None:
     """``text`` without the invented result and everything after it, or None."""
-    start = invented_result_start(text)
-    if start is None:
-        return None
+    start = invented_result_start(text, messages, tool_format)
+    return None if start is None else _cut_at(text, start)
+
+
+def _cut_at(text: str, start: int) -> str:
     kept = text[:start].rstrip()
     return f"{kept}\n\n{REMOVED_MARKER}" if kept else REMOVED_MARKER
 
 
-def cut_while_streaming(output: str) -> str | None:
-    """:func:`cut_invented_result` for a partial reply, checked once per fence.
+def cut_while_streaming(output: str, tool_format: str | None = None) -> str | None:
+    """The cut for a partial reply that goes on after a tool call, or None.
 
-    The invented output begins on the line after the framing, so only the first
-    backtick of a line, or the patch tool's note, can complete a match.
+    Checked once per fence line. Without a call before it, the text may be a copy
+    of a real result, which only :func:`cut_invented_result` can tell at the end.
     """
-    line = output[output.rfind("\n") + 1 :].lstrip()
-    if line not in ("`", "Note: The patch was big"):
+    if not output.endswith("\n"):
         return None
-    return cut_invented_result(output)
+    line = output[output.rfind("\n", 0, -1) + 1 :]
+    if not line.startswith("```"):
+        return None
+    start = _result_after_call(output, tool_format)
+    return None if start is None else _cut_at(output, start)
 
 
 # --- claims in the final answer ---------------------------------------------
@@ -185,7 +298,7 @@ def _ran_command(result: str) -> str | None:
     return match.group(1) or match.group(3)
 
 
-def _called_command(history: list[Message], result: Message) -> str:
+def _called_command(history: Sequence[Message], result: Message) -> str:
     """The code of the calls in the reply that ``result`` answers."""
     from ..tools.base import ToolUse
 
@@ -199,7 +312,7 @@ def _called_command(history: list[Message], result: Message) -> str:
     return ""
 
 
-def _test_claim_problem(history: list[Message]) -> str | None:
+def _test_claim_problem(history: Sequence[Message]) -> str | None:
     """Why "the tests pass" is not backed by the tool results, or None.
 
     The last test command decides. Only when none ran does a test report in
@@ -267,7 +380,29 @@ def _file_claim_problem(
     return None
 
 
-def _correction(kind: str, text: str) -> Message:
+def _shown_output_problem(answer: str, evidence: str) -> str | None:
+    """Why a block shown as output is not backed by the tool results, or None."""
+    lines = answer.split("\n")
+    known = "\n".join(_squeeze(line) for line in evidence.split("\n"))
+    for lang, first, last in _blocks(answer):
+        said = next((x for x in reversed(lines[:first]) if x.strip()), "")
+        if lang not in _RESULT_LANGS and not (
+            lang in _PLAIN_LANGS and _announced(said)
+        ):
+            continue
+        body = [x for x in map(_squeeze, lines[first + 1 : last]) if len(x) > 2]
+        unseen = [x for x in body if x not in known]
+        # Shortened or joined outputs are fine; mostly unknown lines are not.
+        if body and len(unseen) * 2 >= len(body):
+            return (
+                f"Your answer shows an output with the line `{unseen[0][:80]}`, but no "
+                "tool returned that. Show what the tools really returned, run it now, "
+                "or say plainly that it is what you expect."
+            )
+    return None
+
+
+def _correction(kind: Literal["invented", "claim"], text: str) -> Message:
     from ..message import Message
 
     return Message(
@@ -286,6 +421,7 @@ def correction_after_step(
     message, so a model that does not listen ends its turn anyway.
     """
     from ..config import get_config
+    from ..context.compress import remove_reasoning
     from ..tools.base import ToolUse
 
     reply_at = next(
@@ -354,17 +490,21 @@ def correction_after_step(
     if _claims(_TESTS_PASS, answer) and (problem := _test_claim_problem(history)):
         return _correction("claim", problem)
 
+    evidence = "\n".join(
+        [m.content for m in results]
+        + [m.content for m in history if m.role == "user"]
+        + [
+            str(c.content or "") + str(c.args or "") + str(c.kwargs or "")
+            for m in history
+            if m.role == "assistant"
+            for c in ToolUse.iter_from_content(m.content)
+        ]
+    )
     paths = [m.group("path") for m in _claims(_FILE_WRITTEN, answer)]
-    if paths:
-        evidence = "\n".join(
-            [m.content for m in results]
-            + [
-                str(c.content or "") + str(c.args or "") + str(c.kwargs or "")
-                for m in history
-                if m.role == "assistant"
-                for c in ToolUse.iter_from_content(m.content)
-            ]
-        )
-        if problem := _file_claim_problem(paths, evidence, workspace):
-            return _correction("claim", problem)
+    if paths and (problem := _file_claim_problem(paths, evidence, workspace)):
+        return _correction("claim", problem)
+    shown = remove_reasoning(reply.content, drop_unclosed=True)
+    # Without a single tool result, an "output" is an explanation, not a report.
+    if results and (problem := _shown_output_problem(shown, evidence)):
+        return _correction("claim", problem)
     return None
