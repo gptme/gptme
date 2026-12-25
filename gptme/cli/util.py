@@ -48,6 +48,7 @@ import click
 
 from ..util.stdio import allow_unencodable_stdout
 from ..util.terminal import set_env_hint
+
 if TYPE_CHECKING:
     from click.shell_completion import CompletionItem
     from rich.tree import Tree as RichTree
