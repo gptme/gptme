@@ -1620,6 +1620,12 @@ class TestSensitiveArgs:
             "~/.config/hub",
             "~/.cargo/credentials.toml",
             "~/.cargo/credentials",
+            "~/.pgpass",
+            "~/.my.cnf",
+            "~/.vault-token",
+            "~/.claude/.credentials.json",
+            "~/.codex/auth.json",
+            "~/.grok/auth.json",
         ],
     )
     def test_cli_token_files_not_allowlisted(self, reader: str, path: str):
@@ -1638,6 +1644,12 @@ class TestSensitiveArgs:
         """Only the two config files are sensitive, not the whole ~/.config/gptme dir."""
         assert is_allowlisted("ls ~/.config/gptme")
         assert is_allowlisted("cat ~/.config/gptme/SOUL.md")
+
+    @pytest.mark.parametrize(
+        "path", ["~/.claude/CLAUDE.md", "~/.codex/config.toml", "~/.pgpass.example"]
+    )
+    def test_files_next_to_agent_tokens_still_allowlisted(self, path: str):
+        assert is_allowlisted(f"cat {path}")
 
     def test_gptme_config_local_sibling_still_allowlisted(self):
         """Prefix boundary: config.local.toml.bak is not the secrets overlay."""
