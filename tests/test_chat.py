@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from gptme.constants import IMAGE_EXTS
 from gptme.util.context import _find_potential_paths
 
 
@@ -475,6 +476,21 @@ def test_include_paths_image_auto_attach(tmp_path, monkeypatch):
     assert Path(str(result.files[0])).name == "test.png"
     # Original content should be preserved (not modified)
     assert str(img_file) in result.content
+
+
+@pytest.mark.parametrize("ext", IMAGE_EXTS)
+def test_every_sendable_image_type_can_be_attached(tmp_path, monkeypatch, ext):
+    """An image type the providers accept must not be dropped without a word."""
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    img_file = tmp_path / f"picture.{ext}"
+    img_file.write_bytes(b"\xff\xfe\x80\x00" * 20)
+
+    result = include_paths(Message("user", f"what is this? @{img_file}"))
+
+    assert [Path(str(f)).name for f in result.files] == [img_file.name]
 
 
 def test_include_paths_image_in_text(tmp_path, monkeypatch):

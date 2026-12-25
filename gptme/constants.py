@@ -235,3 +235,8 @@ def is_supabase_service_url(url: str) -> bool:
     return any(
         stripped == u or stripped.startswith(u + "/") for u in SUPABASE_SERVICE_URLS
     )
+
+
+# Image types the providers accept, as file extensions. Attaching a file and
+# sending it must agree on these, or an attached image never arrives.
+IMAGE_EXTS = ("jpg", "jpeg", "png", "gif", "webp")
