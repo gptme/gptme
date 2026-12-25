@@ -194,10 +194,10 @@ def check_delegation(tools: list, resuming: bool) -> None:
     """Warn when delegation is on but cannot take effect.
 
     The prompt section and the ``subagent`` tool come with a new conversation; a
-    resumed one only gets the cap. A tool list the user chose is a restriction
-    and is kept.
+    resumed one keeps what it had and only gets the cap. A tool list the user
+    chose is a restriction and is kept.
     """
-    if not delegation_active():
+    if not delegation_active() or "subagent" in {t.name for t in tools}:
         return
     if resuming:
         logger.warning(
@@ -205,7 +205,7 @@ def check_delegation(tools: list, resuming: bool) -> None:
             "it adds no delegation prompt or subagent tool. Start a new conversation "
             "to push the model to delegate."
         )
-    elif "subagent" not in {t.name for t in tools}:
+    else:
         logger.warning(
             "Delegation is off: your tool restriction (--tools, TOOL_ALLOWLIST or "
             "the resumed conversation's tools) leaves out the subagent tool; "

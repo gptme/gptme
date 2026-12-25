@@ -138,6 +138,9 @@ def test_resume_says_the_prompt_is_not_added(tmp_path, monkeypatch):
     assert "only caps subagent concurrency on an existing conversation" in out
     out = _run_cli("--name", "fresh", "--delegate", "3", "hello")
     assert "only caps subagent concurrency" not in out
+    # A conversation that started with --delegate keeps its tool: nothing to warn about.
+    out = _run_cli("--name", "fresh", "--delegate", "3", "again")
+    assert "only caps subagent concurrency" not in out
 
 
 def test_delegated_functions_exist_in_ipython(tmp_path, monkeypatch):
