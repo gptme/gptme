@@ -34,7 +34,15 @@ Playwright (recommended)
 Full browser automation with screenshots, ARIA snapshots, clicking, form
 filling, and scrolling.
 
-**Installation:**
+**Installation:** one command adds the ``browser`` extra, downloads the
+browser, installs the system libraries it needs on Linux (with ``sudo`` if
+they are missing), and starts the browser once to check that it works:
+
+.. code-block:: bash
+
+    gptme-util tools setup browser
+
+To do it by hand:
 
 .. code-block:: bash
 
