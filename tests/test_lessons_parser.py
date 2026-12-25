@@ -1139,6 +1139,7 @@ def test_unquoted_glob_starting_with_brace_loads(
     ("value", "expected"),
     [
         ("{*.py,*.sql}", "{*.py,*.sql}"),
+        ("*", "*"),
         ("{src,tests}/**/*.py # rule", "{src,tests}/**/*.py"),
         ("**/*.py # rule", "**/*.py"),
         (r"{app,pages}/**/\[slug\].tsx", r"{app,pages}/**/\[slug\].tsx"),
@@ -1157,6 +1158,17 @@ def test_unquoted_block_list_globs_load(
     assert lesson.metadata.globs == [expected, "**/*.ts"]
     assert "typescript" in lesson.metadata.keywords
     assert lesson.metadata.priority == "high"
+
+
+def test_glob_block_list_leaves_description_example_unchanged(tmp_path: Path):
+    path = tmp_path / "lesson.mdc"
+    path.write_text(
+        "---\ndescription: |\n  globs:\n    - {src,tests}/**\n"
+        'globs: ["**/*.py"]\n---\n# Rules\nBody\n'
+    )
+    lesson = parse_lesson(path)
+    assert lesson.metadata.description == "globs:\n  - {src,tests}/**\n"
+    assert lesson.metadata.globs == ["**/*.py"]
 
 
 def test_glob_block_list_preserves_yaml_alias(tmp_path: Path):

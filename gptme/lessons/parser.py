@@ -285,8 +285,17 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
     lines = frontmatter_str.split("\n")
     fixed_lines = []
     globs_indent: int | None = None
+    scalar_indent: int | None = None
 
     for line in lines:
+        indent = len(line) - len(line.lstrip(" "))
+        if scalar_indent is not None:
+            if not line.strip() or indent > scalar_indent:
+                fixed_lines.append(line)
+                continue
+            scalar_indent = None
+        if re.match(r"^\s*[^#\s][^:]*:\s*[|>][+-]?[1-9]?\s*(?:#.*)?$", line):
+            scalar_indent = indent
         header = re.match(r"^( *)globs:\s*(?:#.*)?$", line)
         if header:
             globs_indent = len(header.group(1))
@@ -304,7 +313,7 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
         # where the value starts with * or { but isn't already quoted.
         # A trailing YAML comment stays outside the quotes.
         prefix_pattern = r"\s*-\s*" if item else r"\s*globs:\s*"
-        match = re.match(rf"^({prefix_pattern})([*{{][^\"']+?)(\s+#.*|\s*)$", line)
+        match = re.match(rf"^({prefix_pattern})([*{{][^\"']*?)(\s+#.*|\s*)$", line)
         if match:
             prefix, value, rest = match.groups()
             # Leave block-list YAML aliases for the loader to resolve.
