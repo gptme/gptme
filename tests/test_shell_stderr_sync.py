@@ -189,3 +189,21 @@ def test_user_printf_function_does_not_break_completion():
         assert shell.run("echo ok; echo e >&2", output=False) == (0, "ok", "e")
     finally:
         shell.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
+def test_reused_pid_is_looked_at_again():
+    """A pid remembered as harmless can come back as a job holding the pipe."""
+    from gptme.tools.shell import _pipe_has_other_holder
+
+    shell = ShellSession()
+    try:
+        _rc, out, _err = shell.run("sleep 5 & echo $!", output=False)
+        # As if an older process with this pid had been cleared before.
+        shell._cleared_processes = {(int(out), 1)}
+        assert _pipe_has_other_holder(
+            shell.stderr_fd, shell.process.pid, shell._cleared_processes
+        )
+        shell.run("kill %1", output=False)
+    finally:
+        shell.close()

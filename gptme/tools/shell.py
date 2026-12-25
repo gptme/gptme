@@ -530,11 +530,21 @@ def _strip_shell_return_marker(raw: bytes, delimiter: str) -> bytes:
     return raw
 
 
-def _running_pids() -> set[str]:
-    return set(os.listdir("/proc")) if _is_linux else set()
+def _running_processes() -> set[tuple[int, int]]:
+    """Every process as (pid, inode of its /proc entry).
+
+    A reused pid gets a new inode. Unlike the start time, it comes with the
+    listing, without a read per process.
+    """
+    if not _is_linux:
+        return set()
+    with os.scandir("/proc") as entries:
+        return {(int(e.name), e.inode()) for e in entries if e.name.isdigit()}
 
 
-def _pipe_has_other_holder(fd: int, shell_pid: int, cleared: set[str]) -> bool:
+def _pipe_has_other_holder(
+    fd: int, shell_pid: int, cleared: set[tuple[int, int]]
+) -> bool:
     """Whether a process besides gptme and the shell has the pipe at ``fd`` open.
 
     Only such a process (a background job, a daemon, a ``2> >(filter)``) can still
@@ -548,24 +558,25 @@ def _pipe_has_other_holder(fd: int, shell_pid: int, cleared: set[str]) -> bool:
     if not _is_linux:
         return True
     try:
-        cleared &= _running_pids()
+        cleared &= _running_processes()
         pipe = os.readlink(f"/proc/self/fd/{fd}")
         session = os.getsid(shell_pid)
         # A process that exits during the scan may have handed the pipe to a
         # child the listing missed, so look again for new ones.
         for _ in range(3):
             exited = False
-            for pid in _running_pids() - cleared:
-                if not pid.isdigit() or int(pid) == shell_pid:
+            for process in _running_processes() - cleared:
+                pid = process[0]
+                if pid == shell_pid:
                     continue
                 try:
                     fds = os.listdir(f"/proc/{pid}/fd")
                 except PermissionError:
                     # Another user's process: ours only if started from the shell.
                     try:
-                        if os.getsid(int(pid)) == session:
+                        if os.getsid(pid) == session:
                             return True
-                        cleared.add(pid)
+                        cleared.add(process)
                     except ProcessLookupError:
                         exited = True
                     continue
@@ -578,7 +589,7 @@ def _pipe_has_other_holder(fd: int, shell_pid: int, cleared: set[str]) -> bool:
                             return True
                     except OSError:
                         exited = True
-                cleared.add(pid)
+                cleared.add(process)
             if not exited:
                 return False
     except OSError:
@@ -677,7 +688,8 @@ class ShellSession:
     process: subprocess.Popen
     stdout_fd: int
     stderr_fd: int
-    _cleared_pids: set[str]  # processes that cannot write to our stderr pipe
+    # Processes that cannot write to our stderr pipe.
+    _cleared_processes: set[tuple[int, int]]
     delimiter: str
     start_marker: str  # Fix for Issue #408: Add start marker to prevent output mixing
     _cwd: str | None  # Workspace directory for this session (thread-safe)
@@ -781,7 +793,7 @@ class ShellSession:
             if self._closed:
                 raise RuntimeError("Shell session is closed")
             # Whatever runs before the shell does cannot have inherited its pipes.
-            self._cleared_pids = _running_pids()
+            self._cleared_processes = _running_processes()
             self.process = subprocess.Popen(
                 shell_cmd,
                 stdin=subprocess.PIPE,
@@ -2336,7 +2348,9 @@ class ShellSession:
                             # stderr after signalling completion must not
                             # bypass the cap (bob-ai-review P1).
                             late = _pipe_has_other_holder(
-                                self.stderr_fd, self.process.pid, self._cleared_pids
+                                self.stderr_fd,
+                                self.process.pid,
+                                self._cleared_processes,
                             )
                             drain_wait, drain_tries = (0.1, 2) if late else (0, 1)
                             drain_empty_count = 0
