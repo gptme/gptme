@@ -5,6 +5,13 @@ Copyright 2024 Damian Tarnawski
 https://github.com/thetarnav/streaming-markdown
 */
 
+import {
+  block_marker_state,
+  equation_line_start,
+  is_digit,
+  underscore_flanking,
+} from './smdHelpers';
+
 export const DOCUMENT = 1,
   PARAGRAPH = 2,
   HEADING_1 = 3,
@@ -217,6 +224,8 @@ export function attr_to_html_attr(type) {
  * @property {string      } hr_char         - For horizontal rule parsing
  * @property {number      } hr_chars        - For horizontal rule parsing
  * @property {number      } table_state
+ * @property {boolean     } line_has_text   - Text was already flushed on the current line
+ * @property {string      } eq_literal      - Opener of the open equation, if it began after text
  * @property {number      } thinking_state  - For thinking block parsing
  * @property {boolean     } parsing_thinking_tag
  * @property {string      } thinking_tag_buffer
@@ -256,6 +265,8 @@ export function parser(renderer) {
     indent: '',
     indent_len: 0,
     table_state: 0,
+    line_has_text: false,
+    eq_literal: '',
     thinking_state: 0,
     parsing_thinking_tag: false,
     thinking_tag_buffer: '',
@@ -287,6 +298,7 @@ export function parser_end(p) {
 function add_text(p) {
   if (p.text.length === 0) return;
   console.assert(p.len > 0, 'Never adding text to root');
+  if (p.pending[0] !== '\n' && /\S/.test(p.text)) p.line_has_text = true;
   p.renderer.add_text(p.renderer.data, p.text);
   p.text = '';
 }
@@ -302,10 +314,12 @@ function end_token(p) {
 }
 
 /**
- * @param   {Parser} p
- * @param   {Token } token
- * @returns {void  } */
-function add_token(p, token) {
+ * @param   {Parser } p
+ * @param   {Token  } token
+ * @param   {string } [literal] For an equation: its opening delimiter
+ * @returns {void   } */
+function add_token(p, token, literal) {
+  p.eq_literal = (p.line_has_text && literal) || '';
   /*
 	 If a list doesn't start with a list item
 	 it means that there was a newline after the list:
@@ -452,47 +466,6 @@ function consume(p, char) {
 }
 
 /**
- * @param {number} charcode
- * @returns {boolean} */
-function is_digit(charcode) {
-  switch (charcode) {
-    case 48:
-    case 49:
-    case 50:
-    case 51:
-    case 52:
-    case 53:
-    case 54:
-    case 55:
-    case 56:
-    case 57:
-      return true;
-    default:
-      return false;
-  }
-}
-
-/**
- * CommonMark underscore delimiter rules. Unlike asterisks, underscores cannot
- * open or close emphasis inside a word. Symbols count as punctuation too.
- * @param {string} left
- * @param {string} right
- */
-function underscore_flanking(left, right) {
-  const leftWhitespace = !left || /\s/u.test(left);
-  const rightWhitespace = !right || /\s/u.test(right);
-  const leftPunctuation = /[\p{P}\p{S}]/u.test(left);
-  const rightPunctuation = /[\p{P}\p{S}]/u.test(right);
-  const leftFlanking = !rightWhitespace && (!rightPunctuation || leftWhitespace || leftPunctuation);
-  const rightFlanking =
-    !leftWhitespace && (!leftPunctuation || rightWhitespace || rightPunctuation);
-  return {
-    open: leftFlanking && (!rightFlanking || leftPunctuation),
-    close: rightFlanking && (!leftFlanking || rightPunctuation),
-  };
-}
-
-/**
  * Parse and render another chunk of markdown.
  * @param   {Parser} p
  * @param   {string} chunk
@@ -506,6 +479,7 @@ export function parser_write(p, chunk) {
     chunk = chunk.slice(0, -1);
   }
   for (const char of chunk) {
+    if (p.pending[0] === '\n') p.line_has_text = false;
     const pending_with_char = p.pending + char;
     // pending holds the lookahead character. Keep its left context even when
     // add_text flushes at a chunk boundary (p.text may then be empty).
@@ -531,6 +505,15 @@ export function parser_write(p, chunk) {
         end_tokens_to_len(p, container);
       }
     }
+
+    // An equation that began after text on its line ends at a line that starts a block.
+    if (
+      p.eq_literal &&
+      p.pending[0] === '\n' &&
+      (p.token === EQUATION_BLOCK || p.token === EQUATION_INLINE) &&
+      equation_line_start(p, char, parser_write)
+    )
+      continue;
 
     /*
 		Token specific checks
@@ -1420,12 +1403,12 @@ export function parser_write(p, chunk) {
         } else {
           if (pending_with_char === '\\[\n') {
             add_text(p);
-            add_token(p, EQUATION_BLOCK);
+            add_token(p, EQUATION_BLOCK, '\\[\n');
             p.pending = char;
             continue;
           } else if (pending_with_char === '\\( ' || pending_with_char.startsWith('\\(')) {
             add_text(p);
-            add_token(p, EQUATION_INLINE);
+            add_token(p, EQUATION_INLINE, '\\(');
             p.pending = char;
             continue;
           } else {
@@ -1585,7 +1568,7 @@ export function parser_write(p, chunk) {
 						^
 					*/
             add_text(p);
-            add_token(p, EQUATION_BLOCK);
+            add_token(p, EQUATION_BLOCK, '$$');
             p.pending = '';
             continue;
           } else if (delimiters.includes(char) || /^\d$/.test(char)) {
@@ -1598,7 +1581,7 @@ export function parser_write(p, chunk) {
 						^
 					*/
             add_text(p);
-            add_token(p, EQUATION_INLINE);
+            add_token(p, EQUATION_INLINE, '$');
             p.pending = char;
             continue;
           }
