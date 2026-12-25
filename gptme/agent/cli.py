@@ -20,6 +20,7 @@ from pathlib import Path
 import click
 
 from ..cli.cmd_agents import run_scan
+from ..util.stdio import allow_unencodable_stdout
 from .doctor import run_doctor
 from .service import ServiceStatus, detect_service_manager, get_service_manager
 from .workspace import (
@@ -90,6 +91,7 @@ def main(verbose: bool = False):
       gptme-agent run                 # Trigger an immediate run
       gptme-agent stop                # Pause scheduled runs
     """
+    allow_unencodable_stdout()
     if verbose:
         logging.basicConfig(level=logging.DEBUG)
 
