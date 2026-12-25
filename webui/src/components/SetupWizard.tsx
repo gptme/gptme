@@ -617,7 +617,19 @@ export function SetupWizard() {
       }
       if (!canManageApiKeyInApp) {
         setApiKey('');
-        if (!restart_required && (await checkProviderConfigured().catch(() => false))) {
+        let configured = false;
+        if (!restart_required) {
+          try {
+            configured = await checkProviderConfigured();
+          } catch {
+            // No answer is not a "no": a restart would lock this page out for nothing.
+            setApiKeyError(
+              'The key is saved, but the server did not answer the check. Press "I configured a provider" to check again.'
+            );
+            return;
+          }
+        }
+        if (configured) {
           completeSetup();
           setStep('complete');
         } else {
