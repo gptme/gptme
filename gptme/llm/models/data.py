@@ -975,6 +975,8 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 1_048_576,
             "price_input": 4.00,
             "price_output": 20.00,
+            # Not doubled: cached input costs the same as without highspeed.
+            # https://platform.kimi.ai/docs/pricing/chat
             "price_cache_read": 0.20,
             "supports_reasoning": True,
             "supports_vision": True,
@@ -987,6 +989,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "max_output": 1_048_576,
             "price_input": 3.00,
             "price_output": 15.00,
+            "price_cache_read": 0.30,
             "supports_reasoning": True,
             "supports_vision": True,
             "supports_parallel_tool_calls": True,

@@ -2,8 +2,8 @@
 
 from .types import ModelMeta
 
-# Moonshot's K3 models always reason, take low/high/max as effort, and need
-# their reasoning sent back on every turn.
+# Moonshot's K3 models always reason and need their reasoning sent back on
+# every turn. Which effort levels they take depends on the model.
 # https://platform.kimi.ai/docs/api/models-overview
 # Matched by prefix, so that K3 models without an entry in data.py count too.
 _KIMI_K3_PREFIX = "kimi-k3"
@@ -14,6 +14,13 @@ def is_kimi_k3(model: ModelMeta) -> bool:
     return model.provider == "moonshot" and model.model.startswith(_KIMI_K3_PREFIX)
 
 
+def kimi_k3_effort_levels(model: ModelMeta) -> list[str]:
+    """Effort levels of a K3 model; unknown ones get those all K3 models take."""
+    if model.model.startswith("kimi-k3.2-flash"):
+        return ["low", "medium", "high", "xhigh", "max"]
+    return ["low", "high", "max"]
+
+
 def reasoning_effort_levels(model: ModelMeta) -> list[str]:
     """Return only levels the selected model/transport can represent."""
     name = model.model.split("@", 1)[0].split(":", 1)[0]
@@ -21,7 +28,7 @@ def reasoning_effort_levels(model: ModelMeta) -> list[str]:
     if not model.supports_reasoning:
         return []
     if is_kimi_k3(model):
-        return ["low", "high", "max"]
+        return kimi_k3_effort_levels(model)
     if provider == "anthropic":
         if (
             "opus-4-7" in name

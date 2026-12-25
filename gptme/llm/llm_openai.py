@@ -50,7 +50,7 @@ from .models import (
     infer_supports_mid_system,
     is_custom_provider,
 )
-from .models.effort import is_kimi_k3
+from .models.effort import is_kimi_k3, kimi_k3_effort_levels
 from .openai_responses import (
     ContentPart,
     MessageContent,
@@ -1870,7 +1870,6 @@ _VALID_QUANTIZATIONS = {
     "fp32",
     "unknown",
 }
-_KIMI_K3_REASONING_EFFORTS = {"low", "high", "max"}
 # OpenAI ``reasoning_effort`` (Chat Completions) / ``reasoning.effort``
 # (Responses API). Mirrors the openai SDK's ``ReasoningEffort`` literal; which
 # subset a given model accepts is enforced server-side (``none`` needs
@@ -1922,7 +1921,7 @@ def _resolve_reasoning_effort(provider: Provider, model_meta: ModelMeta) -> str 
             "MiniMax-M3.1-Flash",
         )
     elif is_kimi_k3(model_meta):
-        valid_set, label = _KIMI_K3_REASONING_EFFORTS, "Kimi K3"
+        valid_set, label = set(kimi_k3_effort_levels(model_meta)), "Kimi K3"
     elif not model_meta.supports_reasoning:
         return None
     elif provider == "openai":

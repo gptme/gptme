@@ -202,9 +202,9 @@ to each provider's parameter:
    * - OpenRouter
      - ``reasoning.effort`` (replaces the default ``reasoning.max_tokens`` budget)
      - ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``
-   * - Moonshot Kimi K3 and K3.1 Pro
+   * - Moonshot Kimi K3 models
      - ``reasoning_effort``
-     - ``low``, ``high``, ``max``
+     - ``low``, ``high``, ``max`` (K3.2 Flash also ``medium``, ``xhigh``)
    * - OpenAI Subscription (Codex)
      - ``reasoning.effort`` from the model ``:level`` suffix (default ``medium``)
      - ``low``, ``medium``, ``high``, ``xhigh``
