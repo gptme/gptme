@@ -27,6 +27,10 @@ on:
         description: 'Recover a missing macOS installer for the supplied tag without republishing other platforms'
         type: boolean
         default: false
+      macos_attempt:
+        description: 'Set by finish-release: which automatic macOS retry this is (0 for a run started by hand)'
+        type: number
+        default: 0
 
 # Cancel a PR's older runs when it gets a new push (they're superseded).
 # Master pushes share one group without cancel-in-progress: a running master
@@ -1057,6 +1061,51 @@ jobs:
             echo "Uploading $new"
             gh release upload "$TAG" "$(dirname "$f")/$new" --clobber
           done
+
+  # release.yml creates a stable release as "not latest", so /releases/latest
+  # (the updater's latest.json, the download links) keeps pointing at the last
+  # complete release while the installers are still being built. This job makes
+  # it latest once every file of the fixed list is there (see
+  # scripts/release_finish.py for the list and the three cases):
+  #   complete            -> latest
+  #   macOS missing       -> start the macOS recovery run again (at most 5 times)
+  #   incomplete after 3h -> latest with what there is, this run fails, an issue
+  #                          names what is missing
+  # Recovery runs (macos_only) only promote or retry; the original run waits.
+  finish-release:
+    name: Mark release latest
+    needs: [lint, test, release, release-android]
+    if: >-
+      !cancelled() &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    permissions:
+      contents: write
+      actions: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts/release_finish.py
+          persist-credentials: false
+
+      - name: Mark latest, retry macOS, or give up after 3 hours
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          ATTEMPT: ${{ inputs.macos_attempt || 0 }}
+          MACOS_ONLY: ${{ inputs.macos_only }}
+          # Retrying only makes sense when the checks passed: a red lint or test
+          # job is why the installers are missing, not a Mac without a machine.
+          RETRY: ${{ needs.lint.result == 'success' && needs.test.result == 'success' }}
+        run: |
+          args=(--attempt "$ATTEMPT")
+          [ "$RETRY" = true ] && args+=(--retry-macos)
+          [ "$MACOS_ONLY" = true ] && args+=(--no-wait)
+          python3 scripts/release_finish.py "$TAG" "${args[@]}"
 
   # gptme.org/downloads/ is prerendered with the releases known at docs build
   # time. Installers land here long after the release commit triggered that

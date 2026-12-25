@@ -1,0 +1,279 @@
+"""A stable release becomes "latest" only when its files are there.
+
+Exercises scripts/release_finish.py with a fake `gh`, and checks the workflow
+wiring around it.
+"""
+
+import importlib.util
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location(
+    "release_finish_under_test", ROOT / "scripts/release_finish.py"
+)
+assert _spec and _spec.loader
+rf = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rf)
+
+TAG = "v0.40.2"
+FULL = [
+    "gptme_0.40.2_amd64.AppImage",
+    "gptme_0.40.2_amd64.AppImage.sig",
+    "gptme_0.40.2_amd64.deb",
+    "gptme_0.40.2_x64-setup.exe",
+    "gptme_0.40.2_aarch64.dmg",
+    "gptme_0.40.2_aarch64.app.tar.gz",
+    "gptme_0.40.2_universal.apk",
+    "gptme_acp-0.40.2-py3-none-any.whl",
+    "latest.json",
+]
+MANIFEST_ALL = {
+    "platforms": {
+        "linux-x86_64": {},
+        "windows-x86_64": {},
+        "darwin-aarch64": {},
+    }
+}
+
+
+def without(*parts: str) -> list[str]:
+    return [n for n in FULL if not any(p in n for p in parts)]
+
+
+def test_complete_release_has_nothing_missing() -> None:
+    assert rf.missing_files(set(FULL), MANIFEST_ALL) == {}
+
+
+def test_macos_missing_names_the_mac_files() -> None:
+    manifest = {"platforms": {"linux-x86_64": {}, "windows-x86_64": {}}}
+    miss = rf.missing_files(set(without("aarch64")), manifest)
+    assert list(miss) == ["macOS"]
+    assert "gptme_*_aarch64.dmg" in miss["macOS"]
+    assert "latest.json: darwin-aarch64" in miss["macOS"]
+
+
+def test_latest_json_without_windows() -> None:
+    manifest = {"platforms": {"linux-x86_64": {}, "darwin-aarch64": {}}}
+    assert rf.missing_files(set(FULL), manifest) == {
+        "Windows": ["latest.json: windows-x86_64"]
+    }
+
+
+def test_no_latest_json_at_all_is_missing_for_every_desktop_system() -> None:
+    miss = rf.missing_files(set(without("latest.json")), None)
+    assert set(miss) == {"Linux", "Windows", "macOS"}
+
+
+def test_android_is_in_the_list() -> None:
+    assert list(rf.missing_files(set(without("apk")), MANIFEST_ALL)) == ["Android"]
+
+
+def test_dev_release_names_match_whatever_version_they_carry() -> None:
+    # The desktop app is 0.39.1-dev.1, the Android build 0.39.1.dev1.
+    names = {
+        "gptme_0.39.1-dev.1_amd64.AppImage",
+        "gptme_0.39.1-dev.1_amd64.deb",
+        "gptme_0.39.1-dev.1_x64-setup.exe",
+        "gptme_0.39.1-dev.1_aarch64.dmg",
+        "gptme_0.39.1-dev.1_aarch64.app.tar.gz",
+        "gptme_0.39.1.dev1_universal.apk",
+        "latest.json",
+    }
+    assert rf.missing_files(names, MANIFEST_ALL) == {}
+
+
+def test_an_older_release_is_not_made_latest_over_a_newer_one() -> None:
+    assert rf.newer_stable_is_latest("v0.40.1", "v0.40.2")
+    assert not rf.newer_stable_is_latest("v0.40.2", "v0.40.1")
+    assert not rf.newer_stable_is_latest("v0.40.2", None)
+    assert not rf.newer_stable_is_latest("v0.40.2", "v0.40.2")
+
+
+class FakeGh:
+    """gh, with a release whose files come and go as the test says."""
+
+    def __init__(
+        self,
+        names: list[str],
+        *,
+        age_hours: float = 1.0,
+        prerelease: bool = False,
+        latest: str | None = "v0.40.1",
+        manifest: dict | None = None,
+    ) -> None:
+        self.names = names
+        self.age_hours = age_hours
+        self.prerelease = prerelease
+        self.latest = latest
+        self.manifest = MANIFEST_ALL if manifest is None else manifest
+        self.calls: list[tuple[str, ...]] = []
+        self.issues: list[str] = []
+
+    def __call__(self, *args: str, check: bool = True) -> str:
+        self.calls.append(args)
+        if args[:2] == ("release", "view") and len(args) > 3 and args[2] == TAG:
+            created = datetime.now(timezone.utc) - timedelta(hours=self.age_hours)
+            return json.dumps(
+                {
+                    "assets": [{"name": n} for n in self.names],
+                    "isPrerelease": self.prerelease,
+                    "isDraft": False,
+                    "createdAt": created.isoformat().replace("+00:00", "Z"),
+                }
+            )
+        if args[:2] == ("release", "view"):
+            if self.latest is None:
+                raise RuntimeError("release not found")
+            return json.dumps({"tagName": self.latest})
+        if args[:2] == ("release", "download"):
+            return json.dumps(self.manifest)
+        if args[:2] == ("release", "edit"):
+            self.latest = args[2]
+            return ""
+        if args[:2] == ("issue", "list"):
+            return json.dumps([{"number": 1}] if self.issues else [])
+        if args[:2] == ("issue", "create"):
+            self.issues.append(args[args.index("--title") + 1])
+            return ""
+        if args[:2] == ("workflow", "run"):
+            return "https://github.com/gptme/gptme/actions/runs/1\n"
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    def ran(self, *prefix: str) -> list[tuple[str, ...]]:
+        return [c for c in self.calls if c[: len(prefix)] == prefix]
+
+
+def test_complete_release_becomes_latest() -> None:
+    gh = FakeGh(FULL)
+    assert rf.finish(TAG, gh=gh, retry=True) == 0
+    assert gh.latest == TAG
+    assert not gh.ran("workflow", "run")
+
+
+def test_incomplete_release_is_not_latest_and_a_mac_job_is_started_again() -> None:
+    gh = FakeGh(without("aarch64"), manifest={"platforms": {"linux-x86_64": {}}})
+    assert rf.finish(TAG, gh=gh, retry=True, wait=False) == 0
+    assert gh.latest == "v0.40.1"
+    (run,) = gh.ran("workflow", "run")
+    assert "macos_only=true" in run
+    assert "macos_attempt=1" in run
+    assert "--ref" in run and run[run.index("--ref") + 1] == "master"
+
+
+def test_the_retry_stops_after_five_attempts() -> None:
+    gh = FakeGh(without("aarch64"))
+    assert rf.finish(TAG, gh=gh, retry=True, wait=False, attempt=5) == 0
+    assert not gh.ran("workflow", "run")
+
+
+def test_no_retry_when_the_checks_failed() -> None:
+    gh = FakeGh(without("aarch64"))
+    assert rf.finish(TAG, gh=gh, retry=False, wait=False) == 0
+    assert not gh.ran("workflow", "run")
+
+
+def test_no_retry_for_a_missing_windows_file() -> None:
+    gh = FakeGh(without("x64-setup"))
+    assert rf.finish(TAG, gh=gh, retry=True, wait=False) == 0
+    assert not gh.ran("workflow", "run")
+
+
+def test_the_run_waits_for_the_mac_and_then_marks_latest() -> None:
+    gh = FakeGh(without("aarch64"))
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        gh.names = FULL  # the recovery run uploaded the Mac files
+
+    assert rf.finish(TAG, gh=gh, retry=True, sleep=sleep) == 0
+    assert sleeps == [300.0]
+    assert gh.latest == TAG
+    assert not gh.issues
+
+
+def test_after_three_hours_the_release_is_latest_without_the_mac_and_a_person_hears() -> (
+    None
+):
+    gh = FakeGh(
+        without("aarch64"),
+        age_hours=2.99,
+        manifest={"platforms": {"linux-x86_64": {}, "windows-x86_64": {}}},
+    )
+
+    def sleep(seconds: float) -> None:
+        gh.age_hours = 3.1
+
+    assert rf.finish(TAG, gh=gh, retry=True, sleep=sleep) == 1
+    assert gh.latest == TAG
+    assert len(gh.issues) == 1
+    assert TAG in gh.issues[0]
+
+
+def test_an_open_issue_is_not_opened_twice() -> None:
+    gh = FakeGh(without("aarch64"), age_hours=3.5)
+    gh.issues.append("already there")
+    assert rf.finish(TAG, gh=gh) == 1
+    assert gh.issues == ["already there"]
+
+
+def test_a_recovery_run_does_not_wait_or_give_up() -> None:
+    gh = FakeGh(without("aarch64"), age_hours=5)
+    assert rf.finish(TAG, gh=gh, retry=True, wait=False, attempt=2) == 0
+    assert gh.latest == "v0.40.1"
+    assert not gh.issues
+
+
+def test_a_prerelease_is_never_made_latest_and_not_waited_for() -> None:
+    gh = FakeGh(FULL, prerelease=True)
+    assert rf.finish(TAG, gh=gh) == 0
+    assert not gh.ran("release", "edit")
+    gh = FakeGh(without("aarch64"), prerelease=True)
+    assert rf.finish(TAG, gh=gh) == 0
+    assert not gh.issues
+
+
+def test_a_recovery_of_an_old_release_does_not_take_latest_from_a_newer_one() -> None:
+    gh = FakeGh(FULL, latest="v0.41.0")
+    assert rf.finish(TAG, gh=gh, wait=False) == 0
+    assert gh.latest == "v0.41.0"
+
+
+WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/tauri.yml").read_text())
+
+
+def test_finish_release_comes_after_every_upload_job() -> None:
+    job = WORKFLOW["jobs"]["finish-release"]
+    assert set(job["needs"]) >= {"release", "release-android", "lint", "test"}
+    assert "!cancelled()" in job["if"]
+    assert job["permissions"] == {
+        "contents": "write",
+        "actions": "write",
+        "issues": "write",
+    }
+    # The job waits up to three hours: its limit must be longer.
+    assert job["timeout-minutes"] > 3 * 60
+
+
+def test_the_recovery_run_can_carry_its_attempt_count() -> None:
+    inputs = WORKFLOW[True]["workflow_dispatch"]["inputs"]
+    assert inputs["macos_attempt"]["default"] == 0
+
+
+def test_a_stable_release_is_created_as_not_latest() -> None:
+    script = (ROOT / "scripts/publish_release.sh").read_text()
+    assert 'PRERELEASE_FLAG="--latest=false"' in script
+    # All three `gh release create` calls take the flag.
+    assert script.count("$PRERELEASE_FLAG") >= 3
+
+
+@pytest.mark.parametrize("path", ["scripts/release_finish.py"])
+def test_the_script_has_no_third_party_imports(path: str) -> None:
+    """It runs on a bare runner with only python3."""
+    text = (ROOT / path).read_text()
+    assert "import yaml" not in text and "import requests" not in text
