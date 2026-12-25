@@ -49,10 +49,23 @@ def test_appimage_entries_are_removed():
         "APPDIR": APPDIR,
         "APPIMAGE": "/home/ann/gptme.AppImage",
         "_PYI_APPLICATION_HOME_DIR": "/tmp/_MEI1",
+        "PYINSTALLER_RESET_ENVIRONMENT": "1",
         "PATH": "/usr/local/bin:/usr/bin",
         "XDG_DATA_DIRS": "/usr/share",
         "HOME": "/home/ann",
     }
+
+
+def test_other_pyinstaller_programs_start_fresh():
+    env = {"_PYI_APPLICATION_HOME_DIR": "/tmp/_MEI1", "PATH": "/usr/bin"}
+    restore_user_env(env)
+    assert env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+
+
+def test_unfrozen_environment_gets_no_reset_marker():
+    env = {"APPDIR": APPDIR, "PATH": "/usr/bin"}
+    restore_user_env(env)
+    assert "PYINSTALLER_RESET_ENVIRONMENT" not in env
 
 
 def test_similar_directory_and_other_values_stay():

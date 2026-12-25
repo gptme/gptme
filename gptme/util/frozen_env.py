@@ -20,6 +20,13 @@ def restore_user_env(env: MutableMapping[str, str]) -> None:
     elif "_PYI_APPLICATION_HOME_DIR" in env:
         env.pop("LD_LIBRARY_PATH", None)
 
+    if "_PYI_APPLICATION_HOME_DIR" in env:
+        # The _PYI_* markers say "this process is the child of an onefile
+        # launch". A different PyInstaller program started from the shell tool
+        # would take our extraction directory for its own and not find its
+        # modules. This makes its bootloader start from scratch.
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+
     appdir = env.get("APPDIR", "").rstrip("/")
     if not appdir:
         return

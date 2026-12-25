@@ -494,6 +494,9 @@ test('Enter in the empty composer approves the tool instead of stopping the turn
 
   await expect.poll(() => actions).toEqual(['confirm']);
   await expect(composer).toHaveValue('');
+  // An interrupt is its own cross-origin POST (preflight, then request), so it
+  // can land after the confirm. Give it time to arrive before asserting none did.
+  await page.waitForTimeout(1000);
   expect(interrupts).toBe(0);
 });
 
