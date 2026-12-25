@@ -57,6 +57,10 @@ Unreleased
 
 December
 
+- v0.40.1 (2026-12-25)
+
+  - Fixes for Windows consoles, Enter with a Japanese or Chinese word in the web UI, ``/undo`` and ``/rename``
+
 - v0.40.0 (2026-12-24)
 
   - Web UI: fewer confirmation prompts in the workspace, clickable file names, messages while gptme works
