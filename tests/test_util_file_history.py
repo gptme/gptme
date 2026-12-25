@@ -251,3 +251,26 @@ def test_a_fork_copies_no_file_history(manager, tmp_path, monkeypatch):
     assert (manager.logdir / file_history.HISTORY_DIR).exists()
     manager.fork("forked")
     assert not (tmp_path / "logs" / "forked" / file_history.HISTORY_DIR).exists()
+
+
+def test_the_turn_survives_a_restart(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    manager.write()
+    reloaded = LogManager.load(manager.logdir, lock=False)
+    turn = file_history.turn_id(reloaded)
+    assert turn == file_history.turn_id(manager)
+    assert file_history.changes(reloaded.logdir, turn) is not None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_link_stays_a_link(manager, tmp_path):
+    target = tmp_path / "target.txt"
+    target.write_text("before\n")
+    link = tmp_path / "link.txt"
+    link.symlink_to(target)
+    write(link, "after\n")
+    file_history.take_back(manager.logdir, file_history.turn_id(manager))
+    assert link.is_symlink()
+    assert target.read_text() == "before\n"
