@@ -208,7 +208,7 @@ def write_bytes_preserving_original(path: Path, data: bytes) -> None:
         permission_fd = os.open(path, os.O_WRONLY)
         os.close(permission_fd)
     elif not _staging_is_safe(path.parent):
-        _create_directly(path, _encode(content, newline))
+        _create_directly(path, data)
         return
 
     temporary = path.with_name(f".gptme-write-{uuid.uuid4().hex}.tmp")
