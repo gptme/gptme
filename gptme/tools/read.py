@@ -176,10 +176,12 @@ def _read_text_bounded(path: Path) -> str | None:
 
 def _cap_lines(lines: list[str], start_idx: int) -> tuple[list[str], bool]:
     """Keep the leading lines that fit the read limit with their line numbers."""
-    size = 0
+    content_bytes = 0
     for i, line in enumerate(lines):
-        size += len(line.encode()) + len(str(start_idx + i + 1)) + 2
-        if size > _MAX_READ_BYTES:
+        content_bytes += len(line.encode())
+        # All numbers are padded to the last one; tab and newline are the other two.
+        width = len(str(start_idx + i + 1))
+        if content_bytes + (i + 1) * (width + 2) - 1 > _MAX_READ_BYTES:
             return lines[:i], True
     return lines, False
 

@@ -316,6 +316,18 @@ def test_read_tool_range_of_a_document_keeps_the_size_limit(tmp_path, monkeypatc
     assert "first line in the requested range exceeds" in msg.content
 
 
+def test_capped_lines_count_the_padding_of_their_numbers(monkeypatch):
+    """Line 10 widens the numbers of lines 1 to 9 as well."""
+    from gptme.tools import read
+
+    lines = ["x"] * 10
+    shown = "\n".join(f"{n:2d}\tx" for n in range(1, 11))
+    monkeypatch.setattr(read, "_MAX_READ_BYTES", len(shown))
+    assert read._cap_lines(lines, 0) == (lines, False)
+    monkeypatch.setattr(read, "_MAX_READ_BYTES", len(shown) - 1)
+    assert read._cap_lines(lines, 0) == (lines[:9], True)
+
+
 def test_xlsx_leaves_out_phonetic_guides(tmp_path):
     """Japanese Excel stores the reading of a typed word beside the word."""
     cell = (
@@ -628,9 +640,12 @@ def test_row_that_repeats_a_long_text_is_not_built(tmp_path, monkeypatch):
     """16,000 cells that share one string: a few KB on disk, 16 GB as a line."""
     built: list[int] = []
     md_row = documents._md_row
-    monkeypatch.setattr(
-        documents, "_md_row", lambda c: built.append(sum(map(len, c))) or md_row(c)
-    )
+
+    def count_and_build(cells):
+        built.append(sum(map(len, cells)))
+        return md_row(cells)
+
+    monkeypatch.setattr(documents, "_md_row", count_and_build)
     monkeypatch.setattr(documents, "MAX_CHARS", 1000)
     text = "A" * 500
 
