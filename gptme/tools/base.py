@@ -241,13 +241,20 @@ def _accepts_null(param: Parameter) -> bool:
     """Whether the parameter's JSON Schema type allows an explicit null.
 
     MCP schemas can say ``"type": ["string", "null"]`` or omit ``type`` (anyOf);
-    for those a null is a value.
+    for those a null is a value. Function-derived types (``derive_type``) count too.
     """
     ptype: Any = param.type
     return (
         ptype is None
         or ptype == "null"
         or (isinstance(ptype, list | tuple) and "null" in ptype)
+        # Python-derived types (derive_type): "Union[str, None]", "Optional[str]", "any".
+        or (isinstance(ptype, str) and ptype.lower() in {"any", "none"})
+        or (
+            isinstance(ptype, str)
+            and ptype.startswith(("Union[", "Optional["))
+            and "None" in ptype
+        )
     )
 
 

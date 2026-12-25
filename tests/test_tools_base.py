@@ -1037,6 +1037,15 @@ class TestToolUseFormatting:
         call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="f")  # type: ignore[arg-type]
         list(call.execute())
         assert ran == [{"command": None}]
+        # Function-derived parameters (ToolSpec.from_function) carry Python type names.
+        for py_type in ("Union[str, None]", "any"):
+            spec.parameters[0] = Parameter(name="command", type=py_type, required=True)
+            ran.clear()
+            call = ToolUse(
+                "test_tool", None, None, kwargs={"command": None}, call_id="g"
+            )  # type: ignore[arg-type]
+            list(call.execute())
+            assert ran == [{"command": None}], py_type
         # An absent key is still missing.
         ran.clear()
         [absent] = ToolUse("test_tool", None, None, kwargs={}, call_id="e").execute()
