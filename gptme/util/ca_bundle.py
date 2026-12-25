@@ -58,17 +58,14 @@ def use_certifi_without_system_store() -> str | None:
         return None
     if platform.system() in ("Windows", "Darwin"):
         return None
-    # Only drop a value this fallback set itself. In onefile mode it points into a
-    # temp dir that dies with the server, and shell children (e.g. a long-lived
-    # tmux) keep the stale value, which httpx2 would fail on even where a system
-    # store exists. A user's own override that names a missing path is kept: the
-    # connection must fail rather than silently trust public roots instead.
+    # Only drop a value this fallback set itself, and re-decide. In onefile mode it
+    # points into a temp dir that dies with the server that set it, so a child
+    # (a long-lived tmux, a second server started from the shell tool) must not
+    # keep it, even while that server is still alive. A user's own override that
+    # names a missing path is kept: the connection must fail rather than silently
+    # trust public roots instead.
     cert_file = os.environ.get("SSL_CERT_FILE")
-    if (
-        cert_file
-        and cert_file == os.environ.get(_FALLBACK_MARKER)
-        and not os.path.isfile(cert_file)
-    ):
+    if cert_file and cert_file == os.environ.get(_FALLBACK_MARKER):
         del os.environ["SSL_CERT_FILE"]
         del os.environ[_FALLBACK_MARKER]
         cert_file = None

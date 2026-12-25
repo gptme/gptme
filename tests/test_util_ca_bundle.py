@@ -83,6 +83,20 @@ def test_replaces_stale_fallback_cert_file(
     assert os.environ[ca_bundle._FALLBACK_MARKER] == certifi.where()
 
 
+def test_replaces_live_fallback_from_another_process(
+    no_system_store, monkeypatch: pytest.MonkeyPatch
+):
+    # A second onefile server started from the first one's shell: the first's
+    # bundle still exists now but goes away when that server exits.
+    other = no_system_store / "_MEIaaa" / "cert.pem"
+    other.parent.mkdir()
+    other.write_text("")
+    monkeypatch.setenv("SSL_CERT_FILE", str(other))
+    monkeypatch.setenv(ca_bundle._FALLBACK_MARKER, str(other))
+    assert ca_bundle.use_certifi_without_system_store() == certifi.where()
+    assert os.environ["SSL_CERT_FILE"] == certifi.where()
+
+
 def test_keeps_missing_user_cert_file(no_system_store, monkeypatch: pytest.MonkeyPatch):
     # A private-CA mount that is gone must fail the connection, not widen trust.
     missing = str(no_system_store / "private-ca" / "ca.pem")
