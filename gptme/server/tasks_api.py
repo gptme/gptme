@@ -87,6 +87,10 @@ class TaskCreateRequest(BaseModel):
     target_repo: str | None = Field(
         None, description="Target repository (for PR tasks)"
     )
+    workspace: str | None = Field(
+        None,
+        description="Existing folder to work in: an absolute path on the server, or one starting with ~. Without it the task gets a new folder of its own, with a clone of target_repo if one is given.",
+    )
     metadata: dict[str, Any] = Field(
         default_factory=dict, description="Additional task metadata"
     )
@@ -174,6 +178,32 @@ def _validate_task_id_response(
     if not _validate_task_id(task_id):
         return flask.jsonify({"error": "Invalid task_id"}), 400
     return None
+
+
+def _parse_workspace(value: object) -> Path | None:
+    """The existing folder a request names, or None for a folder of the task's own.
+
+    "." is what the web UI's workspace picker sends for "nothing chosen".
+
+    Raises:
+        ValueError: If the value is not the path of an existing folder
+    """
+    if value is None or value in ("", "."):
+        return None
+    if not isinstance(value, str):
+        raise ValueError("workspace must be a string")
+    try:
+        path = Path(value).expanduser()
+        resolved = path.resolve()
+        is_dir = resolved.is_dir()
+    except (OSError, RuntimeError, ValueError) as e:
+        # Symlink loop, unknown ~user, NUL byte, unencodable or over-long path
+        raise ValueError(f"workspace is not a usable path: {value!r}") from e
+    if not path.is_absolute():
+        raise ValueError(f"workspace must be an absolute path: {value}")
+    if not is_dir:
+        raise ValueError(f"workspace is not an existing folder: {value}")
+    return resolved
 
 
 def get_tasks_dir() -> Path:
@@ -373,13 +403,29 @@ def is_status_progression(current: TaskStatus, new: TaskStatus) -> bool:
     return new in progressions.get(current, [])
 
 
+def _pr_closed_before_task(task: Task, git_info: dict[str, Any]) -> bool:
+    """Whether the branch's PR was over before the task began.
+
+    A task in an existing checkout starts on whatever branch is checked out there,
+    and that branch's old PR says nothing about the task.
+    """
+    closed_at = git_info.get("pr_closed_at")
+    if not closed_at:
+        return False
+    return datetime.fromisoformat(closed_at) < datetime.fromisoformat(task.created_at)
+
+
 def determine_task_status(
     task: Task, git_info: dict[str, Any] | None = None
 ) -> TaskStatus:
     """Determine task status based on git info and other conditions."""
     try:
         # If we have git info with PR status, use that
-        if git_info and git_info.get("pr_status"):
+        if (
+            git_info
+            and git_info.get("pr_status")
+            and not _pr_closed_before_task(task, git_info)
+        ):
             pr_status = git_info.get("pr_status")
             pr_merged = git_info.get("pr_merged", False)
 
@@ -559,6 +605,7 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         pr_url = None
         pr_status = None
         pr_merged = False
+        pr_closed_at = None
         try:
             pr_result = subprocess.run(
                 [
@@ -566,9 +613,9 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
                     "pr",
                     "view",
                     "--json",
-                    "url,state,mergedAt",
+                    "url,state,mergedAt,closedAt",
                     "-q",
-                    '.url + "|" + .state + "|" + (.mergedAt != null | tostring)',
+                    '.url + "|" + .state + "|" + (.mergedAt != null | tostring) + "|" + (.closedAt // "")',
                 ],
                 cwd=workspace_path,
                 capture_output=True,
@@ -582,6 +629,7 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
                     pr_url = parts[0]
                     pr_status = parts[1]  # OPEN, MERGED, CLOSED
                     pr_merged = parts[2].lower() == "true"
+                    pr_closed_at = (parts[3] if len(parts) > 3 else "") or None
                     logger.debug(
                         f"Found PR: {pr_url}, status: {pr_status}, merged: {pr_merged}"
                     )
@@ -596,6 +644,7 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
             "pr_url": pr_url,
             "pr_status": pr_status,  # OPEN, MERGED, CLOSED
             "pr_merged": pr_merged,
+            "pr_closed_at": pr_closed_at,
             "diff_stats": diff_stats,
             "recent_commits": commits,
         }
@@ -608,8 +657,13 @@ def get_git_status(workspace_path: Path) -> dict[str, Any]:
         return {"error": f"Could not get git status: {e}"}
 
 
-def create_task_conversation(task: Task) -> str:
-    """Create a conversation for a task."""
+def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
+    """Create a conversation for a task.
+
+    Args:
+        task: The task to create a conversation for
+        workspace: Existing folder to work in. Without it the task gets its own.
+    """
     if not _validate_task_id(task.id):
         raise ValueError(f"Invalid task_id: {task.id!r}")
 
@@ -621,8 +675,10 @@ def create_task_conversation(task: Task) -> str:
     # Create conversation directory (but not workspace subdirectory yet)
     logdir.mkdir(parents=True, exist_ok=True)
 
-    # Always use task-level workspace (all conversations for this task will share it)
-    workspace = setup_task_workspace(task.id, task.target_repo)
+    # Without a chosen folder, use the task-level workspace
+    # (all conversations for this task will share it)
+    if workspace is None:
+        workspace = setup_task_workspace(task.id, task.target_repo)
 
     chat_config = ChatConfig(
         name=task.content[:50] + "..." if len(task.content) > 50 else task.content,
@@ -791,6 +847,11 @@ def api_tasks_create():
         return flask.jsonify({"error": "metadata must be an object"}), 400
 
     try:
+        workspace = _parse_workspace(req_json.get("workspace"))
+    except ValueError as e:
+        return flask.jsonify({"error": str(e)}), 400
+
+    try:
         # Generate task ID with a short random suffix to prevent collisions
         # when two tasks are created within the same second.
         task_id = f"task-{datetime.now(tz=timezone.utc).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
@@ -808,7 +869,7 @@ def api_tasks_create():
         )
 
         # Create initial conversation
-        conversation_id = create_task_conversation(task)
+        conversation_id = create_task_conversation(task, workspace)
         task.conversation_ids = [conversation_id]
 
         # Save task

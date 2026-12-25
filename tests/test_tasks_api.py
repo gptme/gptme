@@ -165,6 +165,16 @@ class TestDetermineTaskStatus:
         git_info = {"pr_status": "OPEN", "pr_merged": False}
         assert determine_task_status(task, git_info) == "pending"
 
+    @pytest.mark.parametrize("pr_status", ["MERGED", "CLOSED"])
+    def test_pr_closed_before_the_task_is_not_its_result(self, pr_status):
+        """A chosen checkout may sit on a branch whose PR is long over."""
+        task = self._make_task()
+        git_info = {"pr_status": pr_status, "pr_merged": pr_status == "MERGED"}
+        before = {**git_info, "pr_closed_at": "2020-01-01T00:00:00Z"}
+        after = {**git_info, "pr_closed_at": "2099-01-01T00:00:00Z"}
+        assert determine_task_status(task, before) == "pending"
+        assert determine_task_status(task, after) != "pending"
+
     def test_has_commits_no_pr(self):
         task = self._make_task()
         git_info = {"recent_commits": ["abc123 fix: something"]}
@@ -925,6 +935,70 @@ class TestTasksCreateAPI:
                 ids.append(resp.json["id"])
         # All IDs must be unique
         assert len(set(ids)) == len(ids), f"Duplicate task IDs: {ids}"
+
+
+class TestTasksCreateWorkspace:
+    """The folder a new task works in (real conversation, no mocks of our own code)."""
+
+    @pytest.fixture(autouse=True)
+    def logs_dir(self, tmp_path: Path, monkeypatch) -> Path:
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        monkeypatch.setattr("gptme.server.tasks_api.get_logs_dir", lambda: logs)
+        monkeypatch.setattr("gptme.logmanager.manager.get_logs_dir", lambda: logs)
+        return logs
+
+    def test_works_in_the_chosen_folder(self, client, tmp_path: Path):
+        project = tmp_path / "my project"
+        project.mkdir()
+        resp = client.post(
+            "/api/v2/tasks", json={"content": "Add a page", "workspace": str(project)}
+        )
+        assert resp.status_code == 201, resp.json
+        assert resp.json["workspace"] == str(project.resolve())
+        # Neither an own folder next to it nor anything new inside it
+        assert not (tmp_path / resp.json["id"]).exists()
+        assert list(project.iterdir()) == []
+
+    def test_chosen_folder_is_used_instead_of_a_clone(self, client, tmp_path: Path):
+        project = tmp_path / "repo"
+        project.mkdir()
+        with patch("gptme.server.tasks_api.setup_task_workspace") as setup:
+            resp = client.post(
+                "/api/v2/tasks",
+                json={
+                    "content": "Fix it",
+                    "target_type": "pr",
+                    "target_repo": "owner/repo",
+                    "workspace": str(project),
+                },
+            )
+        assert resp.json["workspace"] == str(project.resolve())
+        setup.assert_not_called()
+
+    @pytest.mark.parametrize("workspace", [None, "", "."])
+    def test_own_folder_when_none_is_chosen(self, client, tmp_path: Path, workspace):
+        resp = client.post(
+            "/api/v2/tasks", json={"content": "Hello", "workspace": workspace}
+        )
+        assert resp.status_code == 201, resp.json
+        own = tmp_path / resp.json["id"] / "workspace"
+        assert resp.json["workspace"] == str(own.resolve())
+
+    @pytest.mark.parametrize(
+        "workspace",
+        [7, ["/tmp"], "some/folder", "/no/such/folder", __file__, "/a\0b", "/\ud800"],
+    )
+    def test_unusable_folder_is_refused(
+        self, client, tmp_path: Path, logs_dir: Path, workspace
+    ):
+        resp = client.post(
+            "/api/v2/tasks", json={"content": "Hello", "workspace": workspace}
+        )
+        assert resp.status_code == 400
+        assert "workspace" in resp.json["error"]
+        assert list(logs_dir.iterdir()) == []
+        assert list(tmp_path.glob("task-*")) == []
 
 
 class TestTasksInputValidation:
