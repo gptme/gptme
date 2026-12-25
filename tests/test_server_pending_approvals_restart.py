@@ -278,6 +278,27 @@ def test_call_does_not_start_while_the_record_still_lists_it(client):
     assert ran[0] == "echo a"  # the read-only sibling may follow by itself
 
 
+def test_a_failed_record_update_keeps_the_waiting_siblings(client):
+    """A full disk for the new record must not delete the old one that lists them all."""
+    from gptme.server import pending_approvals
+
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    first = connected["pending_tools"][0]["tool_id"]
+    record = pending_approvals._record_path(conversation_id)
+    assert record.exists()
+    with patch(
+        "gptme.server.pending_approvals.tempfile.mkstemp",
+        side_effect=OSError(28, "No space left on device"),
+    ):
+        _, ran = _run(client, conversation_id, connected, first)
+    assert ran == []  # the call stays pending, as when the record can't be updated
+    assert record.exists()
+    _restart(conversation_id)
+    waiting = [t["tool_id"] for t in _connect(client, conversation_id)["pending_tools"]]
+    assert first in waiting and len(waiting) == len(connected["pending_tools"])
+
+
 @pytest.mark.parametrize("how", ["interrupt", "skip", "delete-session"])
 def test_answered_approval_does_not_return(client, how):
     conversation_id = _waiting(client)

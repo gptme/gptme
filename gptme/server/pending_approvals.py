@@ -104,7 +104,15 @@ def _write(conversation_id: str, *, without: str | None = None) -> None:
                 Path(tmp).unlink(missing_ok=True)
                 raise
             return
-        except (OSError, TypeError, ValueError):
+        except (OSError, TypeError, ValueError) as exc:
+            if without is not None:
+                # The old record still lists the call, and every sibling that
+                # waits: keep it. The caller leaves the call pending.
+                raise (
+                    exc
+                    if isinstance(exc, OSError)
+                    else OSError(f"Could not save pending approvals: {exc}")
+                ) from None
             logger.warning(
                 "Could not save pending approvals for %s; a restart will drop them",
                 conversation_id,
