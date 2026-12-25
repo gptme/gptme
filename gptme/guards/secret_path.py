@@ -72,7 +72,7 @@ _SECRET_EXTENSIONS: tuple[str, ...] = (
 )
 
 
-def _normalize_path_token(path: str) -> str:
+def _normalize_path_token(path: str, *, decode_file_uri: bool = True) -> str:
     """Normalize local file URIs or expand shell paths; collapse no-op separators.
 
     Shell commands reach this scanner *before* the shell expands them, so a
@@ -82,7 +82,7 @@ def _normalize_path_token(path: str) -> str:
     spellings against ``Path.home()``.
     """
     token = path.strip().strip("'\"")
-    if token.lower().startswith("file:"):
+    if decode_file_uri and token.lower().startswith("file:"):
         try:
             uri = urlsplit(token)
         except ValueError:
@@ -154,12 +154,18 @@ def _is_secret_path(
     system prefixes (see :func:`_is_secret_spelling`) is ``exempt`` if given,
     otherwise ``workspace``.
     """
-    expanded = _normalize_path_token(path)
+    # URI-aware and filesystem consumers interpret the same token differently.
+    # Keep both interpretations: decoding must not replace the literal path.
+    expanded = {
+        _normalize_path_token(path),
+        _normalize_path_token(path, decode_file_uri=False),
+    }
     root = exempt if exempt is not None else workspace
     exempt_under = str(root) if root is not None else None
     return any(
         _is_secret_spelling(s, exempt_under)
-        for s in _path_spellings(expanded, workspace)
+        for token in expanded
+        for s in _path_spellings(token, workspace)
     )
 
 

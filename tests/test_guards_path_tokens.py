@@ -41,3 +41,19 @@ def test_plain_paths_still_expand_environment(
     assert _normalize_path_token("$PATH_TOKEN_EXAMPLE/notes.txt") == str(
         tmp_path / "notes.txt"
     )
+
+
+@pytest.mark.parametrize(
+    "token", ["file:/notes.txt", "file:///notes.txt", "FILE:/notes.txt"]
+)
+def test_path_check_retains_literal_filesystem_interpretation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, token: str
+) -> None:
+    from gptme.guards import secret_path
+
+    # A filesystem consumer treats the scheme text as a directory name.
+    literal = tmp_path / token
+    literal.parent.mkdir()
+    literal.write_text("ordinary fixture")
+    monkeypatch.setattr(secret_path, "_SECRET_HOME_DIRS", (str(literal.parent),))
+    assert secret_path._is_secret_path(token, tmp_path)
