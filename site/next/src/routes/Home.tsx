@@ -153,7 +153,7 @@ function Hero() {
             </a>
           </div>
           <span className="font-mono text-[13px] text-muted-text max-sm:text-xs">
-            or: uv tool install gptme · <a href={links.downloads}>get the desktop app</a>
+            or: pipx install gptme (Python 3.11.5+) · <a href={links.downloads}>get the desktop app</a>
           </span>
           <span className="sr-only" id="copy-status" role="status" aria-live="polite" />
         </div>
