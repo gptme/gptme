@@ -682,3 +682,32 @@ def test_an_unreadable_record_does_not_hide_the_other_turns(
     out = capsys.readouterr().out
     assert "Could not take back all files of that turn" in out
     assert "older.txt" in out
+
+
+def test_take_back_that_cannot_save_its_record_leaves_the_file_alone(
+    manager, tmp_path, monkeypatch
+):
+    """A full disk for the records must not leave a changed file with no way back."""
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    turn = current_turn(manager)
+    real_save = file_history._save
+
+    def full_disk(turn_dir, manifest):
+        if "-back-" in turn_dir.name:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real_save(turn_dir, manifest)
+
+    monkeypatch.setattr(file_history, "_save", full_disk)
+    done = file_history.take_back(manager.logdir, turn)
+    monkeypatch.setattr(file_history, "_save", real_save)
+
+    assert done.failed == [f.resolve()]
+    assert f.read_text() == "after\n"
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.changed == [f.resolve()]  # still offered
+    history = manager.logdir / file_history.HISTORY_DIR
+    assert [p.name for p in history.iterdir()] == [turn]  # no stray copy
+    assert file_history.take_back(manager.logdir, turn).changed == [f.resolve()]
+    assert f.read_text() == "before\n"

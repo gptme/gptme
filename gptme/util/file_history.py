@@ -395,27 +395,43 @@ def take_back(
                 undo["mode"] = stat.S_IMODE(path.stat().st_mode)
                 undo["blob"] = hashlib.sha256(key.encode()).hexdigest()[:24]
                 shutil.copyfile(path, back_dir / undo["blob"])
+            # Both records first, so that a full disk stops here, before the file
+            # changes. Without "after" the link is safe: put_back skips a file
+            # whose hash it can't compare.
+            back["files"][key] = undo
+            entry["taken_back"] = back_dir.name
+            _save(back_dir, back)
+            _save(turn_dir, manifest)
             if entry["existed"]:
                 data = (turn_dir / entry["blob"]).read_bytes()
                 _restore(path, data, entry.get("mode", 0o600))
             else:
                 path.unlink(missing_ok=True)
-            undo["after"] = _hash(path)
         except (OSError, ValueError) as exc:
             logger.warning(f"Could not take back {path}: {exc}")
             done.failed.append(path)
-            if back_dir.exists():  # drop the copy that nothing will refer to
+            # The file is as it was: drop the link and the copy nothing refers to.
+            back["files"].pop(key, None)
+            entry.pop("taken_back", None)
+            if back_dir.exists():
                 blob = hashlib.sha256(key.encode()).hexdigest()[:24]
                 (back_dir / blob).unlink(missing_ok=True)
-                if not any(back_dir.iterdir()):
-                    back_dir.rmdir()
+                if not back["files"]:
+                    shutil.rmtree(back_dir, ignore_errors=True)
+            try:
+                if back_dir.exists():
+                    _save(back_dir, back)
+                _save(turn_dir, manifest)
+            except OSError as save_exc:
+                logger.warning(f"Could not drop the link for {path}: {save_exc}")
             continue
         (done.changed if entry["existed"] else done.created).append(path)
-        back["files"][key] = undo
-        entry["taken_back"] = back_dir.name
-        # Saved per file: stopping halfway must not lose what was replaced.
-        _save(back_dir, back)
-        _save(turn_dir, manifest)
+        try:
+            undo["after"] = _hash(path)
+            # Saved per file: stopping halfway must not lose what was replaced.
+            _save(back_dir, back)
+        except OSError as exc:
+            logger.warning(f"Could not record what {path} was left with: {exc}")
     still_offered = (turn_dir.with_name(name) for name in keep)
     prune(turn_dir.parent, keep=(turn_dir, *still_offered))
     return done
