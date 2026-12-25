@@ -374,13 +374,19 @@ inference. Current catalog: https://openrouter.ai/models?max_price=0
     export GEMINI_API_KEY="your-key"
     gptme "hello" -m gemini  # uses the current recommended Gemini model
 
-**Groq** (fast inference, free tier)
+**Groq** (fast, but the free plan is small)
 
 .. code-block:: bash
 
-    # Get a free API key at https://console.groq.com (no credit card)
+    # Get a free API key at https://console.groq.com/keys (no credit card)
     export GROQ_API_KEY="your-key"
-    gptme "hello" -m groq/llama-3.3-70b-versatile
+    gptme "hello" -m groq --system short -t shell,patch,save
+
+Groq's free plan allows `8,000 tokens a minute and 100 requests a day
+<https://console.groq.com/docs/rate-limits>`_. gptme's default instructions and tools use
+nearly all of those tokens in the first message, so this command loads short instructions
+and three tools (about 1,500 tokens). Every step gptme takes is a request. For longer work,
+use a paid Groq plan or one of the providers above.
 
 .. tip::
 
@@ -3542,7 +3548,7 @@ in your config to change the permanent default:
 .. code-block:: bash
 
     # Use Groq for a specific session, regardless of default
-    gptme "explain this" -m groq/llama-3.3-70b-versatile
+    gptme "explain this" -m groq/openai/gpt-oss-120b
 
     # Use OpenRouter's model picker syntax
     gptme "hello" -m openrouter  # resolves the current provider recommendation
@@ -4311,7 +4317,7 @@ To select a provider and model, run ``gptme`` with the ``-m``/``--model`` flag s
     gptme "hello" -m xai/grok-4
     gptme "hello" -m grok-subscription/grok-4.6  # uses your SuperGrok subscription
     gptme "hello" -m gemini  # uses the current recommended Gemini model
-    gptme "hello" -m groq/llama-3.3-70b-versatile
+    gptme "hello" -m groq/openai/gpt-oss-120b
     gptme "hello" -m gptme/claude-sonnet-4-6  # use the gptme managed service as router
     gptme "hello" -m local/llama3.2:1b  # uses a local OpenAI-compatible server (e.g. ollama)
     gptme "hello" -m custom/model  # use a custom provider plugin
@@ -4882,7 +4888,7 @@ Groq
 .. code-block:: sh
 
     export GROQ_API_KEY="gsk_..."
-    gptme "hello" -m groq/llama-3.3-70b-versatile
+    gptme "hello" -m groq/openai/gpt-oss-120b
 
 Or store the key via the interactive setup:
 
@@ -4905,8 +4911,17 @@ Or in ``~/.config/gptme/config.toml``:
 
 Popular Groq models:
 
-- ``groq/llama-3.3-70b-versatile`` — fast 70B Llama 3.3
-- ``groq/llama-3.1-8b-instant`` — fastest, smallest
+- ``groq/openai/gpt-oss-120b`` — the default for ``-m groq``
+- ``groq/openai/gpt-oss-20b`` — faster and cheaper
+- ``groq/qwen/qwen3.8-27b`` — can call several tools at once; Groq offers it as a preview, for evaluation only
+
+Groq shut down ``llama-3.3-70b-versatile`` and ``llama-3.1-8b-instant`` on 16 August 2026,
+except for enterprise contracts. If your config still names one of them, replace it with a
+model from this list.
+
+On Groq's free plan, start gptme with ``--system short -t shell,patch,save``: its limit of
+8,000 tokens a minute is too small for gptme's default instructions and tools plus any work.
+It also allows only 100 requests a day, and every step gptme takes is one.
 
 Subscriptions
 -------------
@@ -6083,7 +6098,7 @@ behaviour silently:
 
 **How well populated is this?** Unevenly, and it is worth being explicit about:
 
-- ``default_tool_format`` is set to ``tool`` on 114 of the 141 models in the
+- ``default_tool_format`` is set to ``tool`` on 118 of the 145 models in the
   bundled registry. This is stamped **per provider**, not per model: every
   provider that talks the OpenAI-compatible function-calling API gets it
   (``openai``, ``openai-subscription``, ``gemini``, ``xai``, ``groq``,
@@ -6097,21 +6112,21 @@ behaviour silently:
   the same ``tool`` default applied at resolution time instead, including on
   dynamic-fetch fallbacks.
 
-- ``supports_parallel_tool_calls`` is set on 83 entries: Claude Haiku 5.5, the Claude Fable 5.x
+- ``supports_parallel_tool_calls`` is set on 84 entries: Claude Haiku 5.5, the Claude Fable 5.x
   and Opus/Sonnet 4.x/5.x families, the OpenRouter Claude Opus/Sonnet aliases,
   Kimi K3, the GPT-4.1/GPT-5/GPT-6
   families, verified Gemini models (and the OpenRouter Gemini 3.5 Flash alias;
   lite and experimental Gemini variants are excluded via
   ``PARALLEL_TOOL_CALL_EXCEPTIONS``), xAI Grok (excluding the older
   ``grok-2-vision-1212``; including ``grok-subscription``), Groq's
-  ``llama-3.3-70b-versatile``, DeepSeek chat/reasoner/Flash, and the
+  ``llama-3.3-70b-versatile`` and ``qwen/qwen3.8-27b``, DeepSeek chat/reasoner/Flash, and the
   OpenRouter DeepSeek V4 aliases including the new V4.1 Flash, and OpenCode Go's
   DeepSeek V4.1 Flash/V4 Pro. Deliberate
   omissions are meaningful: Claude Haiku 4.5
   carries an explicit comment that it does *not* emit multiple tool calls per
-  response. Moonshot Kimi K2/K2.6, OpenRouter Qwen/Llama/Kimi K2, and Groq's
-  gpt-oss models (not in this registry) stay unset because provider docs do not
-  clearly document parallel tool calls for those IDs.
+  response. Moonshot Kimi K2/K2.6 and OpenRouter Qwen/Llama/Kimi K2 stay unset
+  because provider docs do not clearly document parallel tool calls for those IDs,
+  and Groq's gpt-oss models because Groq's docs say they don't support them.
 
 - ``supports_strict_tools`` is set on 28 entries: the OpenAI models (GPT-4o/4.1/5/6
   families, o-series) and Kimi K3. DeepSeek documents a ``strict`` mode, but it
@@ -22948,7 +22963,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 370,532 source lines · 564,283 test lines · generated 2026-12-25T10:27:13+00:00
+Profile: **monorepo** · 370,580 source lines · 564,357 test lines · generated 2026-12-25T10:54:50+00:00
 
 Counts exclude prose and configuration files.
 
@@ -22974,7 +22989,7 @@ Counts exclude prose and configuration files.
 
 # Over threshold
 
-- **≥ 1,500 lines** (46): `gptme/server/api_v2.py` (6,511), `gptme/tui/app.py` (5,969), `gptme/tools/shell.py` (4,462), `gptme/server/session_step.py` (4,168), `gptme/llm/llm_openai.py` (3,796), `gptme/logmanager/manager.py` (3,770), `webui/src/utils/api.ts` (3,340), `gptme/tools/subagent/api.py` (3,128), `gptme/tools/computer.py` (2,999), `gptme/cli/doctor.py` (2,831), `gptme/tools/shell_background.py` (2,651), `gptme/acp/agent.py` (2,639), `gptme/tools/subagent/execution.py` (2,402), `gptme/cli/util.py` (2,326), `gptme/llm/llm_anthropic.py` (2,309), `gptme/cli/cmd_computer.py` (2,196), `gptme/config/user.py` (1,999), `gptme/guards/_credential_output.py` (1,999), `gptme/server/api_v2_sessions.py` (1,999), `webui/src/components/ChatInput.tsx` (1,999), `gptme/codeblock.py` (1,998), `webui/src/utils/smd.js` (1,998), `gptme/mcp/imports.py` (1,996), `gptme/tools/mcp_adapter.py` (1,995), `webui/src/hooks/useConversation.ts` (1,986), `gptme/chat.py` (1,983), `gptme/cli/main.py` (1,980), `gptme/util/gh.py` (1,970), `gptme/tools/base.py` (1,903), `gptme/tools/autocompact/resume.py` (1,876), `webui/src/components/ConversationContent.tsx` (1,780), `gptme/server/openapi_docs.py` (1,687), `gptme/mcp/client.py` (1,674), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/hooks/workspace_agents.py` (1,648), `gptme/util/context.py` (1,643), `gptme/tools/browser.py` (1,619), `gptme/tools/_browser_playwright.py` (1,584), `gptme/llm/__init__.py` (1,579), `gptme/tools/python.py` (1,565), `gptme/server/session_models.py` (1,563), `gptme/tools/subagent/batch.py` (1,552), `gptme/eval/leaderboard.py` (1,531), `gptme/tools/__init__.py` (1,527), `gptme/util/review.py` (1,514), `gptme/tools/gh.py` (1,510)
+- **≥ 1,500 lines** (46): `gptme/server/api_v2.py` (6,511), `gptme/tui/app.py` (5,969), `gptme/tools/shell.py` (4,462), `gptme/server/session_step.py` (4,168), `gptme/llm/llm_openai.py` (3,796), `gptme/logmanager/manager.py` (3,770), `webui/src/utils/api.ts` (3,340), `gptme/tools/subagent/api.py` (3,128), `gptme/tools/computer.py` (2,999), `gptme/cli/doctor.py` (2,831), `gptme/tools/shell_background.py` (2,651), `gptme/acp/agent.py` (2,639), `gptme/tools/subagent/execution.py` (2,402), `gptme/cli/util.py` (2,326), `gptme/llm/llm_anthropic.py` (2,309), `gptme/cli/cmd_computer.py` (2,196), `gptme/config/user.py` (1,999), `gptme/guards/_credential_output.py` (1,999), `gptme/server/api_v2_sessions.py` (1,999), `webui/src/components/ChatInput.tsx` (1,999), `gptme/codeblock.py` (1,998), `webui/src/utils/smd.js` (1,998), `gptme/mcp/imports.py` (1,996), `gptme/tools/mcp_adapter.py` (1,995), `webui/src/hooks/useConversation.ts` (1,986), `gptme/chat.py` (1,985), `gptme/cli/main.py` (1,980), `gptme/util/gh.py` (1,970), `gptme/tools/base.py` (1,903), `gptme/tools/autocompact/resume.py` (1,876), `webui/src/components/ConversationContent.tsx` (1,780), `gptme/server/openapi_docs.py` (1,687), `gptme/mcp/client.py` (1,674), `tauri/src-tauri/src/lib.rs` (1,671), `gptme/hooks/workspace_agents.py` (1,648), `gptme/util/context.py` (1,643), `gptme/tools/browser.py` (1,619), `gptme/tools/_browser_playwright.py` (1,584), `gptme/llm/__init__.py` (1,581), `gptme/tools/python.py` (1,565), `gptme/server/session_models.py` (1,563), `gptme/tools/subagent/batch.py` (1,552), `gptme/eval/leaderboard.py` (1,531), `gptme/tools/__init__.py` (1,527), `gptme/util/review.py` (1,514), `gptme/tools/gh.py` (1,510)
 - **≥ 3,000 lines** (8): `gptme/server/api_v2.py` (6,511), `gptme/tui/app.py` (5,969), `gptme/tools/shell.py` (4,462), `gptme/server/session_step.py` (4,168), `gptme/llm/llm_openai.py` (3,796), `gptme/logmanager/manager.py` (3,770), `webui/src/utils/api.ts` (3,340), `gptme/tools/subagent/api.py` (3,128)
 
 # Hotspots (size × churn)
@@ -22993,26 +23008,26 @@ Counts exclude prose and configuration files.
 | 14611 | 2,402 | 36 | `gptme/tools/subagent/execution.py` |
 | 14553 | 1,999 | 52 | `gptme/server/api_v2_sessions.py` |
 | 13869 | 2,831 | 23 | `gptme/cli/doctor.py` |
+| 13316 | 1,985 | 44 | `gptme/chat.py` |
 | 13255 | 2,651 | 24 | `gptme/tools/shell_background.py` |
-| 13154 | 1,983 | 43 | `gptme/chat.py` |
 | 12523 | 1,980 | 39 | `gptme/cli/main.py` |
 
 # By group
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 138,199 | 11,724 | 8% | 2026-12-25 |
+| Core | 138,211 | 11,724 | 8% | 2026-12-25 |
 | Tools | 66,961 | 0 | 0% | 2026-12-25 |
 | Web UI | 64,007 | 69,409 | 52% | 2026-12-25 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
 | Server | 30,338 | 0 | 0% | 2026-12-25 |
-| LLM | 18,217 | 0 | 0% | 2026-12-24 |
+| LLM | 18,253 | 0 | 0% | 2026-12-25 |
 | scripts | 11,649 | 0 | 0% | 2026-12-24 |
 | Desktop | 3,443 | 267 | 7% | 2026-12-21 |
 | site | 3,437 | 353 | 9% | 2026-12-22 |
-| docs | 726 | 0 | 0% | 2026-12-24 |
+| docs | 726 | 0 | 0% | 2026-12-25 |
 | .github | 88 | 0 | 0% | 2026-12-25 |
-| Tests | 0 | 482,377 | 100% | 2026-12-25 |
+| Tests | 0 | 482,451 | 100% | 2026-12-25 |
 
 # Trend (weekly git samples)
 
@@ -23025,7 +23040,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | 5ea065739d | 370,532 | 564,283 | `gptme/server/api_v2.py` (6,511) |
+| 2026-W52 | 37632ba873 | 370,580 | 564,357 | `gptme/server/api_v2.py` (6,511) |
 
 
    :parser: myst_parser.parsers.docutils_

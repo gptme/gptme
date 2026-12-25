@@ -867,7 +867,7 @@ See <a class="reference internal" href="providers.html"><span class="doc">Provid
 command line to select a specific model for a session, or set <code class="docutils literal notranslate"><span class="pre">[models].default</span></code>
 in your config to change the permanent default:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Use Groq for a specific session, regardless of default</span>
-gptme<span class="w"> </span><span class="s2">"explain this"</span><span class="w"> </span>-m<span class="w"> </span>groq/llama-3.3-70b-versatile
+gptme<span class="w"> </span><span class="s2">"explain this"</span><span class="w"> </span>-m<span class="w"> </span>groq/openai/gpt-oss-120b
 
 <span class="c1"># Use OpenRouter's model picker syntax</span>
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>openrouter<span class="w">  </span><span class="c1"># resolves the current provider recommendation</span>

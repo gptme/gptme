@@ -830,12 +830,16 @@ inference. Current catalog: <a class="reference external" href="https://openrout
 gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>gemini<span class="w">  </span><span class="c1"># uses the current recommended Gemini model</span>
 </pre></div>
 </div>
-<p><strong>Groq</strong> (fast inference, free tier)</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Get a free API key at https://console.groq.com (no credit card)</span>
+<p><strong>Groq</strong> (fast, but the free plan is small)</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Get a free API key at https://console.groq.com/keys (no credit card)</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GROQ_API_KEY</span><span class="o">=</span><span class="s2">"your-key"</span>
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>groq/llama-3.3-70b-versatile
+gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>groq<span class="w"> </span>--system<span class="w"> </span>short<span class="w"> </span>-t<span class="w"> </span>shell,patch,save
 </pre></div>
 </div>
+<p>Groq’s free plan allows <a class="reference external" href="https://console.groq.com/docs/rate-limits">8,000 tokens a minute and 100 requests a day</a>. gptme’s default instructions and tools use
+nearly all of those tokens in the first message, so this command loads short instructions
+and three tools (about 1,500 tokens). Every step gptme takes is a request. For longer work,
+use a paid Groq plan or one of the providers above.</p>
 <div class="admonition tip">
 <p class="admonition-title">Tip</p>
 <p>Free cloud tiers give better results than local small models for most tasks, while still

@@ -938,7 +938,7 @@ gptme displays conservative peak token rates, not remaining subscription quota.<
 <p><a class="reference external" href="https://groq.com/">Groq</a> provides fast inference for open-source models via its own API key — <strong>not</strong> through the <code class="docutils literal notranslate"><span class="pre">OPENAI_BASE_URL</span></code> / <code class="docutils literal notranslate"><span class="pre">OPENAI_API_KEY</span></code> pattern.</p>
 <p><strong>Configuration:</strong></p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">GROQ_API_KEY</span><span class="o">=</span><span class="s2">"gsk_..."</span>
-gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>groq/llama-3.3-70b-versatile
+gptme<span class="w"> </span><span class="s2">"hello"</span><span class="w"> </span>-m<span class="w"> </span>groq/openai/gpt-oss-120b
 </pre></div>
 </div>
 <p>Or store the key via the interactive setup:</p>
@@ -958,9 +958,16 @@ The <code class="docutils literal notranslate"><span class="pre">groq/&lt;model&
 </div>
 <p>Popular Groq models:</p>
 <ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">groq/llama-3.3-70b-versatile</span></code> — fast 70B Llama 3.3</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">groq/llama-3.1-8b-instant</span></code> — fastest, smallest</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">groq/openai/gpt-oss-120b</span></code> — the default for <code class="docutils literal notranslate"><span class="pre">-m</span> <span class="pre">groq</span></code></p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">groq/openai/gpt-oss-20b</span></code> — faster and cheaper</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">groq/qwen/qwen3.8-27b</span></code> — can call several tools at once; Groq offers it as a preview, for evaluation only</p></li>
 </ul>
+<p>Groq shut down <code class="docutils literal notranslate"><span class="pre">llama-3.3-70b-versatile</span></code> and <code class="docutils literal notranslate"><span class="pre">llama-3.1-8b-instant</span></code> on 16 August 2026,
+except for enterprise contracts. If your config still names one of them, replace it with a
+model from this list.</p>
+<p>On Groq’s free plan, start gptme with <code class="docutils literal notranslate"><span class="pre">--system</span> <span class="pre">short</span> <span class="pre">-t</span> <span class="pre">shell,patch,save</span></code>: its limit of
+8,000 tokens a minute is too small for gptme’s default instructions and tools plus any work.
+It also allows only 100 requests a day, and every step gptme takes is one.</p>
 </section>
 </section>
 <section id="subscriptions">
