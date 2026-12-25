@@ -1113,12 +1113,35 @@ class TestFileToolSecretPaths:
 
     @pytest.mark.parametrize(
         "path",
-        ["~/.config/gh/hosts.yml", "~/.config/hub", "~/.cargo/credentials.toml"],
+        [
+            "~/.config/gh/hosts.yml",
+            "~/.config/hub",
+            "~/.cargo/credentials.toml",
+            "~/.pgpass",
+            "~/.my.cnf",
+            "~/.vault-token",
+            "~/.claude/.credentials.json",
+            "~/.codex/auth.json",
+        ],
     )
     def test_cli_token_files_are_secret(self, path):
         from gptme.hooks.guardrails import _is_secret_path
 
         assert _is_secret_path(path)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "~/.claude/settings.json",
+            "~/.claude/CLAUDE.md",
+            "~/.codex/config.toml",
+            "~/.my.cnf.bak",
+        ],
+    )
+    def test_non_credential_agent_and_sibling_files_allowed(self, path):
+        from gptme.hooks.guardrails import _is_secret_path
+
+        assert not _is_secret_path(path)
 
     def test_deleted_cwd_does_not_break_the_guard(self, tmp_path, monkeypatch):
         """A removed process cwd must not raise out of the hook."""
