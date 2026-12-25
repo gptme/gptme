@@ -50,6 +50,7 @@ from .models import (
     infer_supports_mid_system,
     is_custom_provider,
 )
+from .models.effort import is_kimi_k3, kimi_k3_effort_levels
 from .openai_responses import (
     ContentPart,
     MessageContent,
@@ -977,12 +978,15 @@ def _prep_o1(msgs: Iterable[Message]) -> Generator[Message, None, None]:
         yield msg
 
 
-def _fold_mid_system(msgs: list[Message]) -> Generator[Message, None, None]:
+def _fold_mid_system(
+    msgs: list[Message], fold_tool_results: bool = False
+) -> Generator[Message, None, None]:
     """Fold non-leading system messages into user messages for models/servers
     that reject system messages anywhere except the first position.
 
     The first system message is kept as-is; every subsequent system message
-    (without a call_id — those are tool results handled separately) is wrapped
+    (without a call_id — those are tool results handled separately, unless
+    ``fold_tool_results`` says that no tools are sent) is wrapped
     in ``<system>…</system>`` and re-emitted as a user message, exactly like
     ``_prep_o1`` does.  This handles Qwen3.5 and any other chat template that
     raises ``System message must be at the beginning`` on non-leading system
@@ -993,7 +997,7 @@ def _fold_mid_system(msgs: list[Message]) -> Generator[Message, None, None]:
     """
     leading_system_seen = False
     for msg in msgs:
-        if msg.role == "system" and msg.call_id is None:
+        if msg.role == "system" and (msg.call_id is None or fold_tool_results):
             if not leading_system_seen:
                 # Keep the very first system message in place
                 leading_system_seen = True
@@ -1001,7 +1005,9 @@ def _fold_mid_system(msgs: list[Message]) -> Generator[Message, None, None]:
             else:
                 # Fold subsequent system messages into user-role wrapper
                 yield msg.replace(
-                    role="user", content=f"<system>\n{msg.content}\n</system>"
+                    role="user",
+                    content=f"<system>\n{msg.content}\n</system>",
+                    call_id=None,
                 )
         else:
             if msg.role != "system":
@@ -1864,7 +1870,6 @@ _VALID_QUANTIZATIONS = {
     "fp32",
     "unknown",
 }
-_KIMI_K3_REASONING_EFFORTS = {"low", "high", "max"}
 # OpenAI ``reasoning_effort`` (Chat Completions) / ``reasoning.effort``
 # (Responses API). Mirrors the openai SDK's ``ReasoningEffort`` literal; which
 # subset a given model accepts is enforced server-side (``none`` needs
@@ -1915,8 +1920,8 @@ def _resolve_reasoning_effort(provider: Provider, model_meta: ModelMeta) -> str 
             {"low", "medium", "high", "xhigh", "max"},
             "MiniMax-M3.1-Flash",
         )
-    elif provider == "moonshot" and model_meta.model == "kimi-k3":
-        valid_set, label = _KIMI_K3_REASONING_EFFORTS, "Kimi K3"
+    elif is_kimi_k3(model_meta):
+        valid_set, label = set(kimi_k3_effort_levels(model_meta)), "Kimi K3"
     elif not model_meta.supports_reasoning:
         return None
     elif provider == "openai":
@@ -3329,7 +3334,7 @@ def _transform_msgs_for_special_provider(
     # representation before historical messages go back to the provider.
     # OpenRouter and OpenAI-compatible plugins need it on tool-call turns;
     # K3 requires it on every turn.
-    preserve_all_reasoning = model.provider == "moonshot" and model.model == "kimi-k3"
+    preserve_all_reasoning = is_kimi_k3(model)
     if (
         model.supports_reasoning
         and (model.provider == "openrouter" or is_plugin_provider(model.provider_key))
@@ -3763,11 +3768,14 @@ def _prepare_messages_for_api(
     # For models/servers that only accept system messages at the leading position
     # (e.g. Qwen3.5 on vLLM), fold non-leading system messages into user messages.
     # Triggered by ModelMeta.supports_mid_system=False or GPTME_FOLD_SYSTEM_MESSAGES=1.
-    elif (
-        not model_meta.supports_mid_system
+    # Gemini accepts several system messages but only reads the last one, without
+    # an error: the model never saw gptme's instructions.
+    if (
+        model_meta.provider == "gemini"
+        or not model_meta.supports_mid_system
         or os.environ.get("GPTME_FOLD_SYSTEM_MESSAGES") == "1"
     ):
-        messages = list(_fold_mid_system(messages))
+        messages = list(_fold_mid_system(messages, fold_tool_results=not tools))
 
     # Process message dicts - _process_msgs handles both regular and tool response messages
     # For tool responses with images, it emits a follow-up user message

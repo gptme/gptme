@@ -627,7 +627,12 @@ class ToolConfirmRequest(BaseModel):
     )
     tool_id: str = Field(..., description="Tool ID")
     action: str = Field(..., description="Action: confirm, edit, skip, auto")
-    content: str | None = Field(None, description="Modified content (for edit action)")
+    content: str | None = Field(
+        None,
+        description="Modified content (for edit action). Edit is refused with 400 "
+        "for native tool calls and for tools that run args rather than content, "
+        "such as gh; skip those calls instead.",
+    )
     count: int | None = Field(None, description="Auto-confirm count (for auto action)")
 
 

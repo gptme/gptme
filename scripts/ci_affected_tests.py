@@ -123,22 +123,30 @@ def loaded_for_every_test(
 
     Of ``gptme`` only imports at the top of these files count. With the ones inside
     fixtures too, 26 instead of 8 of 100 master commits would run everything.
+    Each module brings its parent packages: Python runs their ``__init__.py`` first.
     """
     helper_files = {m: f for f in files if (m := module_name(f)) in helpers.values()}
     loaded: dict[str, str] = {}
+
+    def load(mod: str, conftest: str) -> None:
+        loaded.setdefault(mod, conftest)
+        while mod := mod.rpartition(".")[0]:
+            if mod in known:
+                loaded.setdefault(mod, conftest)
+
     for conftest in files:
         if conftest.rsplit("/", 1)[-1] not in FULL_RUN_BASENAMES:
             continue
-        loaded[module_name(conftest) or ""] = conftest
-        queue = [conftest]
+        load(module_name(conftest) or "", conftest)
+        queue, queued = [conftest], set()
         while queue:
             f = queue.pop()
             at_top = imported_modules(f, sources[f], known, helpers, at_top=True)
             for mod in at_top | (imports[f] & set(helpers.values())):
-                if mod not in loaded:
-                    loaded[mod] = conftest
-                    if mod in helper_files:
-                        queue.append(helper_files[mod])
+                load(mod, conftest)
+                if mod in helper_files and mod not in queued:
+                    queued.add(mod)
+                    queue.append(helper_files[mod])
     return loaded
 
 

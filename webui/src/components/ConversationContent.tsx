@@ -42,7 +42,7 @@ import type { Message } from '@/types/conversation';
 import { InlineToolConfirmation } from './InlineToolConfirmation';
 import { InlineElicitation } from './InlineElicitation';
 import { MessageSearchBar } from './MessageSearchBar';
-import { InlineToolExecution, ToolCompletionBadge } from './InlineToolExecution';
+import { InlineToolExecution } from './InlineToolExecution';
 import { OpenConversationPathButton } from './OpenConversationPathButton';
 import { observable } from '@legendapp/state';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
@@ -123,6 +123,11 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const serverConnectionStatus = useConnectionStatus(serverClient);
   const [isRetryingConnection, setIsRetryingConnection] = useState(false);
   const hasSession$ = useObservable<boolean>(false);
+  // The tool card stays up for the turn, except while an approval waits.
+  const toolTurnOpen$ = useObservable(
+    () => !conversation$?.pendingTool.get() && !!conversation$?.toolTurnOpen.get(),
+    [conversation$]
+  );
   const { defaultModel } = useModels();
 
   // Message search state — declared early so keyboard handlers can reference them
@@ -1699,14 +1704,14 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           />
         )}
 
-        {/* Inline Tool Execution */}
+        {/* Inline Tool Execution: one card for the turn's tools, finished ones included */}
         <InlineToolExecution
+          key={conversationId}
           executingTool$={conversation$?.executingTool}
+          lastCompletedTool$={conversation$?.lastCompletedTool}
+          turnOpen$={toolTurnOpen$}
           onShown={followExecutingCard}
         />
-
-        {/* Tool completion badge — briefly shows after tool finishes */}
-        <ToolCompletionBadge lastCompletedTool$={conversation$?.lastCompletedTool} />
 
         {/* Reserve room for the floating composer: never less than the old
             fixed 10rem, and as tall as the composer once a long draft grows it. */}

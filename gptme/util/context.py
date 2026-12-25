@@ -289,22 +289,24 @@ def use_fresh_context() -> bool:
         [context]
         enabled = true  # Opt-in (default: false)
 
-    Backward compatibility:
-        - Checks GPTME_FRESH env var if [context] config not available
-        - Defaults to False (opt-in) if neither is set
+    Resolution order, first one set wins:
+        1. ``[context] enabled`` in the project config (gptme.toml)
+        2. The ``GPTME_FRESH`` env var, so one run can override the user default
+        3. ``[context] enabled`` in the user config
+        4. False (opt-in)
     """
     config = get_config()
 
-    # Check new unified config first
-    if config.project and config.project.context:
+    if config.project and config.project.context.enabled is not None:
         return config.project.context.enabled
 
-    # Backward compatibility: check GPTME_FRESH env var
     flag: str | None = config.get_env("GPTME_FRESH")
     if flag is not None:
         return flag.lower() in ("1", "true", "yes")
 
-    # Default: opt-in (false)
+    if config.user.context.enabled is not None:
+        return config.user.context.enabled
+
     return False
 
 
@@ -1554,7 +1556,7 @@ def _resource_to_codeblock(
                 raise
         try:
             p = urllib.parse.urlparse(word)
-            if p.scheme and p.netloc:
+            if p.scheme.lower() in ("http", "https") and p.netloc:
                 urls.append(word)
         except ValueError:
             pass
