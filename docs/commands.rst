@@ -162,6 +162,7 @@ is not available in server mode; use the Web UI's conversation export instead.
 
    /export                   # Export to <conversation-name>.html
    /export my-chat.html      # Export to specific filename
+   /export ~/my chat.html    # ~ and spaces work, without quotes
 
 
 Model & Token Management
