@@ -112,6 +112,8 @@ def flow(request, client, monkeypatch, tmp_path):  # noqa: F811
         )
 
     def port_is_free() -> bool:
+        # Not before the URL is out: until then the flow checks the port itself,
+        # and this short bind would make it look taken.
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -178,6 +180,7 @@ def test_cancel_during_the_token_exchange_stores_nothing(flow):
 def test_cancel_gets_past_a_silent_connection(flow):
     """Browsers open spare connections to the callback port and say nothing."""
     task_id = flow.start()
+    _wait_until(lambda: flow.status(task_id)["oauth_url"])
     _wait_until(lambda: not flow.port_is_free())
     with socket.create_connection(("127.0.0.1", flow.port)):
         time.sleep(0.2)
@@ -208,6 +211,22 @@ def test_too_late_to_cancel_while_storing(client, monkeypatch):  # noqa: F811
             == "connected"
         )
     )
+
+
+def test_a_failed_save_is_not_reported_as_gone_through(client, monkeypatch):  # noqa: F811
+    def oauth(*, defer_save, **kwargs):
+        def save():
+            raise OSError("read-only")
+
+        defer_save(save)
+
+    monkeypatch.setattr(llm_openai_subscription, "oauth_authenticate", oauth)
+    task_id, _ = api_v2._reuse_or_create_subscription_task("openai-subscription")
+    api_v2._run_subscription_oauth(task_id, "openai-subscription", client.application)
+    resp = client.delete(f"{URL}/{task_id}", headers=auth_headers())
+    assert resp.status_code == 200
+    assert resp.get_json()["status"] == "error"
+    assert "read-only" in resp.get_json()["error"]
 
 
 def test_cancel_before_the_worker_runs(client, monkeypatch):  # noqa: F811

@@ -2556,7 +2556,32 @@ describe('SetupWizard', () => {
     await screen.findByText(/sign in with your browser/i);
     fireEvent.click(screen.getByTestId('setup-wizard-subscription-cancel'));
     await waitFor(() => expect(toast[kind]).toHaveBeenCalledWith(expect.stringMatching(text)));
-    expect(connectButton()).not.toBeDisabled();
+    if (kind === 'info') {
+      // Connected after all, so there is nothing left to set up.
+      await screen.findByRole('heading', { name: /you're all set/i });
+    } else {
+      expect(connectButton()).not.toBeDisabled();
+    }
+  });
+
+  it('allows no new sign-in after a timeout until the server has ended the old one', async () => {
+    let answer = (_: unknown) => {};
+    mockPendingSignIn(() => new Promise((resolve) => (answer = resolve)));
+    await reachProviderStep();
+    const now = jest.spyOn(Date, 'now');
+    try {
+      const start = Date.now();
+      fireEvent.click(connectButton());
+      await screen.findByText(/sign in with your browser/i);
+      now.mockReturnValue(start + 6 * 60 * 1000);
+      await waitFor(() => expect(signInCalls('DELETE')).toEqual(['/task-1']), { timeout: 4000 });
+      expect(connectButton()).toBeDisabled();
+      answer({ ok: true, status: 200 });
+      await screen.findByText(/sign-in timed out/i);
+      expect(connectButton()).not.toBeDisabled();
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('renders a clickable OAuth URL while subscription sign-in is pending', async () => {

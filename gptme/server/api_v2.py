@@ -5701,7 +5701,8 @@ def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> No
             logger.info("Subscription OAuth cancelled for provider %s", provider)
         else:
             logger.warning("Subscription OAuth failed for %s: %s", provider, exc)
-        result = {"status": "error", "error": str(exc)}
+        # Storing may be what failed, so this is no longer a sign-in going through.
+        result = {"status": "error", "error": str(exc), "committing": False}
     finally:
         finished.set()
 

@@ -689,25 +689,35 @@ export function SetupWizard() {
   };
 
   // Ends the sign-in on the server, so that finishing it in the browser later
-  // doesn't store an account the user decided against.
+  // doesn't store an account the user decided against. The Connect button stays
+  // disabled until the server has answered: it would hand out the same task
+  // again, and this late cancel would end the new attempt.
   const cancelSubscriptionTask = async ({ baseUrl, authHeader, taskId }: SubscriptionAttempt) => {
+    let connected = false;
+    let cancelled = false;
     try {
       const resp = await fetch(`${baseUrl}/api/v2/user/subscription-connect/${taskId}`, {
         method: 'DELETE',
         headers: withAuthHeaders(authHeader),
       });
-      if (resp.status === 409) {
-        toast.info('The sign-in had already gone through, so the subscription is connected.');
-        return;
-      }
+      connected = resp.status === 409;
       // 404: the server no longer knows the sign-in, so there is none to cancel.
-      if (resp.ok || resp.status === 404) return;
+      cancelled = resp.ok || resp.status === 404;
     } catch {
       // Reported below.
     }
-    toast.warning(
-      'Could not cancel the sign-in on the server. Do not finish it in your browser if you no longer want it.'
-    );
+    setSubscriptionCancelling(false);
+    setSubscriptionConnecting(false);
+    if (connected) {
+      toast.info('The sign-in had already gone through, so the subscription is connected.');
+      completeSetup();
+      setStep((current) => (current === 'provider' ? 'complete' : current));
+    } else if (!cancelled) {
+      toast.warning(
+        'Could not cancel the sign-in on the server. Do not finish it in your browser if you no longer want it.'
+      );
+    }
+    return { connected };
   };
 
   const cancelSubscriptionConnect = async () => {
@@ -718,12 +728,8 @@ export function SetupWizard() {
     setSubscriptionOauthUrl(null);
     setSubscriptionCancelling(true);
     // Still starting: handleSubscriptionConnect cancels once it knows the task.
-    // Until then no new sign-in may start, because the server would hand out
-    // the same task again and the late cancel would end the new attempt.
     if (!attempt.taskId) return;
-    await cancelSubscriptionTask(attempt);
-    setSubscriptionCancelling(false);
-    setSubscriptionConnecting(false);
+    return cancelSubscriptionTask(attempt);
   };
 
   const finishSubscriptionConnect = async (attempt: SubscriptionAttempt, model?: string) => {
@@ -780,8 +786,6 @@ export function SetupWizard() {
       attempt.taskId = data.task_id;
       if (controller.signal.aborted) {
         await cancelSubscriptionTask(attempt);
-        setSubscriptionCancelling(false);
-        setSubscriptionConnecting(false);
         return;
       }
       setSubscriptionTaskId(data.task_id);
@@ -792,8 +796,8 @@ export function SetupWizard() {
         if (stopped || controller.signal.aborted) return;
         if (Date.now() - startedAt > SUBSCRIPTION_POLL_TIMEOUT_MS) {
           stopped = true;
-          failSubscriptionConnect('Sign-in timed out. Please try again.');
-          void cancelSubscriptionTask(attempt);
+          const ended = await cancelSubscriptionConnect();
+          if (!ended?.connected) setSubscriptionError('Sign-in timed out. Please try again.');
           return;
         }
         try {
