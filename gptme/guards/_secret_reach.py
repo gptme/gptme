@@ -766,6 +766,13 @@ def _shallow_files(
                     follow_symlinks=follow_file_symlinks
                 ):
                     yield child.path
+                elif follow_file_symlinks and child.is_symlink() and child.is_dir():
+                    yield child.path
+        elif follow_file_symlinks and entry.is_symlink() and entry.is_dir():
+            # Not descended into (no directory-symlink traversal), but a
+            # dereferencing reader (grep -R, rg --follow) would read it, so the
+            # caller judges where the link points.
+            yield entry.path
 
 
 def _check_with_share(
@@ -952,6 +959,13 @@ def _check_reader_path(
             # link targets count whatever spelling produced the search root
             # (including the implicit "." root of a recursive grep with no
             # FILE operand).
+            if os.path.isdir(reached):
+                # A directory link a dereferencing reader would follow: refuse
+                # only when it leads into a secret location. Name-only modes
+                # (-l, -L, -q, -c, rg --files) print no contents.
+                if not set(grep.flags) & set("qlLc") and links_to_secret(reached):
+                    return reached
+                continue
             if (
                 (is_secret(os.path.abspath(reached)) or links_to_secret(reached))
                 and _selected(grep, reached, path)

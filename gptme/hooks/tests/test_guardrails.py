@@ -131,6 +131,20 @@ class TestIsSecretPath:
         assert _find_secret_path_in_cmd("cat ~/.config/gptme/memory/x.md")
         assert _find_secret_path_in_cmd("cat ~/.config/gptme/memory/*.md")
 
+    def test_gptme_memory_directory_link_to_oauth(self, fake_home):
+        """grep -R follows a directory link out of memory/; -r does not."""
+        config = fake_home / ".config" / "gptme"
+        (config / "memory").mkdir(parents=True)
+        (config / "oauth").mkdir()
+        (config / "oauth" / "token.json").write_text("secret-token")
+        (config / "memory" / "note.md").write_text("x")
+        (config / "memory" / "o").symlink_to("../oauth")
+        assert _find_secret_path_in_cmd("grep -R token ~/.config/gptme/memory")
+        assert _find_secret_path_in_cmd("rg --follow token ~/.config/gptme/memory")
+        assert not _find_secret_path_in_cmd("grep -r token ~/.config/gptme/memory")
+        assert not _find_secret_path_in_cmd("grep -Rl token ~/.config/gptme/memory")
+        assert not _find_secret_path_in_cmd("cat ~/.config/gptme/memory/note.md")
+
     def test_dotdot_into_secret_dir(self, fake_home):
         assert _is_secret_path("~/work/../.ssh/config")
         assert _is_secret_path(f"{fake_home}/work/../.ssh/config")
