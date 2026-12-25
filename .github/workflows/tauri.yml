@@ -35,9 +35,11 @@ on:
 # would each rewrite latest.json from their own copy, and the later upload
 # would drop what the other run had just merged in. A third dispatch for the
 # same tag replaces the one still queued, as for master pushes; re-dispatch it.
+# The tag is `inputs.tag`, or the ref when the run is dispatched on a tag, the
+# same two ways the release jobs pick what to publish to.
 # Every other run (dispatch without a tag, schedule) gets its own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || inputs.tag != '' && format('release-{0}', inputs.tag) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || inputs.tag != '' && format('release-{0}', inputs.tag) || startsWith(github.ref, 'refs/tags/v') && format('release-{0}', github.ref_name) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
