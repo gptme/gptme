@@ -144,7 +144,7 @@ def prepare_pending_memory(call: ToolUse, workspace: Path | None = None) -> Tool
         workspace = (workspace or get_workspace()).resolve()
         selected = MemoryStore.from_workspace(workspace).root(scope)
         root = MemoryRoot(selected.scope, selected.path.resolve())
-        target = root.path / f"{slugify(name)}.md"
+        target = MemoryStore([root]).destination(name, root.scope)
     except (KeyError, OSError, RuntimeError, ValueError):
         return call
     return replace(
@@ -270,7 +270,8 @@ def execute_memory(
         else:
             selected = MemoryStore.from_workspace(get_workspace()).root(scope)
             root = MemoryRoot(selected.scope, selected.path.resolve())
-        target_path = root.path / f"{slugify(name)}.md"
+        # The file a legacy name already lives in, not the one it would get now.
+        target_path = MemoryStore([root]).destination(name, root.scope)
     except (KeyError, OSError, RuntimeError, ValueError) as e:
         yield Message("system", _printable(f"Error selecting memory scope: {e}"))
         return

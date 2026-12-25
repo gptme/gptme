@@ -466,6 +466,26 @@ class MemoryStore:
 
     # -- writes ------------------------------------------------------------
 
+    def _existing_path(self, root: MemoryRoot, name: str, path: Path) -> Path:
+        """The file an older gptme wrote for ``name`` when ``path`` is not there."""
+        if path.exists():
+            return path
+        folded = _fold(name)
+        matches = [
+            e
+            for e in self._entries_from_roots([root], deduplicate=False)
+            if e.path is not None
+            and _fold(str(e.metadata.get("source_name") or "")) == folded
+        ]
+        return matches[0].path if len(matches) == 1 and matches[0].path else path
+
+    def destination(self, name: str, scope: str | None = None) -> Path:
+        """The file a save of ``name`` writes, so a prompt can name the real one."""
+        root = self.root(scope)
+        return self._existing_path(
+            root, name.strip(), root.path / f"{slugify(name)}.md"
+        )
+
     def save(
         self,
         name: str,
@@ -505,16 +525,7 @@ class MemoryStore:
         path = root.path / f"{slug}.md"
         with _locked_root(root.path):
             policy = IndexPolicy.read(root.path)
-            if not path.exists():
-                folded = _fold(requested_name)
-                matches = [
-                    e
-                    for e in self._entries_from_roots([root], deduplicate=False)
-                    if e.path is not None
-                    and _fold(str(e.metadata.get("source_name") or "")) == folded
-                ]
-                if len(matches) == 1 and matches[0].path is not None:
-                    path = matches[0].path
+            path = self._existing_path(root, requested_name, path)
             if path.exists():
                 previous = parse_entry(path, scope=root.scope, strict=True)
                 existing_source = previous.metadata.get("source_name")
