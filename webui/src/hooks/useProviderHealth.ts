@@ -3,6 +3,7 @@ import { use$ } from '@legendapp/state/react';
 import { useApi } from '@/contexts/ApiContext';
 import { providerHealth$ } from '@/stores/providerHealth';
 import type { ProviderHealthResponse } from '@/stores/providerHealth';
+import { setupWizard$ } from '@/stores/setupWizard';
 import { isDemoMode } from '@/utils/connectionConfig';
 import { formatUnknownError } from '@/utils/errors';
 
@@ -11,13 +12,16 @@ export const POLL_INTERVAL_MS = 30_000;
 /**
  * Fetch provider health from the server and share state via the global
  * providerHealth$ observable. When `poll` is true, re-fetches every 30s
- * while the calling component is mounted.
+ * while the calling component is mounted. Saving a key or finishing setup
+ * re-fetches at once.
  */
 export function useProviderHealth(poll = false) {
   const { api, isConnected$ } = useApi();
   const isConnected = use$(isConnected$);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const demoMode = isDemoMode();
+  const providerStatusVersion = use$(setupWizard$.providerStatusVersion);
+  const previousProviderStatusVersion = useRef(providerStatusVersion);
 
   const fetchHealth = useCallback(
     async (force = false) => {
@@ -85,6 +89,13 @@ export function useProviderHealth(poll = false) {
       }
     };
   }, [demoMode, fetchHealth, isConnected, poll]);
+
+  useEffect(() => {
+    if (previousProviderStatusVersion.current === providerStatusVersion) return;
+    previousProviderStatusVersion.current = providerStatusVersion;
+    // Forced: the server's cached result is from before the change.
+    if (isConnected && !demoMode) void fetchHealth(true);
+  }, [demoMode, fetchHealth, isConnected, providerStatusVersion]);
 
   const data = use$(providerHealth$.data);
   const isLoading = use$(providerHealth$.isLoading);
