@@ -1,4 +1,4 @@
-import { type FC, useState } from 'react';
+import { type FC, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -42,6 +42,11 @@ const TaskCreationDialog: FC<Props> = ({ open, onOpenChange, onTaskCreated }) =>
   const [useExistingWorkspace, setUseExistingWorkspace] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // The dialog stays mounted while closed, so the last failure would greet the next task
+  useEffect(() => {
+    if (open) setError(null);
+  }, [open]);
 
   // Get available workspaces
   const { workspaces, addCustomWorkspace } = useWorkspaces();

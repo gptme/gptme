@@ -54,6 +54,30 @@ it('says why a task was not created and keeps the input', async () => {
   consoleError.mockRestore();
 });
 
+it('opens again without the last failure, but with the input', async () => {
+  const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const dialog = (open: boolean) => (
+    <TaskCreationDialog
+      open={open}
+      onOpenChange={jest.fn()}
+      onTaskCreated={jest.fn().mockRejectedValue(new Error('no such folder'))}
+    />
+  );
+  const { rerender } = render(dialog(true));
+  fireEvent.change(screen.getByLabelText('Task Description *'), {
+    target: { value: 'Add a page' },
+  });
+  create();
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+
+  rerender(dialog(false));
+  rerender(dialog(true));
+
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Task Description *')).toHaveValue('Add a page');
+  consoleError.mockRestore();
+});
+
 it('offers no switch without an effect', () => {
   setup();
   expect(screen.getAllByRole('switch')).toHaveLength(1); // list of folders or a path by hand
