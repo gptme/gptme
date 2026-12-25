@@ -1666,9 +1666,10 @@ describe('SetupWizard', () => {
   });
 
   it.each([
-    { name: 'finishes when the server uses the key at once', applied: true },
-    { name: 'asks for a restart when an older server does not', applied: false },
-  ])('saves an API key from the browser and $name', async ({ applied }) => {
+    { name: 'finishes when the server uses the key at once', configured: true, restart: false },
+    { name: 'asks for a restart when an older server does not', configured: false, restart: false },
+    { name: 'asks for a restart when the server says so', configured: true, restart: true },
+  ])('saves an API key from the browser and $name', async ({ configured, restart }) => {
     let saved = false;
     mockFetch.mockImplementation(async (url: string) => {
       if (url.endsWith('/api/v2/user/api-key')) saved = true;
@@ -1678,7 +1679,11 @@ describe('SetupWizard', () => {
         json: async () =>
           url.endsWith('/api/v2/models')
             ? { models: [], recommended: [] }
-            : { status: 'ok', provider_configured: saved && applied },
+            : {
+                status: 'ok',
+                provider_configured: saved && configured,
+                restart_required: restart,
+              },
       };
     });
     isConnected$.set(true);
@@ -1695,7 +1700,7 @@ describe('SetupWizard', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /^save api key$/i }));
 
-    if (applied) {
+    if (configured && !restart) {
       expect(await screen.findByRole('heading', { name: /you're all set/i })).toBeInTheDocument();
     } else {
       expect(await screen.findByText(/restart gptme-server/i)).toBeInTheDocument();

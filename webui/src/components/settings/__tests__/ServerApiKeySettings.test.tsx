@@ -176,6 +176,26 @@ describe('ServerApiKeySettings', () => {
     expect(await save('sk-ant-2')).toMatchObject({ model: 'anthropic/claude-sonnet-4-7' });
   });
 
+  it('keeps the current default model when the settings arrive after the models', async () => {
+    mockSettingsUnavailable = true;
+    mockSettingsLoading = true;
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ restart_required: false }) });
+    const { rerender } = render(<ServerApiKeySettings />);
+
+    mockSettingsUnavailable = false;
+    mockSettingsLoading = false;
+    mockDefaultModel = 'openai/gpt-4.1';
+    rerender(<ServerApiKeySettings />);
+    fireEvent.change(screen.getByLabelText(/api key/i), { target: { value: 'sk-ant-1' } });
+    fireEvent.click(screen.getByRole('button', { name: /save api key/i }));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({
+      provider: 'anthropic',
+      api_key: 'sk-ant-1',
+    });
+  });
+
   it('shows configured provider source details', () => {
     render(<ServerApiKeySettings />);
 

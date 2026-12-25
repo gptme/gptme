@@ -721,9 +721,10 @@ def test_v2_user_api_key_gives_a_keyless_server_its_provider(
         SessionManager.set_server_default_model(before)
 
 
+@pytest.mark.parametrize("prefixed_key", ["", "sk-from-the-shell"])
 @pytest.mark.parametrize("provider", ["deepseek", "anthropic"])
 def test_v2_user_api_key_replaces_the_key_in_use(
-    client: FlaskClient, tmp_path, monkeypatch, provider
+    client: FlaskClient, tmp_path, monkeypatch, provider, prefixed_key
 ):
     """Swapping a key must reach a client that was already built with the old one."""
     import gptme.config.user as user_mod
@@ -732,6 +733,7 @@ def test_v2_user_api_key_replaces_the_key_in_use(
     monkeypatch.setattr(user_mod, "config_path", str(tmp_path / "config.toml"))
     monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
     monkeypatch.setenv(f"{provider.upper()}_API_KEY", "")
+    monkeypatch.setenv(f"GPTME_{provider.upper()}_API_KEY", prefixed_key)
     monkeypatch.setenv("LLM_PROXY_URL", "")
     monkeypatch.setenv("LLM_PROXY_API_KEY", "")
     monkeypatch.setattr(llm_openai, "clients", dict(llm_openai.clients))

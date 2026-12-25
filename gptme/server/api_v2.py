@@ -5237,6 +5237,8 @@ def api_user_api_key():
     # os.environ takes priority over the config file in Config.get_env(), so the next
     # LLM call will use the new key.
     os.environ[env_var] = trimmed_api_key
+    if os.environ.get(f"GPTME_{env_var}"):  # wins over the bare name
+        os.environ[f"GPTME_{env_var}"] = trimmed_api_key
     if trimmed_model is not None:
         os.environ["MODEL"] = trimmed_model
 

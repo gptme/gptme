@@ -236,7 +236,7 @@ export function SetupWizard() {
       provider: ApiKeyProvider,
       apiKeyValue: string,
       model?: string
-    ): Promise<{ warning?: string }> => {
+    ): Promise<{ warning?: string; restart_required?: boolean }> => {
       const resp = await fetch(`${connectionConfig.baseUrl}/api/v2/user/api-key`, {
         method: 'POST',
         headers: withAuthHeaders(api.authHeader, {
@@ -254,8 +254,7 @@ export function SetupWizard() {
         // provider could not be reached for key validation). Surface it so the
         // user knows the key was saved but not confirmed.
         try {
-          const data = (await resp.json()) as { warning?: string };
-          return { warning: data.warning };
+          return (await resp.json()) as { warning?: string; restart_required?: boolean };
         } catch {
           return {};
         }
@@ -606,7 +605,7 @@ export function SetupWizard() {
     setApiKeySaving(true);
     setApiKeyError(null);
     try {
-      const { warning } = await saveApiKeyToServer(
+      const { warning, restart_required } = await saveApiKeyToServer(
         apiKeyProvider,
         trimmed,
         apiKeyModel || undefined
@@ -618,12 +617,12 @@ export function SetupWizard() {
       }
       if (!canManageApiKeyInApp) {
         setApiKey('');
-        if (await checkProviderConfigured().catch(() => false)) {
+        if (!restart_required && (await checkProviderConfigured().catch(() => false))) {
           completeSetup();
           setStep('complete');
         } else {
           setApiKeyError(
-            'The key is saved, but the server does not report a provider yet. Restart gptme-server, then check again.'
+            'The key is saved, but the server is not using it yet. Restart gptme-server, then check again.'
           );
         }
         return;
