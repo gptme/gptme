@@ -428,3 +428,28 @@ def test_taking_back_an_old_turn_keeps_what_it_left_alone(manager, tmp_path):
     file_history.take_back(manager.logdir, turn)  # skips it, so asks
     file_history.take_back(manager.logdir, turn, force=True)
     assert f.read_text() == "before\n"
+
+
+@pytest.mark.parametrize("server", [False, True])
+def test_undo_asks_in_a_terminal_but_never_on_the_servers(
+    manager, tmp_path, monkeypatch, server
+):
+    from gptme.commands.session import _offer_take_back
+    from gptme.config import trust
+
+    file = tmp_path / "a.txt"
+    file.write_text("before\n")
+    write_text_preserving_original(file, "after\n", newline="\n")
+    asked: list[str] = []
+    monkeypatch.setattr(
+        "gptme.util.prompt.prompt_alert", lambda q: asked.append(q) or "y"
+    )
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(trust, "_prompts_disabled", False)
+    if server:
+        trust.disable_prompts()
+
+    _offer_take_back(manager.logdir, current_turn(manager))
+
+    assert len(asked) == (0 if server else 1)
+    assert file.read_text() == ("after\n" if server else "before\n")

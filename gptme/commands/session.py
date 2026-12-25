@@ -240,6 +240,7 @@ def cmd_undo(ctx: CommandContext) -> None:
 
 def _offer_take_back(logdir: Path, turn: str) -> None:
     """Name the files a turn changed and, with somebody at the keyboard, offer them back."""
+    from ..config.trust import can_prompt
     from ..util import file_history
     from ..util.prompt import prompt_alert
 
@@ -253,7 +254,9 @@ def _offer_take_back(logdir: Path, turn: str) -> None:
         print(f"  {verb} {path}{mark}")
     for path in found.not_kept:
         print(f"  changed {path} (too large, its earlier version was not kept)")
-    if not sys.stdin.isatty():
+    # A server started from a terminal has a tty too, but nobody in the web UI
+    # can answer there, and the command would hang.
+    if not can_prompt():
         print("Files were not taken back, because there is no terminal to ask in.")
         return
     if prompt_alert("Take the files back too? [y/N]") not in ("y", "yes"):
