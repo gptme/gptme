@@ -79,9 +79,9 @@ def _display(path: Path, workspace: Path) -> str:
 
 
 def _diff(logdir: Path, turn: str, path: Path) -> str | None:
-    """Diff from the kept version to the file as it is now; None if not text."""
-    before = file_history.kept_bytes(logdir, turn, path)
+    """Diff from the kept version to the file now; None if not text or not readable."""
     try:
+        before = file_history.kept_bytes(logdir, turn, path)
         try:
             with file_history.open_regular(path) as f:
                 after = f.read(_MAX_DIFF_BYTES + 1)
@@ -97,7 +97,7 @@ def _diff(logdir: Path, turn: str, path: Path) -> str | None:
             lineterm="",
         )
         return "\n".join(list(lines)[:_MAX_DIFF_LINES])
-    except (OSError, UnicodeDecodeError):
+    except (OSError, KeyError, ValueError):  # one lost copy must not hide the others
         return None
 
 

@@ -1,5 +1,7 @@
 """Seeing and taking back over the server what gptme's file tools changed."""
 
+from pathlib import Path
+
 import pytest
 
 from gptme.logmanager import LogManager, _current_log_var
@@ -79,6 +81,19 @@ def test_a_file_changed_since_needs_force(client, conversation):
 
     client.post(url(conversation_id, turn, "take-back"), json={"force": True})
     assert changed.read_text() == "before\n"
+
+
+def test_a_lost_copy_does_not_hide_the_other_files(client, conversation):
+    conversation_id, turn, changed, created = conversation
+    turn_dir = changed.parent / "logs" / "conv" / file_history.HISTORY_DIR / turn
+    kept = file_history._load(turn_dir)["files"][str(changed)]
+    (turn_dir / kept["blob"]).unlink()
+
+    listed = client.get(url(conversation_id) + f"?diff={turn}")
+    assert statuses(listed) == ["changed", "created"]
+    (entry,) = listed.get_json()["turns"]
+    diffs = {Path(f["path"]).name: f["diff"] for f in entry["files"]}
+    assert diffs[changed.name] is None and "+new" in diffs[created.name]
 
 
 def test_put_back_keeps_what_was_changed_after_taking_back(client, conversation):
