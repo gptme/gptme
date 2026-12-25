@@ -831,6 +831,14 @@ describe('characters that are not markdown stay in the text', () => {
       ]);
     });
 
+    it(`an escaped pipe stays inside a $ equation in a table cell (${how})`, () => {
+      const div = parse('| a | b |\n|---|---|\n| $x \\| y$ | z |\n', streaming);
+      expect([...div.querySelectorAll('td')].map((c) => c.textContent?.trim())).toEqual([
+        '$x \\| y$',
+        'z',
+      ]);
+    });
+
     it(`a * after a space cannot close an emphasis (${how})`, () => {
       expect(parse('match *.py and *.js files', streaming).textContent).toBe(
         'match *.py and *.js files'

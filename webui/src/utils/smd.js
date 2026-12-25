@@ -546,7 +546,7 @@ export function parser_write(p, chunk) {
     if (
       ((p.pending === '|' || p.pending === ']') &&
         (underscore_literal(p.token) || ast_or_strike(p.token))) ||
-      (p.pending === '|' && p.token === EQUATION_INLINE) ||
+      (p.pending === '|' && p.token === EQUATION_INLINE && before_pending !== '\\') ||
       (p.pending === '|' && (p.token === LINK || p.token === IMAGE))
     ) {
       const container = idx_of_token(p, p.pending === '|' ? TABLE_CELL : LINK, 1);
