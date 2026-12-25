@@ -6,6 +6,7 @@ import logging
 import pkgutil
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
@@ -1355,6 +1356,27 @@ def set_tools(tools: list[ToolSpec]) -> None:
     """
     _loaded_tools_var.set(tools)
     _tools_initialized_var.set(True)
+
+
+@contextmanager
+def tools_for_prompt(tools: list[ToolSpec]) -> Generator[None, None, None]:
+    """Let tool docs find ``tools`` while a prompt is written for them.
+
+    Examples and ``{% if tools: ... %}`` text look other tools up in the current
+    context. A gptme-server request writes the prompt before that conversation's
+    tools are loaded, and every example then came out without its arguments
+    (``@save: {}``). Where tools are loaded, those stay in place.
+    """
+    if tools_initialized():
+        yield
+        return
+    loaded = _loaded_tools_var.set(list(tools))
+    initialized = _tools_initialized_var.set(True)
+    try:
+        yield
+    finally:
+        _tools_initialized_var.reset(initialized)
+        _loaded_tools_var.reset(loaded)
 
 
 def get_session_allowlist() -> list[str] | None:

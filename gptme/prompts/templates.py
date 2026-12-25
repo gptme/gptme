@@ -8,7 +8,7 @@ from ..config import get_config, get_project_config
 from ..dirs import get_project_git_dir
 from ..llm.models import get_model
 from ..message import Message
-from ..tools import FUNCTION_CALL_TOOL, ToolFormat, ToolSpec
+from ..tools import FUNCTION_CALL_TOOL, ToolFormat, ToolSpec, tools_for_prompt
 from ..util import clock
 from ..util.workspace import current_workspace, workspace_scope
 from . import _xml_section
@@ -534,16 +534,12 @@ def prompt_tools(
             )
             tools = [tool for tool in tools if not tool.is_function_only]
 
+    with tools_for_prompt(tools):
+        docs = "".join(tool.get_tool_prompt(examples, tool_format) for tool in tools)
     if tool_format == "xml":
-        prompt = "<tools>"
-        for tool in tools:
-            prompt += tool.get_tool_prompt(examples, tool_format)
-        prompt += "\n</tools>"
+        prompt = f"<tools>{docs}\n</tools>"
     else:
-        prompt = "# Tools Overview"
-        for tool in tools:
-            prompt += tool.get_tool_prompt(examples, tool_format)
-        prompt += "\n\n*End of Tools List.*"
+        prompt = f"# Tools Overview{docs}\n\n*End of Tools List.*"
 
     yield Message("system", prompt.strip() + "\n\n")
 
