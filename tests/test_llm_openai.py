@@ -5897,6 +5897,30 @@ def test_openai_compatible_models_unreachable_logs_one_line(caplog):
     assert "HTTPConnectionPool" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [{"id": "bad", "architecture": None}, {"id": "bad", "context_length": None}, None],
+)
+def test_openai_compatible_unreadable_entry_does_not_hide_the_others(bad, caplog):
+    """gptme/gptme#7253: one null field must not drop the provider's whole list."""
+    from gptme.llm.llm_openai import _get_openai_compatible_models
+
+    resp = MagicMock()
+    resp.json.return_value = {"data": [{"id": "first"}, bad, {"id": "last"}]}
+    with (
+        patch("gptme.llm.llm_openai.requests.get", return_value=resp),
+        caplog.at_level("WARNING", logger="gptme.llm.llm_openai"),
+    ):
+        models = _get_openai_compatible_models(None, "myserver", "http://x/v1")
+    if bad is None:
+        assert [m.model for m in models] == ["first", "last"]
+        assert "Skipped 1 unreadable myserver model(s)" in caplog.text
+    else:
+        # A null field is read as absent, so the entry itself is kept.
+        assert [m.model for m in models] == ["first", "bad", "last"]
+        assert all(m.context == 128_000 for m in models)
+
+
 # Gemini's OpenAI-compatible endpoint attaches an opaque thought signature to
 # each function call and rejects the next request (HTTP 400, "Function call is
 # missing a thought_signature") unless it is sent back on that call.
