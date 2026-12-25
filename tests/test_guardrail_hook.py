@@ -942,6 +942,29 @@ class TestFileToolSecretPaths:
         assert "Secret path access blocked" in out
         assert not target.exists()
 
+    def test_shadow_warns_once_per_call(self, tmp_path, monkeypatch, caplog):
+        """Both hooks check a file tool; one call gives one warning, the next another."""
+        target = tmp_path / ".env"
+
+        for n in (1, 2):
+            use = ToolUse("save", [str(target)], f"A={n}\n")
+            self._execute(monkeypatch, use, mode="shadow")
+            assert target.read_text() == f"A={n}\n"
+            assert caplog.text.count("Guardrail warning: ") == n
+
+    def test_shadow_warns_when_only_the_confirm_hook_runs(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """MCP dispatches only TOOL_CONFIRM, also right after the same call elsewhere."""
+        from gptme.hooks.guardrails import guardrail_hook
+
+        target = str(tmp_path / ".env")
+        self._execute(monkeypatch, ToolUse("save", [target], "x\n"), mode="shadow")
+        caplog.clear()
+
+        assert guardrail_hook(ToolUse("save", [target], "x\n")) is None
+        assert caplog.text.count("Guardrail warning: ") == 1
+
     def test_append_secret_path_denied(self, tmp_path, monkeypatch):
         target = tmp_path / ".env"
         target.write_text("A=1\n")
