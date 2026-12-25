@@ -35,7 +35,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 from ..message import Message
-from ..util.context import document_as_codeblock
 from ..util.documents import (
     DocumentError,
     DocxParagraph,
@@ -1240,6 +1239,9 @@ def convert_file(
 
 
 def _show_document(src: Path) -> Message:
+    # Loads gptme.config, which `gptme-convert --help` has no use for.
+    from ..util.context import document_as_codeblock
+
     if error := _source_error(src):
         return Message("system", f"Error: {error}")
     if not is_document(src):
