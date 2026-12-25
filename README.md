@@ -421,7 +421,7 @@ This stack is simple and composable: selectors improve work choice, lessons stee
 
 ### Prerequisites
 
-- Python 3.11.5 or newer
+- Python 3.11.5 or newer (`uv tool install` fetches one for you if your system Python is older)
 - Credentials for at least one LLM provider:
   - Fastest no-credit-card path: start `gptme`, choose **OpenRouter** in the
     startup provider setup (browser OAuth), then run
