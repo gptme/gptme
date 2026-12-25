@@ -1019,6 +1019,10 @@ export default function ExtensionChat() {
 
     pendingRef.current = true;
     busyRef.current = true;
+    // A reconnect still waiting for the server would replace this question with an
+    // older log: this turn belongs to the conversation that is open now.
+    connectRunRef.current += 1;
+    clearTimeout(retryTimerRef.current);
     epochRef.current += 1;
     // A new turn deserves a fresh reconnect budget.
     reattachRef.current = 0;

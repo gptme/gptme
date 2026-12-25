@@ -1208,6 +1208,20 @@ describe('first use', () => {
     expect(screen.queryByText(/eat fish/)).not.toBeInTheDocument();
   });
 
+  it('does not let a reconnect that is still loading replace a question sent meanwhile', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    // Saved while idle: the reconnect starts, and the user types before it has answered.
+    await act(async () => {
+      onSettings({ apiKey: { oldValue: 'a', newValue: 'b' } });
+      jest.advanceTimersByTime(200);
+      await send('typed meanwhile');
+    });
+    await worker({ type: 'STARTED' });
+    expect(screen.getByText('typed meanwhile')).toBeInTheDocument();
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(1);
+  });
+
   it('keeps the selection and the page when the question did not arrive', async () => {
     const page = { title: 'Heron', url: 'http://x/a', text: 'Herons eat fish', cut: false };
     Object.assign(chrome, {
