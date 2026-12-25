@@ -38,6 +38,16 @@ _CSI_SEQUENCE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 
 
+def set_env_hint(name: str, value: str) -> str:
+    """The command that sets an environment variable in the user's shell.
+
+    Windows terminals open PowerShell, which rejects ``export``.
+    """
+    if os.name == "nt":
+        return f"$env:{name} = '{value}'"
+    return f"export {name}='{value}'"
+
+
 def strip_csi_sequences(text: str) -> str:
     """Remove CSI sequences: the cursor moves, line erases and colour codes.
 

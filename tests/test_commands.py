@@ -631,6 +631,19 @@ class TestBuiltinCommands:
         list(handle_cmd("/log --hidden", mock_manager))
         mock_manager.log.print.assert_called_with(show_hidden=True)
 
+    def test_rename_command_keeps_every_word(self, tmp_path):
+        """`/rename spring budget` must not become "spring"."""
+        from gptme.config import ChatConfig
+        from gptme.logmanager import LogManager
+
+        manager = LogManager(
+            [Message("user", "/rename spring budget")],
+            logdir=tmp_path / "log",
+            lock=False,
+        )
+        list(handle_cmd("/rename spring budget", manager))
+        assert ChatConfig.from_logdir(manager.logdir).name == "spring budget"
+
     def test_undo_command_default(self, mock_manager):
         """The /undo command should undo 1 message (plus auto-undo of itself)."""
         list(handle_cmd("/undo", mock_manager))

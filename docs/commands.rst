@@ -59,7 +59,9 @@ remove it from that backup.
 /undo
 ^^^^^
 
-Undo the last action(s).
+Remove the last message(s) from the conversation, then wait for your next message.
+Your messages, the assistant's and tool results each count as one. Files changed by
+tools stay changed.
 
 .. code-block:: text
 
@@ -74,6 +76,7 @@ Rename the conversation.
 .. code-block:: text
 
    /rename new-name    # Rename to specific name
+   /rename My budget   # The name may contain spaces
    /rename             # Interactive mode, enter empty for auto-generate
    /rename auto        # Auto-generate name using LLM
 

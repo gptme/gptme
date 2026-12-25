@@ -493,6 +493,60 @@ def test_split_commands_syntax_error_uses_bash_message():
         split_commands("ls |")
 
 
+@pytest.fixture(params=["unix", "windows"])
+def reader_shell(shell, request, monkeypatch):
+    """The shell with each output reader; the Windows one also runs on Linux."""
+    if request.param == "windows":
+        monkeypatch.setattr(shell, "_read_output_unix", shell._read_output_windows)
+    return shell
+
+
+def test_xtrace_does_not_break_return_code_detection(reader_shell, tmp_path):
+    """`set -x` echoes the injected printf to stderr; that echo is not the end marker."""
+    reader_shell.run(f"cd {shlex.quote(str(tmp_path))}")
+    ret, out, _err = reader_shell.run(
+        "set -euxo pipefail\necho STEP1 > step1.txt\necho STEP2"
+    )
+    assert ret == 0
+    assert out.strip() == "STEP2"
+    assert (tmp_path / "step1.txt").exists()
+
+    ret, out, _err = reader_shell.run("echo hello; false")
+    assert ret == 1
+    assert out.strip() == "hello"
+    reader_shell.run("set +x")
+
+
+def test_verbose_mode_does_not_break_return_code_detection(reader_shell):
+    reader_shell.run("set -v")
+    ret, out, _err = reader_shell.run("echo hello")
+    assert ret == 0
+    assert out.strip() == "hello"
+    reader_shell.run("set +v")
+
+
+def test_trace_prefix_with_numeric_return_code_is_not_the_marker(reader_shell):
+    """A PS4 that looks like `ReturnCode:9` must not supply the return code."""
+    reader_shell.run("PS4='ReturnCode:9 '; set -xv")
+    for _ in range(5):  # which pipe is read first varies
+        ret, out, _err = reader_shell.run("echo hello")
+        assert (ret, out.strip()) == (0, "hello")
+    reader_shell.run("set +xv")
+
+
+def test_xtrace_shows_the_command_but_not_the_wrapper(reader_shell):
+    """The trace stays on between commands and holds only what the user ran."""
+    reader_shell.run("set -x")
+    for _ in range(2):
+        ret, out, err = reader_shell.run("ls -d /; echo hello")
+        assert ret == 0
+        assert out.split() == ["/", "hello"]
+        assert err.splitlines() == ["++ ls -d /", "++ echo hello"]
+    reader_shell.run("set +x")
+    ret, out, err = reader_shell.run("echo hello")
+    assert (ret, out.strip(), err.strip()) == (0, "hello", "")
+
+
 def test_split_commands_without_bash_returns_script_on_parse_error(monkeypatch):
     """Without bash, tree-sitter errors are treated as unparseable, not invalid.
 

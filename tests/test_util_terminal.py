@@ -324,3 +324,18 @@ def test_collapse_progress_reads_the_curl_meter():
     assert out.startswith("  % Total    % Received\r")
     assert out.count("1666k") == 1
     assert "0:00:19" in out
+
+
+@pytest.mark.parametrize(
+    ("os_name", "expected"),
+    [
+        ("posix", "export OPENAI_API_KEY='sk-...'"),
+        # Windows terminals open PowerShell, which has no `export`.
+        ("nt", "$env:OPENAI_API_KEY = 'sk-...'"),
+    ],
+)
+def test_set_env_hint_matches_the_shell(monkeypatch, os_name, expected):
+    from gptme.util import terminal
+
+    monkeypatch.setattr(terminal.os, "name", os_name)
+    assert terminal.set_env_hint("OPENAI_API_KEY", "sk-...") == expected
