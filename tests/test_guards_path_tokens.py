@@ -88,3 +88,25 @@ def test_literal_file_path_link_keeps_environment_expansion(
     monkeypatch.setenv("PATH_TOKEN_EXAMPLE", "folder")
     monkeypatch.setattr(secret_path, "_SECRET_HOME_DIRS", (str(folder),))
     assert secret_path._links_to_secret("file:/$PATH_TOKEN_EXAMPLE/link.txt", tmp_path)
+
+
+def test_loopback_file_uri_is_local(tmp_path: Path) -> None:
+    path = tmp_path / "notes.txt"
+    uri = path.as_uri().replace("file:///", "file://127.0.0.1/", 1)
+    assert _normalize_path_token(uri) == str(path)
+
+
+def test_literal_file_directory_glob_keeps_filesystem_interpretation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.guards import secret_path
+
+    folder = tmp_path / "ordinary"
+    folder.mkdir()
+    target = folder / "notes.txt"
+    target.write_text("ordinary fixture")
+    links = tmp_path / "file:" / "folder"
+    links.mkdir(parents=True)
+    (links / "notes.txt").symlink_to(target)
+    monkeypatch.setattr(secret_path, "_SECRET_HOME_DIRS", (str(folder),))
+    assert secret_path.detect("cat file:/folder/*", tmp_path) is not None

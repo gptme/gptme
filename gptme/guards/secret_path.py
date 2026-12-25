@@ -87,7 +87,11 @@ def _normalize_path_token(path: str, *, decode_file_uri: bool = True) -> str:
             uri = urlsplit(token)
         except ValueError:
             return token
-        if uri.netloc.lower() not in ("", "localhost") or not uri.path.startswith("/"):
+        if uri.netloc.lower() not in (
+            "",
+            "localhost",
+            "127.0.0.1",
+        ) or not uri.path.startswith("/"):
             return token
         # URI paths are literal: decode once, without expanding filenames
         # that happen to contain environment-variable or home syntax.
@@ -510,7 +514,7 @@ def _find_secret_path_in_cmd(
     return find_secret_reach(
         cmd,
         lambda path: _is_secret_path(path, workspace, exempt),
-        _normalize_path_token,
+        lambda path: _normalize_path_token(path, decode_file_uri=False),
         links_to_secret=lambda path: _spelling_links_to_secret(path, base),
         workspace=base,
     )
