@@ -1159,6 +1159,17 @@ def test_unquoted_block_list_globs_load(
     assert lesson.metadata.priority == "high"
 
 
+def test_glob_block_list_preserves_yaml_alias(tmp_path: Path):
+    path = tmp_path / "lesson.mdc"
+    path.write_text(
+        '---\npattern: &python "**/*.py"\nglobs:\n'
+        "  - *python # shared pattern\n  - {src,tests}/**\n---\n# Rules\nBody\n"
+    )
+    lesson = parse_lesson(path)
+    assert lesson.metadata.globs == ["**/*.py", "{src,tests}/**"]
+    assert "python" in lesson.metadata.keywords
+
+
 def test_glob_block_list_quoting_leaves_other_lists_unchanged():
     from gptme.lessons.parser import _fix_unquoted_globs
 

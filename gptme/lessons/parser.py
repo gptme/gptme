@@ -307,6 +307,10 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
         match = re.match(rf"^({prefix_pattern})([*{{][^\"']+?)(\s+#.*|\s*)$", line)
         if match:
             prefix, value, rest = match.groups()
+            # Leave block-list YAML aliases for the loader to resolve.
+            if item and re.fullmatch(r"\*[\w-]+", value):
+                fixed_lines.append(line)
+                continue
             # Single quotes: YAML keeps a backslash in them as it is
             line = f"{prefix}'{value}'{rest}"
         fixed_lines.append(line)
