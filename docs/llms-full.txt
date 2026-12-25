@@ -23001,7 +23001,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 373,494 source lines · 569,598 test lines · generated 2026-12-25T21:34:23+00:00
+Profile: **monorepo** · 373,494 source lines · 569,652 test lines · generated 2026-12-25T21:37:37+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23018,7 +23018,7 @@ Counts exclude prose and configuration files.
 | 3,351 | `webui/src/utils/api.ts` | Web UI | 32 |
 | 3,128 | `gptme/tools/subagent/api.py` | Tools | 40 |
 | 2,999 | `gptme/tools/computer.py` | Tools | 6 |
-| 2,831 | `gptme/cli/doctor.py` | Core | 23 |
+| 2,831 | `gptme/cli/doctor.py` | Core | 24 |
 | 2,651 | `gptme/tools/shell_background.py` | Tools | 24 |
 | 2,644 | `gptme/acp/agent.py` | Core | 21 |
 | 2,402 | `gptme/tools/subagent/execution.py` | Tools | 36 |
@@ -23045,7 +23045,7 @@ Counts exclude prose and configuration files.
 | 14938 | 2,305 | 41 | `gptme/llm/llm_anthropic.py` |
 | 14788 | 1,994 | 54 | `gptme/server/api_v2_sessions.py` |
 | 14611 | 2,402 | 36 | `gptme/tools/subagent/execution.py` |
-| 13869 | 2,831 | 23 | `gptme/cli/doctor.py` |
+| 14155 | 2,831 | 24 | `gptme/cli/doctor.py` |
 | 13316 | 1,985 | 44 | `gptme/chat.py` |
 | 13255 | 2,651 | 24 | `gptme/tools/shell_background.py` |
 | 12691 | 1,982 | 40 | `gptme/cli/main.py` |
@@ -23065,7 +23065,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 728 | 0 | 0% | 2026-12-25 |
 | .github | 88 | 0 | 0% | 2026-12-25 |
-| Tests | 0 | 486,789 | 100% | 2026-12-25 |
+| Tests | 0 | 486,843 | 100% | 2026-12-25 |
 
 # Trend (weekly git samples)
 
@@ -23078,7 +23078,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | afd32cf1d8 | 373,494 | 569,598 | `gptme/server/api_v2.py` (6,590) |
+| 2026-W52 | 5a05853b6d | 373,494 | 569,652 | `gptme/server/api_v2.py` (6,590) |
 
 
    :parser: myst_parser.parsers.docutils_
