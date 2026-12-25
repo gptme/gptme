@@ -85,6 +85,10 @@ async def reopen(agent: GptmeAgent, session_id: str) -> bool:
     async with lock:
         if agent._registry.get(session_id):
             return True
+        # A Stop that came while this prompt waited for the lock replaced the
+        # saved session: this message was stopped as well.
+        if agent._stopped_sessions.get(session_id) is not stopped:
+            return False
         error = "its saved messages could not be read"
         try:
             await agent._load_locked(

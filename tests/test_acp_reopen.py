@@ -327,3 +327,34 @@ def test_output_of_an_unreported_call_is_still_sent(agent, tmp_path, monkeypatch
 
     asyncio.run(scenario())
     assert "42-from-the-tool" in _sent(agent)
+
+
+def test_prompt_queued_behind_a_reconnect_is_stopped_by_a_new_stop(
+    agent, chat, tmp_path, monkeypatch
+):
+    """Stop while another prompt reconnects: the prompt that waits behind it does not run."""
+    from dataclasses import replace
+
+    loads = []
+
+    async def slow_failing_load(session_id, cwd, mcp_servers, replay=True):
+        loads.append(session_id)
+        await asyncio.sleep(0.2)
+        raise RuntimeError("no servers")
+
+    async def scenario():
+        sid = (await agent.new_session(cwd=str(tmp_path), mcp_servers=[])).session_id
+        await _prompt(agent, sid, "first")
+        await agent.cancel(session_id=sid)
+        monkeypatch.setattr(agent, "_load_locked", slow_failing_load)
+        from gptme.acp import reopen
+
+        first = asyncio.create_task(reopen.reopen(agent, sid))
+        second = asyncio.create_task(reopen.reopen(agent, sid))
+        await asyncio.sleep(0.05)  # the first holds the lock, the second waits
+        # The user presses Stop again: remember() saves a new object.
+        agent._stopped_sessions[sid] = replace(agent._stopped_sessions[sid])
+        return await first, await second
+
+    assert asyncio.run(scenario()) == (False, False)
+    assert len(loads) == 1
