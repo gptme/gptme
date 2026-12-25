@@ -107,6 +107,16 @@ def _normalize_path_token(path: str, *, decode_file_uri: bool = True) -> str:
     return token
 
 
+def _path_token_interpretations(path: str) -> set[str]:
+    literal = _normalize_path_token(path, decode_file_uri=False)
+    return {
+        path,
+        literal,
+        _normalize_path_token(path),
+        _normalize_path_token(os.path.expandvars(path)),
+    }
+
+
 def _path_has_prefix(path: str, prefix: str) -> bool:
     """True if ``path`` is ``prefix`` or a descendant, not a sibling.
 
@@ -156,10 +166,7 @@ def _is_secret_path(
     """
     # URI-aware and filesystem consumers interpret the same token differently.
     # Keep both interpretations: decoding must not replace the literal path.
-    expanded = {
-        _normalize_path_token(path),
-        _normalize_path_token(path, decode_file_uri=False),
-    }
+    expanded = _path_token_interpretations(path)
     root = exempt if exempt is not None else workspace
     exempt_under = str(root) if root is not None else None
     return any(
@@ -260,7 +267,7 @@ def _links_to_secret(operand: str, workspace: Path | None = None) -> bool:
     # ``$``); an unquoted one is expanded first. Check both spellings.
     return any(
         _spelling_links_to_secret(spelling, workspace)
-        for spelling in {operand, _normalize_path_token(operand)}
+        for spelling in _path_token_interpretations(operand)
         if spelling
     )
 

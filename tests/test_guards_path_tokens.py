@@ -57,3 +57,34 @@ def test_path_check_retains_literal_filesystem_interpretation(
     literal.write_text("ordinary fixture")
     monkeypatch.setattr(secret_path, "_SECRET_HOME_DIRS", (str(literal.parent),))
     assert secret_path._is_secret_path(token, tmp_path)
+
+
+@pytest.mark.parametrize("prefix", ["file:", "file://", "file://localhost"])
+def test_shell_expansion_is_an_additional_uri_interpretation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    from gptme.guards import secret_path
+
+    folder = tmp_path / "ordinary"
+    monkeypatch.setenv("PATH_TOKEN_EXAMPLE", str(folder))
+    monkeypatch.setattr(secret_path, "_SECRET_HOME_DIRS", (str(folder),))
+    assert secret_path._is_secret_path(
+        f"{prefix}$PATH_TOKEN_EXAMPLE/notes.txt", tmp_path
+    )
+
+
+def test_literal_file_path_link_keeps_environment_expansion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gptme.guards import secret_path
+
+    folder = tmp_path / "ordinary"
+    folder.mkdir()
+    target = folder / "notes.txt"
+    target.write_text("ordinary fixture")
+    link = tmp_path / "file:" / "folder" / "link.txt"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+    monkeypatch.setenv("PATH_TOKEN_EXAMPLE", "folder")
+    monkeypatch.setattr(secret_path, "_SECRET_HOME_DIRS", (str(folder),))
+    assert secret_path._links_to_secret("file:/$PATH_TOKEN_EXAMPLE/link.txt", tmp_path)
