@@ -145,6 +145,12 @@ _IDENTITY_HEADERS: frozenset[str] = frozenset(
         "x-user-llm-api-key",
         "x-remote-user",
         "x-remote-email",
+        # Authelia forward-auth headers.
+        "remote-user",
+        "remote-email",
+        "remote-groups",
+        "remote-name",
+        "teleport-jwt-assertion",
     }
 )
 
@@ -154,6 +160,21 @@ _IDENTITY_HEADER_PREFIXES: tuple[str, ...] = (
     "x-forwarded-",
     "x-auth-request-",
     "x-supabase-",
+    # Signed identity assertions and access tokens (Cloudflare Access, Google
+    # IAP, Pomerium, Authentik, AWS load balancer, Azure App Service, Vouch): a
+    # listener could replay them against other apps behind the same proxy.
+    "cf-access-",
+    "x-goog-iap-",
+    "x-goog-authenticated-user-",
+    "x-pomerium-",
+    "x-authentik-",
+    "x-amzn-oidc-",
+    "x-ms-token-",
+    "x-ms-client-principal",
+    "x-vouch-",
+    # Identity only (Tailscale Serve, the auth proxies of Grafana and others).
+    "tailscale-user-",
+    "x-webauth-",
 )
 
 # Response headers that become invalid once requests.iter_content() has

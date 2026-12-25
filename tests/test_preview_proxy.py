@@ -641,6 +641,23 @@ class TestHeaderHelpers:
         assert _sanitize_query_string("token=secret") == ""
         assert _sanitize_query_string("") == ""
 
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "X-authentik-jwt",
+            "X-Amzn-Oidc-Accesstoken",
+            "X-MS-TOKEN-AAD-ACCESS-TOKEN",
+            "X-MS-CLIENT-PRINCIPAL-NAME",
+            "X-Goog-Authenticated-User-Email",
+            "X-Vouch-IdP-AccessToken",
+            "Teleport-Jwt-Assertion",
+            "Tailscale-User-Login",
+            "X-WebAuth-User",
+        ],
+    )
+    def test_identity_proxy_headers_do_not_reach_the_preview(self, name: str):
+        assert _forward_request_headers([(name, "value")]) == {}
+
     def test_forward_request_headers_strips_identity(self):
         headers = [
             ("Authorization", "Bearer abc"),
@@ -651,6 +668,13 @@ class TestHeaderHelpers:
             ("x-user-llm-api-key", "key"),
             ("X-Remote-User", "bob"),
             ("X-Remote-Email", "bob@example.com"),
+            ("Remote-User", "bob"),
+            ("Remote-Email", "bob@example.com"),
+            ("Remote-Groups", "admins"),
+            ("Remote-Name", "Bob"),
+            ("Cf-Access-Jwt-Assertion", "jwt"),
+            ("X-Goog-Iap-Jwt-Assertion", "jwt"),
+            ("X-Pomerium-Jwt-Assertion", "jwt"),
             ("X-Api-Key", "app-key"),
             ("Accept", "text/html"),
             ("Host", "example.com"),
@@ -667,6 +691,18 @@ class TestHeaderHelpers:
         assert "x-user-llm-api-key" not in lower
         assert "x-remote-user" not in lower
         assert "x-remote-email" not in lower
+        assert (
+            not {
+                "remote-user",
+                "remote-email",
+                "remote-groups",
+                "remote-name",
+                "cf-access-jwt-assertion",
+                "x-goog-iap-jwt-assertion",
+                "x-pomerium-jwt-assertion",
+            }
+            & lower
+        )
         assert "host" not in lower
         assert "connection" not in lower
         # Generic app-facing credentials are intentionally forwarded.
