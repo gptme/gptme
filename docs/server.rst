@@ -548,6 +548,19 @@ capability-bearing routes because the page does not possess the token. If an
 operator explicitly disables bearer auth, ``--allowed-hosts`` can add
 Host-header validation as defense in depth.
 
+**4. Other servers on the same host**
+
+Browsers send cookies to *every port* on a host, so another local server
+the user opens can receive the auth cookie. The cookie therefore never contains
+the server token. It holds a signed value that expires after 24 hours, cannot be
+renewed without the token, and is not accepted as a bearer or query token. The
+``/preview/`` cookie does not authenticate ``/api/`` requests. A server that
+captures the ``/api/`` cookie can still use it until it expires; changing
+``GPTME_SERVER_TOKEN`` and restarting revokes it. Do not open untrusted local
+servers under the same hostname as gptme-server; use a different hostname (for
+example ``localhost`` for one and ``127.0.0.1`` for the other) to keep their
+cookies apart.
+
 **What is NOT in scope:**
 
 - *An authorized client redirecting the agent to sensitive files:* An
