@@ -6,7 +6,11 @@ const MAX_ROWS = 300;
 const MAX_COLUMNS = 50;
 
 /** Split CSV into rows of cells; quoted cells may hold separators, quotes and line breaks. */
-export function parseCsv(text: string, separator: string, maxRows = Infinity): string[][] {
+function readCsv(
+  text: string,
+  separator: string,
+  maxRows: number
+): { rows: string[][]; endedInRow: boolean } {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
@@ -31,8 +35,14 @@ export function parseCsv(text: string, separator: string, maxRows = Infinity): s
       cell += c;
     }
   }
-  if ((cell !== '' || row.length) && rows.length < maxRows) rows.push([...row, cell]);
-  return rows;
+  // The text ended inside a row, not after its line break.
+  const endedInRow = (cell !== '' || row.length > 0) && rows.length < maxRows;
+  if (endedInRow) rows.push([...row, cell]);
+  return { rows, endedInRow };
+}
+
+export function parseCsv(text: string, separator: string, maxRows = Infinity): string[][] {
+  return readCsv(text, separator, maxRows).rows;
 }
 
 /** Excel writes `;` where the comma is the decimal sign. */
@@ -57,9 +67,10 @@ export function CsvTable({
   const [asText, setAsText] = useState(false);
   const text = content.replace(/^\uFEFF/, '');
   // One row past the limit tells whether something is left out.
-  const rows = parseCsv(text, separator ?? detectSeparator(text), MAX_ROWS + 2);
-  // The text was cut anywhere, so its last row may hold half a number.
-  if (truncated && rows.length > 1 && rows.length < MAX_ROWS + 2) rows.pop();
+  const { rows, endedInRow } = readCsv(text, separator ?? detectSeparator(text), MAX_ROWS + 2);
+  // A cut text may end inside a row, which then holds half a number. A row that
+  // ends in its line break is whole.
+  if (truncated && endedInRow && rows.length > 1) rows.pop();
   const [header = [], ...body] = rows;
   const columnsLeftOut = rows.some((row) => row.length > MAX_COLUMNS);
   const toggle = (

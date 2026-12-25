@@ -29,6 +29,17 @@ test('leaves out the last row of a cut text, which may hold half a number', () =
   expect(screen.getByText(/Only the first 1 rows/)).toBeInTheDocument();
 });
 
+test('keeps the last row of a cut text when it ends in its line break', () => {
+  render(<CsvTable content={'Item,Cost\nRent,900\nCar,12\n'} truncated />);
+  expect(screen.getByRole('cell', { name: '900' })).toBeInTheDocument();
+  expect(screen.getByRole('cell', { name: '12' })).toBeInTheDocument();
+});
+
+test('shows 300 whole rows of a cut text when the cut falls after the 300th line break', () => {
+  render(<CsvTable content={'n\n' + '1\n'.repeat(300)} truncated />);
+  expect(screen.getAllByRole('row')).toHaveLength(301);
+});
+
 test('reads Mac line endings and ignores separators inside quoted headers', () => {
   expect(parseCsv('a,b\r1,2\r', ',')).toEqual([
     ['a', 'b'],
