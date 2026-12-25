@@ -766,13 +766,6 @@ def _shallow_files(
                     follow_symlinks=follow_file_symlinks
                 ):
                     yield child.path
-                elif follow_file_symlinks and child.is_symlink() and child.is_dir():
-                    yield child.path
-        elif follow_file_symlinks and entry.is_symlink() and entry.is_dir():
-            # Not descended into (no directory-symlink traversal), but a
-            # dereferencing reader (grep -R, rg --follow) would read it, so the
-            # caller judges where the link points.
-            yield entry.path
 
 
 def _check_with_share(
@@ -959,33 +952,6 @@ def _check_reader_path(
             # link targets count whatever spelling produced the search root
             # (including the implicit "." root of a recursive grep with no
             # FILE operand).
-            if os.path.isdir(reached):
-                # A directory link a dereferencing reader would follow. Name-only
-                # modes (-l, -L, -q, -c, rg --files) print no contents. The
-                # target may be a secret itself or an ancestor of one (a link to
-                # ~ or ~/.config), so judge it and its shallow files.
-                if set(grep.flags) & set("qlLc"):
-                    continue
-                target = os.path.realpath(reached)
-                if links_to_secret(reached):
-                    return reached
-                # Elsewhere links stay unfollowed (module docstring); the user's
-                # home, and what contains it, is where credentials live.
-                home = os.path.realpath(os.path.expanduser("~"))
-                if not (
-                    target == home
-                    or target.startswith(home + os.sep)
-                    or home.startswith(target.rstrip(os.sep) + os.sep)
-                ):
-                    continue
-                for inner in _shallow_files(target, budget, include_hidden=True):
-                    if (
-                        (is_secret(inner) or links_to_secret(inner))
-                        and _selected(grep, inner, target)
-                        and _matches_values(grep, inner)
-                    ):
-                        return reached
-                continue
             if (
                 (is_secret(os.path.abspath(reached)) or links_to_secret(reached))
                 and _selected(grep, reached, path)

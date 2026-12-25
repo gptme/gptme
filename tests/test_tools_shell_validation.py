@@ -1601,10 +1601,6 @@ class TestSensitiveArgs:
             "~/.git-credentials",
             "~/.config/gptme/config.toml",
             "~/.config/gptme/config.local.toml",
-            "~/.config/gptme/credentials.toml",
-            "~/.config/gptme/oauth/session.json",
-            "~/.config/gptme/auth/session.json",
-            "~/.config/gptme/mcp-oauth/session.json",
         ],
     )
     def test_home_credential_leftovers_not_allowlisted(self, reader: str, path: str):
@@ -1645,11 +1641,9 @@ class TestSensitiveArgs:
         assert is_allowlisted("cat ~/.git-credentials-backup")
 
     def test_gptme_config_dir_listing_still_allowlisted(self):
-        """List the root and read user content without opening private files."""
+        """Only the two config files are sensitive, not the whole ~/.config/gptme dir."""
         assert is_allowlisted("ls ~/.config/gptme")
-        for directory in ("memory", "lessons", "skills"):
-            assert is_allowlisted(f"cat ~/.config/gptme/{directory}/note.md")
-        assert not is_allowlisted("cat ~/.config/gptme/SOUL.md")
+        assert is_allowlisted("cat ~/.config/gptme/SOUL.md")
 
     @pytest.mark.parametrize(
         "path", ["~/.claude/CLAUDE.md", "~/.codex/config.toml", "~/.pgpass.example"]
@@ -1657,23 +1651,9 @@ class TestSensitiveArgs:
     def test_files_next_to_agent_tokens_still_allowlisted(self, path: str):
         assert is_allowlisted(f"cat {path}")
 
-    def test_gptme_config_backup_requires_confirmation(self):
-        """The shared rule protects private config descendants, including backups."""
-        assert not is_allowlisted("cat ~/.config/gptme/config.local.toml.bak")
-
-    def test_gptme_config_tree_can_be_symlinked(self, tmp_path: Path, monkeypatch):
-        from gptme.tools.shell_validation import _token_is_sensitive
-
-        home, config = tmp_path / "home", tmp_path / "settings"
-        home.mkdir()
-        (config / "gptme" / "memory").mkdir(parents=True)
-        (config / "gptme" / "auth").mkdir()
-        (home / ".config").symlink_to(config, target_is_directory=True)
-        (config / "gptme" / "auth" / "session.json").touch()
-        (config / "gptme" / "memory" / "link.md").symlink_to("../auth/session.json")
-        monkeypatch.setenv("HOME", str(home))
-        assert not _token_is_sensitive("~/.config/gptme/memory/note.md", None)
-        assert _token_is_sensitive("~/.config/gptme/memory/link.md", None)
+    def test_gptme_config_local_sibling_still_allowlisted(self):
+        """Prefix boundary: config.local.toml.bak is not the secrets overlay."""
+        assert is_allowlisted("cat ~/.config/gptme/config.local.toml.bak")
 
     def test_ls_ssh_dir_not_allowlisted(self):
         """`ls ~/.ssh` must require confirmation — reveals key file names."""

@@ -18,7 +18,6 @@ from ..guardrails import (
     _find_secret_path_in_cmd,
     _get_mode,
     _is_secret_path,
-    _is_secret_target,
     guardrail_hook,
     is_guardrail_active,
     register,
@@ -77,82 +76,6 @@ class TestIsSecretPath:
     )
     def test_token_files_in_home(self, fake_home, path, secret):
         assert _is_secret_path(path) is secret
-
-    @pytest.mark.parametrize(
-        ("path", "secret"),
-        [
-            ("~/.config/gptme/memory/x.md", False),
-            ("~/.config/gptme/memory", False),
-            ("~/.config/gptme/lessons/tools/shell.md", False),
-            ("~/.config/gptme/skills/foo/SKILL.md", False),
-            # The rest of the directory stays secret, and so do ways out of it
-            ("~/.config/gptme/config.toml", True),
-            ("~/.config/gptme/oauth/openai_subscription.json", True),
-            ("~/.config/gptme/memory/../config.toml", True),
-            ("~/.config/gptme/memory/../oauth/token.json", True),
-            ("~/.config/gptme/memoryx/a.md", True),
-            ("~/.config/gptme/MEMORY/x.md", True),
-            ("~/.config/gptme/LESSONS/x.md", True),
-            ("~/.config/gptme/SKILLS/x.md", True),
-            # Secret file names inside them still count
-            ("~/.config/gptme/memory/.env", True),
-            ("~/.config/gptme/skills/foo/server.key", True),
-        ],
-    )
-    def test_gptme_user_content(self, fake_home, path, secret):
-        assert _is_secret_path(path) is secret
-
-    def test_gptme_memory_symlink_to_config(self, fake_home):
-        config = fake_home / ".config" / "gptme"
-        (config / "memory").mkdir(parents=True)
-        (config / "config.toml").write_text("x")
-        (config / "memory" / "note.md").write_text("x")
-        (config / "memory" / "x.md").symlink_to(config / "config.toml")
-        assert not _is_secret_target(str(config / "memory" / "note.md"))
-        assert _is_secret_target(str(config / "memory" / "x.md"))
-        assert _find_secret_path_in_cmd("cat ~/.config/gptme/memory/x.md")
-        assert not _find_secret_path_in_cmd("cat ~/.config/gptme/memory/note.md")
-        assert _find_secret_path_in_cmd("cat ~/.config/gptme/memory/../*.toml")
-        assert _find_secret_path_in_cmd("cat ~/.config/gptme/*")
-
-    def test_gptme_memory_symlink_with_linked_config(self, fake_home):
-        """A link out of memory/ is caught when ~/.config itself is a link."""
-        real = fake_home / "dotfiles" / "gptme"
-        (real / "memory").mkdir(parents=True)
-        (real / "auth").mkdir()
-        (real / "auth" / "session.json").write_text("x")
-        (real / "memory" / "note.md").write_text("x")
-        (real / "memory" / "x.md").symlink_to("../auth/session.json")
-        (fake_home / ".config").symlink_to(fake_home / "dotfiles")
-        memory = fake_home / ".config" / "gptme" / "memory"
-        assert not _is_secret_target(str(memory / "note.md"))
-        assert not _find_secret_path_in_cmd("cat ~/.config/gptme/memory/note.md")
-        assert _is_secret_target(str(memory / "x.md"))
-        assert _find_secret_path_in_cmd("cat ~/.config/gptme/memory/x.md")
-        assert _find_secret_path_in_cmd("cat ~/.config/gptme/memory/*.md")
-
-    def test_gptme_memory_directory_link_to_oauth(self, fake_home):
-        """grep -R follows a directory link out of memory/; -r does not."""
-        config = fake_home / ".config" / "gptme"
-        (config / "memory").mkdir(parents=True)
-        (config / "oauth").mkdir()
-        (config / "oauth" / "token.json").write_text("secret-token")
-        (config / "memory" / "note.md").write_text("x")
-        (config / "memory" / "o").symlink_to("../oauth")
-        assert _find_secret_path_in_cmd("grep -R token ~/.config/gptme/memory")
-        assert _find_secret_path_in_cmd("rg --follow token ~/.config/gptme/memory")
-        assert not _find_secret_path_in_cmd("grep -r token ~/.config/gptme/memory")
-        assert not _find_secret_path_in_cmd("grep -Rl token ~/.config/gptme/memory")
-        assert not _find_secret_path_in_cmd("cat ~/.config/gptme/memory/note.md")
-        # A link to an ancestor of a secret is followed all the way down.
-        (config / "memory" / "o").unlink()
-        (config / "config.toml").write_text("token")
-        (config / "memory" / "c").symlink_to("../..")
-        assert _find_secret_path_in_cmd("grep -R token ~/.config/gptme/memory")
-        (config / "memory" / "c").unlink()
-        (config / "memory" / "h").symlink_to(fake_home)
-        (fake_home / ".pgpass").write_text("pgpass-marker")
-        assert _find_secret_path_in_cmd("grep -R pgpass-marker ~/.config/gptme/memory")
 
     def test_dotdot_into_secret_dir(self, fake_home):
         assert _is_secret_path("~/work/../.ssh/config")

@@ -53,17 +53,6 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.config/gptme",
 )
 
-# gptme's own user content below ``~/.config/gptme``. The model is pointed at
-# these (the memory index is in the prompt), and nothing gptme writes there holds
-# a key: the keys and tokens live in ``config*.toml``, ``credentials.toml``,
-# ``oauth/``, ``auth/`` and ``mcp-oauth/``. Only a plain spelling counts; ``..``
-# and symlinks leading out of them are judged by where they end up.
-_USER_CONTENT_DIRS: tuple[str, ...] = (
-    "~/.config/gptme/memory",
-    "~/.config/gptme/lessons",
-    "~/.config/gptme/skills",
-)
-
 # Absolute path prefixes that are always sensitive.
 _SECRET_ABS_PREFIXES: tuple[str, ...] = (
     "/etc/shadow",
@@ -170,24 +159,9 @@ def _is_secret_path(
     )
 
 
-def _is_user_content(expanded: str) -> bool:
-    if ".." in Path(expanded).parts:
-        return False
-    # Grant an exemption only to the declared directory spellings. A
-    # case-folded match is conservative for secrets, but widens this exemption.
-    for directory in _USER_CONTENT_DIRS:
-        prefix = _normalize_path_token(directory)
-        if expanded == prefix or expanded.startswith(prefix + "/"):
-            return True
-    return False
-
-
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
-    user_content = _is_user_content(expanded)
     for secret_dir in _SECRET_HOME_DIRS:
         if _path_has_prefix(expanded, _normalize_path_token(secret_dir)):
-            if user_content and secret_dir == "~/.config/gptme":
-                continue
             return True
 
     for prefix in _SECRET_ABS_PREFIXES:
@@ -239,23 +213,6 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     return False
 
 
-def _is_secret_resolved(resolved: str, exempt_under: str | None) -> bool:
-    """Judge a symlink-free path, also when gptme's config directory is a link.
-
-    With ``~/.config`` linked to ``~/dotfiles``, a link out of the readable
-    ``memory/`` ends up in ``~/dotfiles/gptme/auth``, which no rule names.
-    """
-    if _is_secret_spelling(resolved, exempt_under):
-        return True
-    config = _normalize_path_token("~/.config/gptme")
-    real = os.path.realpath(config)
-    return (
-        real != config
-        and _path_has_prefix(resolved, real)
-        and _is_secret_spelling(config + resolved[len(real) :], exempt_under)
-    )
-
-
 def _is_secret_target(literal: str, exempt_under: str | None = None) -> bool:
     """True if an absolute tool target, or the file it resolves to, is secret.
 
@@ -270,7 +227,7 @@ def _is_secret_target(literal: str, exempt_under: str | None = None) -> bool:
         resolved = os.path.realpath(literal)
     except (OSError, ValueError):
         return False
-    return resolved != literal and _is_secret_resolved(resolved, exempt_under)
+    return resolved != literal and _is_secret_spelling(resolved, exempt_under)
 
 
 # These link into /proc, which the broad secret prefixes would otherwise block.
@@ -321,7 +278,7 @@ def _spelling_links_to_secret(spelling: str, workspace: Path | None) -> bool:
             return False  # no link on the path
     except (OSError, ValueError):
         return False
-    return _is_secret_resolved(resolved, exempt_under=str(Path.home()))
+    return _is_secret_spelling(resolved, exempt_under=str(Path.home()))
 
 
 def _shell_words(tokens: list[str]) -> Iterator[tuple[str, bool, bool]]:
