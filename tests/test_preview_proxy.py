@@ -23,11 +23,13 @@ from gptme.server.preview_proxy_api import (  # fmt: skip
     _BLOCKED_PORTS,
     _MIN_ALLOWED_PORT,
     PREVIEW_CSP_SANDBOX,
+    _build_upstream_request_line,
     _check_port,
     _forward_request_headers,
     _forward_response_headers,
     _is_websocket_upgrade,
     _sanitize_query_string,
+    _websocket_tunnel,
 )
 
 pytestmark = [pytest.mark.timeout(10)]
@@ -572,6 +574,63 @@ class TestPreviewProxyHTTP:
         with _loopback_http_server(b"hello") as port:
             resp = client.get(f"/preview/{port}/")
         assert resp.headers.get("Cache-Control") == "private, no-store"
+
+
+class TestUpstreamRequestLineValidation:
+    """Raw WebSocket upgrade bytes must not carry control chars or spaces."""
+
+    @staticmethod
+    def _build(client: FlaskClient, subpath: str, **kwargs) -> bytes:
+        import flask
+
+        with client.application.test_request_context(
+            "/preview/6080/ws",
+            headers={"Upgrade": "websocket", "Connection": "Upgrade"},
+        ):
+            return _build_upstream_request_line(
+                6080, subpath, dict(flask.request.environ), **kwargs
+            )
+
+    def test_clean_path_is_built(self, client: FlaskClient):
+        raw = self._build(client, "ws/stream", query="a=1")
+        assert raw.startswith(b"GET /ws/stream?a=1 HTTP/1.1\r\n")
+        assert b"Host: 127.0.0.1:6080\r\n" in raw
+
+    @pytest.mark.parametrize(
+        "subpath",
+        ["a\rX-Injected: 1", "a b", "a\x00b", "ws HTTP/1.1\r\nX-Injected: 1", "a\x7fb"],
+    )
+    def test_unsafe_subpath_rejected(self, client: FlaskClient, subpath: str):
+        with pytest.raises(ValueError, match="invalid character"):
+            self._build(client, subpath)
+
+    def test_unsafe_query_rejected(self, client: FlaskClient):
+        with pytest.raises(ValueError, match="invalid character"):
+            self._build(client, "ws", query="a=1 HTTP/1.1\r\nX-Injected: 1")
+
+    @pytest.mark.parametrize("value", ["v\r\nX-Injected: 1", "v\x00", "v\nX: 1"])
+    def test_unsafe_extra_header_rejected(self, client: FlaskClient, value: str):
+        with pytest.raises(ValueError, match="invalid character"):
+            self._build(client, "ws", extra_headers={"X-Secret": value})
+
+    def test_tunnel_returns_400_before_connecting(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        import flask
+
+        import gptme.server.preview_proxy_api as mod
+
+        def _no_connect(*args, **kwargs):
+            raise AssertionError("must not open a socket for an invalid request")
+
+        monkeypatch.setattr(mod.socket, "create_connection", _no_connect)
+        monkeypatch.setattr(mod, "_get_raw_client_socket", lambda environ: object())
+        with client.application.test_request_context(
+            "/preview/6080/ws",
+            headers={"Upgrade": "websocket", "Connection": "Upgrade"},
+        ):
+            resp = _websocket_tunnel(6080, "a\rX: 1", dict(flask.request.environ))
+        assert resp.status_code == 400
 
 
 class TestHeaderHelpers:

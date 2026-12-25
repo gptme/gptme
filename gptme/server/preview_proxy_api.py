@@ -466,6 +466,20 @@ def _get_raw_client_socket(environ: dict[str, Any]) -> socket.socket | None:
     return None
 
 
+def _has_unsafe_request_target_chars(value: str) -> bool:
+    """True when *value* has a control character, space or DEL.
+
+    These must never reach a raw HTTP/1.1 request line: a bare CR, space or NUL
+    lets a client rewrite the line the upstream parses. Werkzeug unquotes
+    ``PATH_INFO`` before routing, so ``%0d``/``%20``/``%00`` arrive decoded.
+    """
+    return any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _has_crlf_or_nul(value: str) -> bool:
+    return any(ch in "\r\n\x00" for ch in value)
+
+
 def _build_upstream_request_line(
     port: int,
     subpath: str,
@@ -494,6 +508,10 @@ def _build_upstream_request_line(
         path = f"{path}?{qs}"
     http_version = environ.get("SERVER_PROTOCOL", "HTTP/1.1")
 
+    for part in (method, path, http_version):
+        if _has_unsafe_request_target_chars(part):
+            raise ValueError("invalid character in upstream request line")
+
     lines: list[str] = [f"{method} {path} {http_version}"]
     # Client copies of headers we inject are dropped, so a client cannot
     # supply (or shadow) a value only the server is meant to set.
@@ -504,6 +522,8 @@ def _build_upstream_request_line(
         lines.append(f"{key}: {value}")
     for key, value in (extra_headers or {}).items():
         lines.append(f"{key}: {value}")
+    if any(_has_crlf_or_nul(line) for line in lines[1:]):
+        raise ValueError("invalid character in upstream request header")
     lines.append(f"Host: 127.0.0.1:{port}")
     lines.append("Connection: Upgrade")
     lines.append("Upgrade: websocket")
@@ -581,9 +601,12 @@ def _websocket_tunnel(
             501,
         )
 
-    raw_request = _build_upstream_request_line(
-        port, subpath, environ, query=query, extra_headers=extra_headers
-    )
+    try:
+        raw_request = _build_upstream_request_line(
+            port, subpath, environ, query=query, extra_headers=extra_headers
+        )
+    except ValueError:
+        return _json_error("Invalid request path", 400)
 
     try:
         target_sock = socket.create_connection(("127.0.0.1", port), timeout=5)
