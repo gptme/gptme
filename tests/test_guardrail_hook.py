@@ -1215,15 +1215,17 @@ class TestFileToolSecretPaths:
         assert _agent_credential_files() == []
 
     def test_agent_dir_tilde_value_is_expanded(self, monkeypatch):
+        import os
         from pathlib import Path
 
         from gptme.guards.secret_path import _agent_credential_files
 
         monkeypatch.setenv("CODEX_HOME", "~/alt-codex")
         monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-        assert _agent_credential_files() == [
-            str(Path.home() / "alt-codex" / "auth.json")
-        ]
+        expected = Path.home() / "alt-codex" / "auth.json"
+        files = _agent_credential_files()
+        assert files[0] == str(expected)
+        assert set(files) <= {str(expected), os.path.realpath(expected)}
 
     def test_deleted_cwd_does_not_break_the_guard(self, tmp_path, monkeypatch):
         """A removed process cwd must not raise out of the hook."""
