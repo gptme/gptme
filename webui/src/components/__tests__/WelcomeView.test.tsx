@@ -23,7 +23,7 @@ const mockIsTauriEnvironment = jest.fn(() => false);
 const mockInvokeTauri = jest.fn();
 const mockUseTauriServerStatus = jest.fn(() => ({
   isLoading: false,
-  managesLocalServer: false,
+  managesLocalServer: false as boolean | null,
   serverStatus: null as { port: number } | null,
 }));
 const isConnected$ = observable(true);
@@ -599,6 +599,75 @@ describe('WelcomeView', () => {
     );
 
     expect(screen.getByRole('button', { name: /get started/i })).toBeInTheDocument();
+  });
+
+  it('does not ask remote-only Tauri (mobile) users to start a local server', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText(/cannot run a gptme server itself/i)).toHaveTextContent(
+      'Use "Get started"'
+    );
+    expect(screen.getByRole('button', { name: 'Get started' })).toBeInTheDocument();
+    expect(screen.queryByText(/start a local gptme server/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/installing a local server/i)).not.toBeInTheDocument();
+  });
+
+  it('shows the mobile app no command to run when the local address is refused as CORS', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+    lastConnectionResult$.set({
+      ok: false,
+      url: 'http://127.0.0.1:5700/api/v2',
+      reason: 'cors',
+      message: 'CORS error',
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.getByText('No gptme server connected')).toBeInTheDocument();
+    expect(screen.getByText(/cannot run a gptme server itself/i)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('--cors-origin');
+  });
+
+  it('gives no server advice in the app until it knows whether it runs a server', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: true,
+      managesLocalServer: null,
+      serverStatus: null,
+    });
+    isConnected$.set(false);
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    expect(screen.queryByText(/No gptme server connected/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/start a local gptme server/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/installing a local server/i)).not.toBeInTheDocument();
   });
 
   it('shows docs link (but not install step) when a non-default server is disconnected', () => {

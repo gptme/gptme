@@ -373,6 +373,12 @@ export const WelcomeView = () => {
   // primary way to configure a server URL. Desktop Tauri manages its own server
   // and keeps the CTA hidden (#3407).
   const isRemoteOnlyTauri = isTauri && managesLocalServer === false;
+  // The mobile app cannot run a server, so advice on starting a local one is no use there.
+  const isLocalServerImpossible = isRemoteOnlyTauri && isDefaultLocalServer;
+  // Until the app says whether it runs a server, any advice may be the wrong one.
+  const tauriStatusPending = isTauri && managesLocalServer === null;
+  const showDisconnected =
+    connectionStatus === 'disconnected' && !hostHandlesConnection && !tauriStatusPending;
   const showWizardCta = isDefaultLocalServer && !demoMode && (!isTauri || isRemoteOnlyTauri);
 
   // Classify the last connection failure into actionable buckets for targeted guidance.
@@ -463,6 +469,11 @@ export const WelcomeView = () => {
       if (errorBucket === 'network' || errorBucket === 'timeout' || errorBucket === 'unknown') {
         return 'The built-in server failed to start. Click "Restart server" to try again.';
       }
+    }
+    if (isLocalServerImpossible) {
+      // Name the button that is on screen next to this text.
+      const setupButton = isFirstVisit ? 'Get started' : 'Run setup';
+      return `This app cannot run a gptme server itself. Use "${setupButton}" to sign in to gptme.ai or connect to your own gptme-server.`;
     }
     if (errorBucket === 'insecure') {
       return lastConnectionResult && !lastConnectionResult.ok ? lastConnectionResult.message : '';
@@ -564,11 +575,12 @@ export const WelcomeView = () => {
               </Alert>
             )}
 
-            {connectionStatus === 'disconnected' && !hostHandlesConnection && (
+            {showDisconnected && (
               <Alert className="mx-auto w-full max-w-2xl border-amber-500/30 bg-amber-500/10 text-left">
                 <Server className="h-4 w-4 text-amber-700 dark:text-amber-300" />
                 <AlertTitle>
-                  {showHostedLoopbackCorsHint || (isDefaultLocalServer && errorBucket === 'cors')
+                  {!isLocalServerImpossible &&
+                  (showHostedLoopbackCorsHint || (isDefaultLocalServer && errorBucket === 'cors'))
                     ? 'Local gptme server needs browser access'
                     : isDefaultLocalServer
                       ? 'No gptme server connected'
@@ -576,11 +588,12 @@ export const WelcomeView = () => {
                 </AlertTitle>
                 <AlertDescription className="space-y-3">
                   <p>{disconnectedDesc}</p>
-                  {(errorBucket === 'cors' || showHostedLoopbackCorsHint) && (
-                    <code className="block rounded-md border border-amber-500/20 bg-background/80 px-3 py-2 font-mono text-xs">
-                      {serverCommand}
-                    </code>
-                  )}
+                  {!isLocalServerImpossible &&
+                    (errorBucket === 'cors' || showHostedLoopbackCorsHint) && (
+                      <code className="block rounded-md border border-amber-500/20 bg-background/80 px-3 py-2 font-mono text-xs">
+                        {serverCommand}
+                      </code>
+                    )}
                   {errorBucket !== 'pna' &&
                     errorBucket !== 'insecure' &&
                     !isDefaultLocalServer &&
@@ -594,7 +607,7 @@ export const WelcomeView = () => {
                         <code>--cors-origin</code> flag alone is not enough.
                       </p>
                     )}
-                  {showGuidedSetup && (
+                  {showGuidedSetup && !isRemoteOnlyTauri && (
                     <p className="text-sm text-muted-foreground">
                       New to gptme? The setup guide walks you through installing a local server or
                       using the managed gptme.ai option — no copy-pasting required.

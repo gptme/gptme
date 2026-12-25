@@ -1371,6 +1371,32 @@ describe('SetupWizard', () => {
     });
   });
 
+  it('names no particular agent in the remote-only setup copy', () => {
+    mockIsTauriEnvironment.mockReturnValue(true);
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: false,
+      serverStatus: {
+        running: false,
+        port: 5700,
+        port_available: false,
+        manages_local_server: false,
+      },
+    });
+
+    render(
+      <SettingsProvider>
+        <SetupWizard />
+      </SettingsProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }));
+    expect(document.body.textContent).not.toMatch(/\bBob\b/);
+    fireEvent.click(screen.getByRole('button', { name: /remote server/i }));
+    expect(document.body.textContent).not.toMatch(/\bBob\b/);
+    expect(screen.getByPlaceholderText('https://gptme.example.com')).toBeInTheDocument();
+  });
+
   it('connects to a remote server during tauri mobile setup', async () => {
     mockIsTauriEnvironment.mockReturnValue(true);
     mockUseTauriServerStatus.mockReturnValue({
@@ -1393,17 +1419,17 @@ describe('SetupWizard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /get started/i }));
     fireEvent.click(screen.getByRole('button', { name: /remote server/i }));
-    fireEvent.change(screen.getByPlaceholderText('https://bob.example.com'), {
-      target: { value: 'https://bob.example.com/' },
+    fireEvent.change(screen.getByPlaceholderText('https://gptme.example.com'), {
+      target: { value: 'https://gptme.example.com/' },
     });
-    fireEvent.change(screen.getByPlaceholderText('Optional API token'), {
+    fireEvent.change(screen.getByPlaceholderText('API token'), {
       target: { value: 'secret-token' },
     });
     fireEvent.click(screen.getByRole('button', { name: /connect/i }));
 
     await waitFor(() => {
       expect(mockConnect).toHaveBeenCalledWith({
-        baseUrl: 'https://bob.example.com',
+        baseUrl: 'https://gptme.example.com',
         authToken: 'secret-token',
         useAuthToken: true,
       });
@@ -1432,13 +1458,13 @@ describe('SetupWizard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /get started/i }));
     fireEvent.click(screen.getByRole('button', { name: /remote server/i }));
-    const urlInput = screen.getByPlaceholderText('https://bob.example.com');
-    fireEvent.change(urlInput, { target: { value: 'https://bob.example.com/' } });
+    const urlInput = screen.getByPlaceholderText('https://gptme.example.com');
+    fireEvent.change(urlInput, { target: { value: 'https://gptme.example.com/' } });
     fireEvent.keyDown(urlInput, { key: 'Enter' });
 
     await waitFor(() => {
       expect(mockConnect).toHaveBeenCalledWith({
-        baseUrl: 'https://bob.example.com',
+        baseUrl: 'https://gptme.example.com',
         authToken: null,
         useAuthToken: false,
       });
