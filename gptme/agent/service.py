@@ -5,6 +5,7 @@ Provides a unified interface over systemd (Linux) and launchd (macOS)
 for managing gptme agent services.
 """
 
+import contextlib
 import logging
 import os
 import platform
@@ -649,7 +650,9 @@ class LaunchdManager(ServiceManager):
         if "PID" in values:
             pid = int(values["PID"])
         if "LastExitStatus" in values:
-            exit_code = os.waitstatus_to_exitcode(int(values["LastExitStatus"]))
+            exit_code = int(values["LastExitStatus"])
+            with contextlib.suppress(ValueError, OverflowError):  # not a wait status
+                exit_code = os.waitstatus_to_exitcode(exit_code)
 
         return ServiceStatus(
             name=name,

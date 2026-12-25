@@ -535,8 +535,9 @@ def check_config_approval(workspace: Path, report: DoctorReport) -> None:
     else:
         report.warn(
             "Config approval",
-            "gptme.toml not approved: scheduled runs skip its context_cmd, "
-            "MCP, plugins and env. Run `gptme` here once to approve it",
+            "gptme.toml not fully approved: scheduled runs skip the parts you "
+            "haven't approved (context_cmd, MCP, plugins, env). Run `gptme` here "
+            "once to approve it",
         )
 
 

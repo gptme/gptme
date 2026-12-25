@@ -720,6 +720,18 @@ class TestLaunchdManager:
         assert result.running is False
         assert result.enabled is False
 
+    @pytest.mark.parametrize("status", [-1, 127])
+    def test_status_with_an_exit_status_that_is_no_wait_status(self, manager, status):
+        """It is shown as it is, instead of crashing."""
+        plist_path = manager._plist_path("test")
+        plist_path.write_bytes(plistlib.dumps({"Label": "org.gptme.agent.test"}))
+        stdout = f'{{\n\t"LastExitStatus" = {status};\n}};\n'
+        mock_result = MagicMock(returncode=0, stdout=stdout)
+        with patch.object(manager, "_run_launchctl", return_value=mock_result):
+            result = manager.status("test")
+        assert result is not None
+        assert result.exit_code == status
+
     def test_status_running(self, manager, tmp_path):
         """Test status for running agent."""
         plist_path = manager._plist_path("test")
