@@ -358,6 +358,7 @@ def test_tool_allowlist_setting_relative_values(client, monkeypatch):
                 "-shell,-save",
                 defaults - {"shell", "save"},
             ),  # every entry carries the "-"
+            ("--shell", defaults),  # a tool named "-shell", as in the CLI
         ]:
             monkeypatch.setenv("TOOL_ALLOWLIST", setting)
             assert set(_default_conversation_tools()) == expected, setting
@@ -379,6 +380,24 @@ def test_invalid_tool_allowlist_setting_creates_nothing(client, monkeypatch, set
 
     monkeypatch.delenv("TOOL_ALLOWLIST")
     assert client.put(url, json={"messages": []}).status_code == 200
+
+
+def test_a_broken_tool_allowlist_setting_does_not_stop_a_running_conversation(
+    client, monkeypatch
+):
+    """Its tools are saved with it; the setting is only a default for new ones."""
+    from gptme.tools import get_tools
+
+    client.application.config["SERVER_TOOL_ALLOWLIST"] = None
+    url = f"/api/v2/conversations/own-tools-{uuid.uuid4().hex[:10]}"
+    config = {"chat": {"tools": ["read"]}}
+    assert client.put(url, json={"messages": [], "config": config}).status_code == 200
+
+    monkeypatch.setenv("TOOL_ALLOWLIST", "-shell,save")
+    response = client.post(url, json={"role": "user", "content": "hi"})
+
+    assert response.status_code == 200, response.get_json()
+    assert "read" in [tool.name for tool in get_tools()]
 
 
 def test_tool_allowlist_setting_and_mcp_tools(client, monkeypatch):

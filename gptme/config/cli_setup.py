@@ -227,8 +227,9 @@ def tools_from_setting(
     spec = _parse_tool_setting(value)
     if spec is None:
         return None
-    names = [t for t in spec.lstrip("+-").split(",") if t]
-    if spec.startswith(("+", "-")):
+    has_mode = spec.startswith(("+", "-"))
+    names = [t for t in spec[has_mode:].split(",") if t]
+    if has_mode:
         defaults = [t.name for t in default_tools()]
         if spec.startswith("+"):
             names = list(dict.fromkeys([*defaults, *names]))

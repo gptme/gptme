@@ -3288,11 +3288,13 @@ def api_conversation_post(conversation_id: str):
             return flask.jsonify({"error": str(exc)}), 409
 
         try:
-            # A list sent with the request is never a saved one.
-            init_tools(
-                tool_allowlist,
-                saved_tools=() if tool_allowlist is not None else None,
-            )
+            if tool_allowlist is not None:
+                # A list sent with the request is never a saved one.
+                init_tools(tool_allowlist, saved_tools=())
+            else:
+                # This thread's config can still be another conversation's.
+                own = ChatConfig.from_logdir(logdir)
+                init_tools(own.tools, saved_tools=own._saved_tools)
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         except Exception as exc:
