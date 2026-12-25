@@ -1,5 +1,6 @@
 """The Functions palette reports worker state, never a request thread's registry."""
 
+import uuid
 from collections.abc import Generator
 from copy import deepcopy
 from pathlib import Path
@@ -342,7 +343,7 @@ def test_tool_allowlist_setting_is_the_default_for_new_conversations(
         assert set(_default_conversation_tools()) == expected
 
 
-def test_tool_allowlist_setting_relative_and_invalid_values(client, monkeypatch):
+def test_tool_allowlist_setting_relative_values(client, monkeypatch):
     from gptme.server.api_v2_common import _default_conversation_tools
 
     client.application.config["SERVER_TOOL_ALLOWLIST"] = None
@@ -357,12 +358,27 @@ def test_tool_allowlist_setting_relative_and_invalid_values(client, monkeypatch)
                 "-shell,-save",
                 defaults - {"shell", "save"},
             ),  # every entry carries the "-"
-            ("+read,-shell", defaults),  # invalid: falls back like the CLI
-            ("read-only,shell", defaults),
-            ("+read-only", defaults),
         ]:
             monkeypatch.setenv("TOOL_ALLOWLIST", setting)
             assert set(_default_conversation_tools()) == expected, setting
+
+
+@pytest.mark.parametrize("setting", ["+read,-shell", "read-only,shell", "+read-only"])
+def test_invalid_tool_allowlist_setting_creates_nothing(client, monkeypatch, setting):
+    """The setting can break while the server runs. Whoever wrote it wanted other
+    tools than the defaults, so no conversation starts with those."""
+    client.application.config["SERVER_TOOL_ALLOWLIST"] = None
+    monkeypatch.setenv("TOOL_ALLOWLIST", setting)
+    url = f"/api/v2/conversations/invalid-allowlist-{uuid.uuid4().hex[:10]}"
+
+    response = client.put(url, json={"messages": []})
+
+    assert response.status_code == 400
+    assert f"Invalid TOOL_ALLOWLIST '{setting}'" in response.get_json()["error"]
+    assert client.get(url).status_code == 404
+
+    monkeypatch.delenv("TOOL_ALLOWLIST")
+    assert client.put(url, json={"messages": []}).status_code == 200
 
 
 def test_tool_allowlist_setting_and_mcp_tools(client, monkeypatch):

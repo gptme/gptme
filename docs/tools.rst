@@ -194,8 +194,8 @@ Pass a comma-separated list of tool names to ``--tools`` (CLI) or set the
 
 In ``gptme-server``, ``TOOL_ALLOWLIST`` sets the tools a new conversation starts
 with (from the environment or your user config, not a project's), and a client can
-still pick others. ``gptme-server --tools`` is a limit: no
-conversation can go beyond it.
+still pick others. A value that cannot be parsed or names an unknown tool is an
+error, not a fallback to the defaults.
 
 Glob patterns (``*``, ``?``, ``[...]``) are also supported, matched against tool
 names with :func:`fnmatch.fnmatchcase`.

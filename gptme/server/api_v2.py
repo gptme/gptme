@@ -3080,7 +3080,12 @@ def _create_conversation(
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
-        except ValueError as exc:  # InvalidConfigError from the workspace gptme.toml
+            # Default tools before building the prompt so it only advertises tools the
+            # conversation will actually have.
+            if _tools_unset(chat_config.tools):
+                chat_config.tools = _default_conversation_tools()
+        # InvalidConfigError from the workspace gptme.toml, or an invalid TOOL_ALLOWLIST
+        except ValueError as exc:
             shutil.rmtree(logdir, ignore_errors=True)
             _invalidate_conversations_cache()
             return flask.jsonify({"error": str(exc)}), 400
@@ -3100,11 +3105,6 @@ def _create_conversation(
         # The config PATCH rebuild below must use the same resolution, so keep this
         # in the shared helper rather than inlining it here.
         _prompt_tool_format = _resolve_prompt_tool_format(chat_config)
-
-        # Default tools before building the prompt so it only advertises tools the
-        # conversation will actually have.
-        if _tools_unset(chat_config.tools):
-            chat_config.tools = _default_conversation_tools()
 
         # A new conversation owns a new dedup set. Flask reuses request threads and
         # does not reset this ContextVar, so a set bound by an earlier conversation

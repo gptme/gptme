@@ -825,6 +825,14 @@ class UnknownToolError(ValueError):
     """
 
 
+class ToolSettingError(UnknownToolError):
+    """``TOOL_ALLOWLIST`` holds a value that cannot be parsed.
+
+    Reported like an unknown name in it. Falling back to the default tools would
+    turn on what the setting was meant to leave out.
+    """
+
+
 def unavailable_tools(
     names: tuple[str, ...], *, include_mcp: bool = True
 ) -> dict[str, str]:

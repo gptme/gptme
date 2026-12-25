@@ -399,7 +399,8 @@ def serve(
         from ..tools import UnknownToolError  # fmt: skip
 
         if isinstance(e, UnknownToolError):
-            # --tools or TOOL_ALLOWLIST names a tool that isn't there.
+            # --tools or TOOL_ALLOWLIST names a tool that isn't there, or the
+            # setting cannot be parsed.
             raise click.ClickException(str(e)) from e
         error_msg = str(e)
         is_config_error = (

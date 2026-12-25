@@ -11,7 +11,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from ..context.config import parse_context_budget
-from ..tools import get_available_tools, get_toolchain, interactive_default_tools
+from ..tools import (
+    ToolSettingError,
+    get_available_tools,
+    get_toolchain,
+    interactive_default_tools,
+)
 from ..tools._allowlist import (
     TOOL_PRESETS,
     expand_tool_allowlist_presets,
@@ -184,6 +189,18 @@ def parse_tool_specs(specs: Iterable[str]) -> str | None:
     return ",".join(tools_list) if tools_list else None
 
 
+def _parse_tool_setting(value: str) -> str | None:
+    """:func:`parse_tool_specs` for a ``TOOL_ALLOWLIST`` value.
+
+    An invalid value is an error, like an unknown name in it: whoever wrote it
+    wanted other tools than the defaults, usually fewer.
+    """
+    try:
+        return parse_tool_specs([value])
+    except ValueError as e:
+        raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
+
+
 def tools_from_setting(
     value: str, default_tools: "Callable[[], list[ToolSpec]]"
 ) -> list[str] | None:
@@ -192,34 +209,30 @@ def tools_from_setting(
     ``default_tools`` is what ``+a`` adds to and ``-a`` removes from.
 
     For callers outside :func:`setup_config_from_cli`, which resolves the value
-    itself. An invalid value warns and means the defaults, as it does there: it
-    is ambient configuration and must not make every start fail.
+    itself. Raises :class:`ToolSettingError` for an invalid value.
     """
     if not value.strip(", "):
         return []  # only separators: selects nothing
-    try:
-        spec = parse_tool_specs([value])
-        if spec is None:
-            return None
-        names = [t for t in spec.lstrip("+-").split(",") if t]
-        if spec.startswith(("+", "-")):
-            defaults = [t.name for t in default_tools()]
-            if spec.startswith("+"):
-                names = list(dict.fromkeys([*defaults, *names]))
-            else:
-                if unknown := [t for t in names if t not in defaults]:
-                    logger.warning(
-                        "Tool(s) %s are not in the default toolset and cannot be excluded",
-                        ", ".join(unknown),
-                    )
-                names = [t for t in defaults if t not in names]
-        expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
-        return names
-    except ValueError as e:
-        logger.warning(
-            "Ignoring invalid TOOL_ALLOWLIST %r: %s. Using default tools.", value, e
-        )
+    spec = _parse_tool_setting(value)
+    if spec is None:
         return None
+    names = [t for t in spec.lstrip("+-").split(",") if t]
+    if spec.startswith(("+", "-")):
+        defaults = [t.name for t in default_tools()]
+        if spec.startswith("+"):
+            names = list(dict.fromkeys([*defaults, *names]))
+        else:
+            if unknown := [t for t in names if t not in defaults]:
+                logger.warning(
+                    "Tool(s) %s are not in the default toolset and cannot be excluded",
+                    ", ".join(unknown),
+                )
+            names = [t for t in defaults if t not in names]
+    try:
+        expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
+    except ValueError as e:
+        raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
+    return names
 
 
 def setup_config_from_cli(
@@ -320,20 +333,7 @@ def setup_config_from_cli(
                 # tools before the shared parser; it must not enable defaults.
                 allowlist_spec = ""
             else:
-                try:
-                    allowlist_spec = parse_tool_specs([tools_env])
-                except ValueError as e:
-                    # TOOL_ALLOWLIST is ambient configuration (environment or
-                    # [env]) that can outlive the version which accepted it, so
-                    # a syntax error must not make every new conversation
-                    # unstartable. Warn and fall back to the default toolset,
-                    # matching how invalid [env] values are skipped. An explicit
-                    # --tools still fails hard (main.py raises UsageError).
-                    logger.warning(
-                        "Ignoring invalid TOOL_ALLOWLIST %r: %s. Using default tools.",
-                        tools_env,
-                        e,
-                    )
+                allowlist_spec = _parse_tool_setting(tools_env)
     implicit_watch = (
         existing_chat_config.implicit_watch if existing_chat_config else False
     )

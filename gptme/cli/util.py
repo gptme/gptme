@@ -170,9 +170,9 @@ class LazyGroup(click.Group):
 
             if isinstance(e, InvalidConfigError):
                 raise click.ClickException(str(e)) from e
-            # A TOOL_ALLOWLIST (env or [env]) naming an unknown tool makes
-            # init_tools() raise; gptme reports it as a usage error, so do the
-            # same here rather than printing a traceback.
+            # A TOOL_ALLOWLIST (env or [env]) that is invalid or names an unknown
+            # tool makes init_tools() raise; gptme reports it as a usage error, so
+            # do the same here rather than printing a traceback.
             from ..tools import UnknownToolError
 
             if isinstance(e, UnknownToolError):

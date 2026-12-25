@@ -2,6 +2,8 @@
 'Pass ... to --tools (CLI) or set the TOOL_ALLOWLIST environment variable',
 followed by +/-/none examples) but cli_setup only does a plain split."""
 
+import re
+
 import pytest
 
 from gptme.config import setup_config_from_cli
@@ -80,23 +82,35 @@ def test_empty_tool_allowlist_does_not_enable_defaults(
     assert ChatConfig.from_logdir(logdir).tools == []
 
 
-@pytest.mark.parametrize("value", ["-shell,save", "+form,-shell", "none,shell"])
-def test_tool_allowlist_env_warns_on_invalid_syntax(
-    tmp_path, monkeypatch, caplog, value
-):
-    """An ambient TOOL_ALLOWLIST with invalid syntax must not make every new
-    conversation unstartable; it warns and falls back to the default toolset,
-    like other invalid [env] values. The explicit --tools flag still raises."""
+INVALID = ["-shell,save", "+form,-shell", "none,shell"]
+
+
+@pytest.mark.parametrize("value", INVALID)
+def test_invalid_tool_allowlist_env_is_an_error(tmp_path, monkeypatch, value):
+    """Falling back to the defaults would turn on what the setting leaves out:
+    "-shell,save" would start with the shell. An unknown name is an error too."""
     monkeypatch.setenv("TOOL_ALLOWLIST", value)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    with caplog.at_level("WARNING", logger="gptme.config.cli_setup"):
-        config = setup_config_from_cli(workspace=workspace, logdir=tmp_path / "logs")
+    with pytest.raises(
+        ValueError, match=f"Invalid TOOL_ALLOWLIST '{re.escape(value)}'"
+    ):
+        setup_config_from_cli(workspace=workspace, logdir=tmp_path / "logs")
+
+
+def test_tools_flag_wins_over_an_invalid_setting(tmp_path, monkeypatch):
+    """The way out for somebody who cannot change the setting."""
+    monkeypatch.setenv("TOOL_ALLOWLIST", "-shell,save")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config = setup_config_from_cli(
+        workspace=workspace,
+        logdir=tmp_path / "logs",
+        tool_allowlist="save",
+        interactive=False,
+    )
     assert config.chat is not None
-    assert "Ignoring invalid TOOL_ALLOWLIST" in caplog.text
-    # None means "unrestricted defaults", i.e. the value was ignored rather
-    # than turned into an operator tool boundary.
-    assert config.chat.tools is None
+    assert "shell" not in (config.chat.tools or [])
 
 
 @pytest.mark.parametrize("value", ["-SHELL", "-shel", "-save,-shel"])
@@ -161,7 +175,6 @@ def test_env_preset_cannot_be_combined_with_other_tools(tmp_path, monkeypatch):
         ("+form", "form", "read"),
         ("save, patch", "patch", "shell"),
         ("none", None, "save"),
-        ("+form,-shell", "shell", "form"),  # invalid: the defaults
     ],
 )
 def test_init_tools_reads_the_setting_like_the_cli(
@@ -182,3 +195,20 @@ def test_init_tools_reads_the_setting_like_the_cli(
         clear_tools()
     assert loaded is None or loaded in names
     assert not_loaded not in names
+
+
+@pytest.mark.parametrize("value", [*INVALID, "read-only,shell"])
+def test_init_tools_refuses_an_invalid_setting(monkeypatch, value):
+    from gptme.config import Config, set_config
+    from gptme.tools import UnknownToolError, clear_tools, get_tools, init_tools
+
+    monkeypatch.setenv("TOOL_ALLOWLIST", value)
+    set_config(Config())
+    clear_tools()
+    try:
+        # the class whose message gptme-server and gptme-util print in one line
+        with pytest.raises(UnknownToolError, match="Invalid TOOL_ALLOWLIST"):
+            init_tools(include_mcp=False)
+        assert get_tools() == []
+    finally:
+        clear_tools()
