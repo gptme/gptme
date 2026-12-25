@@ -320,6 +320,8 @@ def test_gemini_gets_one_system_message(
         Message("user", "hi"),
         Message("assistant", "hello"),
         Message("system", "a tool result"),
+        # from an earlier run with native tool calls; no tools are sent now
+        Message("system", "a saved result", call_id="c1"),
         Message("user", "go on"),
     ]
     sent, _ = _prepare_messages_for_api(msgs, model, None)
@@ -329,3 +331,4 @@ def test_gemini_gets_one_system_message(
     rest = str(sent[1:])
     assert "project instructions" in rest
     assert "a tool result" in rest
+    assert "a saved result" in rest

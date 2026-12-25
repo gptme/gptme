@@ -976,12 +976,15 @@ def _prep_o1(msgs: Iterable[Message]) -> Generator[Message, None, None]:
         yield msg
 
 
-def _fold_mid_system(msgs: list[Message]) -> Generator[Message, None, None]:
+def _fold_mid_system(
+    msgs: list[Message], fold_tool_results: bool = False
+) -> Generator[Message, None, None]:
     """Fold non-leading system messages into user messages for models/servers
     that reject system messages anywhere except the first position.
 
     The first system message is kept as-is; every subsequent system message
-    (without a call_id — those are tool results handled separately) is wrapped
+    (without a call_id — those are tool results handled separately, unless
+    ``fold_tool_results`` says that no tools are sent) is wrapped
     in ``<system>…</system>`` and re-emitted as a user message, exactly like
     ``_prep_o1`` does.  This handles Qwen3.5 and any other chat template that
     raises ``System message must be at the beginning`` on non-leading system
@@ -992,7 +995,7 @@ def _fold_mid_system(msgs: list[Message]) -> Generator[Message, None, None]:
     """
     leading_system_seen = False
     for msg in msgs:
-        if msg.role == "system" and msg.call_id is None:
+        if msg.role == "system" and (msg.call_id is None or fold_tool_results):
             if not leading_system_seen:
                 # Keep the very first system message in place
                 leading_system_seen = True
@@ -3741,12 +3744,12 @@ def _prepare_messages_for_api(
     # Triggered by ModelMeta.supports_mid_system=False or GPTME_FOLD_SYSTEM_MESSAGES=1.
     # Gemini accepts several system messages but only reads the last one, without
     # an error: the model never saw gptme's instructions.
-    elif (
+    if (
         model_meta.provider == "gemini"
         or not model_meta.supports_mid_system
         or os.environ.get("GPTME_FOLD_SYSTEM_MESSAGES") == "1"
     ):
-        messages = list(_fold_mid_system(messages))
+        messages = list(_fold_mid_system(messages, fold_tool_results=not tools))
 
     # Process message dicts - _process_msgs handles both regular and tool response messages
     # For tool responses with images, it emits a follow-up user message
