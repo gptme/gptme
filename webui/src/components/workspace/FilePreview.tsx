@@ -209,7 +209,12 @@ export function FilePreview({
   const previewLanguage = previewLanguageFor(file);
   const showMore =
     shown.bytes < MAX_TEXT_BYTES
-      ? () => setTextBytes(Math.min(shown.bytes * 4, MAX_TEXT_BYTES))
+      ? () => {
+          const bytes = Math.min(shown.bytes * 4, MAX_TEXT_BYTES);
+          // Already asked for that much and it failed: ask again.
+          if (bytes === textBytes) void loadPreview();
+          else setTextBytes(bytes);
+        }
       : undefined;
 
   switch (preview.type) {
