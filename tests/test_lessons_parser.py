@@ -898,6 +898,11 @@ Standards that apply across languages.
                 ["{*.py,*.sql}"],
                 {"python", "sql"},
             ),
+            (
+                "**/*.{ts,{vue,sql}},*.py",
+                ["**/*.{ts,{vue,sql}}", "*.py"],
+                {"typescript", "vue", "sql", "python"},
+            ),
         ],
     )
     def test_parse_mdc_with_comma_separated_globs(

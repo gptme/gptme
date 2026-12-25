@@ -107,8 +107,18 @@ def _extract_description(content: str) -> str:
 
 
 def _split_globs(value: str) -> list[str]:
-    """Split Cursor's comma-separated ``globs`` value, keeping ``{a,b}`` whole."""
-    parts = re.findall(r"(?:\{[^{}]*\}|[^,])+", value)
+    """Split Cursor's comma-separated ``globs`` value, keeping ``{a,{b,c}}`` whole."""
+    parts = [""]
+    depth = 0
+    for char in value:
+        if char == "," and depth == 0:
+            parts.append("")
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth = max(depth - 1, 0)
+        parts[-1] += char
     return [part.strip() for part in parts if part.strip()]
 
 
@@ -160,8 +170,15 @@ def _glob_to_keywords(glob_pattern: str) -> list[str]:
         ".sh": ["shell", "bash", "script"],
     }
 
+    # A nested list means the same as a flat one: '{ts,{tsx,jsx}}' -> '{ts,tsx,jsx}'
+    flat_pattern, nested = glob_pattern, 1
+    while nested:
+        flat_pattern, nested = re.subn(
+            r"(?<=[{,])\{([^{}]*)\}(?=[,}])", r"\1", flat_pattern
+        )
+
     # Extract file extensions, more than one in '{*.py,*.sql}'
-    for ext_match in re.finditer(r"\*\.(?:(\w+)|\{([^{}]*)\})", glob_pattern):
+    for ext_match in re.finditer(r"\*\.(?:(\w+)|\{([^{}]*)\})", flat_pattern):
         # Either one extension or a brace list: "*.py" / "*.{ts,tsx}"
         for name in (ext_match.group(1) or ext_match.group(2)).split(","):
             if name := name.strip():
