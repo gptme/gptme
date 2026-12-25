@@ -1021,6 +1021,21 @@ class TestToolUseFormatting:
         call = ToolUse("test_tool", None, None, kwargs={"command": "ls"}, call_id="c")
         list(call.execute())
         assert ran == [{"command": "ls"}]
+        # A schema that allows null (MCP: "type": ["string", "null"]) takes it as a value.
+        spec.parameters[0] = Parameter(
+            name="command",
+            type=["string", "null"],  # type: ignore[arg-type]
+            required=True,
+        )
+        ran.clear()
+        call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="d")  # type: ignore[arg-type]
+        list(call.execute())
+        assert ran == [{"command": None}]
+        # An absent key is still missing.
+        ran.clear()
+        [absent] = ToolUse("test_tool", None, None, kwargs={}, call_id="e").execute()
+        assert ran == []
+        assert "missing required argument(s) command" in absent.content
 
     def test_shell_call_with_empty_command_is_an_error(self):
         from gptme.tools.shell import get_shell_command

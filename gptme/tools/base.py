@@ -237,6 +237,15 @@ class Parameter:
     required: bool = False
 
 
+def _accepts_null(param: Parameter) -> bool:
+    """Whether the parameter's JSON Schema type allows an explicit null.
+
+    MCP schemas can say ``"type": ["string", "null"]``; for those a null is a value.
+    """
+    ptype: Any = param.type
+    return ptype == "null" or (isinstance(ptype, list | tuple) and "null" in ptype)
+
+
 @dataclass(frozen=True)
 class ToolFunction:
     """A structured callable exposed as a tool function, independent of execution runtime.
@@ -1166,7 +1175,13 @@ class ToolUse:
                         [
                             p.name
                             for p in tool.parameters
-                            if p.required and self.kwargs.get(p.name) is None
+                            if p.required
+                            and (
+                                p.name not in self.kwargs
+                                or (
+                                    self.kwargs[p.name] is None and not _accepts_null(p)
+                                )
+                            )
                         ]
                         if self.kwargs is not None and self.content is None
                         else []
