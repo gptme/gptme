@@ -531,7 +531,9 @@ elif browser == "lynx":
 logger = logging.getLogger(__name__)
 
 # Always include all engine types in the type definition
-EngineType = Literal["google", "duckduckgo", "perplexity"]
+EngineType = Literal[
+    "google", "duckduckgo", "perplexity", "anthropic", "openai", "gemini"
+]
 
 # A page, PDF extract, or ARIA tree can be megabytes of already-materialized
 # text. Python-call and direct-call paths only cap at 10 MiB; native
@@ -632,6 +634,11 @@ def _available_search_engines() -> list[EngineType]:
     if browser == "lynx":
         engines.append("duckduckgo")
 
+    # The web search of a provider whose key is here; after the browser, so a
+    # setup that searched without spending tokens keeps doing so.
+    from ._browser_keysearch import available_key_engines
+
+    engines.extend(available_key_engines())
     return engines
 
 
@@ -667,6 +674,11 @@ def _search_with_engine(query: str, engine: EngineType) -> str:
             "Error: DuckDuckGo search is unavailable because bot detection blocks "
             "the current browser backend"
         )
+
+    if engine in ("anthropic", "openai", "gemini"):
+        from ._browser_keysearch import search_with_key
+
+        return search_with_key(query, engine)
 
     raise ValueError(f"Unknown search engine: {engine}")
 
@@ -845,7 +857,7 @@ def _plain_spec() -> ToolSpec:
     search_note = (
         f"search the web with search() (available now: {_available_search_engines_text()})"
         if _available_search_engines()
-        else "search() needs a PERPLEXITY_API_KEY or OPENROUTER_API_KEY"
+        else "search() needs a key for Perplexity, OpenRouter, Anthropic, OpenAI or Gemini"
     )
     text = (
         "Read any web page or PDF as text with read_url(); "
@@ -1228,8 +1240,9 @@ def search(query: str, engine: EngineType | None = None) -> str:
 
     if not engines_to_try:
         return (
-            "Error: No search backends are currently available. "
-            "Set PERPLEXITY_API_KEY or OPENROUTER_API_KEY, or install a supported browser backend."
+            "Error: No search backends are currently available. Set one of "
+            "PERPLEXITY_API_KEY, OPENROUTER_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY "
+            "or GEMINI_API_KEY, or install a browser backend."
         )
 
     errors: list[str] = []

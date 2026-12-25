@@ -21,6 +21,13 @@ text (PDFs also need the ``docs`` extra). Text that a page builds with JavaScrip
 clicking or screenshots. The session's ``--allow-hosts`` rules apply to every
 redirect.
 
+``search`` uses the first of these that is set up: Perplexity
+(``PERPLEXITY_API_KEY`` or ``OPENROUTER_API_KEY``), a browser backend, then the
+web search of Anthropic, OpenAI or Gemini through ``ANTHROPIC_API_KEY``,
+``OPENAI_API_KEY`` or ``GEMINI_API_KEY``. That last way makes one call to the
+provider's small model, billed to that key, and returns its answer with the
+pages it cites.
+
 Playwright (recommended)
 ~~~~~~~~~~~~~~~~~~~~~~~~
 

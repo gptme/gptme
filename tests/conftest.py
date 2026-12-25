@@ -442,6 +442,19 @@ def reset_session_allow_hosts() -> Iterator[None]:
     set_session_allow_hosts(None)
 
 
+@pytest.fixture(autouse=True)
+def no_provider_web_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the host's provider keys out of the browser tool's search engines.
+
+    With an Anthropic, OpenAI or Gemini key in the environment, search() would
+    list (and call) that provider's web search. Tests that exercise it patch
+    ``_browser_keysearch`` themselves.
+    """
+    monkeypatch.setattr(
+        "gptme.tools._browser_keysearch.available_key_engines", lambda: []
+    )
+
+
 #: nodeid -> leaked thread names, collected across the session for the summary.
 _thread_leaks: dict[str, list[str]] = {}
 
