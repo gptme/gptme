@@ -1829,12 +1829,10 @@ def test_attached_name_with_spaces_is_looked_up_in_the_workspace(
     tmp_path, monkeypatch, runner: CliRunner
 ) -> None:
     """With -w, the name is relative to the workspace, not to where gptme started."""
-    workspace, elsewhere = tmp_path / "proj", tmp_path / "home"
+    workspace = tmp_path / "proj"
     workspace.mkdir()
-    elsewhere.mkdir()
     (workspace / "my notes.txt").write_text("x")
-    (elsewhere / "only here.txt").write_text("x")
-    monkeypatch.chdir(elsewhere)
+    Path("only here.txt").write_text("x")  # the runner starts in its own directory
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
