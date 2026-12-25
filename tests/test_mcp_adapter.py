@@ -1551,17 +1551,53 @@ except ImportError:
 class TestMCPElicitationBridge:
     """Tests for MCP elicitation → gptme elicitation translation."""
 
-    def test_simple_text_request(self):
-        """MCP request without schema maps to text elicitation."""
+    def test_fieldless_request_maps_to_confirmation(self):
+        """A request with no fields is an approval question, not free text.
+
+        Servers treat "accept" as consent, so answering "n" (or pressing
+        Enter) must not be sent back as accept.
+        """
         from gptme.tools.mcp_adapter import _mcp_params_to_elicitation_request
 
         assert _ElicitFormParams is not None
-        params = _ElicitFormParams(message="Enter your name", requestedSchema={})
-        request = _mcp_params_to_elicitation_request(params, "test-server")
+        for schema in ({}, {"properties": {}}):
+            params = _ElicitFormParams(
+                message="Approve this action?", requestedSchema=schema
+            )
+            request = _mcp_params_to_elicitation_request(params, "test-server")
 
-        assert request.type == "text"
-        assert "test-server" in request.prompt
-        assert "Enter your name" in request.prompt
+            assert request.type == "confirmation"
+            assert request.default is False
+            assert "test-server" in request.prompt
+            assert "Approve this action?" in request.prompt
+
+    def test_url_request_maps_to_confirmation_showing_url(self):
+        """URL-mode requests ask for confirmation and show the URL."""
+        from gptme.tools.mcp_adapter import _mcp_params_to_elicitation_request
+
+        params = SimpleNamespace(
+            message="Sign in to continue", url="https://example.com/auth"
+        )
+        request = _mcp_params_to_elicitation_request(params, "test-server")  # type: ignore[arg-type]
+
+        assert request.type == "confirmation"
+        assert request.default is False
+        assert "https://example.com/auth" in request.prompt
+
+    @pytest.mark.parametrize(
+        ("value", "action"),
+        [("yes", "accept"), ("y", "accept"), ("no", "decline"), ("", "decline")],
+    )
+    def test_confirmation_response_to_mcp(self, value, action):
+        """Only an explicit yes accepts a confirmation; the rest decline."""
+        from gptme.hooks.elicitation import ElicitationResponse
+        from gptme.tools.mcp_adapter import _elicitation_response_to_mcp_result
+
+        result = _elicitation_response_to_mcp_result(
+            ElicitationResponse.text(value), confirmation=True
+        )
+
+        assert result.action == action
 
     def test_schema_request_maps_to_form(self):
         """MCP request with schema maps to form elicitation with FormFields."""

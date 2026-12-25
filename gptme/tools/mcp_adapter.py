@@ -1767,15 +1767,24 @@ def _mcp_params_to_elicitation_request(
 
     prompt = f"MCP Server '{server_name}': {params.message}"
 
-    # URL-mode params don't have a schema — treat as text
-    schema = getattr(params, "requestedSchema", None)
+    # URL-mode and field-less requests are approval questions, not free text:
+    # servers treat "accept" as consent, so anything but an explicit yes
+    # (including "n" or just pressing Enter) must become a decline. Ask as a
+    # confirmation defaulting to no, and show the URL being approved.
+    url = getattr(params, "url", None)
+    if url:
+        return ElicitationRequest(
+            type="confirmation",
+            prompt=f"{prompt}\nOpen this URL to continue: {url}",
+            default=False,
+        )
 
-    # If no schema, treat as simple text input
-    if not schema or "properties" not in schema:
-        return ElicitationRequest(type="text", prompt=prompt)
+    schema = getattr(params, "requestedSchema", None)
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not properties:
+        return ElicitationRequest(type="confirmation", prompt=prompt, default=False)
 
     # Convert JSON Schema properties to FormFields
-    properties = schema.get("properties", {})
     required_fields = schema.get("required", [])
     fields: list[FormField] = []
 
@@ -1808,12 +1817,23 @@ def _mcp_params_to_elicitation_request(
 
 def _elicitation_response_to_mcp_result(
     response: ElicitationResponse,
+    *,
+    confirmation: bool = False,
 ) -> mcp_types.ElicitResult:
-    """Convert gptme's ElicitationResponse to MCP's ElicitResult."""
+    """Convert gptme's ElicitationResponse to MCP's ElicitResult.
+
+    For a confirmation (field-less or URL-mode request), only an explicit
+    yes accepts; "no" and any other answer decline.
+    """
     import mcp.types as mcp_types
 
     if response.cancelled:
         return mcp_types.ElicitResult(action="cancel", content=None)
+
+    if confirmation:
+        if (response.value or "").strip().lower() in ("y", "yes"):
+            return mcp_types.ElicitResult(action="accept", content={})
+        return mcp_types.ElicitResult(action="decline", content=None)
 
     if response.value is None:
         return mcp_types.ElicitResult(action="decline", content=None)
@@ -1853,7 +1873,9 @@ def _create_elicitation_handler(server_name: str):
         try:
             request = _mcp_params_to_elicitation_request(params, server_name)
             response = elicit(request)
-            return _elicitation_response_to_mcp_result(response)
+            return _elicitation_response_to_mcp_result(
+                response, confirmation=request.type == "confirmation"
+            )
         except Exception as e:
             logger.error(
                 f"Elicitation error for {server_name}: {_scrub_error(e, server_name)}"
