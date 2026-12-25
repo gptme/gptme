@@ -40,7 +40,6 @@ from .base import (
     MAX_TOOL_DESCRIPTION_LENGTH,
     ExecuteFunc,
     Parameter,
-    ToolFormat,
     ToolSpec,
     ToolUse,
     bounded_parameter_enum,
@@ -442,14 +441,11 @@ def _build_tool_specs_for_server(
             for param in parameters
             if param.required
         }
-        example_str = json.dumps(example, indent=2)
 
         name = f"{server_config.name}.{mcp_tool.name}"
-
-        def make_examples(tool_name: str, example_content: str) -> Callable[[str], str]:
-            return lambda tool_format: ToolUse(
-                tool_name, [], example_content
-            ).to_output(cast(ToolFormat, tool_format))
+        # kwargs too: from content alone, the "tool" format would show the
+        # whole JSON object as the value of the first parameter.
+        usage = ToolUse(name, [], json.dumps(example, indent=2), kwargs=example)
 
         hints = annotation_hints(mcp_tool.annotations)
 
@@ -465,7 +461,7 @@ def _build_tool_specs_for_server(
                     clients=client_registry,
                 ),
                 available=True,
-                examples=make_examples(name, example_str),
+                examples=cast("Callable[[str], str]", usage.to_output),
                 block_types=[name],
                 is_mcp=True,
                 hints=hints,
@@ -525,12 +521,14 @@ def create_mcp_tools(
         ):
             continue
         client: MCPClient | None = None
+        connected = False
         try:
             if clients is None and server_config.name in _dynamic_servers:
                 # Borrow the connection, but share per-server error handling.
                 # Do not mark it owned: discovery must not close a client
                 # previously published by load_mcp_server() on setup failure.
                 dynamic_client = _dynamic_servers[server_config.name]
+                connected = True
                 if dynamic_client.tools is not None:
                     tool_specs.extend(
                         _build_tool_specs_for_server(
@@ -560,6 +558,7 @@ def create_mcp_tools(
 
             # Connect to server
             tools, session = client.connect(server_config.name)
+            connected = True
 
             # Store the client in the caller-selected registry for execution/restart.
             previous = publish_client(
@@ -620,16 +619,11 @@ def create_mcp_tools(
                     f"Failed to connect to MCP server {server_config.name!r}: "
                     f"{_scrub_error(e, server_config.name)}"
                 ) from (None if _needs_scrub(server_config.name) else e)
-            if _needs_scrub(server_config.name):
-                logger.error(
-                    "Failed to connect to MCP server %s: %s",
-                    server_config.name,
-                    _scrub_error(e, server_config.name),
-                )
-            else:
-                logger.exception(
-                    "Failed to connect to MCP server %s", server_config.name
-                )
+            from ..mcp.failure import log_server_failure
+
+            log_server_failure(
+                logger, server_config, e, connected, servers is None, config
+            )
 
     return tool_specs
 

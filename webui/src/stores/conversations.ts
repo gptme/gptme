@@ -110,8 +110,13 @@ export interface ConversationState {
   elicitationSubmitting?: boolean;
   // Any executing tool
   executingTool: ExecutingTool | null;
-  // Duration of the most recently completed tool (cleared when next tool starts)
+  // Whether the turn can still run a tool; isGenerating drops between its steps.
+  // Follows the event stream (trackToolTurn), so it also holds in a tab that did
+  // not send the prompt.
+  toolTurnOpen?: boolean;
+  // Result of the most recently completed tool (cleared when next tool starts)
   lastCompletedTool: {
+    toolId?: string;
     toolName: string;
     durationMs: number;
     completedAt: number;
@@ -480,7 +485,13 @@ export function setToolComplete(
 ) {
   updateConversation(id, {
     executingTool: null,
-    lastCompletedTool: { toolName, durationMs, completedAt: Date.now(), success },
+    lastCompletedTool: {
+      toolId: conversations$.get(id)?.executingTool.peek()?.id,
+      toolName,
+      durationMs,
+      completedAt: Date.now(),
+      success,
+    },
   });
 }
 

@@ -2006,6 +2006,17 @@ export class ApiClient {
     return data;
   }
 
+  /** The folder the server was started in; null when it has none to offer. */
+  async getServerDirectory(): Promise<string | null> {
+    if (!this.isConnected) {
+      throw new ApiClientError('Not connected to API');
+    }
+    const { path } = await this.fetchJson<{ path: string | null }>(
+      `${this.baseUrl}/api/v2/server/directory`
+    );
+    return path;
+  }
+
   async getConversations(
     limit: number = 100,
     detail: boolean = false

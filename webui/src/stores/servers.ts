@@ -550,19 +550,34 @@ export function updateServer(
   const idx = registry.servers.findIndex((s) => s.id === id);
   if (idx === -1) return;
 
-  // Check for duplicate URL if URL is being changed
-  if (updates.baseUrl) {
+  const current = registry.servers[idx];
+  // Check for duplicate URL if URL is being changed. The desktop app's own server
+  // (`sidecarManaged`) moves to whichever port it got this launch, which may be
+  // one the user saved a server on; that entry and the user's both stay.
+  const urlChanged =
+    updates.baseUrl !== undefined &&
+    normalizeUrl(updates.baseUrl) !== normalizeUrl(current.baseUrl);
+  if (updates.baseUrl && urlChanged) {
     const normalized = normalizeUrl(updates.baseUrl);
     const duplicate = registry.servers.find(
-      (s) => s.id !== id && normalizeUrl(s.baseUrl) === normalized
+      (s) =>
+        s.id !== id &&
+        normalizeUrl(s.baseUrl) === normalized &&
+        !s.sidecarManaged &&
+        !updates.sidecarManaged
     );
     if (duplicate) {
       throw new Error(`A server with URL "${updates.baseUrl}" already exists: "${duplicate.name}"`);
     }
   }
 
-  const current = registry.servers[idx];
   const next = { ...current, ...updates };
+  // A URL or token set by hand is no longer the app's own server. The app marks
+  // its own writes (`sidecarManaged: true`), so a rotated sidecar token keeps the mark.
+  const tokenChanged = updates.authToken !== undefined && updates.authToken !== current.authToken;
+  if (next.sidecarManaged && updates.sidecarManaged === undefined && (urlChanged || tokenChanged)) {
+    next.sidecarManaged = false;
+  }
   // A listed Local that an edit would turn implicit (e.g. clearing its token) was
   // chosen by the user, so keep it listed instead of hiding it again.
   if (!isImplicitLocalServer(current) && isImplicitLocalServer(next)) {

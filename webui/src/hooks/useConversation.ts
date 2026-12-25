@@ -58,7 +58,7 @@ import {
 import { toastStepStartError } from '@/utils/stepErrorHandling';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
-import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
+import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 
 const MAX_CONNECTED_CONVERSATIONS = 3;
 
@@ -84,8 +84,8 @@ export function useConversation(conversationId: string, serverId?: string) {
   // Authoritative snapshots reconcile exactly instead.
   const reconcileExecutionRef = useRef(false);
   // Auto-confirmed siblings that started while another tool held the single
-  // execution slot. Their completion still updates the completion badge.
-  const runningSiblingsRef = useRef(new Map<string, string>());
+  // execution slot. They complete without touching the card of the shown tool.
+  const runningSiblingsRef = useRef(new Set<string>());
   // Timer ID for the generation_complete 100ms fallback; cleared by step_complete
   const generationCompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Last completed message content; used by onStepComplete for chime/TTS/notification
@@ -335,6 +335,9 @@ export function useConversation(conversationId: string, serverId?: string) {
             // Set chatConfig: null (not undefined) so the model selector shows the
             // fallback model rather than an inert loading skeleton indefinitely.
             updateConversation(conversationId, { chatConfig: null, loadError: message });
+            // A new task was marked as generating, but its first step can't start now.
+            // Retry still starts it.
+            if (conversation$?.needsInitialStep.peek()) setGenerating(conversationId, false);
             toast({
               variant: 'destructive',
               title: 'Failed to load conversation',
@@ -454,7 +457,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         // stream so all instances of this conversation agree a live subscription
         // exists, and a replaced client is detected as stale.
         updateConversation(conversationId, { streamClientGeneration: clientGeneration });
-        api
+        trackToolTurn(api, stopUnsettledRef)
           .subscribeToEvents(conversationId, {
             onMessageStart: () => {
               conversation$?.toolGenerationRevision.set((value) => (value ?? 0) + 1);
@@ -751,7 +754,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 if (!conversation$?.executingTool.peek() || reconcileExecution) {
                   setExecutingTool(conversationId, toolId, { ...announced.tooluse }, Date.now());
                 } else {
-                  runningSiblingsRef.current.set(toolId, announced.tooluse.tool);
+                  runningSiblingsRef.current.add(toolId);
                 }
               } else {
                 console.warn(
@@ -774,21 +777,8 @@ export function useConversation(conversationId: string, serverId?: string) {
               // so show the next one now that this tool is done.
               showNextApproval(conversationId);
               const executingTool = conversation$?.executingTool.get();
-              const siblingToolName = runningSiblingsRef.current.get(toolId);
-              runningSiblingsRef.current.delete(toolId);
-              if (siblingToolName && executingTool?.id !== toolId) {
-                // A sibling held the execution slot while this tool ran. Record
-                // the completion without clearing the tool that is still running.
-                updateConversation(conversationId, {
-                  lastCompletedTool: {
-                    toolName: siblingToolName,
-                    durationMs,
-                    completedAt: Date.now(),
-                    success,
-                  },
-                });
-                return;
-              }
+              const wasSibling = runningSiblingsRef.current.delete(toolId);
+              if (wasSibling && executingTool?.id !== toolId) return;
               if (!executingTool) {
                 console.warn(
                   '[useConversation] tool_complete received with no executing tool — ignoring stale event:',
@@ -1645,7 +1635,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     setPendingTool(conversationId, null, null);
     setAnnouncedTools(conversationId, []);
     setPendingElicitation(conversationId, null);
-    setGenerating(conversationId, false);
+    updateConversation(conversationId, { isGenerating: false, toolTurnOpen: false });
     const epoch = generationEpochRef.current;
     const revision = conversation$?.generationRevision.peek();
 

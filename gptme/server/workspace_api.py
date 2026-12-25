@@ -21,6 +21,7 @@ from werkzeug.exceptions import HTTPException
 
 from ..logmanager import LogManager
 from ..util.file_storage import get_stored_path
+from .api_v2_agents import INITIAL_WORKING_DIRECTORY
 from .api_v2_common import (
     _validate_conversation_id,
     server_error,
@@ -471,6 +472,33 @@ def list_directory(
             continue
 
     return sorted(files, key=lambda f: (f["type"] == "file", f["name"].lower()))
+
+
+class ServerDirectoryResponse(BaseModel):
+    """The folder the server was started in."""
+
+    path: str | None = Field(
+        None,
+        description="Absolute path, or null when there is none worth offering: the filesystem root (e.g. an app started by the desktop) or a folder that no longer exists.",
+    )
+
+
+@workspace_api.route("/api/v2/server/directory")
+@require_auth
+@api_doc_simple(
+    responses={200: ServerDirectoryResponse, 401: ErrorResponse}, tags=["workspace"]
+)
+def server_directory():
+    """Get the folder the server was started in.
+
+    New conversations don't work there unless the client asks for it: without an
+    explicit workspace they get an empty folder of their own ("@log"). Clients use
+    this path to offer the folder as a choice. It needs authentication, unlike
+    ``/api/v2``, because the path tells about the machine.
+    """
+    path = INITIAL_WORKING_DIRECTORY
+    usable = path != Path(path.anchor) and path.is_dir()
+    return flask.jsonify({"path": str(path) if usable else None})
 
 
 @workspace_api.route("/api/v2/conversations/<string:conversation_id>/workspace")

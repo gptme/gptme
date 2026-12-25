@@ -28,8 +28,8 @@ It worked when you see this:
     ✅ Connected successfully!
     📋 Available tools (3):
 
-(gptme 0.40.0 may add "Task was destroyed but it is pending!" at the end. That is
-harmless.)
+(gptme 0.40.0 and 0.40.1 may add "Task was destroyed but it is pending!" at the
+end. That is harmless.)
 
 Then ask something that needs it:
 
@@ -448,10 +448,15 @@ The SQLite server provides database interaction and business intelligence capabi
     enabled = true
     command = "uvx"
     args = [
+        "--with", "mcp<2",
         "mcp-server-sqlite==<version>",
         "--db-path",
         "/path/to/sqlitemcp-store.sqlite"
     ]
+
+``--with "mcp<2"`` is needed because the last release of this server
+(2025.4.25) does not start with version 2 of the MCP library, which ``uvx`` would
+otherwise install.
 
 The server provides these core tools:
 
@@ -577,7 +582,7 @@ examples below are placeholders, not recommendations: replace ``<version>`` and
     [[mcp.servers]]
     name = "sqlite"
     command = "uvx"
-    args = ["mcp-server-sqlite==<version>", "--db-path", "/path/to/store.sqlite"]
+    args = ["--with", "mcp<2", "mcp-server-sqlite==<version>", "--db-path", "/path/to/store.sqlite"]
 
     [[mcp.servers]]
     name = "chrome-devtools"

@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import urllib.error
@@ -46,10 +47,12 @@ from gptme.llm import (
     PROVIDER_API_KEYS,
     get_provider_from_model,
     list_available_providers,
+    rebuild_client,
 )
 from gptme.llm.constants import OPENROUTER_APP_HEADERS
 from gptme.llm.models import (
     PROVIDERS,
+    RECOMMENDED_MODELS,
     Provider,
     _apply_model_filters,
     _get_models_for_provider,
@@ -111,7 +114,7 @@ from ..prompt_queue import (
     drain_prompt_queue,
     queue_prompt,
 )
-from ..tools import get_toolchain, get_tools, init_tools
+from ..tools import clear_tools, get_toolchain, get_tools, init_tools
 from ..tools.base import ToolFormat
 from ..util.content import is_message_command
 from ..util.uri import URI, FilePath, is_uri, parse_file_reference
@@ -141,6 +144,7 @@ from .api_v2_sessions import (
 )
 from .approval_policy import clear_approval_policy
 from .auth import require_auth
+from .conversation_listing import ConversationListing
 from .external_sessions import (
     CLIExternalSessionProvider,
     ExternalSessionProviderStatus,
@@ -481,31 +485,42 @@ def _validate_conversation_model(model: str) -> None:
             )
 
 
+def _effective_model(
+    chat_config: ChatConfig, *, fresh_workspace: bool = False
+) -> str | None:
+    """The model that will answer: the conversation's own, the server default, or
+    the workspace's MODEL. A step resolves it in the same order.
+
+    The web UI leaves chat.model out until the user picks one, so code that needs
+    to know the model must not read chat.model alone.
+
+    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
+    project config applies whatever ``chat_config.workspace`` currently points at.
+    """
+    model = chat_config.model
+    if not model:
+        default = get_default_model()
+        model = default.full if default else None
+        if not model:
+            model = (
+                Config(user=load_user_config(), project=None)
+                if fresh_workspace
+                else Config.from_workspace(workspace=chat_config.workspace)
+            ).get_env("MODEL")
+    return model.strip() if isinstance(model, str) else None
+
+
 def _effective_model_for_effort_validation(
     chat_config: ChatConfig, *, fresh_workspace: bool = False
 ) -> str | None:
     """Resolve the model effort validation should use.
 
-    Conversations may omit chat.model and inherit the server default or workspace
-    MODEL. PUT and PATCH must use that same order so an unsupported effort is
+    PUT and PATCH must use the model that will answer, so an unsupported effort is
     rejected before it is saved. An inherited effort needs no capability check.
-
-    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
-    project config applies whatever ``chat_config.workspace`` currently points at.
     """
     if not chat_config.reasoning_effort:
         return None
-    effective_model = chat_config.model
-    if not effective_model:
-        default = get_default_model()
-        effective_model = default.full if default else None
-        if not effective_model:
-            effective_model = (
-                Config(user=load_user_config(), project=None)
-                if fresh_workspace
-                else Config.from_workspace(workspace=chat_config.workspace)
-            ).get_env("MODEL")
-    return effective_model.strip() if isinstance(effective_model, str) else None
+    return _effective_model(chat_config, fresh_workspace=fresh_workspace)
 
 
 def _append_conversation_system_prompt(
@@ -571,12 +586,7 @@ def _resolve_prompt_tool_format(chat_config: ChatConfig) -> ToolFormat:
     if chat_config.tool_format:
         return chat_config.tool_format
 
-    model = chat_config.model
-    if not model:
-        default_model = get_default_model()
-        if default_model:
-            model = default_model.full
-    if model:
+    if model := _effective_model(chat_config):
         try:
             model_default = get_model(model).default_tool_format
             if model_default:
@@ -717,7 +727,11 @@ def _persist_default_model(model: str) -> bool:
     Returns True if a restart is still required to guarantee the change takes effect.
     """
     set_config_value("models.default", model, reload=False)
+    return not _apply_default_model(model)
 
+
+def _apply_default_model(model: str) -> bool:
+    """Make model the default of the running server. Returns False if a restart is needed."""
     model_meta = get_model(model)
     try:
         from gptme.llm import init_llm
@@ -728,14 +742,14 @@ def _persist_default_model(model: str) -> bool:
         from .session_models import SessionManager
 
         SessionManager.set_server_default_model(model_meta.full)
-        return False
+        return True
     except Exception:
         logger.warning(
-            "Persisted default model %s but could not apply it in-process; restart required",
+            "Could not apply default model %s in-process; restart required",
             model,
             exc_info=True,
         )
-        return True
+        return False
 
 
 def _validate_api_key_input(api_key: str) -> str:
@@ -2007,19 +2021,26 @@ def _get_session_catalog_scan_cache() -> "ExternalScanCache[ExternalSessionInput
         return _session_catalog_scan_cache
 
 
-def _get_cached_conversations_full(
-    *, force_refresh: bool = False
+def _cached_conversations(
+    missing: Callable[[list[ConversationMeta]], int], *, force_refresh: bool = False
 ) -> list[ConversationMeta]:
-    """Return the full non-detail conversation list, using ``_conversations_cache``."""
+    """Non-detail conversations, newest first, as many as the caller needs.
+
+    ``missing`` gets the list so far and returns how many more are needed (0:
+    enough). Uses ``_conversations_cache`` if it holds all conversations, else
+    reads on in ``_conversations_listing``, which becomes the cache once it has
+    reached the end.
+    """
     global \
         _conversations_cache, \
         _conversations_cache_logs_dir, \
         _conversations_cache_time, \
-        _conversations_cache_complete
+        _conversations_cache_complete, \
+        _conversations_listing
     logs_dir = conversations_module.get_logs_dir()
     if not force_refresh:
-        # Snapshot list and flag together: a concurrent capped legacy fill
-        # must never pair its list with an earlier fill's complete flag.
+        # Snapshot list and flag together: a list must never be paired with the
+        # complete flag of another one.
         with _conversations_cache_lock:
             _cached = _conversations_cache
             _cached_complete = _conversations_cache_complete
@@ -2033,19 +2054,39 @@ def _get_cached_conversations_full(
         ):
             record_cache_result(hit=True)
             return _cached
+
     with _conversations_cache_lock:
-        fill_generation = _conversations_cache_generation
-    full_list = list(get_user_conversations(detail=False))
-    with _conversations_cache_lock:
-        if _conversations_cache_generation == fill_generation:
-            _conversations_cache = full_list
-            _conversations_cache_logs_dir = logs_dir
-            _conversations_cache_time = time.monotonic()
-            _conversations_cache_complete = True
-    record_cache_result(hit=False)
-    n_msgs = sum(c.messages for c in full_list)
-    update_conversation_metrics(len(full_list), n_msgs)
-    return full_list
+        listing = None if force_refresh else _live_listing(logs_dir)
+        if listing is None:
+            listing = _conversations_listing = ConversationListing(
+                logs_dir, lambda: get_user_conversations(detail=False)
+            )
+            if force_refresh:
+                _conversations_cache = None
+                _conversations_cache_complete = False
+
+    before, _ = listing.snapshot()
+    began = time.monotonic()
+    conversations, complete = listing.read(missing)
+    record_cache_result(hit=conversations is before)
+    if complete:
+        with _conversations_cache_lock:
+            # A save or invalidation that the list does not have drops the
+            # listing, so only a current one gets here.
+            published = _conversations_listing is listing
+            if published:
+                conversations, _ = listing.snapshot()
+                _conversations_cache = conversations
+                _conversations_cache_logs_dir = logs_dir
+                # As old as the listing, not counting the time this read took:
+                # else a slow one would be out of date as soon as it is done.
+                _conversations_cache_time = listing.started + (time.monotonic() - began)
+                _conversations_cache_complete = True
+                _conversations_listing = None
+        if published:
+            n_msgs = sum(c.messages for c in conversations)
+            update_conversation_metrics(len(conversations), n_msgs)
+    return conversations
 
 
 @v2_api.route("/api/v2/session-catalog")
@@ -2119,8 +2160,12 @@ def api_session_catalog() -> flask.Response | tuple[flask.Response, int]:
 
     force_refresh = request.args.get("refresh", "").lower() in ("1", "true", "yes")
     native: list[NativeSessionInput] = []
+
     # Newest first, so stop at the first conversation older than the window.
-    for conv in _get_cached_conversations_full(force_refresh=force_refresh):
+    def missing(convs: list[ConversationMeta]) -> int:
+        return 0 if convs and convs[-1].modified < cutoff else limit
+
+    for conv in _cached_conversations(missing, force_refresh=force_refresh):
         if conv.modified < cutoff:
             break
         native.append(
@@ -2490,20 +2535,25 @@ def api_conversations():
                 }
             ), 400
 
-    global \
-        _conversations_cache, \
-        _conversations_cache_logs_dir, \
-        _conversations_cache_time, \
-        _conversations_cache_complete
-    fill_generation = 0
     logs_dir = conversations_module.get_logs_dir()
 
     # Cursor pagination path — returns {conversations: [...], next_cursor: string|null}
     if paginated:
-        # Load full list (use cache when possible for the common non-search, non-detail case)
+        # Cursor filter: composite cursors paginate on (modified, id),
+        # legacy numeric cursors fall back to timestamp-only filtering.
+        def after_cursor(convs: list[ConversationMeta]) -> list[ConversationMeta]:
+            if cursor_ts is None:
+                return convs
+            if cursor_id is None:
+                return [c for c in convs if c.modified < cursor_ts]
+            return [c for c in convs if (c.modified, c.id) < (cursor_ts, cursor_id)]
+
         full_list: list[ConversationMeta]
         if not search and not detail:
-            full_list = _get_cached_conversations_full()
+            # Only as far as this page goes, plus one to know if another follows
+            full_list = _cached_conversations(
+                lambda convs: limit + 1 - len(after_cursor(convs))
+            )
         elif search:
             full_list = [
                 conv
@@ -2523,17 +2573,7 @@ def api_conversations():
             full_list, key=lambda conv: (conv.modified, conv.id), reverse=True
         )
 
-        # Apply cursor filter: composite cursors paginate on (modified, id),
-        # legacy numeric cursors fall back to timestamp-only filtering.
-        if cursor_ts is not None:
-            if cursor_id is None:
-                paged = [c for c in full_list if c.modified < cursor_ts]
-            else:
-                paged = [
-                    c for c in full_list if (c.modified, c.id) < (cursor_ts, cursor_id)
-                ]
-        else:
-            paged = full_list
+        paged = after_cursor(full_list)
 
         # Fetch limit+1 to detect whether a next page exists
         probe = paged[: limit + 1]
@@ -2554,32 +2594,6 @@ def api_conversations():
         return flask.jsonify({"conversations": page_items, "next_cursor": next_cursor})
 
     # Legacy path — returns bare list (backward compatible)
-    # Use cached list for the common case (no search, no detail).
-    # Cache is invalidated on conversation create/update/delete and scoped to
-    # the current logs dir so test/workspace swaps do not reuse stale results.
-    with _conversations_cache_lock:
-        cached = _conversations_cache
-        cached_logs_dir = _conversations_cache_logs_dir
-        cached_time = _conversations_cache_time
-    if not search and not detail and cached is not None and cached_logs_dir == logs_dir:
-        elapsed = time.monotonic() - cached_time
-        if elapsed < _CONVERSATIONS_CACHE_TTL:
-            record_cache_result(hit=True)
-            etag = _etag_conversations(cached[:limit])
-            if request.if_none_match.contains_weak(etag):
-                resp = flask.make_response("", 304)
-                resp.set_etag(etag, weak=True)
-                resp.cache_control.no_cache = True
-                return resp
-            response_items = [asdict(c) for c in cached[:limit]]
-            for item in response_items:
-                item["message_count"] = item["messages"]
-                item["last_updated"] = item["modified"]
-            resp = flask.make_response(flask.jsonify(response_items))
-            resp.set_etag(etag, weak=True)
-            resp.cache_control.no_cache = True
-            return resp
-
     # Use fast tail-only scan for list/search by default — reads last 8KB for
     # preview/model, skips json.loads() on every metadata line.
     # Pass detail=true to opt in to full cost/token stats (slower).
@@ -2594,13 +2608,10 @@ def api_conversations():
                 conversations.append(conv)
                 if len(conversations) >= limit:
                     break
+    elif detail:
+        conversations = list(islice(get_user_conversations(detail=True), limit))
     else:
-        # The API limit is capped at 1000, so a cold-cache fill does not need
-        # to scan beyond that bound.
-        with _conversations_cache_lock:
-            fill_generation = _conversations_cache_generation
-        all_conversations = list(islice(get_user_conversations(detail=detail), 1000))
-        conversations = all_conversations[:limit]
+        conversations = _cached_conversations(lambda convs: limit - len(convs))[:limit]
     response_items = []
     for conv in conversations:
         item = asdict(conv)
@@ -2613,16 +2624,6 @@ def api_conversations():
         response_items.append(item)
 
     if not search and not detail:
-        with _conversations_cache_lock:
-            # A save or invalidation after the scan began makes it stale.
-            if _conversations_cache_generation == fill_generation:
-                _conversations_cache = all_conversations
-                _conversations_cache_logs_dir = logs_dir
-                _conversations_cache_time = time.monotonic()
-                _conversations_cache_complete = len(all_conversations) < 1000
-        record_cache_result(hit=False)
-        n_msgs = sum(c.messages for c in all_conversations)
-        update_conversation_metrics(len(all_conversations), n_msgs)
         etag = _etag_conversations(conversations)
         if request.if_none_match.contains_weak(etag):
             resp = flask.make_response("", 304)
@@ -3130,7 +3131,7 @@ def _create_conversation(
                 tools=list(get_toolchain(chat_config.tools, strict=False)),
                 interactive=chat_config.interactive,
                 tool_format=_prompt_tool_format,
-                model=chat_config.model,
+                model=_effective_model(chat_config),
                 prompt=prompt,
                 workspace=chat_config.workspace,
                 agent_path=chat_config.agent,
@@ -3302,6 +3303,9 @@ def api_conversation_post(conversation_id: str):
             # replace it, so refuse and leave it untouched.
             return flask.jsonify({"error": str(exc)}), 409
 
+        # A reused request thread still holds the tools of the conversation it
+        # served last; init_tools only appends, so start from an empty list.
+        clear_tools()
         try:
             init_tools(tool_allowlist)
         except ValueError as exc:
@@ -3963,8 +3967,8 @@ def api_conversation_fork(conversation_id: str):
             ).save()
         except BaseException:
             shutil.rmtree(new_logdir, ignore_errors=True)
-            # A cold-cache listing may have scanned the half-made fork; bump
-            # the generation so it cannot publish a phantom entry.
+            # A cold-cache listing may have scanned the half-made fork; drop
+            # it so that it cannot publish a phantom entry.
             _invalidate_conversations_cache()
             raise
 
@@ -4806,8 +4810,6 @@ def api_conversation_config_patch(conversation_id: str):
         # Initialize tools in this thread before saving: a saved tool that
         # cannot load (the patch left `tools` alone) refuses the request
         # without changing it. Sending valid `tools` repairs the conversation.
-        from ..tools import clear_tools
-
         clear_tools()
         try:
             init_tools(chat_config.tools)
@@ -4874,7 +4876,7 @@ def api_conversation_config_patch(conversation_id: str):
                     tools=tools,
                     tool_format=_resolve_prompt_tool_format(chat_config),
                     interactive=chat_config.interactive,
-                    model=chat_config.model,
+                    model=_effective_model(chat_config),
                     workspace=chat_config.workspace,
                     agent_path=chat_config.agent,
                     previous_messages=manager.log.messages,
@@ -5150,9 +5152,8 @@ def api_user():
         "The key is checked against the provider before it is written, so an "
         "invalid key is rejected with 422 rather than saved; "
         "provider connectivity failures save the key with a 200 and a warning field. "
-        "Intended for first-run onboarding flows; callers should restart the "
-        "server after a successful write if they need the running process to "
-        "pick the key up immediately."
+        "The key, and the model if one is given, apply to the running server; "
+        "restart_required says when that did not work."
     ),
     request_body=UserApiKeySaveRequest,
     responses={
@@ -5232,20 +5233,45 @@ def api_user_api_key():
     # os.environ takes priority over the config file in Config.get_env(), so the next
     # LLM call will use the new key.
     os.environ[env_var] = trimmed_api_key
+    if os.environ.get(f"GPTME_{env_var}"):  # wins over the bare name
+        os.environ[f"GPTME_{env_var}"] = trimmed_api_key
     if trimmed_model is not None:
         os.environ["MODEL"] = trimmed_model
+
+    try:
+        rebuild_client(cast(Provider, provider))
+        applied = True
+    except Exception:
+        logger.warning("Could not apply the new %s key", provider, exc_info=True)
+        applied = False
+
+    # The default model is captured at startup, and a server started without a key
+    # has none: it would keep answering provider_configured=false until a restart.
+    # Persist it as [models].default, which outranks [env].MODEL: otherwise an older
+    # default there would come back with the next start.
+    if trimmed_model is not None:
+        applied = not _persist_default_model(trimmed_model) and applied
+    elif get_default_model() is None:
+        configured = get_config().user.models.default
+        if configured and configured.startswith(f"{provider}/"):
+            applied = _apply_default_model(configured) and applied
+        elif recommended := RECOMMENDED_MODELS.get(cast(Provider, provider)):
+            model = f"{provider}/{recommended}"
+            applied = not _persist_default_model(model) and applied
 
     response: dict = {
         "status": "ok",
         "provider": provider,
         "env_var": env_var,
-        "restart_required": False,
+        "restart_required": not applied,
     }
     if key_warning:
         response["warning"] = key_warning
 
     logger.info(
-        "Saved %s to user config via /api/v2/user/api-key (applied live)", env_var
+        "Saved %s to user config via /api/v2/user/api-key (%s)",
+        env_var,
+        "applied live" if applied else "restart required",
     )
     return flask.jsonify(response)
 
@@ -6400,15 +6426,56 @@ _CONVERSATIONS_CACHE_TTL = (
 _conversations_cache: list[ConversationMeta] | None = None
 _conversations_cache_logs_dir: Path | None = None
 _conversations_cache_time: float = 0.0
-# False when the cached list was capped (legacy bare-list fill stops at 1000),
-# so cursor pagination must not treat it as the full list.
+# False when there is no cached list, or not of all conversations.
 _conversations_cache_complete: bool = False
 # Guards the cache fields above so readers never see a torn (list, flag) pair
 # and in-place updates never write back over a newer fill.
 _conversations_cache_lock = threading.Lock()
-# Bumped by every invalidation and in-place update. A fill stores its scan only
-# if no save happened since the scan began, so it cannot publish stale entries.
-_conversations_cache_generation: int = 0
+# The list while it is only partly read, for requests that need its newest part.
+# Replaced by ``_conversations_cache`` once complete. Guarded by the same lock.
+# An invalidation drops it, and so does a save it has no entry for: only the
+# current listing is published, so a scan older than a save never is.
+_conversations_listing: ConversationListing | None = None
+
+
+def _live_listing(logs_dir: Path) -> ConversationListing | None:
+    """The partly read list if it can still be used. Call with the lock held."""
+    listing = _conversations_listing
+    if (
+        listing is not None
+        and listing.logs_dir == logs_dir
+        and (time.monotonic() - listing.started) < _CONVERSATIONS_CACHE_TTL
+    ):
+        return listing
+    return None
+
+
+def _all_missing(_: list[ConversationMeta]) -> int:
+    """For ``_cached_conversations``: read the list to its end."""
+    return sys.maxsize
+
+
+def _finish_listing_for_metrics() -> None:
+    """Read a partly read list to its end in the background.
+
+    The gauges count all conversations and messages, which no page request
+    needs. Reading them is left to those who look at the metrics.
+    """
+    # One that is out of date counts too: it is then listed again. Scrapes may
+    # be further apart than a listing lives.
+    listing = _conversations_listing
+    if listing is None or not listing.claim_finish():
+        return
+
+    def finish() -> None:
+        try:
+            _cached_conversations(_all_missing)
+        except Exception:
+            logger.warning("Could not count conversations for metrics", exc_info=True)
+        finally:
+            listing.release_finish()  # the next scrape tries again
+
+    threading.Thread(target=finish, daemon=True).start()
 
 
 def _search_source(logs_dir: Path, *, detail: bool) -> Iterable[ConversationMeta]:
@@ -6433,6 +6500,12 @@ def _search_source(logs_dir: Path, *, detail: bool) -> Iterable[ConversationMeta
             and (time.monotonic() - cached_time) < _CONVERSATIONS_CACHE_TTL
         ):
             return cached
+        with _conversations_cache_lock:
+            listing = _live_listing(logs_dir)
+        if listing is not None:
+            # A page of the list was read before: read the rest once, so that
+            # the next letters of the search are answered from the cache.
+            return _cached_conversations(_all_missing)
     return get_user_conversations(detail=detail)
 
 
@@ -6443,9 +6516,9 @@ def _invalidate_conversations_cache() -> None:
         _conversations_cache_logs_dir, \
         _conversations_cache_time, \
         _conversations_cache_complete, \
-        _conversations_cache_generation
+        _conversations_listing
     with _conversations_cache_lock:
-        _conversations_cache_generation += 1
+        _conversations_listing = None
         _conversations_cache = None
         _conversations_cache_complete = False
         _conversations_cache_logs_dir = None
@@ -6464,10 +6537,22 @@ def _update_conversation_in_cache(conv_id: str) -> None:
     - The cache is already stale (TTL expired) — next GET will rebuild anyway.
     - The conversation no longer exists on disk (e.g., concurrent deletion).
     """
-    global _conversations_cache, _conversations_cache_generation
+    global _conversations_cache, _conversations_listing
     # A fill that scanned before this save must not publish its list.
     with _conversations_cache_lock:
-        _conversations_cache_generation += 1
+        listing = _conversations_listing
+    if listing is not None:
+        old = next((c for c in listing.snapshot()[0] if c.id == conv_id), None)
+        new = old and get_conversation_meta_direct(
+            conv_id, detail=False, logs_dir=listing.logs_dir
+        )
+        # Not read yet, or gone: the files have to be listed again.
+        # Under the lock that publishes a complete listing: it is published with
+        # the new entry, or before this, and then the cache is updated below.
+        with _conversations_cache_lock:
+            replaced = bool(old and new and listing.replace(old, new))
+            if not replaced and _conversations_listing is listing:
+                _conversations_listing = None
     # Snapshot once to avoid TOCTOU: a concurrent _invalidate_conversations_cache()
     # can set the global to None between our is-None guard and the any()/comprehension
     # reads, which would raise TypeError on iteration.
@@ -6494,7 +6579,7 @@ def _update_conversation_in_cache(conv_id: str) -> None:
         # Another conversation's in-place update may have swapped the list but
         # keeps this entry by identity, so the refresh still lands there. A
         # fill that landed meanwhile holds fresh entries: it began its scan
-        # after the generation bump above, so it already has this save and
+        # after its listing was dealt with above, so it already has this save and
         # its complete flag wins. An invalidation leaves no list to update.
         current = _conversations_cache
         if current is not None and any(c is stale_entry for c in current):

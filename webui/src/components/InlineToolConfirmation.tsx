@@ -10,6 +10,7 @@ import {
   Settings,
   ChevronDown,
   ChevronsRight,
+  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import { type Observable, observable } from '@legendapp/state';
@@ -372,6 +373,15 @@ export function InlineToolConfirmation({
                   </div>
                 )}
 
+                {pendingTool.tooluse.guardrail_warning && (
+                  <div className="flex items-start gap-1.5 text-sm font-medium text-red-700 dark:text-red-300">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                    <span className="min-w-0 whitespace-pre-wrap break-words">
+                      Warning: {pendingTool.tooluse.guardrail_warning}
+                    </span>
+                  </div>
+                )}
+
                 {/* Arguments */}
                 {(displayArgs?.length ?? 0) > 0 && (
                   <div className="space-y-1">
@@ -543,6 +553,13 @@ export function InlineToolConfirmation({
                           )}
                         </div>
                       </div>
+                      {!isEditing && !confirmLoading && (
+                        <p role="status" className="w-full text-xs text-muted-foreground">
+                          Waiting for your answer. Each tool waits here, also with the tab closed.
+                          {onAcceptSession &&
+                            ' Accept for this session lets the job go on without you.'}
+                        </p>
+                      )}
                     </>
                   )}
                 </div>

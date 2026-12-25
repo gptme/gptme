@@ -152,6 +152,26 @@ describe('ChatMessage', () => {
     expect(view.container).not.toHaveTextContent('queued');
   });
 
+  it('survives a row that turns empty and is written again (gptme/gptme#5743)', () => {
+    // Taking back a refused message moves the next reply into its row: the row
+    // reads "Thinking..." for a moment, then gets the reply's text.
+    const message$ = observable<StreamingMessage>({
+      role: 'assistant',
+      content: 'An earlier reply',
+      isComplete: false,
+    });
+    const view = renderWithProviders(
+      <ChatMessage message$={message$} conversationId={testConversationId} />
+    );
+    act(() => message$.content.set(''));
+    expect(screen.getByText('Thinking...')).toBeVisible();
+    expect(screen.getByText(/An earlier/)).not.toBeVisible();
+    act(() => message$.content.set('Another reply'));
+    expect(screen.getByText(/Another/)).toBeVisible();
+    expect(view.container).not.toHaveTextContent('Thinking...');
+    expect(view.container).not.toHaveTextContent('An earlier');
+  });
+
   it('survives losing the tail of a merged run of user messages (gptme#5743)', () => {
     // A 409 on send removes the optimistic row while the run is still mounted.
     const log$ = observable<Message[]>([

@@ -5,7 +5,7 @@ Common types and utilities for the gptme server API.
 import logging
 import os
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, TypedDict
 
 import flask
 from typing_extensions import NotRequired
@@ -26,6 +26,9 @@ from ..logmanager import LogManager
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
+
+if TYPE_CHECKING:
+    from ..tools import ToolUse
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +163,32 @@ def _load_step_config(logdir: Path) -> ChatConfig | tuple[flask.Response, int]:
     if step_error := _step_config_error(chat_config):
         return step_error
     return chat_config
+
+
+# Tools that, in text formats, run everything a confirm "edit" replaces from the
+# content. Others read their command from args (```gh repo delete x``` keeps the
+# whole command on the first line), so an edited content would be ignored. New
+# tools stay off this list until someone has checked what they read.
+_CONTENT_EDITABLE_TOOLS = frozenset(
+    {"shell", "ipython", "tmux", "save", "append", "patch"}
+)
+
+
+def _tool_edit_error(tooluse: "ToolUse") -> tuple[flask.Response, int] | None:
+    """Refuse an edit that would report success and then run the original call.
+
+    An edit replaces only ``content``. Native tool calls keep their arguments in
+    kwargs, and tools read kwargs before content; tools outside
+    ``_CONTENT_EDITABLE_TOOLS`` may read args instead.
+    """
+    if tooluse.kwargs is not None:
+        kind = "native tool calls"
+    elif tooluse.tool not in _CONTENT_EDITABLE_TOOLS:
+        kind = f"{tooluse.tool} calls"
+    else:
+        return None
+    error = f"edit is not supported for {kind}; skip the call instead"
+    return flask.jsonify({"error": error}), 400
 
 
 def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] | None:
@@ -520,6 +549,7 @@ class ToolUseDict(TypedDict):
     content: str | None
     kwargs: NotRequired[dict[str, str] | None]
     confirmation_header: NotRequired[str | None]
+    guardrail_warning: NotRequired[str | None]
 
 
 # Event Type Definitions

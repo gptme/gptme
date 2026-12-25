@@ -226,8 +226,7 @@ def test_large_provider_default_reservation_is_not_reduced():
     [
         ("moonshot/kimi-k3", 256_000),  # long-window default cap
         ("moonshot/kimi-k2.6", 228_376),
-        ("xai/grok-4", 223_000),
-        ("xai/grok-3", 113_688),
+        ("xai/grok-3-mini", 113_688),
         ("openai-subscription/gpt-5.3-codex-spark", 111_000),
     ],
 )

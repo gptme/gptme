@@ -164,9 +164,13 @@ your model provider, and tools like the shell and browser can send it anywhere e
 
 - Keep production credentials out of reach of unattended sessions. Prefer scoped,
   fine-grained tokens and a dedicated account for agent work.
-- ``GPTME_GUARDRAILS=enforce`` blocks clearly destructive commands (``rm -rf /``,
-  ``curl … | bash``) and reads of common secret paths such as ``~/.ssh`` and
-  ``.env``. By default it only logs what it would block.
+- ``GPTME_GUARDRAILS=enforce`` blocks reads of common secret paths such as
+  ``~/.ssh`` and ``.env``, and commands that print credentials (``env``,
+  ``set -x``). By default gptme only warns about them: in the terminal, and in the
+  web UI on the card that asks you to approve the call.
+- Clearly destructive commands (``rm -rf /``, ``curl … | bash``) are refused by the
+  shell tool in every mode. Sent through tmux, watch or ipython, they are only
+  blocked with ``enforce``, and get a warning by default.
 - With a router such as OpenRouter, "your model provider" can be any of several
   third-party hosts, with different data policies, jurisdictions, and
   trustworthiness. Pin hosts you trust for sensitive work; see

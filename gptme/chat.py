@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import cast
 
 from .codeblock import find_unterminated_heredocs
-from .commands import execute_cmd
+from .commands import append_cli_resume_prompt, execute_cmd, is_resume_only_prompt
 from .config import ChatConfig, get_config, require_workspace_exists
 from .constants import (
     DECLINED_CONTENT,
@@ -437,6 +437,8 @@ def chat(
         # resume-only injections (e.g. a re-applied agent profile) must be
         # applied after load to actually reach the model.
         _apply_resume_msgs(manager, resume_msgs or [])
+        if tool_format:
+            append_cli_resume_prompt(manager, model=model, tool_format=tool_format)
 
         from .lessons.skill_events import skill_session
 
@@ -1412,8 +1414,7 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
     last_msg_is_resume_prompt = bool(
         effective_last
         and effective_last.pinned
-        and effective_last.metadata
-        and "resume_key" in effective_last.metadata
+        and is_resume_only_prompt(effective_last)
     )
     if last_msg_is_resume_prompt:
         # The resume-only prompt carries no turn semantics: decide from the
@@ -1423,9 +1424,7 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
         # interrupted turn, an unanswered user turn still auto-generates
         # (crash recovery), and a completed assistant turn asks for input
         # (no unsolicited generation on a normal interactive resume).
-        trimmed = Log(
-            [m for m in log if not (m.metadata and "resume_key" in m.metadata)]
-        )
+        trimmed = Log([m for m in log if not is_resume_only_prompt(m)])
         return _should_prompt_for_input(trimmed)
     return (
         not effective_last
@@ -1563,6 +1562,8 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
         and autowake
         and _idle_autowake_enabled()
         and not _idle_autowake_blocked.get()
+        # After /undo the notice is shown, but the next message is the user's
+        and turn_messages(manager.log) != manager.undone_to
     )
 
 

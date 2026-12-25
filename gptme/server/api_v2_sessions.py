@@ -21,6 +21,7 @@ from flask import request
 
 from ..config import ChatConfig, Config
 from ..dirs import get_logs_dir
+from ..hooks.guardrails import guardrail_warning
 from ..hooks.server_elicit import cancel_pending as cancel_pending_elicitations
 from ..hooks.server_elicit import list_pending_events as list_pending_elicitations
 from ..llm.models import get_default_model, get_model
@@ -34,6 +35,7 @@ from .api_v2_common import (
     _load_execution_config,
     _load_step_config,
     _request_branch,
+    _tool_edit_error,
     _validate_conversation_id,
     msg2dict,
 )
@@ -95,6 +97,7 @@ from .session_step import (  # noqa: F401
     _start_acp_step_thread,
     _start_step_thread,
     close_acp_runtime_bg,
+    refresh_guardrail_warnings,
     resolve_hook_confirmation,
     resolve_hook_elicitation,
     start_session_health_monitor,
@@ -1111,15 +1114,9 @@ def api_conversation_tool_confirm(conversation_id: str):
         if session is None or tool_exec is None:
             return flask.jsonify({"error": f"Tool not found: {tool_id}"}), 404
 
-    # Native tool calls carry their arguments in kwargs, and tools read kwargs
-    # before content: replacing content would report success and then run the
-    # original, unedited call. Refuse before resolving any hook confirmation.
-    if action == "edit" and tool_exec.tooluse.kwargs is not None:
-        return flask.jsonify(
-            {
-                "error": "edit is not supported for native tool calls; skip the call instead"
-            }
-        ), 400
+    # Refuse an edit the tool would ignore, before resolving any hook confirmation.
+    if action == "edit" and (edit_error := _tool_edit_error(tool_exec.tooluse)):
+        return edit_error
 
     logdir = get_logs_dir() / conversation_id
 
@@ -1387,7 +1384,7 @@ def api_conversation_rerun(conversation_id: str):
     if not session:
         return flask.jsonify({"error": f"Session not found: {session_id}"}), 404
     # Validate conversation exists before checking ownership (same as step).
-    loaded = _load_conversation(conversation_id)
+    loaded = _load_conversation(conversation_id, branch)
     if not isinstance(loaded, LogManager):
         return loaded
     if session.conversation_id != conversation_id:
@@ -1511,6 +1508,10 @@ def api_conversation_rerun(conversation_id: str):
                     tooluse=tooluse,
                     workspace=chat_config.workspace,
                     **approval_fields(turn_auto, policy_auto, risk),
+                    # For a tmux call the check asks tmux: only after the locks, below.
+                    guardrail_warning=None
+                    if tooluse.tool == "tmux"
+                    else guardrail_warning(tooluse),
                     branch=branch,
                     assistant_msg_timestamp=last_assistant.timestamp,
                     step_seq=session.step_seq,
@@ -1531,13 +1532,9 @@ def api_conversation_rerun(conversation_id: str):
                     if first_auto_id is None:
                         first_auto_id = tool_id
 
-        # Start execution for only the first auto-confirm tool.
-        # execute_tool_thread will chain the remaining tools serially (same as step()).
-        # Pre-reserve generation inside the lock so no concurrent /step can slip
-        # in between the guard check above and the tool worker's own call to
-        # _start_step_thread.  The worker transfers the reservation to
-        # _start_step_thread (reserved=True) when it starts the continuation, or
-        # releases it itself if the continuation is not needed.
+        # Only now start the first auto-confirm tool (it can move the shell); its worker
+        # chains the rest, as in step(). Reserve generation inside the lock, so no /step
+        # slips in before the worker hands the reservation over or releases it.
         if first_auto_id is not None:
             with session.step_lock:
                 session.generating_branch = branch
@@ -1558,13 +1555,15 @@ def api_conversation_rerun(conversation_id: str):
         if superseded:
             _publish_tool_state(conversation_id)
 
-        return flask.jsonify(
+        response = flask.jsonify(
             {
                 "status": "ok",
                 "message": f"Re-running {len(tooluses)} tool(s)",
                 "tool_ids": list(session.pending_tools),
             }
         )
+    refresh_guardrail_warnings(conversation_id, session, branch)
+    return response
 
 
 @sessions_api.route(

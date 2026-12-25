@@ -2357,7 +2357,11 @@ class TestOpenAIRetryLogic:
         assert return_value == {"metadata": "value"}
 
 
-def test_prepare_kimi_k3_preserves_reasoning_across_turns():
+@pytest.mark.parametrize(
+    "model",
+    ["moonshot/kimi-k3", "moonshot/kimi-k3.1-pro", "moonshot/kimi-k3.2-flash"],
+)
+def test_prepare_kimi_k3_preserves_reasoning_across_turns(model):
     """K3 requires historical reasoning content even without a tool call."""
     messages = [
         Message(role="user", content="Solve this."),
@@ -2368,13 +2372,17 @@ def test_prepare_kimi_k3_preserves_reasoning_across_turns():
         Message(role="user", content="Check that answer."),
     ]
 
-    result, _ = _prepare_messages_for_api(messages, "moonshot/kimi-k3", None)
+    result, _ = _prepare_messages_for_api(messages, model, None)
 
     assert result[1]["reasoning_content"] == "Work through it."
     assert result[1]["content"] == "The answer is 42."
 
 
-def test_prepare_kimi_k3_preserves_reasoning_for_tool_calls():
+@pytest.mark.parametrize(
+    "model",
+    ["moonshot/kimi-k3", "moonshot/kimi-k3.1-pro", "moonshot/kimi-k3.2-flash"],
+)
+def test_prepare_kimi_k3_preserves_reasoning_for_tool_calls(model):
     """K3 requires complete historical assistant messages on tool turns."""
     init_tools(allowlist=["shell"])
     shell = get_tool("shell")
@@ -2391,7 +2399,7 @@ def test_prepare_kimi_k3_preserves_reasoning_for_tool_calls():
         Message(role="system", content="README.md", call_id="call_123"),
     ]
 
-    result, _ = _prepare_messages_for_api(messages, "moonshot/kimi-k3", [shell])
+    result, _ = _prepare_messages_for_api(messages, model, [shell])
 
     assert result[1]["reasoning_content"] == "Inspect the directory first."
     assert result[1].get("content") is None
@@ -5895,6 +5903,71 @@ def test_openai_compatible_models_unreachable_logs_one_line(caplog):
     assert get.call_args.kwargs["timeout"] == (3, 10)
     assert "myserver provider: unavailable (Connection refused)" in caplog.text
     assert "HTTPConnectionPool" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"id": "bad", "architecture": None}, {"id": "bad", "context_length": None}, None],
+)
+def test_openai_compatible_unreadable_entry_does_not_hide_the_others(bad, caplog):
+    """gptme/gptme#7253: one null field must not drop the provider's whole list."""
+    from gptme.llm.llm_openai import _get_openai_compatible_models
+
+    resp = MagicMock()
+    resp.json.return_value = {"data": [{"id": "first"}, bad, {"id": "last"}]}
+    with (
+        patch("gptme.llm.llm_openai.requests.get", return_value=resp),
+        caplog.at_level("WARNING", logger="gptme.llm.llm_openai"),
+    ):
+        models = _get_openai_compatible_models(None, "myserver", "http://x/v1")
+    if bad is None:
+        assert [m.model for m in models] == ["first", "last"]
+        assert "Skipped 1 unreadable myserver model(s)" in caplog.text
+    else:
+        # A null field is read as absent, so the entry itself is kept.
+        assert [m.model for m in models] == ["first", "bad", "last"]
+        assert all(m.context == 128_000 for m in models)
+
+
+@pytest.mark.parametrize(
+    ("entry", "vision"),
+    [
+        (
+            {
+                "id": "m",
+                "architecture": {
+                    "input_modalities": None,
+                    "modality": "text+image->text",
+                },
+            },
+            True,
+        ),
+        ({"id": "m", "architecture": {"modality": None}}, False),
+        ({"id": None, "name": "m"}, False),
+        ({"id": "m", "supports_streaming": None, "supports_reasoning": None}, False),
+    ],
+)
+def test_openai_compatible_null_field_reads_as_absent(entry, vision):
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    model = _openai_compatible_model_to_modelmeta(entry, "myserver")
+    assert model.model == "m"
+    assert model.supports_vision is vision
+    assert model.supports_streaming is True
+    assert model.supports_reasoning is False
+
+
+def test_openai_compatible_all_unreadable_warns_for_local_server(caplog):
+    from gptme.llm.llm_openai import _get_openai_compatible_models
+
+    resp = MagicMock()
+    resp.json.return_value = {"data": ["not-a-model"]}
+    with (
+        patch("gptme.llm.llm_openai.requests.get", return_value=resp),
+        caplog.at_level("WARNING", logger="gptme.llm.llm_openai"),
+    ):
+        assert _get_openai_compatible_models(None, "local", "http://x/v1") == []
+    assert "Skipped 1 unreadable local model(s), 0 listed" in caplog.text
 
 
 # Gemini's OpenAI-compatible endpoint attaches an opaque thought signature to

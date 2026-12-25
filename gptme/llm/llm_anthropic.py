@@ -1918,10 +1918,6 @@ def _handle_tools(message_dicts: Iterable[dict]) -> Generator[dict, None, None]:
     yield from pending_notices
 
 
-# File extensions allowed for image uploads
-ALLOWED_FILE_EXTS = ["jpg", "jpeg", "png", "gif", "webp"]
-
-
 def _process_file(message_dict: dict) -> dict:
     """Process remaining file attachments (images only).
 

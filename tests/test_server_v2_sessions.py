@@ -2547,7 +2547,7 @@ class TestToolConfirmEndpoint:
         tool_id = str(uuid.uuid4())
         session.pending_tools[tool_id] = ToolExecution(
             tool_id=tool_id,
-            tooluse=ToolUse("bash", [], "echo old"),
+            tooluse=ToolUse("shell", [], "echo old"),
         )
 
         try:
@@ -2602,6 +2602,98 @@ class TestToolConfirmEndpoint:
             assert tool_id in session.pending_tools
         finally:
             session.pending_tools.pop(tool_id, None)
+
+    @pytest.mark.parametrize(
+        "tooluse",
+        [
+            # ```gh repo delete acme/prod --yes``` puts the whole command in args,
+            # and the gh tool runs args before content (#7210).
+            ToolUse("gh", ["repo", "delete", "acme/prod", "--yes"], ""),
+            # Tools nobody has checked are refused too, even with a content body.
+            ToolUse("gh", [], "gh repo delete acme/prod --yes"),
+            ToolUse("hashline_edit", ["a.txt"], "[a.txt#tag]\nPUT 1.=1:\n+x"),
+        ],
+        ids=["gh-args", "gh-content", "unlisted-tool"],
+    )
+    def test_edit_rejects_tool_that_ignores_content(
+        self, conv, client: FlaskClient, tooluse
+    ):
+        """Edit on a text-format call the tool would not run from content returns 400."""
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        tool_id = str(uuid.uuid4())
+        session.pending_tools[tool_id] = ToolExecution(tool_id=tool_id, tooluse=tooluse)
+
+        try:
+            with (
+                patch("gptme.server.api_v2_sessions.start_tool_execution") as start,
+                patch(
+                    "gptme.server.api_v2_sessions.resolve_hook_confirmation"
+                ) as resolve,
+            ):
+                response = client.post(
+                    f"/api/v2/conversations/{conv['conversation_id']}/tool/confirm",
+                    json={
+                        "session_id": conv["session_id"],
+                        "tool_id": tool_id,
+                        "action": "edit",
+                        "content": "gh repo view acme/prod",
+                    },
+                )
+            assert response.status_code == 400
+            data = response.get_json()
+            assert data is not None
+            assert f"{tooluse.tool} calls" in data["error"]
+            start.assert_not_called()
+            resolve.assert_not_called()
+            assert tool_id in session.pending_tools
+        finally:
+            session.pending_tools.pop(tool_id, None)
+
+    @pytest.mark.parametrize(
+        ("tooluse", "edited"),
+        [
+            (ToolUse("shell", [], "touch ORIGINAL"), "touch EDITED"),
+            (ToolUse("ipython", [], "print(1)"), "print(2)"),
+            (ToolUse("save", ["a.txt"], "old\n"), "new\n"),
+            (ToolUse("patch", ["a.txt"], "<<<<<<< ORIGINAL"), "<<<<<<< ORIGINAL\n"),
+        ],
+        ids=["shell", "ipython", "save", "patch"],
+    )
+    def test_edit_runs_content_of_tool_that_reads_it(
+        self, conv, client: FlaskClient, tooluse, edited
+    ):
+        """Tools that run their content still execute the edited content."""
+        session = SessionManager.get_session(conv["session_id"])
+        assert session is not None
+        tool_id = str(uuid.uuid4())
+        session.pending_tools[tool_id] = ToolExecution(tool_id=tool_id, tooluse=tooluse)
+
+        try:
+            with (
+                patch("gptme.server.api_v2_sessions.start_tool_execution") as start,
+                patch("gptme.server.api_v2_sessions.resolve_hook_confirmation"),
+            ):
+                response = client.post(
+                    f"/api/v2/conversations/{conv['conversation_id']}/tool/confirm",
+                    json={
+                        "session_id": conv["session_id"],
+                        "tool_id": tool_id,
+                        "action": "edit",
+                        "content": edited,
+                    },
+                )
+            assert response.status_code == 200, response.get_json()
+            start.assert_called_once()
+            ran = start.call_args.args[3]
+            assert (ran.tool, ran.args, ran.content) == (
+                tooluse.tool,
+                tooluse.args,
+                edited,
+            )
+        finally:
+            session.pending_tools.pop(tool_id, None)
+            session.handled_tools.pop(tool_id, None)
 
     def test_auto_with_invalid_count(self, conv, client: FlaskClient):
         """Auto action with count <= 0 returns 400."""
@@ -3623,6 +3715,8 @@ class TestRerunEndpoint:
 
     @pytest.mark.slow
     @pytest.mark.timeout(20)
+    # Otherwise the worker may run `echo hi` before the last assert looks for it.
+    @pytest.mark.usefixtures("manual_approval")
     def test_rerun_initializes_tools_in_fresh_request_thread(
         self, server_thread: int, auth_headers: dict[str, str]
     ):

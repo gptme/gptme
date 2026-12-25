@@ -23,6 +23,7 @@ from ..config import get_config
 from ..constants import (
     CONTENT_SIZE_INFO_THRESHOLD,
     CONTENT_SIZE_WARN_THRESHOLD,
+    IMAGE_EXTS,
     INCLUDE_PATHS_MAX_CONTENT,
 )
 from ..message import Message, attachment_hash_key
@@ -289,22 +290,24 @@ def use_fresh_context() -> bool:
         [context]
         enabled = true  # Opt-in (default: false)
 
-    Backward compatibility:
-        - Checks GPTME_FRESH env var if [context] config not available
-        - Defaults to False (opt-in) if neither is set
+    Resolution order, first one set wins:
+        1. ``[context] enabled`` in the project config (gptme.toml)
+        2. The ``GPTME_FRESH`` env var, so one run can override the user default
+        3. ``[context] enabled`` in the user config
+        4. False (opt-in)
     """
     config = get_config()
 
-    # Check new unified config first
-    if config.project and config.project.context:
+    if config.project and config.project.context.enabled is not None:
         return config.project.context.enabled
 
-    # Backward compatibility: check GPTME_FRESH env var
     flag: str | None = config.get_env("GPTME_FRESH")
     if flag is not None:
         return flag.lower() in ("1", "true", "yes")
 
-    # Default: opt-in (false)
+    if config.user.context.enabled is not None:
+        return config.user.context.enabled
+
     return False
 
 
@@ -1523,7 +1526,7 @@ def _resource_to_codeblock(
         # Binary file — return metadata instead of contents
         # Skip visual formats (images, PDF) already handled via msg.files
         f = _prompt_file_path(prompt)
-        if f.suffix[1:].lower() not in ("png", "jpg", "jpeg", "gif", "webp", "pdf"):
+        if f.suffix[1:].lower() not in (*IMAGE_EXTS, "pdf"):
             return _binary_file_metadata(f, prompt)
         return None
 
@@ -1554,7 +1557,7 @@ def _resource_to_codeblock(
                 raise
         try:
             p = urllib.parse.urlparse(word)
-            if p.scheme and p.netloc:
+            if p.scheme.lower() in ("http", "https") and p.netloc:
                 urls.append(word)
         except ValueError:
             pass
@@ -1630,7 +1633,7 @@ def _parse_prompt_files(prompt: str) -> Path | None:
             return p
         except UnicodeDecodeError:
             # If not text, check if supported binary format
-            if p.suffix[1:].lower() in ["png", "jpg", "jpeg", "gif", "pdf"]:
+            if p.suffix[1:].lower() in (*IMAGE_EXTS, "pdf"):
                 return p
             return None
     except PermissionError:
