@@ -15,6 +15,18 @@ from gptme.tools.shell import ShellSession
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX bash transport")
 
 
+def _see_only(monkeypatch: pytest.MonkeyPatch, *pids: int) -> None:
+    """Hide the other tests' processes: one that ends during the scan means "in doubt"."""
+    import gptme.tools.shell as shell_module
+
+    running = shell_module._running_processes
+    monkeypatch.setattr(
+        shell_module,
+        "_running_processes",
+        lambda: {process for process in running() if process[0] in pids},
+    )
+
+
 def test_stderr_sync_preserves_output_and_large_multichunk_stderr():
     """Stderr across multiple 64 KiB read chunks (without trailing newline) stays intact."""
     shell = ShellSession()
@@ -163,6 +175,7 @@ def test_foreground_command_skips_the_timed_drain(monkeypatch: pytest.MonkeyPatc
 
     try:
         monkeypatch.setattr(shell_module, "_wait_readable", spy)
+        _see_only(monkeypatch, os.getpid(), shell.process.pid)
         assert shell.run("echo hi; echo e >&2", output=False) == (0, "hi", "e")
         assert timeouts.count(0.1) == 0
     finally:
@@ -230,12 +243,13 @@ def test_reused_pid_is_looked_at_again():
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
-def test_gptme_itself_is_not_a_holder():
+def test_gptme_itself_is_not_a_holder(monkeypatch: pytest.MonkeyPatch):
     """gptme reads the pipe, so it holds it too, cleared or not."""
     from gptme.tools.shell import _pipe_has_other_holder, _running_processes
 
     shell = ShellSession()
     try:
+        _see_only(monkeypatch, os.getpid(), shell.process.pid)
         # As if gptme's /proc entry got a new inode and dropped out of the set.
         cleared = {p for p in _running_processes() if p[0] != os.getpid()}
         assert not _pipe_has_other_holder(shell.stderr_fd, shell.process.pid, cleared)
@@ -244,7 +258,7 @@ def test_gptme_itself_is_not_a_holder():
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
-def test_sandbox_wrappers_are_not_holders():
+def test_sandbox_wrappers_are_not_holders(monkeypatch: pytest.MonkeyPatch):
     """Under a sandbox the Popen pid is a wrapper; it and the Bash below hold the pipe."""
     from gptme.tools.shell import _pipe_has_other_holder, _running_processes
 
@@ -257,13 +271,15 @@ def test_sandbox_wrappers_are_not_holders():
     os.close(write_end)
     try:
         deadline = time.monotonic() + 5
-        while not shell_process._child_pids(wrapped.pid):
+        # The child is there at once, but it takes a moment until it is Bash.
+        while shell_process._command_parent_pid(wrapped.pid) == wrapped.pid:
             assert time.monotonic() < deadline
             time.sleep(0.01)
         shell = ShellSession.__new__(ShellSession)
         shell.process, shell._shell_wrapped, shell._command_parent = wrapped, True, None
         chain = shell._shell_chain()
         assert chain == [wrapped.pid, *shell_process._child_pids(wrapped.pid)]
+        _see_only(monkeypatch, os.getpid(), *chain)
         cleared = {p for p in _running_processes() if p[0] not in chain}
         assert not _pipe_has_other_holder(read_end, wrapped.pid, set(cleared), chain)
         assert _pipe_has_other_holder(read_end, wrapped.pid, cleared)
@@ -342,6 +358,7 @@ def test_detached_unreadable_process_is_waited_for_once(
             )
 
         with monkeypatch.context() as patch:
+            _see_only(patch, shell.process.pid, int(out))
             patch.setattr(shell_module.os, "listdir", listdir)
             assert holder()
             assert int(out) in {pid for pid, _ in shell._cleared_processes}
