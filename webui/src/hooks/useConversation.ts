@@ -50,22 +50,22 @@ import { findLatestAssistantIndexForError } from '@/utils/conversationErrorHandl
 import { notifyGenerationComplete, notifyToolConfirmation } from '@/utils/notifications';
 import {
   ApiClientError,
-  SAVED_BUT_UNFINISHED,
   AttachmentUploadError,
   getApiErrorPresentation,
   getClientGeneration,
   sameLogMessage,
 } from '@/utils/api';
+import {
+  adoptOwnPrompt,
+  CONFIRM_SAVE_DELAY_MS,
+  isKnownSaved,
+  isRejectedSend,
+} from '@/utils/unconfirmedSend';
 import { toastStepStartError } from '@/utils/stepErrorHandling';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
 import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
 import { makeRoomForStream, showOnScreen } from '@/utils/backgroundStreams';
-
-// These are returned before append; timeouts, aborts, proxy errors and 5xx are ambiguous: never repost.
-const isRejectedSend = (error: unknown) =>
-  ApiClientError.isApiError(error) &&
-  [400, 401, 403, 404, 409, 413, 422].includes(error.status ?? 0);
 
 // Delays between step() retries when the server still holds the generating
 // reservation (409) after the message is persisted.
@@ -646,19 +646,13 @@ export function useConversation(conversationId: string, serverId?: string) {
               ) {
                 return;
               }
+              if (adoptOwnPrompt(conversationId, message)) return;
               // Check if this message already exists (ignoring timestamp)
               const lastMessage$ = messages$?.[messages$.length - 1];
               if (
                 lastMessage$?.role.get() === message.role &&
                 lastMessage$?.content.get() === message.content
               ) {
-                // Our own prompt: it is saved, even if the answer to its POST gets lost.
-                if (lastMessage$._retry.peek()?.persistence === 'unknown') {
-                  lastMessage$._retry.persistence.set('saved');
-                  if (lastMessage$._status.peek() === 'failed') {
-                    lastMessage$._error.set(SAVED_BUT_UNFINISHED);
-                  }
-                }
                 return;
               }
               addMessage(conversationId, message);
@@ -1323,11 +1317,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         setRetryState('unknown');
         await api.sendMessage(conversationId, userMessage).catch((error) => {
           // The answer got lost, but the event stream has shown the saved message.
-          const saved = conversation$?.data.log
-            .peek()
-            .some(
-              (m) => m.timestamp === userMessage.timestamp && m._retry?.persistence === 'saved'
-            );
+          const saved = isKnownSaved(conversationId, userMessage.timestamp);
           if (!saved || isRejectedSend(error)) throw error;
         });
         messageSent = true;
@@ -1450,6 +1440,12 @@ export function useConversation(conversationId: string, serverId?: string) {
       });
       showMainForLiveEvent(conversationId); // a step that outlived Stop can fail after a backup switch
       setMessageStatus(conversationId, userMessage.timestamp!, 'failed', description);
+      if (!messageSent && !rejected) {
+        // Look whether the server has it. If it can't be reached, the next reconnect does.
+        setTimeout(() => {
+          api.resyncLogAfterReconnect(conversationId).catch(() => {});
+        }, CONFIRM_SAVE_DELAY_MS);
+      }
       toast({
         variant: 'destructive',
         title,

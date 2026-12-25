@@ -2659,6 +2659,50 @@ describe('useConversation', () => {
     expect(oldOwnerClose).toHaveBeenCalledWith('shared-id');
   });
 
+  it('shows a retried message once, though a failed one is below it', async () => {
+    conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    jest.useFakeTimers({ now: new Date('2026-11-18T15:59:00Z') });
+    await act(async () => {
+      await result.current.sendMessage({ message: 'First' });
+    });
+    for (const [second, message] of ['A', 'B'].entries()) {
+      jest.setSystemTime(new Date(`2026-11-18T15:59:1${second}Z`));
+      sendMessageApi.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await act(async () => {
+        await result.current.sendMessage({ message });
+      });
+    }
+    // A arrived after all, with the server's own time.
+    act(() =>
+      eventHandlers!.onMessageAdded!({
+        role: 'user',
+        content: 'A',
+        timestamp: '2026-11-18T16:00:00Z',
+      })
+    );
+    const log = conversations$.get('chat-placeholder')!.data.log.get();
+    expect(log.slice(-2).map((m) => [m.content, m._retry?.persistence])).toEqual([
+      ['B', 'unknown'],
+      ['A', 'saved'],
+    ]);
+    expect(log.filter((m) => m.content === 'A')).toHaveLength(1);
+  });
+
+  it('looks on the server whether an unconfirmed message was saved', async () => {
+    conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    jest.useFakeTimers();
+    sendMessageApi.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Hello' });
+    });
+    const resync = primaryClient.resyncLogAfterReconnect as jest.Mock;
+    resync.mockClear();
+    act(() => void jest.advanceTimersByTime(3000));
+    expect(resync).toHaveBeenCalledWith('chat-placeholder');
+  });
+
   it.each(['before', 'after'])(
     'knows a message is saved when only the answer to its POST got lost (event %s the error)',
     async (order) => {

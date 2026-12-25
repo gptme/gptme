@@ -1130,7 +1130,7 @@ const ChatMessageComponent: FC<Props> = ({
                         if (!failed && !persistedError) return null;
                         // An ambiguous save cannot be retried without risking a duplicate: say so
                         // here instead of offering a Retry that only toasts the reason. The next
-                        // reconnect settles it (mergeReconnectSnapshot).
+                        // look at the server's log settles it (mergeReconnectSnapshot).
                         const unconfirmed = failed && msg._retry?.persistence === 'unknown';
                         const error = msg._error || persistedError || 'Failed to send';
                         const message = unconfirmed
