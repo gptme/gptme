@@ -1,6 +1,7 @@
 """Subagents inherit the parent session's confirmation mode (#6729)."""
 
 import importlib
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -525,6 +526,37 @@ def test_direct_call_generic_decline_is_unchanged(monkeypatch, result):
     assert tool.execute is not None
     msgs = list(tool.execute('fetch("u")', [], None))
     assert [m.content for m in msgs] == [DECLINED_CONTENT]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        ToolUse("shell", [], "touch made-by-child"),
+        ToolUse("save", ["made-by-child"], "hi"),
+        ToolUse("append", ["made-by-child"], "hi"),
+        pytest.param(
+            ToolUse("tmux", [], "new-session 'touch made-by-child'"),
+            marks=pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux"),
+        ),
+    ],
+    ids=lambda call: call.tool,
+)
+def test_skipped_call_tells_the_child_why_and_lets_it_go_on(
+    monkeypatch, tmp_path, call
+):
+    from gptme.constants import DECLINED_CONTENT
+
+    monkeypatch.chdir(tmp_path)
+    init_tools([call.tool])
+    clear_hooks()
+    register_subagent_fail_closed_confirm()
+
+    contents = [msg.content for msg in call.execute()]
+
+    assert any("requires confirmation" in content for content in contents)
+    # The chat loop ends the turn on exactly this message.
+    assert DECLINED_CONTENT not in contents
+    assert not (tmp_path / "made-by-child").exists()
 
 
 def test_server_style_init_confirming_subagent_fails_closed(monkeypatch, tmp_path):
