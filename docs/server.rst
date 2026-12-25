@@ -224,10 +224,10 @@ Key ``.env`` settings:
 Config, credentials and conversations (with their default workspaces) are in the
 two named volumes and survive an update. Anything else the agent writes in the
 container, such as a repository cloned to ``~/projects``, is gone when the
-container is recreated. To keep it, create a directory that uid 1000 can write to
-(``mkdir projects``) and mount it. Compose reads your own additions from
-``docker-compose.override.yml``, so ``docker-compose.yml`` stays unchanged for
-updates:
+container is recreated. To keep it, create a directory that belongs to uid 1000, the
+container's user (``mkdir projects && sudo chown 1000:1000 projects``), and mount it.
+Compose reads your own additions from ``docker-compose.override.yml``, so
+``docker-compose.yml`` stays unchanged for updates:
 
 .. code-block:: yaml
 
