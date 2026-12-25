@@ -784,3 +784,53 @@ def test_row_that_repeats_a_long_text_is_not_built(tmp_path, monkeypatch):
         assert doc.truncated
         assert "text truncated" in doc.text
     assert not [size for size in built if size > 1000]
+
+
+def _pdf_with_annotations(path: Path, build) -> str:
+    from pypdf import PdfWriter
+    from pypdf.generic import NameObject
+
+    _minimal_pdf(path, "Hello")
+    writer = PdfWriter(clone_from=path)
+    writer.pages[0][NameObject("/Annots")] = build(writer)
+    writer.write(path)
+    return document_to_text(path).text
+
+
+def _text_field(writer, **extra):
+    from pypdf.generic import DictionaryObject, NameObject, TextStringObject
+
+    field = DictionaryObject(
+        {
+            NameObject("/Subtype"): NameObject("/Widget"),
+            NameObject("/FT"): NameObject("/Tx"),
+            NameObject("/T"): TextStringObject("notes"),
+        }
+    )
+    field.update({NameObject(f"/{k}"): v for k, v in extra.items()})
+    return writer._add_object(field)
+
+
+def test_a_broken_pdf_form_does_not_hide_the_text_of_the_page(tmp_path):
+    from pypdf.generic import ArrayObject, NullObject, TextStringObject
+
+    text = _pdf_with_annotations(tmp_path / "null.pdf", lambda w: NullObject())
+    assert "Hello" in text
+
+    text = _pdf_with_annotations(
+        tmp_path / "flags.pdf",
+        lambda w: ArrayObject([_text_field(w, Ff=TextStringObject("x"))]),
+    )
+    assert "Hello" in text
+    assert "could not be read" in text
+
+
+def test_a_long_pdf_form_value_kept_as_a_stream_is_shown(tmp_path):
+    from pypdf.generic import ArrayObject, StreamObject
+
+    def build(writer):
+        value = StreamObject()
+        value.set_data(b"a long answer")
+        return ArrayObject([_text_field(writer, V=writer._add_object(value))])
+
+    assert "notes: a long answer" in _pdf_with_annotations(tmp_path / "s.pdf", build)

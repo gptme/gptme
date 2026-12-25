@@ -277,9 +277,14 @@ def _form_values(page: pypdf.PageObject, has_text: bool) -> str:
     A PDF keeps these beside the page's text, so ``extract_text`` gives an empty
     form. Fields that were left empty are only counted.
     """
+    from pypdf.generic import StreamObject, create_string_object
+
     filled: list[str] = []
     fields = 0
-    for ref in islice(page.get("/Annots") or [], MAX_FORM_FIELDS):
+    annotations = page["/Annots"] if "/Annots" in page else None
+    if not isinstance(annotations, list):
+        return ""
+    for ref in islice(annotations, MAX_FORM_FIELDS):
         widget = ref.get_object()
         if not hasattr(widget, "get") or widget.get("/Subtype") != "/Widget":
             continue
@@ -304,6 +309,8 @@ def _form_values(page: pypdf.PageObject, has_text: bool) -> str:
         elif kind in ("/Tx", "/Ch"):
             if flags & 0x2000 and kind == "/Tx":  # a password
                 value = "(hidden)" if value else ""
+            if isinstance(value, StreamObject):  # how a long text may be stored
+                value = create_string_object(value.get_data())
             values = value if isinstance(value, list) else [value]
             text = ", ".join(str(v) for v in values if isinstance(v, str)).strip()
         else:  # a signature
@@ -335,7 +342,11 @@ def read_pdf(path: Path) -> tuple[list[str], int, str]:
             if chars > MAX_CHARS:
                 return pages, total, "the size limit"
             text = (page.extract_text() or "").strip()
-            form = _form_values(page, bool(text))
+            try:
+                form = _form_values(page, bool(text))
+            except Exception:
+                # A broken form must not cost the reader the text of the page.
+                form = "[The form fields on this page could not be read]"
             pages.append(f"{text}\n\n{form}".strip())
             chars += len(pages[-1])
     except (DocumentError, OSError):
