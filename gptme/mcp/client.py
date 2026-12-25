@@ -575,6 +575,8 @@ _STDERR_READ_CHUNK_BYTES = 64 * 1024
 # How long close() or a failed connect waits for the pump to log a stopped
 # server's last output (often the error worth reading) before moving on.
 MCP_STDERR_DRAIN_TIMEOUT_S = 1.0
+# How much of a server's last output is kept to explain a failed start.
+_STDERR_TAIL_BYTES = 8 * 1024
 # After the log could not be opened, how often the pump tries again.
 _STDERR_REOPEN_INTERVAL_S = 5.0
 
@@ -604,6 +606,9 @@ class _StdioServerErrlog:
     def __init__(self, server_name: str) -> None:
         self.server_name = server_name
         self.path = get_stdio_server_errlog_path(server_name)
+        # (is it cut, last output): one tuple, because another thread reads it
+        self._tail = (False, b"")
+        self.logged = False  # whether any of the server's output is in the log
         self._warned = False
         self._last_open_attempt = 0.0
         read_fd, write_fd = os.pipe()
@@ -625,6 +630,17 @@ class _StdioServerErrlog:
     def wait(self, timeout: float = MCP_STDERR_DRAIN_TIMEOUT_S) -> None:
         """Wait (bounded) for the pump to log everything the server wrote."""
         self._thread.join(timeout)
+
+    def tail(self) -> str:
+        """The last output of this server (not that of an earlier start).
+
+        Holds whole lines only: half a line could hold half a credential, which
+        scrubbing would not recognize. "…" stands for what was left out.
+        """
+        cut, tail = self._tail
+        if cut:
+            tail = "…\n".encode() + tail.partition(b"\n")[2]
+        return tail.decode("utf-8", errors="replace")
 
     def _stale(self, out: BinaryIO) -> bool:
         """True if ``out`` is no longer the file at ``self.path``.
@@ -670,6 +686,32 @@ class _StdioServerErrlog:
         except OSError:
             logger.debug("MCP stderr log close failed", exc_info=True)
 
+    def _log(self, out: BinaryIO | None, chunk: bytes) -> BinaryIO | None:
+        """Write ``chunk`` to the log; returns the file to use for the next one."""
+        if out is None:
+            # Keep draining so the server never blocks, and retry the log now
+            # and then in case the problem was transient.
+            if time.monotonic() - self._last_open_attempt < _STDERR_REOPEN_INTERVAL_S:
+                return None
+            out = self._open()
+            if out is None:
+                return None
+        try:
+            if self._stale(out):
+                self._close_log(out)
+                out = self._open()
+                if out is None:
+                    return None
+            out.write(chunk)
+            out.flush()
+            self.logged = True
+            if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
+                self._close_log(out)
+                out = self._open()
+        except OSError:
+            logger.debug("MCP stderr log write failed", exc_info=True)
+        return out
+
     def _pump(self) -> None:
         out = self._open()
         try:
@@ -687,30 +729,15 @@ class _StdioServerErrlog:
             for chunk in iter(
                 lambda: self._reader.read1(_STDERR_READ_CHUNK_BYTES), b""
             ):
-                if out is None:
-                    # Keep draining so the server never blocks, and retry the
-                    # log now and then in case the problem was transient.
-                    if (
-                        time.monotonic() - self._last_open_attempt
-                        < _STDERR_REOPEN_INTERVAL_S
-                    ):
-                        continue
-                    out = self._open()
-                    if out is None:
-                        continue
-                try:
-                    if self._stale(out):
-                        self._close_log(out)
-                        out = self._open()
-                        if out is None:
-                            continue
-                    out.write(chunk)
-                    out.flush()
-                    if out.tell() > MCP_STDERR_LOG_MAX_BYTES:
-                        self._close_log(out)
-                        out = self._open()
-                except OSError:
-                    logger.debug("MCP stderr log write failed", exc_info=True)
+                out = self._log(out, chunk)
+                # After the log, so that whoever sees the output here can rely
+                # on `logged`, also while the server's children keep the pipe open.
+                cut, tail = self._tail
+                tail += chunk
+                self._tail = (
+                    cut or len(tail) > _STDERR_TAIL_BYTES,
+                    tail[-_STDERR_TAIL_BYTES:],
+                )
         finally:
             if out is not None:
                 self._close_log(out)
@@ -781,6 +808,11 @@ class MCPClient:
         self._oauth_provider: OAuthHandler | None = None
         # Where a stdio server's stderr goes; released in close().
         self._errlog: _StdioServerErrlog | None = None
+        # What a stdio server printed before connect() failed. Written by the
+        # server: for the person at the terminal, not for the model.
+        self.failed_server_output = ""
+        # The log that has this output, or None if it could not be written.
+        self.failed_server_log: Path | None = None
 
     def _cancel_operation(self) -> None:
         """Cancel the active request without interrupting transport teardown."""
@@ -1205,6 +1237,8 @@ class MCPClient:
     def connect(self, server_name: str) -> tuple[types.ListToolsResult, ClientSession]:
         """Connect to an MCP server by name"""
         self._server_name = server_name
+        self.failed_server_output = ""
+        self.failed_server_log = None
         if not self.config.mcp.enabled:
             raise RuntimeError(
                 "MCP is not enabled in config (set `enabled = true` under `[mcp]`)"
@@ -1290,6 +1324,8 @@ class MCPClient:
                 # error) reach the log before pointing the user at it.
                 errlog.close_writer()
                 errlog.wait()
+                self.failed_server_output = errlog.tail()
+                self.failed_server_log = errlog.path if errlog.logged else None
                 logger.info(f"{server_name}: server stderr is in {errlog.path}")
                 raise
             # The server holds its own copy of the writer now; once it exits,
