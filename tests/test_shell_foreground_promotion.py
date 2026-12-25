@@ -437,6 +437,43 @@ def test_interrupting_a_tty_statement_keeps_the_idle_shell(
             pass
 
 
+def test_interrupt_between_statements_keeps_the_idle_shell(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ctrl+C after one statement returned and before the next starts.
+
+    Bash is idle then: it and its background jobs must survive (gptme/gptme#7052).
+    """
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0")
+    shell = ShellSession(cwd=str(tmp_path))
+    set_shell(shell)
+    _, job_pid, _ = shell.run("sleep 300 & echo $!; kept=yes", output=False)
+    bash_pid = shell.process.pid
+    needs_tty = shell._command_needs_tty
+
+    def interrupt_at_second(command: str) -> bool:
+        if command.startswith("touch finished"):
+            raise KeyboardInterrupt
+        return needs_tty(command)
+
+    monkeypatch.setattr(shell, "_command_needs_tty", interrupt_at_second)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            list(execute_shell_impl("true\ntouch finished", logdir=None, timeout=60))
+        assert not (tmp_path / "finished").exists()
+        assert shell.process.pid == bash_pid
+        assert shell.process.poll() is None
+        os.kill(int(job_pid), 0)  # the background job is still running
+        monkeypatch.setattr(shell, "_command_needs_tty", needs_tty)
+        assert shell.run("printf %s $kept", output=False)[:2] == (0, "yes")
+        assert shell.consume_restart_notice() is None
+    finally:
+        try:
+            os.kill(int(job_pid), 9)
+        except ProcessLookupError:
+            pass
+
+
 @pytest.mark.parametrize("cut", ["before-start", "after-start"])
 def test_second_interrupt_during_restart_keeps_the_note(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: str

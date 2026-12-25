@@ -1307,13 +1307,17 @@ class ShellSession:
             return self._run_with_tty(
                 command, output=output, timeout=timeout, trim_output=False
             )
-        return self._run_pipe(
+        result = self._run_pipe(
             command,
             output=output,
             tries=tries,
             timeout=timeout,
             protected_pids=protected_pids,
         )
+        # Bash is idle again: a Ctrl+C before the next statement must not kill
+        # it. An interrupt inside _run_pipe skips this and leaves the flag set.
+        self._statement_in_shell = False
+        return result
 
     def _run_pipe(
         self,

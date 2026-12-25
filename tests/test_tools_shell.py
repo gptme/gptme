@@ -4,6 +4,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import threading
 from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
@@ -3094,6 +3095,7 @@ def _mock_windows_eof_shell(monkeypatch):
     shell.stderr_fd = 11
     shell.delimiter = "END_OF_COMMAND_OUTPUT"
     shell.process = Mock()
+    shell._interrupt_restart_lock = threading.RLock()
 
     monkeypatch.setattr(shell_module, "_is_windows", True)
     monkeypatch.setattr(shell_module.os, "set_blocking", Mock())
@@ -3172,6 +3174,7 @@ def test_windows_reader_recovers_when_one_pipe_eof(monkeypatch, closed_fd):
     shell.delimiter = "END_OF_COMMAND_OUTPUT"
     shell.process = Mock()
     shell.process.wait.return_value = 3
+    shell._interrupt_restart_lock = threading.RLock()
 
     def read_side_effect(fd, _n):
         if fd == closed_fd:
