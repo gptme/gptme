@@ -134,8 +134,8 @@ CHILD = textwrap.dedent(
                 # shell returned and the server continued the turn.
                 yield [f"Slow continued {name}"]
                 return
-            # The real shell signals entry, then stays active until the driver
-            # releases it after /interrupt; no scheduling-dependent sleep.
+            # The real shell signals entry, then stays active until /interrupt
+            # ends it; no scheduling-dependent sleep.
             yield ["Waiting.\n\n" + tool("shell", [],
                 "touch tool-started; for i in $(seq 1 600); do "
                 "test -f tool-release && break; sleep 0.1; done; "
@@ -241,6 +241,7 @@ CHILD = textwrap.dedent(
                 while not started.exists():
                     assert time.monotonic() < deadline, "shell tool never started"
                     time.sleep(0.1)
+                before = len(get_log(convs["b"]))
                 r = http.post(
                     f"{BASE}/conversations/{convs['b']}/interrupt",
                     headers=H,
@@ -248,14 +249,15 @@ CHILD = textwrap.dedent(
                 )
                 assert r.status_code == 200, r.text
                 assert r.json()["message"] == "Interrupted", r.text
+                # /interrupt ends the command, and its result goes into the log.
+                # That does not establish that the server won't continue the turn.
+                deadline = time.monotonic() + 10
+                while len(get_log(convs["b"])) == before:
+                    assert time.monotonic() < deadline, "shell tool never exited"
+                    time.sleep(0.05)
             finally:
-                release.touch()
-            # The shell exits on release, but its exit marker does not establish
-            # that the server has processed its result or continued the turn.
-            deadline = time.monotonic() + 10
-            while not finished.exists():
-                assert time.monotonic() < deadline, "shell tool never exited"
-                time.sleep(0.05)
+                release.touch()  # only so that a failure leaves no shell behind
+            assert not finished.exists(), "/interrupt did not end the command"
             # Observe a bounded window, not a single sample: a delayed server
             # continuation must still fail before a new user turn can hide it.
             deadline = time.monotonic() + 10
