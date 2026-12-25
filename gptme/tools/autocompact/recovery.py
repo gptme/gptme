@@ -171,7 +171,8 @@ _WINDOW_ADVICE = (
     "This is too long for the model, even without the older messages. "
     "gptme's own instructions take up to about 11000 tokens with the usual tools, so "
     "give the model a context window of 32768 tokens or more. For llama.cpp, "
-    "start llama-server with -c 32768. If your last message is very long, "
+    "start llama-server with -c 32768. If the window stays smaller, the model isn't "
+    "made for more: use another one. If your last message is very long, "
     "save the text to a file and ask gptme to read it in parts."
 )
 
