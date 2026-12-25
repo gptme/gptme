@@ -1033,7 +1033,7 @@ def test_bwrap_timeout_keeps_shell_and_earlier_job(
 
 def _process_is_running(pid: int) -> bool:
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
     except (FileNotFoundError, ProcessLookupError):
         # A process reaped between open() and read() raises ESRCH, not ENOENT.
         return False
@@ -1204,7 +1204,7 @@ def test_snapshot_is_written_before_run_returns(shell, tmp_path):
     """A successful run must not expose stale state to an immediate restart."""
     shell.run(f"cd {tmp_path} && export SNAPSHOT_MARKER=current", output=False)
     assert shell._state_path
-    with open(shell._state_path) as state_file:
+    with open(shell._state_path, encoding="utf-8") as state_file:
         snapshot = state_file.read()
     assert f"cd -- {tmp_path}" in snapshot
     assert 'SNAPSHOT_MARKER="current"' in snapshot

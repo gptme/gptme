@@ -99,7 +99,9 @@ def test_initial_write_failure_cleans_up(
     from unittest.mock import Mock
 
     # Write and flush a real partial file before simulating a full disk.
-    temporary = tempfile.NamedTemporaryFile(mode="w", delete=False, dir=tmp_path)
+    temporary = tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", delete=False, dir=tmp_path
+    )
 
     def failing_write(text: str) -> None:
         temporary.file.write(text[:4])

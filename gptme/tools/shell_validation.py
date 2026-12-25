@@ -1134,7 +1134,9 @@ def check_with_shellcheck(cmd: str) -> tuple[bool, bool, str]:
 
     # Write command to temp file
 
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".sh", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".sh", delete=False
+    ) as f:
         f.write("#!/bin/bash\n")
         f.write(cmd)
         temp_path = f.name

@@ -610,7 +610,7 @@ def _record_shell_pgid(pid: int) -> None:
     start = _process_start_marker(pid)
     entry = f"{pid} {start}\n" if start is not None else f"{pid}\n"
     try:
-        with open(path, "a") as f:
+        with open(path, "a", encoding="utf-8") as f:
             f.write(entry)
     except OSError:
         logger.debug("could not record shell pgid in %s", path, exc_info=True)
@@ -2501,7 +2501,7 @@ class ShellSession:
             live = []
             for pid, ticks in self._prior_jobs.items():
                 try:
-                    stat = Path(f"/proc/{pid}/stat").read_text()
+                    stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
                 except OSError:
                     continue
                 if (

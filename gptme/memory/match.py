@@ -303,7 +303,7 @@ def filter_unseen(
 def _load_seen(path: Path) -> set[str]:
     """Read delivered paths; anything unreadable or misshapen counts as empty."""
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return set()
     seen = data.get("seen") if isinstance(data, dict) else None

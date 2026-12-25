@@ -534,7 +534,7 @@ def sandbox_exec_python(
         )
 
     with tempfile.NamedTemporaryFile(
-        suffix=".py", mode="w", delete=False, prefix="gptme_sandbox_"
+        encoding="utf-8", suffix=".py", mode="w", delete=False, prefix="gptme_sandbox_"
     ) as f:
         f.write(code)
         script_path = Path(f.name)

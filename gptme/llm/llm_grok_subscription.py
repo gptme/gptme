@@ -228,7 +228,7 @@ def _update_grok_cli_tokens(
     lock_path = grok_path.parent / (grok_path.name + ".lock")
     tmp_path: Path | None = None
     try:
-        lock_fd = open(lock_path, "a")
+        lock_fd = open(lock_path, "a", encoding="utf-8")
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             if not grok_path.exists():

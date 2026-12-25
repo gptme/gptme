@@ -114,7 +114,7 @@ def run_command(
 
 def parse_event_from_file(event_path: str) -> GitHubEvent:
     """Parse GitHub event from webhook JSON file."""
-    with open(event_path) as f:
+    with open(event_path, encoding="utf-8") as f:
         event = json.load(f)
 
     issue = event.get("issue", {})
@@ -132,7 +132,7 @@ def parse_event_from_file(event_path: str) -> GitHubEvent:
 
 def parse_label_event_from_file(event_path: str) -> GitHubEvent:
     """Parse GitHub label event from webhook JSON file (for resolve mode)."""
-    with open(event_path) as f:
+    with open(event_path, encoding="utf-8") as f:
         event = json.load(f)
 
     issue = event.get("issue", {})

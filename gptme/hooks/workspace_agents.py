@@ -642,7 +642,7 @@ def _get_process_timing(pid: int) -> tuple[int | None, float | None, str | None]
     system = platform.system()
     if system == "Linux":
         try:
-            stat_raw = Path(f"/proc/{pid}/stat").read_text()
+            stat_raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
             # Parse /proc/pid/stat — comm (field 2) can contain spaces/parens
             right = stat_raw[stat_raw.rfind(")") + 2 :]
             fields = right.split()
@@ -654,7 +654,7 @@ def _get_process_timing(pid: int) -> tuple[int | None, float | None, str | None]
             clk_tck = os.sysconf("SC_CLK_TCK")
 
             boot_time = None
-            for line in Path("/proc/stat").read_text().splitlines():
+            for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
                 if line.startswith("btime "):
                     boot_time = int(line.split()[1])
                     break
@@ -710,7 +710,9 @@ def _get_process_memory_mb(pid: int) -> float | None:
     system = platform.system()
     if system == "Linux":
         try:
-            for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            for line in (
+                Path(f"/proc/{pid}/status").read_text(encoding="utf-8").splitlines()
+            ):
                 if line.startswith("VmRSS:"):
                     parts = line.split()
                     # Format: "VmRSS:\t  12345 kB"
@@ -1142,7 +1144,7 @@ def _parse_gptme(pid: int, cmdline: list[str], cwd: str) -> AgentInfo:
                 file_path = os.path.join(cwd, arg) if not os.path.isabs(arg) else arg
                 if os.path.isfile(file_path):
                     try:
-                        with open(file_path) as f:
+                        with open(file_path, encoding="utf-8") as f:
                             prompt_summary = f.readline().strip()[:120]
                     except OSError:
                         pass

@@ -101,7 +101,7 @@ def test_rename_conversation_preserves_existing_config(tmp_path: Path):
     assert result is True
 
     # Re-read and verify name changed, other fields preserved
-    with open(conv_dir / "config.toml") as f:
+    with open(conv_dir / "config.toml", encoding="utf-8") as f:
         saved = tomlkit.load(f).unwrap()
     assert saved["chat"]["name"] == "New Name"
     assert saved["chat"]["stream"] is True  # original field must survive

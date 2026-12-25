@@ -256,7 +256,7 @@ def write_attestation(
 
 def load_attestation(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise AttestationError(f"Invalid attestation JSON: {path}") from exc
 

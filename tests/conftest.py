@@ -893,7 +893,9 @@ def temp_file():
     @contextmanager
     def _temp_file(content):
         # Create a temporary file with the given content
-        temporary_file = tempfile.NamedTemporaryFile(delete=False, mode="w+")
+        temporary_file = tempfile.NamedTemporaryFile(
+            encoding="utf-8", delete=False, mode="w+"
+        )
         try:
             temporary_file.write(content)
             temporary_file.flush()

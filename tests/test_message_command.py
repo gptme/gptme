@@ -40,7 +40,9 @@ def test_is_message_command_integration(monkeypatch):
     monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
 
     # Create a temp file to test with
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".py", delete=False
+    ) as f:
         f.write("print('Hello, World!')\n")
         temp_file = Path(f.name)
 

@@ -115,7 +115,7 @@ def _run_script_hook(
         env.pop(key, None)
     if extra_env:
         env.update(extra_env)
-    with tempfile.TemporaryFile(mode="w+t") as output:
+    with tempfile.TemporaryFile(encoding="utf-8", mode="w+t") as output:
         process = subprocess.Popen(
             hook.command,
             shell=True,

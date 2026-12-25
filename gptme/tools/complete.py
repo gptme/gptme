@@ -679,7 +679,7 @@ def _complete_hook(
                     # Snapshot the script before confirmation so the content that
                     # the user approves is exactly what gets validated and run.
                     try:
-                        script_content = Path(verify_cmd).read_text()
+                        script_content = Path(verify_cmd).read_text(encoding="utf-8")
                     except OSError:
                         logger.warning(
                             "Completion verification script could not be read; "

@@ -88,7 +88,7 @@ def system_memory() -> tuple[int, float, bool] | None:
         return total, free_pct / 100, (pressure or 0) >= _MACOS_PRESSURE_WARN
     try:
         info: dict[str, int] = {}
-        with open("/proc/meminfo") as f:
+        with open("/proc/meminfo", encoding="utf-8") as f:
             for line in f:
                 key, _, rest = line.partition(":")
                 if key in ("MemTotal", "MemAvailable"):

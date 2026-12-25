@@ -577,12 +577,12 @@ def test_pipeline_with_pipe_in_quotes(shell):
     test_file1 = os.path.join(test_dir, "test1.txt")
     test_file2 = os.path.join(test_dir, "test2.txt")
 
-    with open(test_file1, "w") as f:
+    with open(test_file1, "w", encoding="utf-8") as f:
         f.write("Line with Apple\n")
         f.write("Line with Banana\n")
         f.write("Line with nothing\n")
 
-    with open(test_file2, "w") as f:
+    with open(test_file2, "w", encoding="utf-8") as f:
         f.write("Another Apple line\n")
         f.write("Another Banana line\n")
 

@@ -46,12 +46,12 @@ for path in json_paths:
     path.write_text(updated)
 
 cargo = Path("tauri/src-tauri/Cargo.toml")
-cargo_text = cargo.read_text()
+cargo_text = cargo.read_text(encoding="utf-8")
 cargo_pattern = re.compile(r'^version = ".*"$', flags=re.MULTILINE)
 if not cargo_pattern.search(cargo_text):
     raise RuntimeError("Failed to locate Cargo.toml version")
 cargo_updated = cargo_pattern.sub(f'version = "{semver_version}"', cargo_text, count=1)
-cargo.write_text(cargo_updated)
+cargo.write_text(cargo_updated, encoding="utf-8")
 
 print(f"Release tag version: {pep440_version}")
 print(f"Tauri semver version: {semver_version}")

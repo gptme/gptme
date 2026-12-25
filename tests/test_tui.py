@@ -2536,7 +2536,8 @@ def test_configured_mcp_server_stops_before_conversation_saved(
         "[mcp]\nenabled = true\nauto_start = true\n"
         "[[mcp.servers]]\nname = 'sticky'\nenabled = true\n"
         f"command = {json.dumps(sys.executable)}\n"
-        f"args = {json.dumps([str(server), str(pid_file)])}\n"
+        f"args = {json.dumps([str(server), str(pid_file)])}\n",
+        encoding="utf-8",
     )
     clear_tools()
     monkeypatch.setattr("gptme.init._init_done", False)

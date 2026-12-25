@@ -3625,7 +3625,9 @@ class GptmeApp(App):
         # streaming, terminal titles, stray logs) writes to stdout, which
         # would corrupt the display. The Textual driver renders via
         # sys.__stderr__ and is unaffected.
-        self._stdio_sink = open(self.manager.logdir / "tui.log", "a", buffering=1)
+        self._stdio_sink = open(
+            self.manager.logdir / "tui.log", "a", encoding="utf-8", buffering=1
+        )
         self._real_stdout, self._real_stderr = sys.stdout, sys.stderr
         sys.stdout = self._stdio_sink
         sys.stderr = self._stdio_sink
