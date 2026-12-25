@@ -214,24 +214,21 @@ def chats_search(
             scanned_files = conv_mod._scan_conversation_files(
                 include_test=False, logs_dir=logs_dir
             )
-            raw_hits = []
-            for conv_fn, st in conv_index.iter_search_candidates(
-                query, scanned_files, logs_dir=logs_dir
-            ):
-                try:
-                    log = Log.read_jsonl(conv_index.active_transcript(conv_fn))
-                except OSError:  # unreadable entry: skip, as the listing does
-                    continue
-                matching = _get_matching_messages_from_iterable(log, query)
-                if matching:
-                    raw_hits.append((conv_fn, st, matching))
-                    if len(raw_hits) >= limit:
-                        break
-            if raw_hits:
-                hit_items = [(conv_fn, st) for conv_fn, st, _ in raw_hits]
-                cached = conv_index.get_cached_metas(logs_dir, hit_items, detail=True)
-                missing_records = []
-                for conv_fn, st, matching in raw_hits:
+            missing_records: list[tuple[str, conv_mod.ConversationMeta]] = []
+            try:
+                for conv_fn, st in conv_index.iter_search_candidates(
+                    query, scanned_files, logs_dir=logs_dir
+                ):
+                    try:
+                        log = Log.read_jsonl(conv_index.active_transcript(conv_fn))
+                    except OSError:  # unreadable entry: skip, as the listing does
+                        continue
+                    matching = _get_matching_messages_from_iterable(log, query)
+                    if not matching:
+                        continue
+                    cached = conv_index.get_cached_metas(
+                        logs_dir, [(conv_fn, st)], detail=True
+                    )
                     conv = cached.get(conv_fn.parent.name)
                     if conv is None:
                         sig = conv_index.meta_signature(conv_fn.parent, st, detail=True)
@@ -241,7 +238,8 @@ def chats_search(
                             )
                         except OSError:
                             continue
-                        missing_records.append((sig, conv))
+                        if not getattr(conv, "_uncacheable", False):
+                            missing_records.append((sig, conv))
                     entry = _conv_to_dict(conv)
                     entry["matches"] = len(matching)
                     entry["snippets"] = [
@@ -256,6 +254,9 @@ def chats_search(
                         for idx, msg in matching[:snippet_limit]
                     ]
                     results.append(entry)
+                    if len(results) >= limit:
+                        break
+            finally:
                 if missing_records:
                     conv_index.put_cached_metas(logs_dir, missing_records, detail=True)
         else:

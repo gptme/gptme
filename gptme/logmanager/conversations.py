@@ -603,6 +603,7 @@ def _meta_from_file(
     if conv_stat is None:
         conv_stat = conv_fn.stat()
     modified = conv_stat.st_mtime
+    read_failed = False
 
     if not detail:
         conv_dir = conv_fn.parent
@@ -612,6 +613,17 @@ def _meta_from_file(
             conv_stat.st_ino,
             conv_stat.st_mode,
         )
+        try:
+            fast_result = _fast_meta_cached(
+                str(conv_fn),
+                conv_key,
+                _stat_key(conv_dir / "config.toml"),
+                _stat_key(conv_dir / "metadata.toml"),
+                _workspace_link_key(conv_dir),
+            )
+        except _UncacheableMeta as e:
+            fast_result = e.value
+            read_failed = True
         (
             first_timestamp_opt,
             len_msgs,
@@ -630,13 +642,7 @@ def _meta_from_file(
             description,
             tags_tuple,
             pinned_order,
-        ) = _fast_meta(
-            str(conv_fn),
-            conv_key,
-            _stat_key(conv_dir / "config.toml"),
-            _stat_key(conv_dir / "metadata.toml"),
-            _workspace_link_key(conv_dir),
-        )
+        ) = fast_result
         first_timestamp = (
             first_timestamp_opt if first_timestamp_opt is not None else modified
         )
@@ -662,6 +668,7 @@ def _meta_from_file(
         )
         assert len(log) <= 1
         first_timestamp = log[0].timestamp.timestamp() if log else modified
+        cfg_exists = _stat_key(conv_fn.parent / "config.toml") is not None
         # Try to get display name from ChatConfig, fallback to folder name
         try:
             chat_config = ChatConfig.from_logdir(conv_fn.parent, create_workspace=False)
@@ -670,11 +677,18 @@ def _meta_from_file(
             # every other conversation from listings.
             logger.warning(f"Using default chat config for {conv_id}: {e}")
             chat_config = ChatConfig(workspace=conv_fn.parent.resolve())
+            read_failed = True
+        if cfg_exists and chat_config._logdir is None:
+            read_failed = True
         display_name = chat_config.name or display_name_from_id(conv_id)
         workspace = str(chat_config.workspace)
         agent_path = chat_config.agent
         n_branches = 1 + len(list(conv_fn.parent.glob("branches/*.jsonl")))
-        user_meta = read_metadata(conv_fn.parent)
+        try:
+            user_meta = read_metadata(conv_fn.parent, strict=True)
+        except METADATA_READ_ERRORS:
+            user_meta = ConversationMetadata()
+            read_failed = True
         starred = user_meta.starred
         description = user_meta.description
         tags = user_meta.tags
@@ -699,7 +713,7 @@ def _meta_from_file(
         else None
     )
 
-    return ConversationMeta(
+    meta = ConversationMeta(
         id=conv_id,
         name=display_name,
         path=str(conv_fn),
@@ -725,6 +739,10 @@ def _meta_from_file(
         tags=tags,
         pinned_order=pinned_order,
     )
+    if read_failed:
+        # Signal to persistent-index callers not to pin a degraded fallback row.
+        object.__setattr__(meta, "_uncacheable", True)
+    return meta
 
 
 def _conversation_dir(logs_dir: PurePath, conv_id: str) -> PurePath | None:
@@ -854,7 +872,8 @@ def _iter_metas_with_cache(
                     meta = _read_meta_or_skip(conv_fn, detail=detail, conv_stat=st)
                     if meta is None:
                         continue
-                    pending.append((sig, meta))
+                    if not getattr(meta, "_uncacheable", False):
+                        pending.append((sig, meta))
                 yield meta
             if len(pending) >= 256:
                 conv_index.put_cached_metas(logs_dir, pending, detail=detail)

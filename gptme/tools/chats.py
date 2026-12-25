@@ -13,10 +13,7 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
-
-if TYPE_CHECKING:
-    import os
+from typing import Literal
 
 from ..logmanager.conversations import ConversationMeta, _format_duration
 from ..message import Message
@@ -176,39 +173,29 @@ def search_chats(
             include_test=False, logs_dir=logs_dir
         )
         progress: dict[str, int | bool] = {"scanned": 0, "timed_out": False}
-        raw_hits: list[tuple[Path, os.stat_result, list[tuple[int, Message]]]] = []
-        for conv_fn, st in conv_index.iter_search_candidates(
-            query,
-            scanned_files,
-            logs_dir=logs_dir,
-            deadline=deadline,
-            progress=progress,
-        ):
-            try:
-                log = Log.read_jsonl(conv_index.active_transcript(conv_fn))
-            except OSError:  # unreadable entry: skip, as the listing does
-                continue
+        missing_records: list[tuple[str, conv_mod.ConversationMeta]] = []
+        try:
+            for conv_fn, st in conv_index.iter_search_candidates(
+                query,
+                scanned_files,
+                logs_dir=logs_dir,
+                deadline=deadline,
+                progress=progress,
+            ):
+                try:
+                    log = Log.read_jsonl(conv_index.active_transcript(conv_fn))
+                except OSError:  # unreadable entry: skip, as the listing does
+                    continue
 
-            matching_messages = _get_matching_messages_from_iterable(log, query, system)
+                matching_messages = _get_matching_messages_from_iterable(
+                    log, query, system
+                )
+                if not matching_messages:
+                    continue
 
-            if matching_messages:
-                raw_hits.append((conv_fn, st, matching_messages))
-                if sort == "date" and len(raw_hits) >= max_results:
-                    scan_complete = False
-                    break
-
-        if progress.get("timed_out") and timeout is not None:
-            scan_complete = False
-            timeout_note = (
-                f"Search stopped after {timeout:g}s: only the {progress['scanned']} most recent "
-                "conversation(s) were searched, older ones may also match."
-            )
-
-        if raw_hits:
-            hit_items = [(conv_fn, st) for conv_fn, st, _ in raw_hits]
-            cached = conv_index.get_cached_metas(logs_dir, hit_items, detail=False)
-            missing_records = []
-            for conv_fn, st, matching_messages in raw_hits:
+                cached = conv_index.get_cached_metas(
+                    logs_dir, [(conv_fn, st)], detail=False
+                )
                 conv = cached.get(conv_fn.parent.name)
                 if conv is None:
                     sig = conv_index.meta_signature(conv_fn.parent, st, detail=False)
@@ -218,15 +205,27 @@ def search_chats(
                         )
                     except OSError:
                         continue
-                    missing_records.append((sig, conv))
+                    if not getattr(conv, "_uncacheable", False):
+                        missing_records.append((sig, conv))
                 results.append(
                     {
                         "conversation": conv,
                         "matching_messages": matching_messages,
                     }
                 )
+                if sort == "date" and len(results) >= max_results:
+                    scan_complete = False
+                    break
+        finally:
             if missing_records:
                 conv_index.put_cached_metas(logs_dir, missing_records, detail=False)
+
+        if progress.get("timed_out") and timeout is not None:
+            scan_complete = False
+            timeout_note = (
+                f"Search stopped after {timeout:g}s: only the {progress['scanned']} most recent "
+                "conversation(s) were searched, older ones may also match."
+            )
     else:
         for conv in get_user_conversations(detail=False):
             if deadline is not None and scanned and time.monotonic() >= deadline:

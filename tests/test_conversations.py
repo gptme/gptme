@@ -1274,3 +1274,134 @@ def test_parse_preview_unterminated_think_openers_are_linear() -> None:
     start = time.perf_counter()
     assert _parse_preview(line) == (None, None)
     assert time.perf_counter() - start < 2.0
+
+
+@pytest.mark.parametrize("detail", [False, True])
+def test_sqlite_index_does_not_pin_failed_metadata_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detail: bool
+) -> None:
+    """A transient metadata read error must not be persisted into the SQLite index."""
+    from gptme.logmanager import conv_index
+    from gptme.logmanager import conversations as conv_mod
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setattr(conv_mod, "get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+    conv_mod._fast_meta_cached.cache_clear()
+
+    ts = "2026-01-01T00:00:00Z"
+    conv_dir = _make_conversation(
+        logs_dir,
+        "2026-01-01-transient-fail",
+        [{"role": "user", "content": "hello", "timestamp": ts}],
+    )
+    (conv_dir / "metadata.toml").write_text("starred = true\n")
+    _settle(conv_dir)
+
+    real_read_metadata = conv_mod.read_metadata
+    fail = {"on": True}
+
+    def flaky_read_metadata(path: Path, *, strict: bool = False):
+        if fail["on"]:
+            if strict:
+                raise OSError("simulated sharing violation")
+            return conv_mod.ConversationMetadata()
+        return real_read_metadata(path, strict=strict)
+
+    monkeypatch.setattr(conv_mod, "read_metadata", flaky_read_metadata)
+
+    first = list(conv_mod.get_conversations(detail=detail))
+    assert len(first) == 1
+    assert first[0].starred is False
+
+    # Once the transient error clears, the next listing must read the real
+    # metadata instead of returning the degraded row from SQLite.
+    fail["on"] = False
+    second = list(conv_mod.get_conversations(detail=detail))
+    assert len(second) == 1
+    assert second[0].starred is True
+
+
+def test_parallel_search_keeps_matches_found_before_batch_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Matches already found in a parallel batch are yielded even if the deadline passes mid-batch."""
+    import os
+    import threading
+
+    from gptme.logmanager import conv_index
+
+    clock = {"now": 0.0}
+    lock = threading.Lock()
+    calls = {"n": 0}
+
+    def fake_match(conv_fn: Path, **_kwargs: object) -> bool:
+        with lock:
+            calls["n"] += 1
+            if calls["n"] >= 40:
+                clock["now"] = 100.0
+        return conv_fn.parent.name == "35"
+
+    monkeypatch.setattr(conv_index, "_file_matches_query", fake_match)
+    monkeypatch.setattr(conv_index.time, "monotonic", lambda: clock["now"])
+    st = os.stat(__file__)
+    scanned = [(Path(f"/nonexistent/{i}/conversation.jsonl"), st) for i in range(60)]
+    progress: dict[str, int | bool] = {}
+    hits = list(
+        conv_index.iter_search_candidates(
+            "abc",
+            scanned,
+            logs_dir=Path("/nonexistent"),
+            deadline=50.0,
+            progress=progress,
+        )
+    )
+    assert progress["timed_out"] is True
+    assert [p.parent.name for p, _ in hits] == ["35"]
+    assert int(progress["scanned"]) >= 36
+
+
+def test_fast_search_continues_past_unreadable_hit_to_fill_max_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """If a hit's metadata read raises OSError, fast search keeps scanning to fill max_results."""
+    import os
+
+    from gptme.logmanager import conv_index
+    from gptme.logmanager import conversations as conv_mod
+    from gptme.tools.chats import search_chats
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setattr(conv_mod, "get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+
+    ts = "2026-01-01T00:00:00Z"
+    older = _make_conversation(
+        logs_dir,
+        "2026-01-01-older-hit",
+        [{"role": "user", "content": "uniquehitword", "timestamp": ts}],
+    )
+    newer = _make_conversation(
+        logs_dir,
+        "2026-01-02-newer-vanished",
+        [{"role": "user", "content": "uniquehitword", "timestamp": ts}],
+    )
+    os.utime(older / "conversation.jsonl", (1_700_000_000, 1_700_000_000))
+    os.utime(newer / "conversation.jsonl", (1_700_001_000, 1_700_001_000))
+
+    real_fn = conv_mod._meta_from_file
+
+    def flaky_meta(conv_fn: Path, *, detail: bool = True, conv_stat=None):
+        if conv_fn.parent.name == "2026-01-02-newer-vanished":
+            raise FileNotFoundError("deleted mid-search")
+        return real_fn(conv_fn, detail=detail, conv_stat=conv_stat)
+
+    monkeypatch.setattr(conv_mod, "_meta_from_file", flaky_meta)
+
+    search_chats("uniquehitword", max_results=1)
+    out = capsys.readouterr().out
+    assert "2026-01-01-older-hit" in out

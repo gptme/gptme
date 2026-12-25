@@ -462,16 +462,20 @@ def iter_search_candidates(
                     return
                 batch = scanned[start : start + _PARALLEL_SEARCH_BATCH]
                 matches = list(executor.map(_check, batch))
+                batch_timed_out = False
                 for (conv_fn, st), is_match in zip(batch, matches, strict=True):
-                    if is_match is None or (
-                        deadline is not None and time.monotonic() >= deadline
-                    ):
-                        if progress is not None:
-                            progress["timed_out"] = True
-                        return
+                    if is_match is None:
+                        batch_timed_out = True
+                        continue
                     examined += 1
                     if is_match:
                         yield conv_fn, st
+                if batch_timed_out or (
+                    deadline is not None and time.monotonic() >= deadline
+                ):
+                    if progress is not None:
+                        progress["timed_out"] = True
+                    return
     finally:
         if progress is not None:
             progress["scanned"] = examined
