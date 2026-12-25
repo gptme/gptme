@@ -337,6 +337,6 @@ def test_401_from_outside_a_reply_is_not_blamed_on_a_key() -> None:
 def test_the_server_log_still_calls_it_an_authentication_failure(credential):
     from gptme.server.session_step import classify_generation_error
 
-    message = f"openai rejected the {credential} (401: invalid x-api-key)."
+    message = f"openai rejected the {credential} (401: nope).\nThe key comes from X."
 
-    assert classify_generation_error(message).startswith("Authentication failed")
+    assert classify_generation_error(message) == f"Authentication failed — {message}"

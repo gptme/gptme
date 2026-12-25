@@ -1033,12 +1033,13 @@ def classify_generation_error(error_message: str) -> str:
             "Payment required — the model account has no credits left. "
             "Add credits or switch models, then retry."
         )
+    # describe_rejected_credentials' text already says what to do: only label it
+    if re.match(r"^\S+ rejected the (?:api key|sign-in) \(401:", lowered):
+        return f"Authentication failed — {error_message}"
     if (
         status_code == "401"
         or re.match(r"^(?:error:\s*)?unauthori[sz]ed\b", lowered)
         or _has_provider_error_hint(lowered, _AUTH_ERROR_HINTS)
-        # describe_rejected_credentials' wording, which has no leading status
-        or re.match(r"^\S+ rejected the (?:api key|sign-in) \(401:", lowered)
     ):
         return (
             "Authentication failed — the model provider rejected the request "
