@@ -385,14 +385,18 @@ def is_denylisted(
                 found.append(match)
         if not found:
             continue
-        if reason == _BROAD_STAGING_REASON and git.broad_staging_exempt(
-            cmd,
-            (cwd or Path.cwd()).resolve(),
-            partial(_matches_any, patterns),
-            len({match.start() for match in found}),
-            env=os.environ if env is None else env,
-        ):
-            continue
+        if reason == _BROAD_STAGING_REASON:
+            try:
+                if git.broad_staging_exempt(
+                    cmd,
+                    (cwd or Path.cwd()).resolve(),
+                    partial(_matches_any, patterns),
+                    len({match.start() for match in found}),
+                    env=os.environ if env is None else env,
+                ):
+                    continue
+            except OSError:
+                pass  # say, the working directory was deleted: not exempt
         return True, reason, found[0].group(0)
 
     for match in _INTERPRETER_PIPE_RE.finditer(cmd):

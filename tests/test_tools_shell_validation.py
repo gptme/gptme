@@ -4,6 +4,7 @@ Tests the allowlist/denylist logic, quote/heredoc parsing, pipe detection,
 and redirection detection in gptme/tools/shell_validation.py.
 """
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -476,6 +477,14 @@ class TestIsDenylisted:
         ):
             denied, _, matched = is_denylisted(cmd)
             assert not denied, (cmd, matched)
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows keeps a cwd from deletion")
+    def test_git_bulk_denied_in_a_deleted_directory(self, tmp_path, monkeypatch):
+        gone = tmp_path / "gone"
+        gone.mkdir()
+        monkeypatch.chdir(gone)
+        gone.rmdir()
+        assert is_denylisted("git add -A")[0]
 
     def test_git_commit_all(self):
         denied, _, _ = is_denylisted("git commit -a")
