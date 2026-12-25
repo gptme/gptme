@@ -110,7 +110,10 @@ export function TurnFileChangesRow({
                   {file.status.replace('_', ' ').replace('not kept', 'changed')} {file.path}
                 </span>
                 {file.changed_since && (
-                  <span className="text-muted-foreground"> (you changed it since)</span>
+                  <span className="text-muted-foreground">
+                    {' '}
+                    (changed again since; the differences go up to now)
+                  </span>
                 )}
                 {file.status === 'not_kept' && (
                   <span className="text-muted-foreground"> (too large, can't be taken back)</span>
@@ -135,7 +138,7 @@ export function TurnFileChangesRow({
         {skipped && (
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs" role="alert">
             <span className="break-all">
-              Left alone because you changed it since: {skipped.paths.join(', ')}
+              Left alone because it was changed again since: {skipped.paths.join(', ')}
             </span>
             <Button
               variant="destructive"

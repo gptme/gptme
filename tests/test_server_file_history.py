@@ -95,20 +95,42 @@ def test_put_back_keeps_what_was_changed_after_taking_back(client, conversation)
     assert statuses(client.get(url(conversation_id))) == ["changed", "created"]
 
 
-def test_nothing_is_restored_while_gptme_works(client, conversation, monkeypatch):
-    from types import SimpleNamespace
-
+@pytest.mark.parametrize(
+    "busy",
+    ["conversation_generating", "conversation_executing_tools", "command_is_active"],
+)
+def test_nothing_is_restored_while_gptme_works(client, conversation, monkeypatch, busy):
     from gptme.server.session_models import SessionManager
 
     conversation_id, turn, changed, _ = conversation
-    monkeypatch.setattr(
-        SessionManager,
-        "get_sessions_for_conversation",
-        lambda _: [SimpleNamespace(generating=True)],
-    )
+    monkeypatch.setattr(SessionManager, busy, lambda _: True)
     done = client.post(url(conversation_id, turn, "take-back"), json={})
     assert done.status_code == 409
     assert changed.read_text() == "after\n"
+
+
+def test_no_step_can_start_during_a_restore(client, conversation, monkeypatch):
+    import threading
+
+    from gptme.server.session_models import SessionManager
+
+    conversation_id, turn, *_ = conversation
+    lock = SessionManager.conversation_lock(conversation_id)
+    free: list[bool] = []
+    restore = file_history.take_back
+
+    def step_tries_the_lock():
+        free.append(lock.acquire(blocking=False))
+
+    def take_back(*args, **kwargs):
+        step = threading.Thread(target=step_tries_the_lock)
+        step.start()
+        step.join()
+        return restore(*args, **kwargs)
+
+    monkeypatch.setattr(file_history, "take_back", take_back)
+    client.post(url(conversation_id, turn, "take-back"), json={})
+    assert free == [False]
 
 
 def test_refuses_what_it_did_not_keep(client, conversation):

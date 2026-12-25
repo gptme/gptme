@@ -144,6 +144,47 @@ def test_prune_drops_old_turns_but_keeps_the_newest(tmp_path):
     assert sorted(p.name for p in history.iterdir()) == ["20260102T000000000000"]
 
 
+def test_what_a_take_back_replaced_goes_only_with_its_turn(
+    manager, tmp_path, monkeypatch
+):
+    files = [tmp_path / name for name in ("a.txt", "b.txt")]
+    for f in files:
+        f.write_text("before\n" * 100)
+        write(f, "after\n" * 100)
+    files[1].write_text("mine\n" * 100)
+    turn = current_turn(manager)
+    # A later turn, so that size alone could drop this one's directories.
+    later = tmp_path / "log" / file_history.HISTORY_DIR / "29990101T000000000000"
+    later.mkdir()
+    monkeypatch.setattr(file_history, "MAX_CONVERSATION_BYTES", 1000)
+
+    file_history.take_back(tmp_path / "log", turn)  # a.txt only: b.txt was changed
+    file_history.take_back(tmp_path / "log", turn, force=True)  # then b.txt
+    done = file_history.put_back(tmp_path / "log", turn)
+    assert len(done.changed) == 2
+    assert files[0].read_text() == "after\n" * 100
+    assert files[1].read_text() == "mine\n" * 100
+
+    file_history.prune(later.parent)
+    assert [p.name for p in later.parent.iterdir()] == [later.name]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@pytest.mark.timeout(20)
+def test_a_pipe_in_place_of_the_file_does_not_hang(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    f.unlink()
+    os.mkfifo(f)
+    turn = current_turn(manager)
+    found = file_history.changes(tmp_path / "log", turn)
+    assert found and found.changed_since == [f.resolve()]
+    assert file_history.take_back(tmp_path / "log", turn, force=True).failed == [
+        f.resolve()
+    ]
+
+
 def test_undo_names_the_files_without_a_terminal(
     manager, tmp_path, capsys, monkeypatch
 ):

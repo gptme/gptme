@@ -9,7 +9,6 @@ that this conversation has changed.
 import difflib
 import logging
 import re
-import threading
 from pathlib import Path
 from typing import Literal
 
@@ -31,8 +30,6 @@ file_history_api = flask.Blueprint("file_history_api", __name__)
 _TURN_ID = re.compile(r"\d{8}T\d{12}")
 _MAX_DIFF_BYTES = 200_000
 _MAX_DIFF_LINES = 400
-# One take-back or put-back at a time: both rewrite the same records.
-_lock = threading.Lock()
 
 
 class FileChange(BaseModel):
@@ -41,9 +38,12 @@ class FileChange(BaseModel):
     path: str = Field(..., description="Path, relative to the workspace if inside it")
     status: Literal["changed", "created", "not_kept", "taken_back"]
     changed_since: bool = Field(
-        False, description="Changed by somebody else since gptme's last write"
+        False, description="Changed again since this turn, by gptme or somebody else"
     )
-    diff: str | None = Field(None, description="Unified diff, if asked for")
+    diff: str | None = Field(
+        None,
+        description="Unified diff from before the turn to the file as it is now, if asked for",
+    )
 
 
 class TurnFileChanges(BaseModel):
@@ -82,10 +82,12 @@ def _diff(logdir: Path, turn: str, path: Path) -> str | None:
     """Diff from the kept version to the file as it is now; None if not text."""
     before = file_history.kept_bytes(logdir, turn, path)
     try:
-        if path.exists() and path.stat().st_size > _MAX_DIFF_BYTES:
-            return None
-        after = path.read_bytes() if path.exists() else b""
-        if len(before) > _MAX_DIFF_BYTES or b"\0" in before + after:
+        try:
+            with file_history.open_regular(path) as f:
+                after = f.read(_MAX_DIFF_BYTES + 1)
+        except FileNotFoundError:
+            after = b""
+        if max(len(before), len(after)) > _MAX_DIFF_BYTES or b"\0" in before + after:
             return None
         lines = difflib.unified_diff(
             before.decode().splitlines(),
@@ -196,13 +198,18 @@ def _restore(conversation_id: str, turn: str, put_back: bool):
         manager = _load(conversation_id)
         if manager is None:
             return flask.jsonify({"error": "Conversation not found"}), 404
-        sessions = SessionManager.get_sessions_for_conversation(conversation_id)
-        if any(s.generating for s in sessions):
-            return flask.jsonify(
-                {"error": "gptme is still working on this conversation"}
-            ), 409
         restore = file_history.put_back if put_back else file_history.take_back
-        with _lock:
+        # /step takes the same lock before it starts, so no tool can write a file
+        # while it is being restored. It also keeps two restores apart.
+        with SessionManager.conversation_lock(conversation_id):
+            if (
+                SessionManager.conversation_generating(conversation_id)
+                or SessionManager.conversation_executing_tools(conversation_id)
+                or SessionManager.command_is_active(conversation_id)
+            ):
+                return flask.jsonify(
+                    {"error": "gptme is still working on this conversation"}
+                ), 409
             if not (manager.logdir / file_history.HISTORY_DIR / turn).is_dir():
                 return flask.jsonify({"error": "Nothing kept for this turn"}), 404
             done = restore(manager.logdir, turn, force=body.get("force") is True)

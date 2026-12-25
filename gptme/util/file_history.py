@@ -16,11 +16,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
+import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 
 if TYPE_CHECKING:
     from ..logmanager import LogManager
@@ -33,10 +35,20 @@ MAX_CONVERSATION_BYTES = 200 * 1024 * 1024
 MAX_AGE_SECONDS = 14 * 24 * 3600
 
 
+def open_regular(path: Path) -> BinaryIO:
+    """Open a file for reading; OSError for a pipe or device, which could wait forever."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(f"Not a regular file: {path}")
+    return os.fdopen(fd, "rb")
+
+
 def _hash(path: Path) -> str | None:
     try:
         digest = hashlib.sha256()
-        with path.open("rb") as f:
+        with open_regular(path) as f:
             while chunk := f.read(1 << 20):
                 digest.update(chunk)
         return digest.hexdigest()
@@ -192,26 +204,42 @@ def after_write(path: Path) -> None:
         logger.warning(f"Could not record the change to {path}: {exc}")
 
 
+def _origin(name: str) -> str:
+    """The turn that a ``<turn>-back-<ns>`` directory belongs to."""
+    return name.split("-back-")[0]
+
+
 def prune(history: Path, now: float | None = None, keep: tuple[Path, ...] = ()) -> None:
     """Drop turns older than 14 days, then the oldest until under 200 MB.
 
-    Turns in ``keep`` are never dropped, and the newest not for its size.
+    A turn goes or stays together with its ``-back-`` directories: without them
+    it can't be put back. Turns in ``keep`` are never dropped, and the newest
+    not for its size.
     """
     now = time.time() if now is None else now
-    turns = sorted(p for p in history.iterdir() if p.is_dir())
+    turns: dict[str, list[Path]] = {}
+    for directory in sorted(p for p in history.iterdir() if p.is_dir()):
+        turns.setdefault(_origin(directory.name), []).append(directory)
+    kept = {_origin(p.name) for p in keep}
+
+    def drop(turn: str) -> None:
+        for directory in turns[turn]:
+            shutil.rmtree(directory, ignore_errors=True)
+
     sizes = {}
-    for turn in turns:
-        if turn not in keep and now - turn.stat().st_mtime > MAX_AGE_SECONDS:
-            shutil.rmtree(turn, ignore_errors=True)
+    for turn, directories in turns.items():
+        newest = max(d.stat().st_mtime for d in directories)
+        if turn not in kept and now - newest > MAX_AGE_SECONDS:
+            drop(turn)
             continue
-        sizes[turn] = sum(f.stat().st_size for f in turn.iterdir())
+        sizes[turn] = sum(f.stat().st_size for d in directories for f in d.iterdir())
     total = sum(sizes.values())
     for turn in sizes:  # oldest first; the newest turn always stays
         if total <= MAX_CONVERSATION_BYTES:
             break
-        if turn == turns[-1] or turn in keep:
+        if turn == max(turns) or turn in kept:
             continue
-        shutil.rmtree(turn, ignore_errors=True)
+        drop(turn)
         total -= sizes[turn]
 
 
@@ -308,8 +336,7 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
         # Saved per file: stopping halfway must not lose what was replaced.
         _save(back_dir, back)
         _save(turn_dir, manifest)
-    origin = turn_dir.with_name(turn.split("-back-")[0])
-    prune(turn_dir.parent, keep=(turn_dir, back_dir, origin))
+    prune(turn_dir.parent, keep=(turn_dir,))
     return done
 
 

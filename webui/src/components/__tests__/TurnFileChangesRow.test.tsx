@@ -39,7 +39,7 @@ test('takes back with one action and asks before overwriting', async () => {
   expect(screen.getByText('2 files changed')).toBeInTheDocument();
   expect(screen.getByText(/sed -i/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Take back' }));
-  await screen.findByText(/you changed it since: letter\.md/);
+  await screen.findByText(/it was changed again since: letter\.md/);
   expect(restoreFiles).toHaveBeenLastCalledWith('conv', changes.turn, 'take-back', false);
 
   fireEvent.click(screen.getByRole('button', { name: 'Overwrite' }));
