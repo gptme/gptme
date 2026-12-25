@@ -1,9 +1,4 @@
-"""Save what a server step had streamed when the user stopped it.
-
-The step's worker notices a stop only at its next token, and by then the user
-may have sent another message. So the interrupt request saves the text itself,
-in its place after the prompt.
-"""
+"""Save stopped text before a new prompt can overtake the generation worker."""
 
 import logging
 from contextvars import Context, copy_context

@@ -4744,7 +4744,21 @@ class GptmeApp(App):
         *,
         from_user: bool = False,
     ) -> None:
-        result = self._execute_command(msg, cmd, from_user=from_user)
+        self._generation_thread = threading.get_ident()
+        self._step_processes = start_tracking()
+        result = _CommandResult(handled=True)
+        try:
+            with self._step_lock:
+                self._in_step = True
+            if not self._interrupt_event.is_set() and not self._quitting:
+                result = self._execute_command(msg, cmd, from_user=from_user)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self._leave_step()
+            self._restore_terminal()
+        if self._interrupt_event.is_set():
+            self.manager.append(Message("system", INTERRUPT_CONTENT))
         # from (a copy of) the chat context, like the generation worker: the
         # callback, and widgets it mounts (e.g. the chat re-rendered after
         # /compact), run in the context it's sent from, and this thread's own

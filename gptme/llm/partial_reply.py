@@ -1,10 +1,6 @@
-"""Keep the text of a reply that the user stopped while it was streaming.
+"""Keep stopped reply text across interfaces, excluding unexecuted tool calls.
 
-Used by the CLI, the TUI and the server, so that a stopped reply looks the same
-in every conversation: the text shown so far, marked as cut off. Tool calls are
-left out, whether complete or not. None of them ran, and a call that stays in
-the log could be run later (``/replay``) or sent back to the provider without
-its result.
+Keeping those calls could execute them via /replay or send them without results.
 """
 
 from __future__ import annotations
@@ -38,11 +34,7 @@ _XML_CALL = re.compile(r"<(?:tool-use|function_calls)>")
 
 
 def _text_before_tool_calls(content: str, tool_format: ToolFormat) -> str:
-    """Return the part of a cut-off reply that comes before its first tool call.
-
-    Reasoning that was still open at the end is dropped too: left unclosed, it
-    would hide the text after it from the parsers.
-    """
+    """Cut before tool calls or unclosed reasoning that would hide later text."""
     thinking: int | None = None
     fence: str | None = None
     pos = 0
@@ -88,10 +80,7 @@ def _text_before_tool_calls(content: str, tool_format: ToolFormat) -> str:
 def partial_reply(
     content: str, tool_format: ToolFormat, metadata: MessageMetadata | None = None
 ) -> Message | None:
-    """Build the message to keep for a stopped reply, or None if no text is left.
-
-    Never raises: a failure here must not get in the way of the stop itself.
-    """
+    """Build a stopped reply, or None; never let a save error prevent stopping."""
     try:
         return _partial_reply(content, tool_format, metadata)
     except Exception:
@@ -103,8 +92,7 @@ def _partial_reply(
     content: str, tool_format: ToolFormat, metadata: MessageMetadata | None
 ) -> Message | None:
     text = _text_before_tool_calls(content, tool_format)
-    # The full parser decides what counts as a call. If it still finds one (an
-    # unusual nesting of code blocks), cut at the first code block instead.
+    # Fall back to the first block if unusual nesting hid a call from the scan.
     if any(ToolUse.iter_from_content(text, tool_format)):
         text = re.split(
             r"^(?:```|@|<tool-use|<function_calls)",
