@@ -618,11 +618,13 @@ export function SetupWizard() {
       }
       if (!canManageApiKeyInApp) {
         setApiKey('');
-        if (await checkProviderConfigured()) {
+        if (await checkProviderConfigured().catch(() => false)) {
           completeSetup();
           setStep('complete');
         } else {
-          setApiKeyError('The key is saved. Restart gptme-server to start using it.');
+          setApiKeyError(
+            'The key is saved, but the server does not report a provider yet. Restart gptme-server, then check again.'
+          );
         }
         return;
       }

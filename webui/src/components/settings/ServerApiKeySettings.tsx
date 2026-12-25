@@ -52,9 +52,18 @@ export function ServerApiKeySettings() {
   const configuredProviders = settings?.providers_configured ?? [];
   const providerSources = settings?.provider_sources ?? {};
 
+  // With a default in place, a new key must not change it unless the user picks a model.
+  const currentDefault = settings?.default_model ?? null;
+
   useEffect(() => {
     if (providerModels.length === 0) {
       setSelectedModel('');
+      return;
+    }
+    if (currentDefault) {
+      setSelectedModel((current) =>
+        providerModels.some((model) => model.id === current) ? current : ''
+      );
       return;
     }
     const preferredModel =
@@ -62,7 +71,7 @@ export function ServerApiKeySettings() {
     setSelectedModel((current) =>
       providerModels.some((model) => model.id === current) ? current : preferredModel.id
     );
-  }, [providerModels, recommendedModels]);
+  }, [currentDefault, providerModels, recommendedModels]);
 
   const handleSave = async () => {
     const trimmedApiKey = apiKey.trim();
@@ -212,11 +221,14 @@ export function ServerApiKeySettings() {
           {providerModels.length === 0 ? (
             <option value="">{modelsLoading ? 'Loading models…' : 'No models available'}</option>
           ) : (
-            providerModels.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.model}
-              </option>
-            ))
+            <>
+              {currentDefault && <option value="">Keep {currentDefault}</option>}
+              {providerModels.map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.model}
+                </option>
+              ))}
+            </>
           )}
         </select>
         <p className="text-xs text-muted-foreground">

@@ -5249,12 +5249,17 @@ def api_user_api_key():
 
     # The default model is captured at startup, and a server started without a key
     # has none: it would keep answering provider_configured=false until a restart.
-    default_model = trimmed_model
-    if default_model is None and get_default_model() is None:
-        recommended = RECOMMENDED_MODELS.get(cast(Provider, provider))
-        default_model = f"{provider}/{recommended}" if recommended else None
-    if default_model is not None:
-        applied = _apply_default_model(default_model) and applied
+    # Persist it as [models].default, which outranks [env].MODEL: otherwise an older
+    # default there would come back with the next start.
+    if trimmed_model is not None:
+        applied = not _persist_default_model(trimmed_model) and applied
+    elif get_default_model() is None:
+        configured = get_config().user.models.default
+        if configured and configured.startswith(f"{provider}/"):
+            applied = _apply_default_model(configured) and applied
+        elif recommended := RECOMMENDED_MODELS.get(cast(Provider, provider)):
+            model = f"{provider}/{recommended}"
+            applied = not _persist_default_model(model) and applied
 
     response: dict = {
         "status": "ok",

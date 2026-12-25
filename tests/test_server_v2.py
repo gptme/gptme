@@ -689,7 +689,9 @@ def test_v2_user_api_key_gives_a_keyless_server_its_provider(
     from gptme.server.app import create_app
     from gptme.server.session_models import SessionManager
 
-    monkeypatch.setattr(user_mod, "config_path", str(tmp_path / "config.toml"))
+    config_file = tmp_path / "config.toml"
+    config_file.write_text('[models]\ndefault = "anthropic/claude-sonnet-5-5"\n')
+    monkeypatch.setattr(user_mod, "config_path", str(config_file))
     monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
     monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setenv("MODEL", "")
@@ -711,6 +713,9 @@ def test_v2_user_api_key_gives_a_keyless_server_its_provider(
         _default_model_var.set(None)
         assert client.get("/api/v2").get_json()["provider_configured"] is True
         assert client.application.config["SERVER_DEFAULT_MODEL"].full == expected
+        # The next start must choose the same, whatever [models].default said before.
+        saved = tomlkit.loads(config_file.read_text()).unwrap()
+        assert saved["models"]["default"] == expected
     finally:
         _default_model_var.reset(token)
         SessionManager.set_server_default_model(before)
@@ -1153,6 +1158,8 @@ def test_v2_user_api_key_skip_validation_bypasses_live_check(
         )  # would fail if called
 
     monkeypatch.setattr("gptme.server.api_v2.validate_api_key_status", fake_validate)
+    monkeypatch.setattr("gptme.server.api_v2.rebuild_client", lambda provider: None)
+    monkeypatch.setattr("gptme.llm.init_llm", lambda provider: None)
 
     response = client.post(
         "/api/v2/user/api-key",
