@@ -272,7 +272,8 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
     """Fix unquoted glob patterns that would be interpreted as YAML aliases.
 
     Cursor .mdc files often have globs like `globs: *,**/*` which YAML
-    interprets as an alias reference (starting with *). This function
+    interprets as an alias reference (starting with *), or `globs: {*.py,*.sql}`
+    which YAML reads as a flow mapping (starting with {). This function
     quotes such values.
 
     Args:
@@ -286,8 +287,8 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
 
     for line in lines:
         # Match lines like "globs: *,**/*" or "globs: **/*.py"
-        # where the value starts with * but isn't already quoted
-        match = re.match(r"^(\s*globs:\s*)(\*[^\"']+)$", line)
+        # where the value starts with * or { but isn't already quoted
+        match = re.match(r"^(\s*globs:\s*)([*{][^\"']+)$", line)
         if match:
             prefix, value = match.groups()
             # Quote the value

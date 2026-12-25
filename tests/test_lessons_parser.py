@@ -1105,6 +1105,27 @@ def test_indented_unquoted_glob_after_blank_comment_keeps_metadata(tmp_path: Pat
     assert not lesson.malformed_frontmatter
 
 
+@pytest.mark.parametrize(
+    ("globs", "expected"),
+    [
+        ("{*.py,*.sql}", ["{*.py,*.sql}"]),
+        ("{src,tests}/**/*.py", ["{src,tests}/**/*.py"]),
+        ("'{*.py,*.sql}'", ["{*.py,*.sql}"]),
+        ('"{*.py,*.sql}"', ["{*.py,*.sql}"]),
+        ('["{*.py,*.sql}"]', ["{*.py,*.sql}"]),
+        ('["**/*.py", "**/*.ts"]', ["**/*.py", "**/*.ts"]),
+    ],
+)
+def test_unquoted_glob_starting_with_brace_loads(
+    tmp_path: Path, globs: str, expected: list[str]
+):
+    path = tmp_path / "lesson.mdc"
+    path.write_text(f"---\ndescription: Rule\nglobs: {globs}\n---\n# Rules\nBody\n")
+    lesson = parse_lesson(path)
+    assert lesson.metadata.globs == expected
+    assert not lesson.malformed_frontmatter
+
+
 @pytest.mark.parametrize("quote", ["'", '"'])
 def test_quoted_prose_after_heading_is_body(tmp_path: Path, quote: str):
     path = tmp_path / "lesson.md"
