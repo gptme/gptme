@@ -154,7 +154,11 @@ def test_workflow_serializes_runs_that_publish_to_one_tag() -> None:
     # A recovery dispatch for a tag must queue behind the run publishing it,
     # not overlap and overwrite its latest.json with a stale copy.
     assert "format('release-{0}', inputs.tag)" in group
-    assert group.index("inputs.tag") < group.index("github.run_id")
+    # A dispatch on `--ref v0.40.1` with no `tag` input publishes to the same
+    # release as `-f tag=v0.40.1`, so it must land in the same group.
+    assert "format('release-{0}', github.ref_name)" in group
+    assert group.index("inputs.tag") < group.index("github.ref_name")
+    assert group.index("github.ref_name") < group.index("github.run_id")
     assert workflow["concurrency"]["cancel-in-progress"] == (
         "${{ github.event_name == 'pull_request' }}"
     )
