@@ -21,7 +21,10 @@ describe('iconHtml', () => {
     expect(iconHtml(Brain)).toBe(drawn(Brain));
   });
 
-  it('is empty for an icon without an entry', () => {
+  it('is empty for an icon without an entry, and says so', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     expect(iconHtml(Rocket)).toBe('');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Rocket'));
+    warn.mockRestore();
   });
 });

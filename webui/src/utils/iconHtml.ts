@@ -68,5 +68,7 @@ const HTML = new Map(
 
 /** The icon as HTML, 14 px, or nothing for an icon that is not in the table. */
 export function iconHtml(Icon: LucideIcon): string {
-  return HTML.get(Icon) ?? '';
+  const html = HTML.get(Icon);
+  if (!html) console.warn(`iconHtml has no entry for ${Icon.displayName}, so it is not drawn`);
+  return html ?? '';
 }

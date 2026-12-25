@@ -78,10 +78,12 @@ export default tseslint.config(
       'no-restricted-imports': [
         'error',
         {
-          paths: ['react-dom/server', 'react-dom/server.browser'].map((name) => ({
-            name,
-            message: 'It adds 200 kB to the page. For an icon as HTML, use iconHtml.',
-          })),
+          patterns: [
+            {
+              group: ['react-dom/server*', 'react-dom/static*'],
+              message: 'It adds 200 kB to the page. For an icon as HTML, use iconHtml.',
+            },
+          ],
         },
       ],
     },
