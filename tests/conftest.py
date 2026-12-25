@@ -888,6 +888,14 @@ def cleanup_subagents_after(isolate_worktree_base):
 
 
 @pytest.fixture(autouse=True)
+def no_leaked_current_log():
+    """Start without a current conversation: file writes are recorded for it."""
+    from gptme.logmanager.manager import _current_log_var
+
+    _current_log_var.set(None)
+
+
+@pytest.fixture(autouse=True)
 def cleanup_confirm_hooks():
     """Clear leaked interactive confirmation hooks before and after each test.
 
