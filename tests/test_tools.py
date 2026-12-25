@@ -195,8 +195,8 @@ def test_function_only_tool_without_ipython_is_called_directly(caplog):
     assert {tool.name for tool in tools} == {"shell", "subagent"}
     assert "called as Python functions" not in caplog.text
 
-    # The call now reaches the tool; a call without code explains the format
-    # instead of claiming the tool is unavailable.
+    # The call reaches the tool: a call without its required `code` argument is
+    # rejected by name instead of being claimed unavailable or run.
     results = list(
         execute_msg(Message("assistant", '@subagent(call-sub): {"agent_id": "beta"}'))
     )
@@ -204,8 +204,7 @@ def test_function_only_tool_without_ipython_is_called_directly(caplog):
     assert len(results) == 1
     assert results[0].call_id == "call-sub"
     assert "not available for execution" not in results[0].content
-    assert "No function call given" in results[0].content
-    assert "subagent(" in results[0].content
+    assert "missing required argument(s) code" in results[0].content
     assert "--tools +subagent" not in results[0].content
 
 
