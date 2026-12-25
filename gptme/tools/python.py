@@ -469,9 +469,13 @@ def _cap_output(output: str, command_info: str | None = None) -> str:
     return f"{head}\n\n[... {omitted:,} bytes omitted ({total_bytes:,} total{saved_note}) ...]\n\n{tail}"
 
 
-def _snapshot_images(cwd: Path) -> dict[Path, float]:
-    """Return a {path: mtime} snapshot of image files directly in *cwd*."""
-    snapshot: dict[Path, float] = {}
+def _snapshot_images(cwd: Path) -> dict[Path, tuple[int, int]]:
+    """Return a {path: (mtime_ns, size)} snapshot of image files directly in *cwd*.
+
+    Size is part of the signature so an overwrite inside the same filesystem
+    timestamp tick as the previous write is still noticed.
+    """
+    snapshot: dict[Path, tuple[int, int]] = {}
     try:
         entries = list(cwd.iterdir())
     except OSError:
@@ -479,19 +483,20 @@ def _snapshot_images(cwd: Path) -> dict[Path, float]:
     for p in entries:
         if p.is_file() and p.suffix.lower() in _IMAGE_EXTS:
             try:
-                snapshot[p] = p.stat().st_mtime
+                st = p.stat()
+                snapshot[p] = (st.st_mtime_ns, st.st_size)
             except OSError:
                 pass
     return snapshot
 
 
 def _make_plot_artifacts(
-    before: dict[Path, float], after: dict[Path, float]
+    before: dict[Path, tuple[int, int]], after: dict[Path, tuple[int, int]]
 ) -> "list[ArtifactDescriptor]":
     """Return ArtifactDescriptors for image files created/modified since *before*."""
     descriptors: list[ArtifactDescriptor] = []
-    for path, mtime in after.items():
-        if path not in before or before[path] != mtime:
+    for path, signature in after.items():
+        if path not in before or before[path] != signature:
             descriptor: ArtifactDescriptor = {
                 "source_type": "attachment",
                 "path": str(path),
@@ -658,12 +663,19 @@ def _new_ipython():
         def finish_displayhook(self) -> None:
             pass
 
+    class Shell(InteractiveShell):
+        def init_virtualenv(self) -> None:
+            # IPython inserts $VIRTUAL_ENV's site-packages at sys.path[0], which
+            # shadows gptme's own dependencies (gptme/gptme#6702).
+            # _setup_venv_paths appends it after them instead.
+            pass
+
     _setup_venv_paths()
 
     # Disable colors in IPython to avoid ANSI escape codes in output
     # Note: We set IPython's colors mode directly rather than using NO_COLOR
     # globally, as that would affect other parts of the application (like Rich)
-    shell = InteractiveShell(displayhook_class=ResultDisplayHook)
+    shell = Shell(displayhook_class=ResultDisplayHook)
     shell.colors = "NoColor"
     shell.push(registered_functions)
     return shell
@@ -1156,6 +1168,12 @@ def execute_python(
         # early return - use DECLINED_CONTENT so chat loop detects declined execution
         yield Message("system", DECLINED_CONTENT)
         return
+
+    from ..util.sound import get_tool_sound_for_tool, play_tool_start
+
+    # Unmapped helpers keep the cell's default cue. Subagent helpers have a
+    # mapping, so play_tool_start can leave their cues to the subagent API.
+    play_tool_start(owner if owner and get_tool_sound_for_tool(owner) else "ipython")
 
     # Sandboxed execution path: docker or wasmtime backend.
     from ..sandbox import (

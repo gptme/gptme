@@ -19,8 +19,10 @@ Tests cover:
 - tool spec: registration, hooks, block_types, disabled_by_default
 """
 
+import os
 import shutil
 import subprocess
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from unittest.mock import MagicMock, patch
 
@@ -86,6 +88,11 @@ def _user(content: str) -> Message:
 
 def _system(content: str) -> Message:
     return _msg("system", content)
+
+
+def _stuck_nudge(content: str) -> Message:
+    """A stuck-loop nudge with the provenance stuck_detect_hook writes."""
+    return Message("user", content, metadata={"harness_nudge": True})
 
 
 def _mock_manager(messages: list[Message]) -> MagicMock:
@@ -580,6 +587,36 @@ class TestCompleteHookVerification:
         result = _run_verify_cmd("make test", tmp_path, argv=("make", "test"))
 
         assert result.returncode != 0
+
+    @pytest.mark.skipif(
+        os.name == "nt" or shutil.which("make") is None, reason="needs POSIX and make"
+    )
+    @pytest.mark.parametrize("flags", ["n", "i"])
+    def test_workspace_script_ignores_parent_makeflags(
+        self, monkeypatch, tmp_path, flags
+    ):
+        """A workspace verifier wrapping make must actually run and fail its tests."""
+        monkeypatch.setenv("MAKEFLAGS", flags)
+        (tmp_path / "Makefile").write_text("test:\n\t@exit 3\n")
+
+        result = _run_verify_cmd(
+            "verify-completion.sh", tmp_path, script_content="#!/bin/sh\nmake test\n"
+        )
+
+        assert result.returncode != 0
+
+    @pytest.mark.skipif(
+        os.name == "nt" or shutil.which("make") is None, reason="needs POSIX and make"
+    )
+    def test_explicit_command_keeps_parent_makeflags(self, monkeypatch, tmp_path):
+        """An operator's explicit command retains its chosen make environment."""
+        monkeypatch.setenv("MAKEFLAGS", "n")
+        (tmp_path / "Makefile").write_text("test:\n\t@exit 3\n")
+
+        result = _run_verify_cmd("make test", tmp_path)
+
+        assert result.returncode == 0
+        assert "exit 3" in result.stdout
 
     @pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
     def test_discovered_make_reports_top_level_under_parent_make(
@@ -1180,9 +1217,17 @@ class TestCompleteHookVerification:
         mock_proc.__enter__ = lambda s: mock_proc
         mock_proc.__exit__ = MagicMock(return_value=False)
 
-        with patch("gptme.tools.complete.subprocess.Popen", return_value=mock_proc):
+        # 12345 can be a real process on the machine that runs the tests.
+        with (
+            patch("gptme.tools.complete._is_windows", False),
+            patch("gptme.tools.complete.subprocess.Popen", return_value=mock_proc),
+            patch("gptme.tools.complete.os.getpgid", return_value=12345, create=True),
+            patch("gptme.tools.complete.os.killpg", create=True) as killpg,
+            patch("gptme.tools.complete.signal.SIGKILL", 9, create=True),
+        ):
             results = list(complete_hook(self._COMPLETE_MSG, workspace=tmp_path))
 
+        killpg.assert_called_once_with(12345, 9)
         assert len(results) == 1
         msg = results[0]
         assert isinstance(msg, Message)
@@ -1354,6 +1399,18 @@ class TestAutoReplyHook:
         assert "complete" in msg.content.lower()
         assert "tool" in msg.content.lower()
 
+    @patch("gptme.tools.complete._owned_subagents_awaiting_drain", return_value=True)
+    @patch("gptme.tools.complete.has_incomplete_todos", return_value=False)
+    def test_auto_reply_keeps_cut_off_hint_while_children_pending(
+        self, mock_todos, mock_pending
+    ):
+        manager = _mock_manager(
+            [_user("save it"), _assistant("```save /tmp/x.txt\nunfinished")]
+        )
+        (msg,) = list(auto_reply_hook(manager, interactive=False, prompt_queue=None))
+        assert isinstance(msg, Message)
+        assert "did not run" in msg.content
+
     @patch("gptme.tools.complete.has_incomplete_todos", return_value=False)
     def test_auto_reply_flags_fences_that_all_failed_to_parse(self, mock_todos):
         """A reply whose fences all dropped must not read as a plain 'done' (#4817)."""
@@ -1389,6 +1446,54 @@ class TestAutoReplyHook:
         (msg,) = list(auto_reply_hook(manager, interactive=False, prompt_queue=None))
         assert isinstance(msg, Message)
         assert "none of it parsed" not in msg.content
+        assert "cut off" not in msg.content
+
+    @pytest.mark.parametrize(
+        ("tool_format", "reply"),
+        [
+            (
+                "markdown",
+                "Rewriting the file.\n\n```save out.txt\nline 1\nline 2\nline 3 of a",
+            ),
+            (
+                "markdown",
+                (
+                    "Plan:\n```text\nstep 1\n```\n\nNow writing.\n\n"
+                    "```save out.txt\nline 1\nline 2\nline 3 of a"
+                ),
+            ),
+            ("markdown", "Writing:\n   ```save out.txt\nline 1\nline 2"),
+            (
+                "tool",
+                (
+                    "Rewriting the file.\n"
+                    '@save(call_1): {"path": "out.txt", "content": "line 1\\nline 2\\nline 3 of a'
+                ),
+            ),
+            (
+                "xml",
+                'Rewriting the file.\n<tool-use>\n<save args="out.txt">\nline 1\nline 2',
+            ),
+        ],
+    )
+    @patch("gptme.tools.complete.has_incomplete_todos", return_value=False)
+    def test_auto_reply_flags_a_tool_call_cut_off_mid_reply(
+        self, mock_todos, tool_format, reply
+    ):
+        """A reply cut off inside its tool call ran nothing; the nudge must say so."""
+        from gptme.tools.base import _tool_format_var
+
+        manager = _mock_manager([_user("rewrite it"), _assistant(reply)])
+        token = _tool_format_var.set(tool_format)
+        try:
+            (msg,) = list(
+                auto_reply_hook(manager, interactive=False, prompt_queue=None)
+            )
+        finally:
+            _tool_format_var.reset(token)
+        assert isinstance(msg, Message)
+        assert "did not run" in msg.content
+        assert "cut off" in msg.content
 
     @patch(
         "gptme.tools.complete.get_incomplete_todos_summary",
@@ -1719,9 +1824,9 @@ class TestStuckDetectHook:
         manager = _mock_manager(
             [
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
             ]
         )
@@ -1741,10 +1846,10 @@ class TestStuckDetectHook:
             [
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result after first repeat
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result after second repeat
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
                 _system("Output: hello"),  # tool result present when hook fires
             ]
@@ -1764,9 +1869,9 @@ class TestStuckDetectHook:
         manager = _mock_manager(
             [
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
-                _user(marker),
+                _stuck_nudge(marker),
                 _assistant(self._SAVE_A),
             ]
         )
@@ -1803,9 +1908,9 @@ class TestStuckDetectHook:
         # Both tool names must appear in the nudge (not just the alphabetically-first one)
         assert "save" in msg.content  # both _SAVE_A and _SAVE_B use the "save" tool
 
-    def test_stuck_detect_hook_registered(self):
-        """Stuck-detect hook is registered on the complete tool spec."""
-        assert "stuck_detect" in tool.hooks
+    def test_stuck_detect_hook_not_owned_by_complete(self):
+        """Stuck detection is a core hook (init_hooks), not a complete-tool hook."""
+        assert "stuck_detect" not in tool.hooks
 
 
 # ── TestClassifyStuckReason ────────────────────────────────────────────────
@@ -2410,3 +2515,86 @@ class TestSessionEndReviewRegressions:
             Message("system", MAX_STEPS_STOP_PREFIX, call_id=call_id),
         ]
         assert not list(session_end_metadata_hook(_session_end_manager(messages)))
+
+
+@pytest.mark.parametrize(
+    ("answer", "pending", "verify", "nudge"),
+    [
+        ("The result is 42.", False, "", False),
+        ("<think>working</think> Done.", False, "", False),
+        ("<think>\n```\nnotes\n```\n</think>\nDone.", False, "", False),
+        ("<think>working</think>", False, "", True),
+        ("<think>working", False, "", True),
+        ("", False, "", True),
+        ("Reading\n```save file.txt\npartial", False, "", True),
+        ("Done.", True, "", True),
+        ("Done.", False, "true", True),
+        ("Done.", False, "auto", False),
+        ("Done.", False, "workspace", True),
+    ],
+)
+def test_stop_on_answer(
+    answer: str,
+    pending: bool,
+    verify: str,
+    nudge: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _mock_manager([_user("Question"), _assistant(answer)])
+    manager.workspace = tmp_path
+    monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+    monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1" if verify == "auto" else "0")
+    if verify == "true":
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION", "true")
+    if verify == "workspace":
+        script = tmp_path / ".gptme" / "verify-completion.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+    with patch("gptme.tools.complete.has_incomplete_todos", return_value=pending):
+        replies = list(
+            auto_reply_hook(
+                manager, interactive=False, prompt_queue=[], stop_on_answer=True
+            )
+        )
+    assert bool(replies) is nudge
+    if nudge:
+        manager.append.assert_not_called()
+    else:
+        from gptme.tools.complete import session_end_metadata_hook
+
+        manager.append.assert_called_once()
+        receipt = manager.append.call_args.args[0]
+        assert receipt.ui_only and receipt.hide
+        manager.history_log.messages = [*manager.log.messages, receipt]
+        assert (
+            _extract_session_end(list(session_end_metadata_hook(manager)))["outcome"]
+            == "completed"
+        )
+        manager.history_log.messages.append(_user("follow up"))
+        assert not list(session_end_metadata_hook(manager))
+
+
+def test_stop_on_answer_keeps_inferred_verification(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+    monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    manager = _mock_manager(
+        [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            _assistant("Done."),
+        ]
+    )
+    manager.workspace = tmp_path
+    with patch("gptme.tools.complete.has_incomplete_todos", return_value=False):
+        assert list(
+            auto_reply_hook(
+                manager, interactive=False, prompt_queue=[], stop_on_answer=True
+            )
+        )

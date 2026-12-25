@@ -8,6 +8,17 @@ USER root
 WORKDIR /app
 RUN pip install --no-cache-dir -r /tmp/requirements-server.txt && rm /tmp/requirements-server.txt
 
+# Common CLI tools agents reach for by default: jq to parse API JSON (without it
+# agents fall back to `... | python3` pipelines, which can trip the shell tool's
+# pipe-to-interpreter check), procps (ps/uptime/free), iproute2 (ss/ip) and file.
+# Adds ~20 MB uncompressed / ~4 MB compressed, about half of it the magic DB for file.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    file \
+    iproute2 \
+    jq \
+    procps \
+    && rm -rf /var/lib/apt/lists/*
+
 # Switch back to non-root user
 USER appuser
 

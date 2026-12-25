@@ -1100,6 +1100,67 @@ def test_stale_tool_worker_does_not_start_continuation(v2_conv, monkeypatch):
     assert not session.generating
 
 
+def test_tool_worker_does_not_inherit_loaded_agent_files_set(v2_conv, monkeypatch):
+    """A tool approved from a pooled request thread must not share that thread's
+    agent-file dedup set (gptme/gptme#5982); the worker derives its own."""
+    import unittest.mock
+
+    from gptme.config import ChatConfig
+    from gptme.message import Message
+    from gptme.prompts import _loaded_agent_files_var
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.server.session_step import start_tool_execution
+    from gptme.tools.base import ToolSpec, ToolUse
+
+    conversation_id = v2_conv["conversation_id"]
+    session = SessionManager.get_session(v2_conv["session_id"])
+    assert session is not None
+    session.step_seq = 1
+    session.interrupted = False
+    session.generating = False
+    seen: list[set[str] | None] = []
+
+    def execute(code, args, kwargs):
+        seen.append(_loaded_agent_files_var.get())
+        return Message("system", "tool output")
+
+    monkeypatch.setattr(
+        "gptme.tools.get_tool",
+        lambda name: ToolSpec(name="test_tool", desc="test", execute=execute),
+    )
+    monkeypatch.setattr("gptme.hooks.trigger_hook", lambda hook_type, data: [])
+    monkeypatch.setattr(
+        "gptme.server.session_step.prepare_execution_environment", lambda **kw: None
+    )
+    monkeypatch.setattr(
+        "gptme.server.session_step._start_step_thread", unittest.mock.Mock()
+    )
+
+    tool_exec = ToolExecution(
+        tool_id="tool-fresh", tooluse=ToolUse("test_tool", [], None)
+    )
+    session.pending_tools[tool_exec.tool_id] = tool_exec
+
+    leftover = {"/conversation-a/AGENTS.md"}
+    token = _loaded_agent_files_var.set(leftover)
+    try:
+        thread = start_tool_execution(
+            conversation_id,
+            session,
+            tool_exec.tool_id,
+            None,
+            "openai/mock-model",
+            ChatConfig(),
+        )
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+    finally:
+        _loaded_agent_files_var.reset(token)
+
+    assert seen == [None]
+    assert leftover == {"/conversation-a/AGENTS.md"}
+
+
 def test_rerun_continuation_ignores_stale_executing_tool(v2_conv, monkeypatch):
     """A rerun must not lose its reply because a tool from the previous turn still runs.
 
@@ -1320,7 +1381,10 @@ def test_skip_does_not_strand_an_executing_sibling_worker(v2_conv, client, monke
         session._executing_tool_epochs.pop("running-sibling", None)
 
 
-def test_skip_advances_epoch_when_it_elects_the_reply(v2_conv, client, monkeypatch):
+@pytest.mark.parametrize("stop", [False, True])
+def test_skip_advances_epoch_when_it_elects_the_reply(
+    v2_conv, client, monkeypatch, stop: bool
+) -> None:
     """The skip that starts the turn's reply must revoke older workers.
 
     A worker can save its result and leave ``_executing_tool_epochs`` before it
@@ -1340,11 +1404,36 @@ def test_skip_advances_epoch_when_it_elects_the_reply(v2_conv, client, monkeypat
         tool_id="skip-me", tooluse=ToolUse("shell", [], "echo skipped"), step_seq=5
     )
 
-    dispatches: list[dict] = []
-    response = _skip_tool(client, v2_conv, "skip-me", monkeypatch, dispatches)
+    from gptme.hooks import HookType, register_hook, unregister_hook
 
+    observed = []
+
+    from gptme.tools.complete import SessionCompleteException
+
+    cursor = session.events_count
+
+    def observe(manager):
+        observed.append(manager.log.messages[-1].content)
+        if stop:
+            raise SessionCompleteException("done")
+        yield from ()
+
+    register_hook("observe_final_skip", HookType.STEP_POST, observe)
+    dispatches: list[dict] = []
+    try:
+        response = _skip_tool(client, v2_conv, "skip-me", monkeypatch, dispatches)
+    finally:
+        unregister_hook("observe_final_skip", HookType.STEP_POST)
+    assert len(observed) == 1 and "User chose not to execute" in observed[0]
     assert response.status_code == 200
     assert session.step_seq == 6, "electing the reply is a generation boundary"
+    if stop:
+        assert not dispatches and not session.generating
+        assert response.get_json()["continuation_started"] is False
+        assert [e["type"] for e in session.get_events_since(cursor)].count(
+            "step_complete"
+        ) == 1
+        return
     assert len(dispatches) == 1
     assert dispatches[0]["step_seq"] == 6
     assert dispatches[0]["reserved"] is True
@@ -1427,9 +1516,10 @@ def test_skip_reports_deferred_reply_and_remaining_approvals(
     assert [tool["tool_id"] for tool in body["pending_tools"]] == ["keeper"]
 
 
+@pytest.mark.parametrize("stop", [False, True])
 def test_approving_a_sibling_after_a_skip_yields_one_reply(
-    v2_conv, client, monkeypatch
-):
+    v2_conv, client, monkeypatch, stop: bool
+) -> None:
     """The batch produces exactly one reply, and it includes the sibling result.
 
     End-to-end: skip one call, then approve the other. The approval worker is
@@ -1457,10 +1547,46 @@ def test_approving_a_sibling_after_a_skip_yields_one_reply(
     )
     session.pending_tools["keeper"] = keeper
 
+    import gptme.server.session_step as step_mod
+    from gptme.hooks import HookType
+    from gptme.tools.complete import SessionCompleteException
+
+    observed = []
+    turns = []
+    cursor = session.events_count
+
+    def observe(hook_type, **kwargs):
+        if hook_type == HookType.TURN_POST:
+            from concurrent.futures import ThreadPoolExecutor
+
+            def can_interrupt() -> bool:
+                lock = SessionManager.conversation_lock(v2_conv["conversation_id"])
+                if not lock.acquire(timeout=1):
+                    return False
+                lock.release()
+                return True
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                if pool.submit(can_interrupt).result():
+                    turns.append(kwargs["notification_branch"])
+        if hook_type == HookType.STEP_POST:
+            observed.append([m.content for m in kwargs["manager"].log])
+            if stop:
+                raise SessionCompleteException("done")
+        return []
+
+    monkeypatch.setattr(step_mod, "get_hooks", lambda kind: [observe])
+    monkeypatch.setattr(step_mod, "trigger_hook", observe)
+
+    def compact(manager, *args, **kwargs):
+        manager.append(Message("user", "checkpoint request"))
+
+    monkeypatch.setattr(step_mod, "_compact_after_tool_results", compact)
     skip_dispatches: list[dict] = []
     response = _skip_tool(client, v2_conv, "skip-me", monkeypatch, skip_dispatches)
     assert response.status_code == 200
     assert skip_dispatches == []
+    assert not observed
 
     def execute(code, args, kwargs):
         return Message("system", "kept tool output")
@@ -1473,8 +1599,6 @@ def test_approving_a_sibling_after_a_skip_yields_one_reply(
     monkeypatch.setattr(
         "gptme.server.session_step.prepare_execution_environment", lambda **kw: None
     )
-    import gptme.server.session_step as step_mod
-
     continuation = unittest.mock.Mock(return_value=True)
     monkeypatch.setattr(step_mod, "_start_step_thread", continuation)
 
@@ -1489,6 +1613,18 @@ def test_approving_a_sibling_after_a_skip_yields_one_reply(
     thread.join(timeout=5)
     assert not thread.is_alive()
 
+    assert len(observed) == 1
+    assert any("User chose not to execute" in content for content in observed[0])
+    assert "kept tool output" in observed[0][-1]
+    assert "checkpoint request" not in observed[0]
+    if stop:
+        continuation.assert_not_called()
+        assert turns == ["main"]
+        assert not session.generating and session.generating_since is None
+        assert [e["type"] for e in session.get_events_since(cursor)].count(
+            "step_complete"
+        ) == 1
+        return
     assert continuation.call_count == 1, "exactly one reply for the whole batch"
     assert continuation.call_args.kwargs["step_seq"] == 6
     assert session.pending_tools == {}
@@ -1541,6 +1677,7 @@ def test_deferred_skip_snapshots_approvals_before_worker_can_claim(
     assert [t["tool_id"] for t in response.json["pending_tools"]] == ["keeper"]
 
 
+@pytest.mark.usefixtures("manual_approval")
 @pytest.mark.parametrize("skip_while_running", [False, True])
 def test_manual_rerun_after_interrupt_continues_once(
     v2_conv, client, monkeypatch, skip_while_running
@@ -1641,6 +1778,8 @@ def test_manual_rerun_after_interrupt_continues_once(
     assert not session.pending_tools
 
 
+@pytest.mark.usefixtures("manual_approval")
+@pytest.mark.slow
 def test_a2a_turn_leaving_approvals_does_not_block_webui_step(
     v2_conv, client, monkeypatch
 ):

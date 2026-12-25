@@ -96,7 +96,7 @@ def read_skill_events(logdir: Path) -> list[SkillEvent]:
     if not path.exists():
         return []
     events = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         event = SkillEvent(**json.loads(line))

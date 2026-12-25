@@ -91,11 +91,12 @@ def _run_script_hook(
     model: str | None = None,
     extra_env: dict[str, str] | None = None,
     disconnect_stdin: bool = False,
+    conversation_workspace: Path | None = None,
 ) -> None:
     env = {
         **os.environ,
         "GPTME_HOOK_EVENT": hook.event,
-        "GPTME_WORKSPACE": str(workspace),
+        "GPTME_WORKSPACE": str(conversation_workspace or workspace),
     }
     # Session events carry a logdir/model; observation events such as
     # turn.blocked have neither, so only export them when known and never
@@ -236,6 +237,8 @@ def _register_script_hook(
     hook: ScriptHookConfig,
     workspace: Path,
     order: int,
+    *,
+    project: bool,
 ) -> None:
     hook_type = _SCRIPT_HOOK_EVENTS[hook.event]
     hook_name = f"script.{order:06d}.{hook.event}"
@@ -301,11 +304,19 @@ def _register_script_hook(
         return
 
     def _on_session_end(manager: LogManager) -> Generator:
+        # Keep cwd fixed for user and project hooks alike: changing it can
+        # select a different executable (./save.sh) or script (python save.py).
+        # User hooks receive the ended conversation's workspace separately and
+        # can explicitly choose to operate there, without redirecting commands.
+        conversation_workspace = None
+        if not project and manager.workspace.is_dir():
+            conversation_workspace = manager.workspace
         _run_script_hook(
             hook,
             workspace,
             logdir=manager.logdir,
             model=_current_model(manager.logdir),
+            conversation_workspace=conversation_workspace,
         )
         yield
 
@@ -317,8 +328,14 @@ def _register_script_hook(
     )
 
 
-def register_script_hooks(hooks: list[ScriptHookConfig], workspace: Path) -> None:
+def register_script_hooks(
+    user_hooks: list[ScriptHookConfig],
+    workspace: Path,
+    project_hooks: list[ScriptHookConfig] | None = None,
+) -> None:
     """Register configured script hooks against the core hook registry."""
-    for index, hook in enumerate(hooks):
+    hooks = [(hook, False) for hook in user_hooks]
+    hooks += [(hook, True) for hook in project_hooks or []]
+    for index, (hook, project) in enumerate(hooks):
         # Hook names sort descending, so reverse the index to preserve config order.
-        _register_script_hook(hook, workspace, len(hooks) - index)
+        _register_script_hook(hook, workspace, len(hooks) - index, project=project)

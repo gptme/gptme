@@ -5,7 +5,7 @@ import MainLayout from '@/components/MainLayout';
 const Agents: FC = () => {
   return (
     <div className="flex h-dvh flex-col">
-      <MenuBar />
+      <MenuBar showSidebarToggle />
       <MainLayout />
     </div>
   );

@@ -1,4 +1,4 @@
-import { buildStepRoles } from '../stepGrouping';
+import { buildStepRoles, groupMemberIndices } from '../stepGrouping';
 import type { Message } from '@/types/conversation';
 
 function msg(role: Message['role'], content = ''): Message {
@@ -43,6 +43,24 @@ describe('buildStepRoles', () => {
           snippet: '{"query":"hello"}',
         },
       ]);
+    }
+  });
+
+  it('summarizes a bare plugin tool name matched by a following tool-result call_id', () => {
+    const content = '@feedback-extra(call_plugin_1): {"rating":5}';
+    const roles = buildStepRoles(
+      [
+        msg('user', 'go'),
+        msg('assistant', content),
+        { role: 'system', content: 'recorded', call_id: 'call_plugin_1' },
+        msg('assistant', 'done'),
+      ],
+      neverHidden
+    );
+    const start = roles.get(1);
+    expect(start?.type).toBe('group-start');
+    if (start?.type === 'group-start') {
+      expect(start.steps?.map((step) => step.tool)).toEqual(['feedback-extra']);
     }
   });
 
@@ -530,5 +548,41 @@ describe('buildStepRoles', () => {
         expect(start.isToolOutput).toBeUndefined();
       }
     });
+  });
+});
+
+describe('groupMemberIndices', () => {
+  it('maps each group to its hidden absolute message indices, excluding the response', () => {
+    const roles = buildStepRoles(
+      [
+        msg('user', 'go'),
+        msg('assistant', '```shell\nls\n```'),
+        msg('system', 'Ran command: `ls`\n```stdout\na\n```'),
+        msg('assistant', '```save a.py\nx\n```'),
+        msg('system', 'Saved to a.py'),
+        msg('assistant', 'done'),
+      ],
+      () => false,
+      10
+    );
+    expect(groupMemberIndices(roles)).toEqual({ 11: [11, 12, 13, 14] });
+    expect(roles.get(11)).toMatchObject({ responseIndex: 15 });
+  });
+
+  it('accepts the plain-record form stored in the step-roles observable', () => {
+    const roles = buildStepRoles(
+      [msg('user', 'go'), msg('assistant', 'a'), msg('system', 'Saved x'), msg('assistant', 'b')],
+      () => false
+    );
+    const record = Object.fromEntries(roles);
+    expect(groupMemberIndices(record)).toEqual(groupMemberIndices(roles));
+  });
+
+  it('accepts iterators as declared by its iterable input type', () => {
+    const roles = buildStepRoles(
+      [msg('user', 'go'), msg('assistant', 'a'), msg('system', 'Saved x'), msg('assistant', 'b')],
+      () => false
+    );
+    expect(groupMemberIndices(roles.entries())).toEqual({ 1: [1, 2] });
   });
 });

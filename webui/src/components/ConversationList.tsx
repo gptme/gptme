@@ -3,6 +3,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { useApi } from '@/contexts/ApiContext';
+import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
+import { isDefaultLocalServerUrl } from '@/utils/localServer';
 import { useConnectionStatus } from '@/hooks/useConnectionStatus';
 import { groupByDate, getRelativeTimeString } from '@/utils/time';
 import { demoConversations } from '@/democonversations';
@@ -66,6 +68,10 @@ function writeSortPreference(value: SortBy): void {
 
 const SHOW_EXTERNAL_KEY = 'gptme:show-external-sessions';
 
+// The end-of-list message only helps when the list was long enough to paginate
+// (first page is 50). Short lists and filtered views are trivially "all there is".
+const END_MESSAGE_MIN_CONVERSATIONS = 50;
+
 function readShowExternal(): boolean {
   try {
     return localStorage.getItem(SHOW_EXTERNAL_KEY) === 'true';
@@ -123,9 +129,10 @@ export const ConversationList: FC<Props> = ({
   onSearchOpenChange,
   searchInputRef,
 }) => {
-  const { api, getClient, isConnected$ } = useApi();
+  const { api, getClient, isConnected$, connectionConfig } = useApi();
   const isConnected = use$(isConnected$);
   const connectionStatus = useConnectionStatus();
+  const { hideLocalConnectionHelp } = useEmbeddedContext();
   const queryClient = useQueryClient();
 
   const { toggleStar } = useConversationMetadata();
@@ -334,8 +341,10 @@ export const ConversationList: FC<Props> = ({
         // secondary.
         const isPrimary = owner === api;
         // The global conversation store is keyed by bare ID, so only write the
-        // optimistic title when the loaded entry actually belongs to this row.
-        if (isPrimary && storeEntryOwnedByRow({ id: convId, serverId })) {
+        // optimistic title when the loaded entry actually belongs to this row —
+        // whichever server that is. A secondary chat's loaded name outranks the
+        // refreshed list, so skipping this write leaves the row on the old name.
+        if (storeEntryOwnedByRow({ id: convId, serverId })) {
           const conv = conversations$.get(convId);
           if (conv?.data) {
             conv.data.name.set(trimmed);
@@ -560,7 +569,7 @@ export const ConversationList: FC<Props> = ({
     <div
       ref={scrollContainerRef}
       data-testid="conversation-list"
-      className="h-full space-y-2 overflow-y-auto overflow-x-hidden"
+      className="h-full space-y-1 overflow-y-auto overflow-x-hidden"
     >
       {(searchVisible || (!isLoading && !isError && conversations.length > 0)) && (
         <div className="sticky top-0 z-20 bg-background/95 px-2 pb-1 pt-2 backdrop-blur supports-[backdrop-filter]:bg-background/60">
@@ -690,6 +699,7 @@ export const ConversationList: FC<Props> = ({
       {!isLoading &&
         !isError &&
         connectionStatus === 'disconnected' &&
+        !(hideLocalConnectionHelp && isDefaultLocalServerUrl(connectionConfig.baseUrl)) &&
         conversations.length === 0 && (
           <div className="px-2 py-2 text-sm text-muted-foreground">
             Not connected to API. Pick a server from the selector in the top bar to load
@@ -723,7 +733,7 @@ export const ConversationList: FC<Props> = ({
             >
               {group}
             </div>
-            <div className="space-y-2 px-2">
+            <div className="space-y-1 px-2">
               {items.map((conv) => {
                 const ext = conv._externalSession;
                 if (ext) {
@@ -779,7 +789,7 @@ export const ConversationList: FC<Props> = ({
           </div>
         ))}
       {!isLoading && !isError && sortBy !== 'recent' && (
-        <div className="space-y-2 px-2">
+        <div className="space-y-1 px-2">
           {sortedRealConversations.map((conv) => (
             <ConversationItem
               key={conv.serverId ? `${conv.serverId}:${conv.id}` : conv.id}
@@ -841,11 +851,14 @@ export const ConversationList: FC<Props> = ({
       {useInfiniteScroll && <div ref={loadMoreSentinelRef} style={{ height: '1px' }} />}
 
       {/* End message */}
-      {!hasFilter && !hasNextPage && realConversations.length > 0 && (
-        <div className="py-4 text-center text-sm text-muted-foreground">
-          You've reached the end of your conversations.
-        </div>
-      )}
+      {!hasFilter &&
+        !showStarredOnly &&
+        !hasNextPage &&
+        realConversations.length > END_MESSAGE_MIN_CONVERSATIONS && (
+          <div className="py-4 text-center text-sm text-muted-foreground">
+            You've reached the end of your conversations.
+          </div>
+        )}
 
       {/* Demo conversations pinned at bottom */}
       {!isLoading && !isError && filteredDemos.length > 0 && (
@@ -854,7 +867,7 @@ export const ConversationList: FC<Props> = ({
             <BookOpen className="h-3 w-3" />
             Getting Started
           </div>
-          <div className="space-y-2 px-2">
+          <div className="space-y-1 px-2">
             {filteredDemos.map((conv) => (
               <ConversationItem
                 key={conv.id}

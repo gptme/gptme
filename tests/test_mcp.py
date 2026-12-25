@@ -1,6 +1,6 @@
 import os
 import shutil
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 
 import pytest
@@ -1080,6 +1080,329 @@ def test_diagnose_http_auth_failure_does_not_read_body(
 
 
 @pytest.mark.parametrize(
+    ("status", "location"),
+    [(302, "/mcp/"), (307, "https://other.example/mcp")],
+)
+def test_streamable_http_redirect_keeps_origin_and_method(
+    status: int, location: str
+) -> None:
+    import asyncio
+
+    import httpx
+
+    from gptme.mcp.client import _check_streamable_http_redirect
+
+    request = httpx.Request("POST", "https://mcp.example/mcp")
+    response = httpx.Response(status, headers={"Location": location}, request=request)
+    with pytest.raises(httpx.HTTPStatusError, match="redirect changes"):
+        asyncio.run(_check_streamable_http_redirect(response))
+
+
+@pytest.mark.parametrize("status", [401, 500])
+@pytest.mark.parametrize(
+    "redirect", [False, True], ids=["direct", "same-origin-redirect"]
+)
+@pytest.mark.timeout(5)
+def test_streamable_http_tool_status_error_is_not_retried(
+    no_http_proxy: None, status: int, redirect: bool
+) -> None:
+    import http.server
+    import json
+    import threading
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient, MCPUnknownOutcomeError
+    from gptme.tools.mcp_adapter import _call_mcp_tool_with_retry
+
+    tool_calls: list[str] = []
+    results: dict[str, object] = {
+        "initialize": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "test", "version": "1.0"},
+        },
+        "tools/list": {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]},
+    }
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if redirect and self.path == "/mcp":
+                self.send_response(307)
+                self.send_header("Location", "/mcp/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            method = request["method"]
+            body = b""
+            response_status = 202
+            result = results.get(method)
+            if method == "tools/call":
+                value = request["params"]["arguments"]["text"]
+                tool_calls.append(value)
+                if value == "fail":
+                    response_status = status
+                else:
+                    result = {"content": [{"type": "text", "text": value}]}
+            if "id" in request and response_status == 202:
+                response_status = 200
+                body = json.dumps(
+                    {"jsonrpc": "2.0", "id": request["id"], "result": result}
+                ).encode()
+            self.send_response(response_status)
+            if body:
+                self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        server = MCPServerConfig(
+            name="test",
+            url=f"http://127.0.0.1:{httpd.server_port}/mcp",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        config = Config(user=UserConfig(mcp=MCPConfig(enabled=True, servers=[server])))
+        client = MCPClient(config=config)
+        clients = {"test": client}
+        try:
+            client.connect("test")
+            assert client.call_tool("echo", {"text": "working"}) == "working"
+            with pytest.raises(
+                MCPUnknownOutcomeError, match=rf"HTTP {status}\b"
+            ) as err:
+                _call_mcp_tool_with_retry(
+                    "test", "echo", {"text": "fail"}, config, clients=clients
+                )
+            assert "result is unknown" in str(err.value)
+            assert "was not retried" in str(err.value)
+            assert "127.0.0.1" not in str(err.value)
+            assert tool_calls == ["working", "fail"]
+            assert clients["test"] is client
+
+            assert (
+                _call_mcp_tool_with_retry(
+                    "test", "echo", {"text": "next"}, config, clients=clients
+                )
+                == "next"
+            )
+            assert tool_calls == ["working", "fail", "next"]
+            assert clients["test"] is not client
+        finally:
+            for connected in clients.values():
+                connected.close()
+            httpd.shutdown()
+            thread.join(timeout=2)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("redirect", ["direct", "same-origin", "cross-origin"])
+@pytest.mark.parametrize("failure", ["none", "http-500", "stalled-call"])
+@pytest.mark.timeout(30)
+def test_streamable_http_session_is_deleted_once_after_any_close(
+    no_http_proxy: None, failure: str, redirect: str
+) -> None:
+    """The session DELETE is sent on a clean close and after a transport failure.
+
+    The SDK sends it from inside its own teardown, which a failed transport
+    cancels first, so the server kept the session until it timed out. The
+    DELETE follows a same-origin redirect like the connection does, and never
+    takes the credentials to another origin.
+
+    The other origin is a second IPv4 loopback server on another port, so the
+    cross-origin case does not depend on how ``localhost`` resolves: a request
+    that reached it would be recorded, not lost to a failed connection.
+    """
+    import http.server
+    import json
+    import threading
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+
+    deletes: list[dict[str, str | None]] = []
+    redirected_deletes: list[dict[str, str | None]] = []
+    target_requests: list[tuple[str, str]] = []
+    in_tool_call = threading.Event()
+    release = threading.Event()
+
+    class TargetHandler(http.server.BaseHTTPRequestHandler):
+        """The other origin: records anything that reaches it."""
+
+        def _record(self) -> None:
+            target_requests.append((self.command, self.path))
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = do_DELETE = _record
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _delete_record(self) -> dict[str, str | None]:
+            return {
+                "path": self.path,
+                "session": self.headers.get("Mcp-Session-Id"),
+                "version": self.headers.get("Mcp-Protocol-Version"),
+                "auth": self.headers.get("Authorization"),
+                "cookie": self.headers.get("Cookie"),
+            }
+
+        def _reply(self, status: int, body: bytes = b"", **headers: str) -> None:
+            self.send_response(status)
+            for key, value in headers.items():
+                self.send_header(key.replace("_", "-"), value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _redirected(self) -> bool:
+            # A server that only answers at /mcp/ and redirects /mcp there.
+            if redirect != "direct" and self.path == "/mcp":
+                self._reply(307, Location="/mcp/")
+                return True
+            return False
+
+        def do_POST(self) -> None:
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self._redirected():
+                return
+            method = request["method"]
+            if "id" not in request:
+                return self._reply(202)
+            if method == "tools/call":
+                rotate = request["params"]["arguments"].get("text") == "rotate"
+                if not rotate and failure == "http-500":
+                    return self._reply(500)
+                if not rotate and failure == "stalled-call":
+                    in_tool_call.set()
+                    release.wait(10)
+                    return
+                result: dict = {"content": [{"type": "text", "text": "ok"}]}
+            elif method == "initialize":
+                result = {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "test", "version": "1.0"},
+                }
+            else:
+                result = {
+                    "tools": [{"name": "echo", "inputSchema": {"type": "object"}}]
+                }
+            body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result})
+            self._reply(
+                200,
+                body.encode(),
+                Content_Type="application/json",
+                Mcp_Session_Id="session-1",
+                # Cleanup must use the replacement, not a handshake snapshot.
+                **(
+                    {"Set_Cookie": "route=r1; Path=/"}
+                    if method == "initialize"
+                    else {"Set_Cookie": "route=r2; Path=/"}
+                    if method == "tools/call"
+                    else {}
+                ),
+            )
+
+        def do_GET(self) -> None:
+            self._reply(405)
+
+        def do_DELETE(self) -> None:
+            if redirect == "cross-origin" and self.path == "/mcp/":
+                # Another port on the same address: a different origin.
+                redirected_deletes.append(self._delete_record())
+                away = f"http://127.0.0.1:{target.server_port}/away"
+                return self._reply(307, Location=away)
+            if self._redirected():
+                return
+            deletes.append(self._delete_record())
+            self._reply(204)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with (
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler) as target,
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd,
+    ):
+        target_thread = threading.Thread(target=target.serve_forever, daemon=True)
+        target_thread.start()
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        server = MCPServerConfig(
+            name="test",
+            url=f"http://127.0.0.1:{httpd.server_port}/mcp",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        config = Config(user=UserConfig(mcp=MCPConfig(enabled=True, servers=[server])))
+        client = MCPClient(config=config)
+        client.connect("test")
+        call = threading.Thread(
+            target=lambda: _ignore_errors(client.call_tool, "echo", {}), daemon=True
+        )
+        try:
+            # Rotate after initialize, before the clean close or failing call.
+            assert client.call_tool("echo", {"text": "rotate"}) == "ok"
+            call.start()
+            if failure == "stalled-call":
+                assert in_tool_call.wait(5)
+            else:
+                call.join(10)
+            client.close()
+            call.join(10)
+            # A second close must not send another DELETE.
+            client.close()
+        finally:
+            release.set()
+            httpd.shutdown()
+            thread.join(timeout=2)
+            target.shutdown()
+            target_thread.join(timeout=2)
+
+    assert target_requests == []
+    if redirect == "cross-origin":
+        # The DELETE was sent, with the session, and stopped at the redirect.
+        assert deletes == []
+        assert redirected_deletes == [
+            {
+                "path": "/mcp/",
+                "session": "session-1",
+                "version": "2025-03-26",
+                "auth": "Bearer test-token",
+                "cookie": "route=r2",
+            }
+        ]
+        return
+    assert redirected_deletes == []
+    assert deletes == [
+        {
+            "path": "/mcp/" if redirect == "same-origin" else "/mcp",
+            "session": "session-1",
+            "version": "2025-03-26",
+            "auth": "Bearer test-token",
+            "cookie": "route=r2",
+        }
+    ]
+
+
+def _ignore_errors(func: Callable[..., object], *args: object) -> None:
+    try:
+        func(*args)
+    except Exception:
+        pass
+
+
+@pytest.mark.parametrize(
     ("token", "expected_status"), [("working", 500), ("expired", 403)]
 )
 def test_mcp_http_auth_diagnostic_preserves_configured_headers(
@@ -1198,3 +1521,71 @@ def test_mcp_call_tool_single_text_block_is_unchanged():
         assert client.call_tool("echo", {}) == text
     finally:
         client.close()
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize("provider_replaced", [False, True])
+def test_session_delete_never_starts_an_oauth_flow(
+    no_http_proxy: None, tmp_path: Path, provider_replaced: bool
+) -> None:
+    """An expired token at close gets one DELETE, not a refresh or consent page."""
+    import asyncio
+    import http.server
+    import threading
+
+    import httpx
+    from mcp.shared.auth import OAuthToken
+
+    from gptme.config import Config
+    from gptme.mcp.client import MCPClient
+    from gptme.mcp.oauth import build_oauth_provider, close_oauth_provider
+
+    requests: list[tuple[str, str | None]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _reject(self) -> None:
+            requests.append((self.command, self.headers.get("Authorization")))
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = do_DELETE = _reject
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{httpd.server_port}/mcp"
+        handler = build_oauth_provider(
+            "test", url, config_dir=tmp_path, can_prompt=True
+        )
+        assert handler is not None
+        handler.provider.context.current_tokens = OAuthToken(access_token="stale")
+        client = MCPClient(config=Config())
+        client._oauth_provider = handler
+        client._http_session = (
+            url,
+            {},
+            handler.provider,
+            lambda: "session-1",
+            httpx.Cookies(),
+        )
+        other = None
+        if provider_replaced:
+            other = build_oauth_provider(
+                "other", url, config_dir=tmp_path, can_prompt=True
+            )
+            assert other is not None
+            other.provider.context.current_tokens = OAuthToken(access_token="other")
+            client._oauth_provider = other
+        try:
+            asyncio.run(client._terminate_http_session())
+        finally:
+            close_oauth_provider(other)
+            close_oauth_provider(handler)
+            httpd.shutdown()
+            thread.join(timeout=2)
+
+    assert requests == [("DELETE", "Bearer stale")]

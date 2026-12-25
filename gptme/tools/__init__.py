@@ -37,7 +37,7 @@ from .base import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Collection, Generator
     from types import ModuleType
 
     from ..logmanager import Log
@@ -331,32 +331,56 @@ def _restore_hook_registry(snapshot: dict) -> None:
         )
 
 
-def _copy_command_registry() -> tuple[dict, dict, dict]:
+def _copy_command_registry() -> tuple[dict, dict, dict, dict]:
     """Return copies of the command registries."""
     from ..commands.base import (
         _command_completers,
         _command_owners,
+        _command_plugin_owners,
         _command_registry,
     )
 
-    return dict(_command_registry), dict(_command_completers), dict(_command_owners)
+    return (
+        dict(_command_registry),
+        dict(_command_completers),
+        dict(_command_owners),
+        dict(_command_plugin_owners),
+    )
 
 
-def _restore_command_registry(snapshot: tuple[dict, dict, dict]) -> None:
+def _restore_command_registry(snapshot: tuple[dict, dict, dict, dict]) -> None:
     """Replace command registries with a previous snapshot."""
     from ..commands.base import (
         _command_completers,
         _command_owners,
+        _command_plugin_owners,
         _command_registry,
     )
 
-    registry, completers, owners = snapshot
+    registry, completers, owners, plugin_owners = snapshot
+    _command_plugin_owners.clear()
+    _command_plugin_owners.update(plugin_owners)
     _command_registry.clear()
     _command_registry.update(registry)
     _command_completers.clear()
     _command_completers.update(completers)
     _command_owners.clear()
     _command_owners.update(owners)
+
+
+def _plugin_tool_ids() -> set[int]:
+    """Identify plugin specs, including module exports, without name collisions."""
+    from ..config import get_config
+    from ..plugins.registry import get_active_plugins
+
+    plugins = get_active_plugins(get_config())
+    modules = [module for plugin in plugins for module in plugin.tool_modules]
+    paths, enabled = get_config().get_plugin_config()
+    if paths:
+        modules.extend(get_plugin_tool_modules(paths, enabled_plugins=enabled))
+    specs = [spec for plugin in plugins for spec in plugin.tools]
+    specs.extend(_discover_tools(modules))
+    return {id(spec) for spec in specs}
 
 
 @overload
@@ -435,9 +459,15 @@ def _in_pending_cycle(tool: ToolSpec, pending_by_name: dict[str, ToolSpec]) -> b
 
 
 def _init_file_plugin_tools(
-    file_tools: list[ToolSpec], loaded_tools: list[ToolSpec]
+    file_tools: list[ToolSpec],
+    loaded_tools: list[ToolSpec],
+    *,
+    strict_ids: set[int] | None = None,
 ) -> None:
-    """Initialize file-path plugin tools, skipping failures and unsatisfied deps.
+    """Initialize tools in dependency order, isolating plugin failures.
+
+    ``strict_ids`` identifies ordinary specs whose initializer failures must
+    still raise when this scheduler is used for a mixed named-tool selection.
 
     File plugins initialize in dependency order so a skipped companion cannot
     leave a dependent loaded. Mutually-required companions have no valid order:
@@ -459,7 +489,10 @@ def _init_file_plugin_tools(
     added_names: set[str] = set()
 
     def _try_init(tool: ToolSpec) -> bool:
-        initialized = _init_single_tool(tool, on_error="skip")
+        on_error: Literal["raise", "skip"] = (
+            "raise" if strict_ids is not None and id(tool) in strict_ids else "skip"
+        )
+        initialized = _init_single_tool(tool, on_error=on_error)
         if initialized is None:
             return False
         loaded_tools.append(initialized)
@@ -533,6 +566,27 @@ def _init_file_plugin_tools(
                 ", ".join(missing),
             )
             changed = True
+
+
+def interactive_default_tools(
+    toolset: Collection[str], *, include_mcp: bool = True
+) -> list[str]:
+    """Opt-in tools that an interactive session adds to the default ``toolset``.
+
+    ``watch`` needs someone to stay around for its events, which a
+    non-interactive run does not. It runs shell commands, so it only comes
+    along when ``shell`` is in the set. Explicit allowlists never get it.
+    It is skipped when discovery did not find it (e.g. a narrow
+    ``TOOL_MODULES``): nobody asked for it, so that must not fail startup.
+    """
+    if "shell" not in toolset or "watch" in toolset:
+        return []
+    available = get_available_tools(include_mcp=include_mcp)
+    return (
+        ["watch"]
+        if any(t.name == "watch" and t.is_available for t in available)
+        else []
+    )
 
 
 def init_tools(
@@ -627,6 +681,15 @@ def init_tools(
             allowlist is None and config.chat is not None and not frontend_interactive
         )
         selected_tools = get_toolchain(name_allowlist, include_mcp=include_mcp)
+        if allowlist is None and config.chat is not None and frontend_interactive:
+            if extra := interactive_default_tools(
+                [t.name for t in selected_tools], include_mcp=include_mcp
+            ):
+                selected_tools.extend(
+                    get_toolchain(
+                        extra, include_mcp=include_mcp, warn_skipped_mcp=False
+                    )
+                )
         if default_completion:
             # The lookup above already reported skipped MCP tools. Repeating the
             # warning for this internal `complete` probe would claim the operator
@@ -636,13 +699,23 @@ def init_tools(
                     ["complete"], include_mcp=include_mcp, warn_skipped_mcp=False
                 )
             )
-        for tool in selected_tools:
-            if is_read_only_session() and _denied_for_read_only(tool):
-                continue
-            if has_tool(tool.name):
-                continue
-            tool = _init_single_tool(tool)
-            loaded_tools.append(tool)
+        plugin_tool_ids = _plugin_tool_ids()
+        pending_tools = [
+            tool
+            for tool in selected_tools
+            if not (is_read_only_session() and _denied_for_read_only(tool))
+        ]
+        # One scheduler for both groups: a module-exported tool's init() can
+        # require a direct plugin spec (and vice versa). Ordinary init failures
+        # remain fatal; plugin failures and their dependents are skipped.
+        _init_file_plugin_tools(
+            pending_tools,
+            loaded_tools,
+            strict_ids={id(t) for t in pending_tools} - plugin_tool_ids,
+        )
+        skipped_plugins = {t.name for t in pending_tools} - {
+            t.name for t in loaded_tools
+        }
 
         if is_read_only_session():
             loaded_tools[:] = restrict_tools_for_read_only(loaded_tools)
@@ -667,6 +740,8 @@ def init_tools(
                         "Tool '%s' is not loaded in a read-only session.", tool_name
                     )
                     continue
+                if all(tool.name in skipped_plugins for tool in matched_available):
+                    continue  # Failed plugin initializers/companions were logged above.
                 if any(tool.is_available for tool in matched_available):
                     raise ValueError(
                         f"Tool '{tool_name}' matched available tools that should "
@@ -698,6 +773,16 @@ def _unavailable_message(tool_name: str, matched_tools: list[ToolSpec]) -> str:
     )
 
 
+class UnknownToolError(ValueError):
+    """A tool allowlist entry names a tool that cannot be provided.
+
+    Covers a name that matches nothing, a discovered-but-unavailable tool, and a
+    companion tool that is missing or not permitted by the allowlist. Subclasses
+    ValueError so existing handlers keep working; CLI entry points catch it to
+    report a one-line error instead of a traceback.
+    """
+
+
 def get_toolchain(
     allowlist: list[str] | None,
     *,
@@ -723,7 +808,7 @@ def get_toolchain(
                 if not include_mcp and is_mcp_allowlist_entry(tool_name):
                     continue  # MCP names are not discoverable when include_mcp=False
                 if strict:
-                    raise ValueError(
+                    raise UnknownToolError(
                         f"Tool '{tool_name}' not found. Available tools: {', '.join(sorted(available_tool_names))}"
                     )
                 logger.warning("Tool '%s' in allowlist not found, skipping", tool_name)
@@ -736,7 +821,7 @@ def get_toolchain(
             if not any(tool.is_available for tool in matched_tools):
                 msg = _unavailable_message(tool_name, matched_tools)
                 if strict:
-                    raise ValueError(msg)
+                    raise UnknownToolError(msg)
                 logger.warning("%s Skipping.", msg)
                 continue
 
@@ -853,13 +938,13 @@ def _add_required_tools(
                     queue.append(dep)
                 continue
             if dep is None or not dep.is_available:
-                raise ValueError(
+                raise UnknownToolError(
                     f"Tool '{tool.name}' requires '{name}', which is not available"
                 )
             if allowlist is not None and not tool_matches_allowlist(
                 dep.name, allowlist, dep.hints
             ):
-                raise ValueError(
+                raise UnknownToolError(
                     f"Tool '{tool.name}' requires '{name}', which is not permitted "
                     "by the tool allowlist"
                 )
@@ -1125,10 +1210,10 @@ def get_available_tools(include_mcp: bool = True) -> list[ToolSpec]:
             )
             tool_modules.extend(plugin_tool_modules)
 
-        # Add tool modules from unified plugins (entry-point plugins)
-        from ..plugins.registry import get_all_plugins
+        # Add tool modules from active plugins (scoped to current config)
+        from ..plugins.registry import get_active_plugins
 
-        all_plugins = get_all_plugins()
+        all_plugins = get_active_plugins(config)
         for plugin in all_plugins:
             for mod in plugin.tool_modules:
                 if mod not in tool_modules:
@@ -1247,6 +1332,14 @@ def clear_tools():
 def get_tools() -> list[ToolSpec]:
     """Returns all loaded tools"""
     return _get_loaded_tools()
+
+
+def get_native_tools() -> list[ToolSpec]:
+    """Return the loaded tools to offer the provider as native tool calls.
+
+    Order matters: the schema is part of the provider's prompt-cache prefix.
+    """
+    return [t for t in get_tools() if t.is_native]
 
 
 def tools_initialized() -> bool:

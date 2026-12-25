@@ -51,7 +51,8 @@ def main(
     For a coding agent such as Claude Code, use ``--profile agent``.
 
     \b
-    Claude Desktop config (~/.claude/claude_desktop_config.json):
+    Claude Desktop config (claude_desktop_config.json; on macOS in
+    ~/Library/Application Support/Claude/):
         {
           "mcpServers": {
             "gptme": {

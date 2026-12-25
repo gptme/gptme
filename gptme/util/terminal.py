@@ -37,13 +37,33 @@ _CSI_SEQUENCE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 
 
+def set_env_hint(name: str, value: str) -> str:
+    """The command that sets an environment variable in the user's shell.
+
+    Windows terminals open PowerShell, which rejects ``export``.
+    """
+    if os.name == "nt":
+        return f"$env:{name} = '{value}'"
+    return f"export {name}='{value}'"
+
+
+def strip_csi_sequences(text: str) -> str:
+    """Remove CSI sequences: the cursor moves, line erases and colour codes.
+
+    This is the part of the stripping that is unambiguous in any context, so it
+    is also what a caller that must keep carriage returns verbatim can use on
+    its own.
+    """
+    return _CSI_SEQUENCE.sub("", text)
+
+
 def strip_terminal_controls(text: str) -> str:
     """Remove terminal control sequences from untrusted text.
 
     A lone carriage return becomes a newline so text cannot overwrite the line
     it is printed on.
     """
-    text = _CONTROL_CHARS.sub("", _CSI_SEQUENCE.sub("", text))
+    text = _CONTROL_CHARS.sub("", strip_csi_sequences(text))
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 

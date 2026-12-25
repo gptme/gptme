@@ -179,7 +179,7 @@ def test_overflow_budget_exhaustion_returns_to_interactive_prompt(
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     monkeypatch.setattr(chat, "include_paths", lambda message, *args: message)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     prompt = Mock(return_value=None)
     monkeypatch.setattr(chat, "_get_user_input", prompt)
 
@@ -282,7 +282,7 @@ def test_interactive_exhaustion_parks_pending_intent(offline, monkeypatch, tmp_p
     process = Mock(side_effect=error)
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     monkeypatch.setattr(chat, "_get_user_input", Mock(return_value=None))
 
@@ -339,7 +339,7 @@ def test_interactive_resume_runs_parked_prompt_once(offline, monkeypatch, tmp_pa
 
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     monkeypatch.setattr(chat, "_get_user_input", get_input)
 
@@ -427,14 +427,14 @@ def test_cancelled_resume_keeps_parked_intent_held(
             return inputs.pop(0)
         raise EOFError
 
-    def execute(msg: Message, manager: Mock) -> bool:
+    def execute(msg: Message, manager: Mock, **kwargs) -> bool:
         if msg.content == "/help":
             manager.append(Message("system", "help text"))
             return True
         return False
 
     if park_fails:
-        monkeypatch.setattr(chat, "requeue_prompts", fail_park)
+        monkeypatch.setattr(chat, "park_prompts", fail_park)
     monkeypatch.setattr(chat, "step", step)
     monkeypatch.setattr(chat, "get_default_model", lambda: None)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
@@ -504,11 +504,11 @@ def test_interactive_resume_preserves_queue_order_before_loop_hooks(
         raise OSError("disk full")
 
     if park_fails:
-        monkeypatch.setattr(chat, "requeue_prompts", fail_park)
+        monkeypatch.setattr(chat, "park_prompts", fail_park)
     inputs = iter([Message("user", "explicit resume"), None])
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", hook)
     monkeypatch.setattr(chat, "_get_user_input", lambda *a, **kw: next(inputs))
 
@@ -564,11 +564,11 @@ def test_interactive_resume_complete_drains_pending_intent(
         raise OSError("disk full")
 
     if park_fails:
-        monkeypatch.setattr(chat, "requeue_prompts", fail_park)
+        monkeypatch.setattr(chat, "park_prompts", fail_park)
     inputs = Mock(return_value=Message("user", "explicit resume"))
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     monkeypatch.setattr(chat, "_get_user_input", inputs)
 
@@ -606,7 +606,7 @@ def test_headless_exhaustion_parks_then_exits(offline, monkeypatch, tmp_path):
     process = Mock(side_effect=error)
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     prompt = Mock(return_value=None)
     monkeypatch.setattr(chat, "_get_user_input", prompt)
@@ -659,7 +659,7 @@ def test_interactive_command_does_not_drain_parked_prompts(
             return inputs.pop(0)
         raise EOFError
 
-    def execute(msg, manager):
+    def execute(msg, manager, **kwargs):
         if msg.content.startswith("/"):
             manager.append(Message("system", "help text"))
             return True
@@ -709,10 +709,10 @@ def test_interactive_park_oserror_keeps_in_memory_queue(offline, monkeypatch, tm
     def boom(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(chat, "requeue_prompts", boom)
+    monkeypatch.setattr(chat, "park_prompts", boom)
     monkeypatch.setattr(chat, "_process_message_conversation", process)
     monkeypatch.setattr(chat, "include_paths", lambda msg, *args: msg)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *args, **kwargs: False)
     monkeypatch.setattr(chat, "trigger_hook", lambda *args, **kwargs: [])
     monkeypatch.setattr(chat, "_get_user_input", Mock(return_value=None))
 
@@ -727,3 +727,34 @@ def test_interactive_park_oserror_keeps_in_memory_queue(offline, monkeypatch, tm
     assert process.call_count == 1
     assert pending in queue
     assert any("LLM request failed" in msg.content for msg in manager.log)
+
+
+def test_ctrl_c_flush_survives_unencodable_held_command(offline, tmp_path):
+    """Ctrl-C must not end the session on a held command that cannot be parked."""
+    from gptme.logmanager import Log
+    from gptme.prompt_queue import drain_prompt_queue
+
+    chat = offline
+    manager = Mock(current_branch="main")
+    manager.log = Log()
+    manager.workspace = tmp_path
+    manager.logdir = tmp_path
+    bad = b"/commit-\xff".decode("utf-8", errors="surrogateescape")
+    queue = [Message("user", bad), Message("user", "/commit")]
+
+    assert chat._flush_queued_prompts(manager, queue) == 0
+    assert queue == []
+    assert [m.content for m in drain_prompt_queue(tmp_path)] == ["/commit"]
+
+
+def test_provider_failure_park_drops_only_the_unencodable_prompt(offline, tmp_path):
+    """The rejected prompt must not keep its parked sibling queued in memory."""
+    from gptme.prompt_queue import drain_prompt_queue
+
+    manager = Mock(logdir=tmp_path)
+    bad = b"file-\xff".decode("utf-8", errors="surrogateescape")
+    queue = [Message("user", "ok"), Message("user", bad)]
+
+    assert offline._park_remaining_prompts(manager, queue, tmp_path) == 1
+    assert queue == []
+    assert [m.content for m in drain_prompt_queue(tmp_path)] == ["ok"]

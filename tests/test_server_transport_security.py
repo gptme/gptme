@@ -29,12 +29,13 @@ def init_(monkeypatch, isolate_user_config):
     from gptme.init import init
     from gptme.lessons.index import LessonIndex
 
-    monkeypatch.setenv("MODEL", "local/test")
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:666")
+    # mock/echo needs no client: a local/* model would cache a `local` client
+    # pointed at a dummy URL that outlives this fixture's env restore.
+    monkeypatch.setenv("MODEL", "mock/echo")
     with monkeypatch.context() as m:
         m.setattr(LessonIndex, "_default_dirs", staticmethod(lambda: []))
         init(
-            "local/test", interactive=False, tool_allowlist=None, tool_format="markdown"
+            "mock/echo", interactive=False, tool_allowlist=None, tool_format="markdown"
         )
 
 

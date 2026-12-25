@@ -92,6 +92,76 @@ def test_helper_preserves_header_on_original_and_edited_confirmation() -> None:
     assert executed == ["Edited preference"]
 
 
+def test_skipped_confirmation_is_marked_denied() -> None:
+    """A hook that blocks or declines the call (e.g. a guardrail) is a structured denial."""
+    executed = []
+
+    def hook(
+        tool_use: ToolUse, preview: str | None = None, workspace: Path | None = None
+    ) -> ConfirmationResult:
+        return ConfirmationResult.skip("Blocked by guardrail: nope")
+
+    def execute(content: str, path: Path | None) -> Generator[Message, None, None]:
+        executed.append(content)
+        yield Message("system", "done")
+
+    register_hook("block", HookType.TOOL_CONFIRM, hook)
+    with using_current_tool_use(ToolUse("memory", [], CONTENT)):
+        msgs = list(
+            execute_with_confirmation(
+                CONTENT,
+                [],
+                None,
+                execute_fn=execute,
+                get_path_fn=lambda *_: None,
+            )
+        )
+    assert executed == []
+    assert [m.content for m in msgs] == ["Blocked by guardrail: nope"]
+    assert msgs[0].metadata == {"tool_status": "denied"}
+
+
+@pytest.mark.parametrize(
+    ("edited", "allow_edit", "second"),
+    [
+        ("new", False, None),
+        ("", True, None),
+        ("new", True, ConfirmationResult.skip("Blocked by guardrail: nope")),
+    ],
+    ids=["edit-unsupported", "edit-empty", "edit-rejected"],
+)
+def test_aborted_edit_is_marked_denied(
+    edited: str, allow_edit: bool, second: ConfirmationResult | None
+) -> None:
+    """Every exit that skips execution carries the structured denial."""
+    executed = []
+    results = [ConfirmationResult.edit(edited), second]
+
+    def hook(
+        tool_use: ToolUse, preview: str | None = None, workspace: Path | None = None
+    ) -> ConfirmationResult | None:
+        return results.pop(0)
+
+    def execute(content: str, path: Path | None) -> Generator[Message, None, None]:
+        executed.append(content)
+        yield Message("system", "done")
+
+    register_hook("edit", HookType.TOOL_CONFIRM, hook)
+    with using_current_tool_use(ToolUse("memory", [], CONTENT)):
+        msgs = list(
+            execute_with_confirmation(
+                CONTENT,
+                [],
+                None,
+                execute_fn=execute,
+                get_path_fn=lambda *_: None,
+                allow_edit=allow_edit,
+            )
+        )
+    assert executed == []
+    assert [m.metadata for m in msgs] == [{"tool_status": "denied"}]
+
+
 def test_cli_header_outside_preview_and_editor(monkeypatch: pytest.MonkeyPatch) -> None:
     from gptme.hooks import cli_confirm
 
@@ -156,6 +226,31 @@ def test_print_preview_renders_header_literally(
     header = "Scope: user /memory/[red]literal[/bold].md"
     print_preview(CONTENT, "text", header=header)
     assert header in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("lang", ["bash", "python", "diff", "text"])
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param("echo " + "aaaa " * 40 + "END", id="spaced"),
+        pytest.param("echo " + "a" * 200 + "END", id="unbroken"),
+        pytest.param("+" + "a " * 100 + "END\n+next", id="diff-line"),
+    ],
+)
+def test_print_preview_shows_every_character_on_a_narrow_terminal(
+    lang: str, code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rich.console import Console
+
+    from gptme.util import ask_execute
+
+    console = Console(width=40, no_color=True)
+    monkeypatch.setattr(ask_execute, "print", console.print)
+    with console.capture() as captured:
+        ask_execute.print_preview(code, lang)
+
+    shown = "".join(captured.get().removeprefix("\nPreview\n").split())
+    assert shown == "".join(code.split())
 
 
 def test_server_memory_pending_pins_destination_before_execution(tmp_path, monkeypatch):

@@ -59,12 +59,14 @@ validate-release-package: ## Verify built packages contain required runtime asse
 # `-n 16` on the 4-vCPU ubuntu-latest runner spent ~10 min collecting before the
 # first test ran. `auto` = one worker per CPU. Override: make test PYTEST_WORKERS=16
 PYTEST_WORKERS ?= auto
+PYTEST_TARGETS ?= ${SRCDIRS}
+JUNIT_XML ?= junit.xml
 
 # Keep perf tests out of xdist because worker contention distorts timings.
 test: ## Run fast tests
 	@# if SLOW is not set, pass `-m "not slow"` to skip slow tests
-	uv run pytest ${SRCDIRS} -v --log-level INFO --durations=5 \
-		$(if $(NO_COVERAGE),,--cov=gptme --cov-report=xml --cov-report=term-missing --cov-report=html) --junitxml=junit.xml \
+	uv run pytest ${PYTEST_TARGETS} -v --log-level INFO --durations=5 \
+		$(if $(NO_COVERAGE),,--cov=gptme $(if $(COV_CONFIG),--cov-config=$(COV_CONFIG),) $(if $(NO_COV_REPORT),--cov-report=,--cov-report=xml --cov-report=term-missing $(if $(CI),,--cov-report=html))) --junitxml=$(JUNIT_XML) \
 		-n $(PYTEST_WORKERS) \
 		-m "$(if $(SLOW),$(if $(EVAL),not perf,not eval and not perf),not slow and not eval and not perf)" \
 		--timeout 60 --retries 2 --retry-delay 5 \
@@ -148,6 +150,8 @@ docs: docs/conf.py docs/*.rst docs/.clean check-rst
 	fi
 	uv run make -C docs html SPHINXOPTS="-W --keep-going"
 	uv run python scripts/docs_structure.py docs/_build/html --check
+	uv run python scripts/check_docs_assets.py docs/_build/html
+	uv run --with fonttools==4.66.1 --with brotli==1.2.1 python scripts/subset_docs_fonts.py --check docs/_build/html
 
 docs-structure: ## Show the built docs' sidebar navigation with each page's headings
 	uv run python scripts/docs_structure.py docs/_build/html --headings
@@ -163,7 +167,7 @@ docs-auto:
 site: site-assemble  ## Build gptme.org (new landing + Sphinx docs)
 	$(MAKE) site-check
 
-# Overlay the prerendered site/next tree, Sphinx HTML, downloads, badge, and
+# Overlay the prerendered site/next tree, Sphinx HTML, badge, and
 # the full media/ tree into site/dist. site/next/dist only ships logo.png and
 # icon.svg under media/; README rewrite and existing /media/* URLs need the rest.
 # Depend on the builds explicitly so `make -j site` cannot assemble early.
@@ -171,10 +175,9 @@ site-assemble: site-next docs
 	test -f site/next/dist/index.html
 	test -f docs/_build/html/index.html
 	rm -rf site/dist
-	mkdir -p site/dist/downloads
+	mkdir -p site/dist
 	cp -a site/next/dist/. site/dist/
 	cp -a docs/_build/html site/dist/docs
-	cp site/downloads.html site/dist/downloads/index.html
 	cp site/badge.svg site/dist/badge.svg
 	mkdir -p site/dist/media
 	cp -a media/. site/dist/media/
@@ -194,6 +197,7 @@ site-check:  ## Verify the assembled gptme.org tree before deploy
 	test -f site/dist/media/logo.png
 	test -f site/dist/media/screenshots/tui.png
 	test -f site/dist/downloads/index.html
+	grep -F -q "pipx install gptme" site/dist/downloads/index.html
 	test -f site/dist/badge.svg
 	test -f site/dist/.nojekyll
 	grep -Fxq "Sitemap: https://gptme.org/docs/sitemap.xml" site/dist/robots.txt
@@ -388,6 +392,10 @@ bench-startup:  ## Benchmark startup time (import + full start/exit cycle)
 		-n "gptme --help" "$$VENV/bin/gptme --help" \
 		-n "full start/exit cycle" "$$VENV/bin/gptme '/exit' < /dev/null" \
 	|| "$$VENV/bin/gptme" '/exit' < /dev/null || exit 1
+
+bench-headless:  ## Benchmark a headless tool turn against a local streaming stub
+	@VENV=$$(uv run python -c "import sys, os; print(os.path.dirname(os.path.dirname(sys.executable)))") && \
+	"$$VENV/bin/python" scripts/bench_headless_tool_turn.py --samples 5 --output headless.json
 
 help:  ## Show this help message
 	@echo $(MAKEFILE_LIST)

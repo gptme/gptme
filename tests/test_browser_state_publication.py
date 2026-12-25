@@ -95,6 +95,7 @@ def test_state_publication_replaces_symlink_not_referent(
     assert set(tmp_path.iterdir()) == {referent, target}
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("existing", [False, True])
 def test_state_roundtrip_with_real_browser(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: bool

@@ -48,7 +48,7 @@ class TestRagCommand:
         ctx = _make_ctx("nonexistent topic XYZ123", mock_manager)
         with (
             patch("shutil.which", return_value="/usr/bin/gptme-rag"),
-            patch("gptme.commands.rag.rag_search", return_value=""),
+            patch("gptme.tools.rag.rag_search", return_value=""),
         ):
             messages = list(cmd_rag(ctx))
         captured = capsys.readouterr()
@@ -60,7 +60,7 @@ class TestRagCommand:
         fake_results = "Result 1: some snippet\nResult 2: another snippet"
         with (
             patch("shutil.which", return_value="/usr/bin/gptme-rag"),
-            patch("gptme.commands.rag.rag_search", return_value=fake_results),
+            patch("gptme.tools.rag.rag_search", return_value=fake_results),
         ):
             messages = list(cmd_rag(ctx))
         assert len(messages) == 1
@@ -77,7 +77,7 @@ class TestRagCommand:
         with (
             patch("shutil.which", return_value="/usr/bin/gptme-rag"),
             patch(
-                "gptme.commands.rag.rag_search",
+                "gptme.tools.rag.rag_search",
                 side_effect=RuntimeError("index empty"),
             ),
         ):
@@ -86,6 +86,18 @@ class TestRagCommand:
         assert messages == []
         assert "failed" in captured.out.lower()
         assert "index empty" in captured.out
+
+    def test_unimportable_rag_tool_prints_message(
+        self, mock_manager: MagicMock, capsys
+    ) -> None:
+        ctx = _make_ctx("pytest fixtures", mock_manager)
+        with (
+            patch("shutil.which", return_value="/usr/bin/gptme-rag"),
+            patch.dict("sys.modules", {"gptme.tools.rag": None}),
+        ):
+            messages = list(cmd_rag(ctx))
+        assert messages == []
+        assert "RAG tool unavailable" in capsys.readouterr().out
 
     def test_rag_command_registered(self) -> None:
         # Importing commands.rag registers the command
@@ -99,7 +111,7 @@ class TestRagCommand:
         with (
             patch("shutil.which", return_value="/usr/bin/gptme-rag"),
             patch(
-                "gptme.commands.rag.rag_search", return_value="some result"
+                "gptme.tools.rag.rag_search", return_value="some result"
             ) as mock_search,
         ):
             list(cmd_rag(ctx))

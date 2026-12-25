@@ -4,8 +4,10 @@ ChatConfig manages per-conversation settings including model selection,
 tool configuration, workspace paths, and agent settings.
 """
 
+import copy
 import importlib
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -13,7 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
@@ -22,17 +24,32 @@ from typing_extensions import Self
 if sys.version_info >= (3, 11):
     import tomllib
 
-    _CHAT_CONFIG_LOAD_ERRORS = (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError)
+    _CHAT_CONFIG_LOAD_ERRORS = (
+        OSError,
+        UnicodeDecodeError,
+        tomllib.TOMLDecodeError,
+        RecursionError,
+    )
 else:
     tomllib = None
 
-    _CHAT_CONFIG_LOAD_ERRORS = (OSError, UnicodeDecodeError, TOMLKitError)
+    _CHAT_CONFIG_LOAD_ERRORS = (
+        OSError,
+        UnicodeDecodeError,
+        TOMLKitError,
+        RecursionError,
+    )
+
+# from_dict is strict (API boundary); on the read path these mean "this saved value
+# is unusable", not "the conversation is unusable".
+_CHAT_CONFIG_VALUE_ERRORS = (ValueError, TypeError, RuntimeError, OSError)
 
 from ..context.config import parse_context_budget
 from ..util import path_with_tilde
 from .models import (
     AgentConfig,
     MCPConfig,
+    _disable_malformed_mcp_flags,
     _drop_malformed_env_entries,
     _stringify_env,
     mcp_dict_has_secret_values,
@@ -40,12 +57,39 @@ from .models import (
     strip_inherited_mcp_secrets_dict,
 )
 from .project import get_project_config
-from .user import _back_up_before_reencoding, _read_config_text, load_user_config
+from .user import (
+    _back_up_before_reencoding,
+    _filter_known_fields,
+    _read_config_text,
+    load_user_config,
+)
 
 if TYPE_CHECKING:
     from ..tools.base import ToolFormat
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_workspace(path: Path) -> Path:
+    """Resolve *path*, keeping the components from a symlink loop onward as given.
+
+    ``Path.resolve()`` does this from Python 3.13; before, it raises RuntimeError.
+    The loop may be in any component, so resolve the nearest ancestor that can be.
+    """
+    try:
+        return path.resolve()
+    except RuntimeError:
+        tail = [path.name]
+        parent = path.parent
+        while True:
+            try:
+                base = parent.resolve()
+            except RuntimeError:
+                tail.append(parent.name)
+                parent = parent.parent
+                continue
+            return base.joinpath(*reversed(tail))
+
 
 try:
     fcntl: Any = importlib.import_module("fcntl")
@@ -86,7 +130,14 @@ def _coerce_config_path(value: object, field_name: str) -> Path:
     """Convert a JSON-provided path value to a resolved Path."""
     if not isinstance(value, str | os.PathLike):
         raise ValueError(f"chat.{field_name} must be a string path")
-    return Path(value).expanduser().resolve()
+    return _resolve_workspace(Path(value).expanduser())
+
+
+def _valid_allow_hosts(value: object) -> bool:
+    """None (unrestricted) or a list of host-pattern strings."""
+    return value is None or (
+        isinstance(value, list) and all(isinstance(h, str) for h in value)
+    )
 
 
 def ensure_workspace_dir(workspace: Path) -> None:
@@ -115,6 +166,60 @@ def require_workspace_exists(workspace: Path) -> None:
             "It may have been moved or deleted. Restore the directory, or update "
             "the conversation's workspace (chat.workspace in its config.toml)."
         )
+    if not workspace.is_dir():
+        raise NotADirectoryError(
+            f"Configured workspace is not a directory: {workspace}\n"
+            "Restore the directory, or update "
+            "the conversation's workspace (chat.workspace in its config.toml)."
+        )
+
+
+# Stand-in marking a saved value from_logdir removed (see ChatConfig._preserved).
+_DROPPED = object()
+# Top-level config.toml sections ChatConfig serializes (and may delete).
+_OWNED_SECTIONS = frozenset({"chat", "env", "mcp"})
+
+
+def _restore_unowned(
+    doc: "tomlkit.TOMLDocument",
+    text: str,
+    keep_raw: dict[str, set[str]],
+    config: "ChatConfig",
+) -> None:
+    """Copy kept raw values and unowned keys from already-read config text into ``doc``.
+
+    Used when tomlkit cannot apply an in-place update. Parse the same text
+    ``save()`` already read — do not re-read the file, so an unreadable
+    config cannot be replaced with owned-only data.
+    """
+    try:
+        if tomllib is not None:
+            raw = tomllib.loads(text)
+        else:
+            raw = tomlkit.loads(text).unwrap()
+    except _CHAT_CONFIG_LOAD_ERRORS:
+        return
+    owned_chat = {
+        f.name
+        for f in fields(config)
+        if not f.name.startswith("_") and f.name not in {"env", "mcp"}
+    }
+    for key, value in raw.items():
+        if key not in _OWNED_SECTIONS:
+            if key not in doc:
+                doc[key] = value
+            continue
+        if not isinstance(value, dict):
+            continue
+        kept = keep_raw.get(key, set())
+        for k, v in value.items():
+            unowned = key == "chat" and k not in owned_chat
+            if k in kept or unowned:
+                if key not in doc:
+                    doc[key] = tomlkit.table()
+                table = doc[key]
+                assert isinstance(table, dict)
+                table[k] = v
 
 
 @dataclass
@@ -129,6 +234,9 @@ class ChatConfig:
     # Empty string explicitly restores inheritance; None means no PATCH override.
     reasoning_effort: str | None = None
     tools: list[str] | None = None
+    # True only when the CLI added watch as an interactive default. Saved lists
+    # without this provenance are explicit; never infer intent from their shape.
+    implicit_watch: bool = False
     tool_format: "ToolFormat | None" = None
     stream: bool = True
     interactive: bool = True
@@ -137,6 +245,12 @@ class ChatConfig:
     # server conversation. None means omitted/default-on so PATCH can
     # re-enable a stored false. False is notification-only at idle.
     watch_autowake: bool | None = None
+    # Display-only mirror of the server's saved tool approval policy ("ask" or
+    # "session"). The grant itself lives in a server-owned record outside the
+    # logdir (gptme/server/approval_policy.py), because a tool in the default
+    # @log workspace can write this file. A value found here is never honoured;
+    # the key stays accepted so a stray write cannot make the chat unreadable.
+    approval_policy: str | None = None
     # Max tokens for the model's response. None = provider/model default.
     max_tokens: int | None = None
     # One-chat compaction budget override from ``--context-budget``.
@@ -155,12 +269,20 @@ class ChatConfig:
     # system prompt even when the flag is not passed again.
     agent_profile: str | None = None
 
+    # A lenient read may serve metadata, but must never persist its defaults.
+    _degraded: bool = False
     env: dict = field(default_factory=dict)
     mcp: MCPConfig | None = None
     # Hostname allowlist for web tool access. None = unrestricted (default).
     # Wildcard subdomains: "*.github.com" matches "api.github.com".
     # Set via --allow-hosts or GPTME_ALLOW_HOSTS env var.
     allow_hosts: list[str] | None = None
+
+    # Saved values from_logdir dropped or normalised on read, keyed by
+    # (section, key) -> the in-memory value that stands in for them (_DROPPED when
+    # removed). save() leaves those raw values on disk unless the caller changed
+    # the stand-in, so a read-then-save never deletes what it could not parse.
+    _preserved: dict = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def agent_config(self) -> AgentConfig | None:
@@ -195,9 +317,20 @@ class ChatConfig:
             if workspace_value == "@log":
                 if not _logdir:
                     raise ValueError("Cannot use '@log' workspace without logdir")
-                chat_data["workspace"] = (_logdir / "workspace").resolve()
+                chat_data["workspace"] = _resolve_workspace(_logdir / "workspace")
                 if create_workspace:
-                    ensure_workspace_dir(chat_data["workspace"])
+                    # Same tolerance as the no-config branch below: a workspace
+                    # dir we cannot create (permissions, ENOSPC) is an
+                    # environmental problem, not an invalid saved value, and
+                    # must not make a valid config.toml read as degraded.
+                    try:
+                        ensure_workspace_dir(chat_data["workspace"])
+                    except OSError as e:
+                        logger.warning(
+                            "Could not create workspace dir %s: %s",
+                            chat_data["workspace"],
+                            e,
+                        )
             else:
                 chat_data["workspace"] = _coerce_config_path(
                     workspace_value, "workspace"
@@ -266,9 +399,46 @@ class ChatConfig:
         # (at the API boundary) instead of silently storing bad types that crash later.
         for field_name in ("temperature", "top_p"):
             val = chat_data.get(field_name)
-            if val is not None and not isinstance(val, int | float):
+            # bool is an int subclass, and NaN/inf pass isinstance: both used to
+            # save with 200 and only fail later in the provider call.
+            if val is not None and (
+                not isinstance(val, int | float) or isinstance(val, bool)
+            ):
                 raise ValueError(
                     f"chat.{field_name} must be a number, got {type(val).__name__}"
+                )
+            if val is not None:
+                try:
+                    finite = math.isfinite(val)
+                except OverflowError:  # int too large for a float
+                    finite = False
+                if not finite:
+                    raise ValueError(f"chat.{field_name} must be finite")
+                upper = 2.0 if field_name == "temperature" else 1.0
+                if val < 0.0 or val > upper:
+                    raise ValueError(
+                        f"chat.{field_name} must be in [0.0, {upper}], got {val}"
+                    )
+        # Same for non-numeric scalars: a hand-edited `tools = "shell"` or
+        # `model = 5` used to load as-is and then crash later (iterating the
+        # string as tool names "s", "h", ...; AttributeError on an int model).
+        tools_val = chat_data.get("tools")
+        if tools_val is not None and (
+            not isinstance(tools_val, list)
+            or not all(isinstance(t, str) for t in tools_val)
+        ):
+            raise ValueError("chat.tools must be a list of strings")
+        for field_name in ("name", "model"):
+            val = chat_data.get(field_name)
+            if val is not None and not isinstance(val, str):
+                raise ValueError(
+                    f"chat.{field_name} must be a string, got {type(val).__name__}"
+                )
+        for field_name in ("stream", "interactive", "no_confirm"):
+            val = chat_data.get(field_name)
+            if val is not None and not isinstance(val, bool):
+                raise ValueError(
+                    f"chat.{field_name} must be a boolean, got {type(val).__name__}"
                 )
         effort = chat_data.get("reasoning_effort")
         if effort is not None and (
@@ -279,17 +449,39 @@ class ChatConfig:
             raise ValueError(
                 "chat.reasoning_effort must be a supported effort level or empty to inherit"
             )
+        tool_format = chat_data.get("tool_format")
+        if tool_format is not None:
+            # Runtime import avoids a circular import through gptme.config.
+            from ..tools.base import ToolFormat
+
+            if not isinstance(tool_format, str) or tool_format not in get_args(
+                ToolFormat
+            ):
+                raise ValueError(
+                    "chat.tool_format must be one of 'markdown', 'xml', 'tool', or null"
+                )
         context_budget = chat_data.get("context_budget")
         if context_budget is not None:
             chat_data["context_budget"] = parse_context_budget(
                 context_budget, "chat.context_budget"
             )
+        if "implicit_watch" in chat_data and not isinstance(
+            chat_data["implicit_watch"], bool
+        ):
+            raise ValueError("chat.implicit_watch must be a boolean")
         watch_autowake_val = chat_data.get("watch_autowake")
         if watch_autowake_val is not None and not isinstance(watch_autowake_val, bool):
             raise ValueError(
                 "chat.watch_autowake must be a boolean, "
                 f"got {type(watch_autowake_val).__name__}"
             )
+
+        approval_policy_val = chat_data.get("approval_policy")
+        if approval_policy_val is not None and approval_policy_val not in (
+            "ask",
+            "session",
+        ):
+            raise ValueError("chat.approval_policy must be 'ask' or 'session'")
 
         max_tokens_val = chat_data.get("max_tokens")
         if max_tokens_val is not None and (
@@ -298,6 +490,16 @@ class ChatConfig:
             raise ValueError(
                 f"chat.max_tokens must be an integer, got {type(max_tokens_val).__name__}"
             )
+        # The LLM layer rejects max_tokens <= 0 only at generation time, which
+        # surfaced a saved bad value as a 500 from /step.
+        if max_tokens_val is not None and max_tokens_val <= 0:
+            raise ValueError(
+                f"chat.max_tokens must be a positive integer, got {max_tokens_val}"
+            )
+
+        # A string would be iterated as single-character host patterns.
+        if not _valid_allow_hosts(chat_data.get("allow_hosts")):
+            raise ValueError("chat.allow_hosts must be a list of strings or null")
 
         # Check for unknown keys
         if config_data:
@@ -313,6 +515,8 @@ class ChatConfig:
         chat_data.pop("gear", None)
         _known_chat_fields = {f.name for f in fields(cls)} - {
             "_logdir",
+            "_preserved",
+            "_degraded",
             "agent",
             "env",
             "mcp",
@@ -330,6 +534,45 @@ class ChatConfig:
             env=env,
             mcp=mcp,
         )
+
+    @classmethod
+    def _drop_invalid_saved_values(cls, config_data: dict, path: Path) -> dict:
+        """Return ``config_data`` minus the saved values ``from_dict`` rejects.
+
+        Each ``[chat]`` key and the ``env``/``mcp`` sections are validated on
+        their own, so one bad value does not discard the valid ones.
+        """
+        source = path_with_tilde(path / "config.toml")
+
+        def usable(piece: dict) -> bool:
+            try:
+                cls.from_dict(
+                    copy.deepcopy({"_logdir": path, **piece}),
+                    create_workspace=False,
+                    tolerate_malformed_env=True,
+                )
+                return True
+            except _CHAT_CONFIG_VALUE_ERRORS:
+                return False
+
+        cleaned = dict(config_data)
+        chat = cleaned.get("chat")
+        if chat is not None and not isinstance(chat, dict):
+            logger.warning("Ignoring invalid saved [chat] in %s", source)
+            cleaned.pop("chat")
+        elif isinstance(chat, dict):
+            kept = {}
+            for key, value in chat.items():
+                if usable({"chat": {key: value}}):
+                    kept[key] = value
+                else:
+                    logger.warning("Ignoring invalid saved chat.%s in %s", key, source)
+            cleaned["chat"] = kept
+        for section in ("env", "mcp"):
+            if section in cleaned and not usable({section: cleaned[section]}):
+                logger.warning("Ignoring invalid saved [%s] in %s", section, source)
+                cleaned.pop(section)
+        return cleaned
 
     @classmethod
     def from_logdir(cls, path: Path, *, create_workspace: bool = True) -> Self:
@@ -353,7 +596,7 @@ class ChatConfig:
                         f"Could not create workspace dir {workspace} (permission denied); "
                         "log dir may be owned by another user"
                     )
-            return cls(_logdir=path, workspace=workspace.resolve())
+            return cls(_logdir=path, workspace=_resolve_workspace(workspace))
         try:
             # `_read_config_text` decodes as UTF-8 per the TOML spec, with a
             # fallback for configs an older gptme wrote in the platform encoding.
@@ -363,12 +606,94 @@ class ChatConfig:
             else:
                 config_data = tomlkit.loads(text).unwrap()
             config_data["_logdir"] = path
-            return cls.from_dict(
-                config_data,
-                create_workspace=create_workspace,
-                tolerate_malformed_env=True,
+            # Non-scalar [env] entries (dropped by tolerate_malformed_env) are
+            # deliberately not preserved: no gptme can use a table or list as an
+            # environment variable, and a preserved entry is invisible to the
+            # API/UI, so it could never be removed (and may hold a secret).
+            # The next save scrubs it.
+            preserved: dict[tuple[str, str], object] = {}
+            # Saved consent with an unknown value must fail closed without
+            # making the conversation unreadable. Keep from_dict strict for
+            # API inputs, but normalize unrecognized on-disk policy values.
+            chat = config_data.get("chat")
+            if isinstance(chat, dict):
+                # Saved configs are user-editable state and may come from a newer
+                # gptme. Drop unknown [chat] keys with a warning instead of
+                # failing to resume/list the conversation; from_dict stays strict
+                # for API inputs.
+                config_data["chat"] = _filter_known_fields(cls, chat, "chat")
+                chat = config_data["chat"]
+                if chat.get("approval_policy") not in (None, "ask", "session"):
+                    logger.warning("Unknown saved approval policy in %s; asking", path)
+                    chat["approval_policy"] = "ask"
+                    preserved[("chat", "approval_policy")] = "ask"
+                # Dropping an unreadable allowlist (the generic recovery below)
+                # would leave None, which means "unrestricted". Block every host
+                # instead, like approval_policy -> ask; the saved line survives a
+                # later save unless the user replaces it.
+                if not _valid_allow_hosts(chat.get("allow_hosts")):
+                    logger.warning(
+                        "Invalid saved allow_hosts in %s; blocking all hosts", path
+                    )
+                    chat["allow_hosts"] = []
+                    preserved[("chat", "allow_hosts")] = []
+                # Dropping an invalid watch_autowake would leave None, which
+                # means default-on. Fail closed to notification-only (False);
+                # the saved line survives a later save unless replaced.
+                if (
+                    "watch_autowake" in chat
+                    and chat["watch_autowake"] is not None
+                    and not isinstance(chat["watch_autowake"], bool)
+                ):
+                    logger.warning(
+                        "Invalid saved watch_autowake in %s; disabling autowake", path
+                    )
+                    chat["watch_autowake"] = False
+                    preserved[("chat", "watch_autowake")] = False
+                from ..tools.base import ToolFormat
+
+                if chat.get("tool_format") not in (None, *get_args(ToolFormat)):
+                    logger.warning(
+                        "Unknown saved tool format in %s; inheriting default", path
+                    )
+                    chat.pop("tool_format", None)
+                    preserved[("chat", "tool_format")] = _DROPPED
+            # Not preserved: a later save writes the boolean in effect. Keeping
+            # the bad string would also keep it after an explicit ``false``.
+            _disable_malformed_mcp_flags(
+                config_data.get("mcp"), path_with_tilde(chat_config_path)
             )
-        except _CHAT_CONFIG_LOAD_ERRORS as e:
+            try:
+                config = cls.from_dict(
+                    copy.deepcopy(config_data),
+                    create_workspace=create_workspace,
+                    tolerate_malformed_env=True,
+                )
+            except _CHAT_CONFIG_VALUE_ERRORS as e:
+                # A legacy/hand-edited value that from_dict now rejects (wrong type,
+                # out of range, ...) must not make the conversation unreadable
+                # (GET /conversations/<id> 500, `chats read` traceback). Drop only
+                # the offending saved values, keep the rest, and warn.
+                logger.warning("Invalid saved chat config in %s: %s", path, e)
+                cleaned = cls._drop_invalid_saved_values(config_data, path)
+                # from_dict pops "_logdir" from the dict it is given, so compare
+                # before the call.
+                dropped_values = cleaned != config_data
+                config = cls.from_dict(
+                    cleaned,
+                    create_workspace=False,
+                    tolerate_malformed_env=True,
+                )
+                # _CHAT_CONFIG_VALUE_ERRORS also covers environmental failures
+                # (e.g. PermissionError creating a `@log` workspace dir) that are
+                # not about the saved values at all. When nothing was dropped the
+                # config is still safe to save; marking it degraded would make
+                # PATCH /config return 400 and resume fail on a valid config.toml.
+                if dropped_values:
+                    config._degraded = True
+            config._preserved = preserved
+            return config
+        except (*_CHAT_CONFIG_LOAD_ERRORS, *_CHAT_CONFIG_VALUE_ERRORS) as e:
             logger.warning(f"Failed to load chat config from {chat_config_path}: {e}")
             # Keep _logdir unset so save() cannot overwrite an unreadable config
             # with defaults. The workspace is still safe for read-only recovery.
@@ -388,7 +713,9 @@ class ChatConfig:
         exists = is_link or workspace_path.exists()
         # Canonicalize the parent, not the entry: resolving workspace_path would
         # follow an external workspace symlink and confuse it with a local dir.
-        local = self.workspace.resolve() == self._logdir.resolve() / "workspace"
+        local = (
+            _resolve_workspace(self.workspace) == self._logdir.resolve() / "workspace"
+        )
         if local and exists:
             ensure_workspace_dir(workspace_path)
             yield
@@ -400,7 +727,7 @@ class ChatConfig:
                 # Python 3.11/3.12 raise for symlink loops even in non-strict
                 # mode. A broken old link must not prevent selecting a new one.
                 linked_workspace = None
-            if linked_workspace == self.workspace.resolve():
+            if linked_workspace == _resolve_workspace(self.workspace):
                 yield
                 return
         if exists and not is_link and workspace_path.is_dir():
@@ -494,6 +821,11 @@ class ChatConfig:
                 the unrecoverable bytes stay on disk; only a config that already
                 went through the legacy fallback can reach this.
         """
+        if self._degraded:
+            raise ValueError(
+                "Cannot save degraded chat config; repair config.toml before resuming "
+                "or changing settings"
+            )
         if not self._logdir:
             raise ValueError("ChatConfig has no logdir set")
         self._logdir.mkdir(parents=True, exist_ok=True)
@@ -524,10 +856,28 @@ class ChatConfig:
                     mcp_dict, global_by_name
                 )
 
-        # Load existing config as TOMLDocument to preserve formatting/comments
+        # Values the read dropped (or replaced by a stand-in) stay as saved on
+        # disk unless the caller changed them since the read.
+        keep_raw: dict[str, set[str]] = {}
+        for (section, k), stand_in in self._preserved.items():
+            section_value = config_dict.get(section)
+            current = (
+                section_value.get(k, _DROPPED)
+                if isinstance(section_value, dict)
+                else _DROPPED
+            )
+            if current == stand_in:
+                keep_raw.setdefault(section, set()).add(k)
+                if isinstance(section_value, dict):
+                    section_value.pop(k, None)
+
+        # Load existing config as TOMLDocument to preserve formatting/comments.
+        # Read first so an unreadable file raises before any replacement; the
+        # tomlkit fallback must not overwrite content it could not see.
         if chat_config_path.exists():
+            existing_text = _read_config_text(chat_config_path)
             try:
-                doc = tomlkit.loads(_read_config_text(chat_config_path))
+                doc = tomlkit.loads(existing_text)
                 # Update document in-place, preserving formatting
                 for key, value in config_dict.items():
                     if isinstance(value, dict) and key in doc:
@@ -536,9 +886,21 @@ class ChatConfig:
                         assert isinstance(table, dict)
                         for k, v in value.items():
                             table[k] = v
-                        # Remove keys no longer present
+                        # Only delete [chat] keys this version knows how to
+                        # serialize. A newer client may still need the others.
+                        owned_keys = (
+                            {
+                                f.name
+                                for f in fields(self)
+                                if not f.name.startswith("_")
+                                and f.name not in {"env", "mcp"}
+                            }
+                            if key == "chat"
+                            else table.keys()
+                        )
+                        kept = keep_raw.get(key, set())
                         for k in list(table):
-                            if k not in value:
+                            if k not in value and k in owned_keys and k not in kept:
                                 del table[k]
                     elif isinstance(value, dict):
                         # New section not yet in doc: use tomlkit.table() so it
@@ -546,13 +908,20 @@ class ChatConfig:
                         t = tomlkit.table()
                         t.update(value)
                         doc[key] = t
-                # Remove top-level keys no longer present
+                # Remove owned top-level sections no longer present. Leave
+                # sections this version does not know (e.g. from a newer gptme),
+                # like unknown [chat] keys above.
                 for key in list(doc):
-                    if key not in config_dict:
+                    if key in _OWNED_SECTIONS and key not in config_dict:
                         del doc[key]
-            except (OSError, TOMLKitError, AssertionError):
-                # If loading fails, fall back to fresh document
+            except (TOMLKitError, AssertionError):
+                # If tomlkit cannot load or update, fall back to a fresh
+                # document, but keep what the in-place path would have kept:
+                # values the read dropped and sections/keys this version does
+                # not own. OSError from the read above is not caught: abort
+                # rather than replace a file we could not see.
                 doc = tomlkit.parse(tomlkit.dumps(config_dict))
+                _restore_unowned(doc, existing_text, keep_raw, self)
         else:
             doc = tomlkit.parse(tomlkit.dumps(config_dict))
 
@@ -592,6 +961,13 @@ class ChatConfig:
                         "Could not remove config staging file %s: %s", temp_path, error
                     )
 
+        # A key just written with a changed value no longer holds a read-time
+        # stand-in, so a later revert to the stand-in value must be written too.
+        self._preserved = {
+            (section, k): stand_in
+            for (section, k), stand_in in self._preserved.items()
+            if k in keep_raw.get(section, set())
+        }
         return self
 
     def to_dict(self) -> dict:
@@ -615,6 +991,10 @@ class ChatConfig:
         }
         if self.mcp is not None:
             config_dict["mcp"] = self.mcp.to_dict()
+        # Releases without this key refuse the whole config, which would strand
+        # conversations after a rollback. Missing already means False.
+        if not self.implicit_watch:
+            config_dict.pop("implicit_watch", None)
 
         # Save chat-specific settings into [chat] table
         for k in list(config_dict):
@@ -637,8 +1017,22 @@ class ChatConfig:
         return config_dict
 
     @classmethod
-    def load_or_create(cls, logdir: Path, cli_config: Self) -> Self:
-        """Load or create a chat config, applying CLI overrides."""
+    def load_or_create(
+        cls,
+        logdir: Path,
+        cli_config: Self | None = None,
+        workspace_explicit: bool = False,
+    ) -> Self:
+        """Load or create a chat config, applying CLI overrides.
+
+        Omit ``cli_config`` when there is nothing to override. Passing a bare
+        ``ChatConfig()`` is not equivalent: its workspace is the process cwd,
+        which a conversation without a ``config.toml`` would then adopt.
+
+        ``workspace_explicit`` marks ``cli_config.workspace`` as user-supplied
+        (e.g. ``-w .``). Without it, a workspace equal to the cwd is
+        indistinguishable from the default and a resume keeps the saved one.
+        """
         # Check before from_logdir: it may create dirs but never writes config.toml.
         is_new_conversation = not (logdir / "config.toml").exists()
 
@@ -653,7 +1047,8 @@ class ChatConfig:
         defaults = cls(workspace=default_workspace)
 
         # Apply CLI overrides for explicitly provided values
-        for field_name in cli_config.__dataclass_fields__:
+        overrides = cli_config.__dataclass_fields__ if cli_config is not None else ()
+        for field_name in overrides:
             if field_name.startswith("_"):
                 continue
             cli_value = getattr(cli_config, field_name)
@@ -666,6 +1061,11 @@ class ChatConfig:
                 # controls where work lands.  Server sessions must pass an explicit
                 # workspace (e.g. "@log" → logdir/workspace) in the request config.
                 logger.debug(f"New conversation: using CLI workspace: {cli_value}")
+                config = replace(config, workspace=cli_value)
+            elif field_name == "workspace" and workspace_explicit:
+                logger.debug(
+                    f"Overriding workspace with explicit CLI value: {cli_value}"
+                )
                 config = replace(config, workspace=cli_value)
             # For optional fields that default to None, check if explicitly provided
             elif (
@@ -699,6 +1099,11 @@ class ChatConfig:
             ):
                 logger.debug(f"Overriding {field_name} with CLI value: {cli_value}")
                 config = replace(config, **{field_name: cli_value})
+
+        # A replacement tool list is a new explicit boundary unless its caller
+        # also supplied provenance for an interactive default.
+        if cli_config is not None and cli_config.tools is not None:
+            config = replace(config, implicit_watch=cli_config.implicit_watch)
 
         # Auto-detect agent if not explicitly set
         if config.agent is None:

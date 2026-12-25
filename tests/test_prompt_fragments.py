@@ -125,7 +125,10 @@ def test_runtime_replacement_keeps_fragments_and_chat_prompt(
     monkeypatch.setattr("gptme.tools.get_tools", lambda: [])
     chat_config = ChatConfig(workspace=tmp_path, system_prompt="Conversation rules.")
     messages = _replacement_prompt(
-        chat_config, model="openai/gpt-4o-mini", tool_format="markdown"
+        chat_config,
+        model="openai/gpt-4o-mini",
+        tool_format="markdown",
+        previous_messages=[],
     )
     assert messages[0].content.startswith("Conversation rules.")
     assert (

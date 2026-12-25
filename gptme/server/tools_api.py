@@ -37,7 +37,7 @@ class ToolParameterOut(BaseModel):
     required: bool = Field(True, description="Whether the parameter is required")
 
 
-class ToolOut(BaseModel):
+class ToolMetadataOut(BaseModel):
     name: str = Field(..., description="Tool name (also used as the block type prefix)")
     desc: str = Field("", description="One-line description of what the tool does")
     instructions: str = Field(
@@ -48,7 +48,7 @@ class ToolOut(BaseModel):
         description="Code-block type tags this tool handles (e.g. ['shell', 'bash'])",
     )
     is_mcp: bool = Field(False, description="Whether this is an MCP-provided tool")
-    is_available: bool = Field(True, description="Whether the tool is currently usable")
+
     disabled_by_default: bool = Field(
         False, description="Whether the tool is excluded from default sessions"
     )
@@ -58,8 +58,32 @@ class ToolOut(BaseModel):
     )
 
 
+class ToolOut(ToolMetadataOut):
+    is_available: bool = Field(True, description="Whether the tool is currently usable")
+
+
 class ToolListResponse(BaseModel):
     tools: list[ToolOut] = Field(..., description="All available tool descriptors")
+
+
+class ObservedToolOut(ToolMetadataOut):
+    is_available: bool | None = Field(None, description="Last observed availability")
+    enabled: bool = Field(..., description="Loaded in the generation worker")
+    model_exposed: bool = Field(..., description="Included in the native tool list")
+    native_name: str | None = Field(None, description="Provider-native callable alias")
+    unavailable_reason: str | None = Field(None, description="Known selection reason")
+
+
+class ConversationToolsResponse(BaseModel):
+    """Last generation's tool observation, not a live connectivity probe."""
+
+    conversation_id: str
+    state: Literal["not_initialized", "last_generation", "stale", "unavailable"]
+    reason: str | None = None
+    tools: list[ObservedToolOut]
+    observed_at: str | None
+    model: str | None
+    tool_format: str | None
 
 
 # ---------------------------------------------------------------------------
@@ -268,6 +292,43 @@ def list_tools():
     except Exception as e:
         logger.exception("Error listing tools")
         return server_error(e)
+
+
+@tools_api.route("/api/v2/conversations/<conversation_id>/tools")
+@require_auth
+@api_doc_simple(
+    responses={
+        200: ConversationToolsResponse,
+        400: ErrorResponse,
+        401: ErrorResponse,
+        404: ErrorResponse,
+        500: ErrorResponse,
+    },
+    tags=["tools"],
+)
+def effective_tools(
+    conversation_id: str,
+) -> flask.Response | tuple[flask.Response, int]:
+    """Report the last worker-observed palette, not server-wide discovery.
+
+    This is an observation of the last generation, not a promise about the next
+    request. Unknown/cold state is explicit. Never initialize tools on this GET.
+    """
+    from .api_v2_common import _validate_conversation_id
+    from .tool_palette import conversation_tool_palette
+
+    if error := _validate_conversation_id(conversation_id):
+        return error
+    try:
+        data = conversation_tool_palette(conversation_id)
+        if data is None:
+            return flask.jsonify({"error": "Conversation not found"}), 404
+        response = flask.jsonify(data)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except Exception as exc:
+        logger.exception("Error reading conversation tool palette")
+        return server_error(exc)
 
 
 _MAX_REGEX_LEN = 200

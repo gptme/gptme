@@ -67,7 +67,7 @@ class ChatDirective(Directive):
 
         # set up table
         src = f'''
-<table style="width: 100%; margin-bottom: 1em">
+<table class="chat-example" style="width: 100%; margin-bottom: 1em">
   {
             "".join(
                 f"""
@@ -325,6 +325,7 @@ linkcheck_ignore = [
     r"https://lovable\.dev/?.*",  # Cloudflare bot protection (403)
     r"https://news\.ycombinator\.com/.*",  # throttles crawlers (419/429)
     r"https://mcp\.so/?.*",  # bot protection 403s CI runners
+    r"https://deepwiki\.com/?.*",  # throttles CI runners (429)
     r"https://(www\.)?reddit\.com/.*",  # blocks datacenter IPs (403)
     r"https://app\.requesty\.ai/.*",  # SPA dashboard: server 404s client-side routes
     r"llms(-full)?\.txt$",  # generated into the build output by sphinx-llms-txt
@@ -361,6 +362,9 @@ nitpick_ignore = [
     ("py:class", "collections.abc.Generator"),
     ("py:class", "collections.abc.Callable"),
     ("py:class", "pathlib.Path"),
+    # TYPE_CHECKING-only types of private runtime fields on ToolUse
+    ("py:class", "LoadDefinition"),
+    ("py:class", "RegistryResolution"),
     ("py:class", "pathlib._local.Path"),
     ("py:class", "flask.app.Flask"),
     ("py:class", "gptme.tools.python.T"),
@@ -377,6 +381,9 @@ nitpick_ignore = [
     ("py:class", "gptme.tools.shell.ShellSession"),
     # Save's confirmation baseline is private, not a public autodoc target.
     ("py:class", "gptme.tools.save._SaveBaseline"),
+    # replace_lesson_index (tools/lessons.py) takes the internal index type,
+    # which has no API documentation target.
+    ("py:class", "gptme.lessons.index.LessonIndex"),
     # convert/patch_many docstrings: these converter implementation types have
     # no API documentation targets, and Patch is re-exported from patch.py.
     ("py:class", "gptme.tools.convert.ConversionResult"),
@@ -425,18 +432,25 @@ nitpick_ignore = [
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
 
 html_theme = "sphinx_book_theme"
-html_static_path = ["_static"]
-html_css_files = ["custom.css"]
+# tokens.css is the gptme.org design tokens file, shared so the docs follow the site's colors and
+# fonts (mapped onto the theme in _static/custom.css).
+html_static_path = ["_static", "../site/next/src/styles/tokens.css"]
+html_css_files = ["tokens.css", "custom.css"]
 
 html_title = "gptme"
-html_logo = "../media/logo.png"
-html_favicon = "../media/logo.png"
+# The site header's mark (media/icon.svg) plus a "gptme" wordmark (theme "logo.text" below), instead of
+# the large mascot image.
+html_logo = "../media/icon.svg"
+html_favicon = "../media/icon.svg"
 
 # pydata-sphinx-theme seeds the page's theme mode from this; left unset it is "",
 # which logs "Got invalid theme mode" on every first page load.
 html_context = {"default_mode": "auto"}
 
 html_theme_options = {
+    # Disable PyData’s hidden navbar so its duplicate toggles cannot capture
+    # the sidebar handlers intended for the visible Sphinx Book Theme buttons.
+    "navbar_persistent": [],
     "repository_url": "https://github.com/gptme/gptme",
     # Theme defaults to "main" when unset; gptme's default branch is master.
     "repository_branch": "master",
@@ -451,4 +465,28 @@ html_theme_options = {
     "show_navbar_depth": 1,
     # Right sidebar: show sections and subsections of the current page.
     "show_toc_level": 2,
+    "logo": {"text": "gptme"},
+    "icon_links": [
+        {
+            "name": "gptme.org",
+            "url": "https://gptme.org/",
+            "icon": "fa-solid fa-house",
+            "type": "fontawesome",
+        },
+    ],
+    # Code blocks are the site's terminal card, dark in both themes (custom.css), so both modes use the
+    # same dark highlighting.
+    "pygments_light_style": "github-dark",
+    "pygments_dark_style": "github-dark",
 }
+
+# Cloudflare Web Analytics: cookieless page views for gptme.org (incl. /docs/).
+html_js_files = [
+    (
+        "https://static.cloudflareinsights.com/beacon.min.js",
+        {
+            "defer": "defer",
+            "data-cf-beacon": '{"token": "eda0bf4f83cc4d48817a028cdede9a51"}',
+        },
+    ),
+]

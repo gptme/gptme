@@ -6,7 +6,7 @@ import threading
 import time
 from collections.abc import Generator
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -58,6 +58,7 @@ def test_foreground_timeout_configuration(monkeypatch: pytest.MonkeyPatch) -> No
     assert _get_foreground_timeout() == 0.25
 
 
+@pytest.mark.slow
 def test_slow_foreground_command_promotes_without_killing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -95,6 +96,7 @@ def test_slow_foreground_command_promotes_without_killing(
     assert "after" in completions[0].content
 
 
+@pytest.mark.slow
 def test_promoted_command_releases_a_shell_seeded_with_tracked_cwd(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -116,6 +118,7 @@ def test_promoted_command_releases_a_shell_seeded_with_tracked_cwd(
     assert stdout == str(workdir)
 
 
+@pytest.mark.slow
 def test_promoted_command_seeds_replacement_from_live_cwd(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -139,6 +142,7 @@ def test_promoted_command_seeds_replacement_from_live_cwd(
     assert stdout == str(dest)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("workspace", [True, False], ids=["server", "cli"])
 def test_file_tools_follow_cwd_before_promoted_shell_is_replaced(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, workspace: bool
@@ -180,6 +184,7 @@ def test_file_tools_follow_cwd_before_promoted_shell_is_replaced(
     assert get_shell().get_cwd() == project
 
 
+@pytest.mark.slow
 def test_keyboard_interrupt_before_promotion_terminates_command(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -245,6 +250,7 @@ def test_hard_timeout_still_finishes_promoted_job(
     assert "exit code -124" in completions[0].content
 
 
+@pytest.mark.slow
 def test_promoted_command_preserves_exported_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -264,6 +270,7 @@ def test_promoted_command_preserves_exported_environment(
     assert stdout.strip() == "restored"
 
 
+@pytest.mark.slow
 def test_promoted_command_preserves_inflight_exports(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -289,6 +296,7 @@ def test_promoted_command_preserves_inflight_exports(
     assert stdout.strip() == "inflight"
 
 
+@pytest.mark.slow
 def test_detached_promoted_shell_does_not_chdir_process(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -396,93 +404,77 @@ def test_promotion_message_names_job_control_commands(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
+    monkeypatch.delenv("GPTME_SANDBOX", raising=False)
     set_shell(ShellSession(cwd=str(tmp_path)))
 
-    content = _confirmed_shell("sleep 1")[-1].content
+    # The job calls are named only when `jobs` is callable; pin that rather
+    # than rely on the global tool registry (#6421).
+    with patch("gptme.tools.has_tool", return_value=True):
+        content = _confirmed_shell("sleep 1")[-1].content
 
     assert "Promoted to background shell job #1" in content
-    for call in ("`output 1`", "`wait 1 [timeout]`", "`kill 1`", "`jobs`"):
+    for call in (
+        "`job_output(1)`",
+        '`job_wait(1, timeout="10m")`',
+        "`job_stop(1)`",
+        "`jobs_list()`",
+    ):
         assert call in content
-    assert "*entire* shell command" in content
+    assert "not a PID" in content
 
 
-def test_output_of_promoted_job_is_a_whole_tool_call(
+@pytest.mark.slow
+@pytest.mark.parametrize("background", [False, True])
+def test_advertised_stop_terminates_only_the_managed_job(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, background: bool
+) -> None:
+    from gptme.tools.shell import execute_shell
+
+    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
+    set_shell(ShellSession(cwd=str(tmp_path)))
+    if background:
+        # Use the real public entry point, including its confirmation hook.
+        from unittest.mock import patch
+
+        from gptme.hooks.confirm import ConfirmationResult
+
+        with patch(
+            "gptme.hooks.get_confirmation", return_value=ConfirmationResult.confirm()
+        ):
+            content = list(execute_shell("sleep 60", [], {"background": "true"}))[
+                -1
+            ].content
+    else:
+        content = _confirmed_shell("sleep 60")[-1].content
+
+    assert "`job_stop(1)`" in content
+    job = list_background_jobs()[0]
+    from gptme.tools.jobs import job_stop
+
+    result = job_stop(1).content
+    assert "Terminated job #1" in result
+    job.process.wait(timeout=5)
+    assert not job.is_running()
+    assert "still-alive" in _confirmed_shell("printf still-alive")[-1].content
+
+
+@pytest.mark.slow
+def test_job_output_of_promoted_job(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
     set_shell(ShellSession(cwd=str(tmp_path)))
     _confirmed_shell("printf progress; sleep 1")
 
-    content = _confirmed_shell("output 1")[-1].content
+    from gptme.tools.jobs import job_output
+
+    content = job_output(1).content
 
     assert "**Job #1** - Running" in content
     assert "progress" in content
 
 
-@pytest.mark.parametrize(
-    "script",
-    [
-        "output 1 | tail -5",
-        "sleep 0; output 1",
-        "touch ran && output 1",
-        "touch ran\noutput 1",
-        "touch ran; if true; then output 1; fi",
-        "touch ran; { output 1; }",
-        "touch ran; echo $(output 1)",
-        "touch ran; f() { output 1; }; f",
-    ],
-)
-def test_output_inside_script_is_explained_not_run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, script: str
-) -> None:
-    """`output N` in a script used to reach bash: 'output: command not found'."""
-    monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.05")
-    monkeypatch.setattr("gptme.tools.shell.shutil.which", lambda _name: None)
-    set_shell(ShellSession(cwd=str(tmp_path)))
-    _confirmed_shell("sleep 1")
-
-    content = _confirmed_shell(script)[-1].content
-
-    assert "command not found" not in content
-    assert "Not run: `output 1` is a gptme job-control command" in content
-    assert "`wait 1 [timeout]`" in content
-    assert not (tmp_path / "ran").exists()
-
-
-@pytest.mark.parametrize(
-    "script",
-    [
-        "echo 'output 1'",
-        "cat <<EOF\noutput 1\nEOF",
-        "echo hi # output 1",
-        "echo do output 1",
-        "echo then { output 1",
-    ],
-)
-def test_output_as_data_still_runs(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, script: str
-) -> None:
-    monkeypatch.setattr("gptme.tools.shell.shutil.which", lambda _name: None)
-    set_shell(ShellSession(cwd=str(tmp_path)))
-
-    content = _confirmed_shell(script)[-1].content
-
-    assert content.startswith("Ran ")
-    assert "Not run" not in content
-
-
-def test_output_for_unknown_job_explains_instead_of_bash_error(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr("gptme.tools.shell.shutil.which", lambda _name: None)
-    set_shell(ShellSession(cwd=str(tmp_path)))
-
-    content = _confirmed_shell("output 9")[-1].content
-
-    assert "No background job #9" in content
-    assert "command not found" not in content
-
-
+@pytest.mark.slow
 def test_explicit_timeout_prefix_defers_promotion(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -536,6 +528,7 @@ def test_explicit_timeout_seconds(command: str, expected: float | None) -> None:
     assert _explicit_timeout_seconds(command) == expected
 
 
+@pytest.mark.slow
 def test_completion_report_includes_output_tail_and_full_log(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -573,6 +566,7 @@ def test_completion_report_includes_output_tail_and_full_log(
     assert stderr_log.read_text() == "oops"
 
 
+@pytest.mark.slow
 def test_explicit_timeout_beyond_hard_limit_still_promotes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -585,6 +579,7 @@ def test_explicit_timeout_beyond_hard_limit_still_promotes(
     assert "Promoted to background shell job #1" in messages[-1].content
 
 
+@pytest.mark.slow
 def test_log_of_trimmed_background_job_keeps_prefix_on_disk(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -615,6 +610,7 @@ def test_log_of_trimmed_background_job_keeps_prefix_on_disk(
     assert job.log_path is not None and marker in job.log_path.read_text()
 
 
+@pytest.mark.slow
 def test_promoted_multiline_completion_preserves_output_boundaries(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -652,6 +648,7 @@ def _promote_with_logdir(
     return list_background_jobs()[0], messages[-1].content
 
 
+@pytest.mark.slow
 def test_promoted_job_adopts_capture_beyond_ram_buffer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -701,6 +698,7 @@ def test_promoted_job_adopts_capture_beyond_ram_buffer(
     assert not list(job.log_path.parent.glob("*.log"))
 
 
+@pytest.mark.slow
 def test_promoted_multi_command_capture_is_exactly_once(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -719,6 +717,7 @@ def test_promoted_multi_command_capture_is_exactly_once(
     assert job.get_output() == ("ONE\nTWO\nTHREE\n", "E-ONE\nE-THREE")
 
 
+@pytest.mark.slow
 def test_promoted_job_new_output_uses_byte_cursors_and_final_is_immutable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -746,6 +745,7 @@ def test_promoted_job_new_output_uses_byte_cursors_and_final_is_immutable(
     assert not list(job.log_path.parent.glob("*.log"))
 
 
+@pytest.mark.slow
 def test_adopted_feed_is_exactly_once_under_concurrent_polls(tmp_path: Path) -> None:
     """Producer appends, the feeder and racing polls: no duplicate or lost chunk."""
     from gptme.tools.shell_background import (
@@ -808,6 +808,7 @@ def test_adoption_without_logdir_keeps_callback_path() -> None:
     assert job.get_output() == ("a", "b") and job._adopt_thread is None
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("fails", [False, True])
 def test_run_releases_capture_on_return_or_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fails: bool
@@ -832,6 +833,7 @@ def test_run_releases_capture_on_return_or_error(
         shell.close()
 
 
+@pytest.mark.slow
 def test_promotion_during_parsing_keeps_current_capture(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -871,6 +873,7 @@ def test_promotion_during_parsing_keeps_current_capture(
     assert shell.capture_segments() is None
 
 
+@pytest.mark.slow
 def test_promotion_after_shell_recovery_keeps_outer_capture(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -888,6 +891,7 @@ def test_promotion_after_shell_recovery_keeps_outer_capture(
     assert job.log_path.read_text() == "FIRST\nLAST\n"
 
 
+@pytest.mark.slow
 def test_kill_promoted_job_during_recovery_prevents_later_commands(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -931,6 +935,7 @@ def test_kill_promoted_job_during_recovery_prevents_later_commands(
     assert job.is_output_complete()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("budget_spill", [False, True])
 def test_promoted_worker_error_survives_capture_finalization(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, budget_spill: bool
@@ -979,6 +984,7 @@ def test_promoted_worker_error_survives_capture_finalization(
     assert (job.stderr_log_path.read_bytes(), job.receipt_path.read_bytes()) == before
 
 
+@pytest.mark.slow
 def test_promoted_byte_cap_receipt_is_partial(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1001,6 +1007,7 @@ def test_promoted_byte_cap_receipt_is_partial(
     assert "foreground_byte_cap" in receipt["partial_reasons"]
 
 
+@pytest.mark.slow
 def test_adopted_reads_do_not_wait_for_feeder_and_completion_is_final(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1047,6 +1054,7 @@ def test_adopted_reads_do_not_wait_for_feeder_and_completion_is_final(
     assert job.log_path is not None and job.log_path.read_text() == "last"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("soft_timeout", ["0", "10"])
 def test_large_foreground_output_spools_before_completion(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, soft_timeout: str
@@ -1123,6 +1131,7 @@ def test_large_foreground_output_spools_before_completion(
     assert not list(background_job_completion_hook([], False))
 
 
+@pytest.mark.slow
 def test_budget_spool_survives_promotion_without_second_capture(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1164,15 +1173,18 @@ def test_budget_spool_survives_promotion_without_second_capture(
     assert not list(background_job_completion_hook([], False))
 
 
+@pytest.mark.slow
 def test_small_foreground_output_has_no_spool_or_job(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "5")
-    from gptme.tools import shell as shell_module
+    from gptme.tools import shell_syntax
 
     set_shell(ShellSession(cwd=str(tmp_path)))
-    check = Mock(wraps=shell_module._bash_syntax_error)
-    monkeypatch.setattr(shell_module, "_bash_syntax_error", check)
+    # Patch the defining module: split_commands calls _bash_syntax_error there,
+    # so a patch on the gptme.tools.shell re-export would not intercept it.
+    check = Mock(wraps=shell_syntax._bash_syntax_error)
+    monkeypatch.setattr(shell_syntax, "_bash_syntax_error", check)
     messages = list(execute_shell_impl("printf 'small'", logdir=tmp_path, timeout=10))
     assert "small" in messages[-1].content
     check.assert_called_once()
@@ -1181,6 +1193,7 @@ def test_small_foreground_output_has_no_spool_or_job(
     assert not list_background_jobs()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("failure", ["quota", "write"])
 def test_foreground_spool_failure_is_partial_without_second_store(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
@@ -1224,6 +1237,7 @@ def test_foreground_spool_failure_is_partial_without_second_store(
     ]
 
 
+@pytest.mark.slow
 def test_stderr_only_foreground_capture_and_sequential_calls(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1252,6 +1266,7 @@ def test_stderr_only_foreground_capture_and_sequential_calls(
     assert len(identities) == 2
 
 
+@pytest.mark.slow
 def test_foreground_budget_capture_timeout_preserves_partial_output(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1280,6 +1295,7 @@ def test_foreground_budget_capture_timeout_preserves_partial_output(
     assert not list_background_jobs()
 
 
+@pytest.mark.slow
 def test_foreground_conversation_quota_refusal_does_not_bypass_store(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1299,6 +1315,7 @@ def test_foreground_conversation_quota_refusal_does_not_bypass_store(
     assert not list(tmp_path.glob("tool-outputs/shell-jobs/*.live"))
 
 
+@pytest.mark.slow
 def test_promotion_before_run_setup_keeps_later_budget_spool(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

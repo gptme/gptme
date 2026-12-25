@@ -15,6 +15,8 @@ A message in the conversation.
 .. autoclass:: gptme.message.Message
    :members:
 
+.. autoclass:: gptme.message.CheckoutTrustMetadata
+
 Codeblock
 ---------
 

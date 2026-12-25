@@ -112,9 +112,10 @@ def _generate_llm_name(
         if isinstance(model, ModelMeta):
             model = model.full
 
-        # Create context from recent messages
+        # Create context from recent messages (context-only data is not topic)
         context = ""
-        for msg in messages[-4:]:
+        turns = [m for m in messages if not (m.metadata or {}).get("context_only")]
+        for msg in turns[-4:]:
             if msg.role in ["user", "assistant"]:
                 content = (
                     msg.content[:200] + "..." if len(msg.content) > 200 else msg.content
@@ -326,8 +327,12 @@ def try_auto_name(
                     if current.name:
                         logger.debug("Conversation was named concurrently; keeping it")
                         return None
-                    config.name = display_name
-                    config.save()
+                    # Write only the name. The caller read its config before the
+                    # LLM call, so saving that copy would revert any setting
+                    # changed since (model, tools, ...).
+                    current.name = display_name
+                    current.save()
+                config.name = display_name
             else:
                 config.name = display_name
                 config.save()

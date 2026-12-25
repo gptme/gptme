@@ -307,6 +307,7 @@ class TestUploadEndpoint:
         assert (attachments_dir / "report.pdf").read_text() == "existing"
         assert (attachments_dir / "report-1.pdf").read_text() == "new"
 
+    @pytest.mark.slow
     def test_upload_returns_409_when_name_space_exhausted(
         self, app, mock_logmanager, mock_auth
     ) -> None:

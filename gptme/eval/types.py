@@ -1,15 +1,20 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from typing_extensions import NotRequired
 
 if TYPE_CHECKING:
+    # Type-only: importing gptme.message/gptme.tools costs ~85 ms and is not
+    # needed to build eval specs (gptme-eval --help).
+    from ..message import Message
+    from ..tools import ToolFormat
     from .cost import CostSummary
 
-from ..message import Message
-from ..tools import ToolFormat
+# Values of gptme.tools.base.ToolFormat, kept literal so this module stays
+# light; tests/test_import_boundaries.py pins them to the Literal.
+TOOL_FORMATS = ("markdown", "xml", "tool")
 
 Files = dict[str, str | bytes]
 Status = Literal["success", "error", "timeout"]
@@ -44,7 +49,7 @@ def get_effective_format(model: str, requested_format: "ToolFormat") -> "ToolFor
     if requested_format == "markdown" and any(
         m in model for m in DEFAULT_TOOL_FORMAT_MODELS
     ):
-        return cast(ToolFormat, "tool")
+        return cast("ToolFormat", "tool")
     return requested_format
 
 
@@ -53,7 +58,7 @@ class ModelConfig:
     """Type-safe model + tool format pair, replacing string concatenation with '@'."""
 
     model: str
-    tool_format: ToolFormat
+    tool_format: "ToolFormat"
 
     def __str__(self) -> str:
         return f"{self.model}@{self.tool_format}"
@@ -73,8 +78,8 @@ class ModelConfig:
         """
         if "@" in spec:
             model, fmt = spec.rsplit("@", 1)
-            if fmt in get_args(ToolFormat):
-                return cls(model=model, tool_format=cast(ToolFormat, fmt))
+            if fmt in TOOL_FORMATS:
+                return cls(model=model, tool_format=cast("ToolFormat", fmt))
             # '@' was part of model name, not a format separator
         if default_format is not None:
             return cls(model=spec, tool_format=default_format)
@@ -189,7 +194,7 @@ class EvalSpec(TypedDict):
     run: str
     prompt: str
     expect: dict[str, Callable[[ResultContext], bool]]
-    check_log: NotRequired[dict[str, Callable[[list[Message]], bool]]]
+    check_log: NotRequired[dict[str, Callable[[list["Message"]], bool]]]
     """Optional trajectory checks against the parent conversation log.
 
     These are evaluated after generation using the messages stored in the eval

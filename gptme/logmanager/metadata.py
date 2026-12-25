@@ -31,6 +31,10 @@ MAX_TAG_LENGTH = 100
 METADATA_READ_ERRORS = (OSError, ValueError, tomlkit.exceptions.TOMLKitError)
 
 
+class MetadataUnreadableError(ValueError):
+    """An edit could not read the existing sidecar; no write was attempted."""
+
+
 @dataclass
 class ConversationMetadata:
     starred: bool = False
@@ -65,7 +69,8 @@ def _load_document(path: Path) -> tomlkit.TOMLDocument:
     propagates so an edit cannot overwrite data it could not read.
     """
     try:
-        return tomlkit.parse(path.read_text(encoding="utf-8"))
+        # utf-8-sig: a sidecar saved by a Windows editor starts with a BOM.
+        return tomlkit.parse(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return tomlkit.document()
 
@@ -145,7 +150,10 @@ def update_metadata(logdir: Path, patch: dict[str, Any]) -> ConversationMetadata
     if error := validate_metadata_patch(patch):
         raise ValueError(error)
     path = logdir / METADATA_FILENAME
-    doc = _load_document(path)
+    try:
+        doc = _load_document(path)
+    except METADATA_READ_ERRORS as exc:
+        raise MetadataUnreadableError(str(exc)) from exc
     for key, value in patch.items():
         if value is None:  # TOML has no null; absence means the default
             doc.pop(key, None)

@@ -51,7 +51,13 @@ def test_backtick_quoted_name_keeps_its_punctuation(workspace: Path) -> None:
 
 @pytest.mark.parametrize(
     "url",
-    ["https://example.com/search?q=end;", "https://example.com/wiki/Foo_(bar)"],
+    [
+        "https://example.com/search?q=end;",
+        "https://example.com/search?q=end:",
+        "https://example.com/wiki/Foo_(bar)",
+        "https://example.com/wiki/Foo_(bar);",
+        "https://example.com/wiki/Foo_(bar):",
+    ],
 )
 def test_url_keeps_query_and_paren_characters(workspace: Path, url: str) -> None:
     assert extract_urls(f"see {url}") == [url]
@@ -105,3 +111,42 @@ def test_missing_name_with_trailing_punctuation_is_still_trimmed(
     workspace: Path,
 ) -> None:
     assert _find_potential_paths("fix @main.py; then rerun") == ["main.py"]
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        ("(see https://example.com/a)", "https://example.com/a"),
+        ("(see https://example.com/a).", "https://example.com/a"),
+        ("(a https://example.com/a), then", "https://example.com/a"),
+        ("(see https://example.com/a); then retry", "https://example.com/a"),
+        ("(docs https://x.io/p): read it", "https://x.io/p"),
+        ("(see https://example.com/a);:?!", "https://example.com/a"),
+        ("(see https://example.com/a;)", "https://example.com/a;"),
+        ("read `(see https://example.com/a)`", "https://example.com/a"),
+        ("read `(see https://example.com/a); then retry`", "https://example.com/a"),
+        (
+            "(see https://en.wikipedia.org/wiki/Foo_(bar))",
+            "https://en.wikipedia.org/wiki/Foo_(bar)",
+        ),
+        (
+            "see https://en.wikipedia.org/wiki/Foo_(bar).",
+            "https://en.wikipedia.org/wiki/Foo_(bar)",
+        ),
+    ],
+)
+def test_url_drops_unbalanced_closing_parenthesis(
+    workspace: Path, prompt: str, expected: str
+) -> None:
+    """A parenthesis that closes prose around the URL is not part of the URL (#5130)."""
+    assert extract_urls(prompt) == [expected]
+
+
+def test_backtick_url_keeps_literal_unbalanced_parenthesis(workspace: Path) -> None:
+    url = "https://example.com/a)"
+    assert extract_urls(f"read `{url}`") == [url]
+
+
+def test_long_url_parenthesis_run_is_linear(workspace: Path) -> None:
+    url = "https://example.com/a"
+    assert extract_urls(url + ")" * 50_000 + ":" * 50_000) == [url]

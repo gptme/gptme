@@ -3,10 +3,16 @@
 import asyncio
 import json
 import threading
+from pathlib import Path
+from typing import cast
+from unittest.mock import Mock
 
 import pytest
 
 pytest.importorskip("textual")
+
+from textual.containers import VerticalScroll
+from textual.widgets import Static
 
 from gptme.hooks import HookType, get_hooks
 from gptme.hooks.elicitation import (
@@ -16,6 +22,7 @@ from gptme.hooks.elicitation import (
     elicit,
 )
 from gptme.logmanager import LogManager
+from gptme.tools import feedback
 from gptme.tui.app import ElicitScreen, GptmeApp
 
 
@@ -197,6 +204,65 @@ async def test_confirmation(tmp_path, default, key, expected):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("size", "key"), [((60, 18), "n"), ((40, 12), "enter")])
+async def test_feedback_preview_scrolls_before_decline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int], key: str
+) -> None:
+    monkeypatch.setenv("GPTME_FEEDBACK_POSTHOG_KEY", "phc_tui_test")
+    monkeypatch.setenv("GPTME_FEEDBACK_POSTHOG_HOST", "https://example.test")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(feedback, "_conversation_id", lambda: tmp_path.name)
+    send = Mock()
+    monkeypatch.setattr(feedback.PostHogSink, "send", send)
+    block = (
+        f"title: Example report\n\n{'summary ' * 250}\n\n"
+        f"Repro:\n{'example step ' * 153}"
+    )
+    results: list[str] = []
+    app = _app(tmp_path)
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause()
+        thread = _worker(
+            app,
+            lambda: results.extend(
+                message.content
+                for message in feedback.execute_feedback(block, None, None)
+            ),
+        )
+        thread.start()
+        try:
+            for _ in range(200):
+                await pilot.pause()
+                if isinstance(app.screen, ElicitScreen):
+                    break
+                await asyncio.sleep(0.01)
+            assert isinstance(app.screen, ElicitScreen)
+            screen = cast(ElicitScreen, app.screen)
+            preview = screen.query_one("#elicit-preview", VerticalScroll)
+            text = preview.query_one(Static)
+            dialog = screen.query_one("#confirm-dialog")
+            assert preview.max_scroll_y > 0
+            assert text.region.bottom > preview.scrollable_content_region.bottom
+            assert screen.query_one("#confirm-help").region.bottom <= preview.region.y
+            assert preview.region.bottom <= dialog.content_region.bottom
+
+            await pilot.press("end")
+            await pilot.wait_for_scheduled_animations()
+            assert preview.scroll_offset.y == preview.max_scroll_y
+            assert text.region.bottom <= preview.scrollable_content_region.bottom
+            await pilot.press(key)
+            assert app.screen is not screen
+        finally:
+            if isinstance(app.screen, ElicitScreen):
+                await pilot.press("escape")
+            await asyncio.to_thread(thread.join, 5)
+
+    assert not thread.is_alive()
+    assert any("the user declined" in result for result in results)
+    send.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_escape_cancels(tmp_path):
     app = _app(tmp_path)
     async with app.run_test(size=(100, 30)) as pilot:
@@ -229,6 +295,7 @@ async def test_interrupt_cancels_pending_dialog(tmp_path):
         assert box["r"].cancelled
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_form_runs_fields_through_dialogs(tmp_path):
     app = _app(tmp_path)

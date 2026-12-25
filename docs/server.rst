@@ -26,6 +26,73 @@ frontend process or CORS configuration is required.
 
 For more CLI options, see the :doc:`CLI reference <cli/gptme-server>`.
 
+A2A behind an authenticated proxy
+---------------------------------
+
+The Agent2Agent card is at ``/.well-known/agent-card.json`` and JSON-RPC
+``SendMessage`` / ``GetTask`` at ``/api/a2a``. Local callers retain the normal
+server bearer authentication. Peer headers do not authenticate a caller.
+
+For an isolated ingress that authenticates peers, overwrites their headers,
+and prevents direct access to the server, operators may explicitly enable:
+
+* ``GPTME_A2A_PUBLIC_URL=https://host/api/v1/instances/<id>``: explicit public
+  base URL for card discovery. When set, the card advertises
+  ``<that>/api/a2a`` and ignores the request origin, WSGI mount and
+  ``X-Forwarded-Prefix``. Operators behind a TLS-terminating proxy should set
+  this rather than relying on forwarded headers, which are not trusted for the
+  origin. Startup validation requires ``https`` (``http`` is allowed only for
+  loopback hosts), no query or fragment, and no ``.``/``..`` path segments.
+* ``GPTME_TRUST_PROXY_HEADERS=true``: use ``X-Forwarded-Prefix`` for card
+  discovery. It must match ``/api/v1/instances/<id>`` with one ASCII
+  alphanumeric/underscore/hyphen ID segment. Invalid or conflicting mounts
+  return HTTP 400. Genuine WSGI ``SCRIPT_NAME`` mounts work independently.
+  This does not enable forwarded-host or forwarded-protocol trust.
+* ``GPTME_A2A_TRUST_PEER_HEADERS=true``: trust the proxy's
+  ``X-A2A-Peer-Grant-Id`` (1–128 ASCII alphanumeric/underscore/hyphen
+  characters). A peer can read/resume only its own tasks; requests without a
+  peer grant remain instance-owner requests. Owner authorization does not
+  reassign a peer-owned task: resuming that task through A2A still acquires
+  capacity against its original grant, including when the owner resumes it.
+  The proxy must strip peer identity headers from owner requests and overwrite
+  them on peer requests.
+* ``GPTME_A2A_MAX_ACTIVE_TASKS_PER_GRANT``: positive integer, default ``1``.
+  A SQLite ledger in the logs root atomically reserves capacity before work
+  starts. Timeout/disconnect, tool approval and continued background work do
+  not release capacity. A terminal resume reacquires a slot. Completion is
+  reconciled from the worker's terminal event, not an idle HTTP connection.
+  Tool execution is not auto-approved: the instance owner must approve waiting
+  tools through the normal server UI/API. Registered peer sessions awaiting
+  approval are retained by idle cleanup so owner approval can finish the task.
+  Peers cannot approve their own tools through A2A. A terminal task that is busy
+  with an unrelated owner turn rejects peer resume before reserving capacity.
+
+Both trust switches default off. Never enable peer-header trust on a server
+reachable outside the authenticating proxy. This is not a replacement for
+network isolation, proxy authentication, scopes or grant revocation. Peer work
+uses the instance's existing execution permissions and budget.
+
+All A2A requests consult ``a2a-reservations.sqlite3`` for ownership consistency,
+including instance-owner requests with peer-header trust disabled. Both trust
+switches default off, but this storage requirement is unconditional: the logs
+root must be writable and ledger initialization takes a bounded SQLite write
+lock, even for task reads. Contention can delay or reject owner requests as well
+as peer requests; disabling peer-header trust does not bypass ledger checks.
+Keep the logs root and ``a2a-reservations.sqlite3`` on durable local storage.
+Active reservations survive restart and fail closed when worker completion is
+unknown; creating a viewer session is not completion evidence. Operators must
+verify a stopped task before explicitly repairing its retained reservation;
+there is no automatic TTL release. Missing/corrupt ownership records deny A2A
+access for both peers and the instance owner rather than exposing another task
+or bypassing reservation accounting. The owner retains normal conversation
+access through the non-A2A API for inspection and repair. SQLite operational
+failures (such as a busy or read-only ledger) instead return an internal error;
+callers must not treat storage unavailability as proof that a task is missing.
+An invalid/nonpositive
+active-task limit fails peer admission closed with an internal error; operators
+must correct that environment setting before retrying. This change does not
+enable any platform peer grants or alter egress policy.
+
 .. _server-preview-guidance:
 
 Teaching agents about app previews
@@ -253,6 +320,66 @@ to that UI's origin and enable the Compose ``--cors-origin`` command.
    the default) that browsers use, or cookie-authenticated uploads from the UI
    are rejected as cross-origin.
 
+**Serving under a sub-path.** To host the UI at ``https://host.example/chat/``
+next to other things on the same host (dashboard at ``/``, shared wildcard
+certificate and auth), build the UI with its mount point and let the proxy strip
+the prefix:
+
+.. code-block:: bash
+
+    cd webui && VITE_BASE_PATH=/chat/ npm run build
+    GPTME_WEBUI_DIR=$PWD/dist gptme-server
+
+A ``/chat/`` build only works through the proxy: it requests its assets under
+``/chat/``, which the server itself does not serve, so opening
+``http://localhost:5700`` directly shows a blank page.
+
+The build prefixes its assets, icons and worklet with ``/chat/``, and the UI
+discovers its server at ``/chat/api/v2`` on the page's own origin, so no manual
+server setup is needed. The default build (no ``VITE_BASE_PATH``) is mounted at
+``/``, so ``chat.gptme.org``, the bundled server UI, Tauri and the extension are
+unchanged. A relative base cannot work here: a deep link such as
+``/chat/conversation/x`` would resolve ``./assets`` against the wrong directory.
+
+The server sets its auth cookie at ``Path=/api/`` and ``Path=/preview/``. A
+browser would not send those to ``/chat/api/`` or ``/chat/preview/``, so both
+examples rewrite each cookie path onto the mount point (the two scopes stay
+separate).
+
+Server text-to-speech and transcription authenticate with that cookie, and the
+server only accepts it from its own origin. So the proxy must pass ``Host``
+through with its port. Caddy does this by default; in nginx use ``$http_host``,
+because ``$host`` drops the port and these requests then fail with ``403`` on a
+non-default port such as ``:8443``.
+
+Caddy:
+
+.. code-block:: text
+
+    host.example {
+        redir /chat /chat/
+        handle_path /chat/* {
+            reverse_proxy 127.0.0.1:5700 {
+                header_down Set-Cookie "(.*)Path=/(api|preview)/" "${1}Path=/chat/${2}/"
+            }
+        }
+    }
+
+nginx (the trailing slashes on ``location`` and ``proxy_pass`` strip the prefix;
+keep the streaming settings from the example above):
+
+.. code-block:: nginx
+
+    location /chat/ {
+        proxy_pass http://127.0.0.1:5700/;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_cookie_path /api/ /chat/api/;
+        proxy_cookie_path /preview/ /chat/preview/;
+    }
+
 **Local-only access.** If you only want the server reachable from the host
 itself (for example, behind a VPN or an SSH tunnel), skip the proxy entirely and
 keep the default loopback bind — open an SSH tunnel from your client with
@@ -345,6 +472,32 @@ still opt into Host-header validation with
 ``gptme-server serve --allowed-hosts gptme.local`` (comma-separated, or via
 ``GPTME_SERVER_ALLOWED_HOSTS``).
 
+Request size limits
+~~~~~~~~~~~~~~~~~~~
+
+Request bodies are capped at 32 MiB (``GPTME_SERVER_MAX_JSON_BYTES``) unless
+the route reads a multipart body, enforced while the body is read, so a chunked
+request without ``Content-Length`` is cut off too, with a 413 before any
+parsing. The
+cap is keyed on the route, not on a ``Content-Type`` header a client chooses: a
+JSON route reached with ``text/plain``, no ``Content-Type``, or a multipart one
+is still capped, because those routes read the body to report malformed JSON.
+The two routes that read a multipart body (workspace upload and audio
+transcription) keep the 256 MiB request limit, as does the preview proxy, which
+forwards arbitrary bodies to a local dev server.
+
+A request may reference at most 1,000 attachment ``files``
+(``GPTME_SERVER_MAX_ATTACHMENTS``), counted across all messages in it,
+duplicates included; this covers creating a conversation with initial
+messages, and posting a message. Editing a message bounds only the ``files``
+list it actually changes: echoing a message's existing files while editing its
+text stays allowed, even if that message predates the current limit. Over the
+limit the request is rejected with 413 before anything is written or any
+process-wide tool state is re-initialised.
+
+These bound a single request body. They are not a limit on total server
+memory: existing conversation logs and concurrent requests are not covered.
+
 Threat Model
 ~~~~~~~~~~~~
 
@@ -400,6 +553,19 @@ Host-header validation as defense in depth.
 - *Protecting one user from another on a shared server:* gptme-server is
   single-user by design. Multi-user setups must gate access at the network
   or OS level.
+
+- *A deliberately acting tool granting itself saved approval:* "Accept for this
+  session" keeps its record outside the conversation log and config, so an
+  accidental ``approval_policy = "session"`` write in ``config.toml`` cannot
+  grant consent. It is **not a security boundary** against a tool running as
+  the same user: that tool can read the conversation nonce, forge the record,
+  or rewrite the installed gptme code. Closing this requires a separate user or
+  a filesystem sandbox or container for tool processes. gptme does not enable
+  that by default, so normal CLI and unsandboxed server behavior keeps the
+  server user's access to logs, config, server state, and installed code.
+  ``GPTME_SANDBOX`` does not close it: no backend confines file tools such as
+  ``save``, ``append``, ``patch``, and ``read``, which run inside the server
+  process (see :doc:`security`).
 
 .. _server:workspace-patch:
 

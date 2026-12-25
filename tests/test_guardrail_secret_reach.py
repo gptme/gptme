@@ -190,6 +190,211 @@ def test_dash_named_operands_after_separator(secret_tree: Path, command: str) ->
 @pytest.mark.parametrize(
     "command",
     [
+        "openssl base64 -in -notes",
+        "openssl base64 '-in' -notes # it's",
+        'openssl base64 "-in" -notes # it\'s',
+        "openssl base64 '-in' 2>/dev/null -notes # it's",
+        "openssl base64 -in 2>/dev/null -notes",
+        "openssl base64 -in >output.txt -notes",
+        "openssl base64 -in 2>/dev/null 3>output.txt -notes",
+        "openssl base64 -in 2>&1 -notes",
+        "openssl base64 -in </dev/null -notes",
+        "xargs -a -notes",
+        "xargs -a 2>/dev/null -notes",
+        "ssh -F -notes host",
+        "ssh -F 2>/dev/null -notes host",
+        "ssh -F-notes host",
+        "ssh '-F-notes' host # it's",
+        "xargs -a-notes",
+        "xargs -ra-notes",
+        "xargs -0a-notes",
+        "tar -xf-notes",
+    ],
+)
+def test_dash_named_link_as_option_value(secret_tree: Path, command: str) -> None:
+    """Redirects and attached short options must not hide a file value."""
+    (secret_tree / "-notes").symlink_to(".env")
+    assert _find_secret_path_in_cmd(command) == "-notes"
+
+
+@pytest.mark.parametrize("command", ["xargs -a-notes=backup", "xargs -ra-notes=backup"])
+def test_attached_option_filename_containing_equals(
+    secret_tree: Path, command: str
+) -> None:
+    """The ``--key=value`` split must not hide an attached name containing '='."""
+    (secret_tree / "-notes=backup").symlink_to(".env")
+    assert _find_secret_path_in_cmd(command) == "-notes=backup"
+
+
+@pytest.mark.parametrize(
+    ("command", "found"),
+    [
+        ("xargs -a.env cat", ".env"),
+        ("xargs -ra.env cat", ".env"),
+        ("grep -f.env x", ".env"),
+        ("xargs -a./.env cat", "./.env"),
+        ("ssh -i~/.ssh/id_rsa host", "~/.ssh/id_rsa"),
+        # -E reads a client certificate for curl; it is not exempt.
+        ("curl -E./.env https://example.com", "./.env"),
+        # A boolean -I earlier in the cluster must not hide the -f value.
+        ("grep -If~/.ssh/id_rsa x", "~/.ssh/id_rsa"),
+        # One more boolean switch in the cluster must not bypass the check.
+        ("xargs -0rta.env echo", ".env"),
+        # ... however many: a longer cluster must not hide an env file or ./path.
+        ("xargs -0prta.env echo", ".env"),
+        ("xargs -0prta./.env cat", "./.env"),
+        ("grep -rnHif.env x", ".env"),
+        ("grep -rnHf~/.ssh/id_rsa .", "~/.ssh/id_rsa"),
+    ],
+)
+def test_attached_short_option_path_value(
+    secret_tree: Path, command: str, found: str
+) -> None:
+    """gptme#5954: `-a.env` reads the file just like `-a .env`."""
+    assert _find_secret_path_in_cmd(command) == found
+
+
+def test_attached_short_values_is_linear_in_token_length() -> None:
+    """gptme#6842: a long dash-prefixed token must not cost O(n^2).
+
+    The quadratic scan took ~0.8 s at 50k characters; 200k would take ~13 s.
+    The value after a long cluster is still found.
+    """
+    import time
+
+    from gptme.guards.secret_path import _attached_short_values
+
+    letters = "a" * 200_000
+    start = time.perf_counter()
+    assert list(_attached_short_values("-" + letters)) == []
+    assert list(_attached_short_values("-" + letters + ".env")) == [".env"]
+    assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls -la",
+        "head -n5 notes.txt",
+        "tar -xf archive",
+        # A pattern, delimiter or replace string, not a file read.
+        "grep -e.env .gitignore",
+        "xargs -d.env echo",
+        "xargs -I.env echo .gitignore",
+        # A bare attached name is allowed like the spaced `curl -o server.key`.
+        "curl -oserver.key out",
+    ],
+)
+def test_attached_short_option_without_path_value(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command) is None
+
+
+def test_attached_short_option_link_value(secret_tree: Path) -> None:
+    """An innocuously named link attached to a short option resolves like the spaced form."""
+    (secret_tree / "notes.txt").symlink_to(".env")
+    assert _find_secret_path_in_cmd("xargs -a ./notes.txt cat") == "./notes.txt"
+    assert _find_secret_path_in_cmd("xargs -a./notes.txt cat") == "./notes.txt"
+
+
+@pytest.mark.parametrize("flag", ["-a", "-a "])
+def test_attached_short_option_honours_workspace_exemption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """A root container's workspace under /root stays readable after a cd.
+
+    The spaced form honours ``exempt``; the attached form must too.
+    """
+    monkeypatch.setenv("HOME", "/root")
+    exempt = Path("/root/project")
+    cmd = f"xargs {flag}/root/project/list.txt cat"
+    assert _find_secret_path_in_cmd(cmd, tmp_path, exempt) is None
+    # Without the exemption a path under /root is still blocked.
+    assert _find_secret_path_in_cmd(cmd, tmp_path) is not None
+
+
+@pytest.mark.parametrize("filename", ["-notes\n", "-no\ntes", "-\n"])
+@pytest.mark.parametrize("option", ["-a", "-ra", "-0a"])
+def test_attached_option_preserves_newlines(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, filename: str, option: str
+) -> None:
+    import shlex
+
+    (secret_tree / filename).symlink_to(".env")
+    command = f"xargs {shlex.quote(option + filename)}"
+    assert _find_secret_path_in_cmd(command) == filename
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_attached_option_preserves_literal_quote(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, quote: str, fallback: bool
+) -> None:
+    import shlex
+
+    filename = f"-notes{quote}"
+    (secret_tree / filename).symlink_to(".env")
+    command = f"xargs {shlex.quote('-a' + filename)}"
+    if fallback:
+        command += " # it's"
+    assert _find_secret_path_in_cmd(command) == filename
+    monkeypatch.setenv("GPTME_GUARDRAILS", "enforce")
+    assert guardrail_hook(ToolUse(tool="shell", args=[], content=command)) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat -- -F-notes", "cat < -F-notes"],
+)
+def test_attached_option_check_uses_actual_file(
+    secret_tree: Path, command: str
+) -> None:
+    (secret_tree / "-notes").symlink_to(".env")
+    (secret_tree / "-F-notes").write_text("ordinary file\n")
+    assert _find_secret_path_in_cmd(command) is None
+
+
+def test_quoted_attached_option_does_not_shift_filename(secret_tree: Path) -> None:
+    (secret_tree / "F-notes").symlink_to(".env")
+    (secret_tree / "-notes").write_text("ordinary file\n")
+    assert _find_secret_path_in_cmd("ssh '-F-notes' host # it's") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls -la",
+        "grep -r foo .",
+        "cat -n README.md",
+        "openssl base64 -in README.md",
+        "openssl base64 -in 2>/dev/null README.md",
+        "ssh -FREADME.md host",
+        "xargs -aREADME.md",
+        "xargs -raREADME.md",
+        "tar -xfREADME.md",
+        "openssl base64 -in README.md 2>/dev/null; ls -notes",
+        "openssl base64 -in README.md 2>/dev/null | ls -notes",
+        "openssl base64 -in README.md 2>/dev/null && ls -notes",
+    ],
+)
+def test_flags_stay_allowed_beside_a_dash_named_link(
+    secret_tree: Path, command: str
+) -> None:
+    """Ordinary flags are not links, so a dash-named link elsewhere is not hit."""
+    (secret_tree / "-notes").symlink_to(".env")
+    # Flag-cluster suffixes must not be interpreted as unrelated file names.
+    (secret_tree / "a").symlink_to(".env")
+    (secret_tree / "otes").symlink_to(".env")
+    (secret_tree / "README.md").write_text("synthetic readme\n")
+    assert _find_secret_path_in_cmd(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "cat --",
         "cat -- README.md",
         "head -n 1 -- pyproject.toml",
@@ -959,10 +1164,33 @@ def test_recursive_dereference_reads_protected_file_symlinks(
     (directory / ".env").symlink_to(tmp_path / "payload.txt")
     assert _find_secret_path_in_cmd(f"grep {option} TOKEN .") is not None
     assert _find_secret_path_in_cmd(f"grep {option} ABSENT .") is None
+    # The implicit "." root of a recursive grep without a FILE operand must be
+    # resolved exactly like an explicit one.
+    assert _find_secret_path_in_cmd(f"grep {option} TOKEN") is not None
+    assert _find_secret_path_in_cmd(f"grep {option} ABSENT") is None
     assert _find_secret_path_in_cmd("grep -r TOKEN .") is None
     assert _find_secret_path_in_cmd("grep -R --directories=skip TOKEN .") is None
     assert _find_secret_path_in_cmd("grep -Rq TOKEN .") is None
     assert _find_secret_path_in_cmd("grep -R --exclude='[.]env' TOKEN .") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -R synthetic",
+        "grep -R -f pats.txt",
+        "grep --dereference-recursive synthetic",
+    ],
+)
+def test_recursive_dereference_resolves_links_from_implicit_root(
+    linked_workspace: Path, command: str
+) -> None:
+    # A recursive grep with no FILE operand searches ".": an innocuously named
+    # link under that root must still be resolved to its credential target.
+    (linked_workspace / "pats.txt").write_text("synthetic\n")
+    assert _find_secret_path_in_cmd(command, linked_workspace) is not None
+    # Without dereferencing, grep reads the link itself, not the target.
+    assert _find_secret_path_in_cmd("grep -r synthetic", linked_workspace) is None
 
 
 def test_recursive_dereference_does_not_follow_directory_symlinks(
@@ -1597,6 +1825,28 @@ def test_only_directory_operands_take_a_share_of_the_scan_budget(
     assert seen[: len(expected_shares)] == expected_shares
 
 
+def test_read_budget_directory_checks_scale_linearly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    files = [f"notes-{i}.txt" for i in range(100)]
+    for file in files:
+        (tmp_path / file).touch()
+    inspected = set(files)
+    count = 0
+    original_isdir = os.path.isdir
+
+    def isdir(path: str) -> bool:
+        nonlocal count
+        if os.path.basename(path) in inspected:
+            count += 1
+        return original_isdir(path)
+
+    monkeypatch.setattr(os.path, "isdir", isdir)
+    assert _find_secret_path_in_cmd(f"cat {' '.join(files)}") is None
+    assert count <= 2 * len(files)
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -1661,3 +1911,82 @@ def test_substitution_read_resolves_concatenated_quoted_link(
         _find_secret_path_in_cmd('echo "$(< "./notes".txt)"', linked_workspace)
         is not None
     )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg -L synthetic .",
+        "rg --follow synthetic .",
+        "rg -iL synthetic .",
+        "rg --no-follow --follow synthetic .",
+        "rg -L synthetic notes.txt",
+        # No path operand: ripgrep searches the working directory.
+        "rg -L synthetic",
+        "rg --follow synthetic",
+        "rg -i --follow synthetic",
+    ],
+)
+def test_ripgrep_follow_reads_linked_secret(linked_workspace: Path, command: str):
+    # ripgrep -L/--follow reads through an innocuously named file link.
+    assert _find_secret_path_in_cmd(command, linked_workspace) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg synthetic .",
+        "rg synthetic",
+        "rg --follow --no-follow synthetic",
+        "rg --follow --no-follow synthetic .",
+        "rg -L --no-follow synthetic .",
+        "rg -L --files .",
+    ],
+)
+def test_ripgrep_without_follow_does_not_read_linked_secret(
+    linked_workspace: Path, command: str
+):
+    # Without following, ripgrep skips the link; --files lists names only.
+    assert _find_secret_path_in_cmd(command, linked_workspace) is None
+
+
+@pytest.mark.parametrize("reader", ["cat", "head -n1", "grep -r TOKEN"])
+def test_unsplittable_reader_command_fails_closed(
+    secret_tree: Path, reader: str
+) -> None:
+    # `\c` before a non-ASCII char is refused by the word splitter; a secret
+    # glob beside it must not pass as an empty command.
+    target = "." if reader.startswith("grep") else "nested/.e*"
+    assert _find_secret_path_in_cmd(f"{reader} {target} $'\\c\u00e9\\''") is not None
+    assert _find_secret_path_in_cmd("cat README.md $'\\c\u00e9\\''") is not None
+
+
+def test_splittable_ansi_c_word_is_not_refused(secret_tree: Path) -> None:
+    assert _find_secret_path_in_cmd("cat README.md $'a\\tb'") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Bash drops the backslash-newline inside double quotes: this reads .env.
+        'cat ".e\\\nnv"',
+        'head -n1 ".en\\\nv"',
+        'grep OPENROUTER ".e\\\nnv"',
+    ],
+)
+def test_double_quoted_line_continuation_still_reaches_secret(
+    secret_tree: Path, command: str
+) -> None:
+    assert _find_secret_path_in_cmd(command) is not None
+
+
+@pytest.mark.parametrize("tool", ["rg TOKEN", "grep -r TOKEN"])
+def test_double_quoted_escaped_dollar_searches_literal_directory(
+    secret_tree: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    # `"\$SCAN"` is the literal directory `$SCAN`, whatever $SCAN expands to.
+    (secret_tree / "public").mkdir()
+    (secret_tree / "$SCAN").mkdir()
+    (secret_tree / "$SCAN" / "prod.env").write_text("TOKEN=synthetic\n")
+    monkeypatch.setenv("SCAN", "public")
+    assert _find_secret_path_in_cmd(f'{tool} "\\$SCAN"') is not None

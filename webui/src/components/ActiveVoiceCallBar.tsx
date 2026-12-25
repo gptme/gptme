@@ -2,6 +2,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { AudioLines, PhoneOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useOptionalVoiceCall } from '@/contexts/VoiceCallContext';
+import { isVoiceCallActive } from '@/hooks/useVoiceSession';
 import { chatRoute } from '@/utils/routes';
 
 /**
@@ -14,7 +15,7 @@ export function ActiveVoiceCallBar() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  if (!call || (call.state !== 'recording' && call.state !== 'connecting')) return null;
+  if (!call || !isVoiceCallActive(call.state)) return null;
   const { conversationId, serverId } = call;
   const onCallChat =
     !!conversationId && location.pathname === `/chat/${encodeURIComponent(conversationId)}`;
@@ -27,7 +28,13 @@ export function ActiveVoiceCallBar() {
       className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border bg-background/95 px-3 py-1.5 text-sm shadow-lg backdrop-blur"
     >
       <AudioLines className="h-4 w-4 text-red-500" />
-      <span>{call.state === 'connecting' ? 'Connecting voice call…' : 'Voice call active'}</span>
+      <span>
+        {call.state === 'connecting'
+          ? 'Connecting voice call…'
+          : call.state === 'reconnecting'
+            ? 'Reconnecting voice call…'
+            : 'Voice call active'}
+      </span>
       {conversationId && (
         <Button
           type="button"

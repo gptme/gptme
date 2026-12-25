@@ -323,7 +323,7 @@ def test_interrupt_defers_autowake_until_user_turn(tmp_path, monkeypatch):
             raise KeyboardInterrupt
         yield Message("assistant", "resumed")
 
-    def fake_cmd(msg, manager):
+    def fake_cmd(msg, manager, *, from_user=False):
         if "help-cmd" not in msg.content:
             return False
         manager.undo(1, quiet=True)
@@ -697,7 +697,7 @@ def test_declined_tool_blocks_later_idle_generation(tmp_path, monkeypatch, queue
 
     monkeypatch.setattr(prompt, "get_input", controller.get_input)
     monkeypatch.setattr(chat, "step", decline)
-    monkeypatch.setattr(chat, "execute_cmd", lambda *_args: False)
+    monkeypatch.setattr(chat, "execute_cmd", lambda *_args, **_kwargs: False)
 
     def run() -> None:
         try:

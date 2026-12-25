@@ -2,9 +2,11 @@ import { MoreHorizontal, Search } from 'lucide-react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { appRoute } from '@/utils/routes';
+import { useChatReturnPath } from '@/contexts/ChatNavigationContext';
 import { commandPaletteOpen$ } from '@/stores/commandPalette';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
-import { NAV_ITEMS, type NavSection } from './navItems';
+import { getNavItems, type NavSection } from './navItems';
+import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
 import { useEffect, useState } from 'react';
 import type { FC } from 'react';
 
@@ -15,6 +17,8 @@ const sectionPath = (section: NavSection) => `/${section}`;
 
 export const MobileBottomNav: FC = () => {
   const location = useLocation();
+  const chatReturnPath = useChatReturnPath();
+  const { hideAdminNav } = useEmbeddedContext();
   const [moreOpen, setMoreOpen] = useState(false);
 
   // The nav itself hides at the md breakpoint, but an open sheet does not.
@@ -38,8 +42,9 @@ export const MobileBottomNav: FC = () => {
     return location.pathname.startsWith(sectionPath(section));
   };
 
-  const primary = NAV_ITEMS.filter((i) => i.mobilePrimary);
-  const overflow = NAV_ITEMS.filter((i) => !i.mobilePrimary);
+  const navItems = getNavItems({ hideAdmin: hideAdminNav });
+  const primary = navItems.filter((i) => i.mobilePrimary);
+  const overflow = navItems.filter((i) => !i.mobilePrimary);
   const moreActive = overflow.some((i) => isActive(i.section));
 
   return (
@@ -54,7 +59,7 @@ export const MobileBottomNav: FC = () => {
         {primary.map(({ id, icon: Icon, label, section }) => (
           <NavLink
             key={id}
-            to={appRoute(sectionPath(section))}
+            to={section === 'chat' ? chatReturnPath : appRoute(sectionPath(section))}
             className={cn(itemClass, isActive(section) && 'text-foreground')}
             aria-label={label}
           >

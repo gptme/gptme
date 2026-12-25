@@ -184,12 +184,6 @@ class NativeComputerTransport(ComputerTransport):
     subprocess dispatch.
     """
 
-    def __init__(self) -> None:
-        from .computer import IS_MACOS, _ensure_cliclick
-
-        if IS_MACOS:
-            _ensure_cliclick()
-
     def key(self, text: str) -> None:
         from .computer import _linux_handle_key_sequence, _macos_key, IS_MACOS  # noqa
 
@@ -275,6 +269,10 @@ class NativeComputerTransport(ComputerTransport):
                     text=True,
                     timeout=10,
                 )
+            except FileNotFoundError as e:
+                raise RuntimeError(
+                    "cliclick not found. Install with: brew install cliclick"
+                ) from e
             except subprocess.TimeoutExpired as e:
                 raise RuntimeError("cliclick double-click timed out") from e
             except subprocess.CalledProcessError as e:

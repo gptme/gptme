@@ -393,7 +393,8 @@ def test_collect_live_clears_stale_mcp_clients_before_fresh_collection(
         'command = "true"\n'
     )
     # Inject a stale client as if a prior session connected this server
-    mcp_mod._mcp_clients["fake-server"] = MagicMock()
+    stale_client = MagicMock()
+    mcp_mod._mcp_clients["fake-server"] = stale_client
 
     def fake_create(config: object) -> list:
         # Reconnection fails — returns no tools, does not update _mcp_clients
@@ -403,6 +404,7 @@ def test_collect_live_clears_stale_mcp_clients_before_fresh_collection(
     snap = collect_live(tmp_path, connect_mcp=True, generated_at="2026-09-02T00:00:00Z")
 
     # The stale client must have been cleared; connection failure → mcp_not_connected
+    stale_client.close.assert_called_once_with()
     servers = {s["name"]: s for s in snap["mcp_servers"]}
     assert "fake-server" in servers
     assert servers["fake-server"]["reason"] == "mcp_not_connected"

@@ -958,6 +958,46 @@ describe('ApiClient event stream reconnection', () => {
     jest.restoreAllMocks();
   });
 
+  it('sends the reconnect cursor for the last delivered event across EventSource instances', async () => {
+    const client = new ApiClient('http://127.0.0.1:5700');
+    const callbacks = { ...createSseCallbacks(), onReconnectState: jest.fn() };
+    await client.subscribeToEvents('conv-1', callbacks);
+    const first = MockEventSource.instances[0];
+    first.emitMessage({
+      type: 'connected',
+      session_id: 'session-1',
+      event_cursor: 'session-1:0',
+      resumed: false,
+    });
+    first.emitMessage({ type: 'generation_progress', token: 'Hel', event_cursor: 'session-1:1' });
+    first.emitMessage({ type: 'ping' });
+    first.emitError();
+    await jest.advanceTimersByTimeAsync(1000);
+
+    const second = MockEventSource.instances[1];
+    expect(new URL(second.url).searchParams.get('cursor')).toBe('session-1:1');
+    second.emitMessage({
+      type: 'generation_progress',
+      token: 'lo',
+      event_cursor: 'session-1:2',
+    });
+    second.emitMessage({
+      type: 'connected',
+      session_id: 'session-1',
+      event_cursor: 'session-1:2',
+      resumed: true,
+      generating: true,
+    });
+    expect(callbacks.onToken.mock.calls.flat().join('')).toBe('Hello');
+    expect(callbacks.onReconnectState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ resumed: true, generating: true })
+    );
+    client.closeEventStream('conv-1');
+    await client.subscribeToEvents('conv-1', callbacks);
+    expect(new URL(MockEventSource.instances[2].url).searchParams.get('cursor')).toBe('');
+    client.closeEventStream('conv-1');
+  });
+
   it('delivers an empty idle reconnect snapshot to clear stale approvals', async () => {
     const client = new ApiClient('http://127.0.0.1:5700');
     const callbacks = { ...createSseCallbacks(), onReconnectState: jest.fn() };
@@ -1707,7 +1747,7 @@ describe('createConversationWithPlaceholder workspace defaults', () => {
 
   beforeEach(() => {
     Object.defineProperty(global, 'crypto', {
-      value: { ...originalCrypto, randomUUID: jest.fn(() => 'test-client-id') },
+      value: { ...originalCrypto, randomUUID: jest.fn(() => '00000000400080000000000000000000') },
       configurable: true,
     });
     (conversationsStore.initConversation as jest.Mock).mockClear();
@@ -1861,7 +1901,9 @@ describe('createConversationWithPlaceholder workspace defaults', () => {
     // Flush microtasks — idPromise should be resolved by now.
     await Promise.resolve();
     expect(idResolved).toBe(true);
-    expect(conversationId).toMatch(/^chat-/);
+    expect(conversationId).toMatch(/^\d{4}-\d{2}-\d{2}-[a-z]+-[a-z]+-[a-z]+/);
+    const [, placeholder] = (conversationsStore.initConversation as jest.Mock).mock.lastCall!;
+    expect(placeholder.name).toMatch(/^[A-Z][a-z]+ [A-Z][a-z]+ [A-Z][a-z]+( \d+)?$/);
     expect(fetchWasCalled).toBe(true); // fetch started in background
 
     // Now let the server respond and verify the pending creation settles.
@@ -1933,5 +1975,24 @@ describe('ApiClient interruptGeneration', () => {
 
     await expect(client.interruptGeneration('conv-1')).resolves.toBeUndefined();
     expect(global.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('ApiClient.steerConversation', () => {
+  const originalFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  it('keeps the status of a non-JSON refusal, so older servers fall back to the queue', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 405,
+      json: async () => {
+        throw new SyntaxError('Unexpected token <');
+      },
+    });
+    const client = new ApiClient('http://127.0.0.1:5700');
+    await expect(client.steerConversation('conv', 'hi')).rejects.toMatchObject({ status: 405 });
   });
 });

@@ -10,8 +10,23 @@ Shell
 Shell State and Background Jobs
 -------------------------------
 
-Foreground calls share a persistent Bash session: directory changes, exported
-variables and shell-local variables remain available to later foreground calls.
+CLI foreground calls share a persistent Bash session: directory changes,
+exported variables and shell-local variables remain available to later calls.
+Server requests use independent shells. A completed foreground directory change
+is passed to later requests on the same conversation branch, including relative
+file tools; exported variables and other Bash state are not passed between
+requests. The configured workspace and sandbox root do not change. Runtime cwd
+resets when the last conversation session ends, the server restarts, the
+workspace changes, or the directory disappears. Concurrent cwd changes use
+first-publish-wins; interrupted, failed and promoted calls do not publish cwd.
+Automatic promotion also leaves serial follow-on tools at the last completed
+foreground cwd, rather than adopting the running command's prefix directory.
+
+A foreground command that finishes with a nonzero exit code still retains
+its completed cwd changes. Step-time lookup of ``gptme.toml``, lessons, skills
+and the Git root uses that cwd. The configured workspace and sandbox root
+remain fixed.
+
 There are three distinct ways for work to continue in the background:
 
 - **Explicit background calls** (the structured ``background: true`` parameter)
@@ -26,6 +41,19 @@ There are three distinct ways for work to continue in the background:
   command using the explicit-background inheritance rules.
 - **Bash job control** (``command &``) launches from the current shell and inherits
   its state at launch. It is not the structured ``background`` parameter.
+  When a server tool worker ends with Bash jobs still running, their shell is
+  transferred to a managed job until they finish, rather than killed with the
+  worker. This shell cannot publish later background cwd changes.
+  In a persistent Bash session, hard-timeout recovery first stops child
+  processes started by the timed-out tool call, including jobs on earlier
+  lines of that call. It protects jobs from previous calls. If Bash does not
+  respond, recovery tries again. When no child from the timed-out call is
+  visible (for example, Bash may be blocked in a ``wait`` for an earlier job),
+  the retry may stop earlier jobs to keep the session alive. If no child is
+  visible at all, Bash itself is stuck, so recovery skips the retry. If Bash
+  still does not respond, recovery restarts the shell. Under a ``bwrap`` or
+  ``firejail`` sandbox, recovery applies to the Bash inside the sandbox, not
+  the wrapper process.
 
 Make explicit background calls self-contained. Use an absolute directory and
 ``&&`` so a failed ``cd`` cannot run tests in the wrong checkout. Set required
@@ -40,9 +68,14 @@ running a build/test command. For a disposable worktree, a harmless check is:
 
 Do not set a path variable in one foreground call and assume it exists in a
 later explicit background call. Files remain shared; shell process state does
-not. Managed jobs report their completion automatically. Inspect them with
-``output N``, ``wait N [timeout]``, ``kill N`` or ``jobs`` as a complete shell-tool
-call, not as a Bash pipeline or part of a script.
+not. Managed jobs report their completion automatically. Control them with the
+:doc:`jobs <jobs>` tool (``job_output``, ``job_wait``, ``job_stop``,
+``jobs_list``): typed calls with nothing to parse. The shell runs everything as
+Bash, so ``kill``, ``jobs``, ``wait`` and ``output`` are Bash's own, where ``N``
+is a PID. A bare legacy control such as ``kill 2`` that names a managed job is
+answered once with a pointer to the jobs tool before it runs as Bash. A Bash
+``kill``, ``pkill`` or ``killall`` that statically targets gptme itself, one of
+its ancestors, or PID 1 is refused.
 
 Command Confirmation
 --------------------

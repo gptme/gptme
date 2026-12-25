@@ -5,7 +5,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 
+
+@pytest.mark.slow
 def test_stable_release_notes_in_published_changelog(tmp_path: Path) -> None:
     docs = Path(__file__).resolve().parents[1] / "docs"
     source = tmp_path / "source"

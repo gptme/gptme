@@ -55,7 +55,11 @@ def prompt_chat_history() -> Generator[Message, None, None]:
             try:
                 # Load the conversation
                 log_manager = LogManager.load(Path(conv.path).parent, lock=False)
-                messages = log_manager.log.messages
+                messages = [
+                    m
+                    for m in log_manager.log.messages
+                    if not (m.metadata or {}).get("context_only")
+                ]
 
                 # Extract key messages: first few user messages and last assistant message
                 user_messages = [msg for msg in messages if msg.role == "user"]

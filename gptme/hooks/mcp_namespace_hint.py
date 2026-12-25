@@ -41,7 +41,7 @@ def mcp_namespace_hint(
     # Find the last user message
     last_user: Message | None = None
     for msg in reversed(messages):
-        if msg.role == "user":
+        if msg.role == "user" and not (msg.metadata or {}).get("context_only"):
             last_user = msg
             break
 

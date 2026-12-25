@@ -369,6 +369,7 @@ def test_real_docx_success_and_private_mode(tmp_path, extension, existing):
     assert set(tmp_path.iterdir()) == {source, destination}
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("existing", [False, True])
 def test_pypdf_partial_write_is_not_published(tmp_path, existing):
     source, destination = tmp_path / "source.pdf", tmp_path / "output.txt"

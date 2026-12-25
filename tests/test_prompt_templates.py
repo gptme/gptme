@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gptme.message import Message
+from gptme.tools import ToolFormat
 
 # ---------------------------------------------------------------------------
 # _truncate_context_output
@@ -110,19 +111,44 @@ class TestGetProjectContextCmdOutput:
         assert "error" in result
         assert "exit 1" in result
 
-    def test_timeout_returns_none(self, tmp_path):
-        """Command that times out returns None."""
-        # Patch subprocess.run to raise TimeoutExpired
+    @pytest.mark.parametrize(
+        ("stdout", "stderr"),
+        [(None, None), (b"partial \xe2\x9c\x93", b"slow step"), ("partial", "")],
+    )
+    def test_timeout_keeps_error_section(self, tmp_path, stdout, stderr):
+        """A timeout renders an error section instead of dropping it (gptme#5977).
+
+        On POSIX ``TimeoutExpired`` carries raw bytes even in text mode.
+        """
         import subprocess
 
         from gptme.prompts.context_cmd import get_project_context_cmd_output
 
         with patch(
             "gptme.prompts.context_cmd.subprocess.run",
-            side_effect=subprocess.TimeoutExpired("cmd", 60),
+            side_effect=subprocess.TimeoutExpired(
+                "cmd", 60, output=stdout, stderr=stderr
+            ),
         ):
             result = get_project_context_cmd_output("sleep 999", tmp_path)
-        assert result is None
+        assert result is not None
+        assert "## Context Generation Error (timed out after 60s)" in result
+        if stdout:
+            assert "partial" in result
+        if stderr:
+            assert "slow step" in result
+
+    def test_real_timeout_keeps_partial_output(self, tmp_path, monkeypatch):
+        """A real command past the timeout still reports its partial stdout."""
+        from gptme.prompts import context_cmd
+
+        monkeypatch.setattr(context_cmd, "CONTEXT_CMD_TIMEOUT", 2)
+        result = context_cmd.get_project_context_cmd_output(
+            "echo started; exec sleep 5", tmp_path
+        )
+        assert result is not None
+        assert "started" in result
+        assert "## Context Generation Error (timed out after 2s)" in result
 
     def test_large_output_truncated(self, tmp_path):
         """Very large output is truncated before processing."""
@@ -274,6 +300,65 @@ class TestPromptGptme:
         msgs = list(prompt_gptme(interactive=True, compact=True))
         content = msgs[0].content
         assert "End with a concrete next step" in content
+
+    @pytest.mark.parametrize("interactive", [False, True])
+    def test_verification_guidance_present_default(self, interactive):
+        """Agents must not claim end-to-end verification they did not run (#6491)."""
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=interactive))[0].content
+        assert "Only claim what you actually ran" in content
+        assert "run the real program or interface" in content
+        assert "not exercised" in content
+        assert "Do not write" in content
+        assert "Ran command" in content
+
+    @pytest.mark.parametrize("compact", [False, True])
+    @pytest.mark.parametrize("interactive", [False, True])
+    def test_task_boundaries(self, compact: bool, interactive: bool) -> None:
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=interactive, compact=compact))[
+            0
+        ].content
+        assert "leave files unchanged" in content
+        assert "existing defaults" in content
+        assert "real implementation" in content
+        assert "skipped" in content and "&&" in content
+
+    @pytest.mark.parametrize("compact", [False, True])
+    def test_fence_guidance_present(self, compact):
+        """A block holding ``` fences must use a longer outer fence."""
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=True, compact=compact))[0].content
+        assert "````" in content
+        assert "more backticks than any fence inside it" in content
+
+    @pytest.mark.parametrize(
+        ("tool_format", "mentions_files"),
+        [("markdown", True), ("tool", False), ("xml", False)],
+    )
+    def test_fence_guidance_file_clause_only_for_markdown_tools(
+        self, tool_format, mentions_files
+    ):
+        """In tool/xml formats file content is an argument, not a fenced block."""
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=True, tool_format=tool_format))[
+            0
+        ].content
+        assert "more backticks than any fence inside it" in content
+        assert ("a file you save or write that has them" in content) is mentions_files
+
+    def test_verification_guidance_present_when_compact(self):
+        from gptme.prompts import prompt_gptme
+
+        content = list(prompt_gptme(interactive=True, compact=True))[0].content
+        assert "Only claim what you actually ran" in content
+        assert "what was not exercised" in content
+        assert "Do not write" in content
+        assert "Ran command" in content
 
     @pytest.mark.parametrize("compact", [False, True])
     def test_clarifying_question_guidance_only_in_interactive_mode(self, compact):
@@ -765,6 +850,26 @@ class TestPromptProject:
         # The default base prompt ("You are ...") is replaced, not prepended.
         assert base.startswith("BASEPROMPT_MARKER custom base.")
 
+    def test_verification_guidance_survives_base_prompt_override(self, tmp_path):
+        """A project base_prompt override must not drop the verification guidance."""
+        from gptme.prompts import prompt_gptme
+        from gptme.util.workspace import workspace_scope
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "gptme.toml").write_text('base_prompt = "BASEPROMPT_MARKER custom."\n')
+        with (
+            patch("gptme.prompts.templates.get_project_git_dir", return_value=None),
+            workspace_scope(ws),
+        ):
+            content = list(prompt_gptme(interactive=True))[0].content
+        assert content.startswith("BASEPROMPT_MARKER custom.")
+        assert "leave files unchanged" in content
+        assert "existing defaults" in content
+        assert "successful rerun" in content
+        assert "Only claim what you actually ran" in content
+        assert "more backticks than any fence inside it" in content
+
     def test_project_with_info(self):
         """Project with info shows project name and description."""
         from gptme.prompts import prompt_project
@@ -974,6 +1079,21 @@ class TestFindAgentFilesInTree:
         names = [p.name for p in result]
         assert "AGENTS.md" in names
         assert "CLAUDE.md" in names
+
+    def test_same_target_symlink_is_one_entry(self, tmp_path, requires_symlinks):
+        """CLAUDE.md -> AGENTS.md in one directory is one resolved target."""
+        from gptme.prompts.workspace import find_agent_files_in_tree
+
+        agents = tmp_path / "AGENTS.md"
+        agents.write_text("# Shared rules")
+        (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
+
+        with patch("gptme.prompts.workspace.Path.home", return_value=tmp_path.parent):
+            result = find_agent_files_in_tree(tmp_path)
+
+        resolved = [p.resolve() for p in result]
+        assert agents.resolve() in resolved
+        assert len(resolved) == len(set(resolved))
 
     def test_walks_from_home_to_target(self, tmp_path):
         """Finds agent files in parent directories between home and target."""
@@ -1256,6 +1376,7 @@ class TestPromptGptmeEditingGuidance:
         content = self._prompt_content(tools, compact=True)
         assert "patch tool" in content
         assert "save tool" in content
+        assert "When suggesting code changes" not in content
 
     def test_compact_mode_without_editing_tools(self):
         """Compact prompt shows generic editing hint when no editing tools are loaded."""
@@ -1294,3 +1415,37 @@ class TestPromptGptmeEditingGuidance:
         assert "patch tool" not in content
         assert "save tool" not in content
         assert "Code Editing Strategy" not in content
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize(
+    ("fmt", "parallel", "read_only", "expected"),
+    [
+        ("tool", True, True, True),
+        ("tool", False, True, False),
+        ("tool", True, False, False),
+        ("markdown", True, True, False),
+        ("xml", True, True, False),
+    ],
+)
+def test_independent_read_guidance(
+    compact: bool, fmt: ToolFormat, parallel: bool, read_only: bool, expected: bool
+) -> None:
+    from gptme.llm.models import ModelMeta
+    from gptme.prompts import prompt_gptme
+    from gptme.tools import ToolSpec
+
+    model = ModelMeta(
+        provider="openrouter",
+        model="example",
+        context=8192,
+        supports_parallel_tool_calls=parallel,
+    )
+    tools = [ToolSpec(name="example", desc="Example tool", read_only=read_only)]
+    with patch("gptme.prompts.templates.get_model", return_value=model):
+        message = next(
+            prompt_gptme(
+                False, model.full, tool_format=fmt, compact=compact, tools=tools
+            )
+        )
+    assert ("independent read-only tool calls" in message.content) is expected

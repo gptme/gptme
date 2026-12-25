@@ -95,7 +95,12 @@ from ..lessons.skill_events import (
     skill_invocation_owner,
 )
 from ..llm.models import ModelMeta, get_default_model
-from ..llm.recovery import RetryNotice, recovery_notifications
+from ..llm.recovery import (
+    RetryNotice,
+    describe_connection_failure,
+    describe_failed_attempt,
+    recovery_notifications,
+)
 from ..logmanager import LogManager
 from ..message import Message
 from ..prompt_queue import drain_peer_prompts, drain_prompt_queue
@@ -2172,7 +2177,8 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
     """Modal asking the user to confirm a tool execution."""
 
     BINDINGS = [
-        Binding("y,enter", "confirm", "Execute"),
+        Binding("y", "confirm", "Execute"),
+        Binding("enter", "default", "Default answer"),
         Binding("n,escape", "skip", "Skip"),
         Binding("a", "auto", "Auto-confirm session"),
     ]
@@ -2181,6 +2187,10 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
         super().__init__()
         self.tool_name = tool_use.tool if tool_use else "tool"
         self.confirmation_header = tool_use.confirmation_header if tool_use else None
+        self.confirmation_default = tool_use.confirmation_default if tool_use else True
+        self.confirmation_question = (
+            tool_use.confirmation_question if tool_use else None
+        ) or f"Execute {self.tool_name}?"
         content = preview or (tool_use.preview_content if tool_use else "") or ""
         self.preview_content = content
         self.lang = _get_lang_for_tool(self.tool_name, content)
@@ -2188,12 +2198,16 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-dialog"):
             yield Static(
-                Text(f"Execute {self.tool_name}?", style="bold"), id="confirm-title"
+                Text(self.confirmation_question, style="bold"), id="confirm-title"
             )
             # key hints go above the preview: a tall preview can push the
             # dialog past the (height-capped) inline region and clip its end
             yield Static(
-                Text("[y] execute   [n] skip   [a] auto-confirm session"),
+                Text(
+                    "[y/enter] execute   [n] skip   [a] auto-confirm session"
+                    if self.confirmation_default
+                    else "[y] execute   [n/enter] skip"
+                ),
                 id="confirm-help",
             )
             if self.confirmation_header:
@@ -2209,14 +2223,22 @@ class ConfirmScreen(DialogScreen[ConfirmationResult]):
                 )
 
     def action_confirm(self) -> None:
-        self.dismiss(ConfirmationResult.confirm())
+        self.dismiss(ConfirmationResult.confirm(human=True))
+
+    def action_default(self) -> None:
+        if self.confirmation_default:
+            self.action_confirm()
+        else:
+            self.action_skip()
 
     def action_skip(self) -> None:
         self.dismiss(ConfirmationResult.skip("Declined by user"))
 
     def action_auto(self) -> None:
+        if not self.confirmation_default:
+            return
         cast("GptmeApp", self.app).auto_confirm = True
-        self.dismiss(ConfirmationResult.confirm())
+        self.dismiss(ConfirmationResult.confirm(human=True))
 
 
 class UrlConfirmScreen(DialogScreen[list[str]]):
@@ -2292,6 +2314,8 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
                 hint = "[y] yes   [n] no   [enter] " + (
                     "yes" if self._confirm_default else "no"
                 )
+                if req.description:
+                    hint += "   [↑/↓] scroll"
             elif req.type == "choice" and options:
                 hint = "[↑/↓ or 1-9] select   [enter] choose   [esc] cancel"
             elif req.type == "multi_choice" and options:
@@ -2300,7 +2324,11 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
                 hint = "[enter] submit   [esc] cancel"
             yield Static(Text(hint), id="confirm-help")
             if req.description:
-                yield Static(Text(req.description), id="confirm-header")
+                if req.type == "confirmation":
+                    with VerticalScroll(id="elicit-preview"):
+                        yield Static(Text(req.description))
+                else:
+                    yield Static(Text(req.description), id="confirm-header")
             if req.type == "choice" and options:
                 # Labels are markup-enabled by default: an option containing
                 # "[bold]x[/bold]" would render differently from its value, and
@@ -2326,7 +2354,12 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
     def on_mount(self) -> None:
         super().on_mount()
         cast("GptmeApp", self.app)._report_program_status("blocked", "question")
-        for widget_id in ("#elicit-choice", "#elicit-multi", "#elicit-input"):
+        for widget_id in (
+            "#elicit-preview",
+            "#elicit-choice",
+            "#elicit-multi",
+            "#elicit-input",
+        ):
             for widget in self.query(widget_id):
                 widget.focus()
         for widget in self.query("#elicit-choice"):
@@ -2337,6 +2370,11 @@ class ElicitScreen(DialogScreen[ElicitationResponse]):
                 )
             else:
                 cast(OptionList, widget).highlighted = 0
+
+    def _dock_above_input(self) -> None:
+        # A consent preview needs room to scroll even when the composer wraps.
+        if self.request.type != "confirmation" or not self.request.description:
+            super()._dock_above_input()
 
     def on_unmount(self) -> None:
         super().on_unmount()
@@ -3275,6 +3313,10 @@ class GptmeApp(App):
         max-height: 20;
         margin: 1 0 0 0;
     }
+    #elicit-preview {
+        height: 1fr;
+        margin-top: 1;
+    }
     #confirm-help {
         color: $text-muted;
     }
@@ -3374,6 +3416,8 @@ class GptmeApp(App):
         self.prompt_queue: list[str | Message] = []
         # URLs confirmed for fetching when a prompt was queued, by id(Message)
         self._confirmed_urls: dict[int, list[str]] = {}
+        # A prompt whose approved URLs the next generation worker fetches.
+        self._pending_fetch: tuple[Message, list[str]] | None = None
         self._queued_widgets: list[Widget] = []
         # a queued prompt's widget, popped from the queue and waiting to be
         # replaced in place by the user message it becomes
@@ -3760,16 +3804,18 @@ class GptmeApp(App):
         """Queued prompts that can join the running turn at its next step.
 
         Taken in order, stopping at the first that must wait for the turn to
-        end: a slash-command, a prompt with unconfirmed URLs, a queued skill
-        invocation (it starts its own turn), or a command-line prompt (those
-        run one turn each, like the CLI).
+        end: a slash-command, a prompt with unconfirmed or approved URLs, a
+        queued skill invocation (it starts its own turn), or a command-line
+        prompt (those run one turn each, like the CLI).
         """
         taken: list[Message] = []
         while self.prompt_queue and not self._interrupt_event.is_set():
             prompt = self.prompt_queue[0]
             if isinstance(prompt, Message):
-                # queued with its URLs confirmed, or a skill invocation
-                if id(prompt) not in self._confirmed_urls:
+                # queued with its URLs confirmed, or a skill invocation. Approved
+                # URLs still need fetching: that waits for its own turn, where
+                # the worker fetches off the event loop (#4771).
+                if self._confirmed_urls.get(id(prompt)) != []:
                     break
                 urls = self._confirmed_urls.pop(id(prompt))
             elif (
@@ -3954,6 +4000,7 @@ class GptmeApp(App):
 
         Called after the app has exited, so hook output reaches the terminal.
         """
+        from ..tools.mcp_adapter import close_mcp_clients
 
         def run_hooks() -> None:
             if msgs := trigger_hook(
@@ -3965,12 +4012,15 @@ class GptmeApp(App):
                     self.manager.append(msg)
 
         try:
-            # cost tracking and other session state live in the chat context
-            self._chat_ctx.run(run_hooks)
-        except RuntimeError:
-            # a generation thread that outlived the app still holds the context
-            logger.warning("Skipping session-end hooks: generation still running")
-        self.manager.write(sync=True)
+            try:
+                # cost tracking and other session state live in the chat context
+                self._chat_ctx.run(run_hooks)
+            except RuntimeError:
+                # a generation thread that outlived the app still holds the context
+                logger.warning("Skipping session-end hooks: generation still running")
+            self.manager.write(sync=True)
+        finally:
+            close_mcp_clients()
 
     def _render_history(self) -> None:
         chat = self.query_one("#chat", VerticalScroll)
@@ -4576,7 +4626,7 @@ class GptmeApp(App):
         if is_message_command(text):
             # A real /command; paths like /tmp/foo.md fall through as prose.
             # Explicit @paths are attached by _submit via include_paths.
-            self._handle_command(text)
+            self._handle_command(text, from_user=True)
             return
         if self.generating and extract_urls(text):
             # confirm URL fetching now, not when the queued prompt is sent
@@ -4623,7 +4673,7 @@ class GptmeApp(App):
         self._quitting = True
         self.exit()
 
-    def _handle_command(self, text: str) -> None:
+    def _handle_command(self, text: str, *, from_user: bool = False) -> None:
         """Run a slash-command through the CLI command registry."""
 
         cmd = text.split()[0].lstrip("/")
@@ -4678,13 +4728,22 @@ class GptmeApp(App):
         self._terminal_outcome = "done"
         self._set_state(f"running /{cmd}…")
         self.run_worker(
-            functools.partial(self._command_worker, msg, cmd, before),
+            functools.partial(
+                self._command_worker, msg, cmd, before, from_user=from_user
+            ),
             thread=True,
             group="command",
         )
 
-    def _command_worker(self, msg: Message, cmd: str, before: list[Message]) -> None:
-        result = self._execute_command(msg, cmd)
+    def _command_worker(
+        self,
+        msg: Message,
+        cmd: str,
+        before: list[Message],
+        *,
+        from_user: bool = False,
+    ) -> None:
+        result = self._execute_command(msg, cmd, from_user=from_user)
         # from (a copy of) the chat context, like the generation worker: the
         # callback, and widgets it mounts (e.g. the chat re-rendered after
         # /compact), run in the context it's sent from, and this thread's own
@@ -4715,7 +4774,9 @@ class GptmeApp(App):
             # e.g. /skill:<name> already started a turn, which dispatches later
             self.call_later(self._dispatch_queue)
 
-    def _execute_command(self, msg: Message, cmd: str) -> _CommandResult:
+    def _execute_command(
+        self, msg: Message, cmd: str, *, from_user: bool = False
+    ) -> _CommandResult:
         """Run a registry command, capturing output. Thread-safe: no UI calls."""
         # capture command output (print/rich console both write to sys.stdout);
         # give commands an empty stdin so ones that prompt interactively fail
@@ -4731,7 +4792,7 @@ class GptmeApp(App):
                     with skill_invocation_owner(
                         self.manager.logdir, self._skill_session_id
                     ):
-                        return execute_cmd(msg, self.manager)
+                        return execute_cmd(msg, self.manager, from_user=from_user)
 
                 handled = self._chat_ctx.run(execute_owned_command)
         except SystemExit:  # /exit
@@ -4947,8 +5008,12 @@ class GptmeApp(App):
             self._send(msg, None)
 
     def _send(self, msg: Message, pre_confirmed_urls: list[str] | None) -> None:
-        # The turn starts here: fetching approved URLs can be slow and runs
-        # before _start_generation sets generating.
+        if pre_confirmed_urls and not self.generating and not self._quitting:
+            # Fetching approved URLs can be slow: do it in the generation
+            # worker so the event loop stays responsive (#4771).
+            self._pending_fetch = (msg, pre_confirmed_urls)
+            self._start_generation()
+            return
         self._report_program_status("working")
         msg = include_paths(msg, self.workspace, pre_confirmed_urls=pre_confirmed_urls)
         self.manager.append(msg)
@@ -4963,7 +5028,11 @@ class GptmeApp(App):
         logger.debug("starting generation worker")
         self._terminal_outcome = "done"
         # Snapshot the submitted prompt before hooks or generation mutate the log.
-        prompt = next((m for m in reversed(self.manager.log) if m.role == "user"), None)
+        prompt = (
+            self._pending_fetch[0]
+            if self._pending_fetch is not None
+            else next((m for m in reversed(self.manager.log) if m.role == "user"), None)
+        )
         self._active_skill_invocation_id = (
             prompt.metadata.get("skill_invocation_id")
             if prompt and prompt.metadata
@@ -5013,7 +5082,32 @@ class GptmeApp(App):
     def _generation_worker(self) -> None:
         """Thread worker: run the step loop inside the captured chat context."""
         self._generation_thread = threading.get_ident()
-        self._chat_ctx.run(self._generation_body)
+        pending, self._pending_fetch = self._pending_fetch, None
+        self._chat_ctx.run(self._generation_turn, pending)
+
+    def _generation_turn(self, pending: tuple[Message, list[str]] | None) -> None:
+        """Fetch a pending prompt's approved URLs, then run the step loop."""
+        if pending is not None:
+            prompt, urls = pending
+            try:
+                msg = include_paths(prompt, self.workspace, pre_confirmed_urls=urls)
+            except Exception as e:
+                # Keep the typed prompt; it just lacks the fetched content.
+                logger.exception("Error fetching prompt URLs")
+                self.manager.append(prompt)
+                if not self._quitting:
+                    self.call_from_thread(self._generation_failed)
+                    self.call_from_thread(self._show_message, prompt)
+                    self.call_from_thread(self._show_info, f"Error: {e}", True)
+                return
+            # Persist first: Ctrl+C or quit during the fetch keeps the prompt.
+            self.manager.append(msg)
+            if self._quitting:
+                return
+            self.call_from_thread(self._show_message, msg)
+            if self._interrupt_event.is_set():
+                return
+        self._generation_body()
 
     def _tui_tool_start_hook(
         self, data: ToolExecutePreData
@@ -5254,7 +5348,8 @@ class GptmeApp(App):
             error_type = type(e).__name__
             self.call_from_thread(self._generation_failed)
             logger.exception("Error in generation worker")
-            self.call_from_thread(self._show_info, f"Error: {e}", True)
+            reason = describe_connection_failure(e) or e
+            self.call_from_thread(self._show_info, f"Error: {reason}", True)
         finally:
             if self._interrupt_event.is_set() or self._quitting:
                 outcome = "abandoned"
@@ -5281,10 +5376,11 @@ class GptmeApp(App):
             if self.inline and notice.partial_output
             else ""
         )
+        reason = describe_failed_attempt(notice.error)
         self._show_info(
             f"{detail}Retrying after failed attempt "
             f"{notice.attempt}/{notice.max_attempts} "
-            f"in {notice.delay:g}s: {type(notice.error).__name__}"
+            f"in {notice.delay:g}s: {reason or type(notice.error).__name__}"
         )
         self._begin_stream()
 

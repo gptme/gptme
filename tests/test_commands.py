@@ -9,6 +9,7 @@ Tests the core command infrastructure in gptme/commands/base.py:
 - Auto-undo behavior
 """
 
+import errno
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,7 @@ from gptme.commands.base import (
     register_command,
     unregister_command,
 )
+from gptme.logmanager import Log
 from gptme.message import Message
 
 
@@ -415,7 +417,9 @@ class TestHandleCmd:
 
             list(handle_cmd("/nonexistent_xyz", mock_manager))
 
-            MockToolUse.assert_called_once_with("nonexistent_xyz", [], "")
+            MockToolUse.assert_called_once_with(
+                "nonexistent_xyz", [], "", _human_approved=False
+            )
             # When not runnable, undo and print error
             mock_manager.undo.assert_called_once_with(1, quiet=True)
 
@@ -595,6 +599,19 @@ class TestBuiltinCommands:
         list(handle_cmd("/log --hidden", mock_manager))
         mock_manager.log.print.assert_called_with(show_hidden=True)
 
+    def test_rename_command_keeps_every_word(self, tmp_path):
+        """`/rename spring budget` must not become "spring"."""
+        from gptme.config import ChatConfig
+        from gptme.logmanager import LogManager
+
+        manager = LogManager(
+            [Message("user", "/rename spring budget")],
+            logdir=tmp_path / "log",
+            lock=False,
+        )
+        list(handle_cmd("/rename spring budget", manager))
+        assert ChatConfig.from_logdir(manager.logdir).name == "spring budget"
+
     def test_undo_command_default(self, mock_manager):
         """The /undo command should undo 1 message (plus auto-undo of itself)."""
         list(handle_cmd("/undo", mock_manager))
@@ -643,6 +660,120 @@ class TestBuiltinCommands:
         captured = capsys.readouterr()
         assert "conversation name must be a single path component" in captured.out
 
+    def test_delete_trailing_flags_only_delete_exact_id_after_confirmation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gptme.logmanager import LogManager
+
+        monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+        literal_id = "draft -f --force"
+        for conv_id in ("draft", "draft -f", literal_id):
+            LogManager.load(tmp_path / conv_id, create=True).write()
+
+        manager = LogManager.load(tmp_path / "current", create=True)
+        msg = Message("user", f"/delete {literal_id}")
+        manager.append(msg)
+        with patch("builtins.input", return_value="yes") as confirm:
+            assert execute_cmd(msg, manager)
+
+        assert (tmp_path / "draft").is_dir(), (
+            "Deleted 'draft' instead of the literal ID"
+        )
+        assert (tmp_path / "draft -f").is_dir()
+        assert not (tmp_path / literal_id).exists()
+        confirm.assert_called_once_with(
+            f"Delete conversation '{literal_id}'? This cannot be undone. [y/N] "
+        )
+
+    def test_delete_accepts_separator_whitespace_with_log_manager(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gptme.logmanager import LogManager
+
+        monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+        selected = tmp_path / "draft notes"
+        neighbor = tmp_path / "draft"
+        for logdir in (selected, neighbor):
+            LogManager.load(logdir, create=True).write()
+
+        manager = LogManager.load(tmp_path / "current", create=True)
+        msg = Message("user", "/delete --   draft notes  ")
+        manager.append(msg)
+        with patch("builtins.input", return_value="yes") as confirm:
+            assert execute_cmd(msg, manager)
+        assert not selected.exists()
+        assert neighbor.is_dir()
+        confirm.assert_called_once_with(
+            "Delete conversation 'draft notes'? This cannot be undone. [y/N] "
+        )
+
+    @pytest.mark.parametrize(
+        ("command_text", "conv_id", "force"),
+        [
+            ("/delete notes", "notes", False),
+            ("/delete --force notes", "notes", True),
+            ("/rm -f\tdraft  notes", "draft  notes", True),
+            ("/delete --force -f notes", "-f notes", True),
+            ("/delete --force -- notes", "-- notes", True),
+            ("/delete -- --force", "--force", False),
+            ("/delete --force-chat", "--force-chat", False),
+            ("/delete old --force notes", "old --force notes", False),
+            ("/delete  notes ", "notes", False),
+            ("/delete --force  draft ", "draft", True),
+        ],
+    )
+    def test_delete_parses_only_a_leading_flag(
+        self, mock_manager: MagicMock, command_text: str, conv_id: str, force: bool
+    ) -> None:
+        with (
+            patch("gptme.logmanager.delete_conversation", return_value=True) as delete,
+            patch("builtins.input", return_value=" Y ") as confirm,
+        ):
+            assert execute_cmd(Message("user", command_text), mock_manager)
+
+        delete.assert_called_once_with(conv_id)
+        if force:
+            confirm.assert_not_called()
+        else:
+            confirm.assert_called_once_with(
+                f"Delete conversation '{conv_id}'? This cannot be undone. [y/N] "
+            )
+
+    @pytest.mark.parametrize("error", [EOFError, KeyboardInterrupt])
+    def test_delete_cancels_when_confirmation_is_interrupted(
+        self,
+        mock_manager: MagicMock,
+        capsys: pytest.CaptureFixture[str],
+        error: type[BaseException],
+    ) -> None:
+        with (
+            patch("gptme.logmanager.delete_conversation") as delete,
+            patch("builtins.input", side_effect=error),
+        ):
+            assert execute_cmd(Message("user", "/delete notes"), mock_manager)
+
+        delete.assert_not_called()
+        assert "Cancelled." in capsys.readouterr().out
+
+    def test_delete_refuses_current_conversation(self, mock_manager: MagicMock) -> None:
+        with patch("gptme.logmanager.delete_conversation") as delete:
+            assert execute_cmd(
+                Message("user", "/delete --force test-conversation"), mock_manager
+            )
+
+        delete.assert_not_called()
+
+    def test_delete_refuses_path_like_ids(
+        self, mock_manager: MagicMock, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with patch("gptme.logmanager.delete_conversation") as delete:
+            assert execute_cmd(
+                Message("user", "/delete --force test-conversation/."), mock_manager
+            )
+
+        delete.assert_not_called()
+        assert "single path component" in capsys.readouterr().out
+
     def test_export_command(self, mock_manager):
         """The /export command should call export_chat_to_html."""
         with patch("gptme.util.export.export_chat_to_html") as mock_export:
@@ -651,6 +782,60 @@ class TestBuiltinCommands:
             # First arg is conversation name, third arg is output path
             args = mock_export.call_args
             assert args[0][2] == Path("output.html")
+
+    @pytest.mark.parametrize(
+        ("arg", "expected"),
+        [("~/chat.html", "chat.html"), ("~/my chat.html", "my chat.html")],
+    )
+    def test_export_command_writes_to_home_path(
+        self,
+        mock_manager: MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        arg: str,
+        expected: str,
+    ) -> None:
+        """/export expands ~ and keeps spaces in the path."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        with patch("gptme.util.export.export_chat_to_html") as mock_export:
+            list(handle_cmd(f"/export {arg}", mock_manager))
+        assert mock_export.call_args.args[2] == tmp_path / expected
+
+    def test_export_command_reports_unwritable_path(
+        self,
+        mock_manager: MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A path that cannot be written is reported instead of raised."""
+        # Leave the CDN assets out: only the write is under test
+        monkeypatch.setattr("gptme.util.export._embed_cdn_resources", lambda html: html)
+        mock_manager.log = Log([Message("user", "hello")])
+        output = tmp_path / "missing" / "chat.html"
+
+        list(handle_cmd(f"/export {output}", mock_manager))
+
+        out = capsys.readouterr().out
+        assert "Export failed" in out
+        assert str(output) in out
+        assert "Exported conversation" not in out
+
+    def test_export_command_reports_unknown_home(
+        self,
+        mock_manager: MagicMock,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A ~user that does not exist is reported instead of raised."""
+        with (
+            patch.object(Path, "expanduser", side_effect=RuntimeError("no home")),
+            patch("gptme.util.export.export_chat_to_html") as mock_export,
+        ):
+            list(handle_cmd("/export ~nosuchuser/chat.html", mock_manager))
+
+        mock_export.assert_not_called()
+        assert "Export failed: no home" in capsys.readouterr().out
 
     def test_checkpoint_create_command(self, mock_manager, capsys):
         """The /checkpoint create command should call create_checkpoint."""
@@ -981,3 +1166,53 @@ def test_command_listing_tolerates_concurrent_registration(monkeypatch):
         get_user_commands()
     finally:
         _command_registry.pop(key, None)
+
+
+@pytest.mark.parametrize(
+    ("editor", "reason"),
+    [
+        (
+            "nosuch-editor",
+            "Can't edit: [Errno 2] No such file or directory: 'nosuch-editor'",
+        ),
+        ("false", "Editor exited with non-zero exit code: 1"),
+    ],
+)
+def test_edit_command_survives_failing_editor(
+    editor: str,
+    reason: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """/edit reports an editor that is missing or fails, and changes nothing."""
+    monkeypatch.setenv("EDITOR", editor)
+    manager = MagicMock()
+    manager.log = Log([Message("user", "hello")])
+
+    list(handle_cmd("/edit", manager))
+
+    out = capsys.readouterr().out
+    assert reason in out
+    assert "Edit discarded; conversation unchanged." in out
+    manager.edit.assert_not_called()
+
+
+def test_edit_command_does_not_blame_the_editor_for_a_full_disk(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An OSError from the temp file is reported as is, not as a bad $EDITOR."""
+
+    def full_disk(text: str, ext: str) -> str:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr("gptme.util.useredit.edit_text_with_editor", full_disk)
+    manager = MagicMock()
+    manager.log = Log([Message("user", "hello")])
+
+    list(handle_cmd("/edit", manager))
+
+    out = capsys.readouterr().out
+    assert "Can't edit: [Errno 28] No space left on device" in out
+    assert "$EDITOR" not in out
+    manager.edit.assert_not_called()

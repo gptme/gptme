@@ -80,6 +80,12 @@ active, because the ACP backend cannot enforce that boundary; use thread or
 subprocess mode instead. Default non-interactive tools (including ``complete``)
 are not an operator restriction and do not disable ACP.
 
+With ``use_acp=True``, gptme declines ACP permission requests on both the
+initial task and follow-ups. A background subagent has no interactive approver.
+The agent can still perform actions its own policy allows without asking.
+Choose a trusted executable and configure its permissions before launch.
+For interactive approval, use :doc:`the TUI <../tui>` with ``--acp``.
+
 Three ways to restrict tools:
 
 - ``profile="explorer"`` (or any built-in profile) — applies a tool allowlist at spawn

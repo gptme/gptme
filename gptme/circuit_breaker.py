@@ -65,6 +65,7 @@ class CircuitBreaker:
             Defaults to 5.
         cooldown: Seconds to wait after opening before allowing a probe.
             Defaults to 30.0.
+        format_error: Renders a failure for the log, e.g. to redact secrets.
     """
 
     def __init__(
@@ -72,8 +73,10 @@ class CircuitBreaker:
         name: str,
         failure_threshold: int = 5,
         cooldown: float = 30.0,
+        format_error: Callable[[Exception], str] = str,
     ) -> None:
         self.name = name
+        self._format_error = format_error
         self.failure_threshold = failure_threshold
         self.cooldown = cooldown
 
@@ -162,6 +165,12 @@ class CircuitBreaker:
                 raise
             self._record_failure(current_state, exc)
             raise
+        except BaseException:
+            if current_state == CircuitState.HALF_OPEN:
+                with self._lock:
+                    if self._state == CircuitState.HALF_OPEN:
+                        self._probing = False
+            raise
 
         self._record_success(current_state)
         return result
@@ -193,7 +202,7 @@ class CircuitBreaker:
                 logger.warning(
                     "CircuitBreaker '%s': probe FAILED (%s), resetting open timer",
                     self.name,
-                    exc,
+                    self._format_error(exc),
                 )
                 self._state = CircuitState.OPEN
                 self._opened_at = time.monotonic()
@@ -207,7 +216,7 @@ class CircuitBreaker:
                 self.name,
                 self._failure_count,
                 self.failure_threshold,
-                exc,
+                self._format_error(exc),
             )
             if (
                 self._failure_count >= self.failure_threshold

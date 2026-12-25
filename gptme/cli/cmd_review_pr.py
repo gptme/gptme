@@ -77,7 +77,6 @@ from typing import TYPE_CHECKING
 
 import click
 
-from ..tools._allowlist import READ_ONLY_TOOL_PRESET
 from ..util.gh import infer_owner_repo, run_gh_json
 from ..util.git_cmd import GIT_CMD
 from ..util.review import (
@@ -87,6 +86,7 @@ from ..util.review import (
     ReviewFinding,
     ReviewStatus,
 )
+from ..util.tool_presets import READ_ONLY_TOOL_PRESET
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -132,6 +132,8 @@ def _get_pr_diff(owner: str, repo: str, pr_number: int) -> str | None:
             ["gh", "pr", "diff", str(pr_number), "--repo", f"{owner}/{repo}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1177,7 +1179,7 @@ def review_pr(
         cat my.diff | gptme-util review pr 1234 --repo owner/repo --diff -
 
     \b
-    Pipeline example (stage 1 → stage 2):
+    Pipeline example (stage 1 -> stage 2):
         gptme-util review pr 1234 --save artifact.json
         gptme-util review watch --artifact artifact.json
 

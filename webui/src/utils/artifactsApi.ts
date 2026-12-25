@@ -4,7 +4,7 @@ import { useApi } from '@/contexts/ApiContext';
 import { withLocalAddressSpace } from '@/utils/addressSpace';
 import { useMemo } from 'react';
 
-async function readApiError(response: Response, fallback: string): Promise<string> {
+export async function readApiError(response: Response, fallback: string): Promise<string> {
   try {
     const error = (await response.json()) as ApiError;
     if (typeof error.error === 'string') {
@@ -20,15 +20,17 @@ async function readApiError(response: Response, fallback: string): Promise<strin
   return `${fallback} (${response.status})`;
 }
 
-export function useArtifactsApi() {
-  const { api } = useApi();
+/** `serverId` is the server that owns the conversation; defaults to the primary server. */
+export function useArtifactsApi(serverId?: string) {
+  const { getClient } = useApi();
+  const api = getClient(serverId);
 
   return useMemo(() => {
     async function listArtifacts(
       conversationId: string,
       signal?: AbortSignal
     ): Promise<Artifact[]> {
-      const url = `${api.baseUrl}/api/v2/conversations/${conversationId}/artifacts`;
+      const url = `${api.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/artifacts`;
 
       const response = await fetch(
         url,

@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from gptme.cli.cmd_knowledge import knowledge
 from gptme.cli.util import main as util_main
 from gptme.memory import MemoryRoot, MemoryStore
 
@@ -301,24 +300,6 @@ def test_migrate_malformed_entry_type_does_not_abort(
     )
     assert result.exit_code == 0, result.output
     assert "migrated 2" in result.output
-
-
-def test_knowledge_deprecation_warning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``gptme-util knowledge`` commands emit a deprecation notice on stderr."""
-    _make_jsonl(
-        tmp_path / "knowledge" / "entries.jsonl",
-        [_ENTRY_A],
-    )
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-
-    result = CliRunner().invoke(
-        knowledge,
-        ["list"],
-        catch_exceptions=False,
-    )
-    assert "deprecated" in result.stderr.lower()
 
 
 @pytest.mark.parametrize("skip", [True, False])

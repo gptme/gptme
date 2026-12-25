@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ArtifactsPanel } from '../ArtifactsPanel';
+import { artifactFocus$ } from '@/stores/sidebar';
 import type { Artifact } from '@/types/artifact';
 
 const mockListArtifacts = jest.fn();
@@ -30,6 +31,7 @@ jest.mock('@/stores/workspaceExplorer', () => ({
 }));
 
 jest.mock('@/stores/sidebar', () => ({
+  artifactFocus$: jest.requireActual('@legendapp/state').observable(null),
   rightSidebarActiveTab$: {
     set: (...args: unknown[]) => mockSetters.rightSidebarActiveTab(...args),
   },
@@ -64,6 +66,7 @@ describe('ArtifactsPanel', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    artifactFocus$.set(null);
     jest.spyOn(console, 'error').mockImplementation(() => {});
   });
 
@@ -102,6 +105,7 @@ describe('ArtifactsPanel', () => {
     expect(mockSetters.workspaceNavigate).toHaveBeenCalledWith({
       path: 'nested',
       root: 'attachments',
+      selectName: 'hero.png',
     });
     expect(mockSetters.rightSidebarVisible).toHaveBeenCalledWith(true);
     expect(mockSetters.rightSidebarActiveTab).toHaveBeenCalledWith('workspace');
@@ -142,5 +146,38 @@ describe('ArtifactsPanel', () => {
     await waitFor(() => {
       expect(screen.getByText('Artifacts unavailable')).toBeInTheDocument();
     });
+  });
+  it('selects the artifact a focus request names, then clears the request', async () => {
+    const second: Artifact = { ...artifact, id: 'art_second', title: 'second.png' };
+    mockListArtifacts.mockResolvedValue([artifact, second]);
+    artifactFocus$.set({ conversationId: 'conv-f', artifactId: 'art_second' });
+
+    render(<ArtifactsPanel conversationId="conv-f" />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /second\.png/ })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+    });
+    expect(screen.getByRole('button', { name: /hero\.png/ })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+    expect(artifactFocus$.get()).toBeNull();
+  });
+
+  it('reloads once for a focused artifact newer than its list, then gives up', async () => {
+    mockListArtifacts.mockResolvedValue([artifact]);
+    artifactFocus$.set({ conversationId: 'conv-g', artifactId: 'art_missing' });
+
+    render(<ArtifactsPanel conversationId="conv-g" />);
+
+    await waitFor(() => expect(artifactFocus$.get()).toBeNull());
+    expect(mockListArtifacts).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /hero\.png/ })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
   });
 });

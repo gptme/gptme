@@ -560,6 +560,7 @@ def _mock_device_flow_responses(
     return auth_resp, tok_resp
 
 
+@pytest.mark.slow
 def test_device_flow_authenticate_custom_server_no_base_url():
     """Custom server tokens must NOT store base_url; routing relies on server_url+/v1."""
     from gptme.llm.llm_gptme import device_flow_authenticate
@@ -579,6 +580,7 @@ def test_device_flow_authenticate_custom_server_no_base_url():
     assert result["server_url"] == custom_url
 
 
+@pytest.mark.slow
 def test_device_flow_authenticate_default_server_has_base_url():
     """Default Supabase tokens SHOULD store explicit base_url for edge fn routing."""
     from gptme.llm.llm_gptme import (
@@ -1135,8 +1137,11 @@ def test_inline_login_token_is_found_by_provider(tmp_path: Path, base_url: str |
     "custom_url",
     ["https://my-server.example.com/v1", "https://auth.gptme.ai.evil.example/v1"],
 )
+@pytest.mark.parametrize(
+    ("interactive", "output_json"), [(True, False), (False, False), (True, True)]
+)
 def test_inline_login_skips_custom_endpoint(
-    tmp_path: Path, url_key: str, custom_url: str
+    tmp_path: Path, url_key: str, custom_url: str, interactive: bool, output_json: bool
 ):
     """Custom endpoints must not cause a managed token to be minted or sent."""
     from gptme import init as gptme_init
@@ -1149,16 +1154,20 @@ def test_inline_login_skips_custom_endpoint(
             "requests.post", side_effect=AssertionError("Must not start managed login")
         ) as post,
         patch("requests.get") as get,
-        patch.object(gptme_init, "is_output_json", return_value=False),
+        patch.object(gptme_init, "is_output_json", return_value=output_json),
         patch.object(gptme_init.console, "input", return_value="y") as prompt,
-        patch.object(gptme_init.console, "print") as print_message,
+        patch.object(gptme_init, "get_config", return_value=config),
+        patch.object(
+            gptme_init, "init_llm", side_effect=lambda _: llm_gptme.get_api_key(config)
+        ),
         patch.object(llm_openai, "get_config", return_value=config),
     ):
-        assert not gptme_init._maybe_authenticate_gptme_interactively(
-            "gptme", True, config
-        )
+        with pytest.raises(llm_gptme.GptmeAuthError) as error:
+            gptme_init.init_model("gptme/openai/gpt-4o", interactive=interactive)
+        assert url_key in str(error.value)
+        assert "GPTME_CLOUD_API_KEY" in str(error.value)
+        assert "gptme-auth login" not in str(error.value)
         prompt.assert_not_called()
-        assert "GPTME_CLOUD_API_KEY" in str(print_message.call_args)
         assert not list(tmp_path.iterdir())
         with pytest.raises(llm_gptme.GptmeAuthError):
             llm_openai.get_available_models.__wrapped__("gptme")

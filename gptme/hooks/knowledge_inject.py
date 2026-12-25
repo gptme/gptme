@@ -2,7 +2,7 @@
 
 Follow-on to gptme/gptme#3596 / #3622. Save/retrieve already landed; this
 hook is the session-start prompt injection slice. Uses the JSONL keyword
-search (same as ``gptme-util knowledge search``). gptme-rag-backed search
+search from ``gptme.knowledge``. gptme-rag-backed search
 and schema generalization are separate follow-ons.
 
 CLI ``SESSION_START`` runs before the first user prompt is appended, so
@@ -54,6 +54,8 @@ def _messages_from_context(
 def _query_from_msgs(msgs: list[Message]) -> str | None:
     for msg in reversed(msgs):
         if getattr(msg, "role", None) != "user":
+            continue
+        if (getattr(msg, "metadata", None) or {}).get("context_only"):
             continue
         content = getattr(msg, "content", None)
         if isinstance(content, str) and content.strip():

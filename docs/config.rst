@@ -97,6 +97,17 @@ The ``prompt`` section contains options included in both interactive and non-int
   :ref:`global-config-runtime`. These sections do not replace user preferences,
   workspace files, profiles, or a conversation's custom system prompt.
 
+Workspace instruction symlinks may point within the git checkout that holds
+the directory where gptme found the instruction file, or within that directory
+alone when there is no checkout. The session's working directory does not widen
+this, and your home directory never counts as such a scope, even when it is a
+git repository. For a shared identity file outside that scope, add
+its target to ``[prompt].files`` in your global ``config.toml``, for example
+``files = ["~/agents/shared/identity.md"]``. This also adds the file to your
+regular prompt context. Project ``gptme.toml`` files cannot grant this consent.
+The same rule applies at startup, when changing directories, and when a tool
+accesses a file.
+
 The ``env`` section contains environment variables that gptme will fall back to if they are not set in the shell environment. This is useful for setting the default model and API keys for :doc:`providers`. It can also be used to set default tool configuration options, see :doc:`custom_tool` for more information.
 
 .. note::
@@ -407,7 +418,7 @@ This file currently supports a few options:
       exclude = ["CHANGELOG.md", "docs/releases/*"]
       system = "short"
 - ``base_prompt``, a string that will be used as the base prompt for the project. This will override the global base prompt ("You are gptme v{__version__}, a general-purpose AI assistant powered by LLMs. [...]"). It can be useful to change the identity of the assistant and override some default behaviors.
-- ``context_cmd``, a command used to generate context to include when constructing the system prompt. The command will be run in the workspace root and should output a string that will be included in the system prompt. Examples can be ``git status -v`` or ``scripts/context.sh``. For new conversations where the first user message is known at context-construction time, it is available in the ``GPTME_PROMPT_INITIAL`` environment variable, enabling query-dependent retrieval without interpolating untrusted prompt text into the shell command. The variable is unset when no initial prompt exists or when it exceeds the safe process-environment size. For example, ``context_cmd = 'my-retriever --query-env GPTME_PROMPT_INITIAL'`` lets a retriever read the query directly from its process environment.
+- ``context_cmd``, a command used to generate context to include when constructing the system prompt. The command will be run in the workspace root and should output a string that will be included in the system prompt. Its output is read as UTF-8, and bytes that aren't valid UTF-8 become U+FFFD, so a command that writes another encoding (such as CP1252 on Windows) needs to emit UTF-8 instead. Examples can be ``git status -v`` or ``scripts/context.sh``. For new conversations where the first user message is known at context-construction time, it is available in the ``GPTME_PROMPT_INITIAL`` environment variable, enabling query-dependent retrieval without interpolating untrusted prompt text into the shell command. The variable is unset when no initial prompt exists or when it exceeds the safe process-environment size. For example, ``context_cmd = 'my-retriever --query-env GPTME_PROMPT_INITIAL'`` lets a retriever read the query directly from its process environment.
 - ``hooks.scripts``, a list of bounded shell commands attached to lifecycle events.
   The same entries are supported in global and project configuration; both lists
   are additive. Hooks run in descending ``priority`` order (default ``0``). At
@@ -426,9 +437,16 @@ This file currently supports a few options:
      timeout = 30
      priority = 10
 
-  Commands run in the workspace with ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``,
-  ``GPTME_WORKSPACE``, and the current ``GPTME_MODEL`` in their environment.
-  A failure or timeout is logged and does not alter the session result.
+  Commands receive ``GPTME_HOOK_EVENT``, ``GPTME_LOGDIR``, ``GPTME_WORKSPACE``,
+  and the current ``GPTME_MODEL`` in their environment. For ``session.end``,
+  commands keep the startup workspace as their working directory so relative
+  script paths do not select files from another conversation's checkout.
+  Global end hooks receive the ended conversation's workspace in
+  ``GPTME_WORKSPACE`` (falling back to the startup workspace if it is gone);
+  project end hooks receive the startup workspace. Use ``GPTME_WORKSPACE``
+  explicitly for workspace-specific data, or change directory inside a trusted
+  script after it has started. A failure or timeout is logged and does not alter
+  the session result.
 
 
   .. warning::
@@ -446,6 +464,8 @@ This file currently supports a few options:
       [plugins]
       paths = ["./plugins", "~/.config/gptme/plugins"]
       enabled = ["my_project_plugin"]
+
+  Omit ``enabled`` to load all discovered plugins. ``enabled = []`` loads none. See :doc:`plugins`.
 
 - ``agent``, a dictionary for agent-specific settings. This is primarily used by autonomous agents like gptme-bob. Example:
 
@@ -581,10 +601,12 @@ It is used to store the model, toolset, tool format, and streaming/interactive m
 
 ``watch_autowake`` (default on) controls whether a child-agent result or fired
 watch may resume an idle CLI, TUI, or server conversation without another
-prompt. Set it to ``false`` for notification-only delivery at idle. Progress
-updates never start generation. Non-interactive shutdown is governed by
-``[subagent] drain_timeout`` instead; if ``watch_autowake`` is ``false``, results
-arriving in that window are recorded without a continuation.
+prompt. It also controls whether a finished background shell job may resume
+its idle server session. Set it to ``false`` to disable these automatic resumes;
+shell completions then stay queued for a later step. Progress updates never
+start generation. Non-interactive shutdown uses ``[subagent] drain_timeout``.
+With ``watch_autowake = false``, results arriving in that window are recorded
+without a continuation.
 
 The chat configuration file is stored as ``config.toml`` in the chat log directory (i.e. ``~/.local/share/gptme/logs/2025-04-23-dancing-happy-walrus/config.toml``). It is automatically generated when a new chat is started and loaded when the chat is resumed, applying any overloaded options passed through the CLI.
 
@@ -618,7 +640,11 @@ Besides the configuration files, gptme supports several environment variables to
 
 .. rubric:: API Configuration
 
-- ``LLM_API_TIMEOUT`` - Set the timeout in seconds for LLM API requests (default: 600). Must be a valid numeric string (e.g., "600", "1800"). Useful for local LLMs that may take longer to respond.
+- ``LLM_API_TIMEOUT`` - Set the timeout in seconds for LLM API requests (default: 600). Must be a positive number of seconds (e.g., "600", "1800"); ``0``, negative values and ``nan`` are rejected at startup, and ``inf`` disables the timeout. Useful for local LLMs that may take longer to respond.
+- ``ANTHROPIC_BASE_URL`` - Override the Anthropic API host (shell or ``[env]`` in config). Does not prefix the model name. ``LLM_PROXY_URL`` wins when both are set, and prefixes ``anthropic/`` for generic proxies.
+- ``LLM_PROXY_URL`` - Send requests for supported providers through an LLM proxy. See :ref:`endpoint-overrides` for which providers honour it.
+- ``LLM_PROXY_API_KEY`` - API key for the proxy. When set, gptme sends it instead of the provider's own key (``OPENAI_API_KEY``, ``ANTHROPIC_API_KEY``, ...).
+- ``GPTME_MAX_TOKENS`` - Output token limit for ``openrouter/`` and ``gptme/`` models, which require one (default for OpenRouter: the model's maximum output, capped at 1/8 of its context window (but never capped below 16000, so a model with a smaller own limit gets that limit) and at 32000, or 16000 if unknown; the 32000 ceiling keeps the OpenRouter reasoning budget, which scales with ``max_tokens`` when ``GPTME_THINKING_EFFORT`` is set, from growing on ordinary calls, so set ``GPTME_MAX_TOKENS`` to go higher; for ``gptme/``, the model's maximum output, or 4096 if unknown). On OpenRouter, a key that cannot afford the default request is retried once at the size it can afford. An explicit ``GPTME_MAX_TOKENS`` or ``--max-tokens`` is not lowered. Must be a positive integer. Other providers ignore it.
 - ``GPTME_LLM_MAX_RETRIES`` - Number of attempts (including the first) for a failing LLM request (default: 11). Retries use exponential backoff capped at 60s per wait, giving a ~5 minute window so a brief upstream rate-limit or outage does not end a long session. Provider SDK-level retries are disabled so this is the only retry loop.
 - ``GPTME_THINKING_EFFORT`` - Named reasoning effort level for reasoning models (default: unset, the provider default applies). Case-insensitive. Accepted levels depend on the provider that serves the request: Anthropic ``low``, ``medium``, ``high``, ``xhigh``, ``max``; OpenAI ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``; OpenRouter ``none``, ``minimal``, ``low``, ``medium``, ``high``, ``xhigh``, ``max``; Moonshot Kimi K3 ``low``, ``high``, ``max``. Non-reasoning models and other providers ignore it; a level the active provider does not accept raises an error before the request is sent. The applied level is recorded on each assistant message as ``metadata.reasoning_effort``. See :ref:`reasoning-effort`.
 - ``GPTME_REASONING_BUDGET`` - Anthropic extended-thinking budget in tokens (default: 16000). Ignored when ``GPTME_THINKING_EFFORT`` is set.
@@ -628,13 +654,27 @@ Besides the configuration files, gptme supports several environment variables to
 .. rubric:: Browser Configuration
 
 - ``GPTME_BROWSER_CDP_URL`` - Connect the Playwright browser backend to an existing Chromium-compatible browser over Chrome DevTools Protocol instead of launching Playwright's bundled Chromium. Example: ``http://127.0.0.1:9222``. Start Chrome/Chromium with ``--remote-debugging-port=9222`` to enable this.
+- ``GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT`` - Optional opt-in (``1``) for a trusted, dedicated hosted CDP session that only supports its provider-owned default context. CDP uses isolated contexts by default.
 - ``GPTME_BROWSER_MAX_OUTPUT_CHARS`` - Page characters kept from an oversized browser text result (page Markdown, ARIA snapshot, console log, PDF extract) before it reaches the model (default: 100000, about 25k tokens). The head and tail are kept; when a conversation directory is active the full text is saved under ``tool-outputs/browser/``. The limit counts retained page content only: the omission notice and saved-file path are added on top, so the returned text is slightly longer than the limit.
+
+.. rubric:: Tool Output and Context
+
+- ``PRUNE_TOOL_OUTPUT`` - Shorten long ``shell`` and ``read`` outputs to the lines relevant to the latest user message, chosen by a model (default: false; same as ``--prune-tool-output``). Skipped when the message asks for the full output.
+- ``PRUNE_TOOL_OUTPUT_THRESHOLD_TOKENS`` - Minimum output size in tokens before pruning is tried (default: 500).
+- ``PRUNE_TOOL_OUTPUT_MODEL`` - Model that chooses which lines to keep (default: the summary model for the default model, see ``[models].summary``; otherwise the chat model).
+- ``GPTME_AUTOCOMPACT_KEEP_HEAD`` - Number of messages at the start of the conversation that auto-compaction never removes (default: 2).
+- ``WATCH_IDLE_MAX`` - In non-interactive runs, how many seconds an otherwise idle session waits for pending background jobs (default: 1800). On timeout the model is told which jobs are still pending; later completions are still reported.
 
 .. rubric:: Paths
 
 - ``GPTME_LOGS_HOME`` - Override the default logs folder location
 
 All boolean flags accept "1", "true" (case-insensitive) as truthy values.
+
+Variables that can be set in ``[env]`` also accept a ``GPTME_`` prefix in the
+shell, which wins over the bare name: ``GPTME_LLM_PROXY_URL`` works like
+``LLM_PROXY_URL``. In ``[env]`` itself, write the bare name:
+``AUTOCOMPACT_KEEP_HEAD``, not ``GPTME_AUTOCOMPACT_KEEP_HEAD``.
 
 .. rubric:: Externally Enforced Session Deadlines
 
@@ -653,6 +693,32 @@ fractions in ``(0, 1]`` (for example, ``0.5,0.8``). Warnings are recorded in the
 conversation log and suppressed across resume for the same start/deadline pair.
 A new runner budget starts a new warning schedule. Missing or invalid settings
 retain the default elapsed-time notices.
+
+.. rubric:: Persistence Budget
+
+``--persist DURATION`` (or ``GPTME_PERSIST=2h``) gives a non-interactive run a
+time budget, for example ``90m``, ``2h`` or ``1h30m``. While budget remains, a
+``complete`` call is answered with a pushback that states the remaining time and
+asks the agent to re-check its work against the original request, instead of
+ending the session. The instruction is recorded in the conversation log so later
+tool calls and resume still see it. It is a harness policy, so it works with
+every provider and is separate from reasoning effort.
+
+Pushback stops, and ``complete`` is accepted, when the budget is spent, when the
+agent calls ``complete`` again without running any other tool in between (it
+checked and nothing is left), or after ``GPTME_PERSIST_MAX_PUSHBACKS`` earlier
+attempts (default 5). The budget runs from the last human message, so a new
+message renews it. It does not set the deadline reminders described above,
+because those count from process start and the persistence budget counts from
+the last human message; a runner that wants both sets ``GPTME_SESSION_DEADLINE``
+itself. The budget is not enforced as a hard limit: a run that never calls
+``complete`` is unaffected. Interactive sessions (including ``-y`` and server/web
+conversations) and subagents (thread or subprocess mode) are never pushed back,
+even when they inherit the variable, so a human or a delegated task can finish. Pushback
+needs the session log to record its attempts; when none is available it is
+skipped. An unparseable ``GPTME_PERSIST`` (for example ``soon``) is ignored with
+a warning so it cannot break unrelated commands; ``--persist`` on the command
+line still rejects a bad duration.
 
 .. rubric:: CLI Options via Environment Variables
 

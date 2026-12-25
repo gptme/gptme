@@ -24,6 +24,12 @@ class TestPolicyBlockMessage:
         assert "Command denied" in msg.content
         assert "curl" in msg.content
 
+    def test_marked_denied_for_clients(self):
+        # Structured signal: clients must not infer a block from the text.
+        msg = policy_block_message("denylist", "Command denied: `rm -rf /`")
+        assert msg.metadata is not None
+        assert msg.metadata.get("tool_status") == "denied"
+
     def test_message_role_is_system(self):
         msg = policy_block_message("guardrail", "Blocked by guardrail: write to /etc")
         assert msg.role == "system"

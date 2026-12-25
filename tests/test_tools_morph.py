@@ -653,3 +653,24 @@ def test_normalize_response_preserves_content_not_separators(
     from gptme.tools.morph import _normalize_response
 
     assert _normalize_response(response, source) == expected
+
+
+def test_cut_off_morph_response_is_not_applied(tmp_path: Path):
+    """A length-capped reply must not replace the file with a truncated tail."""
+    f = tmp_path / "cutoff.py"
+    original = "original content\n"
+    f.write_text(original)
+
+    with (
+        patch(
+            "gptme.tools.morph._chat_complete",
+            return_value=("partial content", {"incomplete": True}),
+        ),
+        patch("gptme.tools.morph.execute_with_confirmation") as confirm,
+    ):
+        msgs = list(execute_morph("edit", [str(f)], None))
+
+    confirm.assert_not_called()
+    assert f.read_text() == original
+    assert len(msgs) == 1
+    assert "cut off" in msgs[0].content

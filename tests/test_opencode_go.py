@@ -147,7 +147,7 @@ def test_opencode_go_wire_request(streaming: bool, tool_history: bool) -> None:
     """Exercise the real SDK and gptme request path, without paid inference."""
     import json
 
-    import httpx
+    import httpx2
     from openai import OpenAI
 
     from gptme.message import Message
@@ -156,9 +156,9 @@ def test_opencode_go_wire_request(streaming: bool, tool_history: bool) -> None:
     init_tools(allowlist=["shell"])
     shell = get_tool("shell")
     assert shell
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
         if streaming:
             chunk = {
@@ -170,12 +170,12 @@ def test_opencode_go_wire_request(streaming: bool, tool_history: bool) -> None:
                     {"index": 0, "delta": {"content": "OK"}, "finish_reason": "stop"}
                 ],
             }
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 headers={"content-type": "text/event-stream"},
                 text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n",
             )
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "id": "test-go",
@@ -200,7 +200,7 @@ def test_opencode_go_wire_request(streaming: bool, tool_history: bool) -> None:
     with OpenAI(
         api_key="test-go-key",
         base_url="https://opencode.ai/inference/go/openai/v1",
-        http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+        http_client=httpx2.Client(transport=httpx2.MockTransport(respond)),
     ) as client:
         token = current_conversation_id.set("wire-conversation")
         try:

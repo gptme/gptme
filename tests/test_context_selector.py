@@ -214,6 +214,34 @@ class TestLLMSelector:
         assert results[0].identifier == "item1"
         assert results[1].identifier == "item3"
 
+    def test_selection_does_not_spend_enclosing_retry_budget(
+        self, sample_items, mock_llm_response, monkeypatch
+    ):
+        """The selector runs inside the main request's GENERATION_PRE hooks.
+
+        Its own send must not count against that request's recovery budget,
+        or GPTME_LLM_MAX_RETRIES=1 leaves the main request unsendable
+        (#5192 item 13).
+        """
+        from gptme.llm import recovery
+
+        monkeypatch.setenv("GPTME_LLM_MAX_RETRIES", "1")
+        monkeypatch.delenv("GPTME_TEST_MAX_RETRIES", raising=False)
+        selector = LLMSelector(ContextSelectorConfig(strategy="llm"))
+
+        def fake_reply(**_kwargs):
+            # The real reply() routes its send through recover_generation.
+            return recovery.recover_generation(lambda: mock_llm_response(["item1"]))
+
+        with recovery.recovery_scope() as budget:
+            assert budget.max_attempts == 1
+            with patch("gptme.llm.reply", side_effect=fake_reply):
+                results = selector.select(query="git", candidates=sample_items)
+            assert [r.identifier for r in results] == ["item1"]
+            assert budget.attempts == 0
+            # The main request still has its one attempt.
+            assert recovery.recover_generation(lambda: "main") == "main"
+
     @pytest.mark.parametrize(
         ("config_kwargs", "expected_max_tokens"),
         [({}, 256), ({"max_tokens": 64}, 64), ({"max_tokens": None}, None)],

@@ -16,6 +16,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("failure", ["", "missing-sdk", "sign", "verify"])
 def test_windows_sidecar_signing(tmp_path: Path, failure: str) -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/tauri.yml").read_text())

@@ -296,6 +296,7 @@ def test_guard_policy_changes_fingerprint_input(hook_env: dict[str, Any]) -> Non
     ]
 
 
+@pytest.mark.slow
 def test_transport_deadline_kills_cli_and_its_child(hook_env: dict[str, Any]) -> None:
     parent_pid = hook_env["tmp"] / "parent.pid"
     child_pid = hook_env["tmp"] / "child.pid"

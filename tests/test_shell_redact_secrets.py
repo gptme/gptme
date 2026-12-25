@@ -304,6 +304,7 @@ def test_shell_tool_redaction_opt_out(monkeypatch):
     assert "Redacted secret values" not in result
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("promote", [False, True])
 def test_real_background_output_is_redacted(monkeypatch, tmp_path, promote):
     """Promotion, explicit background, output/wait and completion share the guard."""
@@ -406,6 +407,7 @@ def test_partial_background_credential_is_not_published():
     assert prefix not in result
 
 
+@pytest.mark.slow
 def test_evicted_assignment_context_cannot_leak_to_log(tmp_path):
     from unittest.mock import Mock
 

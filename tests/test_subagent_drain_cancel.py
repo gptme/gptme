@@ -19,6 +19,7 @@ from gptme.tools.subagent.types import (
 from gptme.util import notification_ready
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("file_unavailable", [False, True])
 def test_cancel_agent_while_draining_grandchild(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file_unavailable: bool

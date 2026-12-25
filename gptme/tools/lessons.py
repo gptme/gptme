@@ -12,13 +12,14 @@ Commands provided:
 - ``/lesson refresh`` - Reload lessons from disk
 """
 
+import functools
 import hashlib
-import importlib
 import json
 import logging
 import os
 import re
 import stat
+import sys
 import uuid
 from collections.abc import Generator
 from contextvars import ContextVar
@@ -32,16 +33,19 @@ from ..config import get_config
 from ..hooks import HookType, StopPropagation
 from ..lessons import Lesson, LessonIndex, LessonMatcher, MatchContext
 from ..lessons.commands import lesson
+from ..lessons.index import active_matches
 from ..lessons.selector import (
     _selector_env,
     configured_guards,
     is_protected_lesson,
     refine_matches,
 )
+from ..lessons.skill_commands import parse_skill_prompt
 from ..message import Message
 from ..util.workspace import current_workspace
 from .base import (
     ToolSpec,
+    ToolUse,
 )
 
 if TYPE_CHECKING:
@@ -89,27 +93,31 @@ def _is_holdout_lesson(lesson: "Lesson", holdout_lessons: set[str]) -> bool:
     return False
 
 
-def _get_ace_components() -> tuple[type | None, type | None]:
-    """Lazily import ACE components when needed.
+@functools.cache
+def _get_hybrid_matcher() -> LessonMatcher:
+    """Process-wide keyword + BM25 matcher, so its index is reused across steps.
 
-    Returns:
-        Tuple of (LessonEmbedder class, GptmeHybridMatcher class), or (None, None) if unavailable.
+    Embeddings stay off: that path only re-scores keyword matches and then drops
+    most of them, so it finds fewer lessons than keyword matching alone.
+    ``max_lessons`` is lifted because the hook applies its own session and
+    per-turn limits after dropping lessons that are already in the log.
     """
-    try:
-        _embedder_mod = importlib.import_module("ace.embedder")
-        _integration_mod = importlib.import_module("ace.gptme_integration")
-        LessonEmbedder = _embedder_mod.LessonEmbedder
-        GptmeHybridMatcher = _integration_mod.GptmeHybridMatcher
-        return LessonEmbedder, GptmeHybridMatcher
-    except (ImportError, AttributeError):
-        logger.debug("ACE not available - sentence-transformers not installed")
-        return None, None
+    from ..lessons.hybrid_matcher import HybridConfig, HybridLessonMatcher
+
+    return HybridLessonMatcher(
+        HybridConfig(enable_semantic=False, max_lessons=sys.maxsize)
+    )
 
 
 # Context-local storage for lesson index
 _lesson_index_var: ContextVar[LessonIndex | None] = ContextVar(
     "lesson_index", default=None
 )
+# Bumped by /lesson refresh. A context whose index predates the current
+# generation rebuilds it, so a refresh reaches every session's auto-include,
+# not just the context that ran the command (ContextVar.set does not propagate).
+_lesson_index_generation = 0
+_lesson_index_gen_var: ContextVar[int] = ContextVar("lesson_index_gen", default=-1)
 
 
 @dataclass
@@ -201,12 +209,25 @@ def _get_memory_lessons(workspace: Path | None) -> list[Lesson]:
 
 
 def _get_lesson_index() -> LessonIndex:
-    """Get context-local lesson index, creating it if needed."""
+    """Get context-local lesson index, creating it if needed or stale."""
     index = _lesson_index_var.get()
-    if index is None:
+    # Capture before LessonIndex() scans disk. A concurrent /lesson refresh
+    # can bump the global during that scan; stamping the post-scan value
+    # would treat a pre-refresh index as current and skip the rebuild.
+    generation = _lesson_index_generation
+    if index is None or _lesson_index_gen_var.get() != generation:
         index = LessonIndex()
         _lesson_index_var.set(index)
+        _lesson_index_gen_var.set(generation)
     return index
+
+
+def replace_lesson_index(index: LessonIndex) -> None:
+    """Install a refreshed index here and mark every other context's stale."""
+    global _lesson_index_generation
+    _lesson_index_generation += 1
+    _lesson_index_var.set(index)
+    _lesson_index_gen_var.set(_lesson_index_generation)
 
 
 _LESSON_PATH_RE = re.compile(r"^\*Path:\s+(.+)\*$")
@@ -258,6 +279,18 @@ def _extract_recent_tools(log: list[Message], limit: int = 10) -> list[str]:
                     # e.g., "patch file.py" -> "patch"
                     tool_name = block.lang.split()[0]
                     tools.append(tool_name)
+            # Tool-format (function-calling) calls are stored as
+            # ``@tool(call_id): {...}`` lines, not code blocks; without this a
+            # --tool-format tool session never matched a lesson's ``tools:``.
+            content = getattr(msg, "content", None)
+            if isinstance(content, str) and "@" in content:
+                tools.extend(
+                    call.tool
+                    for call in ToolUse.iter_from_content(
+                        content, tool_format_override="tool"
+                    )
+                    if call._format == "tool"
+                )
 
     # Return unique tools, preserving order
     seen = set()
@@ -268,6 +301,23 @@ def _extract_recent_tools(log: list[Message], limit: int = 10) -> list[str]:
             unique_tools.append(tool)
 
     return unique_tools
+
+
+def _matchable_content(msg: Message) -> str:
+    """Message text for ambient matching, minus a skill command's own header."""
+    parsed = parse_skill_prompt(msg)
+    return parsed[1] if parsed else msg.content
+
+
+def _invoked_skill_names(log: list[Message]) -> set[str]:
+    """Names of skills whose full body a slash command already put in the log."""
+    names = set()
+    for msg in log:
+        parsed = parse_skill_prompt(msg)
+        if parsed:
+            # Skill commands register case-sensitively, so compare exact names.
+            names.add(parsed[0])
+    return names
 
 
 def _extract_message_content(log: list[Message], limit: int = 10) -> str:
@@ -285,16 +335,21 @@ def _extract_message_content(log: list[Message], limit: int = 10) -> str:
     Returns:
         Combined message content string
     """
+    # Context-only hook messages are provider data, not conversation topic.
+    log = [m for m in log if not (m.metadata or {}).get("context_only")]
+
     # Find the first user message (initial prompt sets the session topic)
     first_user_msg = None
     for msg in log:
         if msg.role == "user":
-            first_user_msg = msg.content
+            first_user_msg = _matchable_content(msg)
             break
 
     # Get recent messages
     recent = log[-limit:]
-    messages = [msg.content for msg in recent if msg.role in ("user", "assistant")]
+    messages = [
+        _matchable_content(msg) for msg in recent if msg.role in ("user", "assistant")
+    ]
 
     # Prepend first user message if not already in the recent window
     if first_user_msg and first_user_msg not in messages:
@@ -433,7 +488,11 @@ def auto_include_lessons_hook(
     try:
         if evidence is not None:
             evidence.intent = next(
-                (m.content for m in reversed(manager.log.messages) if m.role == "user"),
+                (
+                    m.content
+                    for m in reversed(manager.log.messages)
+                    if m.role == "user" and not (m.metadata or {}).get("context_only")
+                ),
                 None,
             )
         for message in _auto_include_lessons(manager, evidence):
@@ -561,46 +620,7 @@ def _auto_include_lessons(
     # Get lesson index and find matching lessons
     index = _get_lesson_index()
 
-    # Choose matcher based on configuration
-    if use_hybrid:
-        # Only import ACE when explicitly requested
-        LessonEmbedder, GptmeHybridMatcher = _get_ace_components()
-
-        if LessonEmbedder is not None and GptmeHybridMatcher is not None:
-            logger.info("Using ACE hybrid lesson matching")
-            # Initialize embedder with lesson directories from LessonIndex
-            lesson_dirs = index.lesson_dirs
-
-            # Use first lesson directory for embedder (typically workspace lessons)
-            # Embeddings stored in .gptme/embeddings/lessons/
-            embeddings_dir = current_workspace() / ".gptme" / "embeddings" / "lessons"
-
-            try:
-                embedder = LessonEmbedder(
-                    lessons_dir=lesson_dirs[0]
-                    if lesson_dirs
-                    else current_workspace() / "lessons",
-                    embeddings_dir=embeddings_dir,
-                )
-                logger.info(
-                    f"Initialized ACE embedder with lessons_dir={lesson_dirs[0] if lesson_dirs else 'lessons'}"
-                )
-                matcher = GptmeHybridMatcher(embedder=embedder)
-            except Exception as e:
-                logger.warning(
-                    f"Failed to initialize embedder: {e}. Falling back to keyword matching."
-                )
-                # Fall back to keyword-only (not hybrid with None embedder)
-                matcher = LessonMatcher()
-        else:
-            logger.warning(
-                "Hybrid matching requested but ACE not available "
-                "(install sentence-transformers), falling back to keyword-only"
-            )
-            matcher = LessonMatcher()
-    else:
-        logger.debug("Using keyword-only lesson matcher")
-        matcher = LessonMatcher()
+    matcher = _get_hybrid_matcher() if use_hybrid else LessonMatcher()
 
     # Match lessons, plus keyworded memories, against context
     workspace = getattr(manager, "workspace", None)
@@ -618,12 +638,17 @@ def _auto_include_lessons(
     eligible_matches = refine_matches(eligible_matches, manager, _is_holdout_lesson)
 
     # Dedup after selection keeps the service's eligible catalog stable.
+    # A skill invoked by slash command already has its full body in the log.
+    invoked_skills = _invoked_skill_names(messages)
     new_matches = [
         match
         for match in eligible_matches
         if str(match.lesson.path) not in included_lessons
         and str(match.lesson.path) not in stats.unique_lessons
+        and (match.lesson.metadata.name or "").strip() not in invoked_skills
     ]
+    # Drop inactive manifest stubs before the budgets, so they take no slot.
+    new_matches = active_matches(index, new_matches)
 
     # Limit to remaining session budget
     remaining_budget = max_lessons - len(stats.unique_lessons)
@@ -645,20 +670,20 @@ def _auto_include_lessons(
         logger.debug("No new lessons to include")
         return
 
-    for match in new_matches:
-        if match.lesson.is_stub:
-            match.lesson = index.materialize_lesson(match.lesson)
-
     # Format lessons as system message
     content_parts = ["# Relevant Lessons\n"]
     rendered_items: list[dict[str, Any]] = []
     for match in new_matches:
         lesson = match.lesson
+        n_keywords = sum(not m.startswith("bm25:") for m in match.matched_by)
+        reasons = [f"{n_keywords} keyword(s)"] if n_keywords else []
+        if n_keywords < len(match.matched_by):
+            reasons.append("title/description text")
         text = (
             f"\n## {lesson.title}\n"
             f"\n*Path: {lesson.path}*\n"
             f"\n*Category: {lesson.category}*\n"
-            f"\n*Matched by: {len(match.matched_by)} keyword(s)*\n"
+            f"\n*Matched by: {' + '.join(reasons) or '0 keyword(s)'}*\n"
             f"\n{lesson.body}\n"
         )
         content_parts.append(text)

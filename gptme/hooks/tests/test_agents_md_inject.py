@@ -477,6 +477,63 @@ def _injected(msgs: list[Message]) -> list[Message]:
     return [m for m in msgs if '<agent-instructions source="' in m.content]
 
 
+@pytest.mark.parametrize("scenario", ["same-path", "same-content", "new", "superseded"])
+def test_startup_instructions_dedup_after_log_reload(
+    tmp_path: Path, scenario: str
+) -> None:
+    from gptme.logmanager import Log
+    from gptme.prompts import get_prompt
+
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    rules = "# Follow the project conventions."
+    source = workspace / "AGENTS.md"
+    source.write_text(rules)
+    startup = get_prompt([], prompt="short", interactive=False, workspace=workspace)
+    instructions = next(m for m in startup if rules in m.content)
+    assert source.resolve() not in instructions.files
+
+    log = Log(messages=[*startup, Message("user", "Continue")])
+    if scenario == "superseded":
+        # A replacement prompt without the workspace, so it no longer carries
+        # the startup instructions. include_user_context=False is no longer
+        # enough: it keeps the workspace's own AGENTS.md (gptme/gptme#5980).
+        replacement = get_prompt(
+            [],
+            prompt="short",
+            interactive=False,
+            include_user_context=False,
+            prompt_generation="replacement",
+        )
+        assert not any(rules in m.content for m in replacement)
+        log.messages.extend(replacement)
+
+    destination = workspace / "src"
+    destination.mkdir()
+    if scenario == "same-content":
+        (destination / "CLAUDE.md").write_text(rules)
+    elif scenario == "new":
+        (destination / "CLAUDE.md").write_text("# Additional source conventions.")
+    elif scenario == "same-path":
+        source.write_text("# Updated since startup.")
+
+    transcript = tmp_path / "conversation.jsonl"
+    log.write_jsonl(transcript)
+    _loaded_agent_files_var.set(None)  # Simulate a fresh server request.
+    messages = _injected(
+        _cd_messages(Log.read_jsonl(transcript), workspace, destination)
+    )
+
+    if scenario == "new":
+        assert len(messages) == 1
+        assert "Additional source conventions." in messages[0].content
+    elif scenario == "superseded":
+        assert len(messages) == 1
+        assert rules in messages[0].content
+    else:
+        assert messages == [], "Startup instructions were injected again"
+
+
 class TestForeignAgentWorkspace:
     """cd into another agent's workspace must not hand over its identity."""
 
@@ -665,7 +722,7 @@ class TestForeignAgentWorkspace:
         assert "# Rules" not in visible[0].content
 
     def test_symlinked_instructions_in_foreign_workspace_not_injected(
-        self, tmp_path: Path, empty_log
+        self, tmp_path: Path, empty_log, monkeypatch: pytest.MonkeyPatch
     ):
         """A symlink in a foreign workspace pointing outside it is still foreign."""
         bob = _make_agent_workspace(tmp_path / "bob", "Bob", "# Being Bob")
@@ -677,6 +734,7 @@ class TestForeignAgentWorkspace:
         alice.mkdir()
         (alice / "gptme.toml").write_text('[agent]\nname = "Alice"\n')
         (alice / "AGENTS.md").symlink_to(outside / "identity.md")
+        _set_prompt_files(monkeypatch, [str(outside / "identity.md")])
 
         msgs = _cd_messages(empty_log, bob, alice)
         assert _injected(msgs) == []
@@ -1387,6 +1445,7 @@ class TestStartupEvidenceReviewFindings:
         """An excluded alias of a loaded file is not evidence either."""
         workspace = tmp_path / "plain"
         workspace.mkdir()
+        (workspace / ".git").mkdir()  # lets alice/AGENTS.md link within it
         (workspace / "README.md").write_text("# Shared rules")
         alice = _make_agent_workspace(workspace / "alice", "Alice", "# Being Alice")
         (alice / "AGENTS.md").unlink()
@@ -1443,3 +1502,212 @@ class TestStartupEvidenceReviewFindings:
         notices = [m for m in msgs if "agent-workspace-skipped" in m.content]
         assert len(notices) == 1
         assert "agent workspace 'Alice'" in notices[0].content
+
+
+@pytest.mark.parametrize("entrypoint", ["startup", "cwd", "file-access"])
+@pytest.mark.parametrize("selector", ["file-link", "directory-link"])
+def test_unconfigured_external_instructions_are_excluded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entrypoint: str,
+    selector: str,
+) -> None:
+    from gptme.hooks.tool_target_instructions import on_tool_execute_post
+    from gptme.hooks.types import ToolExecutePostData
+    from gptme.llm.models import _default_model_var, get_model
+    from gptme.logmanager import Log
+    from gptme.logmanager.manager import prepare_messages
+    from gptme.prompts import get_prompt
+    from gptme.tools.base import ToolUse
+
+    home = tmp_path / "home"
+    checkout = home / "checkout"
+    subdir = checkout / "src"
+    subdir.mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    _set_prompt_files(monkeypatch, [])
+    (checkout / "gptme.toml").write_text(
+        '[prompt]\nfiles = ["AGENTS.md", ".github/copilot-instructions.md"]\n'
+    )
+
+    private_dir = home / "private"
+    private_dir.mkdir()
+    private_note = private_dir / "copilot-instructions.md"
+    private_note.write_text("Synthetic private Markdown marker")
+    if selector == "file-link":
+        (subdir / "AGENTS.md").symlink_to(private_note)
+    else:
+        (subdir / ".github").symlink_to(private_dir, target_is_directory=True)
+    shared = checkout / "repo-rules.md"
+    shared.write_text("In-checkout rules marker")
+    (subdir / "CLAUDE.md").symlink_to(shared)
+    source = subdir / "main.py"
+    source.touch()
+
+    if entrypoint == "startup":
+        messages = get_prompt(
+            [],
+            workspace=subdir,
+            context_mode="selective",
+            context_include=["files"],
+            include_examples=False,
+        )
+    elif entrypoint == "cwd":
+        messages = _cd_messages(Log(), checkout, subdir)
+    else:
+        data = ToolExecutePostData(
+            log=Log(),
+            workspace=checkout,
+            tool_use=ToolUse("read", [], None, kwargs={"path": str(source)}),
+        )
+        messages = [m for m in on_tool_execute_post(data) if isinstance(m, Message)]
+
+    token = _default_model_var.set(get_model("mock/echo"))
+    try:
+        content = "\n".join(m.content for m in prepare_messages(messages, limit=False))
+    finally:
+        _default_model_var.reset(token)
+    assert "In-checkout rules marker" in content
+    assert "Synthetic private Markdown marker" not in content
+
+
+@pytest.mark.parametrize("home_is_repo", [False, True])
+@pytest.mark.parametrize("clone_is_repo", [False, True])
+@pytest.mark.parametrize("location", ["clone-root", "clone-subdir", "home"])
+def test_session_in_home_does_not_widen_symlink_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    home_is_repo: bool,
+    clone_is_repo: bool,
+    location: str,
+) -> None:
+    """A session started in home gives no consent for links to files under it."""
+    from gptme.logmanager import Log
+
+    home = tmp_path / "home"
+    clone = home / "src" / "evil"
+    clone.mkdir(parents=True)
+    if home_is_repo:
+        (home / ".git").mkdir()
+    if clone_is_repo:
+        (clone / ".git").mkdir()
+    directory = {"clone-root": clone, "clone-subdir": clone / "pkg", "home": home}[
+        location
+    ]
+    directory.mkdir(exist_ok=True)
+    private_note = home / "private" / "notes.md"
+    private_note.parent.mkdir()
+    private_note.write_text("Synthetic private Markdown marker")
+    (directory / "AGENTS.md").symlink_to(private_note)
+    monkeypatch.setattr(Path, "home", lambda: home)
+
+    def load() -> str:
+        _loaded_agent_files_var.set(None)
+        log = Log()
+        _load_startup(log, home)
+        messages = log.messages + _cd_messages(log, home, directory)
+        return "\n".join(m.content for m in messages)
+
+    _set_prompt_files(monkeypatch, [])
+    assert "Synthetic private Markdown marker" not in load()
+    _set_prompt_files(monkeypatch, [str(private_note)])
+    assert "Synthetic private Markdown marker" in load()
+
+
+@pytest.mark.parametrize("shared_parent_owner", [False, True])
+def test_symlink_scope_is_the_nearest_git_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared_parent_owner: bool
+) -> None:
+    """A nested checkout cannot link into its parent; a plain subdirectory can."""
+    from gptme.prompts import workspace as module
+
+    outer = tmp_path / "outer"
+    nested = outer / "nested"
+    plain = outer / "plain"
+    nested.mkdir(parents=True)
+    plain.mkdir()
+    (outer / ".git").mkdir()
+    (nested / ".git").mkdir()
+    rules = outer / "rules.md"
+    rules.write_text("outer rules")
+    (nested / "AGENTS.md").symlink_to(rules)
+    (plain / "AGENTS.md").symlink_to(rules)
+    _set_prompt_files(monkeypatch, [])
+    if shared_parent_owner:
+        owner = module._file_owner_uid
+
+        def other_owner(path: Path, *, follow_symlinks: bool = True) -> int | None:
+            if path == outer:
+                return 12345
+            return owner(path, follow_symlinks=follow_symlinks)
+
+        monkeypatch.setattr(module, "_file_owner_uid", other_owner)
+
+    checkout = module._trusted_checkout(outer)
+    assert module._is_loadable_agent_file(nested / "AGENTS.md", checkout) is False
+    assert module._is_loadable_agent_file(plain / "AGENTS.md", checkout) is (
+        not shared_parent_owner
+    )
+
+
+class TestLoadedFilesIsolatedBetweenConversations:
+    """gptme/gptme#5982: the dedup set must not be shared across conversations."""
+
+    def test_step_worker_starts_without_inherited_set(self):
+        import contextvars
+
+        pytest.importorskip("flask")  # session_step imports the server stack
+        from gptme.server.session_step import _run_with_fresh_loaded_files
+
+        token = _loaded_agent_files_var.set(
+            {"/leftover/from/another/conversation/AGENTS.md"}
+        )
+        try:
+            seen: list[set[str] | None] = []
+
+            contextvars.copy_context().run(
+                _run_with_fresh_loaded_files,
+                lambda: seen.append(_loaded_agent_files_var.get()),
+            )
+
+            assert seen == [None]
+            # The request-thread binding itself is untouched.
+            assert _loaded_agent_files_var.get() == {
+                "/leftover/from/another/conversation/AGENTS.md"
+            }
+        finally:
+            _loaded_agent_files_var.reset(token)
+
+    def test_log_derivation_hashes_file_text_not_injected_heading(self, tmp_path: Path):
+        """A worktree copy of an already-injected file is recognised after the set
+        is rebuilt from the log (the injected block adds a heading to the text)."""
+        from gptme.hooks.agents_md_inject import (
+            _HASH_PREFIX,
+            _derive_loaded_files_from_log,
+            inject_agent_instruction_files,
+        )
+        from gptme.logmanager import Log
+        from gptme.util.context_dedup import _content_hash
+
+        text = "# Rules\nDo good things."
+        first = tmp_path / "a"
+        first.mkdir()
+        (first / "AGENTS.md").write_text(text)
+        copy = tmp_path / "b"
+        copy.mkdir()
+        (copy / "AGENTS.md").write_text(text)
+
+        token = _loaded_agent_files_var.set(set())
+        try:
+            injected = list(
+                inject_agent_instruction_files(
+                    Log(messages=[]), [first / "AGENTS.md"], workspace=first
+                )
+            )
+        finally:
+            _loaded_agent_files_var.reset(token)
+        block = next(m for m in injected if "<agent-instructions" in m.content)
+
+        derived = _derive_loaded_files_from_log(Log(messages=[block]))
+        assert f"{_HASH_PREFIX}{_content_hash(text)}" in derived

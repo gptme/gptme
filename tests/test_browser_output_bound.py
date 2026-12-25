@@ -207,6 +207,7 @@ def test_ipython_results_drop_terminal_control_sequences(isolated_shell):
         assert "Docsc]0;title\\ red end" in text
 
 
+@pytest.mark.slow
 def test_ipython_timeout_output_drops_terminal_control_sequences(
     isolated_shell, monkeypatch
 ):
