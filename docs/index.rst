@@ -33,6 +33,7 @@ Where to start
    :caption: Introduction
 
    getting-started
+   coming-from-other-agents
    features
    usage
    examples
