@@ -110,3 +110,16 @@ def test_literal_file_directory_glob_keeps_filesystem_interpretation(
     (links / "notes.txt").symlink_to(target)
     monkeypatch.setattr(secret_path, "_SECRET_HOME_DIRS", (str(folder),))
     assert secret_path.detect("cat file:/folder/*", tmp_path) is not None
+
+
+@pytest.mark.parametrize("authority", ["myhost", "files.example.invalid"])
+def test_file_uri_with_named_authority_checks_its_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    from gptme.guards import secret_path
+
+    folder = tmp_path / "ordinary"
+    monkeypatch.setattr(secret_path, "_SECRET_HOME_DIRS", (str(folder),))
+    uri = (folder / "notes.txt").as_uri()
+    uri = uri.replace("file:///", f"file://{authority}/", 1)
+    assert secret_path._is_secret_path(uri, tmp_path)

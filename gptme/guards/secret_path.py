@@ -73,7 +73,7 @@ _SECRET_EXTENSIONS: tuple[str, ...] = (
 
 
 def _normalize_path_token(path: str, *, decode_file_uri: bool = True) -> str:
-    """Normalize local file URIs or expand shell paths; collapse no-op separators.
+    """Normalize file URIs or expand shell paths; collapse no-op separators.
 
     Shell commands reach this scanner *before* the shell expands them, so a
     literal ``$HOME/.ssh/id_rsa`` token must be treated as the same path as
@@ -87,11 +87,9 @@ def _normalize_path_token(path: str, *, decode_file_uri: bool = True) -> str:
             uri = urlsplit(token)
         except ValueError:
             return token
-        if uri.netloc.lower() not in (
-            "",
-            "localhost",
-            "127.0.0.1",
-        ) or not uri.path.startswith("/"):
+        # Any authority may name this machine (its hostname or an address), so
+        # check the path whatever the authority says.
+        if not uri.path.startswith("/"):
             return token
         # URI paths are literal: decode once, without expanding filenames
         # that happen to contain environment-variable or home syntax.
