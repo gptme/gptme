@@ -32,7 +32,7 @@ FULL = [
     "gptme_acp-0.40.2-py3-none-any.whl",
     "latest.json",
 ]
-MANIFEST_ALL = {
+MANIFEST_ALL: dict[str, dict[str, dict]] = {
     "platforms": {
         "linux-x86_64": {},
         "windows-x86_64": {},
@@ -50,7 +50,9 @@ def test_complete_release_has_nothing_missing() -> None:
 
 
 def test_macos_missing_names_the_mac_files() -> None:
-    manifest = {"platforms": {"linux-x86_64": {}, "windows-x86_64": {}}}
+    manifest: dict[str, dict[str, dict]] = {
+        "platforms": {"linux-x86_64": {}, "windows-x86_64": {}}
+    }
     miss = rf.missing_files(set(without("aarch64")), manifest)
     assert list(miss) == ["macOS"]
     assert "gptme_*_aarch64.dmg" in miss["macOS"]
@@ -58,7 +60,9 @@ def test_macos_missing_names_the_mac_files() -> None:
 
 
 def test_latest_json_without_windows() -> None:
-    manifest = {"platforms": {"linux-x86_64": {}, "darwin-aarch64": {}}}
+    manifest: dict[str, dict[str, dict]] = {
+        "platforms": {"linux-x86_64": {}, "darwin-aarch64": {}}
+    }
     assert rf.missing_files(set(FULL), manifest) == {
         "Windows": ["latest.json: windows-x86_64"]
     }
