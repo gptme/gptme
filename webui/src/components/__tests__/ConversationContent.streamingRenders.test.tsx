@@ -22,6 +22,7 @@ jest.mock('@tanstack/react-virtual', () => ({
       getTotalSize: () => opts.count * 150,
       getVirtualItems: () => items,
       scrollToIndex: jest.fn(),
+      scrollToEnd: jest.fn(),
       measureElement: () => {},
     };
   },
