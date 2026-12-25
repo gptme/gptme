@@ -255,26 +255,42 @@ def after_write(path: Path) -> None:
         logger.warning(f"Could not record the change to {path}: {exc}")
 
 
+def _origin(name: str) -> str:
+    """The turn that a ``<turn>-back-<ns>`` directory belongs to."""
+    return name.split("-back-")[0]
+
+
 def prune(history: Path, now: float | None = None, keep: tuple[Path, ...] = ()) -> None:
     """Drop turns older than 14 days, then the oldest until under 200 MB.
 
-    Turns in ``keep`` are never dropped, and the newest not for its size.
+    A turn goes or stays together with its ``-back-`` directories: without them
+    it can't be put back. Turns in ``keep`` are never dropped, and the newest
+    not for its size.
     """
     now = time.time() if now is None else now
-    turns = sorted(p for p in history.iterdir() if p.is_dir())
+    turns: dict[str, list[Path]] = {}
+    for directory in sorted(p for p in history.iterdir() if p.is_dir()):
+        turns.setdefault(_origin(directory.name), []).append(directory)
+    kept = {_origin(p.name) for p in keep}
+
+    def drop(turn: str) -> None:
+        for directory in turns[turn]:
+            shutil.rmtree(directory, ignore_errors=True)
+
     sizes = {}
-    for turn in turns:
-        if turn not in keep and now - turn.stat().st_mtime > MAX_AGE_SECONDS:
-            shutil.rmtree(turn, ignore_errors=True)
+    for turn, directories in turns.items():
+        newest = max(d.stat().st_mtime for d in directories)
+        if turn not in kept and now - newest > MAX_AGE_SECONDS:
+            drop(turn)
             continue
-        sizes[turn] = sum(f.stat().st_size for f in turn.iterdir())
+        sizes[turn] = sum(f.stat().st_size for d in directories for f in d.iterdir())
     total = sum(sizes.values())
     for turn in sizes:  # oldest first; the newest turn always stays
         if total <= MAX_CONVERSATION_BYTES:
             break
-        if turn == turns[-1] or turn in keep:
+        if turn == max(turns) or turn in kept:
             continue
-        shutil.rmtree(turn, ignore_errors=True)
+        drop(turn)
         total -= sizes[turn]
 
 
@@ -317,6 +333,13 @@ def changes(logdir: Path, turn: str) -> TurnChanges | None:
     return result if result.paths else None
 
 
+def kept_bytes(logdir: Path, turn: str, path: Path) -> bytes:
+    """``path`` as it was before ``turn``; empty if it did not exist."""
+    turn_dir = Path(logdir) / HISTORY_DIR / turn
+    entry = _load(turn_dir)["files"][str(path)]
+    return (turn_dir / entry["blob"]).read_bytes() if entry["existed"] else b""
+
+
 def _restore(path: Path, data: bytes, mode: int) -> None:
     """Write ``data`` to ``path``; a file that is gone gets its old permissions again."""
     from .file_write import write_bytes_preserving_original
@@ -336,9 +359,13 @@ def _restore(path: Path, data: bytes, mode: int) -> None:
 
 
 def take_back(
-    logdir: Path, turn: str, force: bool = False, keep: Iterable[str] = ()
+    logdir: Path,
+    turn: str,
+    force: bool = False,
+    only: set[str] | None = None,
+    keep: Iterable[str] = (),
 ) -> TurnChanges:
-    """Restore what ``turn`` changed. Returns what was taken back.
+    """Restore what ``turn`` changed, or the paths in ``only``. Returns what was taken back.
 
     Files changed since by somebody else are skipped unless ``force``; their
     paths are in ``changed_since`` of the result. What the take-back replaces
@@ -348,12 +375,11 @@ def take_back(
     turn_dir = Path(logdir) / HISTORY_DIR / turn
     manifest = _load(turn_dir)
     back_dir = turn_dir.with_name(f"{turn}-back-{time.time_ns()}")
-    back_dir.mkdir(parents=True, mode=0o700)
     back: dict = {"files": {}}
     done = TurnChanges(turn)
     for key, entry in manifest["files"].items():
         path = Path(key)
-        if entry.get("taken_back"):
+        if entry.get("taken_back") or (only is not None and key not in only):
             continue
         if not entry["kept"]:
             done.not_kept.append(path)
@@ -364,6 +390,7 @@ def take_back(
                 done.changed_since.append(path)
                 continue
             undo: dict = {"existed": current is not None, "kept": True}
+            back_dir.mkdir(mode=0o700, exist_ok=True)  # only when needed
             if current is not None:
                 undo["mode"] = stat.S_IMODE(path.stat().st_mode)
                 undo["blob"] = hashlib.sha256(key.encode()).hexdigest()[:24]
@@ -377,6 +404,11 @@ def take_back(
         except (OSError, ValueError) as exc:
             logger.warning(f"Could not take back {path}: {exc}")
             done.failed.append(path)
+            if back_dir.exists():  # drop the copy that nothing will refer to
+                blob = hashlib.sha256(key.encode()).hexdigest()[:24]
+                (back_dir / blob).unlink(missing_ok=True)
+                if not any(back_dir.iterdir()):
+                    back_dir.rmdir()
             continue
         (done.changed if entry["existed"] else done.created).append(path)
         back["files"][key] = undo
@@ -384,7 +416,49 @@ def take_back(
         # Saved per file: stopping halfway must not lose what was replaced.
         _save(back_dir, back)
         _save(turn_dir, manifest)
-    _save(back_dir, back)
     still_offered = (turn_dir.with_name(name) for name in keep)
-    prune(turn_dir.parent, keep=(turn_dir, back_dir, *still_offered))
+    prune(turn_dir.parent, keep=(turn_dir, *still_offered))
+    return done
+
+
+def taken_back(logdir: Path, turn: str) -> list[Path]:
+    """Files of ``turn`` that were taken back and can still be put back."""
+    turn_dir = Path(logdir) / HISTORY_DIR / turn
+    return [
+        Path(key)
+        for key, entry in _load(turn_dir)["files"].items()
+        if entry.get("taken_back") and turn_dir.with_name(entry["taken_back"]).exists()
+    ]
+
+
+def put_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
+    """Put back what taking back ``turn`` replaced, so it can be taken back again.
+
+    Like ``take_back``, this skips files changed since unless ``force``.
+    """
+    turn_dir = Path(logdir) / HISTORY_DIR / turn
+    manifest = _load(turn_dir)
+    done = TurnChanges(turn)
+    names = {e.get("taken_back") for e in manifest["files"].values()}
+    for name in sorted(n for n in names if n):
+        record = turn_dir.with_name(name)
+        if not record.exists():
+            continue  # pruned
+        # A file written again since then isn't linked any more: the newer version stays.
+        linked = {
+            k for k, e in manifest["files"].items() if e.get("taken_back") == name
+        }
+        result = take_back(logdir, name, force=force, only=linked)
+        restored = {str(p) for p in result.changed + result.created}
+        for key, entry in manifest["files"].items():
+            if entry.get("taken_back") == name and key in restored:
+                del entry["taken_back"]
+                entry["after"] = _hash(Path(key))
+        _save(turn_dir, manifest)
+        done.changed += result.changed + result.created
+        done.changed_since += result.changed_since
+        done.failed += result.failed
+        if all(_load(record)["files"][key].get("taken_back") for key in linked):
+            for spent in record.parent.glob(f"{name}*"):
+                shutil.rmtree(spent, ignore_errors=True)
     return done

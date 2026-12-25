@@ -11,6 +11,9 @@ import { deriveTurnTicks, turnPreview, type TurnTick } from '@/utils/turnMinimap
 import { ConversationMinimap } from './ConversationMinimap';
 import { ChatInput, type ChatOptions } from './ChatInput';
 import { CollapsedStepGroup } from './CollapsedStepGroup';
+import { TurnFileChangesRow } from './TurnFileChangesRow';
+import { isCommandMessage, turnBefore, useTurnFileChanges } from '@/hooks/useTurnFileChanges';
+import type { TurnFileChanges } from '@/utils/fileChangesApi';
 import { describeToolResult } from '@/utils/toolResultRows';
 import {
   buildInlineToolFolds,
@@ -621,6 +624,24 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const visibleMessageIndicesRef = useRef(visibleMessageIndices);
   const userRunsRef = useRef(userRuns);
   virtualizerRef.current = virtualizer;
+  const isGenerating = use$(() => conversation$?.isGenerating.get() ?? false);
+  const fileChanges = useTurnFileChanges(
+    conversationId,
+    serverId,
+    !isReadOnly && isConnected && !serverNotFound,
+    isGenerating ? 'working' : `idle:${visibleMessageIndices.length}`
+  );
+  const fileChangesRow = (changes: TurnFileChanges | undefined) =>
+    changes && (
+      <TurnFileChangesRow
+        key={changes.turn}
+        changes={changes}
+        conversationId={conversationId}
+        serverId={serverId}
+        disabled={isGenerating}
+        onRestored={fileChanges.reload}
+      />
+    );
   visibleMessageIndicesRef.current = visibleMessageIndices;
   userRunsRef.current = userRuns;
   const readingAnchorRef = useReadingAnchor(
@@ -1645,6 +1666,12 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
               >
                 {/* data-message-index is used by search highlight and branch indicator */}
                 <div data-message-index={absoluteIndex}>
+                  {/* What the turn before this message changed in files */}
+                  {msg$.peek()?.role === 'user' &&
+                    !isCommandMessage(msg$.peek()?.content ?? '') &&
+                    fileChangesRow(
+                      turnBefore(fileChanges.turns, conversation$.data.log.peek(), index)
+                    )}
                   {/* Show summary bar above first message when group is expanded */}
                   {groupSummary}
                   {foldRows}
@@ -1701,6 +1728,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
             );
           })}
         </div>
+
+        {/* What the newest turn changed in files */}
+        {fileChangesRow(
+          turnBefore(
+            fileChanges.turns,
+            conversation$?.data.log.peek() ?? [],
+            conversation$?.data.log.peek()?.length ?? 0
+          )
+        )}
 
         {/* Effective approval policy, revocable at any time (also mid-generation) */}
         {approvalPolicy === 'session' && !isReadOnly && (

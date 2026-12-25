@@ -283,6 +283,7 @@ def create_app(
     from .artifacts_api import artifacts_api  # fmt: skip
     from .auth import auth_api  # fmt: skip
     from .computer_api import computer_api  # fmt: skip
+    from .file_history_api import file_history_api  # fmt: skip
     from .gptodo_api import gptodo_api  # fmt: skip
     from .panels_api import panels_api  # fmt: skip
     from .preview_proxy_api import preview_proxy_api  # fmt: skip
@@ -302,6 +303,7 @@ def create_app(
     app.register_blueprint(gptodo_api)
     app.register_blueprint(skills_api)
     app.register_blueprint(artifacts_api)
+    app.register_blueprint(file_history_api)
     app.register_blueprint(subagents_api)
     app.register_blueprint(panels_api)
     app.register_blueprint(tools_api)

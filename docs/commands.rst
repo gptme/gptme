@@ -74,6 +74,9 @@ too; without a terminal it only names them. A file you changed since is not
 overwritten unless you say so, a file gptme created is removed, and shell
 commands that may have changed files are named, because they can't be taken back.
 
+In the web UI and the desktop app, the line under an answer says how many files
+it changed, shows the differences, and has "Take back" and "Put back".
+
 Which one to use: ``/undo`` takes back one turn's file edits in any folder;
 ``/checkpoint`` returns a clean git repository to a commit; ``/snapshot`` (a
 plugin) records the whole folder, including what commands changed.
