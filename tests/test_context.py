@@ -145,6 +145,91 @@ def test_use_fresh_context(monkeypatch):
         assert not use_fresh_context()
 
 
+@pytest.mark.parametrize(
+    ("project", "env", "expected"),
+    [
+        ({}, "1", True),
+        ({}, None, False),
+        ({"context": {"budget": 0.8}}, "1", True),
+        ({"context_selector": {"strategy": "rule"}}, "1", True),
+        ({"context": {"enabled": False}}, "1", False),
+        ({"context": {"enabled": True}}, "0", True),
+    ],
+)
+def test_project_config_only_overrides_gptme_fresh_when_set(
+    monkeypatch, project, env, expected
+):
+    """A gptme.toml that does not set context.enabled leaves GPTME_FRESH in effect."""
+    from gptme.config import Config, ProjectConfig
+    from gptme.util.context import use_fresh_context
+
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
+    if env is not None:
+        monkeypatch.setenv("GPTME_FRESH", env)
+    config = Config(project=ProjectConfig.from_dict(project))
+    monkeypatch.setattr("gptme.util.context.get_config", lambda: config)
+
+    assert use_fresh_context() is expected
+
+
+@pytest.mark.parametrize(
+    ("project", "env", "user", "expected"),
+    [
+        # 1. Project config wins over GPTME_FRESH and the user config.
+        ({"context": {"enabled": False}}, "1", True, False),
+        ({"context": {"enabled": True}}, "0", False, True),
+        # 2. GPTME_FRESH wins over the user config, so one run can override it.
+        ({}, "0", True, False),
+        ({"context": {"budget": 0.8}}, "1", False, True),
+        # 3. The user config applies when neither of the above sets it.
+        ({}, None, True, True),
+        ({"context": {"budget": 0.8}}, None, True, True),
+        (None, None, True, True),
+        ({}, None, False, False),
+        # 4. Nothing set: off.
+        ({}, None, None, False),
+        (None, None, None, False),
+    ],
+)
+def test_use_fresh_context_resolution_order(monkeypatch, project, env, user, expected):
+    """Project config, then GPTME_FRESH, then the user config, then off."""
+    from gptme.config import Config, ProjectConfig, UserConfig
+    from gptme.context.config import ContextConfig
+    from gptme.util.context import use_fresh_context
+
+    monkeypatch.delenv("GPTME_FRESH", raising=False)
+    if env is not None:
+        monkeypatch.setenv("GPTME_FRESH", env)
+    config = Config(
+        user=UserConfig(context=ContextConfig(enabled=user)),
+        project=ProjectConfig.from_dict(project) if project is not None else None,
+    )
+    monkeypatch.setattr("gptme.util.context.get_config", lambda: config)
+
+    assert use_fresh_context() is expected
+
+
+def test_user_config_context_enabled_is_loaded(tmp_path):
+    """[context] enabled in the user config file reaches UserConfig.context."""
+    from gptme.config.user import load_user_config
+
+    path = tmp_path / "config.toml"
+    path.write_text("[context]\nenabled = true\n")
+    assert load_user_config(str(path)).context.enabled is True
+
+    path.write_text("[context]\nbudget = 0.5\n")
+    assert load_user_config(str(path)).context.enabled is None
+
+
+@pytest.mark.parametrize("value", ["false", 0])
+def test_project_context_enabled_must_be_a_boolean(value):
+    """A quoted "false" must not switch fresh mode on."""
+    from gptme.config import ProjectConfig
+
+    with pytest.raises(ValueError, match="context.enabled must be true or false"):
+        ProjectConfig.from_dict({"context": {"enabled": value}})
+
+
 def test_use_checks_explicit(monkeypatch, tmp_path):
     """Test use_checks with explicit environment variable settings."""
     from gptme.tools.precommit import use_checks
