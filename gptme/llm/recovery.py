@@ -679,7 +679,10 @@ def _recover_with_budget(generate: Callable[[], T], budget: RecoveryBudget) -> T
                     _retry_after_seconds(error) or 0.0,
                 )
                 remaining = budget.deadline - time.monotonic()
-                subagent_remaining = remaining_subagent_timeout()
+                try:
+                    subagent_remaining = remaining_subagent_timeout()
+                except TimeoutError:
+                    raise error from None
                 if (
                     not math.isfinite(delay)
                     or delay >= remaining

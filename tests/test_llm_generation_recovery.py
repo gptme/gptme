@@ -625,3 +625,21 @@ def test_untagged_recovery_budget_error_is_not_failed_reply():
     llm.mark_llm_reply_origin(error)
     assert llm.is_llm_reply_error(error)
     assert not recovery.is_transient_provider_error(error)
+
+
+def test_expired_subagent_deadline_reraises_original_error(monkeypatch):
+    error = httpx.ReadError("transient")
+    llm.mark_llm_reply_origin(error)
+
+    def expired():
+        raise TimeoutError("Subagent deadline expired before LLM request")
+
+    monkeypatch.setattr(recovery, "remaining_subagent_timeout", expired)
+
+    def generate():
+        recovery.reserve_recovery_request()
+        raise error
+
+    with recovery.recovery_scope(), pytest.raises(httpx.ReadError) as caught:
+        recovery.recover_generation(generate)
+    assert caught.value is error
