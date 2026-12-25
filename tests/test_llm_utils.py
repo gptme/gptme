@@ -393,10 +393,7 @@ class TestProcessImageFile:
         assert len(raw) <= limit
         with Image.open(io.BytesIO(raw)) as sent:
             assert sent.height > sent.width
-            assert (
-                f"scaled down to {sent.width}x{sent.height}"
-                in content_parts[-1]["text"]
-            )
+            assert f"a {sent.width}x{sent.height} JPEG" in content_parts[-1]["text"]
         # The next request must carry the same bytes, or the provider's cache misses.
         assert process_image_file(str(img_file), [], max_size_mb=2) == result
 
@@ -421,6 +418,29 @@ class TestProcessImageFile:
             pixel = sent.getpixel((sent.width // 8, sent.height // 2))
         assert isinstance(pixel, tuple)
         assert min(pixel) > 240
+
+    def test_large_16_bit_scan_keeps_its_greys(self, tmp_path):
+        """16-bit greyscale must not be clipped to a blank white picture."""
+        import base64
+        import io
+
+        from PIL import Image
+
+        img_file = tmp_path / "scan.png"
+        noise = Image.effect_noise((700, 700), 60).convert("I")
+        noise.point(lambda value: value * 200).convert("I;16").save(img_file)
+        with Image.open(img_file) as scan:
+            assert scan.mode.startswith("I")
+        limit_mb = 0.2
+        assert img_file.stat().st_size > limit_mb * 1024 * 1024
+
+        result = process_image_file(str(img_file), [], max_size_mb=limit_mb)
+
+        assert result is not None
+        with Image.open(io.BytesIO(base64.b64decode(result[0]))) as sent:
+            greys = sent.convert("L").histogram()
+        assert sum(greys[:90]) > 1000
+        assert sum(greys[110:250]) > 1000
 
     def test_file_too_large(self, tmp_path):
         """A file above the limit that is no readable image should be rejected."""
