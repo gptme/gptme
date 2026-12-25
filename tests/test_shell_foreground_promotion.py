@@ -313,13 +313,20 @@ def test_keyboard_interrupt_between_commands_runs_nothing_more(
     ],
     ids=["plain", "handles-sigint"],
 )
+@pytest.mark.parametrize("died_before", [False, True])
 def test_interrupt_without_promotion_ends_list_and_replaces_shell(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, child: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, child: str, died_before: bool
 ) -> None:
-    """The rest of the list never runs, and the restart note stays with this call."""
+    """The rest of the list never runs, and the restart note stays with this call.
+
+    The same when Bash had died and this call first had to replace it.
+    """
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0")
     shell = ShellSession(cwd=str(tmp_path))
     set_shell(shell)
+    if died_before:
+        shell.process.kill()
+        shell.process.wait()
 
     def interrupt_once_started() -> None:
         while not (tmp_path / "started").exists():

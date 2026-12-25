@@ -1302,7 +1302,7 @@ class ShellSession:
     ) -> tuple[int | None, str, str]:
         # Use TTY-based execution for interactive sudo commands
         tty = self._command_needs_tty(command)
-        self._statement_in_shell = not tty
+        outer, self._statement_in_shell = self._statement_in_shell, not tty
         if tty:
             return self._run_with_tty(
                 command, output=output, timeout=timeout, trim_output=False
@@ -1314,9 +1314,9 @@ class ShellSession:
             timeout=timeout,
             protected_pids=protected_pids,
         )
-        # Bash is idle again: a Ctrl+C before the next statement must not kill
-        # it. An interrupt inside _run_pipe skips this and leaves the flag set.
-        self._statement_in_shell = False
+        # Idle again: a Ctrl+C before the next statement must not kill Bash, unless
+        # this was the setup of a restart inside `outer`. An interrupt skips this.
+        self._statement_in_shell = outer
         return result
 
     def _run_pipe(
