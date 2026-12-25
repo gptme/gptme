@@ -108,21 +108,21 @@ def test_step_file_workspace_returns_400_without_persisting(tmp_path, step_clien
     assert _line_count(logdir) == before
 
 
-def test_step_unknown_saved_tool_returns_400(tmp_path, step_client):
+def test_step_unknown_saved_tool_is_skipped(tmp_path, step_client):
+    """A saved tool that no longer exists is skipped on resume, not a 400."""
     client, headers, _, make_conv = step_client
     ws = tmp_path / "ws_tool"
     ws.mkdir()
     logdir, sid = make_conv("c-bad-tool", ws, tools=["nosuch_tool_xyz"])
 
-    before = _line_count(logdir)
     resp = client.post(
         "/api/v2/conversations/c-bad-tool/step",
         json={"session_id": sid, "model": "openai/gpt-4o"},
         headers=headers,
     )
-    assert resp.status_code == 400
-    assert "nosuch_tool_xyz" in resp.get_json()["error"]
-    assert _line_count(logdir) == before
+    # Tool setup passed; the step goes on to the model, which has no key here.
+    assert "nosuch_tool_xyz" not in str(resp.get_json())
+    assert resp.status_code != 400
 
 
 def test_step_missing_tool_file_returns_400(tmp_path, step_client):
