@@ -2897,6 +2897,9 @@ class _ConversationCreate(NamedTuple):
     # The request asked for the default "@log" workspace, which is resolved
     # under the conversation lock (see _create_conversation).
     workspace_is_log: bool = False
+    # Tools for a request that names none, resolved here: an invalid
+    # TOOL_ALLOWLIST is a 400 and must not allocate the lock either.
+    default_tools: list[str] | None = None
 
 
 def _parse_conversation_create(
@@ -3077,12 +3080,20 @@ def _parse_conversation_create(
             if isinstance(checked, tuple):
                 return checked
 
+    default_tools = None
+    if _tools_unset(request_config.tools):
+        try:
+            default_tools = _default_conversation_tools()
+        except ValueError as exc:  # an invalid TOOL_ALLOWLIST
+            return flask.jsonify({"error": str(exc)}), 400
+
     return _ConversationCreate(
         request_config,
         auto_confirm,
         validated_msgs,
         prompt,
         workspace_is_log=config_raw_workspace_is_log,
+        default_tools=default_tools,
     )
 
 
@@ -3091,7 +3102,7 @@ def _create_conversation(
 ) -> flask.Response | tuple[flask.Response, int]:
     """Create a conversation; the caller holds its conversation lock."""
     logdir = get_logs_dir() / conversation_id
-    request_config, auto_confirm, validated_msgs, prompt, workspace_is_log = req
+    request_config, auto_confirm, validated_msgs, prompt, workspace_is_log = req[:5]
 
     # Create the log directory atomically to avoid TOCTOU race
     try:
@@ -3118,7 +3129,11 @@ def _create_conversation(
             # Default tools before building the prompt so it only advertises tools the
             # conversation will actually have.
             if _tools_unset(chat_config.tools):
-                chat_config.tools = _default_conversation_tools()
+                chat_config.tools = (
+                    req.default_tools
+                    if req.default_tools is not None
+                    else _default_conversation_tools()
+                )
         # InvalidConfigError from the workspace gptme.toml, or an invalid TOOL_ALLOWLIST
         except ValueError as exc:
             shutil.rmtree(logdir, ignore_errors=True)
