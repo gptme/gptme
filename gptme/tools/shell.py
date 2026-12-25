@@ -63,6 +63,7 @@ Configuration:
 
 import atexit
 import codecs
+import functools
 import logging
 import math
 import os
@@ -542,6 +543,38 @@ def _running_processes() -> set[tuple[int, int]]:
         return {(int(e.name), e.inode()) for e in entries if e.name.isdigit()}
 
 
+@functools.lru_cache(maxsize=1)
+def _proc_hides_other_users() -> bool:
+    """Whether ``/proc`` is mounted with ``hidepid``, hiding other users' processes."""
+    if not _is_linux:
+        return True
+    try:
+        mountinfo = Path("/proc/self/mountinfo").read_text(encoding="utf-8")
+    except OSError:
+        return True
+    for line in mountinfo.splitlines():
+        before, sep, after = line.partition(" - ")
+        if not sep:
+            continue
+        fields = before.split()
+        if len(fields) < 6 or fields[4] != "/proc":
+            continue
+        after_fields = after.split()
+        if not after_fields or after_fields[0] != "proc":
+            continue
+        options = fields[5].split(",") + (
+            after_fields[2].split(",") if len(after_fields) >= 3 else []
+        )
+        for opt in options:
+            if opt.startswith("hidepid=") and opt.removeprefix("hidepid=") not in (
+                "0",
+                "off",
+            ):
+                return True
+        return False
+    return True
+
+
 def _pipe_has_other_holder(
     fd: int,
     shell_pid: int,
@@ -559,7 +592,7 @@ def _pipe_has_other_holder(
     processes that are new since the last one. ``shell_chain`` is a sandbox's
     wrappers and the Bash under them, which have it as the shell does.
     """
-    if not _is_linux:
+    if not _is_linux or _proc_hides_other_users():
         return True
     own = {os.getpid(), shell_pid, *shell_chain}
     try:

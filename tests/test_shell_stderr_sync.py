@@ -364,3 +364,25 @@ def test_detached_unreadable_process_is_waited_for_once(
         shell.run(f"kill {out}", output=False)
     finally:
         shell.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
+def test_hidepid_proc_mount_returns_unsure(monkeypatch: pytest.MonkeyPatch):
+    """When /proc is mounted with hidepid, other users' processes are invisible."""
+    import gptme.tools.shell as shell_module
+
+    real_read_text = shell_module.Path.read_text
+
+    def fake_read_text(path: shell_module.Path, *args, **kwargs) -> str:
+        if str(path) == "/proc/self/mountinfo":
+            return "994 992 0:92 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw,hidepid=invisible\n"
+        return real_read_text(path, *args, **kwargs)
+
+    shell_module._proc_hides_other_users.cache_clear()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(shell_module.Path, "read_text", fake_read_text)
+            assert shell_module._proc_hides_other_users()
+            assert shell_module._pipe_has_other_holder(0, os.getpid(), set())
+    finally:
+        shell_module._proc_hides_other_users.cache_clear()
