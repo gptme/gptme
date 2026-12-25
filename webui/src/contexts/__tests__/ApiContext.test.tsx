@@ -471,6 +471,84 @@ describe('ApiProvider mobile auto-connect', () => {
     expect(mockUpdateServer).not.toHaveBeenCalled();
   });
 
+  it('leaves a 5700 entry the user gave a token alone when the sidecar runs elsewhere', async () => {
+    // The sidecar could not take 5700 because the user's own token-protected
+    // server holds it. Following the sidecar there would drop their URL and token.
+    const { serverRegistry$ } = jest.requireMock('@/stores/servers') as {
+      serverRegistry$: { set: (value: unknown) => void };
+    };
+    serverRegistry$.set({
+      activeServerId: 'server-1',
+      connectedServerIds: [],
+      servers: [
+        {
+          id: 'server-1',
+          name: 'Mine',
+          baseUrl: 'http://127.0.0.1:5700',
+          authToken: 'user-token',
+          useAuthToken: true,
+          createdAt: 0,
+          lastUsedAt: 0,
+        },
+      ],
+    });
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: true,
+      serverStatus: {
+        running: true,
+        port: 5712,
+        port_available: false,
+        manages_local_server: true,
+        existing_server_detected: false,
+        auth_token: 'sidecar-token',
+      },
+    });
+
+    renderProvider();
+
+    await waitFor(() => {
+      expect(mockCheckConnection).toHaveBeenCalled();
+    });
+    expect(mockUpdateServer).not.toHaveBeenCalled();
+  });
+
+  it('keeps the sidecar marker when the caller passes this launch sidecar URL', async () => {
+    // The setup wizard reads the sidecar URL and hands it to `connect`. Without
+    // the marker, servers.ts clears it on the URL change and the entry stops
+    // following the sidecar to next launch's port.
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: true,
+      managesLocalServer: true,
+      serverStatus: {
+        running: true,
+        port: 5712,
+        port_available: false,
+        manages_local_server: true,
+        existing_server_detected: false,
+        auth_token: 'sidecar-token',
+      },
+    });
+
+    let connectFromProbe!: (config?: { baseUrl: string }) => Promise<void>;
+    function ConnectProbe() {
+      connectFromProbe = useApi().connect;
+      return null;
+    }
+    render(
+      <ApiProvider queryClient={new QueryClient()}>
+        <ConnectProbe />
+      </ApiProvider>
+    );
+
+    await connectFromProbe({ baseUrl: 'http://127.0.0.1:5712' });
+
+    expect(mockUpdateServer).toHaveBeenCalledWith(
+      'server-1',
+      expect.objectContaining({ sidecarManaged: true })
+    );
+  });
+
   it('connects with the Tauri-managed URL and token even before the sync effect settles', async () => {
     mockUseTauriServerStatus.mockReturnValue({
       isLoading: true,

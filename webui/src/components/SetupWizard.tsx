@@ -593,16 +593,17 @@ export function SetupWizard() {
   // Returns false when the app had no server of its own to stop: start_server
   // may then have reused one that was already running, with its old config.
   const restartServer = async (): Promise<boolean> => {
-    let stopped = true;
     try {
       await invokeTauri('stop_server');
     } catch {
       // No running server is fine; start_server will still launch one.
-      stopped = false;
     }
+    // start_server throws when it cannot launch, so reaching here means a fresh
+    // sidecar is running and has read the current config. A failed stop is not a
+    // failed restart, and the caller's message depends on the difference.
     await startServerWithRetry();
     lastAutoAdvanceBaseUrlRef.current = null;
-    return stopped;
+    return true;
   };
 
   // Save the user's API key through the server surface, then use the Tauri
@@ -668,9 +669,7 @@ export function SetupWizard() {
       setProviderCheckError(
         restarted
           ? 'Restarted the server, but it still finds no provider. Check your gptme config file.'
-          : canRestartCheckedServer
-            ? 'The server still finds no provider. If you changed its config, quit gptme, start it again and try once more.'
-            : 'The server still finds no provider. If you changed its config, restart it and try again.'
+          : 'The server still finds no provider. If you changed its config, restart it and try again.'
       );
     } catch (err) {
       setProviderCheckError(

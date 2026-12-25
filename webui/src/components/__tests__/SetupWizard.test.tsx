@@ -1884,7 +1884,10 @@ describe('SetupWizard', () => {
     expect(restarted).toBe(true);
   });
 
-  it('does not claim a restart when the running server was not started by the app', async () => {
+  it('claims the restart when start_server launched one even if nothing was stopped', async () => {
+    // A server the app did not start (or a crash that already lost the child)
+    // makes stop_server reject. start_server still launches a fresh sidecar that
+    // reads the current config, so the user was not asked to restart anything.
     mockFetch.mockImplementation(async (url: string) => ({
       ok: true,
       status: 200,
@@ -1899,7 +1902,26 @@ describe('SetupWizard', () => {
     await reachProviderStep();
     fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/quit gptme, start it again/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/restarted the server/i);
+    expect(screen.queryByText(/quit gptme, start it again/i)).not.toBeInTheDocument();
+  });
+
+  it('does not claim a restart when start_server itself failed', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: false },
+    }));
+    mockInvokeTauri.mockImplementation(async (command: string) => {
+      if (command === 'start_server') throw new Error('Failed to start gptme-server');
+    });
+    await reachProviderStep();
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/failed to start/i);
     expect(screen.queryByText(/restarted the server/i)).not.toBeInTheDocument();
   });
 
