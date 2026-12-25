@@ -33,12 +33,12 @@ explicit = GPTME_MEMORY_DIRS. Unavailable scopes error without fallback.
 Default: explicit, existing project memory/, else CC (NOT user-wide).
 
 First line: index summary; rest: details. Destination shown before approval.
-To forget one: shell `gptme-util memory delete <name> --yes`.
+Forget: shell `gptme-util memory delete <name> --yes`.
 
-gptme loads budgeted MEMORY.md indexes; recall retrieves
-full entries. Claude Code natively loads only its project CC root; other roots
-need configured recall hooks or explicit recall. Codex needs recall instructions
-or an exported AGENTS.md index. Saving does not configure other harnesses.
+gptme loads budgeted MEMORY.md indexes; recall retrieves full entries.
+Claude Code natively loads only its project CC root; other roots and Codex
+need recall hooks, explicit recall or an AGENTS.md export.
+Saving sets up no harness.
 """.strip()
 
 instructions_format = {
