@@ -1,6 +1,7 @@
 """``gptme-util memory delete``: forget an entry without leaving traces."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ from gptme.memory import MemoryRoot, MemoryStore
 @pytest.fixture
 def roots(tmp_path, monkeypatch) -> tuple[Path, Path]:
     near, far = tmp_path / "near", tmp_path / "far"
-    monkeypatch.setenv("GPTME_MEMORY_DIRS", f"{near}:{far}")
+    monkeypatch.setenv("GPTME_MEMORY_DIRS", os.pathsep.join((str(near), str(far))))
     return near, far
 
 
@@ -198,6 +199,7 @@ def test_delete_accepts_the_path_as_a_user_types_it(roots, monkeypatch, form):
     path = save(root, "note")
     monkeypatch.chdir(root.parent)
     monkeypatch.setenv("HOME", str(root.parent))
+    monkeypatch.setenv("USERPROFILE", str(root.parent))  # "~" on Windows
     typed = f"./{root.name}/{path.name}"
     if form == "home":
         typed = f"~/{root.name}/{path.name}"
