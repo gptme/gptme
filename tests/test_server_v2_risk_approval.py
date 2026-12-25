@@ -243,6 +243,30 @@ def test_step_auto_approves_safe_call_and_says_why(client, monkeypatch):
     assert [c.strip() for c in started] == ["ls"]
 
 
+@pytest.mark.parametrize("mode", [None, "enforce", "off"])
+def test_step_sends_the_guardrail_warning_before_approval(client, monkeypatch, mode):
+    """The web UI shows it on the approval card; the hooks warn only afterwards."""
+    if mode is None:
+        monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    else:
+        monkeypatch.setenv("GPTME_GUARDRAILS", mode)
+    _, pending, started = _step(
+        client,
+        monkeypatch,
+        "```shell\ncat ~/.ssh/id_rsa\n```\n\n```save notes.txt\nhi\n```\n",
+    )
+    assert started == []
+    warnings = [e["tooluse"].get("guardrail_warning") for e in pending]
+    assert len(warnings) == 2
+    assert warnings[1] is None
+    if mode is None:
+        assert warnings[0].startswith("Secret path access: shell command references")
+        assert "blocked" not in warnings[0].lower()
+        assert "[rule:" not in warnings[0]
+    else:
+        assert warnings[0] is None
+
+
 def test_step_assesses_against_the_published_directory(client, monkeypatch, tmp_path):
     monkeypatch.delenv("GPTME_TOOL_AUTO_APPROVE", raising=False)
     # A continuation step starts where an earlier approved ``cd`` ended.

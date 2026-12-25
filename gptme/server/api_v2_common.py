@@ -549,6 +549,7 @@ class ToolUseDict(TypedDict):
     content: str | None
     kwargs: NotRequired[dict[str, str] | None]
     confirmation_header: NotRequired[str | None]
+    guardrail_warning: NotRequired[str | None]
 
 
 # Event Type Definitions

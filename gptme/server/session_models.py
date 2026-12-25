@@ -104,6 +104,8 @@ class ToolExecution:
     # Set with approval_source "risk_class", for clients to show.
     risk_class: str | None = None
     approval_reason: str | None = None
+    # What the guardrail warns about, for clients to show before the approval.
+    guardrail_warning: str | None = None
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -127,6 +129,8 @@ class ToolExecution:
         }
         if self.tooluse.confirmation_header is not None:
             tooluse["confirmation_header"] = self.tooluse.confirmation_header
+        if self.guardrail_warning is not None:
+            tooluse["guardrail_warning"] = self.guardrail_warning
         return {
             "tool_id": self.tool_id,
             "tooluse": tooluse,

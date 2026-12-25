@@ -13,7 +13,7 @@ import pytest
 from gptme import guards
 from gptme.hooks import HookType, get_hooks
 from gptme.hooks.auto_confirm import register as register_auto_confirm
-from gptme.hooks.guardrails import guardrail_hook
+from gptme.hooks.guardrails import guardrail_hook, guardrail_warning
 from gptme.hooks.guardrails import register as register_guardrails
 from gptme.hooks.registry import HookRegistry, get_registry, set_registry
 from gptme.message import Message
@@ -323,3 +323,27 @@ def test_secret_reach_through_confirmation_chain(
         )
     else:
         assert [message.content for message in messages] == [SYNTHETIC_MARKER]
+
+
+def test_guardrail_warning_resolves_paths_where_the_call_will_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    call = ToolUse(tool="shell", args=[], content="cat ./my-key")
+    assert guardrail_warning(call, tmp_path) is None
+    assert "Secret path access" in (guardrail_warning(call, ssh) or "")
+
+
+def test_guardrail_warning_says_when_the_check_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_args: object) -> None:
+        raise RuntimeError("synthetic")
+
+    monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.setattr("gptme.hooks.guardrails._tool_block_reason", fail)
+    call = ToolUse(tool="shell", args=[], content="true")
+    assert guardrail_warning(call) == "guardrail check failed internally."

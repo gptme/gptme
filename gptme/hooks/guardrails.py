@@ -1211,8 +1211,8 @@ def _get_mode() -> str:
     return raw
 
 
-def _warn_not_blocked(block_reason: str) -> None:
-    """Tell the user about a match in shadow mode, where the guardrail only warns.
+def _warning_reason(block_reason: str) -> str:
+    """Reword a block reason for shadow mode, where the guardrail only warns.
 
     The reasons are written for a refusal ("Secret path access blocked: ...",
     "Blocked: ...", "... operations are blocked.", "... (fail closed)"), which would be
@@ -1222,12 +1222,15 @@ def _warn_not_blocked(block_reason: str) -> None:
     reason = re.sub(r"\b(is|are) blocked\.", r"\1 risky.", reason, count=1)
     reason = reason.replace(" (fail closed)", "").rstrip()
     reason = reason.replace(_ASK_IS_A_BLOCK, "")
-    if not reason.endswith("."):
-        reason += "."
+    return reason if reason.endswith(".") else f"{reason}."
+
+
+def _warn_not_blocked(block_reason: str) -> None:
+    """Tell the user about a match in shadow mode, where the guardrail only warns."""
     logger.warning(
         "Guardrail warning: %s Not blocked: guardrails only warn by default. "
         "Set GPTME_GUARDRAILS=enforce to block this, or =off to hide the warning.",
-        reason,
+        _warning_reason(block_reason),
     )
 
 
@@ -1336,6 +1339,31 @@ def _tool_block_reason(
         block_reason = _rag_index_secret_path_reason(tool_use, preview)
 
     return block_reason or _helper_call_secret_path_reason(tool_use)
+
+
+def guardrail_warning(tool_use: "ToolUse", cwd: Path | None = None) -> str | None:
+    """The warning to show next to a call that waits for approval, or None.
+
+    The hooks below warn in the log, when the call is already approved. A client
+    that asks for the approval elsewhere (the web UI) needs the reason before that.
+    ``cwd`` is where the call will run, if that isn't the current workspace.
+
+    Only for shadow mode: ``enforce`` refuses the call itself, ``off`` says nothing.
+    """
+    from ..util.workspace import workspace_scope
+
+    if _get_mode() != "shadow":
+        return None
+    try:
+        with workspace_scope(cwd):
+            block_reason = _tool_block_reason(tool_use, None, None)
+    except Exception:
+        logger.exception("Guardrail check failed")
+        block_reason = "guardrail check failed internally"
+    if block_reason is None:
+        return None
+    # The rule's name helps in a log, not on an approval card.
+    return _warning_reason(re.sub(r"\s*\[rule: [^\]]*\]$", "", block_reason))
 
 
 # Helpers whose string arguments are search queries, not paths.

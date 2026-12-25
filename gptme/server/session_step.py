@@ -32,6 +32,7 @@ from ..dirs import get_logs_dir
 from ..executor import prepare_execution_environment
 from ..hooks import HookType, get_hooks, trigger_hook
 from ..hooks.confirm import ConfirmationResult
+from ..hooks.guardrails import guardrail_warning
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
@@ -2668,6 +2669,8 @@ def step(
         # With break_on_tooluse=False, a single assistant message may contain
         # multiple tool uses that must execute serially.
         first_auto_id: str | None = None
+        # Before the locks: the check for a tmux call asks tmux for the pane's directory.
+        warnings = [guardrail_warning(tooluse) for tooluse in tooluses]
         # An interrupt can land after the reply commits (auto-naming above makes
         # an LLM call). It revokes this epoch and clears pending_tools, so check
         # and register under one lock hold: approvals registered afterwards would
@@ -2681,7 +2684,7 @@ def step(
             # Risk approval covers only a leading run of the batch: a later safe
             # call must not run ahead of one still waiting for the user.
             batch_auto = True
-            for tooluse in tooluses:
+            for tooluse, warning in zip(tooluses, warnings, strict=True):
                 # Create a tool execution record
                 tool_id = str(uuid.uuid4())
 
@@ -2710,6 +2713,7 @@ def step(
                     ),
                     risk_class=risk.risk_class if risk else None,
                     approval_reason=risk.reason if risk else None,
+                    guardrail_warning=warning,
                     branch=branch,
                     assistant_msg_timestamp=msg.timestamp,
                     max_tokens=max_tokens,
