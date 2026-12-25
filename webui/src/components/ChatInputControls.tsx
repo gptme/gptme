@@ -17,10 +17,11 @@ export const SubmitButton: FC<{
   const label = steers ? 'Steer' : 'Queue';
   const showStop = isBusy && !hasText;
   const canSubmit = !isDisabled && (!!isBusy || hasText);
-  // Nothing runs while a tool waits for an answer: say so instead of spinning.
+  // Nothing runs while a tool waits for an answer (the card above says so):
+  // a still Stop, not a spinning one.
   const waitsForYou = showStop && isBusy === 'you';
 
-  const button = (
+  return (
     <Button
       type="submit"
       className={`h-7 shrink-0 rounded-full text-xs transition-colors ${
@@ -57,18 +58,6 @@ export const SubmitButton: FC<{
         <Send className="h-3 w-3" />
       )}
     </Button>
-  );
-
-  if (!waitsForYou) {
-    return button;
-  }
-  return (
-    <>
-      <span role="status" className="text-xs text-amber-700 dark:text-amber-300">
-        Waiting for your answer
-      </span>
-      {button}
-    </>
   );
 };
 
