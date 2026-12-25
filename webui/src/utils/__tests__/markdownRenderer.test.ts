@@ -774,6 +774,14 @@ describe('an unclosed equation before a block marker', () => {
       expect(div.querySelector('equation-block')?.textContent).toBe('\n1) x + y\n');
     });
 
+    it(`ends at an indented or tab-indented sub-item (${how})`, () => {
+      for (const sub of ['    - child', '\t- child']) {
+        const div = parse(`- pid: $$\n${sub}`, streaming);
+        expect(div.querySelector('equation-block')).toBeNull();
+        expect(div.querySelectorAll('li')).toHaveLength(2);
+      }
+    });
+
     it(`ends at the next quote line (${how})`, () => {
       const div = parse('> echo $$\n> more', streaming);
       expect(div.querySelectorAll('blockquote')).toHaveLength(1);

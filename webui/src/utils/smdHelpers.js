@@ -48,8 +48,8 @@ export function underscore_flanking(left, right) {
  * @param   {string} line Text after the newline, as far as it is known
  * @returns {1 | 0 | -1} 1 a block marker, 0 could still become one, -1 not one */
 export function block_marker_state(line) {
-  if (/^ {0,3}(?:[-*+] |> |#{1,6} |\d{1,9}\. )/.test(line)) return 1;
-  return /^ {0,3}(?:[-*+>]|#{1,6}|\d{1,9}\.?)?$/.test(line) ? 0 : -1;
+  if (/^[ \t]*(?:[-*+] |> |#{1,6} |\d{1,9}\. )/.test(line)) return 1;
+  return /^[ \t]*(?:[-*+>]|#{1,6}|\d{1,9}\.?)?$/.test(line) ? 0 : -1;
 }
 
 /**
