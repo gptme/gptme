@@ -549,6 +549,70 @@ describe('ApiProvider mobile auto-connect', () => {
     );
   });
 
+  it('selects the entry that already has the URL instead of throwing on a switch', async () => {
+    // Switching back to a saved sidecar entry rewrites its URL to the sidecar's
+    // current port. If another entry already has that URL, updateServer rejects
+    // the duplicate and the switch used to fail silently.
+    const { serverRegistry$ } = jest.requireMock('@/stores/servers') as {
+      serverRegistry$: { set: (value: unknown) => void };
+    };
+    const entry = { createdAt: 0, lastUsedAt: 0, useAuthToken: true };
+    serverRegistry$.set({
+      activeServerId: 'server-1',
+      connectedServerIds: [],
+      servers: [
+        {
+          ...entry,
+          id: 'server-1',
+          name: 'Local',
+          baseUrl: 'http://127.0.0.1:5703',
+          sidecarManaged: true,
+        },
+        {
+          ...entry,
+          id: 'server-2',
+          name: 'Local current',
+          baseUrl: 'http://127.0.0.1:5712',
+          sidecarManaged: true,
+        },
+      ],
+    });
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: true,
+      managesLocalServer: true,
+      serverStatus: {
+        running: true,
+        port: 5712,
+        port_available: false,
+        manages_local_server: true,
+        existing_server_detected: false,
+        auth_token: 'sidecar-token',
+      },
+    });
+    // Emulate servers.ts: a URL change onto an existing entry's URL is rejected.
+    mockUpdateServer.mockImplementation((_id: string, updates: { baseUrl?: string }) => {
+      if (updates.baseUrl) {
+        throw new Error(`A server with URL "${updates.baseUrl}" already exists`);
+      }
+    });
+
+    let connectFromProbe!: (config?: { baseUrl: string }) => Promise<void>;
+    function ConnectProbe() {
+      connectFromProbe = useApi().connect;
+      return null;
+    }
+    render(
+      <ApiProvider queryClient={new QueryClient()}>
+        <ConnectProbe />
+      </ApiProvider>
+    );
+
+    await connectFromProbe({ baseUrl: 'http://127.0.0.1:5712' });
+
+    expect(mockSetActiveServer).toHaveBeenCalledWith('server-2');
+    expect(mockConnectServer).toHaveBeenCalledWith('server-2');
+  });
+
   it('connects with the Tauri-managed URL and token even before the sync effect settles', async () => {
     mockUseTauriServerStatus.mockReturnValue({
       isLoading: true,

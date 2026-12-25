@@ -323,7 +323,28 @@ export function ApiProvider({
         }
 
         if (Object.keys(updates).length > 0) {
-          updateServer(activeServer.id, updates);
+          try {
+            updateServer(activeServer.id, updates);
+          } catch (error) {
+            // Another entry may already hold this URL (the sidecar entry this
+            // launch synced, for instance). `updateServer` rejects the duplicate
+            // and switchServer would restore the old selection, so select that
+            // entry: it is the server the user asked to switch to.
+            const duplicate =
+              updates.baseUrl !== undefined
+                ? serverRegistry$
+                    .get()
+                    .servers.find(
+                      (s) =>
+                        s.id !== activeServer.id &&
+                        s.baseUrl.replace(/\/+$/, '') === updates.baseUrl!.replace(/\/+$/, '')
+                    )
+                : undefined;
+            if (!duplicate) throw error;
+            connectServer(duplicate.id);
+            setActiveServer(duplicate.id);
+            return;
+          }
         }
 
         // Legend State propagates the registry update to React asynchronously.
