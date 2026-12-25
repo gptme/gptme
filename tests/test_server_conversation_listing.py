@@ -202,6 +202,57 @@ def test_failed_scan_is_not_taken_for_a_short_list(tmp_path: Path):
     assert [c.id for c in convs] == ["1", "2"]
 
 
+def test_metrics_scrape_tries_again_after_a_failure(
+    client: FlaskClient, opened: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    _page(client, 5)
+    listing = api_v2._conversations_listing
+    assert listing is not None
+    attempts: list[int] = []
+
+    def failing(missing):
+        attempts.append(1)
+        raise OSError("disk")
+
+    monkeypatch.setattr(api_v2, "_cached_conversations", failing)
+    for n in (1, 2):
+        api_v2._finish_listing_for_metrics()
+        deadline = time.monotonic() + 30
+        while listing._finishing and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(attempts) == n
+
+
+def test_save_while_the_complete_listing_is_published(
+    client: FlaskClient,
+    opened: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The saved entry must reach the cache, whichever of the two is first."""
+    saved = _expected()[3]
+    real = ConversationListing.snapshot
+    savers: list[threading.Thread] = []
+
+    def save_after_snapshot(self):
+        result = real(self)
+        if result[1] and not savers and api_v2._conversations_cache_lock.locked():
+            _write(tmp_path, saved, age=0)
+            saver = threading.Thread(
+                target=api_v2._update_conversation_in_cache, args=(saved,)
+            )
+            savers.append(saver)
+            saver.start()
+            saver.join(0.5)  # as far as it gets while the list is published
+        return result
+
+    monkeypatch.setattr(ConversationListing, "snapshot", save_after_snapshot)
+    _page(client, 500)
+    assert savers
+    savers[0].join()
+    assert _ids(_page(client, 5))[0] == saved
+
+
 def test_slow_full_read_is_still_cached_afterwards(
     client: FlaskClient, opened: list[str], monkeypatch: pytest.MonkeyPatch
 ):

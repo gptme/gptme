@@ -6427,10 +6427,18 @@ def _finish_listing_for_metrics() -> None:
     # One that is out of date counts too: it is then listed again. Scrapes may
     # be further apart than a listing lives.
     listing = _conversations_listing
-    if listing is not None and listing.claim_finish():
-        threading.Thread(
-            target=_cached_conversations, args=(_all_missing,), daemon=True
-        ).start()
+    if listing is None or not listing.claim_finish():
+        return
+
+    def finish() -> None:
+        try:
+            _cached_conversations(_all_missing)
+        except Exception:
+            logger.warning("Could not count conversations for metrics", exc_info=True)
+        finally:
+            listing.release_finish()  # the next scrape tries again
+
+    threading.Thread(target=finish, daemon=True).start()
 
 
 def _search_source(logs_dir: Path, *, detail: bool) -> Iterable[ConversationMeta]:
@@ -6502,10 +6510,12 @@ def _update_conversation_in_cache(conv_id: str) -> None:
             conv_id, detail=False, logs_dir=listing.logs_dir
         )
         # Not read yet, or gone: the files have to be listed again.
-        if not (old and new and listing.replace(old, new)):
-            with _conversations_cache_lock:
-                if _conversations_listing is listing:
-                    _conversations_listing = None
+        # Under the lock that publishes a complete listing: it is published with
+        # the new entry, or before this, and then the cache is updated below.
+        with _conversations_cache_lock:
+            replaced = bool(old and new and listing.replace(old, new))
+            if not replaced and _conversations_listing is listing:
+                _conversations_listing = None
     # Snapshot once to avoid TOCTOU: a concurrent _invalidate_conversations_cache()
     # can set the global to None between our is-None guard and the any()/comprehension
     # reads, which would raise TypeError on iteration.

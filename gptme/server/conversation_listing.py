@@ -8,7 +8,7 @@ listing keeps what it has read; the next page continues from there.
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from itertools import islice
+from itertools import islice, pairwise
 from pathlib import Path
 
 from ..logmanager import ConversationMeta
@@ -66,10 +66,14 @@ class ConversationListing:
                 time.sleep(0.001)
 
     def claim_finish(self) -> bool:
-        """True for the first caller only, who then reads the list to its end."""
+        """True if nobody else is about to read the list to its end."""
         with self._list_lock:
-            first, self._finishing = not self._finishing, True
-            return first
+            claimed, self._finishing = not self._finishing, True
+            return claimed
+
+    def release_finish(self) -> None:
+        with self._list_lock:
+            self._finishing = False
 
     def _read_batch(self, n: int) -> None:
         try:
@@ -84,12 +88,12 @@ class ConversationListing:
                 self._conversations = []
             raise
         with self._list_lock:
+            keys = [_newest_first(c) for c in self._conversations[-1:] + batch]
             # A new list each time: callers hold on to the ones they were given.
-            # Sorted, because a conversation may have been written to between
-            # the listing of the files and the reading of this one.
-            self._conversations = sorted(
-                self._conversations + batch, key=_newest_first, reverse=True
-            )
+            self._conversations = self._conversations + batch
+            if any(newer < older for newer, older in pairwise(keys)):
+                # Written to between the listing of the files and the reading.
+                self._conversations.sort(key=_newest_first, reverse=True)
             self._complete = len(batch) < n
 
     def replace(self, old: ConversationMeta, new: ConversationMeta) -> bool:
