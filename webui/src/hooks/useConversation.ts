@@ -59,6 +59,7 @@ import { toastStepStartError } from '@/utils/stepErrorHandling';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
 import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
+import { cancelUnattendedLoad, keepLoading } from '@/lib/unattendedLoads';
 
 const MAX_CONNECTED_CONVERSATIONS = 3;
 
@@ -252,6 +253,7 @@ export function useConversation(conversationId: string, serverId?: string) {
 
   // Load conversation data and connect to event stream
   useEffect(() => {
+    cancelUnattendedLoad(conversationId);
     // A credential refresh swaps the pooled client (serverClients.ts disposes the
     // replaced one), closing its stream while the conversation still reports
     // "connected". The generation stored by the subscription then no longer
@@ -1118,7 +1120,11 @@ export function useConversation(conversationId: string, serverId?: string) {
 
     // Cleanup function - only disconnect if page is being unloaded
     return () => {
-      cancelled = true;
+      const cancel = () => (cancelled = true);
+      // The first step waits for this load
+      if (!document.hidden && conversation$?.needsInitialStep.peek()) {
+        keepLoading(conversationId, cancel);
+      } else cancel();
       if (document.hidden) {
         api.closeEventStream(conversationId);
         setConnected(conversationId, false);
