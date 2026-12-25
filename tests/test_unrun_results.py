@@ -196,6 +196,16 @@ def test_corrections_are_bounded():
     assert correction_after_step(messages) is not None
 
 
+def test_a_system_notice_is_not_a_tool_result():
+    # A hook notice, an interrupt, or an earlier correction is a system message
+    # but nothing a tool returned: an explanation stays an explanation.
+    notice = Message("system", "<system>gptme check: no tool returned that.</system>")
+    shown = "The output is:\n```stdout\n42 rows processed in 3s\n```"
+    assert correction_after_step(chat(shown, notice)) is None
+    # A real result still makes the same answer a report.
+    assert correction_after_step(chat(shown, ran("python a.py", "ok"))) is not None
+
+
 def test_removed_result_is_reported_twice_at_most():
     messages = chat(REMOVED_MARKER, invented_result_removed=True)
     for _ in range(2):
@@ -224,7 +234,7 @@ INVENTED = (
 
 
 @pytest.mark.parametrize("chunk_size", [1, 7, 1000])
-def test_stream_stops_at_an_invented_result(monkeypatch, chunk_size):
+def test_stream_stops_at_an_invented_result(monkeypatch, capsys, chunk_size):
     from gptme.llm import _reply_stream, _StreamWithMetadata
 
     consumed = []
@@ -252,6 +262,12 @@ def test_stream_stops_at_an_invented_result(monkeypatch, chunk_size):
     shown = "".join(tokens)
     assert "9 tests passed" not in shown
     assert shown.endswith(f"\n\n\n{REMOVED_MARKER}")
+    # The terminal does not show the invented result either: not its body and
+    # not the fence that opens it.
+    printed = capsys.readouterr().out
+    assert "Ran command: `echo hi`" in printed
+    assert "all 9 tests passed" not in printed
+    assert "```stdout" not in printed
 
 
 @pytest.mark.parametrize("finish", ["", "\n\n```complete\n```"])

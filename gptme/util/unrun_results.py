@@ -42,6 +42,12 @@ _GLUED = re.compile(
     r"|Patch successfully applied to |Error during execution: |Executed code block\.)",
     re.MULTILINE,
 )
+# A tool result opens with the header of the tool that wrote it. gptme's own
+# injected notices and corrections open with their own words.
+_TOOL_OUTPUT = re.compile(
+    r"^(?:Ran (?:allowlisted )?command|Executed code block\.|Saved to "
+    r"|Appended to |Patch successfully applied to |Error during execution:)"
+)
 # Fences that only tool results use, and those that hold an output if the line
 # before says so.
 _RESULT_LANGS = ("stdout", "stderr")
@@ -423,6 +429,7 @@ def correction_after_step(
     from ..config import get_config
     from ..context.compress import remove_reasoning
     from ..tools.base import ToolUse
+    from .master_context import is_tool_result_message
 
     reply_at = next(
         (
@@ -486,12 +493,20 @@ def correction_after_step(
         (i for i, m in enumerate(messages[:reply_at]) if m.role == "user"), reply_at
     )
     history = messages[first_user:reply_at]
-    results = [m for m in history if m.role == "system" and not m.pinned]
+    # Only a real tool result makes a shown block a report. Hook notices,
+    # interrupts and earlier corrections are system messages too.
+    results = [
+        m
+        for i, m in enumerate(history)
+        if m.role == "system"
+        and not m.pinned
+        and (is_tool_result_message(history, i) or _TOOL_OUTPUT.match(m.content))
+    ]
     if _claims(_TESTS_PASS, answer) and (problem := _test_claim_problem(history)):
         return _correction("claim", problem)
 
     evidence = "\n".join(
-        [m.content for m in results]
+        [m.content for m in history if m.role == "system" and not m.pinned]
         + [m.content for m in history if m.role == "user"]
         + [
             str(c.content or "") + str(c.args or "") + str(c.kwargs or "")

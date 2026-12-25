@@ -1070,6 +1070,29 @@ def _reply_stream(
         for part in tool_display.feed(text):
             rprint(part.render() if isinstance(part, ToolCodeDisplay) else part, end="")
 
+    def _flush_normal(keep_fence_prefix: bool = False) -> None:
+        """Show buffered normal chars, optionally holding back a fence prefix.
+
+        A line of backticks may still turn out to be the fence of a tool result
+        the model is writing itself. Showing it before the cut is decided would
+        leave it on screen, so a chunk boundary waits for the next char.
+        """
+        text = "".join(normal_display_buffer)
+        line = text[text.rfind("\n") + 1 :]
+        # All backticks, or a fence that has started: it may still be a result.
+        if (
+            keep_fence_prefix
+            and line
+            and (not line.strip("`") or line.startswith("```"))
+        ):
+            normal_display_buffer[:] = list(line)
+            text = text[: -len(line)]
+            if not text:
+                return
+        else:
+            normal_display_buffer.clear()
+        _display_normal(text)
+
     # Creation can itself send a request (plugin/non-generator adapters).
     try:
         stream = _stream(
@@ -1099,6 +1122,16 @@ def _reply_stream(
                 print_clear()
                 if display_enabled:
                     rprint(f"{prompt_assistant(agent_name)}: \n", end="")
+
+            # The model may start writing a tool result itself: stop before the
+            # line that opens it is shown or emitted (gptme/gptme#6520).
+            if char == "\n" and (cut := cut_while_streaming(output + char)) is not None:
+                output, invented = cut, True
+                normal_display_buffer.clear()
+                line_buffer.clear()
+                think_display_buffer.clear()
+                _drain_toolbreak_stream(stream)
+                break
 
             # Capture thinking state before the tag-detection update below so
             # we can tell whether a transition happened at this newline.
@@ -1194,14 +1227,6 @@ def _reply_stream(
             assert len(char) == 1
             output += char
 
-            # The model may start writing a tool result itself: stop there
-            # (gptme/gptme#6520).
-            if char == "\n" and (cut := cut_while_streaming(output)) is not None:
-                output, invented = cut, True
-                line_buffer.clear()
-                _drain_toolbreak_stream(stream)
-                break
-
             # Fire token callback (used by ACP path for incremental streaming).
             # We buffer each line and only flush to on_token once we confirm the
             # line is not a thinking-tag delimiter.  This prevents the opening
@@ -1242,8 +1267,7 @@ def _reply_stream(
             # of bursty terminal rendering (per-char syscall overhead).
             if _is_chunk_end and display_enabled:
                 if normal_display_buffer:
-                    _display_normal("".join(normal_display_buffer))
-                    normal_display_buffer.clear()
+                    _flush_normal(keep_fence_prefix=True)
                 sys.stdout.flush()
 
             # Trigger tool detection at cheap format-specific breakpoints.
