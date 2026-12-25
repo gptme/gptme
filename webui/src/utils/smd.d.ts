@@ -68,10 +68,6 @@ export function parser_write(p: Parser, chunk: string): void;
  * @typedef {Renderer_Add_Text <Default_Renderer_Data>} Default_Renderer_Add_Text
  * @typedef {Renderer_Set_Attr <Default_Renderer_Data>} Default_Renderer_Set_Attr
  */
-/**
- * @param   {HTMLElement     } root
- * @returns {Default_Renderer} */
-export function default_renderer(root: HTMLElement): Default_Renderer;
 export function default_add_token(data: Default_Renderer_Data, type: Token): void;
 export function default_end_token(data: Default_Renderer_Data): void;
 export function default_add_text(data: Default_Renderer_Data, text: string): void;

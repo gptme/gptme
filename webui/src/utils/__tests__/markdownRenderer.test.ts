@@ -792,9 +792,20 @@ describe('characters that are not markdown stay in the text', () => {
 
     it(`keeps a wrapped \\(...\\) equation together (${how})`, () => {
       const div = parse('\\(a\n*b*\\)', streaming);
-      // The line break renders as <br>, which has no text.
-      expect(div.textContent).toBe('\\(a*b*\\)');
+      expect(div.textContent).toBe('\\(a\n*b*\\)');
       expect(div.querySelector('em')).toBeNull();
+    });
+
+    it(`a wrapped \\(...\\) equation is not block markdown (${how})`, () => {
+      const div = parse('\\(a\n# b\n- c\\)', streaming);
+      expect(div.textContent).toBe('\\(a\n# b\n- c\\)');
+      expect(div.querySelector('h1, ul')).toBeNull();
+    });
+
+    it(`keeps the ) after a closing $ (${how})`, () => {
+      expect(parse('the nodes ($n$) grow and ($x$)', streaming).textContent).toBe(
+        'the nodes ($n$) grow and ($x$)'
+      );
     });
 
     it(`an unclosed $ still ends with its line after inline code (${how})`, () => {
@@ -824,7 +835,11 @@ describe('characters that are not markdown stay in the text', () => {
       expect(parse('match *.py and *.js files', streaming).textContent).toBe(
         'match *.py and *.js files'
       );
-      expect(parse('*a *b* c', streaming).innerHTML).toBe('<p>*a <em>b</em> c</p>');
+      // Every glob stays literal: no emphasis nests, however many there are.
+      const globs = 'ls ' + Array.from({ length: 40 }, (_, i) => `*.x${i}`).join(' ') + ' end';
+      const div = parse(globs, streaming);
+      expect(div.textContent).toBe(globs);
+      expect(div.querySelector('em')).toBeNull();
     });
 
     it(`an unclosed delimiter ends with its paragraph (${how})`, () => {

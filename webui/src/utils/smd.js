@@ -1110,8 +1110,13 @@ export function parser_write(p, chunk) {
         }
 
         if (is_multiplication(p.pending, before_pending, char)) break;
-        // `match *.py and *.js`: a `*` after whitespace opens, it cannot close.
-        if (symbol === '*' && p.pending === '*' && char !== '*' && /\s/.test(before_pending)) break;
+        // `match *.py and *.js`: a `*` after whitespace cannot close. Stay literal instead of
+        // nesting an emphasis in an emphasis, so a long list of globs keeps a flat token stack.
+        if (symbol === '*' && p.pending === '*' && char !== '*' && /\s/.test(before_pending)) {
+          p.text += p.pending;
+          p.pending = char;
+          continue;
+        }
         if (symbol === '_' && /^_+$/.test(p.pending)) {
           if (char === '_' && p.pending.length < 3) {
             p.pending = pending_with_char;
@@ -1233,7 +1238,8 @@ export function parser_write(p, chunk) {
           add_text(p);
           end_token(p);
 
-          if (char === ')') {
+          // Only `\)` owns its `)`; the char after a closing `$` is ordinary text.
+          if ('\\)' === pending_with_char) {
             consume(p, char);
           } else {
             p.pending = char;
@@ -1485,7 +1491,9 @@ export function parser_write(p, chunk) {
         continue;
       /* Newline */
       case '\n':
-        if (p.token === EQUATION_BLOCK) break;
+        // Only a `$` equation ends with its line; `\(` and `$$` blocks keep newlines as text.
+        if (p.token === EQUATION_BLOCK || (p.token === EQUATION_INLINE && p.dollar_len !== p.len))
+          break;
 
         add_text(p);
         // An unclosed `$HOME` must not take the lines after it along.
@@ -1825,23 +1833,6 @@ export function parser_write(p, chunk) {
  * @typedef {Renderer_Add_Text <Default_Renderer_Data>} Default_Renderer_Add_Text
  * @typedef {Renderer_Set_Attr <Default_Renderer_Data>} Default_Renderer_Set_Attr
  */
-
-/**
- * @param   {HTMLElement     } root
- * @returns {Default_Renderer} */
-export function default_renderer(root) {
-  return {
-    add_token: default_add_token,
-    end_token: default_end_token,
-    add_text: default_add_text,
-    set_attr: default_set_attr,
-    unwrap_token: default_unwrap_token,
-    data: {
-      nodes: /**@type {*}*/ ([root, , , , ,]),
-      index: 0,
-    },
-  };
-}
 
 /** @type {Default_Renderer_Add_Token} */
 export function default_add_token(data, type) {
