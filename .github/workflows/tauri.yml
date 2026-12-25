@@ -749,6 +749,62 @@ jobs:
           tauriScript: ${{ matrix.platform == 'ubuntu-24.04' && 'bash scripts/release-appimage.sh' || '' }}
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra }}
 
+  # tauri-action writes REST API asset URLs into latest.json. Anonymous
+  # downloads from api.github.com count against GitHub's 60 calls per hour per
+  # IP, so behind a shared address the updater fails with 403 (#7195). Once
+  # every release leg has merged its platforms, point each URL at the asset's
+  # browser_download_url. A partial release still gets its URLs rewritten.
+  updater-urls:
+    name: Point latest.json at download URLs
+    needs: [release]
+    if: >-
+      !cancelled() && needs.release.result != 'skipped' &&
+      (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The tag's own tree may predate the script; run the workflow's copy.
+      - name: Check out workflow actions
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tauri/scripts
+          persist-credentials: false
+
+      - name: Rewrite and re-upload latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          release_id=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq .id)
+          gh api --paginate "repos/$GH_REPO/releases/$release_id/assets?per_page=100" \
+            --jq '.[] | {id, name, browser_download_url}' > "$dir/assets.jsonl"
+          if ! jq -se 'any(.[]; .name == "latest.json")' "$dir/assets.jsonl" > /dev/null; then
+            echo "No latest.json on $TAG (no signed updater build); nothing to rewrite."
+            exit 0
+          fi
+          gh release download "$TAG" --pattern latest.json --dir "$dir"
+          changed=$(python3 tauri/scripts/rewrite-updater-urls.py \
+            "$GH_REPO" "$dir/latest.json" "$dir/assets.jsonl")
+          if [ "$changed" = "changed=false" ]; then
+            echo "latest.json already uses download URLs."
+            exit 0
+          fi
+          # Publish only a manifest whose every URL downloads anonymously.
+          jq -r '.platforms[].url' "$dir/latest.json" | sort -u | while read -r url; do
+            curl -fsSIL --retry 3 -o /dev/null "$url"
+            echo "OK $url"
+          done
+          gh release upload "$TAG" "$dir/latest.json" --clobber
+          public="https://github.com/$GH_REPO/releases/download/$TAG/latest.json"
+          curl -fsSL --retry 3 "$public" | cmp - "$dir/latest.json"
+          echo "Published $public"
+
   build-android:
     name: Build Android (APK/AAB)
     # Only aarch64 for PR/push checks; full multi-arch on release tags
@@ -1063,7 +1119,7 @@ jobs:
   # workflow_dispatch is one of the events that may start another workflow.
   refresh-downloads:
     name: Refresh downloads snapshot
-    needs: [release, release-android]
+    needs: [release, updater-urls, release-android]
     if: >-
       !cancelled() &&
       (startsWith(github.ref, 'refs/tags/v') || inputs.tag != '')

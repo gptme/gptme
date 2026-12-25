@@ -136,7 +136,7 @@ def test_release_installs_gio_for_callback_verifier() -> None:
 
 def test_workflow_uploads_only_final_appimage() -> None:
     workflow = (ROOT / ".github/workflows/tauri.yml").read_text()
-    release = workflow.split("  release:\n", 1)[1].split("\n  build-android:", 1)[0]
+    release = workflow.split("  release:\n", 1)[1].split("\n  updater-urls:", 1)[0]
     assert "tauriScript:" in release
     assert "bash scripts/release-appimage.sh" in release
     assert (
