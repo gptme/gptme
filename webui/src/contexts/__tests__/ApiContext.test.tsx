@@ -238,6 +238,7 @@ describe('ApiProvider mobile auto-connect', () => {
     await waitFor(() => {
       expect(mockUpdateServer).toHaveBeenCalledWith('server-1', {
         baseUrl: 'http://127.0.0.1:5712',
+        sidecarManaged: true,
       });
     });
 
@@ -289,7 +290,146 @@ describe('ApiProvider mobile auto-connect', () => {
       expect(mockUpdateServer).toHaveBeenCalledWith('server-1', {
         authToken: 'sidecar-token',
         useAuthToken: true,
+        sidecarManaged: true,
       });
+    });
+  });
+
+  describe('when the sidecar had to take another port', () => {
+    const { serverRegistry$ } = jest.requireMock('@/stores/servers') as {
+      serverRegistry$: { set: (value: unknown) => void };
+    };
+    const sidecarOn = (port: number) =>
+      mockUseTauriServerStatus.mockReturnValue({
+        isLoading: false,
+        managesLocalServer: true,
+        serverStatus: {
+          running: true,
+          port,
+          port_available: false,
+          manages_local_server: true,
+          existing_server_detected: false,
+          auth_token: 'sidecar-token',
+        },
+      });
+    const withServers = (servers: Record<string, unknown>[], activeServerId = 'server-1') =>
+      serverRegistry$.set({
+        activeServerId,
+        connectedServerIds: [],
+        servers: servers.map((s) => ({ useAuthToken: true, createdAt: 0, lastUsedAt: 0, ...s })),
+      });
+
+    it('moves the marked entry to the new port, even onto a port another entry has', async () => {
+      // Last launch the app pointed this entry at 5703; this launch it got 5712,
+      // where the user also saved a server with a token of their own.
+      withServers([
+        {
+          id: 'server-1',
+          name: 'Local',
+          baseUrl: 'http://127.0.0.1:5703',
+          authToken: 'previous-launch-token',
+          sidecarManaged: true,
+        },
+        { id: 'server-2', name: 'Mine', baseUrl: 'http://127.0.0.1:5712', authToken: 'own' },
+      ]);
+      sidecarOn(5712);
+
+      renderProvider();
+
+      await waitFor(() => {
+        expect(mockUpdateServer).toHaveBeenCalledWith('server-1', {
+          baseUrl: 'http://127.0.0.1:5712',
+          sidecarManaged: true,
+          authToken: 'sidecar-token',
+          useAuthToken: true,
+        });
+      });
+    });
+
+    it('moves an entry an earlier build gave the app token without the mark', async () => {
+      // Builds before the mark saved the app's token (64 hex) on 5700 unmarked.
+      withServers([
+        {
+          id: 'server-1',
+          name: 'Local',
+          baseUrl: 'http://127.0.0.1:5700',
+          authToken: 'ab'.repeat(32),
+        },
+      ]);
+      sidecarOn(5712);
+
+      renderProvider();
+
+      await waitFor(() => {
+        expect(mockUpdateServer).toHaveBeenCalledWith('server-1', {
+          baseUrl: 'http://127.0.0.1:5712',
+          sidecarManaged: true,
+          authToken: 'sidecar-token',
+          useAuthToken: true,
+        });
+      });
+    });
+
+    it('leaves a 5700 entry with the user’s own token alone', async () => {
+      withServers([
+        {
+          id: 'server-1',
+          name: 'Local',
+          baseUrl: 'http://127.0.0.1:5700',
+          authToken: 'users-own_token-base64',
+        },
+      ]);
+      sidecarOn(5712);
+
+      renderProvider();
+
+      await waitFor(() => {
+        expect(mockUseTauriServerStatus).toHaveBeenCalled();
+      });
+      expect(mockUpdateServer).not.toHaveBeenCalled();
+    });
+
+    it('switching back to the marked entry connects to this launch’s sidecar', async () => {
+      // A remote server is active, so nothing synced Local this launch, and
+      // `switchServer` passes its stored URL and token of an earlier launch back in.
+      withServers(
+        [
+          {
+            id: 'server-1',
+            name: 'Local',
+            baseUrl: 'http://127.0.0.1:5703',
+            authToken: 'previous-launch-token',
+            sidecarManaged: true,
+          },
+          { id: 'server-2', name: 'Remote', baseUrl: 'https://gptme.example', authToken: 'r' },
+        ],
+        'server-2'
+      );
+      sidecarOn(5712);
+      let connectFromProbe!: ReturnType<typeof useApi>['connect'];
+      function ConnectProbe() {
+        connectFromProbe = useApi().connect;
+        return null;
+      }
+      render(
+        <ApiProvider queryClient={new QueryClient()}>
+          <ConnectProbe />
+        </ApiProvider>
+      );
+      await waitFor(() => expect(mockUseTauriServerStatus).toHaveBeenCalled());
+      mockGetClientForServerConfig.mockClear();
+
+      await act(async () => {
+        await connectFromProbe(
+          { baseUrl: 'http://127.0.0.1:5703', authToken: 'previous-launch-token' },
+          'server-1'
+        ).catch(() => undefined);
+      });
+
+      expect(mockGetClientForServerConfig).toHaveBeenCalledWith(
+        'server-1',
+        expect.objectContaining({ baseUrl: 'http://127.0.0.1:5712', authToken: 'sidecar-token' })
+      );
     });
   });
 
@@ -325,6 +465,7 @@ describe('ApiProvider mobile auto-connect', () => {
       baseUrl: 'http://127.0.0.1:5712',
       authToken: 'sidecar-token',
       useAuthToken: true,
+      sidecarManaged: true,
     });
     expect(mockGetClientForServerConfig).toHaveBeenCalledWith('server-1', {
       baseUrl: 'http://127.0.0.1:5712',
