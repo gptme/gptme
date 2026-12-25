@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import pkgutil
 from typing import TYPE_CHECKING
 
 from .entrypoints import discover_entrypoint_plugins
@@ -208,23 +209,57 @@ def _folder_plugin_to_gptme_plugin(plugin: Plugin) -> GptmePlugin:
     )
 
 
+def register_component(module_name: str, kind: str) -> bool:
+    """Import a plugin's hook or command module and call its ``register()``.
+
+    A package without its own ``register()`` (e.g. an empty ``__init__.py``) has
+    the ``register()`` of each of its modules called instead. Returns whether
+    anything was registered; problems are logged, not raised.
+    """
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as e:
+        logger.error("Failed to register %ss from %s: %s", kind, module_name, e)
+        return False
+
+    if hasattr(module, "register"):
+        try:
+            module.register()
+        except Exception as e:
+            logger.error("Failed to register %ss from %s: %s", kind, module_name, e)
+            return False
+        logger.debug("Registered %ss from %s", kind, module_name)
+        return True
+
+    registered = False
+    failed = False
+    for info in pkgutil.iter_modules(getattr(module, "__path__", [])):
+        if info.name.startswith("_"):
+            continue
+        name = f"{module_name}.{info.name}"
+        try:
+            submodule = importlib.import_module(name)
+            if hasattr(submodule, "register"):
+                submodule.register()
+                registered = True
+                logger.debug("Registered %ss from %s", kind, name)
+        except Exception as e:
+            failed = True
+            logger.error("Failed to register %ss from %s: %s", kind, name, e)
+    if not registered and not failed:
+        logger.warning(
+            "%s module %s has no register() function", kind.capitalize(), module_name
+        )
+    return registered
+
+
 def _make_hook_registrar(hook_modules: list[str]):
     """Create a callable that registers hooks from the given module names."""
     hook_modules = list(hook_modules)  # defensive copy
 
     def registrar():
         for module_name in hook_modules:
-            try:
-                module = importlib.import_module(module_name)
-                if hasattr(module, "register"):
-                    module.register()
-                    logger.debug("Registered hooks from %s", module_name)
-                else:
-                    logger.warning(
-                        "Hook module %s has no register() function", module_name
-                    )
-            except Exception as exc:
-                logger.error("Failed to register hooks from %s: %s", module_name, exc)
+            register_component(module_name, "hook")
 
     return registrar
 
@@ -235,19 +270,7 @@ def _make_command_registrar(command_modules: list[str]):
 
     def registrar():
         for module_name in command_modules:
-            try:
-                module = importlib.import_module(module_name)
-                if hasattr(module, "register"):
-                    module.register()
-                    logger.debug("Registered commands from %s", module_name)
-                else:
-                    logger.warning(
-                        "Command module %s has no register() function", module_name
-                    )
-            except Exception as exc:
-                logger.error(
-                    "Failed to register commands from %s: %s", module_name, exc
-                )
+            register_component(module_name, "command")
 
     return registrar
 

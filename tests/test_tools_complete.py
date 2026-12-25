@@ -1516,8 +1516,12 @@ class TestAutoReplyHook:
         assert msg.role == "user"
         assert "incomplete todos" in msg.content.lower() or "Fix bug" in msg.content
 
-    def test_exit_after_two_auto_replies(self):
-        """Raises SessionCompleteException after 2 consecutive auto-replies without tools."""
+    @pytest.mark.parametrize("from_hook", [[], [_system("Hook executed!")]])
+    def test_exit_after_two_auto_replies(self, from_hook):
+        """Raises SessionCompleteException after 2 consecutive auto-replies without tools.
+
+        A plugin hook that adds a message every turn doesn't keep the session going.
+        """
         manager = _mock_manager(
             [
                 _user("do something"),
@@ -1525,10 +1529,12 @@ class TestAutoReplyHook:
                 _user(
                     "<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.</system>"
                 ),
+                *from_hook,
                 _assistant("Yes, I believe we're done."),
                 _user(
                     "<system>No tool call detected in last message. Did you mean to finish? If so, make sure you are completely done and then use the `complete` tool to end the session.</system>"
                 ),
+                *from_hook,
                 _assistant("Nothing more to do."),
             ]
         )

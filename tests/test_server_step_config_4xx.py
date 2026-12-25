@@ -160,7 +160,7 @@ def test_step_broken_syntax_tool_file_returns_400(tmp_path, step_client):
         headers=headers,
     )
     assert resp.status_code == 400
-    assert "Failed to load tool" in resp.get_json()["error"]
+    assert "broken_tool.py" in resp.get_json()["error"]
     assert _line_count(logdir) == before
 
 

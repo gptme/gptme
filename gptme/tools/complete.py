@@ -959,7 +959,7 @@ def _auto_reply_nudge_interactive(
             # Stop counting when we hit an assistant message with tools
             if list(ToolUse.iter_from_content(msg.content)):
                 break
-        else:
+        elif msg.role == "user":  # a hook's system messages don't reset the count
             break
 
     # Only nudge once — if a nudge was already injected, don't pile on
@@ -1073,7 +1073,7 @@ def auto_reply_hook(
             # Stop counting when we hit an assistant message with tools
             if list(ToolUse.iter_from_content(msg.content)):
                 break
-        elif not _is_empty_reply_marker(msg):
+        elif msg.role == "user":  # a hook's system messages don't reset the count
             break
 
     # Exit after 2 consecutive auto-replies without tools

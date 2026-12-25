@@ -5,12 +5,15 @@ Provides a unified interface over systemd (Linux) and launchd (macOS)
 for managing gptme agent services.
 """
 
+import contextlib
 import logging
 import os
 import platform
 import plistlib
 import re
+import shutil
 import subprocess
+import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,6 +108,42 @@ class ServiceManager(ABC):
         ...
 
 
+def service_path(*system_dirs: str) -> str:
+    """PATH for a scheduled agent: the installing shell's, plus ``system_dirs``.
+
+    launchd and a server's systemd user manager start agents without the user's
+    shell setup, so ~/.local/bin, where uv and pipx put gptme, is not on their PATH.
+    """
+    on_path = shutil.which("gptme")
+    own_bin = Path(sys.executable).parent
+    dirs = [
+        *os.environ.get("PATH", "").split(os.pathsep),
+        *system_dirs,
+        # Run by its full path, before the install directory is on PATH. Last, so
+        # the Python in there doesn't replace the system's.
+        *([str(own_bin)] if not on_path and (own_bin / "gptme").exists() else []),
+    ]
+    return ":".join(dict.fromkeys(d for d in dirs if os.path.isabs(d)))
+
+
+def systemd_path_line() -> str:
+    """The ``Environment=`` line that gives a systemd unit ``service_path()``."""
+    path = service_path(
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+        "/snap/bin",
+    )
+    # A directory with a line break in its name can't be written in a unit file
+    path = ":".join(d for d in path.split(":") if d.isprintable())
+    for char, escaped in (("\\", "\\\\"), ('"', '\\"'), ("%", "%%")):
+        path = path.replace(char, escaped)
+    return f'Environment="PATH={path}"'
+
+
 class SystemdManager(ServiceManager):
     """Systemd service manager for Linux."""
 
@@ -139,10 +178,13 @@ class SystemdManager(ServiceManager):
         """Install systemd service and timer files."""
         workspace = workspace.resolve()
 
-        # Environment variables
-        env_lines = ""
-        if env:
-            env_lines = "\n".join(f"Environment={k}={v}" for k, v in env.items())
+        # Environment variables; a PATH in env comes later, so it wins
+        env_lines = "\n".join(
+            [
+                systemd_path_line(),
+                *(f"Environment={k}={v}" for k, v in (env or {}).items()),
+            ]
+        )
 
         # Service file content. The template's run script stops a session itself
         # after 50 minutes and records it; systemd must not kill it before that.
@@ -411,6 +453,18 @@ def parse_schedule(schedule: str) -> dict:
     return {"StartCalendarInterval": [{"Minute": 0}]}
 
 
+def launchd_path() -> str:
+    """PATH for a launchd agent, which would get /usr/bin:/bin:/usr/sbin:/sbin."""
+    return service_path(
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    )
+
+
 def _build_launchd_plist(
     name: str,
     workspace: Path,
@@ -440,8 +494,7 @@ def _build_launchd_plist(
         elif "StartCalendarInterval" in schedule_config:
             plist["StartCalendarInterval"] = schedule_config["StartCalendarInterval"]
 
-    if env:
-        plist["EnvironmentVariables"] = env
+    plist["EnvironmentVariables"] = {"PATH": launchd_path(), **(env or {})}
 
     return plistlib.dumps(plist, sort_keys=False)
 
@@ -590,15 +643,16 @@ class LaunchdManager(ServiceManager):
         pid = None
         exit_code = None
 
-        for line in result.stdout.strip().split("\n"):
-            parts = line.split()
-            if len(parts) >= 3:
-                # Format: PID Status Label
-                try:
-                    pid = int(parts[0]) if parts[0] != "-" else None
-                    exit_code = int(parts[1]) if parts[1] != "-" else None
-                except ValueError:
-                    pass
+        # `launchctl list LABEL` prints a dictionary, unlike the table of `list`:
+        #     "LastExitStatus" = 256;
+        #     "PID" = 1234;
+        values = dict(re.findall(r'"(\w+)" = (-?\d+);', result.stdout))
+        if "PID" in values:
+            pid = int(values["PID"])
+        if "LastExitStatus" in values:
+            exit_code = int(values["LastExitStatus"])
+            with contextlib.suppress(ValueError, OverflowError):  # not a wait status
+                exit_code = os.waitstatus_to_exitcode(exit_code)
 
         return ServiceStatus(
             name=name,

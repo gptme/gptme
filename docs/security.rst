@@ -242,6 +242,17 @@ plugin directory, or ``repo: local`` pre-commit entry still runs under the store
 approval until the config string itself changes. Review those files with the
 config.
 
+To see which directories you approved, and to take an approval back:
+
+.. code-block:: bash
+
+    gptme-util trust list
+    gptme-util trust revoke path/to/project
+
+gptme then asks again the next time you start it there. A session that is already
+running keeps the settings it started with, such as environment variables, plugins
+and MCP servers. End it if you no longer trust the project.
+
 ``[plugin.*]`` tables, ``base_prompt`` / ``prompt``, and
 ``context.scout_model`` shape the model prompt rather than executing code, so
 they are not gated as shell commands. Review them with the rest of
