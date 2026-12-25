@@ -220,6 +220,7 @@ export function SetupWizard() {
   const [subscriptionOauthUrl, setSubscriptionOauthUrl] = useState<string | null>(null);
   const subscriptionPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const subscriptionAbortRef = useRef<AbortController | null>(null);
+  const subscriptionFlowIdRef = useRef(0);
 
   const completeSetup = useCallback(() => {
     updateSettings({ hasCompletedSetup: true });
@@ -652,9 +653,12 @@ export function SetupWizard() {
         return;
       }
       // The server reads its config when it starts, so an edited file only
-      // counts after a restart.
+      // counts after a restart. Only restart the local sidecar when the wizard
+      // is actually checking a local server, not a cloud or remote one.
+      const canRestartCheckedServer =
+        canManageApiKeyInApp && isLocalApiBaseUrl(connectionConfig.baseUrl);
       let restarted = false;
-      if (canManageApiKeyInApp) {
+      if (canRestartCheckedServer) {
         restarted = await restartServer();
         const configured = await waitForRestartedServer(
           'The server did not come back in time. Try again in a few seconds.'
@@ -664,7 +668,7 @@ export function SetupWizard() {
       setProviderCheckError(
         restarted
           ? 'Restarted the server, but it still finds no provider. Check your gptme config file.'
-          : canManageApiKeyInApp
+          : canRestartCheckedServer
             ? 'The server still finds no provider. If you changed its config, quit gptme, start it again and try once more.'
             : 'The server still finds no provider. If you changed its config, restart it and try again.'
       );
@@ -716,6 +720,7 @@ export function SetupWizard() {
   };
 
   const cancelSubscriptionConnect = () => {
+    subscriptionFlowIdRef.current += 1;
     stopSubscriptionPoll();
     setSubscriptionConnecting(false);
     setSubscriptionTaskId(null);
@@ -723,6 +728,10 @@ export function SetupWizard() {
   };
 
   const handleSubscriptionConnect = async () => {
+    const flowId = ++subscriptionFlowIdRef.current;
+    stopSubscriptionPoll();
+    const controller = new AbortController();
+    subscriptionAbortRef.current = controller;
     setSubscriptionConnecting(true);
     setSubscriptionError(null);
     setSubscriptionTaskId(null);
@@ -732,22 +741,20 @@ export function SetupWizard() {
         method: 'POST',
         headers: withAuthHeaders(api.authHeader, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ provider: subscriptionProvider }),
+        signal: controller.signal,
       });
+      if (flowId !== subscriptionFlowIdRef.current || controller.signal.aborted) return;
       if (!resp.ok) {
         const data: unknown = await resp.json().catch(() => null);
+        if (flowId !== subscriptionFlowIdRef.current || controller.signal.aborted) return;
         throw new Error(messageFromApiErrorBody(data, `Failed to start OAuth (${resp.status})`));
       }
       const data = (await resp.json()) as { task_id: string; status: string };
+      if (flowId !== subscriptionFlowIdRef.current || controller.signal.aborted) return;
       setSubscriptionTaskId(data.task_id);
 
       let stopped = false;
       const startedAt = Date.now();
-      // Stop any previous flow before installing this controller. Assigning
-      // first would make stopSubscriptionPoll() abort the new signal, so every
-      // status fetch would reject immediately.
-      stopSubscriptionPoll();
-      const controller = new AbortController();
-      subscriptionAbortRef.current = controller;
       const pollOnce = async () => {
         if (stopped || controller.signal.aborted) return;
         if (Date.now() - startedAt > SUBSCRIPTION_POLL_TIMEOUT_MS) {
@@ -797,6 +804,7 @@ export function SetupWizard() {
         }, SUBSCRIPTION_POLL_INTERVAL_MS);
       }
     } catch (err) {
+      if (flowId !== subscriptionFlowIdRef.current || controller.signal.aborted) return;
       setSubscriptionConnecting(false);
       setSubscriptionError(formatUnknownError(err, 'Failed to start subscription sign-in.'));
     }
