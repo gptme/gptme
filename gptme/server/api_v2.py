@@ -5694,7 +5694,7 @@ def _run_subscription_oauth(task_id: str, provider: str, app: flask.Flask) -> No
         for save in saves:
             save()
         _persist_subscription_default_model(provider, app)
-        result = {
+        result: dict[str, object] = {
             "status": "connected",
             "model": _SUBSCRIPTION_DEFAULT_MODELS.get(provider),
             "oauth_url": None,
@@ -5817,28 +5817,31 @@ def api_subscription_connect_status(task_id: str):
 )
 def api_subscription_connect_cancel(task_id: str):
     """Cancel a pending subscription OAuth task."""
-    with _subscription_tasks_lock:
-        _prune_subscription_tasks()
-        task = _subscription_tasks.get(task_id)
-        if task is None:
-            return flask.jsonify({"error": "Unknown task ID"}), 404
-        storing = task["status"] == "pending" and task.get("committing")
-        finished = task.get("finished")
-    if storing and finished is not None:
+    deadline = time.monotonic() + _SUBSCRIPTION_COMMIT_WAIT_S
+    while True:
+        with _subscription_tasks_lock:
+            _prune_subscription_tasks()
+            task = _subscription_tasks.get(task_id)
+            if task is None:
+                return flask.jsonify({"error": "Unknown task ID"}), 404
+            if task["status"] == "connected":
+                return flask.jsonify(
+                    {"error": "The sign-in has already gone through"}
+                ), 409
+            if not (task["status"] == "pending" and task.get("committing")):
+                # The decision is made under the lock that ``committing`` is set under.
+                if task["status"] == "pending":
+                    task.update(
+                        status="cancelled", oauth_url=None, created_at=time.monotonic()
+                    )
+                    task["cancel"].set()
+                return flask.jsonify(_public_subscription_task(task))
+            finished = task["finished"]
         # Storing can still fail: answer once it is known whether it went through.
-        finished.wait(_SUBSCRIPTION_COMMIT_WAIT_S)
-    with _subscription_tasks_lock:
-        _prune_subscription_tasks()
-        task = _subscription_tasks.get(task_id)
-        if task is None:
-            return flask.jsonify({"error": "Unknown task ID"}), 404
-        if task["status"] == "connected" or task.get("committing"):
-            return flask.jsonify({"error": "The sign-in has already gone through"}), 409
-        if task["status"] == "pending":
-            task.update(status="cancelled", oauth_url=None, created_at=time.monotonic())
-            task["cancel"].set()
-        payload = _public_subscription_task(task)
-    return flask.jsonify(payload)
+        if not finished.wait(max(0.0, deadline - time.monotonic())):
+            return flask.jsonify(
+                {"error": "The credentials are still being stored, try again"}
+            ), 503
 
 
 @v2_api.route("/api/v2/user/favorites", methods=["POST"])
