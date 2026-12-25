@@ -196,7 +196,15 @@ export function InlineToolConfirmation({
       if (isActivePane && !isActivePane()) return;
       // Preview controls (copy, disclosure, wrapping) must not approve a tool
       // when activated from the keyboard.
+      // The empty composer is where the focus is after sending a message, so
+      // Enter there does approve; it must not also type a newline.
+      const inEmptyComposer =
+        e.target instanceof HTMLTextAreaElement &&
+        e.target.matches('[data-chat-composer]') &&
+        !e.target.value.trim();
+      if (inEmptyComposer && pendingTool && e.key === 'Enter' && !e.shiftKey) e.preventDefault();
       if (
+        !inEmptyComposer &&
         e.target instanceof Element &&
         e.target.closest('[data-tool-preview], button, input, textarea, summary, a')
       )

@@ -13,8 +13,9 @@ Install
 Download the build for your platform from the
 `latest release <https://github.com/gptme/gptme/releases/latest>`__:
 
-- **macOS, Windows, and Linux** (AppImage and ``.deb``): once installed, the app
-  checks the releases for updates and updates itself.
+- **macOS, Windows, and Linux** (AppImage, ``.deb`` and ``.rpm``): once installed,
+  the app checks the releases for updates and updates itself. Make the AppImage
+  executable before you start it: ``chmod +x gptme_*.AppImage``.
 - **Android**: install the APK from the release. It doesn't update itself; install
   newer releases the same way.
 

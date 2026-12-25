@@ -26,6 +26,7 @@ const mockConversation$ = observable<{
   chatConfig: MockChatConfig;
   pendingModel?: string;
   pendingElicitation?: PendingElicitation | null;
+  pendingTool?: { id: string; tooluse: { tool: string } } | null;
 }>({
   isGenerating: false,
   executingTool: null,
@@ -1043,6 +1044,47 @@ describe('ChatInput', () => {
     const stopButton = screen.getByRole('button', { name: 'Stop generation' });
     expect(stopButton).toBeEnabled();
     expect(stopButton).toHaveTextContent('Stop');
+  });
+
+  it('does not stop the turn on Enter in an empty composer', () => {
+    mockConversation$.set({ isGenerating: true, executingTool: null, chatConfig: { chat: {} } });
+    const onInterrupt = jest.fn().mockResolvedValue(undefined);
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        onSend={jest.fn()}
+        onInterrupt={onInterrupt}
+        autoFocus$={observable(false)}
+      />
+    );
+    const textarea = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(onInterrupt).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generation' }));
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes Enter on to the approval card, but not a held key', () => {
+    mockConversation$.set({
+      isGenerating: false,
+      executingTool: null,
+      chatConfig: { chat: {} },
+      pendingTool: { id: 'tool-1', tooluse: { tool: 'shell' } },
+    });
+    const onInterrupt = jest.fn().mockResolvedValue(undefined);
+    render(
+      <ChatInput
+        conversationId="conv-a"
+        onSend={jest.fn()}
+        onInterrupt={onInterrupt}
+        autoFocus$={observable(false)}
+      />
+    );
+    const textarea = screen.getByRole('textbox', { name: 'Chat message' });
+    // fireEvent returns false when the default (the keypress) was prevented.
+    expect(fireEvent.keyDown(textarea, { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(textarea, { key: 'Enter', repeat: true })).toBe(false);
+    expect(onInterrupt).not.toHaveBeenCalled();
   });
 
   it('focuses the textarea on mount when autoFocus$ is true and resets the observable', async () => {

@@ -460,6 +460,49 @@ test.describe('Tool Confirmation Flow (InlineToolConfirmation)', () => {
   });
 });
 
+test('Enter in the empty composer approves the tool instead of stopping the turn', async ({
+  page,
+}) => {
+  await setupMocks(page, CONV_ID);
+  const actions: string[] = [];
+  let interrupts = 0;
+  // A JSON POST from the dev server (5701) to the API (5700) is cross-origin, so
+  // answer the preflight too, or the POST is never sent and nothing is counted.
+  const cors = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  };
+  await page.route(`**/api/v2/conversations/${CONV_ID}/tool/confirm`, (route) => {
+    if (route.request().method() === 'OPTIONS')
+      return route.fulfill({ status: 204, headers: cors });
+    actions.push((route.request().postDataJSON() as { action: string }).action);
+    return route.fulfill({ json: { status: 'ok' }, headers: cors });
+  });
+  await page.route(`**/api/v2/conversations/${CONV_ID}/interrupt`, (route) => {
+    if (route.request().method() === 'OPTIONS')
+      return route.fulfill({ status: 204, headers: cors });
+    interrupts += 1;
+    return route.fulfill({ json: { status: 'ok' }, headers: cors });
+  });
+  await page.goto(`/chat/${CONV_ID}`);
+  await expect(page.getByText('Press Enter to execute')).toBeVisible({
+    timeout: TOOL_CONFIRM_TIMEOUT,
+  });
+
+  // The focus is in the composer after sending a message.
+  const composer = page.getByTestId('chat-input');
+  await composer.focus();
+  await page.keyboard.press('Enter');
+
+  await expect.poll(() => actions).toEqual(['confirm']);
+  await expect(composer).toHaveValue('');
+  // An interrupt is its own cross-origin POST (preflight, then request), so it
+  // can land after the confirm. Give it time to arrive before asserting none did.
+  await page.waitForTimeout(1000);
+  expect(interrupts).toBe(0);
+});
+
 test('native save path exposes invisible Unicode characters in the confirmation card', async ({
   page,
 }) => {
