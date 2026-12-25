@@ -1703,7 +1703,7 @@ def _group_started_after(pgid: int, after_ticks: int | None) -> bool:
         try:
             rest = (
                 Path(f"/proc/{entry}/stat")
-                .read_text(encoding="utf-8")
+                .read_text(encoding="utf-8", errors="replace")
                 .rsplit(")", 1)[1]
                 .split()
             )

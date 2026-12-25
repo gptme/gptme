@@ -1030,7 +1030,8 @@ def _write_case_results(cases_file: Path, results: list[CaseResult]):
 
 def read_log_file(file_path: Path) -> str:
     if file_path.exists():
-        with open(file_path, encoding="utf-8") as f:
+        # Logs written before the UTF-8 change hold locale-codec bytes.
+        with open(file_path, encoding="utf-8", errors="replace") as f:
             return f.read()
     return ""
 
@@ -1038,7 +1039,7 @@ def read_log_file(file_path: Path) -> str:
 def read_results_from_csv(filename: str) -> dict[ModelConfig, list[EvalResult]]:
     model_results: dict[ModelConfig, list[EvalResult]] = defaultdict(list)
     results_dir = Path(filename).parent
-    with open(filename, encoding="utf-8", newline="") as csvfile:
+    with open(filename, encoding="utf-8", errors="replace", newline="") as csvfile:
         reader = csv.DictReader(csvfile)
         for row in reader:
             model_name = row["Model"]
