@@ -292,12 +292,40 @@ def test_malformed_style_id_is_one_sentence(tmp_path):
 def test_read_tool_large_document_asks_for_a_range(tmp_path, monkeypatch):
     from gptme.tools import read
 
-    monkeypatch.setattr(read, "_MAX_READ_BYTES", 10)
+    monkeypatch.setattr(read, "_MAX_READ_BYTES", 40)
     path = _docx(tmp_path / "letter.docx")
     (msg,) = list(read._read_one(path, 1, None))
     assert "too large to read whole" in msg.content
-    (msg,) = list(read._read_one(path, 1, 2))
+    (msg,) = list(read._read_one(path, 1, 1))
     assert "Invoice 42" in msg.content
+    assert "truncated" not in msg.content
+
+
+def test_read_tool_range_of_a_document_keeps_the_size_limit(tmp_path, monkeypatch):
+    from gptme.tools import read
+
+    monkeypatch.setattr(read, "_MAX_READ_BYTES", 40)
+    path = _docx(tmp_path / "letter.docx")
+    (msg,) = list(read._read_one(path, 1, 10_000_000))
+    assert "Invoice 42" in msg.content
+    assert "12.50" not in msg.content
+    assert "Range truncated at 40 bytes; continue with start_line=" in msg.content
+
+    monkeypatch.setattr(read, "_MAX_READ_BYTES", 5)
+    (msg,) = list(read._read_one(path, 1, 10_000_000))
+    assert "first line in the requested range exceeds" in msg.content
+
+
+def test_xlsx_leaves_out_phonetic_guides(tmp_path):
+    """Japanese Excel stores the reading of a typed word beside the word."""
+    cell = (
+        "<row r='1'><c r='A1' t='inlineStr'><is><r><t>東</t></r><r><t>京</t></r>"
+        "<rPh sb='0' eb='2'><t>トウキョウ</t></rPh></is></c></row>"
+    )
+    path = _one_sheet(tmp_path / "t.xlsx", cell)
+    text = document_to_text(path).text
+    assert "東京" in text
+    assert "トウ" not in text
 
 
 def test_docx_merged_cells_keep_columns(tmp_path):
@@ -537,3 +565,53 @@ def test_document_is_extracted_once_until_it_changes(tmp_path):
     assert document_to_text(path) is first
     _word(path, "<w:p><w:r><w:t>new</w:t></w:r></w:p>")
     assert document_to_text(path).text == "new\n"
+
+
+def _word_table(path: Path, table: str) -> Path:
+    body = f"<w:document {W}><w:body>{table}</w:body></w:document>"
+    return _zip(path, {"word/document.xml": body})
+
+
+def _word_cell(text: str, span: int = 1) -> str:
+    return (
+        f'<w:tc><w:tcPr><w:gridSpan w:val="{span}"/></w:tcPr>'
+        f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+    )
+
+
+def test_docx_table_with_one_wide_row_is_not_padded_without_limit(tmp_path):
+    """Padding every row to the widest one would need 20,000 x 10,000 cells."""
+    rows = f"<w:tr>{_word_cell('x')}</w:tr>" * 20_000
+    wide = f"<w:tr>{'<w:tc/>' * 10_000}</w:tr>"
+    path = _word_table(tmp_path / "w.docx", f"<w:tbl>{rows}{wide}</w:tbl>")
+    tables = documents.read_docx(path)
+    assert len(tables) == 1
+    assert isinstance(tables[0], list)
+    assert sum(map(len, tables[0])) <= documents.MAX_CELLS
+    assert "too large to show" in document_to_text(path).text
+
+
+def test_docx_nested_spans_do_not_multiply_without_limit(tmp_path):
+    """Every level of a nested table repeats the text of the one inside it."""
+    table = "deep"
+    for _ in range(8):
+        cell = (
+            table
+            if table.startswith("<")
+            else f"<w:p><w:r><w:t>{table}</w:t></w:r></w:p>"
+        )
+        table = (
+            '<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="64"/></w:tcPr>'
+            f"{cell}</w:tc></w:tr></w:tbl>"
+        )
+    text = document_to_text(_word_table(tmp_path / "n.docx", table)).text
+    assert "too large to show" in text
+    assert len(text) <= documents.MAX_CHARS + 100
+
+
+def test_docx_many_padded_tables_are_refused_by_read_docx(tmp_path):
+    wide = "<w:tr>" + "<w:tc/>" * 300 + "</w:tr>"
+    table = f"<w:tbl>{wide}{'<w:tr><w:tc/></w:tr>' * 300}</w:tbl>"
+    path = _word_table(tmp_path / "m.docx", table * 3)
+    with pytest.raises(DocumentError, match="too large"):
+        documents.read_docx(path)

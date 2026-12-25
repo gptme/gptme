@@ -174,6 +174,16 @@ def _read_text_bounded(path: Path) -> str | None:
     return data.decode("utf-8").replace("\r\n", "\n")
 
 
+def _cap_lines(lines: list[str], start_idx: int) -> tuple[list[str], bool]:
+    """Keep the leading lines that fit the read limit with their line numbers."""
+    size = 0
+    for i, line in enumerate(lines):
+        size += len(line.encode()) + len(str(start_idx + i + 1)) + 2
+        if size > _MAX_READ_BYTES:
+            return lines[:i], True
+    return lines, False
+
+
 def _read_line_range(
     path: Path, start_idx: int, end_line: int | None
 ) -> tuple[list[str], int, bool, bool, bool]:
@@ -414,18 +424,21 @@ def _read_one(
             selected, total_lines, range_truncated, total_exact, has_invalid_utf8 = (
                 _read_line_range(path, start_idx, end_line)
             )
-            if range_truncated and not selected:
-                yield Message(
-                    "system",
-                    f"The first line in the requested range exceeds the "
-                    f"{_MAX_READ_BYTES} byte read limit including line numbers "
-                    f"(the file may be minified or binary). Use a text editor "
-                    f"or binary tool to inspect it.",
-                )
-                return
         else:
             lines = content.splitlines()
             total_lines = len(lines)
+            selected = lines[start_idx:end_line]
+            if document_text is not None:
+                selected, range_truncated = _cap_lines(selected, start_idx)
+        if range_truncated and not selected:
+            yield Message(
+                "system",
+                f"The first line in the requested range exceeds the "
+                f"{_MAX_READ_BYTES} byte read limit including line numbers "
+                f"(the file may be minified or binary). Use a text editor "
+                f"or binary tool to inspect it.",
+            )
+            return
     except UnicodeDecodeError:
         yield Message("system", f"Cannot read binary file: {path}")
         return
@@ -438,9 +451,7 @@ def _read_one(
 
     # Apply line range
     end_idx = min(total_lines, end_line) if end_line is not None else total_lines
-    if content is not None:
-        selected = lines[start_idx:end_idx]
-    elif range_truncated:
+    if range_truncated:
         end_idx = start_idx + len(selected)
 
     # A range that selects nothing has to say why. An empty code block headed

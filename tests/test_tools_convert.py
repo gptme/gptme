@@ -41,7 +41,7 @@ from gptme.tools.convert import (
     convert_file,
     find_converter,
 )
-from gptme.util.documents import DocxParagraph
+from gptme.util.documents import DocumentError, DocxParagraph
 
 # ---------------------------------------------------------------------------
 # Packaging
@@ -1588,6 +1588,37 @@ def test_doc_to_text_names_libreoffice_when_it_is_missing(tmp_path):
     assert not result.success
     assert result.error is not None
     assert "'.doc' files requires LibreOffice" in result.error
+
+
+def test_spreadsheet_our_reader_refuses_is_not_given_to_libreoffice(tmp_path):
+    """A package over our limits must not reach a program that has none."""
+    avail = ToolAvailability(
+        ffmpeg=False,
+        imagemagick=False,
+        pdftoppm=False,
+        pdftotext=False,
+        libreoffice=True,
+        tesseract=False,
+        python_magic=False,
+        pypdf=False,
+    )
+    src = tmp_path / "big.xlsx"
+    src.write_bytes(b"PK")
+    dest = tmp_path / "out.txt"
+
+    with (
+        patch("gptme.tools.convert.get_availability", return_value=avail),
+        patch(
+            "gptme.tools.convert.document_to_text",
+            side_effect=DocumentError("The document is too large to read."),
+        ),
+        patch("subprocess.run") as run,
+    ):
+        result = DocumentToTextConverter().convert(src, dest)
+
+    run.assert_not_called()
+    assert not result.success
+    assert result.error == "The document is too large to read."
 
 
 # ---------------------------------------------------------------------------

@@ -199,7 +199,10 @@ def _attr(el: ET.Element, name: str) -> str | None:
 
 
 def _texts(el: ET.Element) -> str:
-    return "".join(t.text or "" for t in el.iter() if _local(t.tag) == "t")
+    """The text of a string item, without the phonetic guides (furigana)."""
+    if _local(el.tag) == "t":
+        return el.text or ""
+    return "".join(_texts(child) for child in el if _local(child.tag) != "rPh")
 
 
 class _Out:
@@ -383,7 +386,19 @@ DocxTable = list[list[str]]
 
 def read_docx(path: Path) -> list[DocxParagraph | DocxTable]:
     """The paragraphs and tables of a Word file, in the order of the document."""
-    return _read_zip(path, lambda r: list(_docx_blocks(r)))
+
+    def read(r: _ZipReader) -> list[DocxParagraph | DocxTable]:
+        blocks = []
+        cells = 0
+        for block in _docx_blocks(r):
+            if isinstance(block, list):
+                cells += sum(map(len, block))
+                if cells > MAX_CELLS:
+                    raise DocumentError("The tables of the document are too large.")
+            blocks.append(block)
+        return blocks
+
+    return _read_zip(path, read)
 
 
 def _docx(r: _ZipReader) -> DocumentText:
@@ -532,8 +547,11 @@ def _ooxml_table_rows(tbl: ET.Element) -> list[list[str]]:
     text, a vertically merged one (vMerge continue) repeats the cell above, and
     skipped grid columns (gridBefore/gridAfter) are empty. Otherwise a merged
     header shifts every value after it into the wrong column.
+
+    Spans and padding make a table larger than its file, so both are bounded.
     """
     rows: list[list[str]] = []
+    width = chars = 0
     for tr in _ooxml_children(tbl):
         if _local(tr.tag) != "tr":
             continue
@@ -550,13 +568,21 @@ def _ooxml_table_rows(tbl: ET.Element) -> list[list[str]]:
                 and rows
             ):
                 above = rows[-1][col : col + span]
-                cells.extend(above + [""] * (span - len(above)))
+                filled = above + [""] * (span - len(above))
             else:
                 # Each paragraph of the cell starts with a line break: drop the first.
-                cells.extend([_ooxml_text(tc).removeprefix("\n")] * span)
+                filled = [_ooxml_text(tc).removeprefix("\n")] * span
+            cells.extend(filled)
+            chars += sum(map(len, filled))
+            if len(cells) > MAX_CELLS or chars > MAX_CHARS:
+                break
         cells.extend([""] * _docx_int(_docx_prop(tr, "trPr", "gridAfter")))
+        width = max(width, len(cells))
+        if width * (len(rows) + 1) > MAX_CELLS or chars > MAX_CHARS:
+            width = max(map(len, rows), default=1)
+            rows.append(["[... the rest of this table is too large to show]"])
+            break
         rows.append(cells)
-    width = max(map(len, rows), default=0)
     for cells in rows:
         cells.extend([""] * (width - len(cells)))
     return rows

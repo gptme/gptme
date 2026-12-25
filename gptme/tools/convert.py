@@ -961,6 +961,10 @@ class DocumentToTextConverter(Converter):
                     else document_to_text(src).text
                 )
             except (DocumentError, OSError) as e:
+                if suffix != ".docx":
+                    # LibreOffice writes only text documents to text, and it
+                    # has none of our limits on what a package may expand to.
+                    return ConversionResult(False, None, self.name, error=str(e))
                 warnings.append(str(e))
             else:
                 try:
