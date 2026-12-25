@@ -331,3 +331,116 @@ class TestScoreSentenceIntegration:
         """Generic filler in middle should score low."""
         score = score_sentence("Let me take a look at that for you", 5, 10)
         assert score < 1.0
+
+
+# --- Batch relevance scoring equivalence ---
+
+
+class TestBatchRelevanceScoringEquivalence:
+    """Verify single-pass batch scoring matches per-message reference scoring."""
+
+    def test_batch_matches_reference_on_300_random_chats(self):
+        import random
+
+        from gptme.message import Message
+        from gptme.tools.autocompact import scoring
+        from gptme.tools.autocompact.scoring import (
+            score_tool_output_relevance,
+            score_tool_outputs_relevance,
+        )
+
+        rng = random.Random(42)
+        path_pool = [
+            "data1.csv",
+            "README.md",
+            "module_a.c",
+            "src/config.py",
+            "./pkg/util.ts",
+            "/tmp/build.log",
+            "/var/log/app/out.txt.",
+            "~/notes/todo.md.",
+            r"C:\Users\dev\project\main.py",
+            "D:/builds/release/app.exe",
+            "/a",
+            "~b",
+            "self_only_99.json",
+        ]
+        wrappers = [
+            "{p}",
+            "prefix_{p}",
+            "{p}_suffix",
+            "pre_{p}_post",
+            "See {p}.",
+            "({p})",
+            "dir/{p}/extra",
+            "{p}:42",
+        ]
+        roles = ["user", "assistant", "system"]
+
+        for chat_idx in range(300):
+            scoring._LAST_SCORES_CACHE = None
+            n_msgs = rng.randint(4, 18)
+            log: list[Message] = []
+            for pos in range(n_msgs):
+                role = rng.choice(roles)
+                parts = [f"msg {chat_idx}_{pos}"]
+                # Occasionally include a path unique to this message only
+                if rng.random() < 0.35:
+                    parts.append(f"unique_{chat_idx}_{pos}.txt")
+                for _ in range(rng.randint(0, 4)):
+                    p = rng.choice(path_pool)
+                    w = rng.choice(wrappers)
+                    parts.append(w.format(p=p))
+                if rng.random() < 0.12:
+                    parts.append("Error: something failed")
+                content = " ".join(parts)
+                log.append(
+                    Message(
+                        role,
+                        content,
+                        pinned=rng.random() < 0.15,
+                        ui_only=rng.random() < 0.15,
+                    )
+                )
+
+            batch = score_tool_outputs_relevance(log)
+            expected = {
+                idx: score_tool_output_relevance(msg, idx, log)
+                for idx, msg in enumerate(log)
+            }
+            assert batch == expected, f"Mismatch in random chat {chat_idx}"
+
+    def test_batch_cache_reused_and_invalidated_on_change(self, monkeypatch):
+        from gptme.message import Message
+        from gptme.tools.autocompact import scoring
+
+        scoring._LAST_SCORES_CACHE = None
+        calls = 0
+        orig = scoring._last_seen_path_indices
+
+        def counting_scan(log, all_paths, min_idx):
+            nonlocal calls
+            calls += 1
+            return orig(log, all_paths, min_idx)
+
+        monkeypatch.setattr(scoring, "_last_seen_path_indices", counting_scan)
+
+        log = [
+            Message("user", "run"),
+            Message("assistant", "```shell\ncat a.py\n```"),
+            Message("system", "output with src/alpha.py and beta.csv"),
+            Message("user", "ok"),
+            Message("assistant", "next"),
+            Message("user", "done"),
+            Message("assistant", "bye"),
+        ]
+        s1 = scoring.score_tool_outputs_relevance(log, [2])
+        s2 = scoring.score_tool_outputs_relevance(log, [2])
+        assert s1 == s2
+        assert calls == 1
+
+        # Mutating later message to reference alpha.py must invalidate cache
+        log[-1] = Message("assistant", "let's edit src/alpha.py")
+        s3 = scoring.score_tool_outputs_relevance(log, [2])
+        assert s3[2] == 5.0
+        assert calls == 2
