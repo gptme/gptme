@@ -511,6 +511,7 @@ jobs:
           sparse-checkout: |
             .github/actions/setup-tauri-apt
             tauri/scripts
+            scripts
           persist-credentials: false
 
       - name: Install Linux dependencies
@@ -712,11 +713,12 @@ jobs:
           releaseId: ${{ steps.release.outputs.id }}
           args: ${{ matrix.args }} ${{ steps.updater.outputs.extra }}
 
-      # Tauri signs the bundled server again, so test the copy users get.
+      # Tauri signs the bundled server again, so test the copy users get. The
+      # script comes from workflow_sha, since an older tag may not have it.
       - name: Smoke-test the server in the signed app (macOS)
         if: matrix.platform == 'macos-latest' && env.HAS_APPLE_SIGNING == 'true'
         run: >-
-          python3 scripts/smoke_frozen_server.py
+          python3 .workflow-actions/scripts/smoke_frozen_server.py
           tauri/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/gptme.app/Contents/MacOS/gptme-server
 
       - name: Write Windows signing --config override

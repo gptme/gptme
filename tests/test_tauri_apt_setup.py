@@ -74,6 +74,14 @@ def test_old_tag_build_loads_action_from_workflow_revision() -> None:
         expected_sparse = ".github/actions/setup-tauri-apt"
         if name in ("build", "release"):
             expected_sparse += "\ntauri/scripts"
+        if name == "release":
+            expected_sparse += "\nscripts"
+            smoke = next(
+                step
+                for step in steps
+                if "smoke_frozen_server.py" in step.get("run", "")
+            )
+            assert ".workflow-actions/scripts/smoke_frozen_server.py" in smoke["run"]
         assert action_checkout["with"]["sparse-checkout"].strip() == expected_sparse
         assert steps.index(source) < steps.index(action_checkout) < steps.index(install)
         # release stamps the version on every platform, not only Linux.
