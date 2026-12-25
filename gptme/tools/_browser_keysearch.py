@@ -1,0 +1,146 @@
+"""Web search through the web search an LLM provider offers with its key.
+
+Anthropic, OpenAI and Gemini can search the web themselves. Whoever has one
+of their keys can search without a browser or a Perplexity key; the call uses
+the provider's cheap model (``SUMMARY_MODELS``) and returns the answer with
+the pages it cites, in the same form as the Perplexity backend.
+"""
+
+import logging
+from typing import Any, Literal
+
+import requests
+
+from ._browser_perplexity import _with_sources
+
+logger = logging.getLogger(__name__)
+
+KeyEngine = Literal["anthropic", "openai", "gemini"]
+KEY_ENGINES: tuple[KeyEngine, ...] = ("anthropic", "openai", "gemini")
+_ENV = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+}
+_TIMEOUT = 120  # seconds; a search answer takes a few searches and a summary
+_PROMPT = "Search the web and answer briefly: "
+
+
+def _key(engine: KeyEngine) -> str | None:
+    from ..config import get_config
+    from ..credentials import get_stored_api_key
+
+    return get_config().get_env(_ENV[engine]) or get_stored_api_key(engine)
+
+
+def available_key_engines() -> list[KeyEngine]:
+    """The providers with a key here, in the order they are tried."""
+    return [engine for engine in KEY_ENGINES if _key(engine)]
+
+
+def _model(engine: KeyEngine) -> str:
+    from ..llm.models import get_recommended_model, get_summary_model
+
+    return get_summary_model(engine) or get_recommended_model(engine)
+
+
+def _anthropic_answer(data: dict[str, Any]) -> str:
+    blocks = data.get("content") or []
+    text = "".join(b.get("text") or "" for b in blocks if b.get("type") == "text")
+    sources = [
+        (c.get("title") or "", c.get("url") or "")
+        for b in blocks
+        if b.get("type") == "text"
+        for c in b.get("citations") or []
+    ]
+    if not sources:  # no citation: list the pages the search returned
+        sources = [
+            (r.get("title") or "", r.get("url") or "")
+            for b in blocks
+            if b.get("type") == "web_search_tool_result"
+            and isinstance(b.get("content"), list)
+            for r in b["content"]
+        ]
+    return _answer(text, sources)
+
+
+def _openai_answer(data: dict[str, Any]) -> str:
+    parts = [
+        part
+        for item in data.get("output") or []
+        if item.get("type") == "message"
+        for part in item.get("content") or []
+        if part.get("type") == "output_text"
+    ]
+    sources = [
+        (a.get("title") or "", a.get("url") or "")
+        for part in parts
+        for a in part.get("annotations") or []
+        if a.get("type") == "url_citation"
+    ]
+    return _answer("".join(p.get("text") or "" for p in parts), sources)
+
+
+def _gemini_answer(data: dict[str, Any]) -> str:
+    candidate = (data.get("candidates") or [{}])[0]
+    parts = (candidate.get("content") or {}).get("parts") or []
+    chunks = (candidate.get("groundingMetadata") or {}).get("groundingChunks") or []
+    sources = [
+        ((c.get("web") or {}).get("title") or "", (c.get("web") or {}).get("uri") or "")
+        for c in chunks
+    ]
+    return _answer("".join(p.get("text") or "" for p in parts), sources)
+
+
+def _answer(text: str, sources: list[tuple[str, str]]) -> str:
+    if not text.strip():
+        return "Error: the search returned no answer"
+    unique = list(dict.fromkeys((" ".join(t.split()), u) for t, u in sources if u))
+    return _with_sources(text.strip(), unique)
+
+
+def search_with_key(query: str, engine: KeyEngine) -> str:
+    """Answer ``query`` with ``engine``'s own web search and list its sources."""
+    key = _key(engine)
+    if not key:
+        return f"Error: {_ENV[engine]} is not set"
+    model = _model(engine)
+    prompt = _PROMPT + query
+    try:
+        if engine == "anthropic":
+            import anthropic
+
+            client = anthropic.Anthropic(api_key=key, timeout=_TIMEOUT)
+            response = client.messages.create(
+                model=model,
+                max_tokens=4096,
+                tools=[
+                    {"type": "web_search_20260318", "name": "web_search", "max_uses": 3}
+                ],
+                messages=[{"role": "user", "content": prompt}],
+            )
+            return _anthropic_answer(response.model_dump())
+        if engine == "openai":
+            from openai import OpenAI
+
+            client_oa = OpenAI(api_key=key, timeout=_TIMEOUT)
+            result = client_oa.responses.create(
+                model=model, tools=[{"type": "web_search"}], input=prompt
+            )
+            return _openai_answer(result.model_dump())
+        reply = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            headers={"x-goog-api-key": key},
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "tools": [{"google_search": {}}],
+            },
+            timeout=_TIMEOUT,
+        )
+        reply.raise_for_status()
+        return _gemini_answer(reply.json())
+    except Exception as e:
+        # Never echo the request: a requests error can carry the URL, not the key,
+        # but keep the message short and keep the "Error:" prefix for fallback.
+        logger.warning("Web search through %s failed", engine, exc_info=e)
+        return f"Error: web search through {engine} ({model}) failed: {type(e).__name__}: {e}"
