@@ -15,6 +15,9 @@ import { formatPath } from '@/utils/workspaceUtils';
 import type { WorkspaceProject } from '@/utils/workspaceUtils';
 import { isImeKey } from '@/utils/ime';
 
+/** Without a workspace the server gives each conversation an empty folder of its own (@log). */
+export const NEW_CHAT_FOLDER_LABEL = 'New folder for this chat';
+
 interface Props {
   label?: string;
   selectedWorkspace: string;
@@ -27,6 +30,8 @@ interface Props {
   className?: string;
   onAddWorkspace?: (path: string) => void;
   allowCustomPath?: boolean;
+  /** Label for the unset ('.') choice: what the server does when no workspace is named. */
+  defaultWorkspaceLabel?: string;
 }
 
 export const WorkspaceSelector: FC<Props> = ({
@@ -35,12 +40,13 @@ export const WorkspaceSelector: FC<Props> = ({
   onWorkspaceChange,
   workspaces,
   disabled = false,
-  placeholder = 'Current directory (.)',
+  placeholder,
   showCurrentDirectory = true,
   showConversationCount = false,
   className,
   onAddWorkspace,
   allowCustomPath = false,
+  defaultWorkspaceLabel = NEW_CHAT_FOLDER_LABEL,
 }) => {
   const [newWorkspacePath, setNewWorkspacePath] = useState('');
   const [isAddingWorkspace, setIsAddingWorkspace] = useState(false);
@@ -71,10 +77,10 @@ export const WorkspaceSelector: FC<Props> = ({
       {label && <Label htmlFor="workspace-select">{label}</Label>}
       <Select value={selectedWorkspace} onValueChange={onWorkspaceChange} disabled={disabled}>
         <SelectTrigger id="workspace-select">
-          <SelectValue placeholder={placeholder} />
+          <SelectValue placeholder={placeholder ?? defaultWorkspaceLabel} />
         </SelectTrigger>
         <SelectContent>
-          {showCurrentDirectory && <SelectItem value=".">Current directory (.)</SelectItem>}
+          {showCurrentDirectory && <SelectItem value=".">{defaultWorkspaceLabel}</SelectItem>}
           {workspaces.map((workspace) => (
             <SelectItem key={workspace.path} value={workspace.path}>
               <div className="flex items-center space-x-2">

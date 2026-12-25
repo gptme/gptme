@@ -187,6 +187,9 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
     # Common literal filenames without extensions
     if basename in ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials"):
         return True
+    # gptme's own secrets file, also next to a project's gptme.toml.
+    if basename == "config.local.toml":
+        return True
 
     # .env and its environment variants (.env.production, .env.test.local,
     # prod.env.local, app.env.bak, ...), but not .envrc or templates such as

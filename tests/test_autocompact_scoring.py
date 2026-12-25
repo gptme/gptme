@@ -4,6 +4,8 @@ Tests the semantic importance and reference potential scoring used in
 extractive compression to determine which sentences to preserve.
 """
 
+from typing import Literal
+
 from gptme.tools.autocompact import (
     _score_reference_potential,
     _score_semantic_importance,
@@ -331,3 +333,183 @@ class TestScoreSentenceIntegration:
         """Generic filler in middle should score low."""
         score = score_sentence("Let me take a look at that for you", 5, 10)
         assert score < 1.0
+
+
+# --- Batch relevance scoring equivalence ---
+
+
+class TestBatchRelevanceScoringEquivalence:
+    """Verify single-pass batch scoring matches per-message reference scoring."""
+
+    def test_batch_matches_reference_on_300_random_chats(self):
+        import random
+
+        from gptme.message import Message
+        from gptme.tools.autocompact import scoring
+        from gptme.tools.autocompact.scoring import (
+            score_tool_output_relevance,
+            score_tool_outputs_relevance,
+        )
+
+        rng = random.Random(42)
+        path_pool = [
+            "data1.csv",
+            "README.md",
+            "module_a.c",
+            "src/config.py",
+            "./pkg/util.ts",
+            "/tmp/build.log",
+            "/var/log/app/out.txt.",
+            "~/notes/todo.md.",
+            r"C:\Users\dev\project\main.py",
+            "D:/builds/release/app.exe",
+            "/a",
+            "~b",
+            "self_only_99.json",
+        ]
+        wrappers = [
+            "{p}",
+            "prefix_{p}",
+            "{p}_suffix",
+            "pre_{p}_post",
+            "See {p}.",
+            "({p})",
+            "dir/{p}/extra",
+            "{p}:42",
+        ]
+        roles: list[Literal["user", "assistant", "system"]] = [
+            "user",
+            "assistant",
+            "system",
+        ]
+
+        for chat_idx in range(300):
+            scoring._LAST_SCORES_CACHE = None
+            n_msgs = rng.randint(4, 18)
+            log: list[Message] = []
+            for pos in range(n_msgs):
+                role = rng.choice(roles)
+                parts = [f"msg {chat_idx}_{pos}"]
+                # Occasionally include a path unique to this message only
+                if rng.random() < 0.35:
+                    parts.append(f"unique_{chat_idx}_{pos}.txt")
+                for _ in range(rng.randint(0, 4)):
+                    p = rng.choice(path_pool)
+                    w = rng.choice(wrappers)
+                    parts.append(w.format(p=p))
+                if rng.random() < 0.12:
+                    parts.append("Error: something failed")
+                content = " ".join(parts)
+                log.append(
+                    Message(
+                        role,
+                        content,
+                        pinned=rng.random() < 0.15,
+                        ui_only=rng.random() < 0.15,
+                    )
+                )
+
+            batch = score_tool_outputs_relevance(log)
+            expected = {
+                idx: score_tool_output_relevance(msg, idx, log)
+                for idx, msg in enumerate(log)
+            }
+            assert batch == expected, f"Mismatch in random chat {chat_idx}"
+
+    def test_batch_cache_reused_and_invalidated_on_change(self, monkeypatch):
+        from gptme.message import Message
+        from gptme.tools.autocompact import scoring
+
+        scoring._LAST_SCORES_CACHE = None
+        calls = 0
+        orig = scoring._last_seen_path_indices
+
+        def counting_scan(log, all_paths, min_idx):
+            nonlocal calls
+            calls += 1
+            return orig(log, all_paths, min_idx)
+
+        monkeypatch.setattr(scoring, "_last_seen_path_indices", counting_scan)
+
+        log = [
+            Message("user", "run"),
+            Message("assistant", "```shell\ncat a.py\n```"),
+            Message("system", "output with src/alpha.py and beta.csv"),
+            Message("user", "ok"),
+            Message("assistant", "next"),
+            Message("user", "done"),
+            Message("assistant", "bye"),
+        ]
+        s1 = scoring.score_tool_outputs_relevance(log, [2])
+        s2 = scoring.score_tool_outputs_relevance(log, [2])
+        assert s1 == s2
+        assert calls == 1
+
+        # Mutating later message to reference alpha.py must invalidate cache
+        log[-1] = Message("assistant", "let's edit src/alpha.py")
+        s3 = scoring.score_tool_outputs_relevance(log, [2])
+        assert s3[2] == 5.0
+        assert calls == 2
+
+    def test_digest_does_not_collide_when_content_contains_nul(self):
+        from gptme.message import Message
+        from gptme.tools.autocompact import scoring
+
+        # Same byte stream under NUL-delimited framing, different message split.
+        # Trailing padding puts index 1 beyond the prune age, so a user message
+        # (5.0) and a system message without paths (<= 0.0) score differently.
+        pad = [Message("assistant", f"pad {i}") for i in range(5)]
+        log_a = [Message("user", "a\0system\x00b"), Message("user", "c"), *pad]
+        log_b = [Message("user", "a"), Message("system", "b\0user\x00c"), *pad]
+        assert scoring._log_scoring_digest(log_a) != scoring._log_scoring_digest(log_b)
+
+        scoring._LAST_SCORES_CACHE = None
+        scores_a = scoring.score_tool_outputs_relevance(log_a, [1])
+        scores_b = scoring.score_tool_outputs_relevance(log_b, [1])
+        assert scores_a == {1: 5.0}  # user message
+        assert scores_b[1] < 5.0  # system message, scored on its own content
+        assert scores_b == {1: scoring.score_tool_output_relevance(log_b[1], 1, log_b)}
+
+    def test_prune_keeps_output_when_precomputed_scores_miss_its_index(self):
+        from gptme.message import Message
+        from gptme.tools.autocompact import engine
+
+        body = "\n".join(f"row {i}: value={i * 3}" for i in range(400))
+        log = [
+            Message("user", "build it"),
+            Message("assistant", "running"),
+            Message("system", f"{body}\nWrote /tmp/build/report.json", call_id="c1"),
+            *[Message("assistant", f"step {i}") for i in range(6)],
+        ]
+        # Natural scoring would stub the stale output; a score dict that lacks
+        # its index must keep it (fail safe) instead of raising KeyError.
+        stubbed, saved = engine.prune_stale_tool_outputs(log, "gpt-4")
+        assert stubbed[2].content != log[2].content, "fixture must be stale"
+        kept, saved = engine.prune_stale_tool_outputs(log, "gpt-4", scores={})
+        assert kept[2].content == log[2].content
+        assert saved == 0
+
+    def test_batch_cache_hit_uses_one_entry_when_slot_is_replaced(self):
+        from gptme.message import Message
+        from gptme.tools.autocompact import scoring
+
+        log = [Message("user", "run"), Message("assistant", "ok")]
+        digest = scoring._log_scoring_digest(log)
+        targets = frozenset({0})
+        mine = {0: 1.0}
+        other = (b"other", frozenset({9}), {9: 2.0})
+
+        class SwappingKey(bytes):
+            """Another conversation replaces the shared slot while it is compared."""
+
+            def __eq__(self, o):
+                scoring._LAST_SCORES_CACHE = other
+                return bytes.__eq__(self, o)
+
+            __hash__ = bytes.__hash__
+
+        scoring._LAST_SCORES_CACHE = (SwappingKey(digest), targets, mine)
+        try:
+            assert scoring.score_tool_outputs_relevance(log, [0]) == mine
+        finally:
+            scoring._LAST_SCORES_CACHE = None
