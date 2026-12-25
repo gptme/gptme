@@ -1303,7 +1303,7 @@ def _execute_convert(
         return Message(
             "system",
             f"Error: {src.name} is a plain text file, so there is nothing to convert. "
-            f"Read it with `cat {shlex.quote(str(src_raw))}` in the shell.",
+            f"Read it with `cat -- {shlex.quote(str(src))}` in the shell.",
         )
     if not dest_raw:
         return _show_document(src)

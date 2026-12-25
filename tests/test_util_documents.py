@@ -180,11 +180,11 @@ def test_pdf_scan_says_there_is_no_text(tmp_path):
     assert "scanned" in doc.summary
 
 
-def _form_pdf(path: Path, *fields: dict) -> Path:
+def _form_pdf(path: Path, *fields: dict, text: str | None = "Name Amount") -> Path:
     from pypdf import PdfWriter
     from pypdf.generic import ArrayObject, DictionaryObject, NameObject
 
-    writer = PdfWriter(clone_from=_minimal_pdf(path, "Name Amount"))
+    writer = PdfWriter(clone_from=_minimal_pdf(path, text))
     refs = [
         writer._add_object(
             DictionaryObject(
@@ -632,8 +632,19 @@ def test_convert_on_a_text_file_says_how_to_read_it(tmp_path, monkeypatch, outpu
     if output:
         call["output_path"] = str(tmp_path / output)
     said = convert._execute_convert(None, None, call).content
-    assert f"cat '{tmp_path / 'my notes.md'}'" in said
+    assert f"cat -- '{tmp_path / 'my notes.md'}'" in said
     assert len(list(tmp_path.iterdir())) == 1
+
+
+def test_the_suggested_cat_names_the_expanded_path(tmp_path, monkeypatch):
+    """Quoted, `~` is not expanded by the shell, so the command found nothing."""
+    from gptme.tools import convert
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "notes.md").write_text("# Boiler\n", encoding="utf-8")
+    said = convert._execute_convert(None, None, {"input_path": "~/notes.md"}).content
+    assert f"cat -- {tmp_path / 'notes.md'}" in said
+    assert "~" not in said
 
 
 def test_convert_text_to_an_office_format_still_names_the_missing_converter(
@@ -834,3 +845,39 @@ def test_a_long_pdf_form_value_kept_as_a_stream_is_shown(tmp_path):
         return ArrayObject([_text_field(writer, V=writer._add_object(value))])
 
     assert "notes: a long answer" in _pdf_with_annotations(tmp_path / "s.pdf", build)
+
+
+def test_many_widgets_sharing_one_huge_value_stay_within_the_budget(tmp_path):
+    """Every widget copied the 1 MB value it pointed at: gigabytes from a small file."""
+    from pypdf.generic import ArrayObject, TextStringObject
+
+    from gptme.util.documents import MAX_FORM_CHARS
+
+    def build(writer):
+        value = writer._add_object(TextStringObject("x" * 1_000_000))
+        return ArrayObject([_text_field(writer, V=value) for _ in range(300)])
+
+    text = _pdf_with_annotations(tmp_path / "shared.pdf", build)
+    assert "Hello" in text
+    assert "more form values not shown" in text
+    assert len(text) < MAX_FORM_CHARS + 10_000
+
+
+def test_a_filled_form_on_a_scan_keeps_the_scan_a_scan(tmp_path):
+    """The typed values are not a text layer: the page pictures still go out."""
+    from pypdf.generic import NameObject, TextStringObject
+
+    src = _form_pdf(
+        tmp_path / "scan-form.pdf",
+        {
+            "/FT": NameObject("/Tx"),
+            "/T": TextStringObject("name"),
+            "/V": TextStringObject("Karin Berg"),
+        },
+        text=None,
+    )
+    doc = document_to_text(src)
+    assert doc.scanned
+    assert documents.is_scanned_pdf(src)
+    assert "no text layer" in doc.text
+    assert "name: Karin Berg" in doc.text.splitlines()

@@ -48,6 +48,8 @@ MAX_PAGES = 500
 MAX_CELLS = 200_000
 MAX_CHARS = 2_000_000
 MAX_FORM_FIELDS = 5_000  # per page
+MAX_FORM_VALUE = 10_000  # characters kept of one field's value or label
+MAX_FORM_CHARS = 200_000  # characters of form values kept per page
 MAX_SCAN_IMAGES = 10  # pictures of scanned pages given to the model
 MAX_SCAN_PIXELS = 100_000_000
 MAX_PDF_SECONDS = 30.0  # checked between pages; one hostile page can still take longer
@@ -275,12 +277,16 @@ def _form_values(page: pypdf.PageObject, has_text: bool) -> str:
     """What was typed or ticked in the form fields of a page.
 
     A PDF keeps these beside the page's text, so ``extract_text`` gives an empty
-    form. Fields that were left empty are only counted.
+    form. Fields that were left empty are only counted. A file can point
+    thousands of widgets at one huge value, so every value is cut short and the
+    page stops at ``MAX_FORM_CHARS``.
     """
     from pypdf.generic import StreamObject, create_string_object
 
     filled: list[str] = []
     fields = 0
+    size = 0
+    cut = False
     annotations = page["/Annots"] if "/Annots" in page else None
     if not isinstance(annotations, list):
         return ""
@@ -310,15 +316,24 @@ def _form_values(page: pypdf.PageObject, has_text: bool) -> str:
             if flags & 0x2000 and kind == "/Tx":  # a password
                 value = "(hidden)" if value else ""
             if isinstance(value, StreamObject):  # how a long text may be stored
-                value = create_string_object(value.get_data())
+                value = create_string_object(value.get_data()[:MAX_FORM_VALUE])
             values = value if isinstance(value, list) else [value]
-            text = ", ".join(str(v) for v in values if isinstance(v, str)).strip()
+            text = ", ".join(
+                v[:MAX_FORM_VALUE] for v in values[:100] if isinstance(v, str)
+            ).strip()[:MAX_FORM_VALUE]
         else:  # a signature
             continue
         fields += 1
         if text:
             label = found.get("/TU") or found.get("/T") or "field"
-            filled.append(f"{' '.join(str(label).split())}: {text}")
+            line = f"{' '.join(str(label)[:200].split())}: {text}"
+            size += len(line) + 1
+            if size > MAX_FORM_CHARS:
+                cut = True
+                break
+            filled.append(line)
+    if cut:
+        filled.append("[... more form values not shown]")
     if filled:
         return "[Filled in on this page's form]\n" + "\n".join(filled)
     if fields and has_text:
@@ -326,9 +341,9 @@ def _form_values(page: pypdf.PageObject, has_text: bool) -> str:
     return ""
 
 
-def read_pdf(path: Path) -> tuple[list[str], int, str]:
-    """Text of each page, the number of pages, and why it stopped early ("")."""
-    pages: list[str] = []
+def _read_pdf_pages(path: Path) -> tuple[list[tuple[str, str]], int, str]:
+    """(text layer, form values) of each page, the page count, why it stopped."""
+    pages: list[tuple[str, str]] = []
     chars = 0
     deadline = time.monotonic() + MAX_PDF_SECONDS
     try:
@@ -347,8 +362,8 @@ def read_pdf(path: Path) -> tuple[list[str], int, str]:
             except Exception:
                 # A broken form must not cost the reader the text of the page.
                 form = "[The form fields on this page could not be read]"
-            pages.append(f"{text}\n\n{form}".strip())
-            chars += len(pages[-1])
+            pages.append((text, form))
+            chars += len(text) + len(form)
     except (DocumentError, OSError):
         raise
     except Exception as e:
@@ -359,26 +374,41 @@ def read_pdf(path: Path) -> tuple[list[str], int, str]:
     return pages, total, ""
 
 
+def read_pdf(path: Path) -> tuple[list[str], int, str]:
+    """Text of each page, the number of pages, and why it stopped early ("")."""
+    pages, total, stopped = _read_pdf_pages(path)
+    return [f"{text}\n\n{form}".strip() for text, form in pages], total, stopped
+
+
 def _pdf(path: Path) -> DocumentText:
-    pages, n, stopped = read_pdf(path)
+    parts, n, stopped = _read_pdf_pages(path)
     summary = _n(n, "page")
-    without_text = sum(not text for text in pages)
-    if pages and without_text == len(pages) and not stopped:
+    # Whether a page is a picture is decided by its text layer alone: what was
+    # typed into a form on a scan does not make the scan readable.
+    without_text = sum(not text for text, _ in parts)
+    if parts and without_text == len(parts) and not stopped:
         # A scan: say so, instead of an empty answer the model fills in itself.
+        notice = (
+            f"{path.name} has {summary} but no text layer: it is probably a "
+            "scan, so there is no text to extract.\n"
+        )
+        out = _Out()
+        out.add(notice.rstrip("\n"))
+        for i, (_, form) in enumerate(parts, 1):
+            if form and not out.add(f"--- Page {i} of {n} ---\n{form}"):
+                break
         return DocumentText(
-            text=(
-                f"{path.name} has {summary} but no text layer: it is probably a "
-                "scan, so there is no text to extract.\n"
-            ),
+            text=out.text() if len(out.parts) > 1 else notice,
             summary=f"{summary}, no text (scanned?)",
             scanned=True,
         )
     out = _Out()
-    for i, text in enumerate(pages, 1):
-        if not out.add(f"--- Page {i} of {n} ---\n{text}\n"):
+    for i, (text, form) in enumerate(parts, 1):
+        body = f"{text}\n\n{form}".strip()
+        if not out.add(f"--- Page {i} of {n} ---\n{body}\n"):
             break
     if stopped and not out.truncated:
-        out.add(f"[... pages {len(pages) + 1}-{n} not read: {stopped} was reached]")
+        out.add(f"[... pages {len(parts) + 1}-{n} not read: {stopped} was reached]")
     if without_text:
         summary += f", {without_text} without text"
     return DocumentText(out.text(), summary, out.truncated or bool(stopped))
