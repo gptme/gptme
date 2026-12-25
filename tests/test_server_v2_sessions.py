@@ -1762,6 +1762,8 @@ class TestInterruptEndpoint:
         assert response.status_code == 200
         assert session.checkpoint_needs_continuation is False
 
+    # With auto-approval `echo` runs in a thread and may leave pending_tools first.
+    @pytest.mark.usefixtures("manual_approval")
     @pytest.mark.parametrize("pending_tool", [False, True])
     @pytest.mark.parametrize("saved_request", [False, True])
     @pytest.mark.parametrize("replaced_during_naming", [False, True])
@@ -4115,7 +4117,7 @@ class TestSessionEviction:
             stream.close()
 
 
-# Auto-approved, `echo` runs in a thread and may leave pending_tools first.
+# With auto-approval `echo` runs in a thread and may leave pending_tools first.
 @pytest.mark.usefixtures("manual_approval")
 @pytest.mark.parametrize(
     ("tool_format", "expect_pending"), [("tool", True), ("markdown", False)]
@@ -4185,7 +4187,7 @@ def test_step_parses_native_tool_calls_with_conversation_tool_format(
         assert pending.tooluse.tool == "shell"
 
 
-# Auto-approved, `echo` runs in a thread and may leave pending_tools first.
+# With auto-approval `echo` runs in a thread and may leave pending_tools first.
 @pytest.mark.usefixtures("manual_approval")
 def test_step_collects_all_native_tool_calls_not_just_first(
     conv, tmp_path, monkeypatch
