@@ -527,3 +527,22 @@ def test_a_wake_up_does_not_reopen_a_finished_answer(
     run_step(conversation)
     assert sent
     assert any("gptme check: " in m.content for m in sent) is corrected
+
+
+def test_a_turn_post_prompt_does_not_hide_an_unbacked_claim(conversation, monkeypatch):
+    """A hook may add a user-role message before the step ends."""
+    name, _, _ = conversation
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.TURN_POST:
+            yield Message("user", "Commit your changes.")
+
+    monkeypatch.setattr("gptme.server.session_step.trigger_hook", trigger)
+    monkeypatch.setattr(
+        "gptme.server.session_step._chat_complete",
+        lambda *a, **kw: ("All tests pass.", None),
+    )
+    run_step(conversation)
+    saved = [m.content for m in LogManager.load(name, lock=False).log.messages]
+    assert "Commit your changes." in saved
+    assert any(m.startswith("<system>gptme check: ") for m in saved)

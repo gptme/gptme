@@ -221,6 +221,19 @@ def test_unbacked_test_claim_is_corrected(history):
 
 
 @pytest.mark.parametrize(
+    "reply",
+    [
+        "I updated the parser to handle empty input and all tests pass.",
+        "After the fix, all tests pass.",
+        "When I ran it again, all tests passed.",
+        "The parser can now read empty files and all tests pass.",
+    ],
+)
+def test_common_words_far_from_a_claim_do_not_hide_it(reply):
+    assert correction_after_step(chat(reply)) is not None
+
+
+@pytest.mark.parametrize(
     ("reply", "history"),
     [
         ("All 3 tests pass.", [ran("pytest -q", "3 passed")]),
@@ -246,6 +259,12 @@ def test_unbacked_test_claim_is_corrected(history):
         ("Do all tests pass?", []),
         ("Expected output:\n```\nAll tests passed\n```", []),
         ("I will make sure all tests pass.", []),
+        ("I changed the loop to make all of the tests pass.", []),
+        ("Edit it so that the tests pass.", []),
+        ("Tell me when all tests pass.", []),
+        ("No tests passed.", []),
+        ("Once that is in, and the cache is cleared, check all tests pass.", []),
+        ("Run `pytest` to check that the tests pass.", []),
     ],
 )
 def test_backed_or_hedged_claims_pass(reply, history):
@@ -261,6 +280,24 @@ def test_file_claim_needs_the_file(tmp_path, monkeypatch):
     # Moved or removed by a command that names it: not a false claim.
     history = [ran("mv rain.txt out/")]
     assert correction_after_step(chat("Created `rain.txt`.", *history)) is None
+
+
+def test_a_repeated_false_claim_is_corrected_again(tmp_path, monkeypatch):
+    # The correction quotes the path and the line: that is not evidence for them.
+    monkeypatch.chdir(tmp_path)
+    for claim in (
+        "I saved it to `rain.txt`.",
+        "The output is:\n```stdout\n42 rows processed in 3s\n```",
+        '@complete(call_1): {"result": "I saved it to `rain.txt`."}',
+    ):
+        metadata = {"tool_format": "tool"} if claim.startswith("@") else {}
+        messages = chat(claim, ran("echo hi", "hi"), **metadata)
+        note = correction_after_step(messages, tmp_path)
+        assert note is not None
+        messages += [note, Message("assistant", "Sorry.")]
+        messages += [Message("user", "Again?")]
+        messages += [Message("assistant", claim, metadata=messages[-4].metadata)]
+        assert correction_after_step(messages, tmp_path) is not None
 
 
 def test_corrections_are_bounded():

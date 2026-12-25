@@ -305,10 +305,12 @@ _FILE_WRITTEN = re.compile(
 )
 # Words before a claim that make it a plan, a condition or a denial.
 _HEDGE = re.compile(
-    r"\b(?:not|no|never|if|once|until|when|whether|should|would|will|can|could|"
-    r"may|might|must|to|so|ensure|sure|expect\w*|before|after)\b|n't\b",
+    r"\b(?:not|never|if|once|until|whether|should|would|will|could|"
+    r"may|might|must|ensure|sure|expect\w*)\b|n't\b",
     re.IGNORECASE,
 )
+# Common words that only do so close to the claim: "to check that the tests pass".
+_NEAR_HEDGE = re.compile(r"\b(?:no|to|so|before|after|when|can)\b", re.IGNORECASE)
 _TEST_COMMAND = re.compile(
     r"\bpytest\b|-m unittest\b|\b(?:tox|nox|jest|vitest|mocha|ctest|rspec|phpunit)\b"
     r"|\b(?:cargo|go|deno|dotnet) test\b|\b(?:npm|pnpm|yarn|bun)(?: run)? test"
@@ -359,7 +361,9 @@ def _claims(pattern: re.Pattern[str], text: str) -> list[re.Match[str]]:
     found = []
     for match in pattern.finditer(text):
         sentence = re.split(r"[.!?:;\n]", text[: match.start()])[-1]
-        if not _HEDGE.search(sentence) and not text[match.end() :].startswith("?"):
+        near = " ".join(sentence.split(",")[-1].split()[-4:])
+        hedged = _HEDGE.search(sentence) or _NEAR_HEDGE.search(near)
+        if not hedged and not text[match.end() :].startswith("?"):
             found.append(match)
     return found
 
@@ -571,7 +575,12 @@ def correction_after_step(
     first_user = next(
         (i for i, m in enumerate(messages[:reply_at]) if m.role == "user"), reply_at
     )
-    history = messages[first_user:reply_at]
+    # A correction quotes the claim it questions, so it is no evidence for it.
+    history = [
+        m
+        for m in messages[first_user:reply_at]
+        if not (m.metadata or {}).get("unrun_correction")
+    ]
     # Only a real tool result makes a shown block a report. Hook notices,
     # interrupts and earlier corrections are system messages too.
     results = [
@@ -592,6 +601,8 @@ def correction_after_step(
             for m in history
             if m.role == "assistant"
             for c in tool_uses(m)
+            # `complete` carries an answer: repeating a claim does not back it.
+            if c.tool != "complete"
         ]
     )
     paths = [m.group("path") for m in _claims(_FILE_WRITTEN, answer)]

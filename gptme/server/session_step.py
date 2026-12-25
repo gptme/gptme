@@ -2650,6 +2650,11 @@ def step(
         # earlier hooks' output. An interrupt can replace this step while a hook
         # runs, so ownership is re-checked under the same hold as each write.
         checkpoint_requested = False
+        # A tool-free reply that reports what no tool did gets one more step.
+        # Judged before TURN_POST, whose hooks may add messages of their own.
+        correction = None
+        if not tooluses:
+            correction = correction_after_step(manager.log.messages, workspace)
         for hook_msg in trigger_hook(HookType.TURN_POST, manager=manager):
             # Appends must serialize with resume/A2A writers like the reply above.
             with SessionManager.conversation_lock(conversation_id), session.step_lock:
@@ -2781,15 +2786,15 @@ def step(
 
             session._unregistered_tool_branch = None
 
-        # A tool-free reply that reports what no tool did gets one more step.
-        correction = None
-        if not tooluses and not session.pending_tools:
+        if checkpoint_requested or session.pending_tools:
+            correction = None
+        if correction:
             with SessionManager.conversation_lock(conversation_id), session.step_lock:
                 if session.step_seq == my_step_seq and not session.interrupted:
-                    correction = correction_after_step(manager.log.messages, workspace)
-                    if correction:
-                        _append_and_notify(manager, session, correction)
-                        manager.write()
+                    _append_and_notify(manager, session, correction)
+                    manager.write()
+                else:
+                    correction = None
 
         # A tool-free response ends the invocation only after prior tools have
         # drained. TURN_POST and generation_complete happen before this boundary.
