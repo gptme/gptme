@@ -78,7 +78,7 @@ function CreatedConversation({ id }: { id: string }) {
   useConversation(id);
   return null;
 }
-it('marks failed text-only creation as unconfirmed instead of permanently pending', async () => {
+it('marks failed text-only creation as failed instead of permanently pending', async () => {
   let rejectCreation!: (error: Error) => void;
   jest.spyOn(mockClient, 'createConversation').mockReturnValueOnce(
     new Promise((_resolve, reject) => {
@@ -95,7 +95,7 @@ it('marks failed text-only creation as unconfirmed instead of permanently pendin
   expect(state.data.log.get()[0]).toMatchObject({
     _status: 'failed',
     _error: 'Creation failed',
-    _retry: { persistence: 'unknown' },
+    _retry: { persistence: 'uncreated' },
   });
   expect(state.needsInitialStep.get()).toBe(false);
   expect(state.isGenerating.get()).toBe(false);
@@ -911,7 +911,7 @@ it('uses server order for positional edits/deletes after a late new-chat upload 
   });
   const log = conversations$.get(id)!.data.log.get();
   expect(log.map((entry) => entry.content)).toEqual(serverLog.map((entry) => entry.content));
-  expect(get).toHaveBeenCalledWith(id);
+  expect(get).toHaveBeenCalledWith(id, undefined, expect.anything());
   expect(conversations$.get(id)!.isGenerating.get()).toBe(true);
   const edit = jest.spyOn(mockClient, 'editMessage').mockResolvedValue({
     ...conversations$.get(id)!.data.get(),
@@ -1175,7 +1175,7 @@ it('preserves Retry metadata and sends started during upload-order reconciliatio
   };
   state.data.log.set([original, saved]);
   resolveUpload({ files: [{ path: 'attachments/one.txt' }] });
-  await waitFor(() => expect(get).toHaveBeenCalledWith(id));
+  await waitFor(() => expect(get).toHaveBeenCalledWith(id, undefined, expect.anything()));
   const pending = {
     role: 'user' as const,
     content: 'send started during GET',

@@ -91,7 +91,7 @@ describe('useConversation', () => {
         onGenerationRetry?: (info: GenerationRetry) => void;
         onToken?: (token: string) => void;
         onMessageComplete?: (message: Message) => void;
-        onMessageAdded?: (message: Message) => void;
+        onMessageAdded?: (message: Message, sendId?: string) => void;
         onStepComplete?: () => void;
         onToolPending?: (
           id: string,
@@ -127,6 +127,7 @@ describe('useConversation', () => {
     reconcileLateUploadOrder: jest.fn().mockResolvedValue(undefined),
     resyncLogAfterReconnect: jest.fn().mockResolvedValue(undefined),
     getChatConfig,
+    retryConversationCreation: jest.fn(() => false),
     waitForConversationCreation: jest.fn().mockResolvedValue(undefined),
   });
 
@@ -1391,6 +1392,46 @@ describe('useConversation', () => {
     expect(conv$.pendingTool.get()?.id).toBe('b');
   });
 
+  it('shows a tool another tab started while Skip is in flight', async () => {
+    primaryClient.getSessions = jest.fn().mockResolvedValue([]);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    act(() => eventHandlers!.onToolPending!('tool', { tool: 'shell', content: 'pwd' }, false));
+    confirmToolApi.mockImplementationOnce(async () => {
+      eventHandlers!.onToolExecuting!('tool');
+      return duplicate;
+    });
+    await act(async () => {
+      await result.current.confirmTool('skip');
+    });
+    const conv$ = conversations$.get('chat-placeholder')!;
+    expect(conv$.executingTool.get()).toMatchObject({ id: 'tool', tooluse: { content: 'pwd' } });
+    expect(conv$.pendingTool.get()).toBeNull();
+  });
+
+  it.each(['confirm', 'skip'] as const)(
+    'shows a tool another tab started, after %s here',
+    async (action) => {
+      primaryClient.getSessions = jest.fn().mockResolvedValue([]);
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      const conv$ = conversations$.get('chat-placeholder')!;
+      act(() => eventHandlers!.onToolPending!('tool', { tool: 'shell', content: 'pwd' }, false));
+      // The "already handled" answer can arrive before the tool's start event.
+      confirmToolApi.mockResolvedValueOnce(duplicate);
+      await act(async () => {
+        await result.current.confirmTool(action);
+      });
+      expect(conv$.pendingTool.get()).toBeNull();
+      // Nothing is left to wait for if the other tab chose Skip and no start follows.
+      expect(conv$.announcedTools!.get()).toEqual([]);
+      act(() => eventHandlers!.onToolExecuting!('tool'));
+      expect(conv$.executingTool.get()).toMatchObject({ id: 'tool', tooluse: { content: 'pwd' } });
+      expect(conv$.pendingTool.get()).toBeNull();
+      expect(conv$.announcedTools!.get()).toEqual([]);
+    }
+  );
+
   it('clears a duplicate approval without clearing a newer pending tool', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
@@ -1678,6 +1719,33 @@ describe('useConversation', () => {
       }
     }
   );
+
+  it('keeps a message that waits for its turn when another one is retried', async () => {
+    conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+    sendMessageApi.mockRejectedValueOnce(new ApiClientError('Invalid request', 400));
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Rejected' });
+    });
+    const failed = conversations$.get('chat-placeholder')!.data.log.get().at(-1)!;
+    let release: () => void = () => {};
+    sendMessageApi.mockReturnValueOnce(new Promise<void>((resolve) => (release = resolve)));
+    await act(async () => {
+      const actions = [
+        result.current.sendMessage({ message: 'Slow' }),
+        result.current.sendMessage({ message: 'Waiting' }),
+        result.current.retryMessage(failed),
+      ];
+      release();
+      await Promise.all(actions);
+    });
+    expect(sendMessageApi.mock.calls.map(([, message]) => message.content)).toEqual([
+      'Rejected',
+      'Slow',
+      'Waiting',
+      'Rejected',
+    ]);
+  });
 
   it('resends a definitely rejected save with the original settings and files', async () => {
     conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
@@ -2688,6 +2756,95 @@ describe('useConversation', () => {
     expect(primaryClient.getConversation).toHaveBeenCalledWith('shared-id', { limit: 50 });
     expect(oldOwnerClose).toHaveBeenCalledWith('shared-id');
   });
+
+  it('shows a retried message once, though a failed one is below it', async () => {
+    conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    jest.useFakeTimers({ now: new Date('2026-11-18T15:59:00Z') });
+    await act(async () => {
+      await result.current.sendMessage({ message: 'First' });
+    });
+    for (const [second, message] of ['A', 'B'].entries()) {
+      jest.setSystemTime(new Date(`2026-11-18T15:59:1${second}Z`));
+      sendMessageApi.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await act(async () => {
+        await result.current.sendMessage({ message });
+      });
+    }
+    // A arrived after all, with the server's own time.
+    act(() =>
+      eventHandlers!.onMessageAdded!(
+        {
+          role: 'user',
+          content: 'A',
+          timestamp: '2026-11-18T16:00:00Z',
+        },
+        sendMessageApi.mock.calls.at(-2)![1]._sendId
+      )
+    );
+    const log = conversations$.get('chat-placeholder')!.data.log.get();
+    expect(log.slice(-2).map((m) => [m.content, m._retry?.persistence])).toEqual([
+      ['B', 'unknown'],
+      ['A', 'saved'],
+    ]);
+    expect(log.filter((m) => m.content === 'A')).toHaveLength(1);
+  });
+
+  it('looks on the server whether an unconfirmed message was saved', async () => {
+    conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    jest.useFakeTimers();
+    sendMessageApi.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => {
+      await result.current.sendMessage({ message: 'Hello' });
+    });
+    const resync = primaryClient.resyncLogAfterReconnect as jest.Mock;
+    resync.mockClear();
+    act(() => void jest.advanceTimersByTime(3000));
+    expect(resync).toHaveBeenCalledWith('chat-placeholder');
+  });
+
+  it.each(['before', 'after'])(
+    'knows a message is saved when only the answer to its POST got lost (event %s the error)',
+    async (order) => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      // The first send subscribes to the event stream.
+      jest.useFakeTimers({ now: new Date('2026-11-18T15:59:00Z') });
+      await act(async () => {
+        await result.current.sendMessage({ message: 'First' });
+      });
+      jest.setSystemTime(new Date('2026-11-18T15:59:01Z'));
+      const saved = () =>
+        eventHandlers!.onMessageAdded!(
+          {
+            role: 'user',
+            content: 'Hello',
+            timestamp: '2026-11-18T16:00:00Z', // The server's own time
+          },
+          sendMessageApi.mock.calls.at(-1)![1]._sendId
+        );
+      sendMessageApi.mockImplementationOnce(async () => {
+        if (order === 'before') saved();
+        throw new TypeError('Failed to fetch');
+      });
+      await act(async () => {
+        await result.current.sendMessage({ message: 'Hello' });
+      });
+      if (order === 'after') act(saved);
+
+      const rows = conversations$
+        .get('chat-placeholder')!
+        .data.log.get()
+        .filter((message) => message.content === 'Hello');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]._retry?.persistence).toBe('saved');
+      expect(rows[0]._status).toBe(order === 'before' ? 'sent' : 'failed');
+      if (order === 'after') await act(async () => result.current.retryMessage(rows[0]));
+      expect(sendMessageApi).toHaveBeenCalledTimes(2); // First, Hello
+      expect(step).toHaveBeenCalledTimes(2);
+    }
+  );
 
   it.each([false, true])(
     'keeps a refusal retryable after a system error event (%s)',

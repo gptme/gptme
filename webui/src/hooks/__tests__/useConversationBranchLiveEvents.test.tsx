@@ -50,6 +50,7 @@ describe('live events while switching branches (gptme#6800)', () => {
       getChatConfig: jest.fn().mockResolvedValue(null),
       getConversation: jest.fn(),
       closeEventStream: jest.fn(),
+      retryConversationCreation: jest.fn(() => false),
       waitForConversationCreation: jest.fn().mockResolvedValue(undefined),
       resyncLogAfterReconnect: jest.fn().mockResolvedValue(undefined),
       reconcileLateUploadOrder: jest.fn().mockResolvedValue(undefined),

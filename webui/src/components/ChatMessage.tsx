@@ -1088,22 +1088,21 @@ const ChatMessageComponent: FC<Props> = ({
 
                                 const isEmptyAssistantMessage = role === 'assistant' && !content;
 
-                                // The parser writes and clears the content div, so React
-                                // must not own a child in it: removing one the parser had
-                                // cleared crashed the chat (gptme/gptme#5743).
-                                return (
-                                  <>
-                                    {isEmptyAssistantMessage && (
-                                      <div className="prose prose-sm dark:prose-invert py-1.5 text-muted-foreground">
-                                        Thinking...
-                                      </div>
-                                    )}
-                                    <div
-                                      ref={contentCallbackRef}
-                                      hidden={isEmptyAssistantMessage}
-                                      className="chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]"
-                                    />
-                                  </>
+                                const className =
+                                  'chat-message prose prose-sm dark:prose-invert prose-pre:overflow-x-auto prose-pre:max-w-[calc(100vw-16rem)]';
+                                // The parser writes to its div and clears it, so React must
+                                // not render children there. Separate keys also drop the old
+                                // text when this row passes to a reply that is still empty.
+                                return isEmptyAssistantMessage ? (
+                                  <div key="thinking" className={className}>
+                                    <span className="text-muted-foreground">Thinking...</span>
+                                  </div>
+                                ) : (
+                                  <div
+                                    key="content"
+                                    ref={contentCallbackRef}
+                                    className={className}
+                                  />
                                 );
                               }}
                             </Memo>
@@ -1129,8 +1128,16 @@ const ChatMessageComponent: FC<Props> = ({
                               messagesAfterNextLog$?.get()
                             );
                         if (!failed && !persistedError) return null;
-                        const message = msg._error || persistedError || 'Failed to send';
-                        const purchaseUrl = getCreditPurchaseUrl?.(message, client.baseUrl);
+                        // An ambiguous save cannot be retried without risking a duplicate: say so
+                        // here instead of offering a Retry that only toasts the reason. The next
+                        // look at the server's log settles it (mergeReconnectSnapshot).
+                        const unconfirmed = failed && msg._retry?.persistence === 'unknown';
+                        const error = msg._error || persistedError || 'Failed to send';
+                        const message = unconfirmed
+                          ? `${error.replace(/\.$/, '')}. Not confirmed saved: copy it, then refresh to check before sending again.`
+                          : error;
+                        // The host matches on the error itself, without the guidance.
+                        const purchaseUrl = getCreditPurchaseUrl?.(error, client.baseUrl);
                         return (
                           <div className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
                             <AlertCircle className="h-3 w-3" />
@@ -1146,7 +1153,7 @@ const ChatMessageComponent: FC<Props> = ({
                               </Button>
                             )}
                             {/* Retry resends a client-side failed prompt only */}
-                            {failed && onRetry && (
+                            {failed && onRetry && !unconfirmed && (
                               <Button
                                 variant="ghost"
                                 size="sm"

@@ -124,6 +124,7 @@ from .api_v2_agents import agents_api
 from .api_v2_common import (
     _MCP_SECRET_KEY_RE,
     _REDACT_SENTINEL,
+    MessageAddedEvent,
     _abs_to_rel_workspace,
     _conversation_config_response,
     _default_conversation_tools,
@@ -3202,6 +3203,50 @@ def _create_conversation(
     )
 
 
+# The `client_id`s of the last messages saved, with the time each was saved at, so
+# that one sent again because its answer got lost or came late isn't saved twice.
+# Oldest first. A message since deleted or cut away no longer counts as saved. A
+# command leaves no message in the log, so its id has no time and always counts.
+_saved_client_ids: dict[tuple[str, str, str], datetime | None] = {}
+_saved_client_ids_lock = threading.Lock()
+
+
+def _remember_client_id(
+    conversation_id: str, client_id: str | None, branch: str, msg: Message | None
+) -> None:
+    if client_id is None:
+        return
+    with _saved_client_ids_lock:
+        _saved_client_ids[conversation_id, branch, client_id] = (
+            msg.timestamp if msg else None
+        )
+        if len(_saved_client_ids) > 1000:
+            del _saved_client_ids[next(iter(_saved_client_ids))]
+
+
+def _client_id_still_saved(
+    logdir: Path, conversation_id: str, client_id: str, branch: str
+) -> bool:
+    """Whether the message sent with this id is still in the conversation."""
+    key = (conversation_id, branch, client_id)
+    with _saved_client_ids_lock:
+        if key not in _saved_client_ids:
+            return False
+        saved_at = _saved_client_ids[key]
+    if saved_at is None:
+        return True
+    try:
+        log = LogManager.load(logdir, branch=branch)
+    except Exception:
+        # Let the normal path report what is wrong with the conversation.
+        return False
+    if any(m.timestamp == saved_at for m in log.log.messages):
+        return True
+    with _saved_client_ids_lock:
+        _saved_client_ids.pop(key, None)
+    return False
+
+
 @v2_api.route("/api/v2/conversations/<string:conversation_id>", methods=["POST"])
 @require_auth
 @api_doc(
@@ -3259,6 +3304,21 @@ def api_conversation_post(conversation_id: str):
     if files_result is not None and (error := _too_many_attachments(len(files_result))):
         return error
 
+    client_id = req_json.get("client_id")
+    if not isinstance(client_id, str) or not 0 < len(client_id) <= 100:
+        client_id = None
+
+    def message_added(msg: Message, log: LogManager) -> MessageAddedEvent:
+        event: MessageAddedEvent = {
+            "type": "message_added",
+            "message": msg2dict(msg, log.workspace, log.logdir),
+        }
+        # Echoed, so a client recognizes its own message here even if the answer
+        # to this request gets lost.
+        if client_id is not None:
+            event["client_id"] = client_id
+        return event
+
     # Check conversation existence before branch to return accurate error messages.
     logdir = get_logs_dir() / conversation_id
     if not logdir.exists():
@@ -3279,6 +3339,11 @@ def api_conversation_post(conversation_id: str):
                 flask.jsonify({"error": f"Conversation not found: {conversation_id}"}),
                 404,
             )
+
+        if client_id and _client_id_still_saved(
+            logdir, conversation_id, client_id, branch
+        ):
+            return flask.jsonify({"status": "ok"})
 
         # Current-epoch tools only: the WebUI posts the next message before
         # /step, so a tool revoked by /interrupt must not block it.
@@ -3362,14 +3427,12 @@ def api_conversation_post(conversation_id: str):
 
             append_steer_prompts(logdir, _append_steered, branch=log.current_branch)
             msg = log.append(msg)
+            _remember_client_id(conversation_id, client_id, branch, msg)
 
             # Notify all sessions that a new message was added
             SessionManager.add_event(
                 conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(msg, log.workspace, log.logdir),
-                },
+                message_added(msg, log),
             )
 
             # Partial cache update: only refresh this conversation's entry so the
@@ -3394,6 +3457,7 @@ def api_conversation_post(conversation_id: str):
             if error := _init_request_tools(chat_config):
                 return error
         msg = log.append(msg)
+        _remember_client_id(conversation_id, client_id, branch, None)
         _len_after_cmd_append = len(log.log.messages)
 
         def _emit(m: Message) -> None:
@@ -3418,10 +3482,7 @@ def api_conversation_post(conversation_id: str):
         if not _is_skill:
             SessionManager.add_event(
                 conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(msg, log.workspace, log.logdir),
-                },
+                message_added(msg, log),
             )
 
         try:
@@ -3432,10 +3493,7 @@ def api_conversation_post(conversation_id: str):
             if _is_skill and len(log.log.messages) >= _len_after_cmd_append:
                 SessionManager.add_event(
                     conversation_id,
-                    {
-                        "type": "message_added",
-                        "message": msg2dict(msg, log.workspace, log.logdir),
-                    },
+                    message_added(msg, log),
                 )
             # Skill commands (and any other handler using queue_prompt) write
             # a follow-up user prompt to the durable queue instead of yielding.
