@@ -457,6 +457,37 @@ test.describe('Tool Confirmation Flow (InlineToolConfirmation)', () => {
   });
 });
 
+test('Enter in the empty composer approves the tool instead of stopping the turn', async ({
+  page,
+}) => {
+  await setupMocks(page, CONV_ID);
+  const actions: string[] = [];
+  let interrupts = 0;
+  await page.route(`**/api/v2/conversations/${CONV_ID}/tool/confirm`, (route) => {
+    if (route.request().method() === 'POST') {
+      actions.push((route.request().postDataJSON() as { action: string }).action);
+    }
+    return route.fulfill({ json: { status: 'ok' } });
+  });
+  await page.route(`**/api/v2/conversations/${CONV_ID}/interrupt`, (route) => {
+    if (route.request().method() === 'POST') interrupts += 1;
+    return route.fulfill({ json: { status: 'ok' } });
+  });
+  await page.goto(`/chat/${CONV_ID}`);
+  await expect(page.getByText('Press Enter to execute')).toBeVisible({
+    timeout: TOOL_CONFIRM_TIMEOUT,
+  });
+
+  // The focus is in the composer after sending a message.
+  const composer = page.getByTestId('chat-input');
+  await composer.focus();
+  await page.keyboard.press('Enter');
+
+  await expect.poll(() => actions).toEqual(['confirm']);
+  await expect(composer).toHaveValue('');
+  expect(interrupts).toBe(0);
+});
+
 test('native save path exposes invisible Unicode characters in the confirmation card', async ({
   page,
 }) => {
