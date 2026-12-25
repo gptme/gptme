@@ -975,6 +975,38 @@ class TestToolUseFormatting:
         ]
         assert streamed == [actual_output]
 
+    def test_native_call_missing_required_argument_is_not_run(self, monkeypatch):
+        # The model sent save's arguments to shell; that used to answer "No output".
+        ran = []
+        spec = ToolSpec(
+            name="test_tool",
+            desc="test",
+            execute=lambda code, args, kwargs: ran.append(kwargs),
+            parameters=[Parameter(name="command", type="string", required=True)],
+        )
+        monkeypatch.setattr("gptme.tools.get_tool", lambda name: spec)
+        monkeypatch.setattr("gptme.hooks.trigger_hook", lambda hook_type, data: [])
+        streamed: list[Message] = []
+        kwargs = {"path": "/tmp/x.md", "content": "hi"}
+        call = ToolUse("test_tool", None, None, kwargs=kwargs, call_id="call_1")
+        [result] = call.execute(on_result_message=streamed.append)
+
+        assert ran == []
+        assert "missing required argument(s) command" in result.content
+        assert "it got content, path" in result.content
+        assert result.call_id == "call_1"
+        assert result.metadata == {"tool": "test_tool", "tool_status": "failed"}
+        assert streamed == [result]
+        call = ToolUse("test_tool", None, None, kwargs={"command": "ls"}, call_id="c")
+        list(call.execute())
+        assert ran == [{"command": "ls"}]
+
+    def test_shell_call_with_empty_command_is_an_error(self):
+        from gptme.tools.shell import get_shell_command
+
+        with pytest.raises(ValueError, match="`command` is empty"):
+            get_shell_command(None, None, {"command": " "})
+
     @pytest.mark.parametrize("call_id", [None, "call-post-hook"])
     @pytest.mark.parametrize("result_kind", ["empty", "single", "generator"])
     def test_post_hook_error_does_not_mark_successful_tool_failed(

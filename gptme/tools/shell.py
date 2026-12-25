@@ -3019,6 +3019,8 @@ def get_shell_command(
         cmd = cmd.removeprefix("$ ")
     elif kwargs is not None:
         cmd = kwargs.get("command", "")
+        if not cmd or not cmd.strip():
+            raise ValueError("the shell call's `command` is empty, so nothing was run")
     else:
         raise ValueError("No command provided")
     return cmd

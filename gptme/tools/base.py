@@ -1160,6 +1160,33 @@ class ToolUse:
                         yield denial
                         return
 
+                    # A native call without a required argument must not run and look
+                    # like a success (a shell call with save's arguments said "No output").
+                    missing = (
+                        [
+                            p.name
+                            for p in tool.parameters
+                            if p.required and p.name not in self.kwargs
+                        ]
+                        if self.kwargs is not None and self.content is None
+                        else []
+                    )
+                    if missing:
+                        got = ", ".join(sorted(self.kwargs or {})) or "nothing"
+                        error = own(
+                            Message(
+                                "system",
+                                f"Error: the `{self.tool}` call is missing required argument(s) "
+                                f"{', '.join(missing)} (it got {got}), so it was not run.",
+                                call_id=self.call_id,
+                                metadata={"tool": self.tool, "tool_status": "failed"},
+                            )
+                        )
+                        if on_result_message:
+                            on_result_message(error)
+                        yield error
+                        return
+
                     # IPython resolves the owning tool of registered helpers
                     # when it parses the cell for confirmation.
                     if tool.name != "ipython":
