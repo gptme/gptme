@@ -1012,6 +1012,93 @@ class TestToolUseFormatting:
         ]
         assert streamed == [actual_output]
 
+    def test_native_call_missing_required_argument_is_not_run(self, monkeypatch):
+        # The model sent save's arguments to shell; that used to answer "No output".
+        ran = []
+
+        def execute(code, args, kwargs) -> Message:
+            ran.append(kwargs)
+            return Message("system", "ran")
+
+        spec = ToolSpec(
+            name="test_tool",
+            desc="test",
+            execute=execute,
+            parameters=[Parameter(name="command", type="string", required=True)],
+        )
+        monkeypatch.setattr("gptme.tools.get_tool", lambda name: spec)
+        monkeypatch.setattr("gptme.hooks.trigger_hook", lambda hook_type, data: [])
+        recorded: list[dict] = []
+        monkeypatch.setattr(
+            "gptme.telemetry.record_tool_call",
+            lambda tool, **kw: recorded.append({"tool": tool, **kw}),
+        )
+        streamed: list[Message] = []
+        kwargs = {"path": "/tmp/x.md", "content": "hi"}
+        call = ToolUse("test_tool", None, None, kwargs=kwargs, call_id="call_1")
+        [result] = call.execute(on_result_message=streamed.append)
+
+        assert ran == []
+        assert "missing required argument(s) command" in result.content
+        assert "it got content, path" in result.content
+        assert result.call_id == "call_1"
+        assert result.metadata == {"tool": "test_tool", "tool_status": "failed"}
+        assert streamed == [result]
+        # Counted as a failed call, so wrong-argument calls show in failure rates.
+        assert [(r["tool"], r["success"], r["error_type"]) for r in recorded] == [
+            ("test_tool", False, "MissingArgument")
+        ]
+        # A required argument sent as JSON null is missing too (it would reach the
+        # tool as None and crash there).
+        null_kwargs = {"command": None, "x": "y"}  # as parsed from JSON null
+        call = ToolUse("test_tool", None, None, kwargs=null_kwargs, call_id="n")  # type: ignore[arg-type]
+        [null_result] = call.execute()
+        assert ran == []
+        assert "missing required argument(s) command (it got x)" in null_result.content
+        call = ToolUse("test_tool", None, None, kwargs={"command": "ls"}, call_id="c")
+        list(call.execute())
+        assert ran == [{"command": "ls"}]
+        # A schema that allows null (MCP: "type": ["string", "null"]) takes it as a value.
+        spec.parameters[0] = Parameter(
+            name="command",
+            type=["string", "null"],  # type: ignore[arg-type]
+            required=True,
+        )
+        ran.clear()
+        call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="d")  # type: ignore[dict-item]
+        list(call.execute())
+        assert ran == [{"command": None}]
+        # So does an omitted type (anyOf schemas), which Parameter keeps as None.
+        spec.parameters[0] = Parameter(name="command", type=None, required=True)
+        ran.clear()
+        call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="f")  # type: ignore[dict-item]
+        list(call.execute())
+        assert ran == [{"command": None}]
+        # Function-derived parameters (ToolSpec.from_function) carry Python type names.
+        for py_type in ("Union[str, None]", "any"):
+            spec.parameters[0] = Parameter(name="command", type=py_type, required=True)
+            ran.clear()
+            call = ToolUse(
+                "test_tool",
+                None,
+                None,
+                kwargs={"command": None},  # type: ignore[dict-item]
+                call_id="g",
+            )
+            list(call.execute())
+            assert ran == [{"command": None}], py_type
+        # An absent key is still missing.
+        ran.clear()
+        [absent] = ToolUse("test_tool", None, None, kwargs={}, call_id="e").execute()
+        assert ran == []
+        assert "missing required argument(s) command" in absent.content
+
+    def test_shell_call_with_empty_command_is_an_error(self):
+        from gptme.tools.shell import get_shell_command
+
+        with pytest.raises(ValueError, match="`command` is empty"):
+            get_shell_command(None, None, {"command": " "})
+
     @pytest.mark.parametrize("call_id", [None, "call-post-hook"])
     @pytest.mark.parametrize("result_kind", ["empty", "single", "generator"])
     def test_post_hook_error_does_not_mark_successful_tool_failed(

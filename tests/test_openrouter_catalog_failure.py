@@ -1,5 +1,7 @@
 """One failed OpenRouter model listing must not be repeated for every lookup."""
 
+import json
+
 import pytest
 import requests
 
@@ -76,6 +78,39 @@ def test_repeated_failure_keeps_its_http_status(network) -> None:
     assert network.calls == 1
     # Raising writes to the exception, so threads must not share one.
     assert len({id(error) for error in errors}) == 3
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"id": "a/bad", "pricing": None},
+        {"id": "a/bad", "pricing": {"prompt": None}},
+        {"id": "a/bad", "pricing": {"prompt": "free"}},
+        {"id": "a/bad", "architecture": None},
+        # json.loads turns 1e999 into inf, and int(inf) raises OverflowError.
+        {
+            "id": "a/bad",
+            "pricing": {"overrides": [{"min_prompt_tokens": float("inf")}]},
+        },
+        # An integer literal too large for float() raises OverflowError too.
+        {"id": "a/bad", "pricing": {"prompt": 10**400}},
+        None,
+    ],
+)
+def test_one_unreadable_entry_does_not_hide_the_others(
+    network, bad, caplog: pytest.LogCaptureFixture
+) -> None:
+    good = {"pricing": {"prompt": "0.000001"}, "context_length": None}
+    network.down = False
+    network.body = json.dumps(
+        {"data": [{"id": "a/first", **good}, bad, {"id": "a/last", **good}]}
+    ).encode()
+    with caplog.at_level("WARNING", logger=llm_openai.logger.name):
+        models = _list()
+    assert [m.model for m in models] == ["a/first", "a/last"]
+    assert [m.context for m in models] == [128_000, 128_000]
+    # The dropped model must not vanish silently at the default log level.
+    assert "Skipped 1 unreadable" in caplog.text
 
 
 def test_retried_after_a_while(network, monkeypatch: pytest.MonkeyPatch) -> None:

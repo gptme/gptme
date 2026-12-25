@@ -743,3 +743,170 @@ describe('brackets that are not links', () => {
     expect(div.textContent).toBe('see docs now');
   });
 });
+
+describe('characters that are not markdown stay in the text', () => {
+  for (const streaming of [false, true]) {
+    const how = streaming ? 'streaming' : 'in one write';
+
+    it.each([
+      'what is 17*23? and echo $(date) costs $5',
+      'one is $5, two are $10',
+      'export PATH=$HOME/bin:$PATH',
+      '$HOME and nothing else',
+      'the area is $a*b$ and **not** $$c$$',
+      'the area is \\(a*b\\) here',
+      '2*3*4 is 24',
+      'ls *.py and more',
+      'a **b that never ends',
+      'about ~~5 that never ends',
+    ])(`shows %j as typed (${how})`, (markdown) => {
+      const div = parse(markdown, streaming);
+      expect(div.textContent).toBe(markdown.replace('**not**', 'not'));
+    });
+
+    it.each([
+      ['*note: 2*3 = 6*', 'note: 2*3 = 6', 'em'],
+      ['**total 2*3 = 6**', 'total 2*3 = 6', 'strong'],
+      ['**Result: 2*3*4**', 'Result: 2*3*4', 'strong'],
+    ])(`keeps the * of %j inside emphasis (${how})`, (markdown, text, tag) => {
+      const div = parse(markdown, streaming);
+      expect(div.textContent).toBe(text);
+      expect(div.querySelector(tag)).toHaveTextContent(text);
+    });
+
+    it.each([
+      ['**a*b**', '<p><strong>a*b</strong></p>'],
+      ['**a*b** tail', '<p><strong>a*b</strong> tail</p>'],
+      ['**a*b**c*', '<p><strong>a*b</strong>c*</p>'],
+      ['**f(*args)** here', '<p><strong>f(*args)</strong> here</p>'],
+      ['**see *.py files** ok', '<p><strong>see *.py files</strong> ok</p>'],
+      ['***x**y*', '<p><strong><em>x</em></strong><em>y</em></p>'],
+    ])(`a * that the closing bold passes over stays a * (%j, ${how})`, (markdown, html) => {
+      expect(parse(markdown, streaming).innerHTML).toBe(html);
+    });
+
+    it(`keeps a wrapped \\(...\\) equation together (${how})`, () => {
+      const div = parse('\\(a\n*b*\\)', streaming);
+      expect(div.textContent).toBe('\\(a\n*b*\\)');
+      expect(div.querySelector('em')).toBeNull();
+    });
+
+    it(`a wrapped \\(...\\) equation is not block markdown (${how})`, () => {
+      const div = parse('\\(a\n# b\n- c\\)', streaming);
+      expect(div.textContent).toBe('\\(a\n# b\n- c\\)');
+      expect(div.querySelector('h1, ul')).toBeNull();
+    });
+
+    it(`keeps the ) after a closing $ (${how})`, () => {
+      expect(parse('the nodes ($n$) grow and ($x$)', streaming).textContent).toBe(
+        'the nodes ($n$) grow and ($x$)'
+      );
+    });
+
+    it(`an unclosed $ still ends with its line after inline code (${how})`, () => {
+      const div = parse('run $HOME `ls`\n*b* next', streaming);
+      expect(div.querySelector('em')).toHaveTextContent('b');
+    });
+
+    it(`an unclosed * stays in its table cell (${how})`, () => {
+      const div = parse('| ls *.py | x |\n|---|---|\n| a | b |', streaming);
+      expect(div.querySelectorAll('table')).toHaveLength(1);
+      expect([...div.querySelectorAll('th')].map((c) => c.textContent?.trim())).toEqual([
+        'ls *.py',
+        'x',
+      ]);
+    });
+
+    it(`an unclosed $ stays in its table cell (${how})`, () => {
+      const div = parse('| a | b |\n|---|---|\n| $HOME | x |\n', streaming);
+      expect(div.querySelectorAll('table')).toHaveLength(1);
+      expect([...div.querySelectorAll('td')].map((c) => c.textContent?.trim())).toEqual([
+        '$HOME',
+        'x',
+      ]);
+    });
+
+    it(`an unclosed $$ stays in its table cell (${how})`, () => {
+      const div = parse('| pid | x |\n|---|---|\n| $$ | y |\n| c | d |\n\nafter', streaming);
+      expect([...div.querySelectorAll('td')].map((c) => c.textContent?.trim())).toEqual([
+        '$$',
+        'y',
+        'c',
+        'd',
+      ]);
+      expect(div.querySelector('p')).toHaveTextContent('after');
+    });
+
+    it(`an escaped pipe stays inside a $ equation in a table cell (${how})`, () => {
+      const div = parse('| a | b |\n|---|---|\n| $x \\| y$ | z |\n', streaming);
+      expect([...div.querySelectorAll('td')].map((c) => c.textContent?.trim())).toEqual([
+        '$x \\| y$',
+        'z',
+      ]);
+    });
+
+    it(`an unpaired _ after a closing __ stays in the text (${how})`, () => {
+      expect(parse('__a _b__ c', streaming).textContent).toBe('a b_ c');
+    });
+
+    it(`text after " h" inside a $ equation or strikethrough is kept (${how})`, () => {
+      expect(parse('echo $HOME has it ok', streaming).textContent).toBe('echo $HOME has it ok');
+      expect(parse('~~strike has it ok~~', streaming).textContent).toBe('strike has it ok');
+    });
+
+    it(`an unclosed $$ or \\( ends at a blank line (${how})`, () => {
+      for (const open of ['$$', '\\(']) {
+        const div = parse(`echo ${open} is not math\n\n# Next\n\nthen **bold**`, streaming);
+        expect(div.textContent).toBe(`echo ${open} is not math` + 'Next' + 'then bold');
+        expect(div.querySelector('h1')).toHaveTextContent('Next');
+        expect(div.querySelector('strong')).toHaveTextContent('bold');
+      }
+    });
+
+    it(`a * after a space cannot close an emphasis (${how})`, () => {
+      expect(parse('match *.py and *.js files', streaming).textContent).toBe(
+        'match *.py and *.js files'
+      );
+      // Every glob stays literal: no emphasis nests, however many there are.
+      const globs = 'ls ' + Array.from({ length: 40 }, (_, i) => `*.x${i}`).join(' ') + ' end';
+      const div = parse(globs, streaming);
+      expect(div.textContent).toBe(globs);
+      expect(div.querySelector('em')).toBeNull();
+    });
+
+    it(`an unclosed delimiter ends with its paragraph (${how})`, () => {
+      const div = parse('rm *.log and $HOME\n\nthen **bold** and *italic*', streaming);
+      expect([...div.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+        'rm *.log and $HOME',
+        'then bold and italic',
+      ]);
+      expect(div.querySelector('strong')).toHaveTextContent('bold');
+      expect(div.querySelectorAll('em')).toHaveLength(1);
+    });
+
+    it(`still renders closed emphasis (${how})`, () => {
+      const div = parse('***both*** **b *i* b** ~~gone~~ *2 x 3*', streaming);
+      expect(div.textContent).toBe('both b i b gone 2 x 3');
+      expect(div.querySelectorAll('strong')).toHaveLength(2);
+      expect(div.querySelectorAll('em')).toHaveLength(3);
+      expect(div.querySelector('s')).toHaveTextContent('gone');
+    });
+  }
+});
+
+describe('a ** after a space cannot close a bold', () => {
+  for (const streaming of [false, true]) {
+    it(`keeps **kwargs inside a bold (${streaming ? 'streamed' : 'one write'})`, () => {
+      const div = parse('**Usage: f(*args, **kwargs)**', streaming);
+      expect(div.textContent).toBe('Usage: f(*args, **kwargs)');
+      expect(div.querySelector('strong')).toHaveTextContent('Usage: f(*args, **kwargs)');
+    });
+  }
+});
+
+describe('unwrapped emphasis resets parser depth markers', () => {
+  it('a mid-bold italic unwrapped at a link end does not leak into the next link', () => {
+    const html = parse('[**a *b] and [***x**y*](u)').innerHTML;
+    expect(html).toContain('<strong><em>x</em></strong><em>y</em>');
+  });
+});
