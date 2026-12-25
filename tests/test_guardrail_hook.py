@@ -1191,6 +1191,7 @@ class TestFileToolSecretPaths:
         name = ".credentials.json" if var == "CLAUDE_CONFIG_DIR" else "auth.json"
         real = tmp_path / "real"
         real.mkdir()
+        real = real.resolve()  # the realpath spelling must equal what is asserted
         (real / name).write_text("{}")
         if spelling == "dotdot":
             (tmp_path / "x").mkdir()
