@@ -1974,6 +1974,28 @@ class TestOpenPageSessionReuse:
         page.wait_for_load_state.assert_not_called()
         managed.close.assert_called_once_with()
 
+    def test_read_url_rejects_a_blocked_redirect_before_the_network_idle_wait(self):
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.url = "http://internal.example/admin"
+        managed = MagicMock(page=page)
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_create_page", return_value=managed),
+            patch.object(bp, "get_context_options", return_value={}),
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._load_page(MagicMock(), "https://allowed.example/")
+
+        page.wait_for_load_state.assert_not_called()
+        managed.close.assert_called_once_with()
+
     def test_load_timeout_before_commit_drops_tab_and_keeps_session(self):
         """A stalled commit must not leave an ambiguous tab live for later actions.
 

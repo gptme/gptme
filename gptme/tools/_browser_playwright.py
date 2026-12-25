@@ -695,6 +695,12 @@ def _wait_for_network_idle(
     if timeout <= 0:  # Playwright reads 0 as "no timeout"
         return
     try:
+        _validate_page_url(page.url)
+    except ValueError:
+        # A redirect landed outside the allowlist: don't let that page's scripts
+        # run on. The caller's own check rejects it.
+        return
+    try:
         page.wait_for_load_state("networkidle", timeout=timeout)
     except PlaywrightTimeoutError:
         pass
@@ -709,11 +715,8 @@ def _get_aria_snapshot(browser: Browser, url: str) -> str:
     page = managed.page
     try:
         page.goto(url)  # waits for the "load" state
-        # A redirect can land outside the allowlist; reject the landing page
-        # before letting its scripts run on, and again after (a script may
-        # navigate while the network settles).
-        _validate_page_url(page.url)
         _wait_for_network_idle(page)
+        # A redirect can land outside the allowlist; reject the final URL.
         _validate_page_url(page.url)
         snapshot = page.locator("body").aria_snapshot()
         if not snapshot:
@@ -850,10 +853,8 @@ def _goto_and_snapshot(url: str) -> str:
         # disables Playwright's deadline, so keep the remaining wait positive.
         remaining_ms = max(1, (deadline - _monotonic()) * 1000)
         page.wait_for_load_state("load", timeout=remaining_ms)
-        # A redirect may land outside the allowlist; reject the landing page
-        # before letting its scripts run on, and again after the network settles.
-        _validate_page_url(page.url)
         _wait_for_network_idle(page, budget_ms=(deadline - _monotonic()) * 1000)
+        # A redirect may land outside the allowlist; reject the final URL.
         _validate_page_url(page.url)
     except PlaywrightTimeoutError as e:
         # A slow resource can hold the load event past the budget after the
