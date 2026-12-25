@@ -212,8 +212,13 @@ if [ -z "$USER_GPTME" ]; then
 # Compare resolved files: a symlink to $BIN_DIR/gptme elsewhere on PATH is fine.
 elif [ "$(resolve "$USER_GPTME")" != "$(resolve "$BIN_DIR/gptme")" ]; then
   # Not `uv tool update-shell`: it does nothing when $BIN_DIR is on PATH, only later.
+  # The profile line works whether or not $BIN_DIR is on PATH; uninstalling the
+  # other copy only helps when it is.
   warn "Typing gptme runs another copy: $USER_GPTME, not $BIN_DIR/gptme."
-  warn "Uninstall that copy, or add this line to the end of your shell profile:"
+  case ":$USER_PATH:" in
+    *":$BIN_DIR:"*) warn "Uninstall that copy, or add this line to the end of your shell profile:" ;;
+    *) warn "Add this line to the end of your shell profile:" ;;
+  esac
   warn "  export PATH=\"$BIN_DIR:\$PATH\""
 fi
 

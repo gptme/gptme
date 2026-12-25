@@ -171,6 +171,8 @@ def test_warns_when_an_older_gptme_comes_first_on_path(machine, install_dir_is):
         )
         assert "shell profile" in result.stderr
         assert f'export PATH="{install_dir}:$PATH"' in result.stderr
+        # Uninstalling the other copy would leave no gptme on PATH at all.
+        assert ("Uninstall that copy" in result.stderr) == (install_dir_is == "later")
     else:
         assert "another copy" not in result.stderr
 
