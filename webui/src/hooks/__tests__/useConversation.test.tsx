@@ -1728,6 +1728,8 @@ describe('useConversation', () => {
       await result.current.sendMessage({ message: 'Rejected' });
     });
     const failed = conversations$.get('chat-placeholder')!.data.log.get().at(-1)!;
+    // The time names a message. Nobody sends two within a millisecond, but a test can.
+    await waitFor(() => expect(new Date().toISOString()).not.toBe(failed.timestamp));
     let release: () => void = () => {};
     sendMessageApi.mockReturnValueOnce(new Promise<void>((resolve) => (release = resolve)));
     await act(async () => {
