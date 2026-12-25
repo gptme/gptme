@@ -1159,7 +1159,12 @@ export default function ExtensionChat() {
                     : 'bg-muted text-foreground'
               }`}
             >
-              {msg.role === 'user' ? msg.content : <ExtensionMarkdown text={msg.content} />}
+              {msg.role === 'assistant' ? (
+                <ExtensionMarkdown text={msg.content} />
+              ) : (
+                // The panel's own notices and tool output are literal text.
+                <span className="whitespace-pre-wrap break-words">{msg.content}</span>
+              )}
             </div>
           </div>
         ))}

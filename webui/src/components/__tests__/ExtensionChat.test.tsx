@@ -1172,6 +1172,19 @@ describe('Markdown', () => {
     await send('**mine** stays as typed');
   });
 
+  it('shows notices and tool output as written, not as Markdown', async () => {
+    await worker({
+      type: 'TOOL_PENDING',
+      tool: { toolId: 't1', title: 'save __init__.py', body: 'x' },
+    });
+    await worker({ type: 'STEP_COMPLETE' });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Run' })));
+    await worker({ type: 'TOOL_OUTPUT', output: '# not a heading\n*literal*' });
+    expect(screen.getByText('Approved: save __init__.py')).toBeInTheDocument();
+    expect(screen.getByText(/# not a heading/)).toBeInTheDocument();
+    expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+  });
+
   it('renders an answer while it streams and when it is done', async () => {
     expect(screen.getByText('**mine** stays as typed')).toBeInTheDocument();
     await worker({ type: 'TOKEN', token: 'It is **bo' });
