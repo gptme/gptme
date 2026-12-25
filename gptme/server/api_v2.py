@@ -481,31 +481,42 @@ def _validate_conversation_model(model: str) -> None:
             )
 
 
+def _effective_model(
+    chat_config: ChatConfig, *, fresh_workspace: bool = False
+) -> str | None:
+    """The model that will answer: the conversation's own, the server default, or
+    the workspace's MODEL. A step resolves it in the same order.
+
+    The web UI leaves chat.model out until the user picks one, so code that needs
+    to know the model must not read chat.model alone.
+
+    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
+    project config applies whatever ``chat_config.workspace`` currently points at.
+    """
+    model = chat_config.model
+    if not model:
+        default = get_default_model()
+        model = default.full if default else None
+        if not model:
+            model = (
+                Config(user=load_user_config(), project=None)
+                if fresh_workspace
+                else Config.from_workspace(workspace=chat_config.workspace)
+            ).get_env("MODEL")
+    return model.strip() if isinstance(model, str) else None
+
+
 def _effective_model_for_effort_validation(
     chat_config: ChatConfig, *, fresh_workspace: bool = False
 ) -> str | None:
     """Resolve the model effort validation should use.
 
-    Conversations may omit chat.model and inherit the server default or workspace
-    MODEL. PUT and PATCH must use that same order so an unsupported effort is
+    PUT and PATCH must use the model that will answer, so an unsupported effort is
     rejected before it is saved. An inherited effort needs no capability check.
-
-    ``fresh_workspace``: the conversation gets a new, empty workspace, so no
-    project config applies whatever ``chat_config.workspace`` currently points at.
     """
     if not chat_config.reasoning_effort:
         return None
-    effective_model = chat_config.model
-    if not effective_model:
-        default = get_default_model()
-        effective_model = default.full if default else None
-        if not effective_model:
-            effective_model = (
-                Config(user=load_user_config(), project=None)
-                if fresh_workspace
-                else Config.from_workspace(workspace=chat_config.workspace)
-            ).get_env("MODEL")
-    return effective_model.strip() if isinstance(effective_model, str) else None
+    return _effective_model(chat_config, fresh_workspace=fresh_workspace)
 
 
 def _append_conversation_system_prompt(
@@ -571,12 +582,7 @@ def _resolve_prompt_tool_format(chat_config: ChatConfig) -> ToolFormat:
     if chat_config.tool_format:
         return chat_config.tool_format
 
-    model = chat_config.model
-    if not model:
-        default_model = get_default_model()
-        if default_model:
-            model = default_model.full
-    if model:
+    if model := _effective_model(chat_config):
         try:
             model_default = get_model(model).default_tool_format
             if model_default:
@@ -3130,7 +3136,7 @@ def _create_conversation(
                 tools=list(get_toolchain(chat_config.tools, strict=False)),
                 interactive=chat_config.interactive,
                 tool_format=_prompt_tool_format,
-                model=chat_config.model,
+                model=_effective_model(chat_config),
                 prompt=prompt,
                 workspace=chat_config.workspace,
                 agent_path=chat_config.agent,
@@ -4874,7 +4880,7 @@ def api_conversation_config_patch(conversation_id: str):
                     tools=tools,
                     tool_format=_resolve_prompt_tool_format(chat_config),
                     interactive=chat_config.interactive,
-                    model=chat_config.model,
+                    model=_effective_model(chat_config),
                     workspace=chat_config.workspace,
                     agent_path=chat_config.agent,
                     previous_messages=manager.log.messages,
