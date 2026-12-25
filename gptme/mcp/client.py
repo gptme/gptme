@@ -59,7 +59,8 @@ logger = logging.getLogger(__name__)
 
 # Bound close() waits for the in-flight operation and for transport teardown.
 MCP_CLOSE_TIMEOUT_S = 5.0
-# How long close() waits for leftover cleanup tasks, and again once cancelled.
+# How long close() waits for leftover cleanup tasks, and again once cancelled;
+# twice this for all of them together.
 _SETTLE_TIMEOUT_S = 0.5
 # The session DELETE is a courtesy to the server; never let it hold up a close.
 MCP_SESSION_DELETE_TIMEOUT_S = 2.0
@@ -1367,19 +1368,29 @@ class MCPClient:
 
         The SDK's HTTP streams can leave a generator's cleanup behind. Closing
         the loop on it prints "Task was destroyed but it is pending!".
+
+        Finishing one generator can drop the one it was reading from, whose
+        cleanup then gets a task of its own, so look again until none is left.
         """
-        await asyncio.sleep(0)  # cleanup of a just dropped generator gets its task
-        tasks = asyncio.all_tasks() - {asyncio.current_task()}
-        if not tasks:
-            return
-        _, pending = await asyncio.wait(tasks, timeout=_SETTLE_TIMEOUT_S)
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.wait(pending, timeout=_SETTLE_TIMEOUT_S)
-        for task in tasks:
-            if task.done() and not task.cancelled() and task.exception():
-                logger.debug("MCP cleanup task failed: %s", type(task.exception()))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 2 * _SETTLE_TIMEOUT_S
+
+        def time_left() -> float:
+            return max(0.0, min(_SETTLE_TIMEOUT_S, deadline - loop.time()))
+
+        while time_left():
+            await asyncio.sleep(0)  # cleanup of a just dropped generator gets its task
+            tasks = asyncio.all_tasks() - {asyncio.current_task()}
+            if not tasks:
+                return
+            _, pending = await asyncio.wait(tasks, timeout=time_left())
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.wait(pending, timeout=time_left())
+            for task in tasks:
+                if task.done() and not task.cancelled() and task.exception():
+                    logger.debug("MCP cleanup task failed: %s", type(task.exception()))
 
     async def _unless_transport_closed(self, coro: Coroutine[Any, Any, Any]) -> Any:
         """Await ``coro``, failing fast if the stdio server's stdout closes.
