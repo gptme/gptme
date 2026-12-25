@@ -113,6 +113,28 @@ def test_glob_reaches_credential_file(tree: Path) -> None:
     assert _denied("cat ./.[e]nv", tree)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "~/bin/cat .e*",
+        "~/.local/bin/rg --hidden SECRET .",
+        "$HOME/bin/grep -rn SECOND_SECRET .",
+        "~/bin/grep -R SECOND_SECRET",
+    ],
+)
+def test_reader_behind_a_tilde_or_variable_path_gets_reach_analysis(
+    command: str, tree: Path
+) -> None:
+    # A dynamic head still names its program by basename; without a textual
+    # credential mention these used to skip the glob and walk checks.
+    assert _denied(command, tree)
+
+
+def test_dynamic_reader_head_without_reach_is_allowed(tree: Path) -> None:
+    assert not _denied("~/bin/cat clean/a.txt", tree)
+    assert not _denied("$HOME/bin/grep -rn x clean", tree)
+
+
 def test_rg_reaches_hidden_credential_files_only_when_hidden(tree: Path) -> None:
     assert _denied("rg --hidden SECOND .", tree)
     assert _denied("rg -uu SECOND .", tree)
