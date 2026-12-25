@@ -178,7 +178,9 @@ def test_recording_helper_uses_session_workspace(
         return proc
 
     monkeypatch.setattr(computer_tool.shutil, "which", lambda _: "/usr/bin/ffmpeg")
-    monkeypatch.setattr(computer_tool, "_get_display_resolution", lambda: (1024, 768))
+    monkeypatch.setattr(
+        computer_tool, "_get_display_resolution", lambda *_: (1024, 768)
+    )
     monkeypatch.setattr(computer_tool, "_sleep", lambda _: None)
     monkeypatch.setattr(computer_tool.subprocess, "Popen", record)
     backend.register_bridge_function(computer_tool.record_screen)
