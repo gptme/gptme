@@ -13,6 +13,7 @@ from gptme.mcp.registry import MCPRegistry, MCPServerInfo
 from gptme.message import Message
 from gptme.tools.mcp_adapter import (
     _build_tool_specs_for_server,
+    _config_server_tool_names,
     _dynamic_server_tool_names,
     _dynamic_servers,
     _mcp_clients,
@@ -151,11 +152,13 @@ def clear_mcp_state():
     _dynamic_servers.clear()
     _dynamic_server_tool_names.clear()
     _mcp_clients.clear()
+    _config_server_tool_names.clear()
     clear_tools()
     yield
     _dynamic_servers.clear()
     _dynamic_server_tool_names.clear()
     _mcp_clients.clear()
+    _config_server_tool_names.clear()
     clear_tools()
 
 
@@ -298,6 +301,35 @@ def test_create_mcp_tools_strict_closes_earlier_clients():
     ok_client.close.assert_called_once_with()
     bad_client.close.assert_called_once_with()
     assert registry == {}
+
+
+def test_create_mcp_tools_strict_clears_config_tool_names(mock_mcp_client):
+    """A later strict failure must drop names recorded for earlier config servers."""
+    config = Config()
+    servers = [
+        MCPServerConfig(name="ok", enabled=True, command="ok-cmd"),
+        MCPServerConfig(name="bad", enabled=True, command="bad-cmd"),
+    ]
+    config.user.mcp = MCPConfig(enabled=True, servers=servers)
+
+    bad_client = MagicMock()
+    bad_client.connect.side_effect = Exception("boom")
+
+    with (
+        patch(
+            "gptme.mcp.client.MCPClient",
+            side_effect=[mock_mcp_client, bad_client],
+        ),
+        pytest.raises(RuntimeError, match="Failed to connect to MCP server 'bad'"),
+    ):
+        create_mcp_tools(config, strict=True)
+
+    mock_mcp_client.close.assert_called_once_with()
+    bad_client.close.assert_called_once_with()
+    assert "ok" not in _mcp_clients
+    assert "bad" not in _mcp_clients
+    assert "ok" not in _config_server_tool_names
+    assert "bad" not in _config_server_tool_names
 
 
 @pytest.mark.parametrize("strict", [False, True])
@@ -703,7 +735,15 @@ def test_load_mcp_server_from_registry(query: str) -> None:
     cfg = Config()
     cfg.user.mcp = MCPConfig(enabled=False, servers=[])
     entry = MCPServerInfo(
-        name=canonical, description="Registry server", command="fixture", args=["tiny"]
+        name=canonical,
+        description="Registry server",
+        command="npx",
+        args=["tiny@1.2.3"],
+        raw={
+            "packages": [
+                {"registryType": "npm", "identifier": "tiny", "version": "1.2.3"}
+            ]
+        },
     )
     tools = ListToolsResult(tools=[Tool(name="ping", inputSchema={"type": "object"})])
     tool_name = f"{canonical}.ping"
@@ -728,7 +768,7 @@ def test_load_mcp_server_from_registry(query: str) -> None:
             search.assert_called_once_with(query, limit=50)
             setup_stdio.assert_awaited_once()
             params = setup_stdio.await_args_list[0].args[0]
-            assert (params.command, params.args) == ("fixture", ["tiny"])
+            assert (params.command, params.args) == ("npx", ["tiny@1.2.3"])
             assert [server.name for server in cfg.mcp.servers] == [canonical]
             assert list(_dynamic_servers) == [canonical]
             assert _dynamic_server_tool_names == {canonical: [tool_name]}
@@ -759,7 +799,15 @@ def test_failed_registry_alias_load_removes_canonical_entry(
     cfg.user.mcp = MCPConfig(enabled=enabled, servers=[existing])
     registry = MagicMock()
     registry.get_server_details.return_value = MCPServerInfo(
-        name="canonical", description="Registry server", command="fixture"
+        name="canonical",
+        description="Registry server",
+        command="npx",
+        args=["tiny@1.2.3"],
+        raw={
+            "packages": [
+                {"registryType": "npm", "identifier": "tiny", "version": "1.2.3"}
+            ]
+        },
     )
     mock_mcp_client.connect.side_effect = RuntimeError("connection failed")
     with (
@@ -796,7 +844,15 @@ def test_failed_registry_alias_load_does_not_corrupt_user_server_fields(
     cfg.user.mcp = MCPConfig(enabled=True, servers=[user_server])
     registry = MagicMock()
     registry.get_server_details.return_value = MCPServerInfo(
-        name="my-server", description="Registry version", command="registry-cmd"
+        name="my-server",
+        description="Registry version",
+        command="npx",
+        args=["tiny@1.2.3"],
+        raw={
+            "packages": [
+                {"registryType": "npm", "identifier": "tiny", "version": "1.2.3"}
+            ]
+        },
     )
     mock_mcp_client.connect.side_effect = RuntimeError("connection failed")
     with (
@@ -1270,27 +1326,143 @@ def test_session_client_retry_stays_in_session_registry(mock_config):
     assert "test-server" not in _mcp_clients
 
 
+@pytest.mark.parametrize("registry", ["default", "session", "dynamic"])
+def test_mcp_tool_reconnect_preserves_client_state(
+    mock_config: Config, monkeypatch: pytest.MonkeyPatch, registry: str
+) -> None:
+    """A recovered tool connection honors settings at the first server exchange."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.types import (
+        CallToolResult,
+        ElicitRequestFormParams,
+        ElicitRequestParams,
+        ElicitResult,
+        ErrorData,
+        FileUrl,
+        Root,
+        TextContent,
+    )
+
+    from gptme.mcp.client import MCPClient
+    from gptme.tools import set_tools
+    from gptme.tools.base import ToolUse
+
+    root = Root(uri=FileUrl("file:///workspace"), name="Workspace")
+    response = ElicitResult(action="accept", content={"answer": "yes"})
+    params = ElicitRequestFormParams(
+        message="Continue?", requestedSchema={"type": "object"}
+    )
+
+    async def elicit(request: ElicitRequestParams) -> ElicitResult:
+        assert request == params
+        return response
+
+    listing = ListToolsResult(
+        tools=[Tool(name="test_tool", inputSchema={"type": "object"})]
+    )
+    first_session = MagicMock(spec=ClientSession)
+    next_session = MagicMock(spec=ClientSession)
+    next_session.call_tool.return_value = CallToolResult(
+        content=[TextContent(type="text", text="recovered")]
+    )
+    handshake_state: list[tuple[list[Root], bool, ElicitResult | ErrorData | None]] = []
+    session_scoped = registry == "session"
+    clients: dict[str, MCPClient] = {} if session_scoped else _mcp_clients
+
+    async def connect_stdio(
+        client: MCPClient, _params: StdioServerParameters, *, errlog=None
+    ) -> tuple[ListToolsResult, ClientSession]:
+        reconnecting = bool(handshake_state)
+        roots = await client._list_roots_callback(MagicMock())
+        elicited = (
+            await client._elicitation_callback_wrapper(MagicMock(), params)
+            if reconnecting
+            else None
+        )
+        handshake_state.append(
+            (roots.roots, client.has_elicitation_callback(), elicited)
+        )
+        session = next_session if reconnecting else first_session
+        client.session = session
+        client.tools = listing
+        return listing, session
+
+    monkeypatch.setattr(MCPClient, "_setup_stdio_connection", connect_stdio)
+    set_tools(
+        create_mcp_tools(mock_config, clients=clients if session_scoped else None)
+    )
+    if registry == "dynamic":
+        _dynamic_servers["test-server"] = _mcp_clients.pop("test-server")
+        clients = _dynamic_servers
+        set_tools(create_mcp_tools(mock_config))
+    original = clients["test-server"]
+    try:
+        original.set_roots([root])
+        original.set_elicitation_callback(elicit)
+        # The server exited before sending the tool request became possible.
+        original._read_stream = MagicMock()
+        original._read_stream.statistics.return_value = SimpleNamespace(
+            open_send_streams=0
+        )
+        (call,) = ToolUse.iter_from_content(
+            '@test-server.test_tool(call-1): {"param1": "value"}',
+            tool_format_override="tool",
+        )
+        assert [msg.content for msg in call.execute()] == ["recovered"]
+        first_session.call_tool.assert_not_awaited()
+        next_session.call_tool.assert_awaited_once_with(
+            "test_tool", {"param1": "value"}
+        )
+        assert handshake_state == [([], False, None), ([root], True, response)]
+
+        replacement = clients["test-server"]
+        assert replacement is not original
+        if registry != "default":
+            assert "test-server" not in _mcp_clients
+        replacement.add_root("file:///another-workspace")
+        assert original.get_roots() == [root]
+    finally:
+        current = clients.get("test-server")
+        if current is not None and current is not original:
+            current.close()
+        original.close()
+
+
 def test_restart_mcp_client_failed_reconnect_clears_stale_registry_entry(
     mock_config,
 ):
-    """A failed reconnect must not leave the closed old client registered."""
+    """A failed reconnect must unload the config server, not strand its tools."""
     from gptme.mcp.client import MCPClient
+    from gptme.message import Message
+    from gptme.tools import has_tool, load_dynamic_tool_specs
+    from gptme.tools.base import ToolSpec
 
     old_client = MagicMock(spec=MCPClient)
     _mcp_clients["test-server"] = old_client
+    spec = ToolSpec(
+        name="test-server.tool",
+        desc="",
+        execute=lambda *_: Message("system", "ok"),
+    )
+    load_dynamic_tool_specs([spec])
+    _config_server_tool_names["test-server"] = [spec.name]
 
     replacement = MagicMock(spec=MCPClient)
     replacement.connect.side_effect = RuntimeError("server unreachable")
 
     with (
         patch("gptme.mcp.client.MCPClient", return_value=replacement),
+        patch("gptme.tools.mcp_adapter.get_config", return_value=mock_config),
         pytest.raises(RuntimeError, match="server unreachable"),
     ):
         _restart_mcp_client("test-server", mock_config)
 
-    # Old client was closed and must not linger as an "already loaded" entry
-    old_client.close.assert_called_once_with()
+    old_client.close.assert_called()
     assert "test-server" not in _mcp_clients
+    assert "test-server" not in _config_server_tool_names
+    assert not has_tool(spec.name)
+    assert "is not loaded" in unload_mcp_server("test-server")
+    assert not mock_config.mcp.servers[0].enabled
 
 
 def test_restart_mcp_client_survives_cleanup_failure_and_reconnects(mock_config):
@@ -1538,7 +1710,6 @@ def test_load_startup_server_does_not_replace_connection(mock_config, mock_mcp_c
             result = load_mcp_server("test-server", {"command": "other-server"})
             assert "already loaded" in result
             client_factory.assert_not_called()
-            assert "not loaded" in unload_mcp_server("test-server")
         assert mock_config.mcp.servers[0].command == original_command
         assert tools_mod.get_tool(specs[0].name) is not None
         assert tools_mod._get_available_tools_cache() == specs
@@ -1681,7 +1852,7 @@ def test_copy_context_unload_does_not_clean_parent_tool_list(
 
 
 def test_bound_mcp_result_passes_short_results_through(monkeypatch):
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     assert _bound_mcp_result("x" * 100, "srv", "tool") == "x" * 100
@@ -1690,7 +1861,7 @@ def test_bound_mcp_result_passes_short_results_through(monkeypatch):
 def test_bound_mcp_result_keeps_head_and_tail_and_saves_full_text(
     monkeypatch, tmp_path
 ):
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     manager = SimpleNamespace(logdir=tmp_path)
@@ -1707,7 +1878,7 @@ def test_bound_mcp_result_keeps_head_and_tail_and_saves_full_text(
 
 
 def test_bound_mcp_result_still_bounds_without_a_conversation_dir(monkeypatch):
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV, _bound_mcp_result
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     with patch("gptme.logmanager.LogManager.get_current_log", return_value=None):
@@ -1717,7 +1888,7 @@ def test_bound_mcp_result_still_bounds_without_a_conversation_dir(monkeypatch):
 
 
 def test_bound_mcp_result_invalid_env_falls_back_to_default(monkeypatch):
-    from gptme.tools.mcp_adapter import (
+    from gptme.tools._mcp_results import (
         _DEFAULT_MCP_MAX_OUTPUT_CHARS,
         MCP_MAX_OUTPUT_CHARS_ENV,
         _mcp_max_output_chars,
@@ -1732,7 +1903,7 @@ def test_mcp_execute_bounds_an_oversized_tool_result(
     mock_config, mock_mcp_client, monkeypatch
 ):
     """The dispatch path must bound the result, not just the helper."""
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV
 
     monkeypatch.setenv(MCP_MAX_OUTPUT_CHARS_ENV, "100")
     mock_mcp_client.call_tool.return_value = "A" + "x" * 5000 + "Z"
@@ -1758,7 +1929,7 @@ def test_mcp_execute_bounds_the_combined_multi_block_result(
     import mcp.types as types
 
     from gptme.mcp.client import MCPClient
-    from gptme.tools.mcp_adapter import MCP_MAX_OUTPUT_CHARS_ENV
+    from gptme.tools._mcp_results import MCP_MAX_OUTPUT_CHARS_ENV
 
     async def fake_call_tool(*args, **kwargs):
         return types.CallToolResult(

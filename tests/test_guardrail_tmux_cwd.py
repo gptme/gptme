@@ -174,6 +174,7 @@ def test_unavailable_process_cwd_does_not_hide_literal_secret(pane_tree, monkeyp
     assert blocked(ToolUse("tmux", [], "new-session cat ~/.ssh/id_rsa"))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("use_workspace", [True, False])
 @pytest.mark.parametrize(
     "session_name", ["session with spaces", "session;", "session##", "session#{pid}"]

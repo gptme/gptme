@@ -23,9 +23,13 @@ filling, and scrolling.
 
 .. code-block:: bash
 
-    pipx install 'gptme[browser]'
-    PW_VERSION=$(pipx runpip gptme show playwright | grep Version | cut -d' ' -f2)
-    pipx run playwright==$PW_VERSION install chromium-headless-shell
+    pipx install "gptme[browser]"
+    # or
+    uv tool install "gptme[browser]"
+
+Then download the browser (about 110 MB). It has to match the Playwright version in
+gptme's own environment: ``gptme-doctor`` prints the command, and so does gptme when it
+first needs the browser.
 
 Lynx
 ~~~~
@@ -69,8 +73,7 @@ Useful for pages that detect and block headless Chromium.
 
 .. code-block:: bash
 
-    PW_VERSION=$(pipx runpip gptme show playwright | grep Version | cut -d' ' -f2)
-    pipx run playwright==$PW_VERSION install firefox
+    # the command from gptme-doctor, with firefox instead of chromium-headless-shell
     export GPTME_BROWSER_ENGINE=firefox
     gptme "read https://example.com"
 
@@ -87,7 +90,7 @@ is a drop-in replacement that passes most fingerprint checks.
 .. code-block:: bash
 
     export GPTME_BROWSER_ENGINE=/usr/local/bin/camoufox-runner
-    gptme "read https://bot-detection-test.vercel.app"
+    gptme "read https://bot.sannysoft.com"
 
 **By executable name on $PATH:**
 
@@ -147,8 +150,7 @@ CDP mode (``GPTME_BROWSER_CDP_URL``)
 ------------------------------------
 
 Connect to an already-running Chromium-based browser over the Chrome DevTools
-Protocol instead of launching a new one.  Useful when you want to reuse an
-existing authenticated browser session.
+Protocol instead of launching a new one.  Useful when you want gptme to reuse an existing browser process.
 
 .. code-block:: bash
 
@@ -163,6 +165,17 @@ existing authenticated browser session.
 
    CDP only works with Chromium-based browsers.  ``GPTME_BROWSER_ENGINE``
    is ignored in CDP mode.
+
+CDP connections use an isolated context by default, including over LAN or
+container networks. For a trusted, dedicated hosted session that only
+supports its default context, explicitly set
+``GPTME_BROWSER_CDP_USE_DEFAULT_CONTEXT=1`` alongside the endpoint in the
+process environment. Only the first conversation
+may borrow that context. Navigation errors discard the affected tab; the same
+conversation can open another. Explicitly closing the session retires the
+lease because the provider can retain browser state. Start a fresh dedicated
+provider session and gptme process to browse again after an explicit close.
+Saving or restoring browser state is unsupported in this mode.
 
 Session persistence (``GPTME_BROWSER_STORAGE_STATE``)
 -----------------------------------------------------
@@ -214,7 +227,7 @@ launcher. To improve success on sites that detect headless Chromium, try Firefox
 
 .. code-block:: bash
 
-    pipx run playwright==$PW_VERSION install firefox
+    # the command from gptme-doctor, with firefox instead of chromium-headless-shell
     export GPTME_BROWSER_ENGINE=firefox
 
 You can also connect to an existing Chromium-compatible browser over Chrome

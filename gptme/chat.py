@@ -41,16 +41,17 @@ from .message import (
     is_output_quiet,
     len_tokens,
     set_output_format,
+    turn_messages,
 )
-from .prompt_queue import drain_prompt_queue, requeue_prompts
+from .prompt_queue import drain_prompt_queue, park_prompts
 from .telemetry import set_conversation_context, trace_function
 from .tools import (
     ToolFormat,
     ToolSpec,
     ToolUse,
     execute_msg,
+    get_native_tools,
     get_tool_format,
-    get_tools,
     has_tool,
 )
 from .tools._url_safety import set_session_allow_hosts
@@ -58,6 +59,7 @@ from .tools.base import unanswered_call_ids
 from .tools.complete import SessionCompleteException
 from .util import console, path_with_tilde
 from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
+from .util.content import is_message_command
 from .util.context import include_paths
 from .util.context_measurement import anchor_context_usage, input_log_digest
 from .util.cost import log_costs
@@ -332,6 +334,7 @@ def chat(
     output_schema: type | None = None,
     output_format: str = "text",
     resume_msgs: list[Message] | None = None,
+    stop_on_answer: bool = False,
 ) -> None:
     """
     Run the chat loop.
@@ -477,6 +480,7 @@ def chat(
             no_confirm=no_confirm,
             logdir=logdir,
             output_schema=output_schema,
+            stop_on_answer=stop_on_answer,
         )
         # Includes session-end hook messages. A successful return is the
         # acknowledgement; previously streamed tokens are only provisional.
@@ -523,6 +527,7 @@ def _run_chat_loop(
     no_confirm=False,
     logdir=None,
     output_schema=None,
+    stop_on_answer: bool = False,
 ):
     """Main chat loop - extracted to allow clean exception handling."""
     headless_token = _headless_run.set(not interactive)
@@ -537,6 +542,7 @@ def _run_chat_loop(
             no_confirm=no_confirm,
             logdir=logdir,
             output_schema=output_schema,
+            stop_on_answer=stop_on_answer,
         )
     finally:
         _headless_run.reset(headless_token)
@@ -552,8 +558,8 @@ def _run_chat_loop_inner(
     no_confirm=False,
     logdir=None,
     output_schema=None,
+    stop_on_answer: bool = False,
 ):
-
     # After an exhausted interactive provider failure, skip drain/consume until
     # the user submits a normal (non-command) message. Slash commands must not
     # immediately retry parked work under a fresh budget.
@@ -597,6 +603,18 @@ def _run_chat_loop_inner(
                 ):
                     # A stopped response is not permission to keep waiting.
                     drain_window.closed = True
+                    if _ended_on_user_interrupt(manager.log):
+                        # Ctrl-C stops the whole chain, as in the
+                        # KeyboardInterrupt handler below: queued prompts are
+                        # delivered, not dropped, and nothing generates until
+                        # the user's next message.
+                        _flush_queued_prompts(manager, prompt_queue)
+                        if not interactive:
+                            # No user will speak again: stop before the exit
+                            # drain re-consumes a late prompt.
+                            break
+                        hold_queued_prompts = True
+                        parked_waiting = True
             else:
                 # Get user input or exit if non-interactive
                 if not interactive:
@@ -677,7 +695,9 @@ def _run_chat_loop_inner(
                         parked_waiting = False
                     elif user_input is None:
                         # Either user wants to exit OR we should generate response directly
-                        if not consume_queue or _should_prompt_for_input(manager.log):
+                        if not consume_queue or _should_prompt_for_input(
+                            manager.log, manager
+                        ):
                             # User wants to exit
                             break
                         # Don't prompt for input, generate response directly (crash recovery, etc.)
@@ -762,6 +782,7 @@ def _run_chat_loop_inner(
                 interactive=interactive,
                 prompt_queue=prompt_queue,
                 no_confirm=no_confirm,
+                stop_on_answer=stop_on_answer,
                 subagent_drain=not interactive and drain_window.deadline is not None,
                 subagent_notifications=(
                     child_ready_for_drain
@@ -815,13 +836,18 @@ def _run_chat_loop_inner(
             if not is_output_json() and not is_output_quiet():
                 console.log("Interrupted.")
             manager.append(Message("system", INTERRUPT_CONTENT))
-            # Clear any remaining prompts to avoid confusion
-            prompt_queue.clear()
+            # Deliver queued prompts instead of dropping them; hold until the
+            # user's next message.
+            _flush_queued_prompts(manager, prompt_queue)
             _idle_autowake_blocked.set(True)
             # Signals end the closing window; teardown stays bounded.
             drain_window.closed = True
-            if parked_waiting:
-                hold_queued_prompts = True
+            if not interactive:
+                # A headless run has no next user message: stop now, or the
+                # exit drain generates again for a late prompt.
+                break
+            hold_queued_prompts = True
+            parked_waiting = True
             continue
         except Exception as e:
             # A failed LLM reply (provider outage or detected degeneration) must
@@ -841,8 +867,6 @@ def _run_chat_loop_inner(
             except OSError:
                 logger.exception("Failed to park queued prompts after provider failure")
                 parked = 0
-            if parked:
-                prompt_queue.clear()
             if not interactive:
                 raise
             logger.error("%s %s", LLM_REQUEST_FAILED_PREFIX, e)
@@ -890,7 +914,8 @@ def _park_remaining_prompts(
             len(remaining),
         )
         return 0
-    parked = requeue_prompts(target, remaining)
+    parked = park_prompts(target, remaining)
+    prompt_queue.clear()
     if parked:
         logger.info(
             "Parked %d queued prompt(s) after LLM request failure in %s",
@@ -910,6 +935,45 @@ def _trigger_turn_pre(manager: LogManager) -> None:
         turn_pre_msgs = trigger_hook(HookType.TURN_PRE, manager=manager)
     for hook_msg in turn_pre_msgs or []:
         manager.append(hook_msg)
+
+
+def _flush_queued_prompts(manager: LogManager, prompt_queue: list[Message]) -> int:
+    """Ctrl-C: deliver queued and durable prompts into the log without generating.
+
+    Durable prompts are where steering and messages from other sessions land, so
+    an interrupt must not drop them (#6370). They become ordinary user messages
+    that the next turn sees; the caller holds generation until the user speaks.
+
+    Slash commands are not prompts: appending one would feed the model the
+    literal ``/commit`` as conversation text. They stay queued (durably when a
+    logdir exists) and run through the normal consume path on the next turn.
+    """
+    _drain_external_prompt_queue(manager, prompt_queue)
+    flushed = 0
+    held: list[Message] = []
+    for msg in prompt_queue:
+        if msg is None or not str(msg.content).strip():
+            continue
+        if msg.role == "user" and is_message_command(msg.content):
+            held.append(msg)
+            continue
+        manager.append(include_paths(msg, manager.workspace))
+        flushed += 1
+    prompt_queue.clear()
+    if held:
+        if manager.logdir is not None:
+            requeued = park_prompts(manager.logdir, held, prepend=True)
+            if requeued != len(held):
+                logger.warning("Held only %d of %d commands", requeued, len(held))
+        else:
+            # No durable home: keep them in memory so the next consume runs them.
+            prompt_queue.extend(held)
+    if flushed:
+        # The flushed user messages mask the original interrupt on reload.
+        # Persist the stop after them too, so resume waits for real user input
+        # rather than treating queued context as an unfinished user turn.
+        manager.append(Message("system", INTERRUPT_CONTENT))
+    return flushed
 
 
 def _drain_external_prompt_queue(
@@ -994,7 +1058,10 @@ def _process_message_conversation(
                 step(
                     manager.log,
                     stream,
-                    tool_format=tool_format,
+                    # Read the live format each step: `/model` can switch it
+                    # mid-session, and step() decides from it whether to send
+                    # tool schemas (#5192 item 10).
+                    tool_format=get_tool_format(),
                     workspace=manager.workspace,
                     model=model,
                     output_schema=output_schema,
@@ -1011,18 +1078,7 @@ def _process_message_conversation(
             # before the session ends. A failing hook must not replace the
             # completion signal — chat() would skip SESSION_END and report a
             # failed run instead of the intended budget stop.
-            from .tools.subagent.drain import DrainCancelled
-
-            if isinstance(exc, DrainCancelled):
-                # Cancelled work is not a completed turn: the turn scope would
-                # otherwise report done, since DrainCancelled subclasses the
-                # completion signal (_run_chat_loop makes the same distinction,
-                # but only after this turn has already reported its outcome).
-                mark_turn_cancelled()
-            try:
-                _trigger_turn_post(manager)
-            except Exception:
-                logger.exception("TURN_POST during session-complete failed")
+            _finish_stopped_turn(manager, exc)
             raise
         except KeyboardInterrupt:
             if not is_output_json() and not is_output_quiet():
@@ -1076,6 +1132,14 @@ def _process_message_conversation(
             interrupted = True
             _idle_autowake_blocked.set(True)
             break
+
+        # The reply and all tool results are now visible to step observers.
+        try:
+            for post_msg in trigger_hook(HookType.STEP_POST, manager=manager):
+                manager.append(post_msg)
+        except SessionCompleteException as exc:
+            _finish_stopped_turn(manager, exc)
+            raise
 
         pending_continuation = _has_pending_tooluse(manager.log)
         mid_turn_compacted = _run_post_tool_compaction(manager)
@@ -1176,6 +1240,21 @@ def _warn_unterminated_heredocs(msg: Message) -> None:
     )
 
 
+def _finish_stopped_turn(manager: "LogManager", exc: SessionCompleteException) -> None:
+    from .tools.subagent.drain import DrainCancelled
+
+    if isinstance(exc, DrainCancelled):
+        # Cancelled work is not a completed turn: the turn scope would
+        # otherwise report done, since DrainCancelled subclasses the
+        # completion signal (_run_chat_loop makes the same distinction,
+        # but only after this turn has already reported its outcome).
+        mark_turn_cancelled()
+    try:
+        _trigger_turn_post(manager)
+    except Exception:
+        logger.exception("TURN_POST during session-complete failed")
+
+
 def _trigger_turn_post(manager: "LogManager") -> None:
     """Trigger post-process hooks after message processing completes (turn.post).
 
@@ -1203,6 +1282,20 @@ def _turn_reply_completed(log: Log) -> bool:
         "",
     )
     return bool(last_content.strip()) and not _has_pending_tooluse(log)
+
+
+def _ended_on_user_interrupt(log: Log) -> bool:
+    """Whether the turn ended on Ctrl-C, not a decline or a max-steps stop.
+
+    TURN_POST hooks (pre-commit, autocommit) append their output after the
+    interrupt marker, so scan the trailing system messages, not just the last.
+    """
+    for msg in reversed(log.messages):
+        if msg.role != "system":
+            return False
+        if msg.content == INTERRUPT_CONTENT:
+            return True
+    return False
 
 
 def _close_interrupted_tool_calls(manager: LogManager, *, quiet: bool = False) -> bool:
@@ -1274,25 +1367,8 @@ def _run_post_tool_compaction(manager: LogManager) -> bool:
     return manager.current_view != view_before
 
 
-def _transparent_system_notice(msg: Message) -> bool:
-    """True for system notices that must not look like crash recovery."""
-    if msg.role != "system" or msg.call_id:
-        return False
-    meta = msg.metadata or {}
-    return (
-        "compaction_reminder_view" in meta
-        or meta.get("idle_notification") is True
-        or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
-    )
-
-
-def _should_prompt_for_input(log: Log) -> bool:
-    """
-    Determine if we should ask for user input or generate response directly.
-
-    Returns True if we should prompt for input, False if we should generate response.
-    This preserves the original logic for handling edge cases like crash recovery.
-    """
+def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> bool:
+    """Whether to ask the user for input (True) or generate a response (False)."""
     # Context-only hook messages carry data for the provider, not turn intent.
     # Remove them from all control-marker and crash-recovery decisions.
     log = Log([m for m in log if not (m.metadata or {}).get("context_only")])
@@ -1301,10 +1377,11 @@ def _should_prompt_for_input(log: Log) -> bool:
     # last-message decision. Other system messages may be markdown tool
     # results without a call_id, including results from older saved logs.
     # Preserve their continuation.
-    effective_last = next(
-        (msg for msg in reversed(log) if not _transparent_system_notice(msg)),
-        None,
-    )
+    turns = turn_messages(log)
+    effective_last = turns[-1] if turns else None
+    # Answering right after /undo would bring back what the user took back
+    if manager is not None and turns == manager.undone_to:
+        return True
 
     # Scan the whole suffix after the last assistant/user for control markers.
     # A later tool result must not mask a decline, interrupt, or provider error;
@@ -1492,25 +1569,30 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
     )
 
 
-def _finalize_user_inquiry(inquiry: str, workspace: Path | None) -> Message | None:
-    """Build a user message from submitted prompt text, or None on interrupt."""
-    truncation_suffix = "\n\n[Message truncated due to length]"
+def _finalize_user_inquiry(
+    inquiry: str,
+    log: Log,
+    workspace: Path | None,
+    manager: LogManager | None,
+    hold: bool,
+) -> Message | IdleNotificationWake | None:
+    """Build a user message from submitted prompt text; None on EOF (exit)."""
+    suffix = "\n\n[Message truncated due to length]"
     if len(inquiry) > MAX_MESSAGE_LENGTH:
         logger.warning(
             f"Message truncated from {len(inquiry)} to {MAX_MESSAGE_LENGTH} chars"
         )
-        inquiry = (
-            inquiry[: MAX_MESSAGE_LENGTH - len(truncation_suffix)] + truncation_suffix
-        )
+        inquiry = inquiry[: MAX_MESSAGE_LENGTH - len(suffix)] + suffix
     msg = Message("user", inquiry, quiet=True)
-    # prompt_user() clears interruptible on return. Path inclusion can walk
-    # the filesystem, so Ctrl-C must cancel it instead of printing the
-    # Ctrl-D hint.
+    # Path inclusion walks the filesystem: Ctrl-C cancels this message, not the session
     set_interruptible()
     try:
         return include_paths(msg, workspace)
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         return None
+    except KeyboardInterrupt:  # re-prompt, with autowake blocked as at the prompt
+        _idle_autowake_blocked.set(True)
+        return _get_user_input(log, workspace, force_prompt=hold, manager=manager)
     finally:
         clear_interruptible()
 
@@ -1525,12 +1607,9 @@ def _get_user_input(
     """Get user input, returning None if user wants to exit."""
     clear_interruptible()  # Don't interrupt during user input
 
-    # Check if we should prompt for input or generate response directly
-    if not force_prompt and not _should_prompt_for_input(log):
-        # Last message was from user (crash recovery, edited log, etc.)
-        # Don't ask for input, let the system generate a response
+    if not force_prompt and not _should_prompt_for_input(log, manager):
+        # Last message was from user (crash recovery, edited log): let it reply
         return None
-
     # print diff between now and last user message timestamp
     if get_config().get_env_bool("GPTME_SHOW_WORKED"):
         last_user_msg = next((m for m in reversed(log) if m.role == "user"), None)
@@ -1545,7 +1624,7 @@ def _get_user_input(
             return None
         if not isinstance(inquiry, str):
             return IdleNotificationWake()
-        return _finalize_user_inquiry(inquiry, workspace)
+        return _finalize_user_inquiry(inquiry, log, workspace, None, force_prompt)
 
     from .util.notification_ready import subscribe
     from .util.prompt import (
@@ -1577,7 +1656,7 @@ def _get_user_input(
         disarm_idle_prompt()
     # URL/tool confirmation shares PromptSession; it must run unarmed.
     assert isinstance(submitted, str)
-    return _finalize_user_inquiry(submitted, workspace)
+    return _finalize_user_inquiry(submitted, log, workspace, manager, force_prompt)
 
 
 def _reply_with_overflow_recovery(
@@ -1725,7 +1804,7 @@ def step(
 
         tools = None
         if tool_format == "tool":
-            tools = [t for t in get_tools() if t.is_runnable]
+            tools = get_native_tools()
 
         # generate response — `reply()` tags only the provider call, after
         # GENERATION_PRE hooks, so tool/hook failures still propagate.

@@ -16,6 +16,7 @@ on the other servers' entries.
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -28,7 +29,12 @@ import tomlkit.exceptions
 import tomlkit.items
 import tomllib
 
-from ..util.file_write import write_private_text
+from ..util.file_write import (
+    _NO_REPLACE_ERRNOS,
+    _rewrite_in_place,
+    write_private_text,
+    write_text_preserving_original,
+)
 from .imports import (
     _GPTME_SERVER_RE,
     _claude_code_config_path,
@@ -46,6 +52,7 @@ if TYPE_CHECKING:
 
 SERVER_NAME = "gptme"
 _EXECUTABLE = "gptme-mcp-server"
+_WINDOWS = os.name == "nt"
 
 # Coding agents have their own shell and file tools, so they get the profile
 # that adds what they lack. Claude Desktop has none and gets the default set.
@@ -68,13 +75,54 @@ class InstallError(Exception):
 # --- what to register ---------------------------------------------------------
 
 
+def _which(cmd: str, path: str | None = None) -> str | None:
+    """``shutil.which`` without implicit cwd or relative PATH lookup on Windows.
+
+    On Windows ``shutil.which`` searches the current directory first, so a
+    ``gptme-mcp-server.exe`` or ``claude.exe`` planted in a repository would be
+    recorded in a client's config and later run by it. Explicit absolute search
+    entries are still honoured, even when they name the working directory.
+    """
+    found = shutil.which(cmd, path=path)
+    if not (found and _WINDOWS):
+        return found
+    cwd = os.path.normcase(os.path.abspath(os.getcwd()))
+    if (
+        os.path.isabs(found)
+        and os.path.normcase(os.path.dirname(os.path.abspath(found))) != cwd
+    ):
+        return found
+    # The hit came from the cwd or a relative entry (possibly a subdirectory).
+    # `shutil.which` cannot skip the cwd, so search the entries ourselves.
+    # Relative entries (".", "bin") resolve against the cwd, so they are skipped;
+    # an absolute entry is kept even when it is the working directory, e.g. a
+    # user running from `.venv\Scripts`.
+    extensions = [
+        ext for ext in os.environ.get("PATHEXT", ".EXE;.CMD;.BAT").split(";") if ext
+    ]
+    names = (
+        [cmd]
+        if any(cmd.lower().endswith(ext.lower()) for ext in extensions)
+        else [cmd + ext for ext in extensions]
+    )
+    search = path if path is not None else os.environ.get("PATH", "")
+    for entry in search.split(os.pathsep):
+        if not os.path.isabs(entry):
+            continue
+        for name in names:
+            candidate = os.path.join(entry, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.F_OK | os.X_OK):
+                return candidate
+    return None
+
+
 def server_command() -> list[str]:
     """Command that starts gptme's MCP server, by absolute path.
 
     GUI clients don't inherit the shell's PATH, so a bare name would not start.
     """
-    installed = shutil.which(_EXECUTABLE, path=str(Path(sys.executable).parent))
-    on_path = shutil.which(_EXECUTABLE)
+    installed = _which(_EXECUTABLE, path=str(Path(sys.executable).parent))
+    on_path = _which(_EXECUTABLE)
     ephemeral = not _EPHEMERAL_DIRS.isdisjoint(Path(sys.prefix).parts)
     if installed and not ephemeral:
         # Same file through PATH (a pipx, uv or Homebrew link): that path stays
@@ -84,7 +132,7 @@ def server_command() -> list[str]:
         return [os.path.abspath(installed)]
     if on_path and _EPHEMERAL_DIRS.isdisjoint(Path(os.path.realpath(on_path)).parts):
         return [os.path.abspath(on_path)]
-    uvx = shutil.which("uvx")
+    uvx = _which("uvx")
     if uvx:
         return [os.path.abspath(uvx), "--from", "gptme", _EXECUTABLE]
     raise InstallError(f"Found neither {_EXECUTABLE} nor uvx. Is gptme installed?")
@@ -231,8 +279,31 @@ def _write_text(path: Path, text: str, original: str) -> None:
         raise InstallError(f"{_tilde(path)} was changed meanwhile. Try again.")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_private_text(path, text)
-    except OSError as e:
+        # write_private_text replaces the file, which would silently leave other
+        # names for the same inode (a hard link) holding the old config.
+        if path.exists() and path.resolve().stat().st_nlink > 1:
+            raise InstallError(
+                f"{_tilde(path)} is hard-linked; replacing it would split the "
+                "link. Make it a regular file or a symlink, then try again."
+            )
+        if path.exists():
+            # Keep explicit ACLs/security descriptors on Windows and macOS;
+            # refuse metadata we cannot retain on other platforms. New configs
+            # still use the private writer's 0600 creation policy.
+            try:
+                write_text_preserving_original(path, text, newline="")
+            except OSError as e:
+                if e.errno not in _NO_REPLACE_ERRNOS:
+                    raise
+                # The file cannot be replaced (a single-file bind mount, or a
+                # directory we may not write), but it may still be writable.
+                # Keep its inode and access rules rather than creating a new
+                # file; an unwritable file still fails when opened.
+                target = path.resolve()
+                _rewrite_in_place(target, target.stat(), text.encode("utf-8"))
+        else:
+            write_private_text(path, text)
+    except (OSError, ValueError) as e:
         raise InstallError(f"Could not write {_tilde(path)}: {e}") from e
 
 
@@ -333,9 +404,26 @@ def _edit_codex(
     expected = {k: v for k, v in before.items() if k != "mcp_servers"}
     if servers or keep_empty:
         expected["mcp_servers"] = servers
-    if after != expected:
+    if not _toml_equiv(after, expected):
         raise InstallError(by_hand)
     _write_text(path, new_text, text)
+
+
+def _toml_equiv(left: Any, right: Any) -> bool:
+    """Like ``==`` for parsed TOML, except corresponding NaN values match.
+
+    ``tomllib`` turns ``nan``, ``+nan`` and ``-nan`` into IEEE NaN, which is not
+    equal to itself. The installer still has to reject a real unrelated change.
+    """
+    if isinstance(left, float) and isinstance(right, float):
+        return (math.isnan(left) and math.isnan(right)) or left == right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _toml_equiv(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(map(_toml_equiv, left, right))
+    return left == right
 
 
 def _codex_servers(text: str, path: Path) -> dict[str, Any]:
@@ -387,7 +475,7 @@ def _uninstall_codex(path: Path) -> str:
 
 
 def _claude(*args: str) -> None:
-    claude = shutil.which("claude")
+    claude = _which("claude")
     if not claude:
         raise InstallError("The claude command was not found on PATH")
     try:

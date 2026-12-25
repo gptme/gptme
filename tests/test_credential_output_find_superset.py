@@ -10,6 +10,8 @@ import base64
 import itertools
 import zlib
 
+import pytest
+
 from gptme.hooks._credential_output import credential_output_reason
 
 _SECRET = '"$API_KEY"'
@@ -119,6 +121,7 @@ Q7EI7Ei4RQ8kP/BUsNkw/6sHOjKeOIsAN8o0/w==
 """
 
 
+@pytest.mark.slow
 def test_find_checks_refuse_a_superset_of_the_whole_command_scan() -> None:
     cases = _corpus()
     bits = int.from_bytes(

@@ -41,7 +41,7 @@ def mock_config():
 
     Configures get_env_bool to:
     - Return True for GPTME_LESSONS_AUTO_INCLUDE
-    - Return False for GPTME_LESSONS_USE_HYBRID (avoid ACE dependencies)
+    - Return False for GPTME_LESSONS_USE_HYBRID (avoid loading an embedding model)
     - Return default for other keys
     """
 
@@ -195,6 +195,63 @@ class TestAutoIncludeLessonsHook:
             assert "# Relevant Lessons" in message.content
             assert "Patch Best Practices" in message.content
             assert message.hide is True
+
+    @pytest.mark.parametrize("use_hybrid", [False, True])
+    def test_use_hybrid_flag_matches_on_description(
+        self, mock_config, monkeypatch, use_hybrid
+    ):
+        """GPTME_LESSONS_USE_HYBRID must reach the hybrid matcher.
+
+        The target lesson has no matching keyword, only a related description, so
+        keyword-only matching cannot find it.
+        """
+        import sys
+
+        from gptme.lessons import hybrid_matcher
+        from gptme.tools import lessons as lessons_tool
+
+        # Installed embeddings must not change the result or load a model.
+        sentence_transformers = MagicMock()
+        monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
+        monkeypatch.setattr(hybrid_matcher, "EMBEDDINGS_AVAILABLE", True)
+        lessons_tool._get_hybrid_matcher.cache_clear()
+        mock_config.get_env_bool.side_effect = lambda key, default=False: {
+            "GPTME_LESSONS_AUTO_INCLUDE": True,
+            "GPTME_LESSONS_USE_HYBRID": use_hybrid,
+            "GPTME_LESSONS_INCLUDE_MEMORIES": False,
+        }.get(key, default)
+
+        def lesson(name, description):
+            return Lesson(
+                title=name,
+                category="tools",
+                description=description,
+                body=f"Body of {name}",
+                metadata=LessonMetadata(keywords=["unrelated-keyword"]),
+                path=Path(f"/lessons/{name}.md"),
+            )
+
+        index = MagicMock()
+        index.lessons = [
+            lesson("Database", "postgres schema migration rollback ordering"),
+            lesson("Rebase", "rebase stacked branches after squash merge conflicts"),
+        ]
+        log = [Message("user", "rebase my stacked branches, the squash merge broke")]
+        try:
+            with patch("gptme.tools.lessons._get_lesson_index", return_value=index):
+                messages = list(
+                    auto_include_lessons_hook(self._create_manager(log)) or []
+                )
+        finally:
+            lessons_tool._get_hybrid_matcher.cache_clear()
+
+        sentence_transformers.SentenceTransformer.assert_not_called()
+        assert len(messages) == (1 if use_hybrid else 0)
+        if use_hybrid:
+            assert isinstance(messages[0], Message)
+            assert "Body of Rebase" in messages[0].content
+            assert "Body of Database" not in messages[0].content
+            assert "*Matched by: title/description text*" in messages[0].content
 
     def test_hook_limits_max_lessons(self, conversation_log, mock_config):
         """Test hook respects max lessons limit."""

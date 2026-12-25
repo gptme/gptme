@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
-import httpx
+import httpx2
 import pytest
 from openai import OpenAI
 from PIL import Image
@@ -28,10 +28,11 @@ from gptme.message import Message
 from gptme.tools import ToolSpec
 
 FLASH = "minimax/minimax-m3.1-flash:free"
+M4 = "minimax/minimax-m4"
 M3 = "minimax/minimax-m3"
 LEGACY = "minimax/minimax-m2.7"
 Catalog = list[dict[str, Any]]
-Wire = list[tuple[httpx.Request, dict[str, Any]]]
+Wire = list[tuple[httpx2.Request, dict[str, Any]]]
 
 
 @pytest.fixture
@@ -50,6 +51,7 @@ def catalog(monkeypatch: pytest.MonkeyPatch) -> Iterator[Catalog]:
             (M3, 1_048_576, 512_000, "0.0000003"),
             ("other/model", 128_000, 4096, "0"),
             (LEGACY, 204_800, 131_072, "0.0000003"),
+            (M4, 1_000_000, 524_288, "0.0000008"),
             (FLASH, 1_000_000, 524_288, "0"),
         ]
     ]
@@ -67,15 +69,18 @@ def catalog(monkeypatch: pytest.MonkeyPatch) -> Iterator[Catalog]:
 
 def test_gateway_active_choices_and_saved_legacy(catalog: Catalog) -> None:
     models = get_model_list("openrouter")
-    assert [m.model for m in models] == [FLASH, "other/model", M3]
+    assert [m.model for m in models] == [FLASH, "other/model", M4, M3]
     assert {m.model for m in get_model_list("openrouter", include_deprecated=True)} == {
         FLASH,
+        M4,
         M3,
         LEGACY,
         "other/model",
     }
     assert get_model(f"openrouter/{LEGACY}").model == LEGACY
-    flash, _, m3 = models
+    flash, _, m4, m3 = models
+    assert (m4.context, m4.max_output) == (1_000_000, 524_288)
+    assert m4.price_input == pytest.approx(0.8)
     assert (flash.context, flash.max_output, flash.price_input) == (
         1_000_000,
         524_288,
@@ -126,7 +131,7 @@ def wire(
 ) -> Iterator[Wire]:
     captured: Wire = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content)
         captured.append((request, body))
         if body.get("stream"):
@@ -145,7 +150,7 @@ def wire(
 
             # A real stream ends with a terminal finish_reason chunk; the
             # OpenAI streaming path rejects streams that stop without one.
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 headers={"content-type": "text/event-stream"},
                 text=chunk({"content": "ok"}, None)
@@ -166,7 +171,7 @@ def wire(
                     }
                 ],
             }
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "id": "test",
@@ -192,7 +197,7 @@ def wire(
             return OpenAI(
                 **kwargs,
                 max_retries=0,
-                http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+                http_client=httpx2.Client(transport=httpx2.MockTransport(respond)),
             )
 
         return create
@@ -209,7 +214,7 @@ def wire(
         client.close()
 
 
-@pytest.mark.parametrize("model", [FLASH, M3, LEGACY])
+@pytest.mark.parametrize("model", [FLASH, M4, M3, LEGACY])
 @pytest.mark.parametrize("stream", [False, True])
 def test_gateway_wire_model_and_endpoint(
     catalog: Catalog, wire: Wire, model: str, stream: bool
@@ -358,9 +363,10 @@ def test_server_preserves_explicit_saved_choices(
     assert response.status_code == 200
     data = response.get_json()
     ids = [model["id"] for model in data["models"]]
-    assert ids[:3] == [
+    assert ids[:4] == [
         f"openrouter/{FLASH}",
         "openrouter/other/model",
+        f"openrouter/{M4}",
         f"openrouter/{M3}",
     ]
     assert (legacy_id in ids) == (saved_as is not None)

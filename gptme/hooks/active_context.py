@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Generator
 
+from ..context.selector.file_config import FileSelectorConfig
 from ..context.selector.file_selector import select_relevant_files
 from ..message import Message
 from ..util.context import (
@@ -8,6 +9,7 @@ from ..util.context import (
     get_mentioned_files,
     git_status,
     md_codeblock,
+    read_text_prefix,
 )
 from . import HookType, StopPropagation, register_hook
 
@@ -42,6 +44,21 @@ _SKIP_SUFFIXES: set[str] = {
 _TOKEN_BUDGET_CHARS = 120_000
 
 
+def _max_selected(workspace) -> int:
+    """Resolve ``[context.selector] max_selected`` for the workspace.
+
+    Falls back to the default if the project config cannot be resolved.
+    """
+    try:
+        from ..config import get_project_config
+
+        if pc := get_project_config(workspace):
+            return pc.context.selector.max_selected
+    except Exception as e:
+        logger.warning(f"Failed to resolve [context.selector] max_selected: {e}")
+    return FileSelectorConfig().max_selected
+
+
 def context_hook(
     messages: list[Message],
     **kwargs,
@@ -65,15 +82,18 @@ def context_hook(
     if not workspace:
         return
 
+    # Resolve the selection size once so the fallback honours it too.
+    max_selected = _max_selected(workspace)
+
     # Run active discovery
     try:
         files = select_relevant_files(
-            messages, workspace, max_files=10, use_selector=True
+            messages, workspace, max_files=max_selected, use_selector=True
         )
     except Exception as e:
         logger.error(f"Failed to select files with context selector: {e}")
         # Fallback to simple mention counting if selector fails
-        files = list(get_mentioned_files(messages, workspace).keys())[:10]
+        files = list(get_mentioned_files(messages, workspace).keys())[:max_selected]
 
     if not files:
         return
@@ -86,9 +106,14 @@ def context_hook(
 
     # Read contents of selected files, respecting skip lists and token budget
     total_chars = 0
-    for f in files[:10]:
-        if not f.exists():
-            logger.info(f"File not found: {f}")
+    for f in files:
+        try:
+            is_regular = f.is_file()
+        except OSError as e:  # e.g. PermissionError on Python < 3.14
+            logger.warning(f"Error checking file {f}: {e}")
+            continue
+        if not is_regular:
+            logger.info(f"Skipping non-regular or missing file: {f}")
             continue
 
         # Skip known useless files (lockfiles, minified assets, etc.)
@@ -98,9 +123,11 @@ def context_hook(
 
         try:
             display_path = file_to_display_path(f, workspace)
-            with open(f) as file:
-                content = file.read()
-            if len(content) > 100_000:
+            # Read at most one char past the 100k limit so large files are
+            # skipped without loading them into memory, and binary files are
+            # rejected even under permissive locales (cp1252/latin-1).
+            content, _size, truncated = read_text_prefix(f, 100_000)
+            if truncated:
                 logger.info(f"Skipping large file: {display_path}")
                 continue
             # Check token budget before adding

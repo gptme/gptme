@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react';
 import {
+  Bot,
   Cpu,
   GitBranch,
   Globe,
   FolderOpen,
   LayoutDashboard,
   Monitor,
+  ListTree,
   Package,
   SlidersHorizontal,
   Wrench,
@@ -19,6 +21,8 @@ import { ComputerPreview } from './ComputerPreview';
 import { ConversationSettings } from './ConversationSettings';
 import { FunctionBrowserPanel } from './FunctionBrowserPanel';
 import { PanelsPanel } from './PanelsPanel';
+import { StepPanel } from './StepPanel';
+import { SubagentsPanel } from './SubagentsPanel';
 import { ToolActivityPanel } from './ToolActivityPanel';
 import { WorkspaceExplorer } from './workspace/WorkspaceExplorer';
 
@@ -32,6 +36,8 @@ export interface RightSidebarPanelDefinition {
   label: string;
   icon: LucideIcon;
   render: (props: RightSidebarPanelRenderProps) => ReactNode;
+  /** Opened programmatically (e.g. from a step row); no icon in the sidebar rail. */
+  hidden?: boolean;
 }
 
 export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
@@ -47,13 +53,25 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
     id: 'workspace',
     label: 'Workspace',
     icon: FolderOpen,
-    render: ({ conversationId }) => <WorkspaceExplorer conversationId={conversationId} />,
+    render: ({ conversationId, serverId }) => (
+      <WorkspaceExplorer conversationId={conversationId} serverId={serverId} />
+    ),
   },
   {
     id: 'artifacts',
     label: 'Artifacts',
     icon: Package,
-    render: ({ conversationId }) => <ArtifactsPanel conversationId={conversationId} />,
+    render: ({ conversationId, serverId }) => (
+      <ArtifactsPanel conversationId={conversationId} serverId={serverId} />
+    ),
+  },
+  {
+    id: 'subagents',
+    label: 'Subagents',
+    icon: Bot,
+    render: ({ conversationId, serverId }) => (
+      <SubagentsPanel conversationId={conversationId} serverId={serverId} />
+    ),
   },
   {
     id: 'branches',
@@ -71,7 +89,9 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
     id: 'functions',
     label: 'Functions',
     icon: Cpu,
-    render: () => <FunctionBrowserPanel />,
+    render: ({ conversationId, serverId }) => (
+      <FunctionBrowserPanel conversationId={conversationId} serverId={serverId} />
+    ),
   },
   {
     id: 'tools',
@@ -90,6 +110,15 @@ export const rightSidebarPanels: RightSidebarPanelDefinition[] = [
     label: 'Computer',
     icon: Monitor,
     render: () => <ComputerPreview />,
+  },
+  {
+    id: 'step',
+    label: 'Turn details',
+    icon: ListTree,
+    hidden: true,
+    render: ({ conversationId, serverId }) => (
+      <StepPanel conversationId={conversationId} serverId={serverId} />
+    ),
   },
 ];
 

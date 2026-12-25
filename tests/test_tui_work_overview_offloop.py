@@ -50,6 +50,7 @@ def _recording_fake(real, calls: list[bool]):
     return fake
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_periodic_refresh_reads_snapshots_off_the_ui_thread(
     tmp_path, monkeypatch
@@ -143,6 +144,7 @@ async def test_cursor_moves_reuse_the_last_snapshot(tmp_path, monkeypatch):
             _subagents[:] = [sa for sa in _subagents if sa.agent_id not in ids]
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_slow_periodic_read_keeps_keys_responsive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

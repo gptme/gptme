@@ -6,6 +6,7 @@ import errno
 import importlib
 import logging
 import os
+import re
 import stat
 import sys
 from contextlib import contextmanager
@@ -33,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 INDEX_FILENAME = "MEMORY.md"
 INDEX_HEADER = "# Persistent Memory"
+# Claude Code loads only the first 200 lines of MEMORY.md into a new session.
+CC_INDEX_LINE_LIMIT = 200
 LOCK_FILENAME = ".memory.lock"
 
 
@@ -270,11 +273,37 @@ def _legacy_index_text(index_path: Path, entry: MemoryEntry) -> str | None:
         return "\n".join(updated)
     if not content.endswith("\n"):
         content += "\n"
-    return content + line + "\n"
+    lines = content.split("\n")[:-1]
+    if len(lines) < CC_INDEX_LINE_LIMIT:
+        return content + line + "\n"
+    # Appending would put the pointer past Claude Code's always-on window, so a
+    # new memory would be invisible to the next CC session. Insert it at the top
+    # of the first pointer list instead (or after the title when no pointer is
+    # inside the window). Existing lines keep their order.
+    position = next(
+        (
+            i
+            for i, old_line in enumerate(lines[: CC_INDEX_LINE_LIMIT - 1])
+            if _is_legacy_pointer(old_line, None)
+        ),
+        min(2, len(lines)),
+    )
+    logger.info(
+        "MEMORY.md has %d lines; inserted %s at line %d so Claude Code still loads it",
+        len(lines),
+        entry.filename,
+        position + 1,
+    )
+    lines.insert(position, line)
+    return "\n".join(lines) + "\n"
 
 
-def _is_legacy_pointer(line: str, filename: str) -> bool:
-    """Match the leading pointer in linear time, including nested title brackets."""
+def _is_legacy_pointer(line: str, filename: str | None) -> bool:
+    """Match the leading pointer in linear time, including nested title brackets.
+
+    ``filename=None`` matches a pointer to a local entry filename, not a
+    checklist item or a link to a URL or another directory.
+    """
     if not line.startswith("- ["):
         return False
     depth = 1
@@ -295,6 +324,11 @@ def _is_legacy_pointer(line: str, filename: str) -> bool:
             depth -= 1
             if depth == 0:
                 # Stop at the outer title boundary; description links are not keys.
+                if filename is None and not has_escape:
+                    if not line.startswith("(", pos + 1):
+                        return False
+                    destination, separator, _ = line[pos + 2 :].partition(")")
+                    return bool(separator) and _is_memory_filename(destination)
                 if not has_escape and line.startswith("(", pos + 1):
                     return line.startswith(f"({filename})", pos + 1)
                 break
@@ -307,7 +341,14 @@ def _is_legacy_pointer(line: str, filename: str) -> bool:
         destination, separator, _ = fragment.partition(") — ")
         if separator:
             candidates.append(destination)
+    if filename is None:
+        return len(candidates) == 1 and _is_memory_filename(candidates[0])
     return candidates == [filename]
+
+
+def _is_memory_filename(destination: str) -> bool:
+    """Entry pointers name sibling Markdown files, not paths or URLs."""
+    return re.fullmatch(r"[^/\\:?#()\s]+\.md", destination) is not None
 
 
 class MemoryStore:
@@ -403,7 +444,7 @@ class MemoryStore:
         self,
         name: str,
         description: str,
-        body: str = "",
+        body: str | None = None,
         *,
         type: str | None = None,
         scope: str | None = None,
@@ -422,6 +463,7 @@ class MemoryStore:
         The root lock serialises this write against concurrent ``supersede`` and
         ``update_index_line`` calls. It stays valid across index inode replacement.
         """
+        requested_name = name.strip()
         slug = slugify(name)
         if slug.upper().startswith("MEMORY"):
             raise ValueError(
@@ -433,18 +475,35 @@ class MemoryStore:
         path = root.path / f"{slug}.md"
         with _locked_root(root.path):
             policy = IndexPolicy.read(root.path)
-            previous = (
-                parse_entry(path, scope=root.scope, strict=True)
-                if path.exists()
-                else MemoryEntry(name=slug, path=path, scope=root.scope)
-            )
+            if path.exists():
+                previous = parse_entry(path, scope=root.scope, strict=True)
+                existing_source = previous.metadata.get("source_name")
+                # Allow updating via:
+                # 1. the explicit canonical filename stem (requested_name == slug), or
+                # 2. the same original name (case-insensitively, so case-only updates work).
+                # Entries without a recorded source_name default to their canonical slug.
+                effective_source = str(existing_source or slug)
+                if (
+                    requested_name != slug
+                    and requested_name.casefold() != effective_source.casefold()
+                ):
+                    raise ValueError(
+                        f"memory slug {slug!r} already exists for {effective_source!r}; "
+                        f"cannot overwrite with distinct name {requested_name!r} "
+                        f"(update it via {slug!r})"
+                    )
+            else:
+                previous = MemoryEntry(name=slug, path=path, scope=root.scope)
+            merged_metadata = {**previous.metadata, **(metadata or {})}
+            if requested_name != slug:
+                merged_metadata.setdefault("source_name", requested_name)
             entry = replace(
                 previous,
                 description=description.strip(),
-                body=body,
+                body=body if body is not None else previous.body,
                 type=type if type is not None else previous.type,
                 title=title if title is not None else previous.title,
-                metadata={**previous.metadata, **(metadata or {})},
+                metadata=merged_metadata,
                 keywords=keywords if keywords is not None else previous.keywords,
             )
             text = entry.to_markdown()

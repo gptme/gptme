@@ -99,6 +99,7 @@ async def test_e2e_generation_streams_and_renders(mock_app):
         )
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_e2e_tool_confirm_execute(mock_app, tmp_path):
     """A tool call raises the confirm dialog; confirming executes it."""
@@ -185,6 +186,7 @@ async def _run_and_interrupt(app, pilot, block: str) -> float:
     return time.monotonic() - start
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process handling")
 @pytest.mark.asyncio
 async def test_e2e_ctrl_c_stops_running_shell_command(mock_app):
@@ -197,6 +199,7 @@ async def test_e2e_ctrl_c_stops_running_shell_command(mock_app):
     assert not _sleepers(marker)
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process handling")
 @pytest.mark.parametrize(
     "code",
@@ -221,6 +224,7 @@ async def test_e2e_ctrl_c_stops_running_ipython_cell(mock_app_ipython, code):
     assert any("KeyboardInterrupt" in m.content for m in app.manager.log)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_e2e_running_tool_is_shown(mock_app, tmp_path):
     """While a slow tool runs, its parsed call and a running line are shown
@@ -262,6 +266,7 @@ async def test_e2e_running_tool_is_shown(mock_app, tmp_path):
         assert any("slept-ok" in m.content for m in app.manager.log)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_e2e_queued_prompt_steers_running_turn(mock_app, monkeypatch):
     """A prompt queued while a tool runs joins the turn at the next step,
@@ -314,6 +319,7 @@ async def test_e2e_queued_prompt_steers_running_turn(mock_app, monkeypatch):
         assert len(generations) == 1  # one turn, not a second one after it
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_e2e_queued_url_prompt_confirms_at_queue_time(mock_app, monkeypatch):
     """Queuing a prompt with URLs asks about fetching right away; the prompt
@@ -361,6 +367,7 @@ async def test_e2e_queued_url_prompt_confirms_at_queue_time(mock_app, monkeypatc
         assert not isinstance(app.screen_stack[-1], UrlConfirmScreen)  # asked once
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_e2e_tool_skip(mock_app, tmp_path):
     """Declining the confirm dialog skips execution and returns to idle."""
@@ -386,6 +393,7 @@ async def test_e2e_tool_skip(mock_app, tmp_path):
         assert not (tmp_path / marker).exists(), "skipped tool must not execute"
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_e2e_ctrl_c_cancels_tool_confirm(mock_app, tmp_path):
     """Ctrl+C at the confirm dialog declines the tool and interrupts the turn."""
@@ -412,6 +420,7 @@ async def test_e2e_ctrl_c_cancels_tool_confirm(mock_app, tmp_path):
         assert app.is_running, "Ctrl+C at a dialog must not quit the app"
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_e2e_queue_dispatches_after_turn(mock_app, monkeypatch):
     """Prompts queued while generating are submitted when the turn ends."""
@@ -479,6 +488,7 @@ async def test_e2e_queue_dispatches_after_turn(mock_app, monkeypatch):
         )
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.timeout(180)
 async def test_e2e_tools_still_run_after_subagent(tmp_path, monkeypatch):
@@ -815,6 +825,7 @@ def assert_no_escape_garbage(pane: str) -> None:
 @pytest.mark.skipif(not TMUX, reason="tmux not available")
 @pytest.mark.timeout(120)
 class TestTmuxRealTerminal:
+    @pytest.mark.slow
     def test_renders_and_responds(self, tmux_tui):
         """The TUI starts in a real terminal, accepts input, renders response."""
         tui = tmux_tui()
@@ -827,6 +838,7 @@ class TestTmuxRealTerminal:
         assert "mock/echo" in pane
         assert "idle" in pane
 
+    @pytest.mark.slow
     def test_confirm_dialog_keys_work(self, tmux_tui, tmp_path):
         """Type a multiline tool-call prompt live (Ctrl+J for newlines); the
         dialog answers with a single keypress (regression: cooked-mode tty
@@ -848,6 +860,7 @@ class TestTmuxRealTerminal:
         assert marker.exists(), "y keypress should confirm and execute the tool"
         assert_no_escape_garbage(tui.capture())
 
+    @pytest.mark.slow
     def test_ipython_does_not_corrupt_tty(self, tmux_tui, tmp_path):
         """Regression: ipython init resets the tty to cooked/echo mode, which
         echoed typed chars and mouse reports as garbage and broke input."""
@@ -879,6 +892,7 @@ class TestTmuxRealTerminal:
 class TestTmuxInlineMode:
     """--inline: native-scrollback rendering (no alternate screen)."""
 
+    @pytest.mark.slow
     def test_inline_prints_to_scrollback(self, tmux_tui, tmp_path):
         tui = tmux_tui(extra_args="-t shell --inline")
         tui.wait_ready()
@@ -901,6 +915,7 @@ class TestTmuxInlineMode:
         # initial startup prompt that appears earlier in the scrollback.
         assert pane.index("Echo: hello inline") < pane.rindex("Ctrl+J newline")
 
+    @pytest.mark.slow
     def test_inline_tool_flow(self, tmux_tui, tmp_path):
         marker = tmp_path / "inline_marker"
         tui = tmux_tui(extra_args="-t shell --inline")

@@ -11,8 +11,10 @@ See gptme/gptme#3734 for the design.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -237,6 +239,8 @@ def memory_save(
 ):
     """Save an entry. The body is read from --body-file or from stdin when piped.
 
+    Updating an entry without supplying a body keeps its existing body.
+
     Example:
 
     \b
@@ -257,13 +261,15 @@ def memory_save(
             raise click.BadParameter(
                 "type is reserved; use --type", param_hint="--metadata"
             )
+    # None means "no body supplied": an update keeps the existing one.
+    body = None
     if body_file:
         with open(body_file, encoding="utf-8") as f:
             body = f.read()
     elif not sys.stdin.isatty():
         body = sys.stdin.read()
-    else:
-        body = ""
+        if not body.strip():
+            body = None
     from ..memory.schema import MemoryParseError, parse_entry  # fmt: skip
 
     store = _store()
@@ -289,20 +295,34 @@ def memory_save(
 
 
 def _read_recall_prompt(prompt: str | None) -> str:
+    return _read_recall_payload(prompt)[0]
+
+
+def _read_recall_payload(prompt: str | None) -> tuple[str, str | None, bool]:
+    """Return ``(text, session_id, raw_stdin)``.
+
+    Only a JSON hook payload carries a session. ``raw_stdin`` is true when
+    ``--prompt -`` read stdin that is not a JSON hook payload.
+    """
     if prompt == "-":
         raw = sys.stdin.read()
         try:
             payload = json.loads(raw)
         except json.JSONDecodeError:
-            return raw
+            return raw, None, True
         if isinstance(payload, dict):
             value = payload.get("prompt")
-            return value if isinstance(value, str) else ""
-        return ""
+            session = payload.get("session_id")
+            return (
+                value if isinstance(value, str) else "",
+                session if isinstance(session, str) and session else None,
+                False,
+            )
+        return "", None, True
     if prompt is not None:
-        return prompt
+        return prompt, None, False
     if not sys.stdin.isatty():
-        return sys.stdin.read()
+        return sys.stdin.read(), None, False
     raise click.UsageError("provide QUERY or --prompt - to read stdin")
 
 
@@ -328,39 +348,40 @@ def _string_values(root: object) -> list[str]:
 
 def _read_match_prompt(
     prompt: str | None, pre_tool: bool
-) -> tuple[str, str, str | None]:
+) -> tuple[str, str, str | None, bool]:
     """Accept plain text or the relevant fields of a Claude Code hook payload.
 
-    Returns ``(text, event, session_id)``; ``session_id`` comes from the hook
-    envelope and is only used for opt-in dedup, never for matching.
+    Returns ``(text, event, session_id, raw_stdin)``; ``session_id`` comes from
+    the hook envelope and is only used for opt-in dedup, never for matching.
+    ``raw_stdin`` is true when stdin was read but is not a JSON hook payload.
     """
     event = "PreToolUse" if pre_tool else "UserPromptSubmit"
     if prompt != "-":
-        return _read_recall_prompt(prompt), event, None
+        return _read_recall_prompt(prompt), event, None, False
     raw = sys.stdin.read()
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
-        return raw, event, None
+        return raw, event, None, True
     if not isinstance(payload, dict):
-        return "", event, None
+        return "", event, None, True
     session = payload.get("session_id")
     session_id = session if isinstance(session, str) and session else None
     event = payload.get("hook_event_name", event)
     if event == "PreToolUse":
         tool_input = payload.get("tool_input")
         if not isinstance(tool_input, dict):
-            return "", event, session_id
+            return "", event, session_id, False
 
         # All string values under tool_input describe the pending action,
         # including nested keys that reuse envelope names (cwd, session_id,
         # transcript_path). Outer envelope fields never participate because
         # traversal starts at tool_input, not the payload root.
-        return "\n".join(_string_values(tool_input)), event, session_id
+        return "\n".join(_string_values(tool_input)), event, session_id, False
     if event == "UserPromptSubmit":
         value = payload.get("prompt")
-        return (value if isinstance(value, str) else ""), event, session_id
-    return "", event, session_id
+        return (value if isinstance(value, str) else ""), event, session_id, False
+    return "", event, session_id, False
 
 
 @memory.command("match")
@@ -437,12 +458,14 @@ def memory_match(
     if query is not None and prompt is not None:
         raise click.UsageError("use either QUERY or --prompt, not both")
     source = prompt if prompt is not None else query
-    text, event, payload_session = _read_match_prompt(source, pre_tool)
+    text, event, payload_session, raw_stdin = _read_match_prompt(source, pre_tool)
     session_key = session_id or payload_session
     if dedup_session and not session_key:
         # A positional "-" reads the hook payload from stdin too, and exit 2
         # would block a Claude Code PreToolUse hook.
-        if source != "-":
+        # Explicit hook output stays fail-open even on empty/malformed input;
+        # ordinary raw stdin still gets the same error as --prompt TEXT.
+        if source != "-" or (raw_stdin and format_ != "hook-json"):
             raise click.UsageError(
                 "--dedup-session requires --session-id "
                 "(or a hook payload with session_id via --prompt -)"
@@ -452,8 +475,10 @@ def memory_match(
             "or a hook payload session_id",
             err=True,
         )
+    valid_lesson_dirs = []
     for lesson_dir in lesson_dirs:
-        if lesson_dir.expanduser().is_dir():
+        if os.path.isdir(lesson_dir.expanduser()):
+            valid_lesson_dirs.append(lesson_dir)
             continue
         message = f"--lesson-dir {str(lesson_dir)!r} is not an existing directory"
         # Same rule as above: a typo fails by hand, but never blocks a hook.
@@ -461,7 +486,7 @@ def memory_match(
             raise click.UsageError(message)
         click.echo(f"Warning: {message}", err=True)
     lessons = (
-        lesson_candidates(lesson_dirs, include_default=with_lessons)
+        lesson_candidates(valid_lesson_dirs, include_default=with_lessons)
         if text.strip() and (with_lessons or lesson_dirs)
         else None
     )
@@ -532,6 +557,15 @@ def memory_match(
     show_default=True,
     help="Maximum body characters to inject per text result.",
 )
+@click.option(
+    "--dedup-session",
+    is_flag=True,
+    help="Deliver each entry once per session (session_id from the hook payload, "
+    "or --session-id). Shares delivery state with `memory match`.",
+)
+@click.option(
+    "--session-id", help="Session key for --dedup-session without a hook payload."
+)
 def memory_recall(
     query: str | None,
     prompt: str | None,
@@ -539,17 +573,49 @@ def memory_recall(
     backend: Literal["auto", "tfidf", "overlap"],
     format_: str,
     body_chars: int,
+    dedup_session: bool,
+    session_id: str | None,
 ):
-    """Recall relevant entries from every layered memory root."""
+    """Recall relevant entries from every layered memory root.
+
+    A UserPromptSubmit hook fires on every turn, so without ``--dedup-session``
+    the same entries are re-injected whenever the prompt still matches them.
+    """
     from ..memory import RecallBackendUnavailable, recall, render_recall
+    from ..memory.match import filter_unseen
 
     if query is not None and prompt is not None:
         raise click.UsageError("use either QUERY or --prompt, not both")
-    prompt_text = _read_recall_prompt(prompt if prompt is not None else query)
+    source = prompt if prompt is not None else query
+    prompt_text, payload_session, raw_stdin = _read_recall_payload(source)
+    session_key = session_id or payload_session
+    if dedup_session and not session_key:
+        # Never fail a hook: --format hook-json is always fail-open (exit 2
+        # from UserPromptSubmit blocks the user's prompt), as is a JSON hook
+        # payload without session_id in any format. Only a hand-typed call
+        # outside hook-json is a usage error.
+        if format_ != "hook-json" and (source != "-" or raw_stdin):
+            raise click.UsageError(
+                "--dedup-session requires --session-id "
+                "(or a hook payload with session_id via --prompt -)"
+            )
+        click.echo(
+            "Warning: --dedup-session has no effect without a hook payload session_id",
+            err=True,
+        )
+    store = _store()
+    dedup = dedup_session and bool(session_key)
+    # Rank every living entry before filtering, so already-delivered entries
+    # never crowd unseen ones out of the -k cap.
+    pool = max(limit, len(store.entries(status="living"))) if dedup else limit
     try:
-        result = recall(_store(), prompt_text, limit=limit, backend=backend)
+        result = recall(store, prompt_text, limit=pool, backend=backend)
     except (RecallBackendUnavailable, ValueError) as e:
         raise click.ClickException(str(e)) from e
+    if dedup and session_key:
+        result = replace(
+            result, hits=filter_unseen(result.hits, session_key, limit=limit)
+        )
 
     if format_ == "json":
         click.echo(json.dumps(result.to_dict(), indent=2, default=str))
@@ -646,8 +712,8 @@ def memory_migrate_knowledge_jsonl(
     a new copy on their first rerun; unrelated existing files are never adopted
     by name alone. --no-skip-existing updates only the matching source identity.
 
-    After migration, ``gptme-util knowledge`` commands still work against the
-    original JSONL; retire it once you are satisfied with the migrated entries.
+    The original JSONL is left untouched; delete it once you are satisfied
+    with the migrated entries.
 
     Example:
 

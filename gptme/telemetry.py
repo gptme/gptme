@@ -30,6 +30,7 @@ from .util._telemetry import (
 from .util._telemetry import init_telemetry as _init
 from .util._telemetry import is_telemetry_enabled as _is_enabled
 from .util._telemetry import shutdown_telemetry as _shutdown
+from .util.install import get_extras_install_command
 
 # Re-export conversation context functions for use by other modules
 __all__ = [
@@ -98,7 +99,8 @@ def init_telemetry(
         )
     except ImportError:
         logger.warning(
-            "Telemetry dependencies not available. Install with: pip install gptme[telemetry]"
+            "Telemetry dependencies not available. Install with: %s",
+            get_extras_install_command("telemetry"),
         )
 
 
@@ -278,10 +280,11 @@ def record_tool_call(
     if tool_format:
         attributes["tool_format"] = tool_format
     if error_type:
-        attributes["error_type"] = error_type
-    if error_message:
-        # Truncate long error messages
-        attributes["error_message"] = error_message[:200]
+        from .util._telemetry_privacy import error_type_label
+
+        attributes["error_type"] = error_type_label(error_type)
+    # Freeform messages never belong in metric labels, even with trace opt-in:
+    # each distinct message would create a new time series.
 
     tool_counter.add(1, attributes)
 
@@ -424,16 +427,13 @@ def _calculate_llm_cost(
     price_out = (tier_output or 0.0) / 1e6
     cost = (input_tokens or 0) * price_in + (output_tokens or 0) * price_out
 
-    # Keep the existing provider defaults when no explicit model rate is known.
-    price_cache_read = 0.0
+    # Default to half-price reads for priced models, including custom providers.
+    price_cache_read = 0.5 * price_in
     caching_cost = 0.0
-    if provider == "anthropic":
+    if meta.provider == "anthropic":
         # anthropic charges 1.25x for cache writes + 0.1x for cache reads
         price_cache_read = 0.1 * price_in
         caching_cost = 1.25 * price_in * (cache_creation_tokens or 0)
-    elif provider == "openai":
-        # openai historically charges 0.5x for cache reads
-        price_cache_read = 0.5 * price_in
 
     # Zero is a known free cache read, not an absent catalog/model rate.
     if tier_cache_read is not None:

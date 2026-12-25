@@ -204,6 +204,7 @@ def test_open_page_returns_aria_snapshot(form_server: str):
     ), f"Expected form elements in ARIA snapshot, got:\n{snapshot[:500]}"
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_fill_element_updates_snapshot(form_server: str):
     """fill_element() should fill a field and return an updated ARIA snapshot."""
@@ -216,6 +217,7 @@ def test_fill_element_updates_snapshot(form_server: str):
     assert isinstance(result, str)
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_can_it_tweet_full_pipeline(form_server: str):
     """End-to-end 'Can it Tweet?' pipeline.
@@ -259,6 +261,7 @@ def test_can_it_tweet_full_pipeline(form_server: str):
     )
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_click_element_navigates(form_server: str):
     """click_element() on a submit button should navigate to the response page."""
@@ -280,6 +283,7 @@ def test_click_element_navigates(form_server: str):
     )
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_snapshot_url_reads_form(form_server: str):
     """snapshot_url() (one-shot, no state) should read the ARIA tree of the form page."""
@@ -292,6 +296,7 @@ def test_snapshot_url_reads_form(form_server: str):
     ), f"Expected form elements in ARIA snapshot:\n{result[:500]}"
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_observe_web_returns_structured_result(form_server: str):
     """observe_web() should return ARIA-structured content with no screenshot required."""
@@ -305,6 +310,7 @@ def test_observe_web_returns_structured_result(form_server: str):
     assert combined.strip(), "observe_web() returned messages with no content"
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_press_key_returns_snapshot(form_server: str):
     """press_key() should not raise and should return a page snapshot."""
@@ -317,6 +323,7 @@ def test_press_key_returns_snapshot(form_server: str):
     assert isinstance(result, str)
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_press_key_waits_for_navigation_after_enter(form_server: str):
     """press_key("Enter") should return the post-submit page snapshot."""
@@ -330,6 +337,7 @@ def test_press_key_waits_for_navigation_after_enter(form_server: str):
     assert _FormHandler.submitted.get("message") == "enter submit test"
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_select_option_picks_dropdown_value(form_server: str):
     """select_option() should pick an option from a <select> element."""
@@ -350,6 +358,7 @@ def test_select_option_picks_dropdown_value(form_server: str):
     )
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_select_option_picks_dropdown_label_text(form_server: str):
     """select_option() should fall back to selecting by visible option label."""
@@ -370,6 +379,7 @@ def test_select_option_picks_dropdown_label_text(form_server: str):
     )
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_wait_for_element_finds_visible_element(form_server: str):
     """wait_for_element() should resolve immediately for already-visible elements."""
@@ -384,6 +394,7 @@ def test_wait_for_element_finds_visible_element(form_server: str):
     assert isinstance(result, str)
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_wait_for_element_finds_dynamically_shown_element(form_server: str):
     """wait_for_element() should find an element revealed by a click."""
@@ -397,6 +408,7 @@ def test_wait_for_element_finds_dynamically_shown_element(form_server: str):
     assert "Dynamic content" in result
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_wait_for_element_raises_on_missing(form_server: str):
     """wait_for_element() should raise RuntimeError when the element never appears."""
@@ -434,6 +446,7 @@ _HOVER_FIXTURE_URL = "data:text/html;base64," + base64.b64encode(
 ).decode("ascii")
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_hover_element_reveals_hidden_content():
     """hover_element() should trigger mouseover and reveal hidden content in ARIA snapshot.
@@ -464,6 +477,7 @@ def test_hover_element_reveals_hidden_content():
     )
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_hover_element_returns_aria_snapshot():
     """hover_element() should return a non-empty ARIA snapshot after the hover."""
@@ -480,6 +494,7 @@ def test_hover_element_returns_aria_snapshot():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_snapshot_page_reflects_filled_field(form_server: str):
     """snapshot_page() should capture current DOM state after fill_element()."""
@@ -519,6 +534,7 @@ def test_snapshot_page_raises_without_open_page():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_get_current_url_returns_opened_url(form_server: str):
     """get_current_url() should return the URL of the currently open page."""
@@ -532,6 +548,7 @@ def test_get_current_url_returns_opened_url(form_server: str):
     )
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_get_current_url_updates_after_navigation(form_server: str):
     """get_current_url() should reflect the new URL after navigation."""
@@ -562,6 +579,7 @@ def test_get_current_url_updates_after_navigation(form_server: str):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_save_browser_state_creates_file(tmp_path: Path, form_server: str):
     """save_browser_state() should write a JSON session file to disk."""
@@ -591,6 +609,7 @@ def test_save_browser_state_creates_file(tmp_path: Path, form_server: str):
     )
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_load_browser_state_restores_session(tmp_path: Path, form_server: str):
     """save_browser_state() + load_browser_state() round-trip should work."""

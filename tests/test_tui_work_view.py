@@ -697,6 +697,7 @@ async def test_work_screen_does_not_acquire_writer_lock(tmp_path):
         lock_fd.close()
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("prompt", ["inspect logs", "first\nsecond\rthird\u2028fourth"])
 async def test_work_overview_selection_scrolls_and_opens_selected_child(
@@ -783,6 +784,7 @@ def test_work_summary_finished_child_does_not_tick() -> None:
     assert "[success] 1h" not in text
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_work_overview_follows_selected_child_when_it_moves_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -845,6 +847,7 @@ async def test_work_overview_keeps_selection_on_reused_logdir(
         assert screen._cursor == 1
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_work_overview_refreshes_while_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

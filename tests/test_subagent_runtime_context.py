@@ -149,6 +149,7 @@ def test_concurrent_children_use_distinct_runtimes(
     assert all(child.process.poll() is not None for child in seen)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("fails", [False, True])
 def test_child_kernel_shutdown_preserves_parent(
     tmp_path, monkeypatch, child_runner, parent_runtime, fails

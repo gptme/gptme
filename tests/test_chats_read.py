@@ -215,20 +215,25 @@ def test_first_last_and_system_search(history, capsys):
 
 
 @pytest.mark.parametrize("system", [False, True])
-def test_continuation_hint_preserves_visibility(history, tmp_path, capsys, system):
+@pytest.mark.parametrize("max_chars", [32, 10000])
+def test_continuation_hint_preserves_options(
+    history, tmp_path, capsys, system, max_chars
+):
     conv_id, _ = history
     path = tmp_path / conv_id / "conversation.jsonl"
-    content = "s" * 10000 + "REMAINING_SYSTEM_TEXT"
+    content = "s" * max_chars + "REMAINING_TEXT" + "t" * max_chars
     path.write_text(
         json.dumps({"role": "system" if system else "user", "content": content})
         + "\n"
         + json.dumps({"role": "user", "content": "unrelated following message"})
         + "\n"
     )
-    read_chat(conv_id, incl_system=system, max_results=1, full=True)
+    read_chat(
+        conv_id, incl_system=system, max_results=1, full=True, max_chars=max_chars
+    )
     output = capsys.readouterr().out
     hint = output.split("continue with ", 1)[1].split("]", 1)[0]
-    # Replay only the emitted arguments, not the original call's visibility.
+    # Replay the emitted arguments to verify that the next page keeps both options.
     call = ast.parse(f"read_chat({hint})", mode="eval").body
     assert isinstance(call, ast.Call)
     kwargs = {}
@@ -237,7 +242,7 @@ def test_continuation_hint_preserves_visibility(history, tmp_path, capsys, syste
         kwargs[kw.arg] = ast.literal_eval(kw.value)
     read_chat(conv_id, **kwargs)
     continued = capsys.readouterr().out
-    assert "REMAINING_SYSTEM_TEXT" in continued
+    assert f"\n{content[max_chars : 2 * max_chars]}\n[message 1 truncated;" in continued
     assert "unrelated following message" not in continued
 
 
@@ -274,3 +279,39 @@ def test_cli_continuation_hint_replays(history, tmp_path, system):
     second = CliRunner().invoke(main, base + hint.split())
     assert second.exit_code == 0, second.output
     assert "REMAINING_TEXT" in second.output
+
+
+@pytest.mark.parametrize(
+    "conv_id", ["\U0001f469\u200d\U0001f4bb", "draft..notes", "mi\u200cxed"]
+)
+def test_cli_reads_existing_chats_the_naming_rule_rejects(
+    tmp_path, monkeypatch, conv_id
+):
+    """`gptme-tui --name` creates these directories as given; reads find them."""
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path))
+    (tmp_path / conv_id).mkdir()
+    (tmp_path / conv_id / "conversation.jsonl").write_text(
+        json.dumps({"role": "user", "content": "hello there"}) + "\n"
+    )
+    result = CliRunner().invoke(main, ["chats", "read", conv_id])
+    assert result.exit_code == 0, result.output
+    assert "hello there" in result.output
+
+
+@pytest.mark.parametrize("conv_id", ["../escape", "a" * 300, "bad\u200bname"])
+def test_cli_read_still_refuses_unsafe_ids(tmp_path, monkeypatch, conv_id):
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setenv("GPTME_LOGS_HOME", str(logs_dir))
+    if len(conv_id.encode()) <= 255:
+        # An existing target makes bypassing validation observable: traversal
+        # must not read the sibling chat, nor may format characters be accepted.
+        target = logs_dir / conv_id
+        target.mkdir()
+        (target / "conversation.jsonl").write_text(
+            json.dumps({"role": "user", "content": "UNSAFE_TARGET_CONTENT"}) + "\n"
+        )
+    result = CliRunner().invoke(main, ["chats", "read", conv_id])
+    assert result.exit_code == 1
+    assert "not found" in result.output
+    assert "UNSAFE_TARGET_CONTENT" not in result.output

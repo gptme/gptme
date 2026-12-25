@@ -1747,7 +1747,7 @@ describe('createConversationWithPlaceholder workspace defaults', () => {
 
   beforeEach(() => {
     Object.defineProperty(global, 'crypto', {
-      value: { ...originalCrypto, randomUUID: jest.fn(() => 'test-client-id') },
+      value: { ...originalCrypto, randomUUID: jest.fn(() => '00000000400080000000000000000000') },
       configurable: true,
     });
     (conversationsStore.initConversation as jest.Mock).mockClear();
@@ -1901,7 +1901,9 @@ describe('createConversationWithPlaceholder workspace defaults', () => {
     // Flush microtasks — idPromise should be resolved by now.
     await Promise.resolve();
     expect(idResolved).toBe(true);
-    expect(conversationId).toMatch(/^chat-/);
+    expect(conversationId).toMatch(/^\d{4}-\d{2}-\d{2}-[a-z]+-[a-z]+-[a-z]+/);
+    const [, placeholder] = (conversationsStore.initConversation as jest.Mock).mock.lastCall!;
+    expect(placeholder.name).toMatch(/^[A-Z][a-z]+ [A-Z][a-z]+ [A-Z][a-z]+( \d+)?$/);
     expect(fetchWasCalled).toBe(true); // fetch started in background
 
     // Now let the server respond and verify the pending creation settles.
@@ -1973,5 +1975,24 @@ describe('ApiClient interruptGeneration', () => {
 
     await expect(client.interruptGeneration('conv-1')).resolves.toBeUndefined();
     expect(global.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('ApiClient.steerConversation', () => {
+  const originalFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  it('keeps the status of a non-JSON refusal, so older servers fall back to the queue', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 405,
+      json: async () => {
+        throw new SyntaxError('Unexpected token <');
+      },
+    });
+    const client = new ApiClient('http://127.0.0.1:5700');
+    await expect(client.steerConversation('conv', 'hi')).rejects.toMatchObject({ status: 405 });
   });
 });

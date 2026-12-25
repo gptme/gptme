@@ -1,6 +1,8 @@
 """Repository MCP discovery never starts a server or inherits execution consent."""
 
 import json
+import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -751,6 +753,59 @@ def test_malformed_nested_repository_json_preserves_user_servers(project):
     ]
 
 
+def _commands(repo: Path) -> dict[str, str | None]:
+    found = imports.discover_servers(["claude-code"], repo, env={})
+    return {s.config.name: s.config.command for s in found}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_non_regular_repository_json_is_ignored(project, tmp_path):
+    """A committed symlink can point at a FIFO (blocks) or /dev/zero (no end)."""
+    _, repo, _ = project
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    (repo / ".mcp.json").unlink()
+    (repo / ".mcp.json").symlink_to(fifo)
+    result: list[dict[str, str | None]] = []
+    reader = threading.Thread(target=lambda: result.append(_commands(repo)))
+    reader.daemon = True
+    reader.start()
+    reader.join(timeout=5)
+    blocked = reader.is_alive()
+    if blocked:  # release the reader so a regression fails instead of leaking
+        os.close(os.open(fifo, os.O_WRONLY))
+        reader.join(timeout=5)
+    assert not blocked
+    assert result == [{"shared": "user-server"}]
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_oversized_repository_json_is_ignored(project, extra):
+    from gptme.mcp.repo_json import MAX_REPO_JSON_BYTES
+
+    _, repo, _ = project
+    path = repo / ".mcp.json"
+    path.write_text(path.read_text().ljust(MAX_REPO_JSON_BYTES + extra))
+    expected = {"shared": "user-server"}
+    if not extra:
+        expected = {"shared": "repo-server", "project": "repo-only"}
+    assert _commands(repo) == expected
+
+
+@pytest.mark.parametrize(
+    "record",
+    [{}, {"enabledMcpjsonServers": []}, {"enableAllProjectMcpServers": "true"}],
+)
+def test_unapproved_repository_json_is_not_read(project, monkeypatch, record):
+    home, repo, settings = project
+    settings["projects"][str(repo)] = record
+    (home / ".claude.json").write_text(json.dumps(settings))
+    reads: list[Path] = []
+    monkeypatch.setattr(imports, "read_repo_json", reads.append)
+    assert _commands(repo) == {"shared": "user-server"}
+    assert reads == []
+
+
 def test_repository_command_cannot_redraw_terminal(project):
     _, repo, _ = project
     (repo / ".mcp.json").write_text(
@@ -883,3 +938,72 @@ async def test_tui_repository_trust_requires_explicit_yes(inert, answer):
         imported = imports.find_imported_server(get_config(), "project")
         assert imported is not None
         assert imports.project_server_trusted(imported) is (answer == "y")
+
+
+@pytest.mark.parametrize("change", [None, "project-restored", "user-edited"])
+def test_approved_user_fallback_replaces_unloaded_project(inert, monkeypatch, change):
+    """gptme/gptme#5570: unload, drop the repo entry, approve the user server."""
+    from unittest.mock import Mock, patch
+
+    from gptme.config import get_config
+    from gptme.hooks import cli_confirm
+    from gptme.tools import mcp_adapter
+
+    home = Path.home()
+    settings = json.loads((home / ".claude.json").read_text())
+    settings["mcpServers"]["project"] = {"command": "user-project"}
+    (home / ".claude.json").write_text(json.dumps(settings))
+    mcp_json = inert.parent / ".mcp.json"
+    repo_definition = mcp_json.read_text()
+
+    started: list[str] = []
+
+    def client_factory(config, cwd=None):
+        client = Mock()
+
+        def connect(name):
+            server = next(s for s in config.mcp.servers if s.name == name)
+            started.append(server.command)
+            return Mock(tools=[]), Mock()
+
+        client.connect.side_effect = connect
+        return client
+
+    monkeypatch.setattr("gptme.mcp.client.MCPClient", client_factory)
+    config = get_config()
+    project = imports.find_imported_server(config, "project")
+    assert project is not None and project.project_entry is not None
+    imports.approve_project_server(project)
+    assert "Successfully" in mcp_adapter.load_mcp_server("project", human_approved=True)
+    assert "Successfully" in mcp_adapter.unload_mcp_server("project")
+    assert imports.loaded_project_import(config, "project") is not None
+
+    mcp_json.unlink()
+    imports._file_cache.clear()
+    fallback = imports.find_imported_server(config, "project")
+    assert fallback is not None and fallback.project_entry is None
+
+    def approve(*args, **kwargs):
+        # A change after the preview must still fail closed.
+        if change == "project-restored":
+            mcp_json.write_text(repo_definition)
+        elif change == "user-edited":
+            settings["mcpServers"]["project"] = {"command": "user-edited"}
+            (home / ".claude.json").write_text(json.dumps(settings))
+        imports._file_cache.clear()
+        return "y"
+
+    cli_confirm.register()
+    with patch.object(cli_confirm, "prompt_alert", side_effect=approve):
+        output = model_load()
+    if change is not None:
+        assert "changed" in output
+        assert started == [project.config.command]
+        return
+    assert "Successfully" in output, output
+    assert started == [project.config.command, "user-project"]
+    # The replacement no longer carries the repository's provenance.
+    assert imports.loaded_project_import(config, "project") is None
+    assert "Successfully" in mcp_adapter.unload_mcp_server("project")
+    # Unattended reloads still need a person.
+    assert "person must approve" in mcp_adapter.load_mcp_server("project")

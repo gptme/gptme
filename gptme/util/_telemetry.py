@@ -13,6 +13,8 @@ import socket
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
+from .install import get_extras_install_command
+
 if TYPE_CHECKING:
     from opentelemetry.trace import Span
 
@@ -369,7 +371,10 @@ def init_telemetry(
         return
 
     if not TELEMETRY_AVAILABLE:
-        error_msg = "OpenTelemetry dependencies not available. Install with: pip install gptme[telemetry]"
+        error_msg = (
+            "OpenTelemetry dependencies not available. Install with: "
+            + get_extras_install_command("telemetry")
+        )
         if TELEMETRY_IMPORT_ERROR:
             error_msg += f" (Import error: {TELEMETRY_IMPORT_ERROR})"
         logger.warning(error_msg)
@@ -381,9 +386,6 @@ def init_telemetry(
         from opentelemetry import metrics, trace  # fmt: skip
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
             OTLPMetricExporter,  # fmt: skip
-        )
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
-            OTLPSpanExporter,  # fmt: skip
         )
         from opentelemetry.instrumentation.anthropic import (
             AnthropicInstrumentor,  # fmt: skip
@@ -407,10 +409,13 @@ def init_telemetry(
         from opentelemetry.sdk.resources import Resource  # fmt: skip
         from opentelemetry.sdk.trace import TracerProvider  # fmt: skip
         from opentelemetry.sdk.trace.export import BatchSpanProcessor  # fmt: skip
+
+        from ._telemetry_privacy import ErrorSafeOTLPSpanExporter
     except ImportError as e:
         logger.warning(
-            "OpenTelemetry dependencies not fully available (install with: "
-            "pip install gptme[telemetry]). Import error: %s",
+            "OpenTelemetry dependencies not fully available (install with: %s). "
+            "Import error: %s",
+            get_extras_install_command("telemetry"),
             e,
         )
         return
@@ -465,7 +470,7 @@ def init_telemetry(
         # OTEL_EXPORTER_OTLP_TIMEOUT so operators can fast-fail a wedged collector.
         export_timeout = _otlp_timeout_seconds(default=10.0)
 
-        otlp_exporter = OTLPSpanExporter(
+        otlp_exporter = ErrorSafeOTLPSpanExporter(
             endpoint=trace_endpoint,
             # round() returns int (SDK requires int); max(1, ...) avoids truncating
             # sub-second values to 0 (which causes immediate timeout).

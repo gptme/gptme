@@ -51,6 +51,7 @@ def test_run_with_tty_collects_output_queued_at_exit(shell):
     assert err == ""
 
 
+@pytest.mark.slow
 def test_run_with_tty_drains_buffered_output_after_slow_consumer(shell, monkeypatch):
     """Reader cleanup does not truncate output that takes over a second to drain."""
     real_read = os.read
@@ -71,6 +72,7 @@ def test_run_with_tty_drains_buffered_output_after_slow_consumer(shell, monkeypa
     assert err == ""
 
 
+@pytest.mark.slow
 def test_run_with_tty_does_not_timeout_after_direct_child_exits(shell):
     """A descendant retaining the pipe cannot turn child success into timeout."""
     ret, out, err = shell._run_with_tty(
@@ -84,6 +86,7 @@ def test_run_with_tty_does_not_timeout_after_direct_child_exits(shell):
     assert err == ""
 
 
+@pytest.mark.slow
 def test_run_with_tty_does_not_wait_for_background_descendant(shell):
     """A descendant retaining the output pipes does not hang the caller."""
     started = time.monotonic()
@@ -96,6 +99,7 @@ def test_run_with_tty_does_not_wait_for_background_descendant(shell):
     assert elapsed < 3
 
 
+@pytest.mark.slow
 def test_run_with_tty_continuous_descendant_output_has_bounded_grace(shell):
     """Continuous descendant output cannot extend the post-exit grace forever."""
     started = time.monotonic()
@@ -111,6 +115,7 @@ def test_run_with_tty_continuous_descendant_output_has_bounded_grace(shell):
     assert elapsed < 3
 
 
+@pytest.mark.slow
 def test_run_with_tty_grace_drains_chunk_read_after_stop(shell, monkeypatch):
     """Grace shutdown preserves a chunk already readable in a retained pipe."""
     real_read = os.read

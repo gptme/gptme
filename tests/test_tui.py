@@ -1593,6 +1593,7 @@ _SAVE_60_LINES = (
 )
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_finalize_stream_height_does_not_collapse(tmp_path):
     """Content height must not drop by more than 2 rows when a streaming preview
@@ -2421,6 +2422,7 @@ async def test_confirm_help_precedes_preview(tmp_path):
         assert ids.index("confirm-help") < ids.index("confirm-preview")
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["tool", "url"])
 async def test_dialog_docks_above_input_and_keeps_chat_visible(tmp_path, kind):
@@ -2508,6 +2510,7 @@ def test_restart_runs_session_end_before_reexec(tmp_path, monkeypatch):
     assert order == ["end", ("restart", "conv")]
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX process-liveness checks")
 @pytest.mark.timeout(30)
 def test_configured_mcp_server_stops_before_conversation_saved(
@@ -3022,6 +3025,41 @@ async def test_paste_placeholder_survives_other_edits(tmp_path):
         )
 
 
+@pytest.mark.timeout(30)
+def test_unreadable_conversation_exits_with_message(
+    tmp_path: Path, isolate_user_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transcript with bytes but no readable rows exits cleanly, untouched."""
+    from click.testing import CliRunner
+
+    from gptme.tools import clear_tools
+    from gptme.tui import main as tui_main
+
+    logs = tmp_path / "logs"
+    logfile = logs / "torn" / "conversation.jsonl"
+    logfile.parent.mkdir(parents=True)
+    unreadable = b'{"role": "user", "content": '  # torn first line
+    logfile.write_bytes(unreadable)
+
+    clear_tools()
+    monkeypatch.setattr("gptme.init._init_done", False)
+    monkeypatch.setattr("gptme.init.init_model", lambda *_: None)
+    monkeypatch.setattr(tui_main, "get_logs_dir", lambda: logs)
+    monkeypatch.setattr(GptmeApp, "run", lambda self: pytest.fail("TUI started"))
+
+    result = CliRunner().invoke(
+        tui_main.main, ["--name", "torn", "--workspace", str(tmp_path)]
+    )
+
+    assert result.exit_code == 1, (result.output, result.exception)
+    assert isinstance(result.exception, SystemExit)  # ClickException, not traceback
+    assert "No valid messages" in result.output
+    assert str(logfile) in result.output
+    assert "Restore a readable copy or start a new conversation" in result.output
+    assert "mv " not in result.output
+    assert logfile.read_bytes() == unreadable
+
+
 def test_tui_accepts_prompt_arguments():
     from gptme.tui.main import main
     from gptme.util.multiprompt import group_prompt_args
@@ -3234,6 +3272,37 @@ def test_select_logdir(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     with pytest.raises(click.UsageError, match="needs a terminal"):
         select("random", "")
+
+
+def test_select_logdir_validates_name(tmp_path, monkeypatch):
+    """--name can't create a directory outside the logs dir; existing chats open."""
+    import click
+
+    from gptme.tui import main as tui_main
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr(tui_main, "get_logs_dir", lambda: logs)
+    select = tui_main._select_logdir
+
+    for bad in ("../escaped", "a/b", "..", "."):
+        with pytest.raises(click.UsageError, match="Invalid --name"):
+            select(bad, None)
+        with pytest.raises(click.UsageError, match="Invalid conversation name"):
+            select("random", bad)
+    assert not (tmp_path / "escaped").exists()
+    assert sorted(p.name for p in logs.iterdir()) == []
+
+    # a new chat still gets created under the naming rule
+    assert select("my-chat", None) == logs / "my-chat"
+    assert (logs / "my-chat").is_dir()
+    # names older TUI versions created stay openable, but aren't created anew
+    for legacy in ("\U0001f469\u200d\U0001f4bb", "draft..notes"):
+        with pytest.raises(click.UsageError, match="Invalid --name"):
+            select(legacy, None)
+        _make_conv(logs, legacy)
+        assert select(legacy, None) == logs / legacy
+        assert select("random", legacy) == logs / legacy
 
 
 @pytest.mark.asyncio
@@ -3562,7 +3631,7 @@ async def test_url_prompt_asks_before_fetching(tmp_path, monkeypatch, key, expec
 
     monkeypatch.setattr("gptme.tui.app.include_paths", fake_include_paths)
     app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
-    monkeypatch.setattr(app, "_start_generation", lambda: None)
+    monkeypatch.setattr(app, "_generation_body", lambda: None)
     async with app.run_test() as pilot:
         await pilot.pause()
         app.query_one("#input", ChatInput).text = "look at https://example.com"
@@ -3572,9 +3641,111 @@ async def test_url_prompt_asks_before_fetching(tmp_path, monkeypatch, key, expec
         assert seen == []  # nothing sent before the user answers
         await pilot.press(key)
         await pilot.pause()
+        await app.workers.wait_for_complete()
         assert not isinstance(app.screen, UrlConfirmScreen)
     assert seen == [expected]
     assert app.manager.log[-1].content == "look at https://example.com"
+
+
+@pytest.mark.asyncio
+async def test_approved_url_fetch_keeps_event_loop_responsive(tmp_path, monkeypatch):
+    """Approved URLs are fetched off the event loop (#4771).
+
+    Regression: _send ran include_paths on the Textual event loop, so a slow
+    URL froze the whole UI until the fetch finished.
+    """
+    import asyncio
+    import threading
+
+    fetching = threading.Event()
+    release = threading.Event()
+
+    def slow_include_paths(msg, workspace, pre_confirmed_urls=None):
+        if pre_confirmed_urls:
+            fetching.set()
+            assert release.wait(5)
+            return msg.replace(content=msg.content + "\n\n[fetched]")
+        return msg
+
+    monkeypatch.setattr("gptme.tui.app.include_paths", slow_include_paths)
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    turns: list[str] = []
+    monkeypatch.setattr(
+        app, "_generation_body", lambda: turns.append(app.manager.log[-1].content)
+    )
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#input", ChatInput).text = "look at https://example.com"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("y")
+        assert await asyncio.to_thread(fetching.wait, 5)
+        # The loop still runs while the fetch is blocked: input is accepted.
+        await pilot.pause()
+        app.query_one("#input", ChatInput).text = "typing meanwhile"
+        await pilot.pause()
+        assert app.generating
+        assert app.query_one("#input", ChatInput).text == "typing meanwhile"
+        release.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+    assert turns == ["look at https://example.com\n\n[fetched]"]
+    assert app.manager.log[-1].content == "look at https://example.com\n\n[fetched]"
+
+
+@pytest.mark.asyncio
+async def test_approved_url_fetch_error_keeps_the_prompt(tmp_path, monkeypatch):
+    """A failing URL fetch keeps the typed prompt and reports the error."""
+
+    def failing_include_paths(msg, workspace, pre_confirmed_urls=None):
+        if pre_confirmed_urls:
+            raise RuntimeError("boom")
+        return msg
+
+    monkeypatch.setattr("gptme.tui.app.include_paths", failing_include_paths)
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+    turns: list[str] = []
+    monkeypatch.setattr(app, "_generation_body", lambda: turns.append("ran"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one("#input", ChatInput).text = "look at https://example.com"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("y")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not app.generating
+    assert turns == []  # the turn is abandoned, not run without the content
+    assert app.manager.log[-1].content == "look at https://example.com"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["interrupt", "quit"])
+async def test_approved_url_fetch_stopped_keeps_prompt_without_a_turn(
+    tmp_path, monkeypatch, stop
+):
+    """Ctrl+C or quit during the fetch persists the prompt and skips the turn."""
+    app = GptmeApp(make_manager(tmp_path), workspace=tmp_path)
+
+    def stopping_include_paths(msg, workspace, pre_confirmed_urls=None):
+        if stop == "interrupt":
+            app._interrupt_event.set()
+        else:
+            app._quitting = True
+        return msg.replace(content=msg.content + "\n\n[fetched]")
+
+    monkeypatch.setattr("gptme.tui.app.include_paths", stopping_include_paths)
+    turns: list[str] = []
+    monkeypatch.setattr(app, "_generation_body", lambda: turns.append("ran"))
+    msg = Message("user", "look at https://example.com", quiet=True)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._send(msg, ["https://example.com"])
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+    assert turns == []
+    assert app.manager.log[-1].content == "look at https://example.com\n\n[fetched]"
 
 
 @pytest.mark.asyncio
@@ -3702,6 +3873,7 @@ async def test_exit_command_does_not_submit_queued_prompt(tmp_path, monkeypatch)
     assert [m.content for m in app.manager.log if m.role == "user"] == ["/exit"]
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_stream_updates_are_batched(tmp_path, monkeypatch):
     """Chunks from the worker are buffered and rendered at most STREAM_FPS
@@ -3843,6 +4015,7 @@ def test_statusline_log_stats():
     assert (stats.turns, stats.steps) == (1, 1)
 
 
+@pytest.mark.slow
 def test_statusline_timeout_kills_command_and_bad_output_is_tolerated(
     tmp_path, monkeypatch
 ):
@@ -3982,6 +4155,13 @@ async def test_take_steer_prompts(tmp_path):
             "see https://example.com"
         ]
         assert app._confirmed_urls == {}
+        # approved URLs must be fetched, which happens off the loop in a turn
+        approved = Message("user", "see https://example.com", quiet=True)
+        app._confirmed_urls[id(approved)] = ["https://example.com"]
+        app.prompt_queue = [approved]
+        assert app._take_steer_prompts() == []
+        assert app.prompt_queue == [approved]
+        app._confirmed_urls.clear()
         app.prompt_queue = [Message("user", "skill prompt")]
         assert app._take_steer_prompts() == []
         app.prompt_queue = ["after interrupt"]
@@ -4371,6 +4551,7 @@ async def test_hook_output_in_a_turn_keeps_its_place_and_block(tmp_path):
         assert steps[2].has_class("turn-step")  # and continues from there
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_display_grouping_off_shows_one_block_per_message(tmp_path):
     app = GptmeApp(make_manager(tmp_path, _turn_history()), workspace=tmp_path)
@@ -4387,6 +4568,7 @@ async def test_display_grouping_off_shows_one_block_per_message(tmp_path):
         assert len(_visible_names(app)) == 2
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_display_change_during_a_turn_waits_for_it_to_end(tmp_path):
     """Re-rendering the chat mid-turn would remove the live stream widget from

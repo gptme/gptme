@@ -2,6 +2,7 @@ import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { observable } from '@legendapp/state';
 import { SettingsProvider } from '@/contexts/SettingsContext';
+import { EmbeddedContextProvider } from '@/contexts/EmbeddedContext';
 import { WelcomeView } from '../WelcomeView';
 import { setupWizard$ } from '@/stores/setupWizard';
 import { settingsModal$ } from '@/stores/settingsModal';
@@ -23,7 +24,7 @@ const mockInvokeTauri = jest.fn();
 const mockUseTauriServerStatus = jest.fn(() => ({
   isLoading: false,
   managesLocalServer: false,
-  serverStatus: null,
+  serverStatus: null as { port: number } | null,
 }));
 const isConnected$ = observable(true);
 const isAutoConnecting$ = observable(false);
@@ -205,6 +206,37 @@ describe('WelcomeView', () => {
       writable: true,
       value: mockFetch,
     });
+  });
+
+  it('lets the host replace help for the default local preset', () => {
+    seedReturningUser();
+    setLocation('https://managed.example.test/chat');
+    isConnected$.set(false);
+    render(
+      <EmbeddedContextProvider hideLocalConnectionHelp>
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      </EmbeddedContextProvider>
+    );
+
+    expect(screen.queryByText('No gptme server connected')).not.toBeInTheDocument();
+    expect(screen.queryByText('Retry connection')).not.toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps connection help for a configured server in an embedded host', () => {
+    mockBaseUrl = 'https://remote.example.test';
+    isConnected$.set(false);
+    render(
+      <EmbeddedContextProvider hideLocalConnectionHelp>
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      </EmbeddedContextProvider>
+    );
+
+    expect(screen.getByText(/Cannot reach/i)).toBeInTheDocument();
   });
 
   it('navigates immediately but refreshes the sidebar only after server creation, even after unmount', async () => {
@@ -662,6 +694,34 @@ describe('WelcomeView', () => {
     expect(mockConnect).not.toHaveBeenCalled();
   });
 
+  // Status alerts appear after first paint; anything rendered after them moves.
+  it.each([
+    ['disconnected', false, 'No gptme server connected'],
+    ['provider-required', true, 'Provider setup required'],
+  ])('renders the %s alert below the composer', async (_name, connected, title) => {
+    isConnected$.set(connected);
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ provider_configured: false }),
+    });
+
+    render(
+      <SettingsProvider>
+        <WelcomeView />
+      </SettingsProvider>
+    );
+
+    const alertTitle = await screen.findByText(title);
+    expect(
+      screen.getByTestId('chat-input').compareDocumentPosition(alertTitle) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    // jsdom has no layout, so guard the top anchor by class: a vertically
+    // centred card would move the composer again when the alert appears.
+    expect(screen.getByTestId('chat-input').closest('.mb-auto')).not.toBeNull();
+    expect(screen.getByTestId('chat-input').closest('.my-auto')).toBeNull();
+  });
+
   it('shows a finish-setup banner when the server has no provider configured', async () => {
     let resolveFetch:
       | ((value: { ok: boolean; json: () => Promise<{ provider_configured: boolean }> }) => void)
@@ -974,6 +1034,7 @@ describe('WelcomeView', () => {
 
   describe('Tauri desktop app', () => {
     beforeEach(() => {
+      mockInvokeTauri.mockResolvedValue({ running: false });
       mockIsTauriEnvironment.mockReturnValue(true);
       mockUseTauriServerStatus.mockReturnValue({
         isLoading: false,
@@ -1002,6 +1063,117 @@ describe('WelcomeView', () => {
       expect(screen.queryByText("pipx install 'gptme[server]'")).not.toBeInTheDocument();
       expect(screen.queryByText(/gptme-server --cors-origin/i)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /copy start command/i })).not.toBeInTheDocument();
+    });
+
+    it('says the server is starting while its process runs and auto-connect retries', async () => {
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockResolvedValue({ running: true });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('get_server_status'));
+      expect(screen.getByText(/The built-in server is starting/i)).toBeInTheDocument();
+      expect(screen.queryByText(/failed to start/i)).not.toBeInTheDocument();
+
+      // The process dies: the next failed probe must report it.
+      mockInvokeTauri.mockResolvedValue({ running: false });
+      act(() => {
+        lastConnectionResult$.set({
+          ok: false,
+          url: 'http://localhost:5700/api/v2',
+          reason: 'network',
+          message: 'Could not reach server (connection refused)',
+        });
+      });
+      expect(
+        await screen.findByText(/The built-in server failed to start/i, {}, { timeout: 3000 })
+      ).toBeInTheDocument();
+    });
+
+    it('reports a failure once auto-connect gives up on a running process', async () => {
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockResolvedValue({ running: true });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      expect(await screen.findByText(/The built-in server is starting/i)).toBeInTheDocument();
+      act(() => isAutoConnecting$.set(false));
+      expect(screen.getByText(/The built-in server failed to start/i)).toBeInTheDocument();
+    });
+
+    it('says the server is starting again after a restart of a dead process', async () => {
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockResolvedValue({ running: false });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      expect(await screen.findByText(/The built-in server failed to start/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /restart server/i }));
+      expect(await screen.findByText(/The built-in server is starting/i)).toBeInTheDocument();
+    });
+
+    it('ignores a status answer requested before a restart', async () => {
+      isAutoConnecting$.set(true);
+      let answerOldProcess: (status: { running: boolean }) => void = () => {};
+      let statusCalls = 0;
+      mockInvokeTauri.mockImplementation((cmd: string) => {
+        if (cmd !== 'get_server_status') return Promise.resolve(5700);
+        statusCalls += 1;
+        // Only the first request resolves, and only after the restart: the
+        // old process is dead, the new one is not registered yet.
+        return statusCalls === 1
+          ? new Promise((resolve) => {
+              answerOldProcess = resolve;
+            })
+          : new Promise(() => {});
+      });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      await waitFor(() => expect(statusCalls).toBe(1));
+      fireEvent.click(screen.getByRole('button', { name: /restart server/i }));
+      await waitFor(() => expect(mockInvokeTauri).toHaveBeenCalledWith('start_server'));
+      await act(async () => {
+        answerOldProcess({ running: false });
+      });
+
+      expect(screen.getByText(/The built-in server is starting/i)).toBeInTheDocument();
+      expect(screen.queryByText(/The built-in server failed to start/i)).not.toBeInTheDocument();
+    });
+
+    it('recognizes the bundled server on a custom port', async () => {
+      mockBaseUrl = 'http://127.0.0.1:5999';
+      mockUseTauriServerStatus.mockReturnValue({
+        isLoading: false,
+        managesLocalServer: true,
+        serverStatus: { port: 5999 },
+      });
+      isAutoConnecting$.set(true);
+      mockInvokeTauri.mockResolvedValue({ running: true });
+
+      render(
+        <SettingsProvider>
+          <WelcomeView />
+        </SettingsProvider>
+      );
+
+      expect(await screen.findByText(/The built-in server is starting/i)).toBeInTheDocument();
     });
 
     it('shows "Restart server" button in Tauri that invokes start_server then retries', async () => {

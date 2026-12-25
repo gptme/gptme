@@ -21,6 +21,7 @@ use tauri_plugin_shell::ShellExt;
 #[cfg(desktop)]
 use tauri_plugin_updater::UpdaterExt;
 
+mod computer_permissions;
 mod downloads;
 mod lan_access;
 use lan_access::{disable_lan_access, enable_lan_access, get_lan_access_status, LanAccess};
@@ -896,6 +897,7 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             get_server_status,
+            computer_permissions::request_computer_permission,
             start_server,
             stop_server,
             enable_lan_access,

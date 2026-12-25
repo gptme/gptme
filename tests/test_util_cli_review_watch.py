@@ -6,10 +6,18 @@ import subprocess
 import time
 from types import SimpleNamespace
 
+import pytest
 from click.testing import CliRunner
 
 from gptme.cli import cmd_review_watch
 from gptme.cli.util import main as util_main
+
+
+@pytest.fixture(autouse=True)
+def _no_reviews(monkeypatch):
+    """These tests cover comment endpoints; the reviews fetch has its own tests."""
+    monkeypatch.setattr(cmd_review_watch, "get_new_reviews", lambda *a, **kw: [])
+
 
 # ---------------------------------------------------------------------------
 # Unit tests for GitHub helpers
@@ -79,24 +87,28 @@ def test_gh_json_parses_dict(monkeypatch):
     assert result == {"state": "OPEN"}
 
 
-def test_get_new_review_comments_returns_empty_on_non_list(monkeypatch):
-    """get_new_review_comments should return [] when gh returns non-list JSON."""
+def test_get_new_review_comments_returns_none_on_non_list(monkeypatch):
+    """get_new_review_comments should return None when gh returns non-list JSON.
+
+    ``None`` means "fetch failed" and must stay distinct from ``[]`` (a
+    successful fetch with no comments) so callers do not advance the cursor.
+    """
     monkeypatch.setattr(
         cmd_review_watch, "_gh_json", lambda *a, **kw: {"error": "oops"}
     )
     result = cmd_review_watch.get_new_review_comments(
         "o", "r", 1, "2026-01-01T00:00:00Z"
     )
-    assert result == []
+    assert result is None
 
 
-def test_get_new_issue_comments_returns_empty_on_none(monkeypatch):
-    """get_new_issue_comments should return [] when _gh_json returns None."""
+def test_get_new_issue_comments_returns_none_on_failure(monkeypatch):
+    """get_new_issue_comments should return None when _gh_json returns None."""
     monkeypatch.setattr(cmd_review_watch, "_gh_json", lambda *a, **kw: None)
     result = cmd_review_watch.get_new_issue_comments(
         "o", "r", 1, "2026-01-01T00:00:00Z"
     )
-    assert result == []
+    assert result is None
 
 
 def test_get_pr_state_returns_none_on_failure(monkeypatch):

@@ -25,8 +25,12 @@ def test_get_prompt_full():
 
     # TODO: lower this significantly by selectively removing examples from the full prompt
     # Note: Ceiling bumped to 8250 to accommodate memory read+write tool instructions,
-    # then to 8400 for the recall tool (dropped tool-result recall, #4225)
-    assert 500 < len_tokens(combined_content, "gpt-4") < 8400 + user_config_size
+    # then to 8400 for the recall tool (dropped tool-result recall, #4225),
+    # then to 8450 for the memory tool's type and remember/skip guidance,
+    # and to 9300 for feedback's report instructions and approval example
+    # (including the optional tools available in development installs),
+    # then to 9500 for #6520 (do not invent Ran command / command output)
+    assert 500 < len_tokens(combined_content, "gpt-4") < 9500 + user_config_size
 
 
 def test_get_prompt_short():
@@ -36,8 +40,11 @@ def test_get_prompt_short():
 
     # TODO: make the short prompt shorter
     # Note: prompt size grows with new tools/features; bump ceiling as needed
-    # Ceiling bumped to 4550 for the todo tool's command parameter
-    assert 400 < len_tokens(combined_content, "gpt-4") < 4550 + user_config_size
+    # Ceiling bumped to 4550 for the todo tool's command parameter,
+    # then to 4600 for the memory tool's type and remember/skip guidance,
+    # and to 5100 for feedback's report instructions and optional dev tools,
+    # then to 5250 for #6520 (do not invent Ran command / command output)
+    assert 400 < len_tokens(combined_content, "gpt-4") < 5250 + user_config_size
 
 
 def test_get_prompt_custom():
@@ -231,6 +238,40 @@ files = ["{(workspace / "SOUL.md").as_posix()}", "{(outside / "secret.txt").as_p
 
     assert any(f.endswith("SOUL.md") for f in attached)
     assert not any("secret.txt" in f for f in attached)
+
+
+@pytest.mark.parametrize("entry", [".", "./", ""])
+def test_directory_prompt_files_entry_is_skipped(tmp_path, caplog, entry):
+    """A ``[prompt].files`` entry naming the workspace itself is skipped (gptme#5979).
+
+    pathlib rejects ``"."`` as a glob with a version-dependent exception
+    (ValueError, IndexError or AttributeError), which made the workspace
+    unstartable. Other entries must still be attached.
+    """
+    import logging
+
+    from gptme.prompts import prompt_workspace
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "SOUL.md").write_text("# Soul")
+    (workspace / "gptme.toml").write_text(
+        f"""
+[prompt]
+files = ["{entry}", "SOUL.md"]
+"""
+    )
+
+    with caplog.at_level(logging.WARNING, logger="gptme.prompts.workspace"):
+        msgs = list(
+            prompt_workspace(
+                workspace, include_user_context=False, include_runtime_context=False
+            )
+        )
+    attached = [str(f) for msg in msgs for f in msg.files]
+
+    assert any(f.endswith("SOUL.md") for f in attached)
+    assert "names a directory, not files" in caplog.text
 
 
 def test_glob_path_traversal_protection(tmp_path):
@@ -866,21 +907,33 @@ def test_get_prompt_with_legacy_encoded_agent_file(
             f"ch:{_content_hash(valid_rules)}",
         }
         return
-    assert instructions[0].files == [legacy_agent, valid_agent]
     assert {str(legacy_agent.resolve()), str(valid_agent.resolve())} <= loaded
-
+    expected_sources = {str(valid_agent.resolve()): _content_hash(valid_rules)}
     embedded = enrich_messages_with_context(instructions, workspace)[0]
     expected_hashes = {f"ch:{_content_hash(valid_rules)}"}
     assert valid_rules in embedded.content
     try:
         legacy_rules = legacy_agent.read_text()
     except UnicodeDecodeError:
-        assert embedded.files == [legacy_agent]
+        # No reader can decode it, so it is embedded escaped at load instead
+        # of attached by path, and its hash is recorded (gptme#5811).
+        captured = legacy_agent.read_text(errors="backslashreplace")
+        assert instructions[0].files == [valid_agent]
+        assert embedded.files == []
+        assert captured in embedded.content
+        expected_hashes.add(f"ch:{_content_hash(captured)}")
+        expected_sources[str(legacy_agent.resolve())] = _content_hash(captured)
     else:
         # A locale that can decode the file should still embed and hash its text.
         assert embedded.files == []
         assert legacy_rules in embedded.content
         expected_hashes.add(f"ch:{_content_hash(legacy_rules)}")
+        expected_sources[str(legacy_agent.resolve())] = _content_hash(legacy_rules)
+    # Server mode rebuilds the loaded set from this metadata (gptme#5657).
+    assert instructions[0].metadata is not None
+    assert (
+        instructions[0].metadata.get("startup_agent_instructions") == expected_sources
+    )
     assert {key for key in loaded if key.startswith("ch:")} == expected_hashes
 
 
@@ -925,6 +978,11 @@ def test_prompt_workspace_skip_home_agents_md(tmp_path, monkeypatch):
     assert str(home_agents.resolve()) not in files_without_user, (
         "~/AGENTS.md must not appear in eval runs (include_user_context=False)"
     )
+    # The workspace's own AGENTS.md is the task's instructions, not user context
+    # (gptme/gptme#5980).
+    content_without_user = "\n".join(msg.content for msg in msgs_without_user)
+    assert "Project-level agent rules" in content_without_user
+    assert "Home user agent rules" not in content_without_user
 
 
 def test_prompt_workspace_skips_context_cmd_by_default(tmp_path, monkeypatch):
@@ -1898,3 +1956,38 @@ def test_read_validates_the_captured_target_not_a_second_resolution(
     monkeypatch.setattr(module, "_agent_file_entries", entries_then_swap)
     with pytest.raises(OSError, match="eligible|owned|instruction|changed"):
         module.read_agent_file(rules, checkout)
+
+
+def test_prompt_workspace_home_as_workspace_skips_home_agents_md(tmp_path, monkeypatch):
+    """A session started in ~ with include_user_context=False must not load ~/AGENTS.md.
+
+    The workspace's own AGENTS.md is kept (gptme/gptme#5980), but when the
+    workspace is the home directory that file is the user-level one.
+    """
+    from gptme.prompts import prompt_workspace
+
+    fake_home = tmp_path / "home" / "user"
+    fake_home.mkdir(parents=True)
+    (fake_home / "AGENTS.md").write_text("# Personal home rules — must not leak")
+    copilot = fake_home / ".github" / "copilot-instructions.md"
+    copilot.parent.mkdir()
+    copilot.write_text("# Personal copilot rules — must not leak")
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+    cfg = SimpleNamespace(user=SimpleNamespace(prompt=SimpleNamespace(files=[])))
+    monkeypatch.setattr("gptme.prompts.workspace.get_config", lambda: cfg)
+    monkeypatch.setattr(
+        "gptme.prompts.workspace.config_path",
+        str(fake_home / ".config" / "gptme" / "config.toml"),
+    )
+
+    msgs = list(prompt_workspace(fake_home, include_user_context=False))
+    content = "\n".join(msg.content for msg in msgs)
+    files = [str(f) for msg in msgs for f in msg.files]
+    assert "Personal home rules" not in content
+    assert "Personal copilot rules" not in content
+    assert str((fake_home / "AGENTS.md").resolve()) not in files
+
+    # With user context on, the home file still loads.
+    msgs_on = list(prompt_workspace(fake_home, include_user_context=True))
+    assert "Personal home rules" in "\n".join(m.content for m in msgs_on)

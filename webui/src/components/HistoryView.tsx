@@ -25,12 +25,22 @@ import { ActivityCalendar } from '@/components/ActivityCalendar';
 import { getRelativeTimeString, toISODate } from '@/utils/time';
 import { chatRoute } from '@/utils/routes';
 import type { ConversationSummary } from '@/types/conversation';
+import { displayNameFromId } from '@/utils/conversationId';
 
 const PAGE_SIZE = 50;
 const MIN_SERVER_SEARCH_LEN = 3;
 const SERVER_SEARCH_LIMIT = 200;
+// The server caps every list request at 1000 items, so walk the cursor pages.
+const ALL_CONVERSATIONS_PAGE_SIZE = 1000;
 
-/** Fetch all conversation summaries for calendar/stats */
+/**
+ * Fetch all conversation summaries for calendar/stats.
+ *
+ * Uses detail=false: the page shows no cost or token fields, and a detail
+ * listing fully scans every log (seconds per 1000 conversations). Pages through
+ * the cursor API because a single bare-list request stops at the server's
+ * 1000-item cap without saying so.
+ */
 function useAllConversations() {
   const { api, connectionConfig } = useApi();
   const isConnected = use$(api.isConnected$);
@@ -44,7 +54,20 @@ function useAllConversations() {
       conversationsCredentialsScope(connectionConfig),
     ],
     queryFn: async () => {
-      return await api.getConversations(100000, true);
+      const all: ConversationSummary[] = [];
+      let cursor: string | undefined;
+      for (;;) {
+        const { conversations, nextCursor } = await api.getConversationsPaginated(
+          cursor,
+          ALL_CONVERSATIONS_PAGE_SIZE,
+          false
+        );
+        all.push(...conversations);
+        // Stop on the last page, and never loop on a cursor that does not advance.
+        if (!nextCursor || nextCursor === cursor || conversations.length === 0) break;
+        cursor = nextCursor;
+      }
+      return all;
     },
     enabled: isConnected,
     staleTime: 60 * 1000,
@@ -103,7 +126,7 @@ const ConversationRow: FC<{
     </div>
     <div className="min-w-0 flex-1">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="truncate font-medium">{conv.name || conv.id}</span>
+        <span className="truncate font-medium">{conv.name || displayNameFromId(conv.id)}</span>
         <Tooltip>
           <TooltipTrigger asChild>
             <span className="flex-shrink-0 whitespace-nowrap text-xs text-muted-foreground">

@@ -1,4 +1,5 @@
 import fnmatch
+import locale
 import logging
 import os
 import re
@@ -21,12 +22,43 @@ from .context_cmd import get_project_context_cmd_output
 
 _HASH_PREFIX = "ch:"
 _MEMORY_BUDGET_BYTES = 64 * 1024  # 64 KB cap to avoid consuming excessive prompt budget
+# Instruction files are loaded verbatim. Above this size, warn so a later
+# context-limit error can be traced to the file that caused it.
+_LARGE_INSTRUCTION_FILE_BYTES = 256 * 1024
+_MEMORY_PROMPT_BUDGET_ENV = "GPTME_MEMORY_PROMPT_BUDGET"
 
 if TYPE_CHECKING:
     from ..message import MessageMetadata
     from ..util.uri import FilePath
 
 logger = logging.getLogger(__name__)
+
+
+def _memory_prompt_budget() -> int:
+    """Byte budget for the always-on Persistent Memory view.
+
+    ``GPTME_MEMORY_PROMPT_BUDGET`` can only lower the built-in cap: a launcher
+    running short, narrow sessions can shrink the view or turn it off with
+    ``0``. Memory roots, the memory tool and recall are unaffected. A
+    non-integer or negative value warns and keeps the default.
+    """
+    raw = os.environ.get(_MEMORY_PROMPT_BUDGET_ENV, "").strip()
+    if not raw:
+        return _MEMORY_BUDGET_BYTES
+    try:
+        budget = int(raw)
+    except ValueError:
+        budget = -1
+    if budget < 0:
+        logger.warning(
+            "%s=%r is not a non-negative integer, using default %d",
+            _MEMORY_PROMPT_BUDGET_ENV,
+            raw,
+            _MEMORY_BUDGET_BYTES,
+        )
+        return _MEMORY_BUDGET_BYTES
+    return min(budget, _MEMORY_BUDGET_BYTES)
+
 
 # Canonical checkout root and the UID vouched for within it.
 CheckoutTrust = tuple[Path, int]
@@ -72,14 +104,16 @@ def _sorted_workspace_matches(workspace: Path, fileglob: str) -> list[Path]:
 
     Absolute patterns (including ``~`` entries after expansion) are globbed from
     their anchor, since ``Path.glob`` rejects them. Callers still drop matches
-    outside the workspace.
+    outside the workspace. Raises ``ValueError`` for an unusable pattern.
     """
     pattern = Path(fileglob)
-    if pattern.is_absolute():
-        anchor = Path(pattern.anchor)
-        matches = anchor.glob(str(pattern.relative_to(anchor)))
-    else:
-        matches = workspace.glob(fileglob)
+    base = Path(pattern.anchor) if pattern.is_absolute() else workspace
+    relative = pattern.relative_to(base) if pattern.is_absolute() else pattern
+    if not relative.parts:
+        # ".", "./", "" and "/" name a directory, not files. pathlib rejects
+        # them as globs with a version-dependent exception (gptme#5979).
+        raise ValueError(f"{fileglob!r} names a directory, not files")
+    matches = base.glob(str(relative))
     return sorted(matches, key=_context_file_sort_key)
 
 
@@ -259,10 +293,10 @@ def resolve_prompt_file_paths(
             p = config_dir / entry
         try:
             resolved = p.resolve()
-        except OSError:
-            # If resolve fails (e.g., path doesn't exist yet), keep as-is
+        except (OSError, RuntimeError, ValueError):
+            # If resolve fails (e.g., symlink loop, over-long name, NUL byte), keep as-is
             resolved = p
-        if not resolved.exists():
+        if not os.path.exists(resolved):
             logger.debug(f"User-configured file not found: {resolved}")
             continue
         pairs.append((p, resolved))
@@ -457,6 +491,7 @@ def read_agent_file(
     workspace: Path | None = None,
     *,
     checkout: CheckoutTrust | None = None,
+    warn_large: bool = True,
 ) -> str:
     """Validate and read discovered instructions without reopening a mutable path.
 
@@ -464,6 +499,10 @@ def read_agent_file(
     component with no-follow descriptors. Compare the selected entries before
     and after validation/opening; changed links or files fail closed. Callers
     embed the returned text, never a pathname for a later attachment read.
+
+    ``warn_large`` logs the oversize warning at read time. Callers that may skip
+    the file afterwards (per-event budget) pass False and call
+    ``warn_if_large_instruction_file`` once they commit to including it.
     """
     entries = _agent_file_entries(agent_file)
     selected = [entry.lstat() for entry in entries]
@@ -484,20 +523,42 @@ def read_agent_file(
 
     if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
         # Search permission suffices for ancestors; do not require listing them.
+        has_o_path = hasattr(os, "O_PATH")
         directory_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY
+        remainder: list[str] = []
         directory = os.open(target.anchor, directory_flags)
         try:
-            for part in target.parts[1:-1]:
-                child = os.open(
-                    part,
-                    directory_flags | os.O_NOFOLLOW,
-                    dir_fd=directory,
-                )
+            parts = target.parts[1:-1]
+            for index, part in enumerate(parts):
+                try:
+                    child = os.open(
+                        part,
+                        directory_flags | os.O_NOFOLLOW,
+                        dir_fd=directory,
+                    )
+                except PermissionError:
+                    if has_o_path:
+                        raise
+                    # Without O_PATH (macOS/BSD) a directory descriptor needs
+                    # read permission, so a search-only (0711) ancestor fails.
+                    # Open the rest relative to the last descriptor: macOS
+                    # O_NOFOLLOW_ANY rejects symlinks in every remaining
+                    # component. Where that flag is absent the join follows an
+                    # intermediate symlink, so the read may traverse it; a
+                    # substituted file is still refused, because the opened
+                    # descriptor's (dev, ino, uid) must match the validated
+                    # target and every selected entry must be unchanged.
+                    remainder = list(parts[index:])
+                    break
                 os.close(directory)
                 directory = child
+            # O_NOFOLLOW_ANY subsumes O_NOFOLLOW; macOS rejects the pair (EINVAL).
+            nofollow = os.O_NOFOLLOW
+            if remainder:
+                nofollow = getattr(os, "O_NOFOLLOW_ANY", nofollow)
             fd = os.open(
-                target.name,
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                os.path.join(*remainder, target.name),
+                os.O_RDONLY | nofollow | os.O_NONBLOCK,
                 dir_fd=directory,
             )
         finally:
@@ -506,9 +567,7 @@ def read_agent_file(
         # Platforms without openat/no-follow still bind validation to the opened
         # regular file by identity; POSIX uses the stronger descriptor walk.
         fd = os.open(target, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    # Escape undecodable bytes (legacy encodings) instead of dropping the file. Each
-    # byte keeps its own escape, so different files still hash differently.
-    with os.fdopen(fd, "r", errors="backslashreplace") as stream:
+    with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
         expected = selected[-1]
         if (
@@ -518,7 +577,39 @@ def read_agent_file(
             or not unchanged()
         ):
             raise OSError(f"Instruction file changed during validation: {agent_file}")
-        return stream.read()
+        data = stream.read()
+        if warn_large:
+            warn_if_large_instruction_file(agent_file, len(data))
+        return _decode_instruction_bytes(data)
+
+
+def warn_if_large_instruction_file(path: Path, size: int) -> None:
+    if size > _LARGE_INSTRUCTION_FILE_BYTES:
+        logger.warning(
+            "Agent instruction file %s is %d KB; it is loaded verbatim into the "
+            "system prompt and may exceed the model's context window",
+            path,
+            size // 1024,
+        )
+
+
+def _decode_instruction_bytes(data: bytes, *, strict: bool = False) -> str:
+    """Decode instruction-file bytes UTF-8 first, as the attachment reader does.
+
+    ``Path.read_text()`` uses the locale codec, which garbles valid UTF-8 on a
+    C/POSIX or cp1252 locale. Fall back to the locale codec only when UTF-8
+    fails, and escape bytes neither can decode (unless ``strict``) rather than
+    dropping the file; each byte keeps its own escape, so different files still
+    hash differently. Newlines are normalized like text-mode reads.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = data.decode(
+            locale.getpreferredencoding(False),
+            errors="strict" if strict else "backslashreplace",
+        )
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _trusted_checkout(workspace: Path) -> CheckoutTrust | None:
@@ -587,6 +678,27 @@ def _recorded_checkout_trust(
     return None
 
 
+def mark_no_workspace(messages: list[Message]) -> list[Message]:
+    """Record that the conversation was started without workspace context.
+
+    Stored as metadata on the first startup message, so hooks that would add
+    workspace content can still tell after a resume (gptme/gptme#6641).
+    """
+    if not messages:
+        return messages
+    first = messages[0]
+    metadata: MessageMetadata = {**(first.metadata or {}), "no_workspace": True}
+    return [first.replace(metadata=metadata), *messages[1:]]
+
+
+def has_no_workspace(messages: Iterable[Message]) -> bool:
+    """Whether :func:`mark_no_workspace` marked this conversation."""
+    return any(
+        msg.role == "system" and bool(msg.metadata and msg.metadata.get("no_workspace"))
+        for msg in messages
+    )
+
+
 def _checkout_for_workspace(
     trust: dict[str, CheckoutTrustMetadata], workspace: Path | None
 ) -> CheckoutTrust | None:
@@ -626,6 +738,7 @@ def find_agent_files_in_tree(
     *,
     vouching_workspace: Path | None = None,
     checkout: CheckoutTrust | None = None,
+    discovery_aliases: dict[Path, list[Path]] | None = None,
 ) -> list[Path]:
     """Find agent instruction files from home down to the given directory.
 
@@ -634,8 +747,12 @@ def find_agent_files_in_tree(
     .windsurfrules) for cross-tool compatibility.
 
     Walks from home -> directory (most general first, most specific last), checking
-    each directory for agent instruction files. Returns files whose resolved paths
-    are not in the ``exclude`` set.
+    each directory for agent instruction files. Returns one discovery path per
+    resolved target. Names already in ``exclude``, and later aliases of a target
+    already returned in this scan (for example ``CLAUDE.md -> AGENTS.md``), are
+    skipped. When supplied, ``discovery_aliases`` records all loadable discovery
+    locations by resolved target, retaining aliases for startup metadata without
+    embedding their content again.
 
     Used by both :func:`~gptme.prompts.prompt_workspace` at session start and the
     ``agents_md_inject`` hook mid-session when the CWD changes.
@@ -647,7 +764,7 @@ def find_agent_files_in_tree(
     result: list[Path] = []
     home_dir = Path.home().resolve()
     target = directory.resolve()
-    _exclude = exclude or set()
+    _exclude = set(exclude or ())
     if vouching_workspace is not None:
         checkout = _trusted_checkout(vouching_workspace)
 
@@ -670,7 +787,12 @@ def find_agent_files_in_tree(
         for filename in AGENT_FILES:
             agent_file = dir_path / filename
             if agent_file.exists() and _is_loadable_agent_file(agent_file, checkout):
-                resolved = str(agent_file.resolve())
+                target_path = agent_file.resolve()
+                if discovery_aliases is not None:
+                    discovery_aliases.setdefault(target_path, []).extend(
+                        _configured_locations(agent_file)
+                    )
+                resolved = str(target_path)
                 if resolved not in _exclude:
                     if filename in _cross_tool_files:
                         logger.debug(
@@ -679,6 +801,7 @@ def find_agent_files_in_tree(
                             agent_file,
                         )
                     result.append(agent_file)
+                    _exclude.add(resolved)
 
     return result
 
@@ -692,12 +815,19 @@ def prompt_workspace(
     include_runtime_context: bool = True,
     *,
     checkout_trust: dict[str, CheckoutTrustMetadata] | None = None,
+    seen_paths: set[str] | None = None,
+    reserved_instruction_paths: set[str] | None = None,
 ) -> Generator[Message, None, None]:
     """Generate the workspace context prompt.
 
     ``include_context_cmd`` defaults to False. Production prompt construction
     runs ``context_cmd`` separately after a trust check. Passing True still
     requires an existing approval; this helper does not prompt.
+
+    Pass a shared ``seen_paths`` set when assembling agent and project
+    workspaces in one prompt so user-level files are attached once.
+    ``reserved_instruction_paths`` defers context attachments that a later
+    workspace will load as instructions; it never suppresses instruction loading.
     """
     # TODO: update this prompt if the files change
     sections = []
@@ -724,8 +854,11 @@ def prompt_workspace(
     captured_instructions: dict[Path, str] = {}
     captured_sources: dict[str, str] = {}
     context_files: list[Path] = []  # Regular context files (README, etc.)
-    seen_paths: set[str] = set()
+    if seen_paths is None:
+        seen_paths = set()
+    context_exclude = reserved_instruction_paths or set()
     configured_paths: dict[Path, list[Path]] = {}
+    instruction_aliases: dict[Path, list[Path]] = {}
     workspace_resolved = workspace.resolve()
     config_dir = Path(config_path).expanduser().resolve().parent
 
@@ -741,49 +874,81 @@ def prompt_workspace(
     if include_user_context:
         for filename in AGENT_FILES:
             user_file = config_dir / filename
-            if user_file.exists():
-                resolved = str(user_file.resolve())
-                if resolved not in seen_paths:
-                    agent_files.append(user_file)
-                    seen_paths.add(resolved)
-                    loaded_agent_files.add(resolved)
-                    try:
-                        loaded_agent_files.add(
-                            f"{_HASH_PREFIX}{_content_hash(user_file.read_text())}"
-                        )
-                    except (OSError, UnicodeDecodeError):
-                        pass
-                    logger.debug(f"Loaded user-level agent file: {user_file}")
+            # Only regular files: exists() is true for a FIFO or directory, and
+            # reading either could block startup or list unread content as an
+            # instruction. The tree walk applies the same check.
+            if not user_file.is_file():
+                continue
+            resolved = str(user_file.resolve())
+            if resolved in seen_paths:
+                continue
+            try:
+                data = user_file.read_bytes()
+            except OSError:
+                continue
+            warn_if_large_instruction_file(user_file, len(data))
+            try:
+                # Same order as the attachment reader: UTF-8, then locale.
+                user_hash = _content_hash(_decode_instruction_bytes(data, strict=True))
+            except UnicodeDecodeError:
+                # The attachment reader cannot decode it either, so it
+                # would never reach the model. Embed it escaped, as the
+                # tree walk does, so its hash is recorded and server
+                # mode does not inject it a second time.
+                content = _decode_instruction_bytes(data)
+                captured_instructions[user_file] = content
+                user_hash = _content_hash(content)
+            # Record the file only after a successful read: a directory, FIFO,
+            # or unreadable file must not be listed as a MUST-FOLLOW instruction.
+            agent_files.append(user_file)
+            seen_paths.add(resolved)
+            loaded_agent_files.add(resolved)
+            loaded_agent_files.add(f"{_HASH_PREFIX}{user_hash}")
+            # Server mode rebuilds the loaded set from this metadata;
+            # without it a same-content file in the tree is re-injected.
+            captured_sources[resolved] = user_hash
+            logger.debug(f"Loaded user-level agent file: {user_file}")
 
     # 2. Walk from home down to workspace, loading any AGENT_FILES found
     #    Uses find_agent_files_in_tree() -- shared with the agents_md_inject hook
-    #    Skipped when include_user_context=False: eval workspaces often live under
-    #    ~/.local/share/gptme/, so without this guard ~/AGENTS.md would still leak.
-    if include_user_context:
-        checkout = (
-            _trusted_checkout(workspace)
-            if checkout_trust is None
-            else _checkout_for_workspace(checkout_trust, workspace)
-        )
-        for agent_file in find_agent_files_in_tree(
-            workspace_resolved,
-            exclude=seen_paths,
-            checkout=checkout,
+    #    With include_user_context=False only files inside the workspace load:
+    #    eval workspaces often live under ~/.local/share/gptme/, so the walk would
+    #    otherwise leak ~/AGENTS.md, but the workspace's own AGENTS.md is the task's.
+    checkout = (
+        _trusted_checkout(workspace)
+        if checkout_trust is None
+        else _checkout_for_workspace(checkout_trust, workspace)
+    )
+    for agent_file in find_agent_files_in_tree(
+        workspace_resolved,
+        exclude=seen_paths,
+        checkout=checkout,
+        discovery_aliases=instruction_aliases,
+    ):
+        if not include_user_context and (
+            not agent_file.resolve().is_relative_to(workspace_resolved)
+            # a workspace that is the home dir: ~/AGENTS.md is the user's file.
+            # Not keyed on the discovered path's scope: a ~/AGENTS.md link into
+            # the workspace is the only path discovery returns for that target.
+            or workspace_resolved == Path.home().resolve()
         ):
-            try:
-                content = read_agent_file(agent_file, checkout=checkout)
-            except (OSError, UnicodeError) as exc:
-                logger.warning("Could not read agent file %s: %s", agent_file, exc)
-                continue
-            resolved = str(agent_file.resolve())
-            content_hash = _content_hash(content)
-            agent_files.append(agent_file)
-            captured_instructions[agent_file] = content
-            captured_sources[resolved] = content_hash
-            seen_paths.add(resolved)
-            loaded_agent_files.add(resolved)
-            loaded_agent_files.add(f"{_HASH_PREFIX}{content_hash}")
-            logger.debug(f"Loaded agent file from tree: {agent_file}")
+            continue  # an ancestor's file, such as ~/AGENTS.md
+        try:
+            content = read_agent_file(agent_file, checkout=checkout)
+        except (OSError, UnicodeError) as exc:
+            logger.warning("Could not read agent file %s: %s", agent_file, exc)
+            continue
+        resolved = str(agent_file.resolve())
+        if resolved in seen_paths:
+            continue
+        content_hash = _content_hash(content)
+        agent_files.append(agent_file)
+        captured_instructions[agent_file] = content
+        captured_sources[resolved] = content_hash
+        seen_paths.add(resolved)
+        loaded_agent_files.add(resolved)
+        loaded_agent_files.add(f"{_HASH_PREFIX}{content_hash}")
+        logger.debug(f"Loaded agent file from tree: {agent_file}")
 
     # Determine which additional file patterns to use (from config or defaults)
     if project is None or project.files is None:
@@ -808,7 +973,12 @@ def prompt_workspace(
         # expand user
         fileglob = str(Path(fileglob).expanduser())
         # expand with glob
-        new_files = _sorted_workspace_matches(workspace, fileglob)
+        try:
+            new_files = _sorted_workspace_matches(workspace, fileglob)
+        except ValueError as e:
+            # One bad entry must not make the workspace unstartable.
+            logger.warning(f"Skipping invalid file glob '{fileglob}': {e}")
+            continue
         if new_files:
             for f in new_files:
                 # Validate file is within workspace (prevent path traversal)
@@ -821,13 +991,15 @@ def prompt_workspace(
                         _configured_locations(f)
                     )
                     # Skip if already loaded (e.g., from agent files)
-                    if resolved not in seen_paths:
+                    if resolved not in seen_paths and resolved not in context_exclude:
                         context_files.append(f)
                         seen_paths.add(resolved)
                 except ValueError:
                     logger.warning(
                         f"Skipping file outside workspace: {f} (from glob '{fileglob}')"
                     )
+                except (OSError, RuntimeError) as e:
+                    logger.warning(f"Skipping unresolvable file {f}: {e}")
         else:
             # Only warn for explicitly configured files, not defaults
             if project and project.files is not None:
@@ -851,7 +1023,7 @@ def prompt_workspace(
             # the same content as an earlier entry are still tracked — their
             # configured paths matter for the foreign-workspace exemption.
             configured_paths.setdefault(p, []).extend(_configured_locations(configured))
-            if rp not in seen_paths:
+            if rp not in seen_paths and rp not in context_exclude:
                 context_files.append(p)
                 seen_paths.add(rp)
 
@@ -877,9 +1049,18 @@ def prompt_workspace(
                     return True
             return False
 
-        context_files = [
-            f for f in context_files if not _is_excluded(f, project.exclude)
-        ]
+        kept_files = [f for f in context_files if not _is_excluded(f, project.exclude)]
+        # Shared seen_paths is "attached in this prompt", not "considered here".
+        # Drop excluded context files so a later workspace can still attach them
+        # (agent exclude of a user [prompt].files entry must not hide it from
+        # the project). Keep paths also loaded as agent instruction files.
+        agent_resolved = {str(f.resolve()) for f in agent_files}
+        seen_paths.difference_update(
+            {str(f.resolve()) for f in context_files}
+            - {str(f.resolve()) for f in kept_files}
+            - agent_resolved
+        )
+        context_files = kept_files
         # Recorded aliases are evidence of what startup loaded, so an excluded
         # alias of a file loaded through another path must not count either.
         configured_paths = {
@@ -921,6 +1102,7 @@ def prompt_workspace(
                 *_configured_locations(f),
                 target,
                 *configured_paths.get(target, []),
+                *instruction_aliases.get(target, []),
             ):
                 if not _is_agent_instruction_file(location):
                     continue
@@ -943,9 +1125,15 @@ def prompt_workspace(
 
     # Yield agent instruction files first with explicit framing
     valid_agent_files: list[FilePath] = [f for f in agent_files if f.exists()]
+    # A separate agent section may have embedded every target already. Retain
+    # this workspace's discovery identity without attaching the content twice.
+    instruction_metadata_files: list[FilePath] = [
+        *valid_agent_files,
+        *(p for p in instruction_aliases if str(p) in loaded_agent_files),
+    ]
+    metadata: MessageMetadata = _startup_metadata(instruction_metadata_files) or {}
     if valid_agent_files:
         agent_file_list = "\n".join(f"- {file}" for file in valid_agent_files)
-        metadata: MessageMetadata = _startup_metadata(valid_agent_files) or {}
         if captured_sources:
             metadata["startup_agent_instructions"] = captured_sources
         yield Message(
@@ -961,28 +1149,48 @@ def prompt_workspace(
             files=[f for f in valid_agent_files if f not in captured_instructions],
             metadata=metadata or None,
         )
+    elif metadata:
+        yield Message(
+            "system",
+            "## Agent Instructions\n\n"
+            "This workspace's instruction targets were already loaded above.",
+            metadata=metadata,
+        )
 
     # Yield context files separately (informational, not directives)
     valid_context_files: list[FilePath] = [f for f in context_files if f.exists()]
+    context_metadata_files: list[FilePath] = [
+        *valid_context_files,
+        *(p for p in configured_paths if str(p) in seen_paths),
+    ]
+    context_metadata = _startup_metadata(context_metadata_files)
     if valid_context_files:
         context_file_list = "\n".join(f"- {file}" for file in valid_context_files)
         yield Message(
             "system",
             f"## Selected files\n\nRead more with `cat`.\n\n{context_file_list}",
             files=valid_context_files,
-            metadata=_startup_metadata(valid_context_files),
+            metadata=context_metadata,
+        )
+    elif context_metadata:
+        yield Message(
+            "system",
+            "## Selected files\n\n"
+            "This workspace's selected file targets were already loaded above.",
+            metadata=context_metadata,
         )
 
     # Load persistent memories from all layered roots (project, CC, agent, user).
     # This makes memories written by any harness (gptme, Claude Code, Codex) visible
     # in gptme sessions — the cross-harness read path for #3625.
-    if include_user_context:
+    memory_budget = _memory_prompt_budget() if include_user_context else 0
+    if memory_budget > 0:
         try:
             roots = resolve_roots(workspace_resolved)
             existing_roots = [r for r in roots if r.exists]
             if existing_roots:
                 parts: list[str] = []
-                remaining = _MEMORY_BUDGET_BYTES
+                remaining = memory_budget
                 for root in existing_roots:
                     # Separators count against the shared prompt budget too.
                     separator_bytes = 2 if parts else 0

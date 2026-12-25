@@ -132,16 +132,10 @@ class HookType(str, Enum):
     # Turn: Complete user-assistant exchange
     TURN_PRE = "turn.pre"  # Before turn begins (once per turn)
     TURN_POST = "turn.post"  # After all steps complete (once per turn)
-    # Transform: Modify message content before storage/display
-    # Applied after assistant response, allows hook to rewrite content.
-    # The transform persists (modifies the stored message).
-    MESSAGE_TRANSFORM = "message.transform"
 
     # Tool lifecycle
     TOOL_EXECUTE_PRE = "tool.execute.pre"  # Before executing any tool
     TOOL_EXECUTE_POST = "tool.execute.post"  # After executing any tool
-    # Transform: Modify tool execution (input/output)
-    TOOL_TRANSFORM = "tool.transform"
 
     # File operations
     FILE_SAVE_PRE = "file.save.pre"  # Before saving a file
@@ -157,7 +151,6 @@ class HookType(str, Enum):
     GENERATION_PRE = "generation.pre"  # Before generating response
     GENERATION_POST = "generation.post"  # After generating response
     GENERATION_CHUNK = "generation.chunk"  # On each streamed response line
-    GENERATION_INTERRUPT = "generation.interrupt"  # Interrupt generation
 
     # Loop control
     LOOP_CONTINUE = "loop.continue"  # Decide whether/how to continue the chat loop
@@ -182,28 +175,9 @@ class HookType(str, Enum):
     TURN_BLOCKED = "turn.blocked"
 
 
-# Hook types that gptme declares but never triggers. Registering one of these
-# logs a warning instead of silently doing nothing (gptme/gptme#5091). Wiring a
-# hook type means adding its trigger and removing it from this mapping; a
-# static test (tests/test_hook_fire_sites.py) keeps the two in sync.
-UNFIRED_HOOK_TYPES: dict[HookType, str] = {
-    HookType.STEP_POST: (
-        "not wired in any loop yet; use TOOL_EXECUTE_POST (after each tool) "
-        "or TURN_POST (after the turn) instead"
-    ),
-    HookType.MESSAGE_TRANSFORM: (
-        "deprecated, never implemented: it has no defined signature or call "
-        "site and will be removed"
-    ),
-    HookType.TOOL_TRANSFORM: (
-        "deprecated, never implemented: use TOOL_EXECUTE_PRE to inspect or "
-        "deny a call; it will be removed"
-    ),
-    HookType.GENERATION_INTERRUPT: (
-        "deprecated, never implemented: it has no defined signature or call "
-        "site and will be removed"
-    ),
-}
+# Keep the public import available to plugins that filter supported hooks.
+# Every remaining HookType has a dispatch site (tests/test_hook_fire_sites.py).
+UNFIRED_HOOK_TYPES: dict[HookType, str] = {}
 
 
 # Protocol classes for different hook signatures

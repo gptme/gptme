@@ -2,12 +2,11 @@
 
 import json
 import logging
-import shutil
 from contextlib import nullcontext
 from pathlib import Path
 
 from ..prompt_queue import get_prompt_queue_path
-from .conversations import ConversationMeta
+from .conversations import ConversationMeta, remove_conversation_dir
 from .locking import conversation_lifecycle_lock, unowned_conversation
 
 logger = logging.getLogger(__name__)
@@ -75,9 +74,11 @@ def cleanup_conversation(
             if delete:
                 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 
+                # the id must be computed before removal: once a symlink is unlinked the path resolves differently
+                cost_session_id = session_id_for_logdir(logdir)
                 deleting = True
-                shutil.rmtree(logdir)
-                CostTracker.end_session(session_id_for_logdir(logdir))
+                remove_conversation_dir(logdir)
+                CostTracker.end_session(cost_session_id)
             return True
     except (OSError, ValueError, RecursionError) as exc:
         if deleting:

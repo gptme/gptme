@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import json
-import os
+import logging
 import re
 import time
+import traceback
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from io import FileIO
-from typing import TYPE_CHECKING
+from pathlib import Path
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
+logger = logging.getLogger(__name__)
 
 # Exit codes for non-interactive fatal failures (documented in docs/cli.rst).
 # These mirror POSIX sysexits.h conventions where applicable.
@@ -35,7 +34,37 @@ def _format_fatal_error(e: BaseException) -> str:
     """Message text for a fatal error, without KeyError's repr-style quoting."""
     if isinstance(e, KeyError) and len(e.args) == 1 and isinstance(e.args[0], str):
         return e.args[0]
-    return str(e)
+    from ..llm.recovery import describe_connection_failure
+
+    return describe_connection_failure(e) or str(e)
+
+
+def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
+    """Log a fatal error, with where in gptme it was raised."""
+    from ..init import NoProviderError
+
+    if isinstance(e, NoProviderError) and not verbose:
+        # A new user's first run, not a crash: only say what to do next.
+        logger.error(str(e))
+        return
+
+    logger.error("Fatal error occurred")
+    if verbose:
+        logger.error(e, exc_info=e)
+        return
+    logger.error(_format_fatal_error(e))
+    # Last call site in gptme code, for context
+    gptme_dir = Path(__file__).parent.parent.resolve()
+    gptme_frames = [
+        frame
+        for frame in traceback.extract_tb(e.__traceback__)
+        if Path(frame.filename).is_relative_to(gptme_dir)
+    ]
+    if gptme_frames:
+        last_frame = gptme_frames[-1]
+        logger.error(
+            f"  at {last_frame.filename}:{last_frame.lineno} in {last_frame.name}"
+        )
 
 
 def _has_http_status_code(e: BaseException, emsg: str, codes: tuple[int, ...]) -> bool:
@@ -214,13 +243,11 @@ def _write_terminal_error_to_log(
                         except OSError:
                             if candidate_fd is not None:
                                 candidate_fd.close()
-                            try:
-                                pid_str = lockfile.read_text(encoding="utf-8").strip()
-                                lock_pid = int(pid_str) if pid_str.isdigit() else None
-                            except (OSError, ValueError):
-                                lock_pid = None
-                            if lock_pid != os.getpid():
-                                return
+                            # Another holder has the lock. In-process owners were
+                            # handled above; never trust the PID text in .lock to
+                            # identify us (containers sharing a logs dir can both
+                            # be PID 1).
+                            return
                 with open(log_file, "a", encoding="utf-8") as f:
                     f.write(json.dumps(event) + "\n")
             finally:

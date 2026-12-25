@@ -23,7 +23,31 @@ from pathlib import Path
 
 import click
 
+from ..dirs import _claude_config_dir, claude_config_dir_rejected
+
 logger = logging.getLogger(__name__)
+
+
+def _resolve_global_settings_path() -> Path | None:
+    """Return the global Claude settings.json path, or None if CLAUDE_CONFIG_DIR is rejected."""
+    if claude_config_dir_rejected(os.environ.get("CLAUDE_CONFIG_DIR")):
+        return None
+    return _claude_config_dir() / "settings.json"
+
+
+def _resolve_hooks_settings_path(workspace: Path, global_install: bool) -> Path:
+    """Resolve the target settings.json path, refusing --global when CLAUDE_CONFIG_DIR is rejected."""
+    if not global_install:
+        return workspace / ".claude" / "settings.json"
+    resolved = _resolve_global_settings_path()
+    if resolved is None:
+        click.echo(
+            "❌ Refusing --global because CLAUDE_CONFIG_DIR is invalid.",
+            err=True,
+        )
+        sys.exit(1)
+    return resolved
+
 
 # Hook command that CC will invoke
 _HOOK_COMMAND = "gptme-util hooks run"
@@ -103,10 +127,7 @@ def install(workspace: Path, global_install: bool, force: bool) -> None:
             )
             sys.exit(1)
 
-    if global_install:
-        settings_path = Path.home() / ".claude" / "settings.json"
-    else:
-        settings_path = workspace / ".claude" / "settings.json"
+    settings_path = _resolve_hooks_settings_path(workspace, global_install)
 
     settings_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -189,10 +210,7 @@ def uninstall(workspace: Path, global_install: bool) -> None:
     """Remove gptme lesson injection hooks from a Claude Code settings.json."""
     workspace = workspace.resolve()
 
-    if global_install:
-        settings_path = Path.home() / ".claude" / "settings.json"
-    else:
-        settings_path = workspace / ".claude" / "settings.json"
+    settings_path = _resolve_hooks_settings_path(workspace, global_install)
 
     if not settings_path.exists():
         click.echo(f"ℹ  No settings file found at {settings_path}.")
@@ -233,10 +251,15 @@ def status(workspace: Path) -> None:
     """Show gptme hook installation status for a workspace."""
     workspace = workspace.resolve()
 
-    paths_to_check = [
+    paths_to_check: list[tuple[str, Path]] = [
         ("workspace", workspace / ".claude" / "settings.json"),
-        ("global", Path.home() / ".claude" / "settings.json"),
     ]
+    global_path = _resolve_global_settings_path()
+    if global_path is not None:
+        paths_to_check.append(("global", global_path))
+    else:
+        click.echo("[global] disabled (CLAUDE_CONFIG_DIR is invalid)")
+        click.echo()
 
     for scope, settings_path in paths_to_check:
         click.echo(f"[{scope}] {settings_path}")
@@ -371,7 +394,7 @@ def run(workspace: Path | None = None) -> None:
 
     # Load lessons
     try:
-        from ..lessons.index import LessonIndex
+        from ..lessons.index import LessonIndex, active_matches
         from ..lessons.matcher import LessonMatcher, MatchContext
 
         index = LessonIndex(lesson_dirs=lesson_dirs) if lesson_dirs else None
@@ -396,11 +419,15 @@ def run(workspace: Path | None = None) -> None:
         _output_empty()
         return
 
+    # Drop inactive manifest stubs before truncation so they take no slot.
+    if index is not None:
+        new_results = active_matches(index, new_results)
+    if not new_results:
+        _output_empty()
+        return
+
     # Take top N
     new_results = new_results[:max_lessons]
-    for result in new_results:
-        if result.lesson.is_stub and index is not None:
-            result.lesson = index.materialize_lesson(result.lesson)
 
     # Build context text
     parts = []
@@ -537,8 +564,13 @@ def _load_lesson_dirs(workspace: Path) -> list[Path]:
             import tomllib
         else:
             import tomli as tomllib
-        with open(toml_path, "rb") as f:
-            cfg = tomllib.load(f)
+        # Read through the shared config reader so a legacy-encoded or BOM-prefixed
+        # gptme.toml parses here exactly as it does in doctor and `context files`.
+        # A strict decode here would raise UnicodeDecodeError and silently fall
+        # back to workspace/lessons, ignoring the configured dirs.
+        from ..config.user import _read_config_text
+
+        cfg = tomllib.loads(_read_config_text(toml_path))
         raw_dirs = cfg.get("lessons", {}).get("dirs", ["lessons"])
         return [workspace / d for d in raw_dirs if isinstance(d, str)]
     except Exception:
@@ -595,7 +627,7 @@ def _user_lesson_dirs() -> list[Path]:
     for name in ("config.runtime.toml", "config.toml", "config.local.toml"):
         try:
             with open(config_dir / name, "rb") as f:
-                cfg = tomllib.load(f)
+                cfg = tomllib.loads(f.read().decode("utf-8-sig"))
         except Exception:
             continue
         lessons = cfg.get("lessons")

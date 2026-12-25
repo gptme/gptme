@@ -1,7 +1,8 @@
 """
-LLM-related commands: model, tools, context, tokens.
+LLM-related commands: model, tools, context, tokens, btw.
 """
 
+import re
 from collections import defaultdict
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -116,14 +117,34 @@ def _replacement_prompt(
 def cmd_model(ctx: CommandContext) -> "Generator[Message, None, None]":
     """Show or switch the current model."""
     from ..config import ChatConfig  # fmt: skip
+    from ..llm import get_provider_from_model, init_llm  # fmt: skip
     from ..llm.models import (  # fmt: skip
         get_default_model,
+        get_model,
         set_default_model,
     )
     from ..tools.base import get_tool_format, set_tool_format  # fmt: skip
 
     if ctx.args:
         new_model = ctx.args[0]
+        # Start the provider before anything is switched or saved. Otherwise a
+        # typo or a missing key ends the session at the next message, and the
+        # saved model keeps the conversation from being resumed. Providers
+        # (plugins too) raise whatever they like here.
+        try:
+            provider = get_provider_from_model(get_model(new_model).full)
+            init_llm(provider)
+            if provider == "openai-subscription":
+                # Its init succeeds without a login
+                from ..llm.llm_openai_subscription import get_auth  # fmt: skip
+
+                get_auth()
+        except Exception as e:
+            reason = e.args[0] if isinstance(e, KeyError) and e.args else e
+            print(f"Can't switch to {new_model}: {reason}")
+            if current := get_default_model():
+                print(f"Still using {current.full}. Use /models to list models.")
+            return
         current_tool_format = get_tool_format()
         set_default_model(new_model)
         model_meta = get_default_model()
@@ -211,7 +232,11 @@ def cmd_tools(ctx: CommandContext):
     from ..llm.models import get_default_model  # fmt: skip
     from ..tools import get_available_tools, get_tool, get_tools, load_tool  # fmt: skip
     from ..tools.base import get_tool_format  # fmt: skip
-    from ..util.tool_format import format_tool_info, format_tools_list  # fmt: skip
+    from ..util.tool_format import (  # fmt: skip
+        escape_for_display,
+        format_tool_info,
+        format_tools_list,
+    )
 
     show_all = ctx.args and ctx.args[0] == "--all"
     args = [a for a in ctx.args if a != "--all"] if ctx.args else []
@@ -224,17 +249,19 @@ def cmd_tools(ctx: CommandContext):
             loaded_names = {t.name for t in get_tools()}
             for t in sorted(get_available_tools(), key=lambda t: t.name):
                 if t.name not in loaded_names:
-                    print(f"  {t.name}: {t.desc}")
+                    print(
+                        f"  {escape_for_display(t.name)}: {escape_for_display(t.desc)}"
+                    )
             return
 
         tool_name = args[1]
         try:
             new_tool = load_tool(tool_name, allow_required=True)
         except ValueError as e:
-            print(f"Error: {e}")
+            print(f"Error: {escape_for_display(str(e))}")
             return
 
-        print(f"Tool '{new_tool.name}' loaded successfully.")
+        print(f"Tool '{escape_for_display(str(new_tool.name))}' loaded successfully.")
 
         # The tool overview is part of the generated startup prompt. Replace the
         # full generation so the provider sees one authoritative tool set.
@@ -264,9 +291,15 @@ def cmd_tools(ctx: CommandContext):
             if tool_name in available_dict:
                 tool = available_dict[tool_name]
             else:
-                print(f"Tool '{tool_name}' not found.")
-                print("Loaded tools:", ", ".join(t.name for t in get_tools()))
-                print("Available tools:", ", ".join(available_dict.keys()))
+                print(f"Tool '{escape_for_display(tool_name)}' not found.")
+                print(
+                    "Loaded tools:",
+                    ", ".join(escape_for_display(t.name) for t in get_tools()),
+                )
+                print(
+                    "Available tools:",
+                    ", ".join(escape_for_display(n) for n in available_dict),
+                )
                 return
         print(format_tool_info(tool))
     else:
@@ -283,7 +316,9 @@ def cmd_tools(ctx: CommandContext):
             loaded_names = {t.name for t in loaded}
             unloaded = [t for t in available if t.name not in loaded_names]
             if unloaded:
-                unloaded_names = ", ".join(sorted(t.name for t in unloaded))
+                unloaded_names = ", ".join(
+                    escape_for_display(n) for n in sorted(t.name for t in unloaded)
+                )
                 print(
                     f"\nOther available tools (use '/tools load <name>' to add): {unloaded_names}"
                 )
@@ -426,6 +461,114 @@ def cmd_tokens(ctx: CommandContext) -> None:
     conversation = gather_conversation_costs(ctx.manager.log.messages)
     per_step = gather_per_step_costs(ctx.manager.log.messages)
     display_costs(session, conversation, per_step=per_step)
+
+
+_BTW_INSTRUCTION = (
+    "The user is asking a quick side question (/btw). Answer it briefly, "
+    "using the conversation above as context. Do not call or use any tools "
+    "and do not continue the main task: this question and your answer are "
+    "not saved to the conversation."
+)
+
+
+# Redacted thinking is opaque: "<think redacted>\n...\n</think redacted>".
+_REDACTED_THINK_RE = re.compile(r"<think redacted>.*?</think redacted>\s*", re.DOTALL)
+# OpenAI/DeepSeek stream unsigned reasoning as a block (newline after opener).
+# An inline ``<think>...</think>`` that starts the answer is a literal example.
+_LEADING_ADAPTER_THINK_RE = re.compile(
+    r"<(think|thinking)>\n(?:(?!<(?:think|thinking)>\n).)*?</\1>"
+    r"(?=[^\S\n]*(?:\n|\Z))\s*",
+    re.DOTALL,
+)
+
+
+def _unclosed_leading_think(text: str) -> bool:
+    """True when leftover is unfinished adapter reasoning.
+
+    Complete adapter blocks (newline after the opener, closer at end of line)
+    have already been stripped. A leftover that still starts with that form,
+    or with an unclosed redacted/inline tag, is a max_tokens cut-off. A quoted
+    ``</think>`` in unfinished reasoning must not count as a closer.
+    """
+    if text.startswith(("<think>\n", "<thinking>\n", "<think redacted>")):
+        return True
+    for tag in ("think", "thinking"):
+        if text.startswith(f"<{tag}>") and f"</{tag}>" not in text:
+            return True
+    return False
+
+
+def _answer_without_thinking(content: str) -> str:
+    """The answer text with the model's reasoning blocks removed.
+
+    Anthropic thinking is streamed as length-framed
+    ``<think>...<!-- think-sig: ... -->`` blocks. OpenAI/DeepSeek stream a
+    leading ``<think>\\n...\\n</think>`` block. Reuse the adapter's parser for
+    signed/framed blocks: reasoning may contain ``</think>`` itself, and a
+    literal ``<think>`` example that starts the answer must survive
+    (gptme/gptme#6424).
+    """
+    from ..llm.llm_anthropic import _extract_thinking_content  # fmt: skip
+
+    text = _REDACTED_THINK_RE.sub("", content)
+    # Skip the generic leading-unsigned heuristic: it treats a literal tag
+    # example at the start of the answer as reasoning.
+    text = _extract_thinking_content(text, leading_unsigned=False)[1].lstrip()
+    while match := _LEADING_ADAPTER_THINK_RE.match(text):
+        text = text[match.end() :]
+    text = text.strip()
+    # A reply cut off by max_tokens mid-reasoning leaves an unclosed leading block.
+    if _unclosed_leading_think(text):
+        return ""
+    return text
+
+
+@command("btw")
+def cmd_btw(ctx: CommandContext) -> None:
+    """Ask a side question about the conversation without saving it.
+
+    The model sees the conversation so far, but the question and answer are
+    never added to the log, and no tools are offered or executed.
+    """
+    from ..llm import reply  # fmt: skip
+    from ..llm.llm_anthropic import native_web_search_disabled  # fmt: skip
+    from ..llm.models import get_default_model  # fmt: skip
+    from ..logmanager import prepare_messages  # fmt: skip
+    from ..message import Message, is_output_json, is_output_quiet  # fmt: skip
+
+    question = ctx.full_args.strip()
+    if not question:
+        print("Usage: /btw <question>  (ask a side question; not saved)")
+        return
+
+    model = get_default_model()
+    if model is None:
+        print("No model loaded; cannot answer /btw.")
+        return
+
+    # The /btw message itself was already undone by the command decorator.
+    msgs = prepare_messages(
+        ctx.manager.log.messages, ctx.manager.workspace, logdir=ctx.manager.logdir
+    )
+    msgs.append(Message("user", f"{_BTW_INSTRUCTION}\n\nSide question: {question}"))
+
+    # tools=None: no tool schemas are offered. The answer is never appended to
+    # the log or passed to execute_msg, so any tool block in it is ignored.
+    # The Anthropic adapter adds its native search tool from an env var even
+    # when tools=None, so opt this thread's request out of it.
+    with native_web_search_disabled():
+        answer = reply(
+            msgs, model.full, stream=True, tools=None, workspace=ctx.manager.workspace
+        )
+
+    # reply() streams the answer itself only in text mode. In quiet mode (the
+    # TUI captures stdout during commands) and JSON mode it prints nothing, so
+    # show the returned answer through the mode-aware path, still unsaved.
+    # JSON mode: the command wrapper captures stdout and wraps it in one event.
+    # Reasoning models embed <think> blocks (with signature comments) in the
+    # content; drop them so only the answer is shown.
+    if is_output_json() or is_output_quiet():
+        print(_answer_without_thinking(answer.content))
 
 
 def _print_available_models() -> None:

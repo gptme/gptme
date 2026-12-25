@@ -112,15 +112,39 @@ class Patch:
         if "\r\n" not in self.original and not self.original.endswith("\r"):
             updated = normalize_patch_text(updated.removesuffix("\r"))
         # Fast path: try exact match first (backward compatible)
-        first_match = content.find(self.original)
+        chunk = self.original
+        first_match = content.find(chunk)
+        if first_match == -1 and (
+            "\r\n" in chunk or (len(chunk) > 1 and chunk.endswith("\r"))
+        ):
+            # Markers written with LF but content lines copied with CRLF: a
+            # multi-line ORIGINAL keeps its inner CRLFs, and a CRLF right
+            # before the divider leaves the divider's own CR on the end of both
+            # chunks (where the trailing CR above then suppresses the
+            # normalization that would drop it). read_text_lf() removes CRLF
+            # from the file, so only the chunk without them can match. This
+            # runs only after the literal reading failed, so a chunk that
+            # really contains CRs is unaffected.
+            # A chunk of nothing but that CR is left alone: the empty string
+            # matches everywhere and would splice the update in at offset 0.
+            if len(chunk) > 1 and chunk.endswith("\r"):
+                chunk = chunk[:-1]
+            # The file is LF-normalized here, so any CRLF or lone CR left inside
+            # the chunk or updated must go: ORIGINAL can mix LF and CRLF (typed
+            # markers around pasted content), and UPDATED came from the same
+            # paste, or the replacement would write a stray CRLF (or a doubled
+            # CR on a CRLF target) into the file.
+            chunk = chunk.replace("\r\n", "\n")
+            updated = normalize_patch_text(updated.removesuffix("\r"))
+            first_match = content.find(chunk)
         if first_match != -1:
             # Start one character later, not after the chunk: matches can overlap.
-            if content.find(self.original, first_match + 1) != -1:
+            if content.find(chunk, first_match + 1) != -1:
                 raise ValueError(
                     "original chunk is not unique (at least 2 matches found). "
                     "Provide more surrounding context to make the match unique."
                 )
-            new_content = content.replace(self.original, updated, 1)
+            new_content = content.replace(chunk, updated, 1)
             if new_content == content:
                 raise ValueError(
                     "patch did not change the file "
@@ -129,7 +153,15 @@ class Patch:
             return new_content
 
         # Fallback: try relaxed matching (treat whitespace-only lines as equivalent)
-        match_span = self._find_relaxed_match(content)
+        # Use the last exact-match candidate so a retry-normalized ORIGINAL is
+        # compared in the same line-ending form. A CR-only candidate is the
+        # divider's leftover content CR, not a whitespace-only line; relaxed
+        # matching would splice it into an unrelated blank line.
+        match_span = (
+            None
+            if chunk and not chunk.strip("\r")
+            else self._find_relaxed_match(content, chunk)
+        )
         if match_span is None:
             # if original chunk not found, include file contents in error for fast recovery
             file_contents = (
@@ -151,14 +183,18 @@ class Patch:
             )
         return new_content
 
-    def _find_relaxed_match(self, content: str) -> tuple[int, int] | None:
+    def _find_relaxed_match(
+        self, content: str, original: str | None = None
+    ) -> tuple[int, int] | None:
         """
         Find a match for self.original in content using relaxed whitespace matching.
         Returns the (start, end) character span of the matched lines in content,
         or None if no match found.
         Treats lines with only whitespace as equivalent regardless of whitespace content.
         """
-        original_lines = self.original.splitlines(keepends=True)
+        if original is None:
+            original = self.original
+        original_lines = original.splitlines(keepends=True)
         content_lines = content.splitlines(keepends=True)
 
         # Slide a window through content looking for matches
@@ -237,6 +273,27 @@ class Patch:
     def _from_codeblock(cls, codeblock: str) -> Generator["Patch", None, None]:
         codeblock = codeblock.strip()
 
+        # The markers below are matched with LF endings, so a patch written with
+        # CRLF endings never reaches the first one and is rejected as "no
+        # `<<<<<<< ORIGINAL`" while the marker sits in the error message. A
+        # model on Windows emits exactly that. Collapsing the CRLF endings is
+        # only tried when the strict parse found nothing, so the LF path is
+        # untouched and a patch that really carries CRs still fails the same way.
+        #
+        # Only "\r\n" is collapsed, never a lone "\r": read_text_lf keeps those
+        # as content, so rewriting them would make the chunk match a different,
+        # newline-separated occurrence in the same file.
+        try:
+            parsed = list(cls._parse_blocks(codeblock))
+        except ValueError:
+            collapsed = codeblock.replace("\r\n", "\n")
+            if collapsed == codeblock:
+                raise
+            parsed = list(cls._parse_blocks(collapsed))
+        yield from parsed
+
+    @classmethod
+    def _parse_blocks(cls, codeblock: str) -> Generator["Patch", None, None]:
         # Split the codeblock into multiple patches
         patches = re.split(f"(?={re.escape(ORIGINAL)})", codeblock)
 
@@ -263,10 +320,11 @@ class Patch:
             if after_divider.startswith(UPDATED[1:]):
                 # Special case: empty content followed immediately by UPDATED marker
                 modified = ""
+                rest = after_divider[len(UPDATED[1:]) :]
             else:
                 if UPDATED not in after_divider:  # pragma: no cover
                     raise ValueError("invalid patch format: missing >>>>>>> UPDATED")
-                modified, _ = re.split(re.escape(UPDATED), after_divider, maxsplit=1)
+                modified, rest = re.split(re.escape(UPDATED), after_divider, maxsplit=1)
 
                 # Check for extra ======= markers in the updated content
                 # Use regex with negative lookahead to match exactly 7 equals signs
@@ -277,6 +335,59 @@ class Patch:
                         "invalid patch format: extra ======= marker found in updated content. "
                         "Use only one ======= between original and updated content."
                     )
+
+            remainder = rest.replace("\r\n", "\n")
+            if (
+                "<<<<<<< ORIGINAL" in rest
+                or DIVIDER in "\n" + remainder
+                or UPDATED in "\n" + remainder
+            ):
+                # Hunks are split on the LF ORIGINAL marker above, so a following
+                # hunk whose markers use CRLF never becomes its own segment: it
+                # used to be dropped here while the earlier hunks still applied.
+                # Parse trailing hunks one by one instead of losing the edit, and
+                # keep the body intact when only the opener is CRLF so a trailing
+                # content CR before an LF divider stays part of ORIGINAL. The
+                # divider and closing markers are checked too: a near-miss opener
+                # (different case or spacing) still leaves those in the remainder
+                # and must not be dropped in silence either.
+                if ORIGINAL not in remainder:
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
+                yield Patch(original, modified)
+                first_trailing = re.search(r"<<<<<<< ORIGINAL(?:\r\n|\n)", rest)
+                if first_trailing is None:  # pragma: no cover
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
+                prefix = rest[: first_trailing.start()]
+                if re.search(r"(?m)^(?:<<<<<<<|=======|>>>>>>>)", prefix):
+                    raise ValueError(
+                        "invalid patch format: a hunk after `>>>>>>> UPDATED` "
+                        "could not be parsed. Use the same LF markers for every hunk."
+                    )
+                trailing_rest = rest[first_trailing.start() :]
+                for block in re.split(
+                    r"(?=<<<<<<< ORIGINAL(?:\r\n|\n))", trailing_rest
+                ):
+                    if not block.strip():
+                        continue
+                    candidate = block.replace(
+                        "<<<<<<< ORIGINAL\r\n", "<<<<<<< ORIGINAL\n", 1
+                    )
+                    try:
+                        trailing = list(cls._from_codeblock(candidate))
+                    except ValueError:
+                        if "\r\n" not in candidate:
+                            raise
+                        trailing = list(
+                            cls._from_codeblock(candidate.replace("\r\n", "\n"))
+                        )
+                    yield from trailing
+                continue
 
             yield Patch(original, modified)
 

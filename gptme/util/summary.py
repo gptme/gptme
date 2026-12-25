@@ -23,8 +23,18 @@ def complete_summary(messages: list[Message], main_model: str) -> str:
 
     main_model = get_model(main_model).full
     summary_model = get_summary_model_for(main_model)
+
+    def _complete(model: str) -> str:
+        response, metadata = _chat_complete(messages, model, None)
+        if metadata and metadata.get("incomplete"):
+            raise RuntimeError(
+                "Summary was cut off at the output token limit; retry with "
+                "less content or a larger max_tokens"
+            )
+        return response
+
     try:
-        response, _ = _chat_complete(messages, summary_model, None)
+        response = _complete(summary_model)
     except (NotFoundError, AnthropicNotFoundError, HTTPError) as error:
         if isinstance(error, HTTPError) and (
             error.response is None or error.response.status_code != 404
@@ -43,5 +53,5 @@ def complete_summary(messages: list[Message], main_model: str) -> str:
             summary_model,
             main_model,
         )
-        response, _ = _chat_complete(messages, main_model, None)
+        response = _complete(main_model)
     return response

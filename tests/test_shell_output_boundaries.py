@@ -82,6 +82,7 @@ def test_multiline_keeps_stdout_and_stderr_independent(shell: ShellSession) -> N
     assert result == (0, "OUT\n\nNEXT", "ERR\n\nLAST")
 
 
+@pytest.mark.slow
 def test_multiline_failure_preserves_output_and_stops(shell: ShellSession) -> None:
     result = shell.run(
         "printf 'BEFORE\\n'\n"
@@ -94,6 +95,7 @@ def test_multiline_failure_preserves_output_and_stops(shell: ShellSession) -> No
     assert not (shell.get_cwd() / "should-not-run").exists()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("reader", ["unix", "tty"])
 def test_multiline_timeout_preserves_boundaries_and_stops(
     shell: ShellSession, monkeypatch: pytest.MonkeyPatch, reader: str

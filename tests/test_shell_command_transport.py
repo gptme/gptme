@@ -61,6 +61,7 @@ def test_command_envelope_strict_encoding_error() -> None:
         )
 
 
+@pytest.mark.slow
 def test_large_multiline_envelope_short_writes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the real persistent-shell writer across many partial deliveries."""
     shell = ShellSession()

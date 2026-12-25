@@ -13,10 +13,12 @@ import logging
 from typing import TYPE_CHECKING
 
 from .entrypoints import discover_entrypoint_plugins
-from .plugin import GptmePlugin
+from .plugin import GptmePlugin, normalize_plugin_name
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from ..config import Config
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +35,55 @@ def get_all_plugins() -> list[GptmePlugin]:
     return list(_all_plugins)
 
 
+def get_active_plugins(config: Config | None = None) -> list[GptmePlugin]:
+    """Return plugins active for *config* (defaults to the current context config).
+
+    Folder-based plugins are resolved from ``config.get_plugin_config()`` so
+    revoking a project's trust or switching workspaces in a long-running server
+    never leaks startup-cwd or revoked project plugins into later steps.
+    Entry-point plugins come from :func:`get_all_plugins` and are filtered by
+    the current allowlist.
+    """
+    if config is None:
+        from ..config import get_config
+
+        config = get_config()
+
+    folder_paths, enabled = config.get_plugin_config()
+    enabled_norm = (
+        frozenset(normalize_plugin_name(name) for name in enabled)
+        if enabled is not None
+        else None
+    )
+
+    plugins: list[GptmePlugin] = []
+    if folder_paths:
+        from . import discover_plugins
+
+        plugins.extend(
+            _folder_plugin_to_gptme_plugin(fp)
+            for fp in discover_plugins(folder_paths)
+            if enabled_norm is None or normalize_plugin_name(fp.name) in enabled_norm
+        )
+
+    folder_names = {p.name for p in plugins}
+    for plugin in get_all_plugins():
+        if plugin._folder_path is not None:
+            continue
+        if plugin.name in folder_names:
+            continue
+        # An entry-point plugin may be enabled by its manifest name, entry-point
+        # name or package name (see discover_entrypoint_plugins).
+        if enabled_norm is not None and not (
+            {normalize_plugin_name(plugin.name), *plugin._entrypoint_names}
+            & enabled_norm
+        ):
+            continue
+        plugins.append(plugin)
+
+    return plugins
+
+
 def discover_all_plugins(
     folder_paths: list[Path] | None = None,
     enabled_plugins: list[str] | None = None,
@@ -43,7 +94,9 @@ def discover_all_plugins(
     Args:
         folder_paths: Paths to search for folder-based plugins.
         enabled_plugins: Optional allowlist (None = all). Entry-point plugins
-            match by entry-point or package name; other plugins match by name.
+            match by entry-point or package name, folder plugins by folder name;
+            both ignore case and hyphen/underscore differences. Legacy
+            ``gptme.providers`` plugins match by exact name.
         errors: Optional sink for per-plugin failures that discovery normally
             tolerates (and only logs): entry points that fail to load or
             coerce, and plugin-level ``init()`` exceptions. Tolerant runtime
@@ -57,6 +110,13 @@ def discover_all_plugins(
     global _initialized
     plugins: list[GptmePlugin] = []
     enabled_set = frozenset(enabled_plugins) if enabled_plugins is not None else None
+    # Folder plugins match the allowlist like entry-point plugins do:
+    # hyphen/underscore and case differences are ignored.
+    enabled_normalized = (
+        frozenset(normalize_plugin_name(name) for name in enabled_plugins)
+        if enabled_plugins is not None
+        else None
+    )
 
     # 1. Folder plugins
     if folder_paths:
@@ -65,7 +125,8 @@ def discover_all_plugins(
         plugins.extend(
             _folder_plugin_to_gptme_plugin(fp)
             for fp in discover_plugins(folder_paths)
-            if enabled_set is None or fp.name in enabled_set
+            if enabled_normalized is None
+            or normalize_plugin_name(fp.name) in enabled_normalized
         )
 
     # 2. Entry-point plugins (new gptme.plugins group)
@@ -90,12 +151,16 @@ def discover_all_plugins(
 
     # 3. Legacy provider entry points (gptme.providers)
     # Only include if not already registered via gptme.plugins
-    known_names = {p.name for p in plugins}
-    plugins.extend(
-        p
-        for p in _discover_legacy_provider_plugins()
-        if p.name not in known_names and (enabled_set is None or p.name in enabled_set)
-    )
+    # An empty allowlist (``[plugins] enabled = []``) loads nothing, so skip
+    # discovery: it imports every installed provider package via ``ep.load()``.
+    if enabled_set is None or enabled_set:
+        known_names = {p.name for p in plugins}
+        plugins.extend(
+            p
+            for p in _discover_legacy_provider_plugins()
+            if p.name not in known_names
+            and (enabled_set is None or p.name in enabled_set)
+        )
 
     # Call plugin-level init (deferred to avoid circular import)
     from ..config import get_config
@@ -132,6 +197,7 @@ def _folder_plugin_to_gptme_plugin(plugin: Plugin) -> GptmePlugin:
     """Adapt a folder-based Plugin to the unified GptmePlugin interface."""
     return GptmePlugin(
         name=plugin.name,
+        _folder_path=plugin.path,
         tool_modules=list(plugin.tool_modules),
         register_hooks=_make_hook_registrar(plugin.hook_modules)
         if plugin.hook_modules

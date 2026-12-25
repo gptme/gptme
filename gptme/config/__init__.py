@@ -13,8 +13,9 @@ Split into sub-modules for maintainability:
 # Re-export everything for backward compatibility.
 # All existing ``from gptme.config import X`` statements continue to work.
 
+from typing import TYPE_CHECKING, Any
+
 from .chat import ChatConfig, ensure_workspace_dir, require_workspace_exists
-from .cli_setup import setup_config_from_cli
 from .core import (
     Config,
     _config_var,
@@ -61,6 +62,32 @@ from .user import (
     save_provider_config,
     set_config_value,
 )
+
+if TYPE_CHECKING:
+    from .cli_setup import setup_config_from_cli
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily resolve ``setup_config_from_cli`` and the ``cli_setup`` submodule.
+
+    ``cli_setup`` imports ``gptme.tools`` (and through it ``gptme.message``,
+    rich, pygments, plugin discovery), which costs ~90 ms of a fresh process.
+    Library users that only need ``get_config()``/``config.get_env()`` should
+    not pay for that. ``from gptme.config import setup_config_from_cli`` and
+    ``gptme.config.cli_setup`` still resolve on first access.
+    """
+    if name in {"setup_config_from_cli", "cli_setup"}:
+        # importlib, not ``from . import cli_setup``: that attribute lookup
+        # would re-enter this function.
+        import importlib
+
+        module = importlib.import_module(".cli_setup", __name__)
+        func = module.setup_config_from_cli
+        globals()["cli_setup"] = module
+        globals()["setup_config_from_cli"] = func
+        return module if name == "cli_setup" else func
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     # Models

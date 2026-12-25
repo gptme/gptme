@@ -73,7 +73,10 @@ on an earlier one landing.
 def _resolve_path(raw_path: str, *, resolve_symlinks: bool = True) -> Path:
     """Resolve a path and reject relative traversal outside the current directory."""
     path_display = Path(raw_path).expanduser()
-    path = resolve_in_workspace(path_display)
+    try:
+        path = resolve_in_workspace(path_display)
+    except (OSError, RuntimeError) as err:
+        raise ValueError(f"Cannot resolve path {path_display}: {err}") from err
 
     if not path_display.is_absolute():
         cwd = current_workspace()
@@ -262,11 +265,16 @@ def _stage_patch_content(path: Path, content: bytes, mode: int) -> Path:
         # Preserve access ACLs (and other xattrs) rather than granting the new
         # inode's default audience access. Failure aborts staging before writes.
         if hasattr(os, "listxattr"):
+            removexattr = getattr(os, "removexattr", None)
+            setxattr = getattr(os, "setxattr", None)
+            getxattr = getattr(os, "getxattr", None)
+            if removexattr is None or setxattr is None or getxattr is None:
+                raise OSError("Cannot preserve extended attributes on this platform")
             source_attrs = set(os.listxattr(path))
             for name in set(os.listxattr(staged)) - source_attrs:
-                os.removexattr(staged, name)
+                removexattr(staged, name)
             for name in source_attrs:
-                os.setxattr(staged, name, os.getxattr(path, name))
+                setxattr(staged, name, getxattr(path, name))
         # Widen permissions only after installing the source access ACL. Its
         # group mode bits are an ACL mask, not necessarily group permissions.
         staged.chmod(mode)

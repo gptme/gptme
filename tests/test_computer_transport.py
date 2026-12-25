@@ -127,6 +127,16 @@ class TestNativeComputerTransport(unittest.TestCase):
         transport.close()
         transport.close()  # No exception
 
+    def test_macos_double_click_missing_cliclick_has_install_hint(self):
+        """Input checks stay lazy but retain actionable dependency errors."""
+        with (
+            patch("gptme.tools.computer.IS_MACOS", True),
+            patch("subprocess.run", side_effect=FileNotFoundError("cliclick")),
+        ):
+            transport = NativeComputerTransport()
+            with self.assertRaisesRegex(RuntimeError, "brew install cliclick"):
+                transport.double_click()
+
     def test_screenshot_signature_and_type(self):
         """screenshot() accepts optional width/height and declares Path return."""
         import inspect

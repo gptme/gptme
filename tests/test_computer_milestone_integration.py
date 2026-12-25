@@ -87,6 +87,7 @@ def _close_browser_between_tests():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_doom_milestone_initial_state():
     """open_page on the Doom fixture returns the initial waiting state."""
@@ -183,6 +184,7 @@ def test_factorio_milestone_initial_state():
     ), f"Expected initial game state, got:\n{snapshot[:400]}"
 
 
+@pytest.mark.slow
 @pytest.mark.integration
 def test_factorio_milestone_full_pipeline():
     """Full 'Can it play Factorio?' pipeline: gather ore → craft iron plate.

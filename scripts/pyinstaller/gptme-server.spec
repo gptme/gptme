@@ -9,6 +9,13 @@ from PyInstaller.utils.hooks import collect_submodules
 project_root = Path.cwd()
 sys.path.insert(0, str(project_root))
 
+# Include build-time vendored packages (e.g. gptme_sessions from gptme-contrib)
+vendor_dir = project_root / 'build' / 'vendor'
+pathex = []
+if vendor_dir.is_dir():
+    sys.path.insert(0, str(vendor_dir))
+    pathex.append(str(vendor_dir))
+
 # Define data files to include. Standalone executables serve the modern web UI,
 # while the Tauri host already bundles it via frontendDist.
 datas = [
@@ -85,6 +92,14 @@ hiddenimports += [
     if '.tests' not in m
 ]
 
+# External-session discovery (gptme_sessions, vendored at build time from
+# gptme-contrib) is imported lazily inside gptme/server/external_sessions.py,
+# so PyInstaller's static analysis won't bundle it unless collected here.
+if (vendor_dir / 'gptme_sessions').is_dir():
+    hiddenimports += [
+        m for m in collect_submodules('gptme_sessions') if '.tests' not in m
+    ]
+
 # Exclude modules that might cause issues or aren't needed
 excludes = [
     'matplotlib',
@@ -101,7 +116,7 @@ excludes = [
 
 a = Analysis(
     [str(project_root / 'gptme/server/__main__.py')],
-    pathex=[],
+    pathex=pathex,
     binaries=[],
     datas=datas,
     hiddenimports=hiddenimports,

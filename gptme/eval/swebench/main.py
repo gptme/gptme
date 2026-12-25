@@ -12,10 +12,6 @@ import click
 if TYPE_CHECKING:
     from gptme.eval.types import EvalResult
 
-from ..agents import GPTMe
-from ..main import write_results
-from ..types import ModelConfig
-from . import run_swebench_evaluation
 from .utils import load_instances
 
 # Configure logging
@@ -148,6 +144,12 @@ def main(
     if info:
         _show_dataset_info(dataset, split, instance or None)
         return
+
+    # Deferred: these pull in gptme.llm/tools/httpx (~290 ms) that --help and --info skip.
+    from ..agents import GPTMe
+    from ..main import write_results
+    from ..types import ModelConfig
+    from .evaluate import run_swebench_evaluation
 
     if verbose:
         logger.setLevel(logging.DEBUG)

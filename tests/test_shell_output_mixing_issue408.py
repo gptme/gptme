@@ -51,6 +51,7 @@ def test_consecutive_commands_no_mixing(shell):
     assert "first command output" not in out2
 
 
+@pytest.mark.slow
 def test_rapid_command_sequence(shell):
     """Test rapid sequence of commands for output isolation."""
     outputs = []
@@ -100,6 +101,7 @@ def test_stderr_not_affected_by_start_marker(shell):
     assert "stderr message" not in err2
 
 
+@pytest.mark.slow
 def test_long_running_command_isolation(shell):
     """Test that output from longer commands is properly isolated."""
     # First command with slight delay

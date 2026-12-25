@@ -143,7 +143,7 @@ export function CommandPalette() {
     const currentSearch = search;
     searchTimerRef.current = setTimeout(async () => {
       try {
-        const results = await api.searchConversations(currentSearch, 10, true);
+        const results = await api.searchConversations(currentSearch, 10);
         if (!cancelled) {
           setConversationResults(results);
         }

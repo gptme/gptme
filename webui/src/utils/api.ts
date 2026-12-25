@@ -3,11 +3,14 @@ import type {
   ActiveSession,
   ApiError,
   ApiErrorDetails,
+  ApprovalPolicy,
   ChatConfig,
   ConversationResponse,
   CreateConversationRequest,
   ExternalSessionCatalogItem,
   ExternalSessionDetail,
+  SessionCatalogQuery,
+  SessionCatalogResponse,
   SendMessageRequest,
   ServerHealth,
   ServerInfo,
@@ -20,6 +23,12 @@ import type { ConversationSummary, Message, ToolUse } from '@/types/conversation
 import type { PendingElicitation } from '@/stores/conversations';
 import { getApiBaseUrl } from '@/utils/connectionConfig';
 import { isLocalUrl, withLocalAddressSpace } from '@/utils/addressSpace';
+import {
+  displayNameFromId,
+  generateConversationId,
+  rememberConversationIds,
+} from '@/utils/conversationId';
+import { emitServerApprovedTool } from '@/lib/hostAnalytics';
 import { type Observable } from '@legendapp/state';
 import { batch, observable } from '@legendapp/state';
 import {
@@ -105,6 +114,18 @@ function conversationHasOtherMessages(conversationId: string, timestamp: string)
 
 function currentLogRevision(conversationId: string): number {
   return conversations$.get(conversationId)?.logRevision.get() ?? 0;
+}
+
+/**
+ * Verbose event-stream logging (keep-alive pings). Enable from the browser
+ * console with `localStorage.setItem('gptme:debug-events', '1')`.
+ */
+function isEventDebugEnabled(): boolean {
+  try {
+    return globalThis.localStorage?.getItem('gptme:debug-events') === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function sameLogMessage(a: Message, b: Message): boolean {
@@ -354,13 +375,43 @@ function replaceMessageByTimestamp(conversationId: string, timestamp: string, ne
   replaceLog(conversationId, updated);
 }
 
+/** Compact user-facing cause for a provider credit-limit refusal. */
+const CREDIT_LIMIT_ERROR_DESCRIPTION =
+  'Provider credit limit reached. Select another available model or provider, or replenish the provider balance.';
+
+/**
+ * A raw provider payload (OpenRouter et al.) is unreadable on a phone: it can
+ * repeat nested `previous_errors` and bury the cause in JSON. Detect only
+ * structured payloads with a credit/payment signal so ordinary diagnostics
+ * that merely mention credits keep their original text.
+ */
+function isProviderCreditLimitDump(message: string): boolean {
+  if (!/[{}[\]]/.test(message)) return false;
+
+  const hasProviderPayload =
+    /previous_errors/i.test(message) || /["'](?:error|message|metadata)["']\s*:/.test(message);
+  const hasCreditSignal =
+    /\b(?:can only afford|requires more credits|not enough credits|out of credits|insufficient credits?|credit balance)\b/i.test(
+      message
+    ) ||
+    /["'](?:type|code)["']\s*:\s*["'](?:payment_required|insufficient_credits|no_subscription)["']/i.test(
+      message
+    );
+  const hasPaymentStatus =
+    /["'](?:code|status)["']\s*:\s*["']?402\b/.test(message) ||
+    /^\s*(?:error:\s*)?(?:error code|http(?: status)?)\s*:?\s*402\b/i.test(message) ||
+    /^\s*402\s*[:-]/.test(message);
+
+  return hasProviderPayload && (hasCreditSignal || hasPaymentStatus);
+}
+
 export function getApiErrorPresentation(
   error: unknown,
   options?: {
     fallbackTitle?: string;
     fallbackDescription?: string;
   }
-): { title: string; description: string } {
+): { title: string; description: string; details?: string } {
   let title = options?.fallbackTitle ?? 'Error';
   let description = options?.fallbackDescription ?? 'Something went wrong';
 
@@ -400,7 +451,33 @@ export function getApiErrorPresentation(
     }
   }
 
+  // Keep a raw nested provider dump out of the compact message, but hand it
+  // back as `details` so the UI can show it in a collapsed technical section.
+  // An explicit auth refusal stays auth even if the payload also mentions a
+  // nested 402.
+  if (title !== 'Authentication failed' && isProviderCreditLimitDump(message)) {
+    title = 'Payment required';
+    return {
+      title,
+      description: CREDIT_LIMIT_ERROR_DESCRIPTION,
+      details: message,
+    };
+  }
+
   return { title, description };
+}
+
+// Parse an error response body as JSON, returning null for non-JSON bodies
+// while propagating cancellation (AbortError) and other non-parse rejections.
+async function parseErrorJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof Error && error.name === 'SyntaxError')) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 // Type guard for API error responses
@@ -589,6 +666,8 @@ export interface ToolPendingEvent {
   tool_id: string;
   tooluse: ToolUse;
   auto_confirm: boolean;
+  /** Why no confirmation is needed: a turn grant or the saved session policy. */
+  approval_source?: 'turn' | 'session_policy' | null;
 }
 
 export interface ElicitPendingEvent {
@@ -600,6 +679,12 @@ export interface ElicitPendingEvent {
   fields?: PendingElicitation['fields'];
   default?: string | boolean | number;
   description?: string;
+}
+
+/** Executing tool IDs from a snapshot; undefined when an older server omits them. */
+function toExecutingToolIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((id): id is string => typeof id === 'string');
 }
 
 function toPendingElicitation(event: ElicitPendingEvent): PendingElicitation {
@@ -831,9 +916,12 @@ export class ApiClient {
   /** Queue a snapshot on the live stream, preserving its cursor and messages. */
   async refreshEventState(conversationId: string): Promise<void> {
     if (!this.eventCallbacks.has(conversationId)) return;
-    await this.fetchJson(`${this.baseUrl}/api/v2/conversations/${conversationId}/events/refresh`, {
-      method: 'POST',
-    });
+    await this.fetchJson(
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/events/refresh`,
+      {
+        method: 'POST',
+      }
+    );
   }
 
   /** Re-open a stream the app still wants but whose connection gave up. */
@@ -1099,17 +1187,18 @@ export class ApiClient {
       })
     );
 
-    const data = await response.json();
-
     if (!response.ok) {
-      // Try to extract error message from response body
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      // Try to extract error message from response body (may be non-JSON, e.g. proxy HTML)
+      const errorData = await parseErrorJson(response);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       } else {
         throw new ApiClientError(`HTTP error! status: ${response.status}`, response.status);
       }
     }
+
+    const data = await response.json();
 
     // Check if the response is an error (for successful HTTP status but API error)
     if (isApiErrorResponse(data)) {
@@ -1312,10 +1401,12 @@ export class ApiClient {
         message = error instanceof Error ? error.message : String(error);
       }
 
+      // Connection probes run on every page load; a missing local server is
+      // routine and the UI already surfaces it, so don't log it as an error.
       if (isNetwork || isAbort) {
-        console.error('[ApiClient] Connection check failed:', message);
+        console.warn('[ApiClient] Connection check failed:', message);
       } else {
-        console.error('[ApiClient] Connection check failed:', error);
+        console.warn('[ApiClient] Connection check failed:', error);
       }
       if (this._probeNonce !== nonce) return this.adoptSupersedingProbe(probe);
       this.isConnected$.set(false);
@@ -1357,6 +1448,9 @@ export class ApiClient {
       onToolState?: (state: {
         generating: boolean;
         pendingTools: ToolConfirmResult['pendingTools'];
+        /** IDs of every tool executing now. Undefined on older servers (unknown);
+         *  an empty list means authoritatively nothing is running. */
+        executingTools?: string[];
       }) => void;
       onReconnectState?: (state: {
         generating: boolean;
@@ -1373,6 +1467,9 @@ export class ApiClient {
           tooluse: ToolUse;
           auto_confirm: boolean;
         }>;
+        /** IDs of every tool executing now. Undefined on older servers (unknown);
+         *  an empty list means authoritatively nothing is running. */
+        executingTools?: string[];
         /** Unanswered ``elicit_pending`` requests, oldest first (undefined on older servers). */
         pendingElicitations?: PendingElicitation[];
       }) => void;
@@ -1504,7 +1601,9 @@ export class ApiClient {
      *
      * Falls back to query parameter auth if the cookie endpoint failed.
      */
-    const url = new URL(`${this.baseUrl}/api/v2/conversations/${conversationId}/events`);
+    const url = new URL(
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/events`
+    );
 
     // Pass existing session_id if available to reuse the session
     const existingSessionId = this.sessions$.get(conversationId).get();
@@ -1615,6 +1714,13 @@ export class ApiClient {
           case 'tool_pending': {
             console.log(`[ApiClient] Tool pending:`, data);
             const pendingToolEvent = data as ToolPendingEvent;
+            emitServerApprovedTool(
+              conversationId,
+              pendingToolEvent.tool_id,
+              pendingToolEvent.tooluse?.tool,
+              pendingToolEvent.auto_confirm,
+              pendingToolEvent.approval_source
+            );
             callbacks.onToolPending(
               pendingToolEvent.tool_id,
               pendingToolEvent.tooluse,
@@ -1659,13 +1765,15 @@ export class ApiClient {
             break;
 
           case 'ping':
-            console.log(`[ApiClient] ping`);
+            // Pings arrive several times a second; log them only when asked.
+            if (isEventDebugEnabled()) console.debug(`[ApiClient] ping`);
             break;
 
           case 'tool_state':
             callbacks.onToolState?.({
               generating: data.generating ?? false,
               pendingTools: data.pending_tools ?? [],
+              executingTools: toExecutingToolIds(data.executing_tools),
             });
             break;
 
@@ -1698,6 +1806,7 @@ export class ApiClient {
                 reconnectAttempt: Math.max(reconnectAttempt, resumeAttempt),
                 resumed: data.resumed,
                 pendingTools: data.pending_tools ?? [],
+                executingTools: toExecutingToolIds(data.executing_tools),
                 // Absent on servers that predate the replay: leave state alone.
                 pendingElicitations: Array.isArray(data.pending_elicitations)
                   ? (data.pending_elicitations as ElicitPendingEvent[]).map(toPendingElicitation)
@@ -1905,9 +2014,11 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
     try {
-      return await this.fetchJson<ConversationSummary[]>(
+      const conversations = await this.fetchJson<ConversationSummary[]>(
         `${this.baseUrl}/api/v2/conversations?limit=${limit}&detail=${detail}`
       );
+      rememberConversationIds(conversations.map((conv) => conv.id));
+      return conversations;
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         throw new ApiClientError('Request aborted', 499);
@@ -1925,9 +2036,11 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
     try {
-      return await this.fetchJson<ConversationSummary[]>(
+      const conversations = await this.fetchJson<ConversationSummary[]>(
         `${this.baseUrl}/api/v2/conversations?q=${encodeURIComponent(query)}&limit=${limit}&detail=${detail}`
       );
+      rememberConversationIds(conversations.map((conv) => conv.id));
+      return conversations;
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         throw new ApiClientError('Request aborted', 499);
@@ -1969,6 +2082,7 @@ export class ApiClient {
           : [];
       const nextCursor = Array.isArray(response) ? undefined : (response.next_cursor ?? undefined);
 
+      rememberConversationIds(conversations.map((conv) => conv.id));
       return { conversations, nextCursor };
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
@@ -1987,7 +2101,7 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
     try {
-      let url = `${this.baseUrl}/api/v2/conversations/${logfile}`;
+      let url = `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`;
       if (params?.limit !== undefined || params?.before !== undefined) {
         const qs = new URLSearchParams();
         if (params.limit !== undefined) qs.set('limit', String(params.limit));
@@ -2030,9 +2144,12 @@ export class ApiClient {
         status: string;
         session_id: string;
         conversation_id: string;
-      }>(`${this.baseUrl}/api/v2/conversations/${logfile}/fork?${params.toString()}`, {
-        method: 'POST',
-      });
+      }>(
+        `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/fork?${params.toString()}`,
+        {
+          method: 'POST',
+        }
+      );
       this.sessions$.set(response.conversation_id, response.session_id);
       return response.conversation_id;
     } catch (error) {
@@ -2063,7 +2180,7 @@ export class ApiClient {
         status: string;
         session_id: string;
         conversation_id: string;
-      }>(`${this.baseUrl}/api/v2/conversations/${logfile}`, {
+      }>(`${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`, {
         method: 'PUT',
         body: JSON.stringify(request),
       });
@@ -2313,6 +2430,8 @@ export class ApiClient {
       workspace?: string;
       pendingFiles?: File[];
       onFilesUploaded?: () => void;
+      /** Called once the server has saved the initial message. */
+      onMessageSaved?: (conversationId: string) => void;
       maxTokens?: number;
       temperature?: number;
       topP?: number;
@@ -2320,8 +2439,7 @@ export class ApiClient {
     }
   ): Promise<string> {
     // Generate conversation ID immediately
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const conversationId = `chat-${timestamp}`;
+    const conversationId = generateConversationId();
 
     // Create user message (files will be added after upload)
     const message: Message = {
@@ -2338,7 +2456,7 @@ export class ApiClient {
       conversationId,
       {
         id: conversationId,
-        name: 'New conversation',
+        name: displayNameFromId(conversationId),
         log: [message],
         logfile: conversationId,
         branches: {},
@@ -2437,6 +2555,7 @@ export class ApiClient {
             },
           });
         }
+        if (saved) options.onMessageSaved?.(conversationId);
         if (saved && conversationHasOtherMessages(conversationId, message.timestamp!)) {
           // POST appends at save time, not at the placeholder's original position.
           // Timestamp sorting is wrong too: this message still has its old timestamp.
@@ -2470,6 +2589,7 @@ export class ApiClient {
             workspace: requestWorkspace(options?.workspace),
           },
         });
+        options?.onMessageSaved?.(conversationId);
         // Only a confirmed save permits Retry without risking a duplicate POST.
         replaceMessageByTimestamp(conversationId, message.timestamp!, {
           ...message,
@@ -2545,16 +2665,40 @@ export class ApiClient {
     }
     try {
       const request: SendMessageRequest = { ...message, branch };
-      await this.fetchJson<{ status: string }>(`${this.baseUrl}/api/v2/conversations/${logfile}`, {
-        method: 'POST',
-        body: JSON.stringify(request),
-        signal: this.controller?.signal,
-      });
+      await this.fetchJson<{ status: string }>(
+        `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
+        {
+          method: 'POST',
+          body: JSON.stringify(request),
+          signal: this.controller?.signal,
+        }
+      );
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         throw new ApiClientError('Request aborted', 499);
       }
       throw error;
+    }
+  }
+
+  /** Add a user message to the running turn; 409 when there is none to steer. */
+  async steerConversation(logfile: string, content: string): Promise<void> {
+    // Not fetchJson: an older server answers with HTML, and the status must
+    // survive so the message can be queued instead.
+    const url = `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/steer`;
+    const response = await fetch(
+      url,
+      withLocalAddressSpace(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.authHeader ? { Authorization: this.authHeader } : {}),
+        },
+        body: JSON.stringify({ content }),
+      })
+    );
+    if (!response.ok) {
+      throw new ApiClientError(`Steer failed: HTTP ${response.status}`, response.status);
     }
   }
 
@@ -2568,7 +2712,16 @@ export class ApiClient {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
     }
-    const url = `${this.baseUrl}/api/v2/conversations/${logfile}/messages/${index}${truncate ? '?truncate=1' : ''}`;
+
+    // Truncation precedes Regenerate / edit-and-regenerate / tool reruns. Do
+    // not remove saved replies until their replacement can use a session.
+    // Refuse rather than queue a destructive edit behind a slow handshake:
+    // Stop or a newer user action may supersede it while the stream connects.
+    // Cached ids survive navigation; require a subscription that can renew them.
+    if (truncate && (!this.sessions$.get(logfile).get() || !this.eventCallbacks.has(logfile))) {
+      throw new ApiClientError('Conversation is still connecting — retry when connected', 503);
+    }
+    const url = `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/messages/${index}${truncate ? '?truncate=1' : ''}`;
     const body: Record<string, unknown> = {};
     if (content !== undefined) body.content = content;
     if (files !== undefined) body.files = files;
@@ -2582,7 +2735,7 @@ export class ApiClient {
     if (!this.isConnected) {
       throw new ApiClientError('Not connected to API');
     }
-    const url = `${this.baseUrl}/api/v2/conversations/${logfile}/messages/${index}`;
+    const url = `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/messages/${index}`;
     return this.fetchJson<ConversationResponse>(url, {
       method: 'DELETE',
     });
@@ -2593,7 +2746,7 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
     return this.withSession(logfile, (sessionId) =>
-      this.fetchJson(`${this.baseUrl}/api/v2/conversations/${logfile}/rerun`, {
+      this.fetchJson(`${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/rerun`, {
         method: 'POST',
         body: JSON.stringify({ session_id: sessionId }),
       })
@@ -2628,20 +2781,21 @@ export class ApiClient {
     }
     // Note: do NOT set Content-Type — browser sets it with boundary for multipart
 
-    const uploadUrl = `${this.baseUrl}/api/v2/conversations/${conversationId}/workspace/upload`;
+    const uploadUrl = `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/workspace/upload`;
     const response = await fetch(
       uploadUrl,
       withLocalAddressSpace(uploadUrl, { method: 'POST', headers, body: formData })
     );
 
-    const data = await response.json();
     if (!response.ok) {
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      const errorData = await parseErrorJson(response);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       }
       throw new ApiClientError(`Upload failed: ${response.status}`, response.status);
     }
+    const data = await response.json();
     return data;
   }
 
@@ -2679,15 +2833,16 @@ export class ApiClient {
         signal: options?.signal,
       })
     );
-    const data = await response.json();
     if (!response.ok) {
-      if (isApiErrorResponse(data)) {
-        const apiError = normalizeApiError(data, response.status);
+      const errorData = await parseErrorJson(response);
+      if (isApiErrorResponse(errorData)) {
+        const apiError = normalizeApiError(errorData, response.status);
         throw new ApiClientError(apiError.message, apiError.status, apiError);
       }
       throw new ApiClientError(`Transcription failed: ${response.status}`, response.status);
     }
 
+    const data = await response.json();
     return data as AudioTranscriptionResponse;
   }
 
@@ -2747,7 +2902,7 @@ export class ApiClient {
       }
       const postStep = (sid: string) =>
         this.fetchJson<{ status: string; message: string; session_id: string }>(
-          `${this.baseUrl}/api/v2/conversations/${logfile}/step`,
+          `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/step`,
           {
             method: 'POST',
             headers,
@@ -2793,7 +2948,7 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
     await this.fetchJson<{ status: string }>(
-      `${this.baseUrl}/api/v2/conversations/${logfile}/elicit/respond`,
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/elicit/respond`,
       {
         method: 'POST',
         body: JSON.stringify({
@@ -2845,7 +3000,7 @@ export class ApiClient {
           message?: string;
           continuation_started?: boolean;
           pending_tools?: ToolConfirmResult['pendingTools'];
-        }>(`${this.baseUrl}/api/v2/conversations/${logfile}/tool/confirm`, {
+        }>(`${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/tool/confirm`, {
           method: 'POST',
           body: JSON.stringify(request),
           signal: this.controller?.signal,
@@ -2884,7 +3039,7 @@ export class ApiClient {
       }
 
       await this.fetchJson<{ status: string }>(
-        `${this.baseUrl}/api/v2/conversations/${logfile}/interrupt`,
+        `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/interrupt`,
         {
           method: 'POST',
           body: JSON.stringify({ session_id: sessionId }),
@@ -2905,7 +3060,7 @@ export class ApiClient {
     }
 
     const response = await this.fetchJson<ChatConfig>(
-      `${this.baseUrl}/api/v2/conversations/${logfile}/config`
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/config`
     );
 
     return response;
@@ -2917,10 +3072,26 @@ export class ApiClient {
     }
 
     await this.fetchJson<{ status: string }>(
-      `${this.baseUrl}/api/v2/conversations/${logfile}/config`,
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}/config`,
       {
         method: 'PATCH',
         body: JSON.stringify(config),
+        signal: this.controller?.signal,
+      }
+    );
+  }
+
+  /** Save ('session') or revoke ('ask') the conversation's tool approval. Works mid-generation. */
+  async setApprovalPolicy(conversationId: string, policy: ApprovalPolicy): Promise<void> {
+    if (!this.isConnected) {
+      throw new ApiClientError('Not connected to API');
+    }
+
+    await this.fetchJson<{ status: string }>(
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/approval-policy`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ policy }),
         signal: this.controller?.signal,
       }
     );
@@ -2935,7 +3106,7 @@ export class ApiClient {
     }
 
     await this.fetchJson<{ starred: boolean; description?: string | null; tags?: string[] }>(
-      `${this.baseUrl}/api/v2/conversations/${conversationId}/metadata`,
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/metadata`,
       {
         method: 'PATCH',
         body: JSON.stringify(metadata),
@@ -2954,7 +3125,9 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
 
-    return this.fetchJson(`${this.baseUrl}/api/v2/conversations/${conversationId}/metadata`);
+    return this.fetchJson(
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(conversationId)}/metadata`
+    );
   }
 
   async deleteConversation(logfile: string): Promise<void> {
@@ -2962,10 +3135,13 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
 
-    await this.fetchJson<{ status: string }>(`${this.baseUrl}/api/v2/conversations/${logfile}`, {
-      method: 'DELETE',
-      signal: this.controller?.signal,
-    });
+    await this.fetchJson<{ status: string }>(
+      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
+      {
+        method: 'DELETE',
+        signal: this.controller?.signal,
+      }
+    );
   }
 
   async createAgent(agentData: CreateAgentRequest): Promise<CreateAgentResponse> {
@@ -2989,10 +3165,32 @@ export class ApiClient {
     }
   }
 
-  async getExternalSessions(days = 30): Promise<ExternalSessionCatalogItem[]> {
-    const url = `${this.baseUrl}/api/v2/external-sessions?days=${days}`;
+  /**
+   * List external sessions. Rejects with a 503 ApiClientError (code
+   * not_installed / import_failed / cli_broken / cli_outdated) when the server
+   * has no usable provider, and a 500 with code scan_failed when discovery
+   * fails — an empty array always means "discovery ran and found nothing".
+   * Pass `refresh` to make the server re-probe provider availability.
+   */
+  async getExternalSessions(
+    days = 30,
+    options?: { refresh?: boolean }
+  ): Promise<ExternalSessionCatalogItem[]> {
+    const refresh = options?.refresh ? '&refresh=1' : '';
+    const url = `${this.baseUrl}/api/v2/external-sessions?days=${days}${refresh}`;
     const resp = await this.fetchJson<{ sessions: ExternalSessionCatalogItem[] }>(url);
     return resp.sessions ?? [];
+  }
+
+  async getSessionCatalog(query: SessionCatalogQuery = {}): Promise<SessionCatalogResponse> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== '' && value !== false) params.set(key, String(value));
+    }
+    const qs = params.toString();
+    return await this.fetchJson<SessionCatalogResponse>(
+      `${this.baseUrl}/api/v2/session-catalog${qs ? `?${qs}` : ''}`
+    );
   }
 
   async getExternalSession(id: string, days = 30): Promise<ExternalSessionDetail> {

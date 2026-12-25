@@ -293,7 +293,7 @@ export const taskApi = {
 
       // Create a session for this conversation (using existing v2 API)
       const sessionResponse = await fetch(
-        `${getApiBaseUrl()}/api/v2/conversations/${conversationId}`,
+        `${getApiBaseUrl()}/api/v2/conversations/${encodeURIComponent(conversationId)}`,
         getFetchOptions({
           method: 'PUT',
           headers: {
@@ -319,7 +319,7 @@ export const taskApi = {
 
       // Start a step (generation) in the conversation
       const stepResponse = await fetch(
-        `${getApiBaseUrl()}/api/v2/conversations/${conversationId}/step`,
+        `${getApiBaseUrl()}/api/v2/conversations/${encodeURIComponent(conversationId)}/step`,
         getFetchOptions({
           method: 'POST',
           headers: {

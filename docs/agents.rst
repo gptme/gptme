@@ -151,7 +151,7 @@ Examples
 `Bob <https://github.com/TimeToBuildBob>`__ (``@TimeToBuildBob``) is an
 experimental agent that helps with gptme development: project management and task
 tracking, code review and development assistance, documentation and knowledge
-management (he has a `website <https://timetobuildbob.github.io/>`_), and
+management (he has a `website <https://timetobuildbob.com/>`_), and
 community interaction (he reads and responds on the Discord server). He tries to
 be more than an AI assistant — expanding his own impact and seeking autonomy to
 safely scale his efforts and improve the agent harness.

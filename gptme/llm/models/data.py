@@ -127,6 +127,31 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # https://docs.anthropic.com/en/docs/about-claude/models
     # Active models here; deprecated models in llm_anthropic_models_deprecated.py
     "anthropic": {
+        # Claude 5.6 (2026-12-21), verified 2026-12-23 against the models overview
+        "claude-opus-5-6": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 4,
+            "price_output": 20,
+            "price_cache_read": 0.2,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 10, 1, tzinfo=timezone.utc),
+        },
+        "claude-sonnet-5-6": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 2,
+            "price_output": 10,
+            "price_cache_read": 0.1,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 10, 1, tzinfo=timezone.utc),
+        },
         # Specs verified 2026-10-02 against https://platform.claude.com/docs/en/models/overview
         "claude-sonnet-5-5": {
             "context": 1_000_000,
@@ -139,6 +164,27 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_parallel_tool_calls": True,
             "preferred_edit_format": "diff",
             "knowledge_cutoff": datetime(2026, 6, 1, tzinfo=timezone.utc),
+        },
+        "claude-haiku-5-5": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            # Direct API limits and prices (not the OpenRouter routing cap):
+            # https://platform.claude.com/docs/en/models/haiku-5-5/overview
+            "price_input": 0.1,
+            "price_output": 0.5,
+            "price_cache_read": 0.01,
+            "price_tiers": (
+                PriceTier(
+                    min_prompt_tokens=100_000,
+                    price_input=0.5,
+                    price_output=2.5,
+                    price_cache_read=0.05,
+                ),
+            ),
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
         },
         "claude-opus-5-5": {
             "context": 1_000_000,
@@ -235,7 +281,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         },
         "claude-sonnet-4-6": {
             "context": 1_000_000,
-            "max_output": 64_000,
+            "max_output": 128_000,  # https://platform.claude.com/docs/en/models/sonnet-4-6/overview
             "context_budget": 0.9,
             # NOTE: at >200k context price is 2x for input and 1.5x for output
             "price_input": 3,
@@ -281,19 +327,33 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # https://ai.google.dev/gemini-api/docs/models
     # https://ai.google.dev/gemini-api/docs/pricing
     "gemini": {
-        # Released 2026-11-12; pricing from the launch post, limits from the model card.
-        # Cache-read pricing not yet published.
-        "gemini-4-hydrogen": {
-            "context": 1_000_000,
+        # Released 2026-11-18; pricing and limits from the model/pricing pages,
+        # cutoff from the model card. Output beyond 64K needs background long decode.
+        "gemini-4-neon": {
+            "context": 1_048_576,
             "max_output": 65_536,
-            "price_input": 1.50,
-            "price_output": 7.50,
+            "price_input": 3,
+            "price_output": 15,
+            "price_cache_read": 0.15,
             "supports_vision": True,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
             "knowledge_cutoff": datetime(2026, 3, 1, tzinfo=timezone.utc),
         },
-        # Stable Flash recommendation; docs/pricing verified 2026-11-02.
+        # Released 2026-11-12; pricing and limits from the model/pricing pages,
+        # cutoff from the model card. Output beyond 64K needs background long decode.
+        "gemini-4-hydrogen": {
+            "context": 1_048_576,
+            "max_output": 65_536,
+            "price_input": 1.50,
+            "price_output": 7.50,
+            "price_cache_read": 0.075,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "preferred_edit_format": "diff",
+            "knowledge_cutoff": datetime(2026, 3, 1, tzinfo=timezone.utc),
+        },
+        # Summary-model default; docs/pricing verified 2026-11-02.
         "gemini-3.8-flash": {
             "context": 1_048_576,
             "max_output": 65_536,
@@ -668,6 +728,29 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
+        # OpenRouter catalog 2026-12-23: 1M context, 128k max completion, reasoning.
+        "anthropic/claude-opus-5.6": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 4,
+            "price_output": 20,
+            "price_cache_read": 0.2,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+        },
+        "anthropic/claude-sonnet-5.6": {
+            "context": 1_000_000,
+            "max_output": 128_000,
+            "price_input": 2,
+            "price_output": 10,
+            "price_cache_read": 0.1,
+            "supports_vision": True,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+            "preferred_edit_format": "diff",
+        },
         "anthropic/claude-opus-5.5": {
             "context": 1_000_000,
             "max_output": 128_000,
@@ -690,7 +773,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         },
         "anthropic/claude-haiku-5.5": {
             "context": 1_000_000,
-            "max_output": 64_000,
+            # OpenRouter catalog 2026-12-12: max_completion_tokens 128k and
+            # `reasoning` supported, matching native claude-haiku-5-5.
+            "max_output": 128_000,
             # OpenRouter catalog 2026-11-12: $0.10/$0.50 below 100k prompt
             # tokens, $0.50/$2.50 at that threshold. Static metadata wins in
             # get_model(), so these must match the catalog rather than Haiku 4.5.
@@ -706,6 +791,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
                 ),
             ),
             "supports_vision": True,
+            "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
         "meta-llama/llama-3.3-70b-instruct": {
@@ -724,16 +810,6 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_vision": True,
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,  # Gemini parallel function calling
-            "preferred_edit_format": "diff",
-        },
-        # Text-only: OpenRouter lists input "text" for kimi-k2-0905
-        # (vision arrived with kimi-k2.5). Verified 2026-11-29.
-        # The unpinned moonshotai/kimi-k2 alias was delisted 2026-11-30.
-        "moonshotai/kimi-k2-0905": {
-            "context": 262_144,
-            "max_output": 262_144,
-            "price_input": 0.38,
-            "price_output": 1.52,
             "preferred_edit_format": "diff",
         },
         # https://openrouter.ai/deepseek/deepseek-v4-pro (pricing verified 2026-05-30)
@@ -770,6 +846,11 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         # collection). The official ``@deepseek`` endpoint still trains on
         # prompts and is excluded under deny. Unpinned, this is the
         # OpenRouter default.
+        # Vision: native DeepSeek docs (``deepseek-flash`` accepts images,
+        # https://api-docs.deepseek.com/guides/vision) and OpenRouter's
+        # model architecture (``text+image->text``, rechecked 2026-12-20).
+        # Per-host endpoints still omit modality; the model-level flag is
+        # what gptme uses to attach screenshots instead of a warning.
         # https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash
         "deepseek/deepseek-v4.1-flash": {
             "context": 1_048_576,
@@ -777,6 +858,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_input": 0.3,
             "price_output": 1.2,
             "price_cache_read": 0.006,  # OpenRouter catalog, 2026-10-03
+            "supports_vision": True,  # OpenRouter input: text+image, 2026-12-20
             "supports_reasoning": True,
             "supports_parallel_tool_calls": True,  # DeepSeek API supports parallel tool calls
             "preferred_edit_format": "diff",
@@ -863,7 +945,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_vision": True,
             "preferred_edit_format": "diff",
         },
-        # Text-only: same 0905-era K2 snapshot as openrouter/moonshotai/kimi-k2-0905
+        # Text-only: 0905-era K2 snapshot (OpenRouter delisted it 2026-12-07)
         # (vision arrived with kimi-k2.5). Moonshot-pinned OpenRouter image request
         # rejected 2026-12-02: "No endpoints found that support image input".
         "kimi-k2": {

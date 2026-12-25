@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import type { FC, ReactNode } from 'react';
 import {
   ChevronRight,
   ChevronDown,
@@ -8,9 +8,9 @@ import {
   Globe,
   Eye,
   Wrench,
+  PanelRightOpen,
 } from 'lucide-react';
 import type { ToolStepDetail } from '@/utils/stepGrouping';
-import { getToolCategory, CATEGORY_BORDER_ONLY } from '@/utils/toolCallParser';
 
 /** Map tool name to icon */
 function getStepIcon(tool: string): typeof Terminal {
@@ -42,12 +42,28 @@ interface Props {
   count: number;
   tools: string[];
   isExpanded: boolean;
+  /** Inline expand/collapse (used for modifier-click, and for already-expanded groups) */
   onToggle: () => void;
+  /** Open the group in the side panel; when set, a plain click uses this instead of expanding inline */
+  onOpenInPanel?: () => void;
+  /** This group is the one currently shown in the side panel */
+  isSelected?: boolean;
   /** Rich per-step detail (from assistant codeblock parsing) */
   steps?: ToolStepDetail[];
+  /** Shown under the row while collapsed, e.g. thumbnails of viewed images */
+  children?: ReactNode;
 }
 
-export const CollapsedStepGroup: FC<Props> = ({ count, tools, isExpanded, onToggle, steps }) => {
+export const CollapsedStepGroup: FC<Props> = ({
+  count,
+  tools,
+  isExpanded,
+  onToggle,
+  onOpenInPanel,
+  isSelected,
+  steps,
+  children,
+}) => {
   // When we have rich step data, render per-tool summaries
   const hasStepDetail = steps && steps.length > 0;
   const toolSummary = !hasStepDetail ? (tools.length > 0 ? ` — ${tools.join(', ')}` : '') : '';
@@ -56,11 +72,23 @@ export const CollapsedStepGroup: FC<Props> = ({ count, tools, isExpanded, onTogg
     <div className="mx-auto max-w-3xl px-4">
       <div className="md:px-12">
         <button
-          onClick={onToggle}
-          className="my-2 flex w-full items-center gap-2 rounded-md border border-border/50 bg-muted/30 px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/60"
+          onClick={(e) => {
+            // Plain click opens the side panel (keeps the transcript's height stable);
+            // modifier-click expands inline; an inline-expanded group collapses.
+            const modifier = e.shiftKey || e.altKey || e.ctrlKey || e.metaKey;
+            if (onOpenInPanel && !isExpanded && !modifier) onOpenInPanel();
+            else onToggle();
+          }}
+          aria-pressed={isSelected}
+          title={onOpenInPanel ? 'Open in side panel (Shift-click to expand inline)' : undefined}
+          className={`my-1 flex w-full items-center gap-2 rounded px-1 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            isSelected ? 'bg-muted/70 text-foreground' : ''
+          }`}
         >
           {isExpanded ? (
             <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+          ) : onOpenInPanel ? (
+            <PanelRightOpen className="h-3.5 w-3.5 shrink-0" />
           ) : (
             <ChevronRight className="h-3.5 w-3.5 shrink-0" />
           )}
@@ -69,23 +97,17 @@ export const CollapsedStepGroup: FC<Props> = ({ count, tools, isExpanded, onTogg
             {toolSummary}
           </span>
 
-          {/* Rich per-tool summary chips */}
+          {/* Per-tool summaries */}
           {hasStepDetail && (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
               {steps!.map((step, i) => {
-                const category = getToolCategory(step.tool);
-                const borderClass = CATEGORY_BORDER_ONLY[category];
                 const Icon = getStepIcon(step.tool);
                 return (
-                  <span
-                    key={i}
-                    className={`inline-flex items-center gap-1 rounded border bg-card/50 px-1.5 py-0.5 ${borderClass} border-l-2`}
-                    title={step.arg}
-                  >
-                    <Icon className="h-3 w-3 shrink-0" />
-                    <code className="text-[11px] font-medium">{step.tool}</code>
+                  <span key={i} className="inline-flex items-center gap-1" title={step.arg}>
+                    <Icon className="h-3 w-3 shrink-0 opacity-70" />
+                    <code className="text-[11px]">{step.tool}</code>
                     {step.arg && (
-                      <span className="max-w-[120px] truncate text-[10px] opacity-70">
+                      <span className="max-w-[160px] truncate text-[11px] opacity-60">
                         {step.arg}
                       </span>
                     )}
@@ -95,6 +117,7 @@ export const CollapsedStepGroup: FC<Props> = ({ count, tools, isExpanded, onTogg
             </div>
           )}
         </button>
+        {!isExpanded && children}
       </div>
     </div>
   );

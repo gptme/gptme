@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react-swc';
 import { fileURLToPath } from 'url';
 import { componentTagger } from 'lovable-tagger';
@@ -27,12 +27,21 @@ const VENDOR_CHUNK_BY_PACKAGE: Record<string, string> = {
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
   //base: '/gptme-webui/',  // Add base URL for GitHub Pages (when served under user/org, not as its own subdomain)
-  base: isExtensionBuild ? './' : undefined,
+  // VITE_BASE_PATH=/chat/ mounts the UI under a sub-path behind a reverse proxy
+  // that strips the prefix (see docs/server.rst). Unset = served from the root.
+  base: isExtensionBuild ? './' : process.env.VITE_BASE_PATH || undefined,
   server:
     mode === 'development'
       ? {
           host: '::',
           port: 5701,
+          // audio.ts imports the canonical chime from the repo's media/ dir.
+          fs: {
+            allow: [
+              searchForWorkspaceRoot(process.cwd()),
+              fileURLToPath(new URL('../media', import.meta.url)),
+            ],
+          },
         }
       : undefined,
   plugins: [react(), mode === 'development' && componentTagger()].filter(Boolean),

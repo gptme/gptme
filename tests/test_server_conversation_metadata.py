@@ -1,5 +1,6 @@
 """Conversation metadata sidecar and config-PATCH model validation (gptme/gptme#5187)."""
 
+import errno
 from uuid import uuid4
 
 import pytest
@@ -50,7 +51,11 @@ class TestMetadata:
     ):
         from pathlib import Path
 
-        from gptme.logmanager.metadata import read_metadata, update_metadata
+        from gptme.logmanager.metadata import (
+            MetadataUnreadableError,
+            read_metadata,
+            update_metadata,
+        )
 
         sidecar = tmp_path / "metadata.toml"
         contents = b'description = "keep me"\ntags = ["work"]\n'
@@ -64,8 +69,9 @@ class TestMetadata:
 
         monkeypatch.setattr(Path, "read_text", unreadable)
         assert read_metadata(tmp_path).tags == []
-        with pytest.raises(PermissionError):
+        with pytest.raises(MetadataUnreadableError) as error:
             update_metadata(tmp_path, {"starred": True})
+        assert isinstance(error.value.__cause__, PermissionError)
         assert sidecar.read_bytes() == contents
         assert not list(tmp_path.glob(".metadata-*"))
 
@@ -113,6 +119,68 @@ class TestMetadata:
         assert "error" in resp.get_json()
         # The unreadable file is left untouched.
         assert sidecar.read_bytes() == b'description = "unterminated'
+
+    @pytest.mark.parametrize("existing", [False, True])
+    @pytest.mark.parametrize(
+        "error_number", [errno.ENOSPC, errno.EACCES, errno.EROFS, errno.EXDEV]
+    )
+    def test_patch_write_failure_is_500_not_unreadable(
+        self,
+        client: FlaskClient,
+        monkeypatch: pytest.MonkeyPatch,
+        existing: bool,
+        error_number: int,
+    ) -> None:
+        from gptme.dirs import get_logs_dir
+        from gptme.logmanager import metadata
+
+        cid = _create_conv(client)
+        logdir = get_logs_dir() / cid
+        sidecar = logdir / metadata.METADATA_FILENAME
+        original = b'description = "keep me"\n'
+        if existing:
+            sidecar.write_bytes(original)
+
+        def fail_replace(source, destination) -> None:
+            raise OSError(error_number, "metadata write failed")
+
+        monkeypatch.setattr(metadata.os, "replace", fail_replace)
+        resp = client.patch(
+            f"/api/v2/conversations/{cid}/metadata", json={"starred": True}
+        )
+        assert resp.status_code == 500, resp.data
+        if existing:
+            assert sidecar.read_bytes() == original
+        else:
+            assert not sidecar.exists()
+        assert not list(logdir.glob(".metadata-*"))
+
+    def test_patch_read_permission_error_is_409(
+        self, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pathlib import Path
+
+        from gptme.dirs import get_logs_dir
+        from gptme.logmanager.metadata import METADATA_FILENAME
+
+        cid = _create_conv(client)
+        sidecar = get_logs_dir() / cid / METADATA_FILENAME
+        original = b'description = "keep me"\n'
+        sidecar.write_bytes(original)
+        real_read = Path.read_text
+
+        def unreadable(path, *args, **kwargs):
+            if path == sidecar:
+                raise PermissionError("metadata read denied")
+            return real_read(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", unreadable)
+        resp = client.patch(
+            f"/api/v2/conversations/{cid}/metadata", json={"starred": True}
+        )
+        assert resp.status_code == 409, resp.data
+        assert sidecar.read_bytes() == original
+        assert not list(sidecar.parent.glob(".metadata-*"))
 
     def test_defaults(self, client: FlaskClient):
         cid = _create_conv(client)

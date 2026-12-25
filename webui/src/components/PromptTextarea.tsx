@@ -1,5 +1,6 @@
-import { forwardRef } from 'react';
+import { forwardRef, useCallback, useLayoutEffect, useRef } from 'react';
 import { Textarea } from '@/components/ui/textarea';
+import { isImeKey } from '@/utils/ime';
 
 export interface PromptTextareaProps {
   value: string;
@@ -30,7 +31,8 @@ export interface PromptTextareaProps {
  * (`ChatInput`) and the anonymous landing-page prompt front door. No
  * `useApi`/store dependencies — props in, callback out.
  *
- * Behavior: auto-resize up to 400px, Enter submits (Shift+Enter newlines),
+ * Behavior: auto-resize up to 400px (also when the value arrives without a
+ * keystroke: mounting with a draft, e.g. opening split view, or a restore), Enter submits (Shift+Enter newlines),
  * IME composition is respected (a composing Enter never submits), Escape is
  * exposed via `onEscape` for the caller to interpret.
  */
@@ -51,19 +53,34 @@ export const PromptTextarea = forwardRef<HTMLTextAreaElement, PromptTextareaProp
     },
     ref
   ) => {
+    const innerRef = useRef<HTMLTextAreaElement | null>(null);
+    const setRefs = useCallback(
+      (el: HTMLTextAreaElement | null) => {
+        innerRef.current = el;
+        if (typeof ref === 'function') ref(el);
+        else if (ref) ref.current = el;
+      },
+      [ref]
+    );
+
+    // Size to content on every value change, not only on typed input: a
+    // textarea mounted with a multi-line draft otherwise stays one row tall
+    // and its text overlaps the composer toolbar (gptme/gptme-cloud#1474).
+    useLayoutEffect(() => {
+      const el = innerRef.current;
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(el.scrollHeight, 400)}px`;
+    }, [value]);
+
     const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
       onValueChange(e.target.value, e.target.selectionStart || 0);
-      // Auto-adjust height
-      e.target.style.height = 'auto';
-      e.target.style.height = `${Math.min(e.target.scrollHeight, 400)}px`;
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      // Let the IME handle candidate selection before file autocomplete or submit.
+      if (isImeKey(e)) return;
       if (onKeyDownCapture?.(e)) return;
-
-      // Skip submit during IME composition (Japanese/Chinese/Korean input,
-      // mobile keyboards): the Enter that confirms a candidate must not submit.
-      if (e.nativeEvent.isComposing) return;
 
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
@@ -77,7 +94,7 @@ export const PromptTextarea = forwardRef<HTMLTextAreaElement, PromptTextareaProp
 
     return (
       <Textarea
-        ref={ref}
+        ref={setRefs}
         rows={1}
         value={value}
         onChange={handleChange}

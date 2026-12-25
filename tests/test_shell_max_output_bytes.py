@@ -181,6 +181,7 @@ def shell():
     s.close()
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(os.name == "nt", reason="SIGTERM/SIGKILL are POSIX-only")
 def test_cap_kills_large_output(shell):
     """Output larger than the cap triggers kill and embeds the truncation marker.
@@ -200,6 +201,7 @@ def test_cap_kills_large_output(shell):
     assert "process killed" in stdout
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(os.name == "nt", reason="SIGTERM/SIGKILL are POSIX-only")
 def test_cap_total_output_size_bounded(shell):
     """The total captured output stays within the theoretical maximum.

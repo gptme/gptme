@@ -91,6 +91,7 @@ async def settle(app: GptmeApp, pilot: Pilot[None]) -> None:
         await asyncio.sleep(0)
 
 
+@pytest.mark.slow
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inline", [False, True], ids=["fullscreen", "inline"])
 @pytest.mark.parametrize("busy", [False, True], ids=["idle", "generating"])

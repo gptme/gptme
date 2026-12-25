@@ -119,12 +119,15 @@ class ElicitationResponse:
         values: For ``multi_choice``, list of selected options. None otherwise.
         cancelled: True if the user cancelled (e.g. Ctrl+C).
         sensitive: Whether the value should be kept out of LLM context.
+        unavailable: No backend handled the request and no terminal was available.
+                     Distinguishes lack of a channel from a person's cancellation.
     """
 
     value: str | None = None
     values: list[str] | None = None
     cancelled: bool = False
     sensitive: bool = False
+    unavailable: bool = False
 
     @classmethod
     def cancel(cls) -> "ElicitationResponse":
@@ -183,6 +186,10 @@ def cli_elicit(request: ElicitationRequest) -> ElicitationResponse:
         ElicitationResponse with the user's input, or cancelled on interrupt.
     """
     try:
+        if request.description:
+            # The prompt alone is a one-line question; the description holds
+            # what is being asked about (e.g. the exact payload to approve).
+            print(f"\n{request.description}\n")
         if request.type == "secret":
             return _cli_secret(request)
         if request.type == "choice":
@@ -192,7 +199,8 @@ def cli_elicit(request: ElicitationRequest) -> ElicitationResponse:
         if request.type == "confirmation":
             return _cli_confirmation(request)
         if request.type == "form":
-            return _cli_form(request)
+            # Already displayed above, including when an empty form falls back.
+            return _cli_form(replace(request, description=None))
         # Default: free-form text
         return _cli_text(request)
     except (KeyboardInterrupt, EOFError):
@@ -506,7 +514,7 @@ def elicit(request: ElicitationRequest) -> ElicitationResponse:
 
     # Non-interactive environment with no hook
     logger.warning("No elicitation hook and non-interactive stdin - cancelling")
-    return ElicitationResponse.cancel()
+    return ElicitationResponse(cancelled=True, unavailable=True)
 
 
 def register_cli_elicitation_hook() -> None:

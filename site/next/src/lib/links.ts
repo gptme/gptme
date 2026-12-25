@@ -20,7 +20,7 @@ export const links = {
   gptmeAi: "https://gptme.ai",
   cloudDocs: "https://gptme.org/docs/cloud.html",
   webui: "https://chat.gptme.org",
-  downloads: "https://gptme.org/downloads/",
+  downloads: "/downloads/",
   vim: "https://github.com/gptme/gptme.vim",
   server: "https://gptme.org/docs/server.html",
   cli: "https://gptme.org/docs/usage.html",

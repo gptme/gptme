@@ -70,6 +70,23 @@ def _host_matches(hostname: str, pattern: str) -> bool:
     return hostname == pattern
 
 
+def _intersect_allow_hosts(
+    a: list[str] | None, b: list[str] | None
+) -> list[str] | None:
+    """Intersect two allowlists (None = unrestricted) so a child cannot widen either.
+
+    An entry survives when the other list covers it, so ``*.example.com`` and
+    ``docs.example.com`` intersect to ``docs.example.com``.
+    """
+    if a is None:
+        return None if b is None else list(b)
+    if b is None:
+        return list(a)
+    kept = [y for y in b if any(_host_matches(y, x) for x in a)]
+    kept += [x for x in a if any(_host_matches(x, y) for y in b)]
+    return list(dict.fromkeys(kept))
+
+
 def _validate_url_host(hostname: str) -> None:
     """Raise ValueError if hostname is not in the session's allow_hosts list.
 

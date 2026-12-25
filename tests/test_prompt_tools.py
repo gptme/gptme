@@ -219,6 +219,23 @@ def test_prompt_tools_describes_function_only_tools_with_ipython(monkeypatch):
     assert "## subagent" in prompt
 
 
+def test_function_only_examples_call_through_ipython(monkeypatch):
+    """With ipython loaded, a function-only tool's own block does nothing (#5192 item 9).
+
+    Its examples must use the ipython block: a ```chats block would get
+    "No tool call detected".
+    """
+    monkeypatch.setattr("gptme.tools.python.registered_functions", {})
+    clear_tools()
+    tools = init_tools(allowlist=["ipython", "chats", "subagent"])
+    function_only = [tool for tool in tools if tool.is_function_only]
+    assert {tool.name for tool in function_only} >= {"chats", "subagent"}
+    for tool in function_only:
+        examples = tool.get_examples("markdown")
+        assert f"```{tool.name}\n" not in examples, tool.name
+    clear_tools()
+
+
 # --- Tests for XML-sectioned system prompt sections ---
 
 
@@ -378,3 +395,25 @@ def test_prompt_project_xml_escapes_project_info(tmp_path: Path):
     # Raw special chars must not appear unescaped in the project_info portion
     assert "<template>" not in content
     assert "C++ &amp; Python" in content or "&amp;" in content
+
+
+@pytest.mark.parametrize("tool_format", ["markdown", "xml"])
+def test_shell_prompt_explains_how_to_show_commands_without_running(
+    tool_format: ToolFormat,
+):
+    """Examples-as-text requests must not be run (#6545): the prompt has to say how."""
+    from gptme.tools.shell import tool as shell_tool
+
+    prompt = shell_tool.get_tool_prompt(False, tool_format)
+    assert "runs as soon as the message ends" in prompt
+    assert "do not run them afterwards" in prompt
+    assert "never executed" in prompt
+    # "don't create files" alone must not ban read-only shell use
+    assert "create files" not in prompt
+
+
+def test_shell_prompt_native_tool_format_unchanged():
+    """Native tool-calling has no stray-codeblock hazard; keep its schema text lean."""
+    from gptme.tools.shell import tool as shell_tool
+
+    assert "runs as soon as" not in shell_tool.get_tool_prompt(False, "tool")

@@ -2,6 +2,10 @@
  * Audio utilities for playing notification sounds
  */
 
+// The canonical chime rendered by scripts/generate_sounds.py, shared with the CLI;
+// bundled from media/ so the Web UI cannot drift to an independent copy.
+import chimeUrl from '../../../media/chime.wav?url';
+
 // Extend Window interface to include webkit-prefixed AudioContext
 declare global {
   interface Window {
@@ -25,7 +29,7 @@ async function initializeAudio(): Promise<void> {
     audioContext = new (window.AudioContext || window.webkitAudioContext)();
 
     // Load the chime sound file
-    const response = await fetch('/chime.mp3');
+    const response = await fetch(chimeUrl);
     const arrayBuffer = await response.arrayBuffer();
     chimeBuffer = await audioContext.decodeAudioData(arrayBuffer);
 

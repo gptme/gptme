@@ -83,6 +83,7 @@ def server_process(tmp_path):
         proc.wait()
 
 
+@pytest.mark.slow
 def test_server_binds_to_port(server_process):
     proc, host, port = server_process
     bound = _wait_for_port(host, port, _STARTUP_TIMEOUT)
@@ -102,6 +103,7 @@ def test_server_binds_to_port(server_process):
         )
 
 
+@pytest.mark.slow
 def test_server_responds_to_api_root(server_process):
     import urllib.error
     import urllib.request
@@ -117,6 +119,7 @@ def test_server_responds_to_api_root(server_process):
         pytest.fail(f"HTTP request to {url} failed: {exc}")
 
 
+@pytest.mark.slow
 def test_sigterm_produces_diagnostic_output(tmp_path):
     """SIGTERM must produce diagnostic output — not silently terminate.
 
@@ -218,6 +221,7 @@ def test_startup_sigterm_handler_installed_at_import():
     )
 
 
+@pytest.mark.slow
 def test_sigterm_handler_survives_rapid_double_signal(tmp_path):
     """Rapid duplicate SIGTERM must not crash with RuntimeError (reentrant BufferedWriter).
 

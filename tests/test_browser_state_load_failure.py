@@ -91,6 +91,7 @@ def test_unreadable_state_preserves_session(
     assert bt._override_storage_state == previous
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("cdp", [False, True])
 def test_real_browser_preserves_draft_and_loads_valid_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cdp: bool

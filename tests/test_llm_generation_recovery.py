@@ -5,6 +5,7 @@ import copy
 from unittest.mock import Mock
 
 import httpx
+import httpx2
 import pytest
 import requests
 
@@ -232,21 +233,21 @@ def test_openai_429_retries_only_transient_errors(
 
     from gptme.llm import llm_openai
 
-    sent: list[httpx.Request] = []
+    sent: list[httpx2.Request] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
-        return httpx.Response(429, json={"error": body})
+        return httpx2.Response(429, json={"error": body})
 
     monkeypatch.setattr(llm_openai, "get_max_retries", lambda: 3)
     monkeypatch.setattr(llm_openai, "backoff_wait", lambda *args: False)
     messages = [Message("user", "hi")]
-    transport = httpx.MockTransport(respond)
+    transport = httpx2.MockTransport(respond)
     with OpenAI(
         api_key="offline",
         base_url="https://offline.invalid/v1",
         max_retries=0,
-        http_client=httpx.Client(transport=transport),
+        http_client=httpx2.Client(transport=transport),
     ) as client:
         monkeypatch.setitem(llm_openai.clients, "openai", client)
         with pytest.raises(RateLimitError) as caught:
@@ -467,6 +468,29 @@ def test_send_deadline_and_remaining(monkeypatch):
         recovery.recover_generation(generate)
     assert recovery.recovery_remaining_seconds() is None
     recovery.reserve_recovery_request()  # no-op outside generation scope
+
+
+def test_independent_scope_deadline_capped_by_enclosing_request(monkeypatch):
+    """An auxiliary reply must not outlive the main request's deadline."""
+    now = 1000.0
+    monkeypatch.setattr(recovery.time, "monotonic", lambda: now)
+
+    with recovery.recovery_scope() as main:
+        main.deadline = now + 5
+        with recovery.independent_recovery_scope():
+            assert recovery.get_recovery_budget() is None
+            with recovery.recovery_scope() as aux:
+                assert aux is not main
+                assert aux.deadline == main.deadline
+                assert recovery.recovery_remaining_seconds() == 5
+            # The cap is dropped again once the independent scope exits.
+        assert recovery.get_recovery_budget() is main
+
+    # Outside any request the auxiliary scope keeps its full default allowance.
+    with recovery.independent_recovery_scope(), recovery.recovery_scope() as solo:
+        assert solo.deadline == now + recovery.DEFAULT_RECOVERY_SECONDS
+    with recovery.recovery_scope() as later:
+        assert later.deadline == now + recovery.DEFAULT_RECOVERY_SECONDS
 
 
 def test_shared_scope_retries_and_does_not_reset_allowance(monkeypatch):
