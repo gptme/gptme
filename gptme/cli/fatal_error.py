@@ -53,8 +53,9 @@ def _missing_model_hint(e: BaseException) -> str | None:
         return None
     # The provider gets the name without a pinned host (``model@host``).
     name = model.model.split("@", 1)[0]
-    # A 404 that doesn't name the model is about something else, like the URL.
-    if name not in str(e):
+    # A 404 that doesn't name the model is about something else, like the URL
+    # or a longer name (gpt-4o-mini, not gpt-4o). A full stop may end a sentence.
+    if not re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|[.:]\w)", str(e)):
         return None
 
     hint = f"{model.provider} may have retired {name}, or your account can't use it."

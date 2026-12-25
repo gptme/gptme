@@ -1264,6 +1264,27 @@ def test_retired_model_without_a_status_on_the_error(saved_model: Path) -> None:
     assert "retired gpt-4o-mini," in hint
 
 
+@pytest.mark.parametrize(
+    ("default", "missing"),
+    [
+        ("gpt-4o", "gpt-4o-mini"),
+        ("gpt-5", "gpt-5.6-sol"),
+        ("glm-5", "glm-5:free"),
+        ("4o-mini", "gpt-4o-mini"),
+    ],
+)
+def test_missing_model_with_a_longer_name(
+    saved_model: Path, default: str, missing: str
+) -> None:
+    """A 404 for a sibling, such as the summary model, is not about the default."""
+    from gptme.cli.fatal_error import _missing_model_hint
+    from gptme.llm.models import ModelMeta, set_default_model
+
+    set_default_model(ModelMeta("openai", default, context=128_000))
+    error = _NotFound(f"The model `{missing}` does not exist")
+    assert _missing_model_hint(error) is None
+
+
 def test_other_errors_get_no_model_hint(saved_model: Path) -> None:
     from gptme.cli.fatal_error import _missing_model_hint
 
