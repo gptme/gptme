@@ -144,6 +144,15 @@ class TestIsSecretPath:
         assert not _find_secret_path_in_cmd("grep -r token ~/.config/gptme/memory")
         assert not _find_secret_path_in_cmd("grep -Rl token ~/.config/gptme/memory")
         assert not _find_secret_path_in_cmd("cat ~/.config/gptme/memory/note.md")
+        # A link to an ancestor of a secret is followed all the way down.
+        (config / "memory" / "o").unlink()
+        (config / "config.toml").write_text("token")
+        (config / "memory" / "c").symlink_to("../..")
+        assert _find_secret_path_in_cmd("grep -R token ~/.config/gptme/memory")
+        (config / "memory" / "c").unlink()
+        (config / "memory" / "h").symlink_to(fake_home)
+        (fake_home / ".pgpass").write_text("x")
+        assert _find_secret_path_in_cmd("grep -R x ~/.config/gptme/memory")
 
     def test_dotdot_into_secret_dir(self, fake_home):
         assert _is_secret_path("~/work/../.ssh/config")

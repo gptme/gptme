@@ -960,11 +960,31 @@ def _check_reader_path(
             # (including the implicit "." root of a recursive grep with no
             # FILE operand).
             if os.path.isdir(reached):
-                # A directory link a dereferencing reader would follow: refuse
-                # only when it leads into a secret location. Name-only modes
-                # (-l, -L, -q, -c, rg --files) print no contents.
-                if not set(grep.flags) & set("qlLc") and links_to_secret(reached):
+                # A directory link a dereferencing reader would follow. Name-only
+                # modes (-l, -L, -q, -c, rg --files) print no contents. The
+                # target may be a secret itself or an ancestor of one (a link to
+                # ~ or ~/.config), so judge it and its shallow files.
+                if set(grep.flags) & set("qlLc"):
+                    continue
+                target = os.path.realpath(reached)
+                if links_to_secret(reached):
                     return reached
+                # Elsewhere links stay unfollowed (module docstring); the user's
+                # home, and what contains it, is where credentials live.
+                home = os.path.realpath(os.path.expanduser("~"))
+                if not (
+                    target == home
+                    or target.startswith(home + os.sep)
+                    or home.startswith(target.rstrip(os.sep) + os.sep)
+                ):
+                    continue
+                for inner in _shallow_files(target, budget, include_hidden=True):
+                    if (
+                        (is_secret(inner) or links_to_secret(inner))
+                        and _selected(grep, inner, target)
+                        and _matches_values(grep, inner)
+                    ):
+                        return reached
                 continue
             if (
                 (is_secret(os.path.abspath(reached)) or links_to_secret(reached))
