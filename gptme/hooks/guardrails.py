@@ -1212,14 +1212,14 @@ def _get_mode() -> str:
 def _warn_not_blocked(block_reason: str) -> None:
     """Tell the user about a match in shadow mode, where the guardrail only warns.
 
-    The reasons are written for a refusal ("Secret path access blocked: ..."),
-    which would be wrong here. Don't say that the call ran, either: the user may
+    The reasons are written for a refusal ("Secret path access blocked: ...",
+    "Blocked: ..."), which would be wrong here. Don't say that the call ran, either: the user may
     still decline it.
     """
     logger.warning(
         "Guardrail warning: %s Not blocked: guardrails only warn by default. "
         "Set GPTME_GUARDRAILS=enforce to block this, or =off to hide the warning.",
-        block_reason.replace(" blocked: ", ": ", 1),
+        block_reason.removeprefix("Blocked: ").replace(" blocked: ", ": ", 1),
     )
 
 

@@ -12,6 +12,7 @@ import pytest
 
 from gptme.hooks import HookType, get_hooks
 from gptme.hooks.auto_confirm import register as register_auto_confirm
+from gptme.hooks.guardrails import guardrail_hook
 from gptme.hooks.guardrails import register as register_guardrails
 from gptme.hooks.registry import HookRegistry, get_registry, set_registry
 from gptme.message import Message
@@ -142,6 +143,22 @@ def test_non_enforcing_modes_retain_auto_confirm_behavior(
         assert "output blocked" not in caplog.text
     else:
         assert "Guardrail warning" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "command", ["printenv", "cat ~/.ssh/id_rsa", "tmux kill-server", "gh pr view 1 > x"]
+)
+def test_shadow_warning_never_says_the_command_was_blocked(
+    monkeypatch: pytest.MonkeyPatch, command: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One command per rule: their reasons are worded for a refusal."""
+    monkeypatch.setenv("GPTME_GUARDRAILS", "shadow")
+
+    assert guardrail_hook(ToolUse("shell", [], command)) is None
+
+    warning = caplog.text.lower()
+    assert "guardrail warning: " in warning
+    assert warning.count("blocked: ") == warning.count("not blocked: ") == 1
 
 
 @pytest.mark.parametrize("shape", ["native", "markdown"])
