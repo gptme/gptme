@@ -195,13 +195,13 @@ def after_write(path: Path) -> None:
 def prune(history: Path, now: float | None = None, keep: tuple[Path, ...] = ()) -> None:
     """Drop turns older than 14 days, then the oldest until under 200 MB.
 
-    The newest turn and those in ``keep`` are not dropped for their size.
+    Turns in ``keep`` are never dropped, and the newest not for its size.
     """
     now = time.time() if now is None else now
     turns = sorted(p for p in history.iterdir() if p.is_dir())
     sizes = {}
     for turn in turns:
-        if now - turn.stat().st_mtime > MAX_AGE_SECONDS:
+        if turn not in keep and now - turn.stat().st_mtime > MAX_AGE_SECONDS:
             shutil.rmtree(turn, ignore_errors=True)
             continue
         sizes[turn] = sum(f.stat().st_size for f in turn.iterdir())

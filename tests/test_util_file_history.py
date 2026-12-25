@@ -353,3 +353,17 @@ def test_the_size_limit_holds_within_a_turn(manager, tmp_path, monkeypatch):
     history = manager.logdir / file_history.HISTORY_DIR
     assert [p.name for p in history.iterdir()] == [current_turn(manager)]
     assert first != current_turn(manager)
+
+
+def test_taking_back_an_old_turn_keeps_what_it_left_alone(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "gptme\n")
+    f.write_text("mine\n")
+    turn = current_turn(manager)
+    old = time.time() - file_history.MAX_AGE_SECONDS - 10
+    os.utime(manager.logdir / file_history.HISTORY_DIR / turn, (old, old))
+
+    file_history.take_back(manager.logdir, turn)  # skips it, so asks
+    file_history.take_back(manager.logdir, turn, force=True)
+    assert f.read_text() == "before\n"
