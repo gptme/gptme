@@ -10,7 +10,12 @@ Tools to let the assistant control a browser, including:
  - reading PDFs (with page limits and vision fallback hints)
  - converting PDFs to images (using pdftoppm, ImageMagick, or vips)
 
-Two backends are available:
+Reading pages and PDFs works with nothing but gptme itself: ``read_url`` fetches
+the page and turns it into text. It reads what the server sends, so a page that
+builds its text with JavaScript needs a browser. A page may take 30 seconds and
+5 MB; a redirect from a public host into the local network is not followed.
+
+Two backends add more:
 
 Playwright backend:
 
@@ -102,7 +107,7 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import replace
-from functools import lru_cache, wraps
+from functools import wraps
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
@@ -142,7 +147,9 @@ else:
 _MAX_REDIRECT_HOPS = 10
 
 
-def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Response":
+def _request_allowlisted(
+    method: str, url: str, timeout: int, **kwargs: Any
+) -> "requests.Response":
     """Issue an HTTP request following redirects manually, so every hop is
     allowlist-checked *before* the request is made.
 
@@ -159,7 +166,7 @@ def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Respo
     session = requests.Session()
     try:
         response: requests.Response = session.request(
-            method, url, timeout=timeout, allow_redirects=False
+            method, url, timeout=timeout, allow_redirects=False, **kwargs
         )
         for hop in range(_MAX_REDIRECT_HOPS + 1):
             if response.status_code not in (301, 302, 303, 307, 308) or not (
@@ -171,8 +178,13 @@ def _request_allowlisted(method: str, url: str, timeout: int) -> "requests.Respo
             # Location may be relative; resolve against the current URL.
             next_url = urljoin(response.url, response.headers["Location"])
             _validate_url_scheme(next_url)
+            if browser is None:
+                from ._browser_plain import refuse_redirect_into_local_network
+
+                refuse_redirect_into_local_network(url, next_url)
+            response.close()
             response = session.request(
-                method, next_url, timeout=timeout, allow_redirects=False
+                method, next_url, timeout=timeout, allow_redirects=False, **kwargs
             )
         raise RuntimeError(f"Too many redirects fetching {url}")
     finally:
@@ -812,7 +824,38 @@ def _tool_instructions() -> str:
     )
 
 
+# What works without a browser backend.
+_PLAIN_FUNCTIONS = ("read_url", "search", "pdf_to_images")
+
+
+def _plain_spec() -> ToolSpec:
+    """The tool without Playwright and lynx: only what needs no browser."""
+    search_note = (
+        f"search the web with search() (available now: {_available_search_engines_text()})"
+        if _available_search_engines()
+        else "search() needs a PERPLEXITY_API_KEY or OPENROUTER_API_KEY"
+    )
+    text = (
+        "Read any web page or PDF as text with read_url(); "
+        f"{search_note}; convert a local PDF to images with pdf_to_images(). "
+        "No browser is set up, so pages can't be clicked, filled in or screenshotted."
+    )
+    return replace(
+        tool,
+        desc="Read web pages and search the web",
+        instructions="""### When to use browser
+
+Use read_url to fetch live web content. Prefer it over memory for current
+information, and over scraping pages with shell commands. For services with
+APIs, prefer shell or Python. Name the address your answer comes from.""",
+        instructions_format={"tool": text},
+        functions=[f for f in tool.functions or [] if f.name in _PLAIN_FUNCTIONS],
+    )
+
+
 def init() -> ToolSpec:
+    if browser is None:
+        return _plain_spec()
     # Note: _tool_instructions() is evaluated once at init time, so the
     # "available now:" list reflects backend availability at startup.
     # search() itself always re-evaluates _available_search_engines() at call time.
@@ -822,9 +865,9 @@ def init() -> ToolSpec:
     )
 
 
-@lru_cache
 def has_browser_tool():
-    return browser is not None
+    # Reading needs no backend: without one, read_url fetches the page itself.
+    return True
 
 
 def _pdf_source_is_remote(url_or_path: str) -> bool:
@@ -1007,6 +1050,28 @@ def read_url(url: str, max_pages: int | None = None) -> str:
     return _read_url_with_browser(url)
 
 
+def _read_url_plain(url: str) -> str:
+    """Read a page without a browser backend."""
+    import urllib3
+
+    from . import _browser_plain
+
+    try:
+        with _request_allowlisted(
+            "GET",
+            url,
+            timeout=_browser_plain.MAX_SECONDS,
+            headers=_browser_plain.HEADERS,
+            stream=True,
+        ) as response:
+            content_type = response.headers.get("Content-Type", "").lower()
+            if content_type.startswith("application/pdf"):
+                return _read_pdf_url(response.url)
+            return _browser_plain.fetch(response, url)
+    except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as e:
+        raise RuntimeError(f"Could not read {url}: {e}") from e
+
+
 def _is_github_repo_url(url: str) -> bool:
     """Check if URL is a GitHub repository URL that gh can handle."""
     # Match github.com/owner/repo patterns (not raw files, issues, PRs, etc.)
@@ -1110,7 +1175,7 @@ def _read_url_with_browser(url: str) -> str:
         return read_url_playwright(url)
     if browser == "lynx":
         return read_url_lynx(url)
-    raise RuntimeError("No browser backend available")
+    return _read_url_plain(url)
 
 
 def search(query: str, engine: EngineType | None = None) -> str:

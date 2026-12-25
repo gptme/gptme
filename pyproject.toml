@@ -33,6 +33,7 @@ dependencies = [
     "typing-extensions",
     "platformdirs>=4.11,<5",
     "requests>=2.34,<3",  # For HTTP requests in browser tool (PDF detection)
+    "markdownify>=1.2,<2",  # web pages as Markdown, so that reading needs no extra
     "publicsuffixlist>=1.0,<2",  # Offline ICANN/private suffix checks for browser cookies
     "json-repair>=0.61.7,<0.65",
     "mcp>=1.28.1,<2",  # MCP 2 requires a client/server API migration.
@@ -72,7 +73,6 @@ server = [
 ]
 browser = [
     "playwright==1.65.1",  # version constrained due to annoying to have to run `playwright install` on every update
-    "markdownify>=1.2,<2",  # pages as Markdown
 ]
 docs = [  # enhanced HTML/XML parsing + PDF extraction; not required for basic use
     "lxml",  # HTML/XML parsing; optional — falls back to stdlib xml.etree.ElementTree
@@ -130,7 +130,6 @@ all = [
     "agent-client-protocol>=0.11.0,<2; python_version >= '3.10' and python_version < '3.15'",
     "textual>=8,<9",
     "playwright==1.65.1",
-    "markdownify>=1.2,<2",
     "lxml",
     "pypdf>=7.2.0",
     "matplotlib",

@@ -13,6 +13,14 @@ content, take screenshots, and interact with web pages.
 Backends
 --------
 
+Without a browser
+~~~~~~~~~~~~~~~~~
+
+Nothing to install. ``read_url`` fetches pages and PDFs itself and turns them
+into text. Text that a page builds with JavaScript is not there, and there is no
+clicking or screenshots. The session's ``--allow-hosts`` rules apply to every
+redirect.
+
 Playwright (recommended)
 ~~~~~~~~~~~~~~~~~~~~~~~~
 

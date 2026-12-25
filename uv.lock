@@ -2130,6 +2130,7 @@ dependencies = [
     { name = "httpx2" },
     { name = "ipython" },
     { name = "json-repair" },
+    { name = "markdownify" },
     { name = "mcp" },
     { name = "multiprocessing-logging" },
     { name = "openai" },
@@ -2164,7 +2165,6 @@ all = [
     { name = "flask-compress" },
     { name = "flask-cors" },
     { name = "lxml" },
-    { name = "markdownify" },
     { name = "matplotlib" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -2188,7 +2188,6 @@ all = [
     { name = "textual" },
 ]
 browser = [
-    { name = "markdownify" },
     { name = "playwright" },
 ]
 datascience = [
@@ -2320,8 +2319,7 @@ requires-dist = [
     { name = "jupyter-client", marker = "extra == 'kernel'", specifier = ">=8.0,<9" },
     { name = "lxml", marker = "extra == 'all'" },
     { name = "lxml", marker = "extra == 'docs'" },
-    { name = "markdownify", marker = "extra == 'all'", specifier = ">=1.2,<2" },
-    { name = "markdownify", marker = "extra == 'browser'", specifier = ">=1.2,<2" },
+    { name = "markdownify", specifier = ">=1.2,<2" },
     { name = "matplotlib", marker = "extra == 'all'" },
     { name = "matplotlib", marker = "extra == 'datascience'" },
     { name = "mcp", specifier = ">=1.28.1,<2" },
