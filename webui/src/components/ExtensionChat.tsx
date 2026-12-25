@@ -489,6 +489,15 @@ export default function ExtensionChat() {
   const busyRef = useRef(false);
   // Settings changed during a turn; connect again once it ends.
   const settingsChangedRef = useRef(false);
+  // A reconnect is loading a newly saved server address. The open conversation
+  // belongs to the server being left, so a question sent meanwhile would be
+  // addressed to a conversation the new server never created.
+  const [serverSwitch, setServerSwitch] = useState(false);
+  const serverSwitchRef = useRef(false);
+  const markServerSwitch = useCallback((pending: boolean) => {
+    serverSwitchRef.current = pending;
+    setServerSwitch(pending);
+  }, []);
   const runningToolsRef = useRef<string[]>([]);
   const convIdRef = useRef('');
   const sentContextRef = useRef<{ selection: string | null; page: PageText | null } | null>(null);
@@ -824,8 +833,11 @@ export default function ExtensionChat() {
       if (stale()) return;
       dispatch({ type: 'DISCONNECTED', reason: e instanceof Error ? e.message : OFFLINE });
       retryTimerRef.current = setTimeout(() => void connect(), RETRY_MS);
+    } finally {
+      // Either the panel now talks to the new server, or it shows itself offline.
+      if (!stale()) markServerSwitch(false);
     }
-  }, [refreshHistory, openStream, dropStream]);
+  }, [refreshHistory, openStream, dropStream, markServerSwitch]);
 
   useEffect(() => {
     void connect();
@@ -844,13 +856,17 @@ export default function ExtensionChat() {
       settle = setTimeout(() => {
         // A new token for the same server: reconnecting mid-turn would drop the
         // answer and unlock Send while the server still works on it. Wait.
-        if (busyRef.current && !switched) {
+        const addressChanged = switched;
+        switched = false;
+        if (busyRef.current && !addressChanged) {
           settingsChangedRef.current = true;
         } else {
           settingsChangedRef.current = false;
+          // Until the new server answers, Send stays closed: the conversation
+          // that is open belongs to the server being left.
+          if (addressChanged) markServerSwitch(true);
           void connect();
         }
-        switched = false;
       }, 200);
     }
     chrome.storage.onChanged.addListener(onSettings);
@@ -860,7 +876,7 @@ export default function ExtensionChat() {
       clearTimeout(retryTimerRef.current);
       connectRunRef.current += 1;
     };
-  }, [connect]);
+  }, [connect, markServerSwitch]);
 
   const loadConversation = useCallback(
     async (convId: string) => {
@@ -1013,7 +1029,7 @@ export default function ExtensionChat() {
   const send = useCallback(() => {
     const input = inputRef.current;
     if (!input || !state.online || busy || state.ownershipLost || pendingRef.current) return;
-    if (readingPage) return;
+    if (readingPage || serverSwitchRef.current) return;
     const text = input.value.trim();
     if (!text) return;
 
@@ -1282,7 +1298,7 @@ export default function ExtensionChat() {
           />
           <button
             onClick={() => void send()}
-            disabled={!state.online || busy || state.ownershipLost || readingPage}
+            disabled={!state.online || busy || state.ownershipLost || readingPage || serverSwitch}
             className="self-end rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
           >
             Send

@@ -1222,6 +1222,43 @@ describe('first use', () => {
     expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(1);
   });
 
+  it('holds the question back while the panel switches to another server', async () => {
+    let holdPing = false;
+    let answerHeldPing: (resp: unknown) => void = () => {};
+    Object.assign(chrome.runtime, {
+      sendMessage: (msg: Record<string, unknown>) => {
+        sent.push(msg);
+        if (msg.type === 'PING' && holdPing) {
+          return new Promise((resolve) => (answerHeldPing = resolve));
+        }
+        return Promise.resolve(answers[String(msg.type)] ?? { ok: true, conversations: [] });
+      },
+    });
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    holdPing = true;
+    // Saved while idle: the panel starts looking for the new address.
+    await act(async () => {
+      onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+      jest.advanceTimersByTime(200);
+    });
+    // The open conversation belongs to the old server, and the new one has not
+    // answered yet, so a question now would reach a conversation it never made.
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'are you there?' } });
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(0);
+
+    // Once the new server answers, the question goes to the conversation it made.
+    await act(async () => {
+      holdPing = false;
+      answerHeldPing({ ok: true });
+    });
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+    await send('are you there?');
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(1);
+  });
+
   it('keeps the selection and the page when the question did not arrive', async () => {
     const page = { title: 'Heron', url: 'http://x/a', text: 'Herons eat fish', cut: false };
     Object.assign(chrome, {
