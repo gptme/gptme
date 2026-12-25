@@ -797,6 +797,20 @@ describe('characters that are not markdown stay in the text', () => {
       expect(div.querySelector('em')).toBeNull();
     });
 
+    it(`an unclosed $ still ends with its line after inline code (${how})`, () => {
+      const div = parse('run $HOME `ls`\n*b* next', streaming);
+      expect(div.querySelector('em')).toHaveTextContent('b');
+    });
+
+    it(`an unclosed * stays in its table cell (${how})`, () => {
+      const div = parse('| ls *.py | x |\n|---|---|\n| a | b |', streaming);
+      expect(div.querySelectorAll('table')).toHaveLength(1);
+      expect([...div.querySelectorAll('th')].map((c) => c.textContent?.trim())).toEqual([
+        'ls *.py',
+        'x',
+      ]);
+    });
+
     it(`an unclosed delimiter ends with its paragraph (${how})`, () => {
       const div = parse('rm *.log and $HOME\n\nthen **bold** and *italic*', streaming);
       expect([...div.querySelectorAll('p')].map((p) => p.textContent)).toEqual([

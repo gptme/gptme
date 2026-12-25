@@ -302,6 +302,7 @@ function end_token(p) {
   console.assert(p.len > 0, 'No nodes to end');
   p.len -= 1;
   if (p.reopened_len > p.len) p.reopened_len = 0;
+  if (p.dollar_len > p.len) p.dollar_len = 0;
   p.token = /** @type {Token} */ (p.tokens[p.len]);
   p.renderer.end_token(p.renderer.data);
 }
@@ -327,7 +328,6 @@ function add_token(p, token) {
     end_token(p);
   }
 
-  p.dollar_len = 0;
   p.len += 1;
   p.tokens[p.len] = token;
   p.token = token;
@@ -358,8 +358,17 @@ function underscore_literal(token) {
 }
 
 /** `17*23` is a multiplication, whether or not emphasis is open around it. */
-function is_multiplication(pending, before, char) {
+function is_multiplication(
+  /** @type {string} */ pending,
+  /** @type {string} */ before,
+  /** @type {string} */ char
+) {
   return '*' === pending && /^\d$/.test(before) && /^\d$/.test(char);
+}
+
+/** @param {number} token */
+function ast_or_strike(token) {
+  return token === ITALIC_AST || token === STRONG_AST || token === STRIKE;
 }
 
 /** @param {number} token The opener of a token that is plain text until it closes, or ''. */
@@ -482,21 +491,7 @@ function consume(p, char) {
  * @param {number} charcode
  * @returns {boolean} */
 function is_digit(charcode) {
-  switch (charcode) {
-    case 48:
-    case 49:
-    case 50:
-    case 51:
-    case 52:
-    case 53:
-    case 54:
-    case 55:
-    case 56:
-    case 57:
-      return true;
-    default:
-      return false;
-  }
+  return charcode >= 48 && charcode <= 57;
 }
 
 /**
@@ -549,7 +544,8 @@ export function parser_write(p, chunk) {
 
     // Emphasis, link text and alt text cannot cross a table cell or enclosing link text.
     if (
-      ((p.pending === '|' || p.pending === ']') && underscore_literal(p.token)) ||
+      ((p.pending === '|' || p.pending === ']') &&
+        (underscore_literal(p.token) || ast_or_strike(p.token))) ||
       (p.pending === '|' && (p.token === LINK || p.token === IMAGE))
     ) {
       const container = idx_of_token(p, p.pending === '|' ? TABLE_CELL : LINK, 1);
