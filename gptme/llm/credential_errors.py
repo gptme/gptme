@@ -240,6 +240,21 @@ def _unsendable_request(error: BaseException) -> tuple[str, bool] | None:
     return None
 
 
+def _address_setting(provider: str | None, error: BaseException) -> str:
+    """The setting that the request's server address came from."""
+    from ..config import get_config
+
+    if not provider:
+        return "the server address you set"
+    if _uses_proxy_key(provider, error) and get_config().get_env("LLM_PROXY_URL"):
+        return "LLM_PROXY_URL"
+    if provider == "local":
+        return "OPENAI_BASE_URL (or OPENAI_API_BASE)"
+    if any(p.name == provider for p in get_config().user.providers):
+        return f"the base_url of provider {provider} in your gptme config"
+    return "the server address you set"
+
+
 def describe_unsendable_request(error: BaseException) -> str | None:
     """Explain a request that never left, or None for other errors."""
     if not (found := _unsendable_request(error)):
@@ -248,8 +263,7 @@ def describe_unsendable_request(error: BaseException) -> str | None:
     provider = getattr(error, PROVIDER_ATTR, None)
     text = f"{provider or 'The request'}: not sent, {reason}."
     if not is_key:
-        fix = "Fix base_url in your gptme config, or OPENAI_BASE_URL"
-        return f"{text}\n{fix}, and restart gptme."
+        return f"{text}\nFix {_address_setting(provider, error)} and restart gptme."
     advice = _key_advice(provider, reason, error) if provider else None
     return f"{text}\n{advice or 'Fix the key where it is set and restart gptme.'}"
 

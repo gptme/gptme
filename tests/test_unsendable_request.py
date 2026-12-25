@@ -19,14 +19,14 @@ def server():
         yield f"127.0.0.1:{sock.getsockname()[1]}/v1"
 
 
-def _failure(api_key: str, base_url: str) -> Exception:
+def _failure(api_key: str, base_url: str, model: str = "openai/m") -> Exception:
     client = openai.OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
     with pytest.raises((openai.APIConnectionError, UnicodeEncodeError)) as exc:
         client.chat.completions.create(
             model="m", messages=[{"role": "user", "content": "hi"}]
         )
     mark_llm_reply_origin(exc.value)
-    tag_provider(exc.value, "openai/m")
+    tag_provider(exc.value, model)
     return exc.value
 
 
@@ -51,11 +51,31 @@ def test_a_key_that_cannot_be_sent_is_named(
     assert "sk-secret" not in message
 
 
-def test_an_address_without_a_scheme_is_named(server: str) -> None:
-    message = describe_provider_failure(_failure("sk-x", server))
+@pytest.mark.parametrize(
+    ("model", "proxy_url", "setting"),
+    [
+        ("openai/m", "proxy.example.com/v1", "Fix LLM_PROXY_URL and"),
+        ("local/m", None, "Fix OPENAI_BASE_URL (or OPENAI_API_BASE) and"),
+        # A proxy for other providers has no say over a local server's address
+        ("local/m", "http://proxy.example.com", "Fix OPENAI_BASE_URL"),
+        ("openai/m", None, "Fix the server address you set and"),
+    ],
+)
+def test_an_address_without_a_scheme_names_the_setting_behind_it(
+    monkeypatch: pytest.MonkeyPatch,
+    server: str,
+    model: str,
+    proxy_url: str | None,
+    setting: str,
+) -> None:
+    monkeypatch.delenv("LLM_PROXY_URL", raising=False)
+    if proxy_url:
+        monkeypatch.setenv("LLM_PROXY_URL", proxy_url)
+
+    message = describe_provider_failure(_failure("sk-x", server, model))
 
     assert "the server address must start with http:// or https://" in message
-    assert "base_url" in message
+    assert setting in message
 
 
 def test_an_unrelated_codec_error_is_left_alone() -> None:

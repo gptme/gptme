@@ -492,7 +492,8 @@ export function useConversation(conversationId: string, serverId?: string) {
                 streamingTimestamp = lastMessage$.timestamp.get();
               }
             },
-            onGenerationRetry: (info) => setGenerationRetry(conversationId, info),
+            onGenerationRetry: (info) =>
+              stopRequestedRef.current || setGenerationRetry(conversationId, info),
             onToken: (token) => {
               setGenerationRetry(conversationId, null);
               const lastMessage$ = streamingMessage();
