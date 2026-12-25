@@ -1707,6 +1707,7 @@ export class ApiClient {
       onInterrupted: (message?: Message) => void;
       onError: (error: string) => void;
       onConfigChanged?: (config: ChatConfig, changedFields: string[]) => void;
+      onConversationDeleted?: () => void;
       onConnected?: () => void;
       onConnectionState?: (state: EventStreamConnectionState) => void;
       onToolState?: (state: {
@@ -2140,6 +2141,12 @@ export class ApiClient {
             }
             break;
 
+          case 'conversation_deleted':
+            // Nothing is left to reconnect to.
+            this.closeEventStream(conversationId);
+            if (!this.deletedHere.has(conversationId)) callbacks.onConversationDeleted?.();
+            break;
+
           case 'watch_event': {
             console.log(`[ApiClient] Watch event:`, data);
             const watch = data as {
@@ -2270,6 +2277,9 @@ export class ApiClient {
     this.deadStreamRetries.set(conversationId, { attempt: 1 });
     this.installWakeListeners();
   }
+
+  // Conversations this page deleted itself; their own echo needs no notice.
+  private deletedHere = new Set<string>();
 
   /** The app no longer wants events for this conversation. */
   closeEventStream(conversationId: string): void {
@@ -3561,13 +3571,20 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
 
-    await this.fetchJson<{ status: string }>(
-      `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
-      {
-        method: 'DELETE',
-        signal: this.controller?.signal,
-      }
-    );
+    this.deletedHere.add(logfile);
+    try {
+      await this.fetchJson<{ status: string }>(
+        `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
+        {
+          method: 'DELETE',
+          signal: this.controller?.signal,
+        }
+      );
+    } catch (error) {
+      // Refused: a later delete on another device is news again.
+      this.deletedHere.delete(logfile);
+      throw error;
+    }
   }
 
   async createAgent(agentData: CreateAgentRequest): Promise<CreateAgentResponse> {

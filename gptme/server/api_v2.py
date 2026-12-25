@@ -124,6 +124,7 @@ from .api_v2_agents import agents_api
 from .api_v2_common import (
     _MCP_SECRET_KEY_RE,
     _REDACT_SENTINEL,
+    ConfigChangedEvent,
     MessageAddedEvent,
     _abs_to_rel_workspace,
     _conversation_config_response,
@@ -5052,6 +5053,16 @@ def api_conversation_config_patch(conversation_id: str):
             "config": _conversation_config_response(chat_config, conversation_id),
             "tools": [t.name for t in tools],
         }
+        # Other tabs and devices with this conversation open keep the old name
+        # and settings until they hear about the change.
+        changed_event: ConfigChangedEvent = {
+            "type": "config_changed",
+            "config": response_payload["config"],
+            "changed_fields": (
+                sorted(chat_patch) if isinstance(chat_patch, dict) else []
+            ),
+        }
+        SessionManager.add_event(conversation_id, changed_event)
 
     # Re-enabling watch_autowake or setting a model on an idle conversation
     # should deliver events that were deferred under the previous config.
