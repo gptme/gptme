@@ -61,6 +61,22 @@ def test_python_cell_that_reads_the_web_is_untrusted():
     assert _is_untrusted_source("ipython", "print(browser.snapshot_url(u))")
 
 
+def test_every_browser_function_that_returns_page_text_is_covered():
+    from gptme.tools.browser import tool
+
+    # These return file paths or a status line, not text from the page.
+    no_page_text = {
+        "screenshot_url",
+        "close_page",
+        "save_browser_state",
+        "load_browser_state",
+        "pdf_to_images",
+    }
+    for function in tool.functions or []:
+        if function.name not in no_page_text:
+            assert _is_untrusted_source("ipython", f"{function.name}()"), function.name
+
+
 def test_python_cell_without_web_calls_is_trusted():
     assert not _is_untrusted_source("ipython", "print(1 + 1)")
     assert not _is_untrusted_source("ipython", "research('x')")

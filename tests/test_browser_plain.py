@@ -62,9 +62,10 @@ class _Handler(BaseHTTPRequestHandler):
             other = "localhost/json" if host == "127.0.0.1" else "127.0.0.1/bounce"
             name, to = other.split("/")
             self._send(b"", "text/plain", 302, Location=f"http://{name}:{port}/{to}")
-        elif path == "/endless":
+        elif path in ("/endless", "/endless-pdf"):
             self.send_response(200)
-            self.send_header("Content-Type", "text/plain")
+            kind = "application/pdf" if path.endswith("pdf") else "text/plain"
+            self.send_header("Content-Type", kind)
             self.end_headers()
             try:
                 while True:
@@ -241,14 +242,27 @@ def test_max_pages_reaches_a_pdf_the_head_check_missed(site, monkeypatch):
     monkeypatch.setattr(
         browser,
         "_read_pdf_url",
-        lambda url, max_pages=None, response=None: seen.append(
-            (max_pages, response.content)
+        lambda url, max_pages=None, response=None, body=None: seen.append(
+            (max_pages, body)
         ),
     )
 
     browser.read_url(site + "/pdf", max_pages=0)
 
     assert seen == [(0, b"%PDF-1.4")]
+
+
+def test_a_pdf_has_the_same_size_and_time_limits_as_a_page(site, monkeypatch):
+    monkeypatch.setattr(browser, "_is_pdf_url", lambda url: False)
+    monkeypatch.setattr(plain, "MAX_BYTES", 4)
+    with pytest.raises(RuntimeError, match="the PDF stopped after"):
+        browser.read_url(site + "/pdf")
+    monkeypatch.setattr(plain, "MAX_BYTES", 5 * 2**20)
+    monkeypatch.setattr(plain, "MAX_SECONDS", 1)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="the PDF stopped after 1 seconds"):
+        browser.read_url(site + "/endless-pdf")
+    assert time.monotonic() - started < 10
 
 
 def test_tool_is_there_without_a_backend_and_offers_only_what_works():

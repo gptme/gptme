@@ -44,7 +44,8 @@ _UNTRUSTED_SOURCE_TOOLS = frozenset(
 
 _BROWSER_CALL = re.compile(
     r"\b(read_url|search|search_playwright|snapshot_url|open_page|read_page_text"
-    r"|click_element|fill_element|scroll_page|read_logs)\s*\("
+    r"|click_element|fill_element|scroll_page|press_key|select_option|hover_element"
+    r"|wait_for_element|snapshot_page|get_current_url|read_logs)\s*\("
 )
 
 # HIGH severity — very low false-positive rate; safe to use in block mode.
