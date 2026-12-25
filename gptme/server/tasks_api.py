@@ -224,7 +224,7 @@ def load_task(task_id: str) -> Task | None:
         return None
 
     try:
-        with open(task_file) as f:
+        with open(task_file, encoding="utf-8") as f:
             data = json.load(f)
         return Task(**data)
     except Exception as e:
@@ -302,7 +302,7 @@ def derive_task_status(task: Task) -> TaskStatus:
         lock_file = logdir / ".lock"
         if lock_file.exists():
             try:
-                with open(lock_file):
+                with open(lock_file, encoding="utf-8"):
                     pass  # If we can read it without blocking, no active process
             except OSError:
                 # If we can't read it, likely an active process

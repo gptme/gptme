@@ -590,7 +590,7 @@ def generate_openapi(output: str):
 
         spec = generate_openapi_spec()
 
-        with open(output, "w") as f:
+        with open(output, "w", encoding="utf-8") as f:
             json.dump(spec, f, indent=2)
 
         click.echo(f"OpenAPI specification generated: {output}")

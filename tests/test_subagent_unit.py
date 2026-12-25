@@ -6327,7 +6327,7 @@ class TestTokenBudgetTracking:
                 "metadata": {"usage": {"input_tokens": 150, "output_tokens": 80}},
             },
         ]
-        with open(conv_file, "w") as f:
+        with open(conv_file, "w", encoding="utf-8") as f:
             f.writelines(json.dumps(msg) + "\n" for msg in messages)
 
         sa = Subagent(
@@ -6363,7 +6363,7 @@ class TestTokenBudgetTracking:
                 },
             },
         ]
-        with open(conv_file, "w") as f:
+        with open(conv_file, "w", encoding="utf-8") as f:
             f.writelines(json.dumps(msg) + "\n" for msg in messages)
 
         sa = Subagent(
@@ -6444,7 +6444,7 @@ class TestTokenBudgetTracking:
             {"role": "system", "content": "System prompt."},
             {"role": "assistant", "content": "Response without metadata."},
         ]
-        with open(conv_file, "w") as f:
+        with open(conv_file, "w", encoding="utf-8") as f:
             f.writelines(json.dumps(msg) + "\n" for msg in messages)
 
         sa = Subagent(
@@ -6473,7 +6473,7 @@ class TestTokenBudgetTracking:
                 "metadata": {"usage": {"input_tokens": 0, "output_tokens": 0}},
             },
         ]
-        with open(conv_file, "w") as f:
+        with open(conv_file, "w", encoding="utf-8") as f:
             f.writelines(json.dumps(msg) + "\n" for msg in messages)
 
         sa = Subagent(

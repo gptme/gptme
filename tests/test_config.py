@@ -412,7 +412,7 @@ def test_env_vars_loaded_in_correct_priority(monkeypatch, tmp_path):
     temp_project_config = str(tmp_path / "gptme.toml")
 
     # Create a temporary user config file with env vars and check that they are loaded
-    with open(temp_user_config, "w") as temp_file:
+    with open(temp_user_config, "w", encoding="utf-8") as temp_file:
         temp_file.write(default_user_config)
         temp_file.write('TEST_KEY = "file_test_key"\nANOTHER_KEY = "file_value"')
         temp_file.flush()
@@ -424,7 +424,7 @@ def test_env_vars_loaded_in_correct_priority(monkeypatch, tmp_path):
     project_config = (
         """[env]\nTEST_KEY = \"project_test_key\"\nANOTHER_KEY = \"project_value\""""
     )
-    with open(temp_project_config, "w") as temp_file:
+    with open(temp_project_config, "w", encoding="utf-8") as temp_file:
         temp_file.write(project_config)
         temp_file.flush()
     config = Config.from_workspace(tmp_path)
@@ -444,7 +444,7 @@ def test_mcp_config_loaded_in_correct_priority(tmp_path):
     temp_project_config = str(tmp_path / "gptme.toml")
 
     # Create a temporary user config file with MCP config
-    with open(temp_user_config, "w") as temp_file:
+    with open(temp_user_config, "w", encoding="utf-8") as temp_file:
         temp_file.write(default_user_config)
         temp_file.write("\n" + default_mcp_config)
         temp_file.write("\n" + test_mcp_server_1_enabled)
@@ -469,7 +469,7 @@ def test_mcp_config_loaded_in_correct_priority(tmp_path):
 
     # Check that the MCP config is overridden by the project config
     project_config = """[mcp]\nenabled = false\nauto_start = false"""
-    with open(temp_project_config, "w") as temp_file:
+    with open(temp_project_config, "w", encoding="utf-8") as temp_file:
         temp_file.write(project_config)
         temp_file.write("\n" + test_mcp_server_1_disabled)
         temp_file.write("\n" + test_mcp_server_3)
@@ -1233,7 +1233,9 @@ command = "server-command"
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -1253,7 +1255,9 @@ mcp = "not-a-table"
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -2155,7 +2159,9 @@ myproject = "A cool project."
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -2179,7 +2185,9 @@ response_preference = "Keep it short."
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -2205,7 +2213,9 @@ response_preference = "Old preference."
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -2243,7 +2253,9 @@ some_future_user_key = 42
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -2265,7 +2277,9 @@ response_preference = "Fallback preference."
 
 [env]
 """
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+    with tempfile.NamedTemporaryFile(
+        encoding="utf-8", mode="w", suffix=".toml", delete=False
+    ) as f:
         f.write(config_toml)
     try:
         config = load_user_config(f.name)
@@ -4206,7 +4220,7 @@ def test_chat_config_load_or_create_server_explicit_log_workspace(
 def test_user_config_plugins_parsed(tmp_path):
     """[plugins] in the user config is parsed (not an 'unknown key')."""
     temp_user_config = str(tmp_path / "config.toml")
-    with open(temp_user_config, "w") as f:
+    with open(temp_user_config, "w", encoding="utf-8") as f:
         f.write(default_user_config)
         f.write('\n[plugins]\npaths = ["~/plugins"]\nenabled = ["gptme-tts"]\n')
     user = load_user_config(temp_user_config)
@@ -4222,13 +4236,13 @@ def test_get_plugin_config_layers_user_and_project(tmp_path):
     project_plugins.mkdir()
 
     temp_user_config = str(tmp_path / "config.toml")
-    with open(temp_user_config, "w") as f:
+    with open(temp_user_config, "w", encoding="utf-8") as f:
         f.write(default_user_config)
         f.write(
             f'\n[plugins]\npaths = ["{user_plugins.as_posix()}"]\nenabled = ["user-plugin"]\n'
         )
 
-    with open(tmp_path / "gptme.toml", "w") as f:
+    with open(tmp_path / "gptme.toml", "w", encoding="utf-8") as f:
         f.write(
             f'[plugins]\npaths = ["{project_plugins.as_posix()}"]\nenabled = ["project-plugin"]\n'
         )
@@ -4247,7 +4261,7 @@ def test_get_plugin_config_layers_user_and_project(tmp_path):
 def test_get_plugin_config_omitted_enabled_is_none(tmp_path):
     """No enabled allowlist anywhere => None (all plugins enabled)."""
     temp_user_config = str(tmp_path / "config.toml")
-    with open(temp_user_config, "w") as f:
+    with open(temp_user_config, "w", encoding="utf-8") as f:
         f.write(default_user_config)
 
     config = Config.from_workspace(tmp_path)

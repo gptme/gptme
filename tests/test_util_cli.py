@@ -1549,7 +1549,7 @@ def test_context_git_in_repo(tmp_path):
             capture_output=True,
             env=git_env,
         )
-        Path("readme.txt").write_text("hello")
+        Path("readme.txt").write_text("hello", encoding="utf-8")
         subprocess.run(
             ["git", "add", "."], check=True, capture_output=True, env=git_env
         )

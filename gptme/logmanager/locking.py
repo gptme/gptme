@@ -25,7 +25,7 @@ def conversation_lifecycle_lock(
     lockdir = logdir.parent / ".conversation-locks"
     lockdir.mkdir(exist_ok=True)
     key = hashlib.sha256(logdir.name.encode()).hexdigest()
-    with (lockdir / key).open("a+") as fd:
+    with (lockdir / key).open("a+", encoding="utf-8") as fd:
         # Windows byte-range locks may cover bytes beyond EOF. Do not initialise
         # byte zero before locking: a concurrent first opener may already own it.
         while True:
@@ -61,7 +61,7 @@ def unowned_conversation(logdir: Path) -> Iterator[None]:
     if not lockfile.exists():
         yield
         return
-    with lockfile.open("r+") as fd:
+    with lockfile.open("r+", encoding="utf-8") as fd:
         fd.seek(0)
         LogManager._platform_lock(fd)
         try:

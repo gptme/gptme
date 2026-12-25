@@ -1887,7 +1887,7 @@ class LogManager:
     def _read_lock_pid(self) -> int | None:
         """Read PID from lock file, or None if unreadable."""
         try:
-            with open(self._lockfile) as f:
+            with open(self._lockfile, encoding="utf-8") as f:
                 lock_pid_str = f.read().strip()
                 if lock_pid_str.isdigit():
                     return int(lock_pid_str)
@@ -2347,6 +2347,7 @@ class LogManager:
             return None
         trace_path = self.logdir / self._TRACE_FILENAME
         with NamedTemporaryFile(
+            encoding="utf-8",
             mode="w",
             dir=self.logdir,
             prefix=f".{self._TRACE_FILENAME}.",
@@ -2375,7 +2376,7 @@ class LogManager:
         if not trace_path.exists():
             return None
         try:
-            data = json.loads(trace_path.read_text())
+            data = json.loads(trace_path.read_text(encoding="utf-8"))
             return ModelSelectionTrace.from_dict(data)
         except (json.JSONDecodeError, ValueError):
             logger.warning(

@@ -142,7 +142,7 @@ def test_unwritable_log_is_drained_and_discarded(
 ) -> None:
     # The log directory path is a file, so the log cannot be opened.
     state_dir.parent.mkdir(parents=True)
-    state_dir.write_text("not a directory")
+    state_dir.write_text("not a directory", encoding="utf-8")
     errlog = _StdioServerErrlog("blocked")
     # Far more than a pipe buffer: the pump must keep draining, or the
     # writer (the server) would block.

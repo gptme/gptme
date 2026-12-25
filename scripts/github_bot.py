@@ -115,7 +115,7 @@ def run_command(
 
 def parse_event_from_file(event_path: str) -> GitHubEvent:
     """Parse GitHub event from webhook JSON file."""
-    with open(event_path) as f:
+    with open(event_path, encoding="utf-8") as f:
         event = json.load(f)
 
     issue = event.get("issue", {})
@@ -133,7 +133,7 @@ def parse_event_from_file(event_path: str) -> GitHubEvent:
 
 def parse_label_event_from_file(event_path: str) -> GitHubEvent:
     """Parse GitHub label event from webhook JSON file (for resolve mode)."""
-    with open(event_path) as f:
+    with open(event_path, encoding="utf-8") as f:
         event = json.load(f)
 
     issue = event.get("issue", {})
@@ -394,7 +394,7 @@ def get_context(
     # Write context files
     for name, content in context.items():
         path = Path(ctx_dir) / f"gh-{name}.md"
-        path.write_text(content)
+        path.write_text(content, encoding="utf-8")
 
     return {"dir": ctx_dir, **context}
 
@@ -500,7 +500,9 @@ def post_response(
         return
 
     if dry_run:
-        print(f"[DRY RUN] Would post response:\n{response_file.read_text()}")
+        print(
+            f"[DRY RUN] Would post response:\n{response_file.read_text(encoding='utf-8')}"
+        )
         return
 
     run_command(
@@ -563,7 +565,7 @@ def commit_and_push(
 
     message_file = Path(workspace) / "message.txt"
     if message_file.exists():
-        commit_msg = message_file.read_text().strip()
+        commit_msg = message_file.read_text(encoding="utf-8").strip()
     else:
         commit_msg = f"feat: changes from gptme bot\n\n`gptme '{command}'`"
 

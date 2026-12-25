@@ -207,7 +207,7 @@ WantedBy=default.target
         service_path = self._service_path(name)
         timer_path = self._timer_path(name)
         previous = {
-            path: path.read_text() if path.exists() else None
+            path: path.read_text(encoding="utf-8") if path.exists() else None
             for path in (service_path, timer_path)
         }
         # Only a clear answer counts: if systemd can't say, leave the timer alone.
@@ -217,7 +217,7 @@ WantedBy=default.target
         )
 
         # Write service file
-        service_path.write_text(service_content)
+        service_path.write_text(service_content, encoding="utf-8")
         logger.info(f"Created service file: {service_path}")
 
         # Timer file (if schedule provided)
@@ -233,7 +233,7 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """
-            timer_path.write_text(timer_content)
+            timer_path.write_text(timer_content, encoding="utf-8")
             logger.info(f"Created timer file: {timer_path}")
 
         # Reload systemd, then enable and start the timer if there is a schedule.
@@ -268,7 +268,7 @@ WantedBy=timers.target
             if content is None:
                 path.unlink(missing_ok=True)
             else:
-                path.write_text(content)
+                path.write_text(content, encoding="utf-8")
         self._run_systemctl("daemon-reload")
 
     def uninstall(self, name: str) -> bool:

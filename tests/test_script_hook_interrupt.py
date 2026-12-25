@@ -28,7 +28,7 @@ def _wait_until_dead(pid: int, timeout: float = 5.0) -> bool:
             return True
         if sys.platform == "linux":
             try:
-                with open(f"/proc/{pid}/stat") as stat:
+                with open(f"/proc/{pid}/stat", encoding="utf-8") as stat:
                     if stat.read().rsplit(")", 1)[1].split()[0] == "Z":
                         return True
             except (FileNotFoundError, ProcessLookupError):

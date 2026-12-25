@@ -208,7 +208,7 @@ def test_chat_config_save_roundtrip(tmp_path: Path):
 
     # Verify file is valid TOML
     config_path = tmp_path / "config.toml"
-    with open(config_path) as f:
+    with open(config_path, encoding="utf-8") as f:
         data = tomlkit.load(f).unwrap()
     assert data["chat"]["model"] == "test/model"
     assert data["chat"]["stream"] is False

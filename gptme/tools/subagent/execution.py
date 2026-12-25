@@ -474,7 +474,7 @@ def _load_agent_memory(profile_name: str | None) -> tuple[str | None, Path | Non
 
     if memory_file.exists():
         try:
-            content = memory_file.read_text().strip()
+            content = memory_file.read_text(encoding="utf-8").strip()
             if content:
                 return content, memory_dir
         except Exception as e:
@@ -1385,8 +1385,8 @@ def _run_subagent_subprocess(
             pass_fds = (lock_fd.fileno(),)
 
         with (
-            open(tmpfile_path) as stdin_file,
-            open(stderr_path, "w") as stderr_file,
+            open(tmpfile_path, encoding="utf-8") as stdin_file,
+            open(stderr_path, "w", encoding="utf-8") as stderr_file,
         ):
             process = subprocess.Popen(
                 cmd,
@@ -1564,7 +1564,7 @@ def _drain_progress_file(
     if not progress_file.exists():
         return file_pos
     try:
-        with open(progress_file) as f:
+        with open(progress_file, encoding="utf-8") as f:
             f.seek(file_pos)
             while True:
                 raw_line = f.readline()
@@ -1709,7 +1709,12 @@ def _group_started_after(pgid: int, after_ticks: int | None) -> bool:
         if not entry.isdigit():
             continue
         try:
-            rest = Path(f"/proc/{entry}/stat").read_text().rsplit(")", 1)[1].split()
+            rest = (
+                Path(f"/proc/{entry}/stat")
+                .read_text(encoding="utf-8", errors="replace")
+                .rsplit(")", 1)[1]
+                .split()
+            )
             member_pgrp = int(rest[2])  # field 5
             member_start = int(rest[19])  # field 22
         except (OSError, IndexError, ValueError):
@@ -1733,7 +1738,7 @@ def _kill_recorded_shell_groups(
     if sys.platform == "win32":
         return
     try:
-        lines = pgid_file.read_text().splitlines()
+        lines = pgid_file.read_text(encoding="utf-8").splitlines()
     except OSError:
         return
     own_pgid = os.getpgid(0)

@@ -527,11 +527,11 @@ def _write_cancel_op(logdir: Path, agent_id: str) -> None:
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     lock_file.touch(exist_ok=True)
 
-    with lock_file.open("r+") as lock_fd:
+    with lock_file.open("r+", encoding="utf-8") as lock_fd:
         if fcntl is not None:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
         try:
-            with control_file.open("a") as f:
+            with control_file.open("a", encoding="utf-8") as f:
                 f.write(record + "\n")
         finally:
             if fcntl is not None:

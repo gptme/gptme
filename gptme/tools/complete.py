@@ -386,7 +386,9 @@ def _run_verify_cmd(
         fd, snapshot_path = tempfile.mkstemp(prefix="gptme-verify-", suffix=".sh")
         try:
             os.fchmod(fd, 0o700)
-            with os.fdopen(fd, "w") as snapshot:
+            with os.fdopen(
+                fd, "w", encoding="utf-8", errors="surrogateescape"
+            ) as snapshot:
                 snapshot.write(script_content)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -746,7 +748,12 @@ def _complete_hook(
                     # Snapshot the script before confirmation so the content that
                     # the user approves is exactly what gets validated and run.
                     try:
-                        script_content = Path(verify_cmd).read_text()
+                        # surrogateescape keeps bytes of a script saved in
+                        # another codec; text-mode reading keeps the \r\n -> \n
+                        # translation, so the snapshot stays runnable.
+                        script_content = Path(verify_cmd).read_text(
+                            encoding="utf-8", errors="surrogateescape"
+                        )
                     except OSError:
                         logger.warning(
                             "Completion verification script could not be read; "

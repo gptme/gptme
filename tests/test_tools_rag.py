@@ -83,7 +83,7 @@ def test_rag_context_hook_disabled():
 def _write_conversation(conv_dir: Path, messages: list[dict]) -> None:
     """Write a fake conversation.jsonl for testing."""
     conv_dir.mkdir(parents=True, exist_ok=True)
-    with open(conv_dir / "conversation.jsonl", "w") as f:
+    with open(conv_dir / "conversation.jsonl", "w", encoding="utf-8") as f:
         f.writelines(json.dumps(msg) + "\n" for msg in messages)
 
 

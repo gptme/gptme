@@ -445,7 +445,7 @@ def _write_file(path: Path, content: str, force: bool = False) -> bool:
     if path.exists() and not force:
         click.echo(f"  Skipped existing {path} (use --force to overwrite)")
         return False
-    path.write_text(content)
+    path.write_text(content, encoding="utf-8")
     click.echo(f"  Created {path}")
     return True
 
@@ -459,7 +459,7 @@ def _read_model_from_unit_file(unit_path: Path) -> str | None:
     """
     last: str | None = None
     try:
-        for raw in unit_path.read_text().splitlines():
+        for raw in unit_path.read_text(encoding="utf-8").splitlines():
             line = raw.strip()
             if not line.startswith("Environment"):
                 continue

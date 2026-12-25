@@ -293,7 +293,7 @@ with LogManager.load(Path(sys.argv[1])) as manager:
 
             output_file = Path("test-conv.md")
             assert output_file.exists()
-            content = output_file.read_text()
+            content = output_file.read_text(encoding="utf-8")
             assert "Hello" in content
             assert "Hi!" in content
 
@@ -430,7 +430,7 @@ class TestExportJsonl:
             args.extend(["-o", str(output)])
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert json.loads(output.read_text())["content"] == "Hello"
+        assert json.loads(output.read_text(encoding="utf-8"))["content"] == "Hello"
         assert conversation.read_bytes() == original
 
     @pytest.mark.parametrize(

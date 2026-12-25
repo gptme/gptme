@@ -226,7 +226,7 @@ def test_browser_state_uses_session_workspace(
 
     context = MagicMock()
     context.storage_state.side_effect = lambda *, path: Path(path).write_text(
-        json.dumps(own_state)
+        json.dumps(own_state), encoding="utf-8"
     )
     monkeypatch.setattr(browser_tool, "browser", "playwright")
     monkeypatch.setattr(bp, "_current_context", context)

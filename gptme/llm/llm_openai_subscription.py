@@ -193,7 +193,7 @@ def _load_tokens() -> SubscriptionAuth | None:
         return None
 
     try:
-        data = json.loads(token_path.read_text())
+        data = json.loads(token_path.read_text(encoding="utf-8"))
         return SubscriptionAuth(
             access_token=data["access_token"],
             refresh_token=data.get("refresh_token"),

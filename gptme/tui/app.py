@@ -2798,7 +2798,7 @@ class WorkScreen(ModalScreen):
             return f"No log at {jsonl_path}"
         lines: list[str] = []
         try:
-            raw = jsonl_path.read_text(errors="replace")
+            raw = jsonl_path.read_text(errors="replace", encoding="utf-8")
             # JSONL records end at LF; Unicode separators inside strings are data.
             for line in raw.split("\n"):
                 line = line.strip()
@@ -3686,7 +3686,9 @@ class GptmeApp(App):
         # streaming, terminal titles, stray logs) writes to stdout, which
         # would corrupt the display. The Textual driver renders via
         # sys.__stderr__ and is unaffected.
-        self._stdio_sink = open(self.manager.logdir / "tui.log", "a", buffering=1)
+        self._stdio_sink = open(
+            self.manager.logdir / "tui.log", "a", encoding="utf-8", buffering=1
+        )
         self._real_stdout, self._real_stderr = sys.stdout, sys.stderr
         sys.stdout = self._stdio_sink
         sys.stderr = self._stdio_sink

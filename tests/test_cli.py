@@ -1600,7 +1600,7 @@ def test_fileblock(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
     # read the file
-    with open("hello.py") as f:
+    with open("hello.py", encoding="utf-8") as f:
         content = f.read()
     assert content == "print('hello')\n"
 
@@ -1613,7 +1613,7 @@ def test_fileblock(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
     # read the file
-    with open("hello.py") as f:
+    with open("hello.py", encoding="utf-8") as f:
         content = f.read()
     assert content == "print('hello')\nprint('world')\n"
 
@@ -1635,7 +1635,7 @@ def test_fileblock(args: list[str], runner: CliRunner):
     assert result.exit_code == 0
 
     # read the file
-    with open("hello/hello.py") as f:
+    with open("hello/hello.py", encoding="utf-8") as f:
         content = f.read()
     assert content == 'print("hello world")\n'
 
@@ -1657,7 +1657,7 @@ def test_shell_file(args: list[str], runner: CliRunner):
     # make sure we don't accidentally expand the filename and include it in the shell command
     # create new file with contents
     tmp_path = tempfile.mktemp()
-    with open(tmp_path, "w") as f:
+    with open(tmp_path, "w", encoding="utf-8") as f:
         f.write("yes")
     args.append(f"/shell cat {tmp_path}")
     result = runner.invoke(cli.main, args)

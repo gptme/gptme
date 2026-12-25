@@ -53,7 +53,7 @@ def capture_stdio_transport() -> tuple[IO[bytes], IO[bytes]]:
     real_stdout_fd = os.dup(1)
 
     os.dup2(2, 1)
-    sys.stdout = open(1, "w", buffering=1, closefd=False)
+    sys.stdout = open(1, "w", encoding="utf-8", buffering=1, closefd=False)
 
     real_stdin = os.fdopen(real_stdin_fd, "rb", buffering=0)
     real_stdout = os.fdopen(real_stdout_fd, "wb", buffering=0)

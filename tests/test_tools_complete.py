@@ -546,6 +546,77 @@ class TestCompleteHookVerification:
         assert run.call_args.args[0] == str(script)
         assert run.call_args.kwargs["script_content"] == "#!/bin/sh\nexit 0\n"
 
+    def test_non_utf8_workspace_script_is_still_verified(self, monkeypatch, tmp_path):
+        """A verifier saved in an ANSI codepage is decoded by fallback and still runs."""
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+        script = tmp_path / ".gptme" / "verify-completion.sh"
+        script.parent.mkdir(parents=True)
+        script.write_bytes("#!/bin/sh\n# caf\xe9\nexit 0\n".encode("cp1252"))
+        script.chmod(0o755)
+        (tmp_path / "pytest.ini").write_text("[pytest]\n")
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            _assistant("Done.\n```complete\n```"),
+            _system(_TASK_COMPLETE_MSG),
+        ]
+
+        with (
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ),
+            patch("gptme.tools.complete._run_verify_cmd") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess(
+                str(script), 0, stdout="", stderr=""
+            )
+            with pytest.raises(SessionCompleteException):
+                list(complete_hook(messages, workspace=tmp_path))
+
+        run.assert_called_once()
+        # the snapshot written back is byte-identical to the file the user approved
+        assert (
+            run.call_args.kwargs["script_content"].encode("utf-8", "surrogateescape")
+            == script.read_bytes()
+        )
+
+    def test_crlf_workspace_script_snapshot_has_lf_newlines(
+        self, monkeypatch, tmp_path
+    ):
+        """A verifier saved with CRLF still starts: its shebang must not end in \\r."""
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
+        script = tmp_path / ".gptme" / "verify-completion.sh"
+        script.parent.mkdir(parents=True)
+        script.write_bytes(b"#!/bin/sh\r\nexit 0\r\n")
+        script.chmod(0o755)
+        (tmp_path / "pytest.ini").write_text("[pytest]\n")
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            _assistant("Done.\n```complete\n```"),
+            _system(_TASK_COMPLETE_MSG),
+        ]
+
+        with (
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ),
+            patch("gptme.tools.complete._run_verify_cmd") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess(
+                str(script), 0, stdout="", stderr=""
+            )
+            with pytest.raises(SessionCompleteException):
+                list(complete_hook(messages, workspace=tmp_path))
+
+        assert run.call_args.kwargs["script_content"] == "#!/bin/sh\nexit 0\n"
+
     def test_discovered_command_uses_shell_sandbox_policy(self, monkeypatch, tmp_path):
         """Inferred argv is wrapped by the same sandbox policy as shell."""
         monkeypatch.setenv("GPTME_SANDBOX", "bwrap")

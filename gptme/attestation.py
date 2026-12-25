@@ -246,7 +246,9 @@ def write_attestation(
     )
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(attestation, indent=2, sort_keys=True) + "\n")
+        out_path.write_text(
+            json.dumps(attestation, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
     except OSError as exc:
         raise AttestationError(
             f"Failed to write attestation to {out_path}: {exc}"
@@ -256,7 +258,7 @@ def write_attestation(
 
 def load_attestation(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise AttestationError(f"Invalid attestation JSON: {path}") from exc
 

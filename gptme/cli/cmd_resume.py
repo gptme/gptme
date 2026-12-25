@@ -126,7 +126,7 @@ def _user_message(session_dir: Path) -> str | None:
     if not conv.exists():
         return None
 
-    for line in conv.read_text(errors="replace").split("\n"):
+    for line in conv.read_text(errors="replace", encoding="utf-8").split("\n"):
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
@@ -145,7 +145,7 @@ def _last_reasoning(session_dir: Path) -> str | None:
         return None
 
     last = None
-    for line in conv.read_text(errors="replace").split("\n"):
+    for line in conv.read_text(errors="replace", encoding="utf-8").split("\n"):
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
