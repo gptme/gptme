@@ -1067,6 +1067,9 @@ def load_mcp_server(
             )
         except ValueError as exc:
             return f"Server '{name}' was not loaded: {exc}."
+        given = config_override or {}
+        if not any((server_info.command, server_info.url, given.get("url"))):
+            return f"Server '{name}' was not loaded: {server_info.why_not_runnable()}."
 
         headers = server_info.headers
         if server_info.url:
