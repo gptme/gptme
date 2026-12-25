@@ -378,7 +378,9 @@ export const WelcomeView = () => {
   // Classify the last connection failure into actionable buckets for targeted guidance.
   const errorBucket = (() => {
     if (!lastConnectionResult || lastConnectionResult.ok) return 'unknown';
-    const { reason, url } = lastConnectionResult;
+    const { reason, url, blocker } = lastConnectionResult;
+    if (blocker === 'insecure_content') return 'insecure';
+    if (blocker === 'cross_origin') return 'cors';
     if (reason === 'cors') return isLikelyChromeCorsPna(url) ? 'pna' : 'cors';
     return reason; // 'network' | 'timeout' | 'http_error' | 'parse_error'
   })();
@@ -462,13 +464,16 @@ export const WelcomeView = () => {
         return 'The built-in server failed to start. Click "Restart server" to try again.';
       }
     }
+    if (errorBucket === 'insecure') {
+      return lastConnectionResult && !lastConnectionResult.ok ? lastConnectionResult.message : '';
+    }
     if (errorBucket === 'network') {
       return isDefaultLocalServer
         ? 'The gptme server is not running. Start one with the command below.'
         : 'Connection refused — check that the server is running and the URL is correct.';
     }
     if (errorBucket === 'pna') {
-      return `Chrome blocked this connection (Local Network Access). Click Allow if a permission prompt appeared, then retry. If no prompt appeared, try opening ${activeServerBaseUrl} directly in your browser first.`;
+      return `Chrome blocked this connection (Local Network Access). Click Allow if a permission prompt appeared, then retry. If no prompt appeared, try opening ${activeServerBaseUrl} directly in your browser first. If gptme-server is not running, start it first.`;
     }
     if (errorBucket === 'cors') {
       return `The server rejected cross-origin requests from ${window.location.origin}. Restart it with --cors-origin to allow this page.`;
@@ -577,6 +582,7 @@ export const WelcomeView = () => {
                     </code>
                   )}
                   {errorBucket !== 'pna' &&
+                    errorBucket !== 'insecure' &&
                     !isDefaultLocalServer &&
                     isHostedOrigin &&
                     isActiveServerLoopback && (
@@ -598,6 +604,7 @@ export const WelcomeView = () => {
                     isDefaultLocalServer &&
                     !isFirstVisit &&
                     errorBucket !== 'cors' &&
+                    errorBucket !== 'insecure' &&
                     !showHostedLoopbackCorsHint && (
                       <div className="space-y-2">
                         <p className="text-xs text-muted-foreground">
@@ -655,17 +662,20 @@ export const WelcomeView = () => {
                       <RotateCcw className="mr-2 h-4 w-4" />
                       {isRetryingConnection ? 'Retrying...' : 'Retry connection'}
                     </Button>
-                    {!isTauri && isDefaultLocalServer && !isFirstVisit && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void handleCopyServerCommand()}
-                      >
-                        <Copy className="mr-2 h-4 w-4" />
-                        Copy start command
-                      </Button>
-                    )}
+                    {!isTauri &&
+                      isDefaultLocalServer &&
+                      !isFirstVisit &&
+                      errorBucket !== 'insecure' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void handleCopyServerCommand()}
+                        >
+                          <Copy className="mr-2 h-4 w-4" />
+                          Copy start command
+                        </Button>
+                      )}
                     {!showGuidedSetup && (
                       <Button
                         type="button"

@@ -1183,9 +1183,10 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // Classify failure reason to give actionable guidance (mirrors WelcomeView logic).
   const disconnectedDesc = (() => {
     if (!lastConnectionResult || lastConnectionResult.ok) return null;
-    const { reason, url } = lastConnectionResult;
+    const { reason, url, blocker, message } = lastConnectionResult;
+    if (blocker === 'insecure_content') return message;
     if (reason === 'cors') {
-      return isLikelyChromeCorsPna(url)
+      return blocker !== 'cross_origin' && isLikelyChromeCorsPna(url)
         ? 'Chrome blocked this connection (Local Network Access). Allow the permission prompt, then retry.'
         : `The server rejected cross-origin requests from this page. Restart it with --cors-origin='${window.location.origin}' to allow this page.`;
     }

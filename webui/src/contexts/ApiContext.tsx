@@ -523,7 +523,10 @@ export function ApiProvider({
           // This toast must carry the two facts the user needs: which URL was
           // refused and which origin the server has to allow.
           toast.error(
-            `Server blocked the connection (CORS) — check server config. Tried ${lastResult.url}. Allow requests from ${window.location.origin}.`
+            // No server setting lifts a mixed-content block, so say what does.
+            lastResult.blocker === 'insecure_content'
+              ? lastResult.message
+              : `Server blocked the connection (CORS) — check server config. Tried ${lastResult.url}. Allow requests from ${window.location.origin}.`
           );
         }
         return;
