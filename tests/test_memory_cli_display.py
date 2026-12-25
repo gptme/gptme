@@ -47,6 +47,16 @@ def test_clean_escapes_a_disguised_path():
     assert _clean("no\u200dtes") == "no\\u200dtes"
 
 
+def test_an_escape_typed_in_a_name_differs_from_the_character():
+    # The six characters backslash-u-2-0-2-e must not print like a real RLO.
+    shown = {
+        _clean(name) for name in ("keep\\u202etxt", "keep\u202etxt", "keep\\\u202etxt")
+    }
+    assert len(shown) == 3
+    # Backslashes that no escape could be mistaken for are left alone.
+    assert _clean("C:\\Users\\bob") == "C:\\Users\\bob"
+
+
 @pytest.mark.parametrize(
     "text",
     [

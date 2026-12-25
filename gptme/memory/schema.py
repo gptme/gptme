@@ -45,7 +45,12 @@ _REORDERING = "\u200b\u2028-\u202e\u2060-\u2069\ufeff"
 # in a name they only make two different names look the same.
 _JOINING = "\u200c-\u200f"
 _UNSAFE_DISPLAY_RE = re.compile(f"[\x00-\x1f\x7f-\x9f{_REORDERING}{_JOINING}]")
-DISGUISED_NAME_RE = re.compile(f"[{_REORDERING}{_JOINING}]")
+# A backslash that an escape could be mistaken for is doubled, so the six
+# characters ``\u202e`` typed into a name differ from a real U+202E. Other
+# backslashes, such as a Windows path, print as they are.
+DISGUISED_NAME_RE = re.compile(
+    f"\\\\+(?=u[0-9a-fA-F]{{4}}|[{_REORDERING}{_JOINING}])|[{_REORDERING}{_JOINING}]"
+)
 DISGUISED_TEXT_RE = re.compile(f"[{_REORDERING}]")
 
 
