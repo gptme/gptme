@@ -670,6 +670,7 @@ def _create_subagent_thread(
     parent_tool_allowlist: list[str] | None = None,
     fork_tool_schema: ForkToolSchema | None = None,
     require_confirmation: bool | None = None,
+    server_read_checks: bool | None = None,
 ) -> None:
     """Shared function for running subagent threads.
 
@@ -800,15 +801,18 @@ def _create_subagent_thread(
         inherit_confirmation_mode,
         register_subagent_fail_closed_confirm,
         session_requires_confirmation,
+        session_uses_server_read_checks,
     )
 
     # Prefer the mode captured by the spawning session at spawn time; a child
     # thread does not inherit the parent's ContextVars (#6729).
     if require_confirmation is None:
         require_confirmation = session_requires_confirmation()
-    inherit_confirmation_mode(require_confirmation)
+    if server_read_checks is None:
+        server_read_checks = session_uses_server_read_checks()
+    inherit_confirmation_mode(require_confirmation, server=server_read_checks)
     if require_confirmation:
-        register_subagent_fail_closed_confirm()
+        register_subagent_fail_closed_confirm(server_read_checks=server_read_checks)
 
     # Get tools, filtered by profile if applicable
     if tool_allowlist is not None:
@@ -1208,6 +1212,7 @@ def _run_subagent_subprocess(
     tools_arg: str | None = None,
     parent_allow_hosts: list[str] | None = None,
     require_confirmation: bool | None = None,
+    server_read_checks: bool | None = None,
 ) -> subprocess.Popen:
     """Run a subagent in a subprocess for output isolation.
 
@@ -1262,6 +1267,10 @@ def _run_subagent_subprocess(
     # run in a launcher thread after waiting for a concurrency slot (#6729).
     if require_confirmation is None:
         require_confirmation = session_requires_confirmation()
+    if server_read_checks is None:
+        from ...hooks.confirm import session_uses_server_read_checks  # fmt: skip
+
+        server_read_checks = session_uses_server_read_checks()
     cmd = [
         sys.executable,
         "-m",
@@ -1406,7 +1415,7 @@ def _run_subagent_subprocess(
     env = os.environ.copy()
     env["GPTME_SUBAGENT_AGENT_ID"] = logdir.name.removeprefix("subagent-")
     if require_confirmation:
-        env[SUBAGENT_REQUIRE_CONFIRMATION_ENV] = "1"
+        env[SUBAGENT_REQUIRE_CONFIRMATION_ENV] = "server" if server_read_checks else "1"
     else:
         # Never inherit a stale marker from this process's own environment.
         env.pop(SUBAGENT_REQUIRE_CONFIRMATION_ENV, None)
@@ -2134,9 +2143,13 @@ def _run_planner(
     parent_allow_hosts = _get_allow_hosts()
     # Captured here, in the spawning session's context: executors are started
     # by plain launcher threads that do not inherit ContextVars.
-    from ...hooks.confirm import session_requires_confirmation  # fmt: skip
+    from ...hooks.confirm import (  # fmt: skip
+        session_requires_confirmation,
+        session_uses_server_read_checks,
+    )
 
     require_confirmation = session_requires_confirmation()
+    server_read_checks = session_uses_server_read_checks()
     from gptme.cli.main import get_logdir
 
     from .types import (
@@ -2304,6 +2317,7 @@ def _run_planner(
                     try:
                         process = _run_subagent_subprocess(
                             require_confirmation=require_confirmation,
+                            server_read_checks=server_read_checks,
                             tools_arg=_tools_arg,
                             parent_tool_allowlist=parent_tool_allowlist,
                             parent_allow_hosts=parent_allow_hosts,
@@ -2399,6 +2413,7 @@ def _run_planner(
                             return
                     _create_subagent_thread(
                         require_confirmation=require_confirmation,
+                        server_read_checks=server_read_checks,
                         parent_tool_allowlist=parent_tool_allowlist,
                         prompt=prompt,
                         logdir=log_dir,

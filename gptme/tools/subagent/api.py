@@ -1060,9 +1060,13 @@ def _spawn_subagent(
     parent_tool_allowlist = get_session_allowlist()
     # Captured in the spawning session's context: the launcher/child thread is a
     # plain thread that does not inherit ContextVars (#6729).
-    from ...hooks.confirm import session_requires_confirmation  # fmt: skip
+    from ...hooks.confirm import (  # fmt: skip
+        session_requires_confirmation,
+        session_uses_server_read_checks,
+    )
 
     require_confirmation = session_requires_confirmation()
+    server_read_checks = session_uses_server_read_checks()
     if use_acp and parent_tool_allowlist is not None:
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
@@ -1331,6 +1335,7 @@ def _spawn_subagent(
                 try:
                     process = _exec._run_subagent_subprocess(
                         require_confirmation=require_confirmation,
+                        server_read_checks=server_read_checks,
                         tools_arg=tools_arg,
                         parent_tool_allowlist=parent_tool_allowlist,
                         parent_allow_hosts=parent_allow_hosts,
@@ -1494,6 +1499,7 @@ def _spawn_subagent(
                 try:
                     _exec._create_subagent_thread(
                         require_confirmation=require_confirmation,
+                        server_read_checks=server_read_checks,
                         parent_tool_allowlist=parent_tool_allowlist,
                         prompt=prompt,
                         logdir=logdir,
@@ -2309,9 +2315,13 @@ def subagent_continue(
         sa.parent_tool_allowlist, get_session_allowlist()
     )
     # Captured in the continuing session's context before the thread starts.
-    from ...hooks.confirm import session_requires_confirmation  # fmt: skip
+    from ...hooks.confirm import (  # fmt: skip
+        session_requires_confirmation,
+        session_uses_server_read_checks,
+    )
 
     require_confirmation = session_requires_confirmation()
+    server_read_checks = session_uses_server_read_checks()
     if sa.use_acp and parent_tool_allowlist is not None:
         raise ValueError(
             "ACP cannot enforce the parent tool allowlist; use thread or subprocess mode."
@@ -2369,6 +2379,7 @@ def subagent_continue(
                 if sa.execution_mode == "thread":
                     _exec._create_subagent_thread(
                         require_confirmation=require_confirmation,
+                        server_read_checks=server_read_checks,
                         parent_tool_allowlist=parent_tool_allowlist,
                         prompt=message,
                         logdir=sa.logdir,
@@ -2392,6 +2403,7 @@ def subagent_continue(
                 elif sa.execution_mode == "subprocess":
                     process = _exec._run_subagent_subprocess(
                         require_confirmation=require_confirmation,
+                        server_read_checks=server_read_checks,
                         tools_arg=tools_arg,
                         parent_tool_allowlist=parent_tool_allowlist,
                         parent_allow_hosts=parent_allow_hosts,

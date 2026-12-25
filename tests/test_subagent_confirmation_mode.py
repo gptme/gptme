@@ -568,7 +568,7 @@ def test_server_confirming_session_propagates_to_subprocess(
     assert session_requires_confirmation()
     _launch(tmp_path, "subagent-server")
     assert "--no-confirm" not in captured_subprocess["cmd"]
-    assert captured_subprocess["env"][SUBAGENT_REQUIRE_CONFIRMATION_ENV] == "1"
+    assert captured_subprocess["env"][SUBAGENT_REQUIRE_CONFIRMATION_ENV] == "server"
 
 
 def _probe_session_start(monkeypatch, results: dict, call: ToolUse, ws: Path) -> None:
@@ -791,3 +791,73 @@ def test_python_refusal_lets_the_subagent_go_on(monkeypatch):
     ):
         assert [m.content for m in msgs] == [refusal.message]
         assert "requires confirmation" in msgs[0].content
+
+
+def test_confirmation_waived_resets_after_context(_clean_approvals):
+    """confirmation_waived() does not leak past the tool call it wraps."""
+    confirm_mod = importlib.import_module("gptme.hooks.confirm")
+    set_session_requires_confirmation(True)
+    assert session_requires_confirmation() is True
+
+    with confirm_mod.confirmation_waived(True):
+        assert session_requires_confirmation() is False
+    assert session_requires_confirmation() is True
+
+    with pytest.raises(RuntimeError), confirm_mod.confirmation_waived(True):
+        assert session_requires_confirmation() is False
+        raise RuntimeError("boom")
+    assert session_requires_confirmation() is True
+
+
+def test_server_subagent_denies_out_of_workspace_read(
+    monkeypatch, tmp_path, _clean_approvals
+):
+    """Confirming server subagents enforce assess_tool_risk() on read (#6729)."""
+    from gptme.hooks import HookType, clear_hooks, trigger_hook
+    from gptme.hooks.types import ToolExecutePreData
+    from gptme.tools import init_tools
+
+    init_tools(["read"])
+
+    confirm_mod = importlib.import_module("gptme.hooks.confirm")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    inside = workspace / "ok.txt"
+    inside.write_text("inside")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("outside")
+
+    clear_hooks()
+    confirm_mod.record_chat_confirmation_mode(
+        interactive=False, no_confirm=False, server=True
+    )
+    assert confirm_mod.session_requires_confirmation() is True
+    assert confirm_mod.session_uses_server_read_checks() is True
+
+    confirm_mod.register_subagent_fail_closed_confirm(server_read_checks=True)
+
+    # Read inside workspace is allowed.
+    inside_data = ToolExecutePreData(
+        tool_use=ToolUse("read", [str(inside)], ""),
+        workspace=workspace,
+    )
+    list(trigger_hook(HookType.TOOL_EXECUTE_PRE, inside_data))
+    assert not inside_data.denied
+
+    # Read outside workspace is denied.
+    outside_data = ToolExecutePreData(
+        tool_use=ToolUse("read", [str(outside)], ""),
+        workspace=workspace,
+    )
+    list(trigger_hook(HookType.TOOL_EXECUTE_PRE, outside_data))
+    assert outside_data.denied
+    assert any("requires confirmation" in r for r in outside_data.denials)
+
+    # Subprocess propagation carries "server" in GPTME_SUBAGENT_REQUIRE_CONFIRMATION.
+    monkeypatch.setenv("GPTME_SUBAGENT_AGENT_ID", "child-1")
+    monkeypatch.setenv(confirm_mod.SUBAGENT_REQUIRE_CONFIRMATION_ENV, "server")
+    confirm_mod.record_chat_confirmation_mode(
+        interactive=False, no_confirm=True, server=False
+    )
+    assert confirm_mod.session_requires_confirmation() is True
+    assert confirm_mod.session_uses_server_read_checks() is True

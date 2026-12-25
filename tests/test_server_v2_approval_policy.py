@@ -814,7 +814,7 @@ def test_config_file_write_cannot_self_grant_next_turn(
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize(
     ("grant", "subagents_ask"),
-    [("policy", False), (True, True), (3, True)],
+    [("policy", False), ("policy+turn", False), (True, True), (3, True)],
 )
 def test_only_an_unlimited_grant_reaches_subagents(
     init_, setup_conversation, mock_generation, monkeypatch, grant, subagents_ask
@@ -827,7 +827,7 @@ def test_only_an_unlimited_grant_reaches_subagents(
     # A confirming server records this at startup.
     monkeypatch.setattr(confirm, "_session_requires_confirmation", True)
     port, conversation_id, session_id = setup_conversation
-    if grant == "policy":
+    if grant in ("policy", "policy+turn"):
         resp = requests.put(
             f"http://localhost:{port}/api/v2/conversations/{conversation_id}/approval-policy",
             json={"policy": "session"},
@@ -853,6 +853,8 @@ def test_only_an_unlimited_grant_reaches_subagents(
     ):
         if grant == "policy":
             _post_user_and_step(port, conversation_id, session_id, "go")
+        elif grant == "policy+turn":
+            _step_with_count(port, conversation_id, session_id, True)
         else:
             _step_with_count(port, conversation_id, session_id, grant)
         assert _wait_until(lambda: bool(seen)), "the tool did not run"
