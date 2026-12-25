@@ -46,16 +46,21 @@ def trust_revoke(directory: Path) -> None:
     directory = directory.resolve()
     shown = sanitize_for_prompt(str(path_with_tilde(directory)))
     revoked, saved = revoke_approvals(directory)
+    # A repository's approvals can be split between its root and a subdirectory.
+    parents = [
+        sanitize_for_prompt(str(path_with_tilde(workspace)))
+        for workspace in map(Path, approved_workspaces())
+        if workspace in directory.parents
+    ]
     if not revoked:
         click.echo(f"Nothing is approved for {shown}")
+        for parent in parents:
+            click.echo(f"⚠ Its parent directory {parent} is approved: revoke that one")
         click.echo("See `gptme-util trust list` for the directories with an approval")
         sys.exit(1)
     if not saved:
         click.echo(f"❌ Could not save this; {shown} may still be approved", err=True)
         sys.exit(1)
     click.echo(f"✅ {shown} is no longer approved; gptme will ask again")
-    # A repository's approvals can be split between its root and a subdirectory.
-    for workspace in map(Path, approved_workspaces()):
-        if workspace in directory.parents:
-            parent = sanitize_for_prompt(str(path_with_tilde(workspace)))
-            click.echo(f"⚠ Its parent directory {parent} is still approved")
+    for parent in parents:
+        click.echo(f"⚠ Its parent directory {parent} is still approved")

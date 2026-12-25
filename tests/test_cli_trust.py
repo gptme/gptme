@@ -74,6 +74,16 @@ def test_revoke_without_an_approval_says_so(project):
     assert "Nothing is approved" in result.output
 
 
+def test_revoke_in_an_unapproved_subdirectory_names_the_approved_parent(project):
+    sub = project / "sub"
+    sub.mkdir()
+    assert trust._record("sha256:x", approved=True, workspace=project)
+    result = _run("revoke", str(sub))
+    assert result.exit_code == 1
+    assert f"{project} is approved: revoke that one" in result.output
+    assert trust.approved_workspaces() == [str(project)]
+
+
 def test_revoke_reports_a_failed_save(project, monkeypatch):
     assert trust._record("sha256:x", approved=True, workspace=project)
     monkeypatch.setattr(trust, "_save_db", lambda *args, **kwargs: False)
