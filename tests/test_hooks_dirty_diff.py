@@ -748,6 +748,25 @@ def test_hook_checks_a_clean_tree_once_per_conversation(
     assert "file.txt" in _run([], None, other)[0].content
 
 
+def test_hook_checks_a_repo_without_commits_once(tmp_path, monkeypatch):
+    """With no commit yet, an empty tree still counts as checked, so gptme's own
+    first file is not reported as uncommitted work on the next turn."""
+    from types import SimpleNamespace
+
+    repo = tmp_path / "fresh"
+    repo.mkdir()
+    _git("init", "-q", "-b", "test-branch", cwd=repo)
+    manager = SimpleNamespace(workspace=repo, logdir=tmp_path / "conv", log=[])
+    assert _run([], None, manager) == []
+
+    (repo / "main.py").write_text("print('hi')\n")
+    assert _run([], None, manager) == []
+
+    # A different conversation still sees the new file.
+    other = SimpleNamespace(workspace=repo, logdir=tmp_path / "other", log=[])
+    assert "main.py" in _run([], None, other)[0].content
+
+
 def test_hook_rechecks_after_a_failed_git_run(git_repo, tmp_path, monkeypatch):
     """A timeout looks like a clean tree but proves nothing: the next turn asks
     git again and reports the changes once it answers."""

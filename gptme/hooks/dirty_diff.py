@@ -505,6 +505,25 @@ def _summary_from_capture(
     return summary[:_MAX_SUMMARY_CHARS], truncated or len(summary) > _MAX_SUMMARY_CHARS
 
 
+def _head_is_unborn(workspace: Path) -> bool:
+    """True in a git work tree that has no commit yet (``git init`` only).
+
+    ``git diff HEAD`` fails there, so an empty tree cannot be confirmed clean
+    by the summary read alone.
+    """
+    inside = _git_capture_bounded(
+        workspace, "rev-parse", "--is-inside-work-tree", max_chars=16
+    )
+    if inside is None or inside[0].strip() != "true":
+        return False
+    return (
+        _git_capture_bounded(
+            workspace, "rev-parse", "--verify", "--quiet", "HEAD", max_chars=64
+        )
+        is None
+    )
+
+
 def _get_dirty_summary(workspace: Path) -> tuple[str, bool] | None:
     """List tracked changes including files omitted from the patch preview."""
     return _summary_from_capture(_capture_dirty_summary(workspace))
@@ -557,8 +576,10 @@ def inject_dirty_diff(
         # looks clean but is not, and a dirty result is deduplicated by its
         # message in the log. Caching it here would also hide the changes when
         # a resumed conversation drops the message this hook yields.
+        # An unborn HEAD makes the summary read fail with no tracked files to
+        # report, so for that case only the untracked read can confirm.
         confirmed_clean = (
-            summary_capture is not None
+            (summary_capture is not None or _head_is_unborn(workspace))
             and summary is None
             and untracked_capture is not None
             and not untracked
