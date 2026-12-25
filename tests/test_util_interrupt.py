@@ -306,3 +306,91 @@ def test_nested_tracking_keeps_outer_set_when_sets_are_equal():
         assert step == {proc.pid}
     finally:
         stop_tracking(step)
+
+
+def _run_tool_thread(tool, body) -> tuple[threading.Thread, dict]:
+    """Run ``body`` between tool.start() and tool.end() on its own thread."""
+    import time
+
+    result: dict = {}
+
+    def worker() -> None:
+        tool.start()
+        try:
+            body(result)
+        except KeyboardInterrupt:
+            result["interrupted"] = True
+        finally:
+            tool.end()
+        try:
+            # Code after the tool must never see the interrupt.
+            for _ in range(5):
+                time.sleep(0.005)
+            result["clean"] = True
+        except KeyboardInterrupt:
+            result["clean"] = False
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    return thread, result
+
+
+def test_tool_interrupt_stops_tool_and_its_subprocess():
+    import subprocess
+    import time
+
+    from gptme.util.interrupt import ToolInterrupt
+
+    tool = ToolInterrupt()
+    started = threading.Event()
+
+    def body(result: dict) -> None:
+        proc = subprocess.Popen(["sleep", "30"])
+        result["proc"] = proc
+        started.set()
+        proc.wait()
+
+    thread, result = _run_tool_thread(tool, body)
+    assert started.wait(5)
+    t0 = time.monotonic()
+    tool.interrupt()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert time.monotonic() - t0 < 3
+    assert result["interrupted"]
+    assert result["clean"]
+    assert result["proc"].poll() is not None
+    for t in threading.enumerate():  # the killer finishes its SIGTERM pause
+        if "kill_processes" in t.name:
+            t.join(5)
+
+
+def test_tool_interrupt_outside_the_tool_does_nothing():
+    from gptme.util.interrupt import ToolInterrupt
+
+    tool = ToolInterrupt()
+    tool.interrupt()  # before any tool
+    thread, result = _run_tool_thread(tool, lambda r: None)
+    thread.join(5)
+    tool.interrupt()  # after it ended
+    assert "interrupted" not in result
+    assert result["clean"]
+    tool.end()  # ending twice is fine
+
+
+def test_tool_interrupt_racing_the_end_of_the_tool_never_leaks():
+    """Stop arriving as the tool ends either stops it or does nothing at all."""
+    import time
+
+    from gptme.util.interrupt import ToolInterrupt
+
+    leaked = 0
+    for i in range(100):
+        tool = ToolInterrupt()
+        thread, result = _run_tool_thread(tool, lambda r: None)
+        time.sleep((i % 10) * 0.0005)
+        tool.interrupt()
+        thread.join(5)
+        assert not thread.is_alive()
+        leaked += result["clean"] is False
+    assert leaked == 0

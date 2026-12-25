@@ -38,6 +38,7 @@ from ..tools.mcp_adapter import create_mcp_tools
 from ..util.auto_naming import generate_conversation_id
 from ..util.context import md_codeblock
 from ..util.install import get_extras_install_command
+from ..util.interrupt import ToolInterrupt
 from . import reopen
 from .adapter import (
     acp_content_to_gptme_message,
@@ -83,9 +84,12 @@ class _AcpTurn:
     # Messages yielded so far, republished (never mutated) by the worker after
     # each message, so cancellation between tools preserves their results.
     completed: list[Message] = field(default_factory=list)
+    # Open while the worker runs a tool, so that Stop ends the tool as well.
+    tool: ToolInterrupt = field(default_factory=ToolInterrupt)
 
     def cancel(self) -> None:
         self.cancelled.set()
+        self.tool.interrupt()
         if self.cancel_waiter is not None and not self.cancel_waiter.done():
             self.cancel_waiter.set_result(None)
 
@@ -1705,6 +1709,13 @@ class GptmeAgent:
             )
 
             def on_tool_execution(index: int, tool_use: ToolUse) -> None:
+                turn.tool.end()  # the previous call, if it had no output
+                report_tool_execution(index, tool_use)
+                turn.tool.start()
+                # Stop before start() did not interrupt anything.
+                turn.raise_if_cancelled()
+
+            def report_tool_execution(index: int, tool_use: ToolUse) -> None:
                 """Report a call at execute_msg's per-call execution boundary."""
                 if turn.cancelled.is_set():
                     # Do not start another tool after session/cancel.
@@ -1841,11 +1852,13 @@ class GptmeAgent:
                                 response_msgs.append(msg)
                         turn.completed = list(response_msgs)
                         return _run_steps(response_msgs, step_log, max_steps)
-                except _TurnCancelled:
+                except (_TurnCancelled, KeyboardInterrupt):
                     # Keep every yielded message, including results of tools
                     # that completed before a later tool boundary cancelled.
                     logger.info("ACP prompt turn cancelled: session=%s", session_id)
                     return response_msgs, "cancelled"
+                finally:
+                    turn.tool.end()
 
             def _run_steps(
                 response_msgs: list[Message],
@@ -1892,9 +1905,11 @@ class GptmeAgent:
                             logdir=log.logdir,
                             max_tokens=prompt_max_tokens,
                         ):
+                            turn.tool.end()  # its results arrive once it is done
                             step_msgs.append(step_msg)
                             response_msgs.append(step_msg)
                             turn.completed = list(response_msgs)
+                    turn.tool.end()
                     settle_step_tool_calls()
                     step_log.extend(step_msgs)
                     step_count += 1
@@ -2131,7 +2146,7 @@ class GptmeAgent:
 
         After a cancel the worker gets a short grace period to stop at a
         checkpoint and return its completed steps. A worker still blocked
-        past it (e.g. inside a running tool) is left to stop at its next
+        past it (e.g. in a tool that ignores the interrupt) is left to stop at its next
         checkpoint; the turn is reported cancelled with the steps completed
         so far, and any step the worker completes afterwards is appended to
         ``log`` when it stops, so no executed step goes unrecorded.

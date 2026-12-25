@@ -164,6 +164,47 @@ def kill_processes(pids: set[int]) -> None:
             time.sleep(0.2)
 
 
+class ToolInterrupt:
+    """Lets another thread stop the tool that this thread is running.
+
+    The worker calls start() before a tool and end() after it. interrupt()
+    does nothing outside that window, so it never lands in other code.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._thread_id: int | None = None
+        self._processes: set[int] = set()
+
+    def start(self) -> None:
+        self._processes = start_tracking()
+        with self._lock:
+            self._thread_id = threading.get_ident()
+
+    def end(self) -> None:
+        while True:
+            # The interrupt can still land here, or be pending.
+            try:
+                with self._lock:
+                    if self._thread_id is None:
+                        return
+                    self._thread_id = None
+                    clear_pending(threading.get_ident())
+                break
+            except KeyboardInterrupt:
+                continue
+        stop_tracking(self._processes)
+
+    def interrupt(self) -> None:
+        with self._lock:
+            if self._thread_id is None:
+                return
+            raise_in_thread(self._thread_id, KeyboardInterrupt)
+            processes = set(self._processes)
+        # Unblocks a tool that waits for a process. Takes a moment, so not here.
+        threading.Thread(target=kill_processes, args=(processes,), daemon=True).start()
+
+
 _real_sleep = time.sleep
 
 
