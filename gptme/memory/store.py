@@ -725,7 +725,6 @@ class MemoryStore:
                 )
             others = [e for e in entries if e.path != path]
             twins = [e for e in others if e.name == entry.name]
-            same_name_remains = bool(twins)
             replaced = [e.name for e in others if e.superseded_by == entry.name]
             # A file of the same name takes over only if it lists what this one replaced.
             if replaced and not any(set(replaced) <= set(e.supersedes) for e in twins):
@@ -734,14 +733,17 @@ class MemoryStore:
                     "delete the replaced memory first"
                 )
             replacements: list[tuple[Path, str]] = []
-            if not same_name_remains:
-                for i, other in enumerate(others):
-                    if entry.name in other.supersedes and other.path is not None:
-                        other = parse_entry(other.path, scope=root.scope, strict=True)
-                        kept = [n for n in other.supersedes if n != entry.name]
-                        others[i] = other = replace(other, supersedes=kept)
-                        assert other.path is not None
-                        replacements.append((other.path, other.to_markdown()))
+            for i, other in enumerate(others):
+                if entry.name not in other.supersedes or other.path is None:
+                    continue
+                # The claim stays only if a remaining namesake points back to it.
+                if any(t.superseded_by == other.name for t in twins):
+                    continue
+                other = parse_entry(other.path, scope=root.scope, strict=True)
+                kept = [n for n in other.supersedes if n != entry.name]
+                others[i] = other = replace(other, supersedes=kept)
+                assert other.path is not None
+                replacements.append((other.path, other.to_markdown()))
             policy = IndexPolicy.read(root.path)
             if policy is None:
                 with _locked_legacy_index(root.path / INDEX_FILENAME) as index_path:

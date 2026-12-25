@@ -268,6 +268,27 @@ def test_delete_unlinked_duplicate_keeps_surviving_supersession_links(roots):
     assert store.audit() == []
 
 
+def test_delete_superseded_entry_drops_the_claim_when_its_namesake_is_unrelated(roots):
+    root = roots[0]
+    store = MemoryStore([MemoryRoot("explicit", root)])
+    store.save("note", "old note")
+    store.save("replacement", "new note")
+    store.supersede("note", "replacement")
+    # A living file that only shares the name: it was never replaced.
+    (root / "twin.md").write_text(
+        "---\nname: note\ndescription: unrelated\ntype: project\n---\n",
+        encoding="utf-8",
+    )
+
+    store.delete(store.find_exact(str(root / "note.md")))
+
+    assert not (root / "note.md").exists()
+    replacement = store.get("replacement")
+    assert replacement is not None
+    assert "note" not in replacement.supersedes
+    assert store.audit() == []
+
+
 def test_delete_unlinked_duplicate_allowed_when_namesake_replaced_other(roots):
     root = roots[0]
     store = MemoryStore([MemoryRoot("explicit", root)])
