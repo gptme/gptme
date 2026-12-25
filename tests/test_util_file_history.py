@@ -144,6 +144,24 @@ def test_prune_drops_old_turns_but_keeps_the_newest(tmp_path):
     assert sorted(p.name for p in history.iterdir()) == ["20260102T000000000000"]
 
 
+def test_put_back_leaves_a_file_written_again_since(manager, tmp_path):
+    files = [tmp_path / name for name in ("a.txt", "b.txt")]
+    for f in files:
+        f.write_text("before\n")
+        write(f, "after\n")
+    turn = current_turn(manager)
+    file_history.take_back(manager.logdir, turn)
+    write(files[0], "newer\n")  # still the same turn
+
+    done = file_history.put_back(manager.logdir, turn, force=True)
+    assert done.changed == [files[1].resolve()] and not done.changed_since
+    assert [f.read_text() for f in files] == ["newer\n", "after\n"]
+    found = file_history.changes(manager.logdir, turn)
+    assert found and len(found.changed) == 2 and not found.changed_since
+    history = manager.logdir / file_history.HISTORY_DIR
+    assert [p.name for p in history.iterdir()] == [turn]
+
+
 def test_what_a_take_back_replaced_goes_only_with_its_turn(
     manager, tmp_path, monkeypatch
 ):

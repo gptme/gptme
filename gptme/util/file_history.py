@@ -289,8 +289,10 @@ def kept_bytes(logdir: Path, turn: str, path: Path) -> bytes:
     return (turn_dir / entry["blob"]).read_bytes() if entry["existed"] else b""
 
 
-def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
-    """Restore what ``turn`` changed. Returns what was taken back.
+def take_back(
+    logdir: Path, turn: str, force: bool = False, only: set[str] | None = None
+) -> TurnChanges:
+    """Restore what ``turn`` changed, or the paths in ``only``. Returns what was taken back.
 
     Files changed since by somebody else are skipped unless ``force``; their
     paths are in ``changed_since`` of the result. What the take-back replaces
@@ -305,7 +307,7 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
     done = TurnChanges(turn)
     for key, entry in manifest["files"].items():
         path = Path(key)
-        if entry.get("taken_back"):
+        if entry.get("taken_back") or (only is not None and key not in only):
             continue
         if not entry["kept"]:
             done.not_kept.append(path)
@@ -368,7 +370,11 @@ def put_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
         record = turn_dir.with_name(name)
         if not record.exists():
             continue  # pruned
-        result = take_back(logdir, name, force=force)
+        # A file written again since then isn't linked any more: the newer version stays.
+        linked = {
+            k for k, e in manifest["files"].items() if e.get("taken_back") == name
+        }
+        result = take_back(logdir, name, force=force, only=linked)
         restored = {str(p) for p in result.changed + result.created}
         for key, entry in manifest["files"].items():
             if entry.get("taken_back") == name and key in restored:
@@ -378,7 +384,7 @@ def put_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
         done.changed += result.changed + result.created
         done.changed_since += result.changed_since
         done.failed += result.failed
-        if all(e.get("taken_back") for e in _load(record)["files"].values()):
+        if all(_load(record)["files"][key].get("taken_back") for key in linked):
             for spent in record.parent.glob(f"{name}*"):
                 shutil.rmtree(spent, ignore_errors=True)
     return done
