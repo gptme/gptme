@@ -18,6 +18,8 @@ from .plugin import GptmePlugin, normalize_plugin_name
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from ..config import Config
+
 logger = logging.getLogger(__name__)
 
 _all_plugins: list[GptmePlugin] = []
@@ -31,6 +33,55 @@ def get_all_plugins() -> list[GptmePlugin]:
     Returns an empty list if :func:`discover_all_plugins` has not been called.
     """
     return list(_all_plugins)
+
+
+def get_active_plugins(config: Config | None = None) -> list[GptmePlugin]:
+    """Return plugins active for *config* (defaults to the current context config).
+
+    Folder-based plugins are resolved from ``config.get_plugin_config()`` so
+    revoking a project's trust or switching workspaces in a long-running server
+    never leaks startup-cwd or revoked project plugins into later steps.
+    Entry-point plugins come from :func:`get_all_plugins` and are filtered by
+    the current allowlist.
+    """
+    if config is None:
+        from ..config import get_config
+
+        config = get_config()
+
+    folder_paths, enabled = config.get_plugin_config()
+    enabled_norm = (
+        frozenset(normalize_plugin_name(name) for name in enabled)
+        if enabled is not None
+        else None
+    )
+
+    plugins: list[GptmePlugin] = []
+    if folder_paths:
+        from . import discover_plugins
+
+        plugins.extend(
+            _folder_plugin_to_gptme_plugin(fp)
+            for fp in discover_plugins(folder_paths)
+            if enabled_norm is None or normalize_plugin_name(fp.name) in enabled_norm
+        )
+
+    folder_names = {p.name for p in plugins}
+    for plugin in get_all_plugins():
+        if plugin._folder_path is not None:
+            continue
+        if plugin.name in folder_names:
+            continue
+        # An entry-point plugin may be enabled by its manifest name, entry-point
+        # name or package name (see discover_entrypoint_plugins).
+        if enabled_norm is not None and not (
+            {normalize_plugin_name(plugin.name), *plugin._entrypoint_names}
+            & enabled_norm
+        ):
+            continue
+        plugins.append(plugin)
+
+    return plugins
 
 
 def discover_all_plugins(
@@ -146,6 +197,7 @@ def _folder_plugin_to_gptme_plugin(plugin: Plugin) -> GptmePlugin:
     """Adapt a folder-based Plugin to the unified GptmePlugin interface."""
     return GptmePlugin(
         name=plugin.name,
+        _folder_path=plugin.path,
         tool_modules=list(plugin.tool_modules),
         register_hooks=_make_hook_registrar(plugin.hook_modules)
         if plugin.hook_modules

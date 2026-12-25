@@ -44,6 +44,7 @@ export const WelcomeView = () => {
   const {
     api,
     isConnected$,
+    isAutoConnecting$,
     connectionConfig,
     switchServer,
     connect,
@@ -95,6 +96,11 @@ export const WelcomeView = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRetryingConnection, setIsRetryingConnection] = useState(false);
   const [isRestartingServer, setIsRestartingServer] = useState(false);
+  // Whether the desktop app's bundled server process is alive; null until asked.
+  const [sidecarRunning, setSidecarRunning] = useState<boolean | null>(null);
+  // Bumped when the answer is dropped, so a status request already in flight
+  // cannot write the old process's state back.
+  const sidecarEpoch = useRef(0);
   const [providerConfigured, setProviderConfigured] = useState<boolean | null>(null);
   const navigate = useNavigate();
   const serverEpoch = useRef(0);
@@ -108,9 +114,10 @@ export const WelcomeView = () => {
   }, [connectionConfig.baseUrl]);
   const demoMode = isDemoMode();
   const isTauri = isTauriEnvironment();
-  const { managesLocalServer } = useTauriServerStatus();
+  const { managesLocalServer, serverStatus: tauriServerStatus } = useTauriServerStatus();
   const queryClient = useQueryClient();
   const isConnected = use$(isConnected$);
+  const isAutoConnecting = use$(isAutoConnecting$);
   const connectionStatus = useConnectionStatus();
   const lastConnectionResult = use$(api.lastConnectionResult$);
   const compatibilityWarning = use$(api.compatibilityWarning$);
@@ -126,6 +133,7 @@ export const WelcomeView = () => {
   );
   const isDefaultLocalServer = isDefaultLocalServerUrl(activeServerBaseUrl);
   const hostHandlesConnection = hideLocalConnectionHelp && isDefaultLocalServer;
+
   const installCommand = `pipx install 'gptme[server]'`;
   const serverCommand = `gptme-server --cors-origin='${window.location.origin}'`;
   // Chrome 142+ Local Network Access only gates requests from a non-local page
@@ -139,6 +147,42 @@ export const WelcomeView = () => {
   const isActiveServerLoopback = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(
     activeServerBaseUrl
   );
+
+  // The bundled server can take longer to boot than the connection grace period,
+  // so a failed probe alone does not mean it failed to start. Ask the app while
+  // auto-connect retries (useTauriServerStatus caches its first answer). Poll:
+  // a repeated identical failure does not notify lastConnectionResult$ observers.
+  // GPTME_SERVER_PORT can move the server off the default port.
+  const usesBundledServer =
+    isTauri &&
+    !!managesLocalServer &&
+    isActiveServerLoopback &&
+    activeServerBaseUrl.endsWith(`:${tauriServerStatus?.port ?? 5700}`);
+  const awaitsBundledServer =
+    usesBundledServer && isAutoConnecting && connectionStatus === 'disconnected';
+  useEffect(() => {
+    if (!awaitsBundledServer) return;
+    let cancelled = false;
+    const check = () => {
+      const epoch = sidecarEpoch.current;
+      const isCurrent = () => !cancelled && epoch === sidecarEpoch.current;
+      return invokeTauri<{ running: boolean }>('get_server_status')
+        .then((status) => {
+          if (isCurrent()) setSidecarRunning(status.running);
+        })
+        .catch(() => {
+          if (isCurrent()) setSidecarRunning(null);
+        });
+    };
+    void check();
+    const timer = setInterval(check, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [awaitsBundledServer]);
+  // Once the retry loop gives up, a live but silent process counts as failed.
+  const isServerStarting = usesBundledServer && isAutoConnecting && sidecarRunning !== false;
 
   // Stable observable for ChatInput autoFocus — must not be recreated on re-renders
   const autoFocus$ = useObservable(true);
@@ -278,6 +322,10 @@ export const WelcomeView = () => {
       }
       // Server is already running — just retry the connection below
     }
+    // Drop the answer about the process this one replaces, including any
+    // status request that was already sent.
+    sidecarEpoch.current += 1;
+    setSidecarRunning(null);
     try {
       // Not connect(): the server may not accept requests yet, so keep retrying.
       // Not retryConnection() either: it can wait on a probe sent before launch.
@@ -407,6 +455,9 @@ export const WelcomeView = () => {
   const disconnectedDesc = (() => {
     if (isTauri && managesLocalServer) {
       // Desktop app: the bundled server is managed by the app — no CLI commands needed.
+      if (isServerStarting && (errorBucket === 'network' || errorBucket === 'timeout')) {
+        return 'The built-in server is starting. This can take a few seconds.';
+      }
       if (errorBucket === 'network' || errorBucket === 'timeout' || errorBucket === 'unknown') {
         return 'The built-in server failed to start. Click "Restart server" to try again.';
       }

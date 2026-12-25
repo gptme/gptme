@@ -121,6 +121,9 @@ def test_killed_between_commands_restarts_before_next_command(shell, tmp_path):
 def test_explicitly_closed_shell_stays_closed(shell):
     """SESSION_END cleanup must not be undone by a stale ContextVar reference."""
     shell.close()
+    previous = shell.process
+    shell.restart()
+    assert shell.process is previous
     with pytest.raises(RuntimeError, match="Shell session is closed"):
         shell.run("echo back", output=False)
 
