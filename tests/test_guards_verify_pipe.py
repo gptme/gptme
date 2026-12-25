@@ -431,3 +431,18 @@ def test_data_option_quote_cannot_hide_a_real_pipe() -> None:
 def test_heredoc_header_line_is_live_code(command: str) -> None:
     # Text after `<<'EOF'` on the same line runs; only the body is data.
     assert guard.evaluate(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<'EOF'\npytest -q | tail -1 && git commit -m x\nEOF",
+        "sh <<'EOF'\npytest | tail && git push\nEOF",
+        "env bash <<'EOF'\npytest | tail && git push\nEOF",
+        "source /dev/stdin <<'EOF'\npytest | tail && git push\nEOF",
+        "cat <<'EOF' | bash\npytest | tail && git push\nEOF",
+    ],
+)
+def test_masked_pipeline_in_a_heredoc_fed_to_a_shell_is_refused(command: str) -> None:
+    # The body is code when a shell reads it, so a pipe in it is not message text.
+    assert guard.evaluate(command) == guard.UNSUPPORTED_REASON

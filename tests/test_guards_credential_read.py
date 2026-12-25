@@ -1269,3 +1269,33 @@ def test_inherited_dotglob_refuses_a_glob_operand(
     # `cat *` expands to .env under dotglob/GLOBIGNORE; glob.glob skips it.
     assert guard.evaluate("cat *", cwd=str(tree), env=env) == guard.UNRESOLVED_REASON
     assert guard.evaluate("cat clean/a.txt", cwd=str(tree), env=env) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "diff -ruN old new",
+        "diff -r old new",
+        "diff --recursive old new",
+        "diff --recur old new",
+        "diff -r -x '*.log' old new",
+    ],
+)
+def test_recursive_diff_reaching_a_credential_file_is_denied(
+    tmp_path: Path, command: str
+) -> None:
+    # diff -r prints differing lines, and all of a one-sided file with -N.
+    (tmp_path / "old").mkdir()
+    (tmp_path / "new").mkdir()
+    (tmp_path / "old" / ".env").write_text("KEY=secret\n", encoding="utf-8")
+    assert _denied(command, tmp_path)
+
+
+def test_recursive_diff_of_clean_trees_and_plain_diff_are_allowed(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "old").mkdir()
+    (tmp_path / "new").mkdir()
+    (tmp_path / "old" / "a.txt").write_text("x\n", encoding="utf-8")
+    assert not _denied("diff -ruN old new", tmp_path)
+    assert not _denied("diff old/a.txt new/a.txt", tmp_path)

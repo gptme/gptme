@@ -120,13 +120,30 @@ def _quote_state_at(text: str) -> list[str]:
     return states
 
 
+# A heredoc fed to one of these is code, not message text: its body runs.
+_HEREDOC_CODE_CONSUMERS = _NESTED_SHELLS | {"source", "."}
+
+
+def _heredoc_data_only(match: re.Match[str]) -> str:
+    """Drop a quoted heredoc body unless a shell reads it as code."""
+    head = match.group("head")
+    # The header line around `<<` names the consumer (`env bash`, `sudo sh -s`,
+    # `source /dev/stdin`, a trailing `| bash`).
+    line_start = match.string.rfind("\n", 0, match.start()) + 1
+    line = match.string[line_start : match.start()] + head
+    words = re.split(r"[\s;&|()]+", line.replace("<<", " "))
+    if any(w.rsplit("/", 1)[-1] in _HEREDOC_CODE_CONSUMERS for w in words):
+        return match.group(0)
+    return head
+
+
 def _has_pipe(command: str) -> bool:
     """Whether *command* may contain a real pipe.
 
     Quoted heredoc bodies and message text given to a data option are not a
     pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard.
     """
-    text = _QUOTED_HEREDOC_RE.sub(r"\g<head>", command)
+    text = _QUOTED_HEREDOC_RE.sub(_heredoc_data_only, command)
     # Strip a span only where it starts outside any quote: inside one it could
     # swallow live code (`echo " -m '"; (a | b) && git push; echo "'"`).
     quote_at = _quote_state_at(text)
@@ -240,8 +257,8 @@ def _is_claim(stage: Stage) -> bool:
 def _outside_grammar(stage: Stage) -> bool:
     """Refuse keywords and possible shell/trap invocations, including data words."""
     lead = _head_index(stage)
-    if lead < len(stage) and stage[lead].value in _KEYWORDS:
-        return True
+    if lead < len(stage) and stage[lead].value in _KEYWORDS | {"source", "."}:
+        return True  # `source`/`.` run a file or heredoc as code in this shell
     # Nested publication text and persistent traps are not modelled.
     return any(_basename(word) in _NESTED_SHELLS | {"trap"} for word in stage)
 
