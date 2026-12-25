@@ -1,30 +1,50 @@
-import { type FC, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { type FC, lazy, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import type { ImperativePanelHandle } from 'react-resizable-panels';
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@/components/ui/resizable';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { WelcomeView } from '@/components/WelcomeView';
-import { ConversationContent } from '@/components/ConversationContent';
+import { LazyPane } from '@/components/ErrorBoundary';
 import {
   ExternalSessionDetail,
   externalSessionSource,
   useExternalSessionDetail,
 } from '@/components/ExternalSessionDetail';
-import { SplitConversationView } from '@/components/SplitConversationView';
 import { useConversationName } from '@/components/ConversationItem';
 import { ConversationTitleBar } from '@/components/ConversationTitleBar';
-import { TaskDetails } from '@/components/TaskDetails';
-import { GptodoTasksView } from '@/components/GptodoTasksView';
 import { RightSidebar } from '@/components/RightSidebar';
-import { RightSidebarContent } from '@/components/RightSidebarContent';
 import { TaskCreationDialog } from '@/components/TaskCreationDialog';
 import { SidebarIcons } from '@/components/SidebarIcons';
 import { SettingsModal } from '@/components/SettingsModal';
 import { MobileBottomNav } from '@/components/MobileBottomNav';
 import { UnifiedSidebar } from '@/components/UnifiedSidebar';
-import { AgentsView } from '@/components/AgentsView';
-import { AgentOverview } from '@/components/AgentOverview';
 import { appRoutes } from '@/appRoutes';
-import { WorkspacesView } from '@/components/WorkspacesView';
+
+// Lazy-load secondary views so the welcome screen and composer become interactive
+// without downloading conversation, workspace, task, or agent bundles first.
+const loadConversationContent = () =>
+  import('@/components/ConversationContent').then((m) => ({ default: m.ConversationContent }));
+const ConversationContent = lazy(loadConversationContent);
+const SplitConversationView = lazy(() =>
+  import('@/components/SplitConversationView').then((m) => ({ default: m.SplitConversationView }))
+);
+const RightSidebarContent = lazy(() =>
+  import('@/components/RightSidebarContent').then((m) => ({ default: m.RightSidebarContent }))
+);
+const TaskDetails = lazy(() =>
+  import('@/components/TaskDetails').then((m) => ({ default: m.TaskDetails }))
+);
+const GptodoTasksView = lazy(() =>
+  import('@/components/GptodoTasksView').then((m) => ({ default: m.GptodoTasksView }))
+);
+const AgentsView = lazy(() =>
+  import('@/components/AgentsView').then((m) => ({ default: m.AgentsView }))
+);
+const AgentOverview = lazy(() =>
+  import('@/components/AgentOverview').then((m) => ({ default: m.AgentOverview }))
+);
+const WorkspacesView = lazy(() =>
+  import('@/components/WorkspacesView').then((m) => ({ default: m.WorkspacesView }))
+);
 import {
   APP_TITLE,
   applyWindowTitle,
@@ -378,15 +398,12 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
 
   const handleCreateTask = useCallback(
     async (taskRequest: CreateTaskRequest) => {
-      try {
-        const newTask = await createTaskMutation.mutateAsync(taskRequest);
-        // A completed request must not navigate the newly selected server.
-        if (getPrimaryClient() !== api) return;
-        setShowCreateTaskDialog(false);
-        navigate(`/tasks/${newTask.id}`, { replace: true });
-      } catch (err) {
-        console.error('Error creating task:', err);
-      }
+      // The dialog shows a failure
+      const newTask = await createTaskMutation.mutateAsync(taskRequest);
+      // A completed request must not navigate the newly selected server.
+      if (getPrimaryClient() !== api) return;
+      setShowCreateTaskDialog(false);
+      navigate(`/tasks/${newTask.id}`, { replace: true });
     },
     [createTaskMutation, api, navigate]
   );
@@ -665,8 +682,29 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
     return () => document.removeEventListener('keydown', toggleSplit);
   }, [splitIds, navigate, searchParams, conversation$]);
 
+  // Warm the ConversationContent chunk once the browser is idle so sending the
+  // first message from the welcome screen renders immediately without waiting.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    // Ignore a failed prefetch: rendering the view reports a chunk that cannot load.
+    const prefetch = () => {
+      loadConversationContent().catch(() => {});
+    };
+    if ('requestIdleCallback' in window) {
+      const id = window.requestIdleCallback(prefetch);
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = setTimeout(prefetch, 1500);
+    return () => clearTimeout(timer);
+  }, []);
+
   // Render main content based on current section
   const renderMainContent = () => {
+    const content = renderMainContentInner();
+    return <LazyPane resetKey={location.pathname + location.search}>{content}</LazyPane>;
+  };
+
+  const renderMainContentInner = () => {
     if (currentSection === 'agents') {
       if (location.pathname.replace(/\/+$/, '') === appRoutes.agentOverview) {
         return (
@@ -882,11 +920,13 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                       {() => {
                         const conversation = conversation$.get();
                         return conversation ? (
-                          <RightSidebarContent
-                            conversationId={conversation.id}
-                            serverId={serverParam || conversation.serverId}
-                            activeTab="step"
-                          />
+                          <LazyPane resetKey={`${conversation.id}:step`}>
+                            <RightSidebarContent
+                              conversationId={conversation.id}
+                              serverId={serverParam || conversation.serverId}
+                              activeTab="step"
+                            />
+                          </LazyPane>
                         ) : null;
                       }}
                     </Memo>
@@ -921,11 +961,13 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                         const conversation = conversation$.get();
 
                         return activeTab && conversation ? (
-                          <RightSidebarContent
-                            conversationId={conversation.id}
-                            serverId={serverParam || conversation.serverId}
-                            activeTab={activeTab}
-                          />
+                          <LazyPane resetKey={`${conversation.id}:${activeTab}`}>
+                            <RightSidebarContent
+                              conversationId={conversation.id}
+                              serverId={serverParam || conversation.serverId}
+                              activeTab={activeTab}
+                            />
+                          </LazyPane>
                         ) : (
                           <div className="flex h-full items-center justify-center text-muted-foreground">
                             Select a tab to view content
@@ -1062,11 +1104,13 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
                     onCollapse={() => rightSidebarVisible$.set(false)}
                     onExpand={() => rightSidebarVisible$.set(true)}
                   >
-                    <RightSidebarContent
-                      conversationId={conversation.id}
-                      serverId={serverParam || conversation.serverId}
-                      activeTab={activeTab}
-                    />
+                    <LazyPane resetKey={`${conversation.id}:${activeTab}`}>
+                      <RightSidebarContent
+                        conversationId={conversation.id}
+                        serverId={serverParam || conversation.serverId}
+                        activeTab={activeTab}
+                      />
+                    </LazyPane>
                   </ResizablePanel>
                 </>
               ) : null;

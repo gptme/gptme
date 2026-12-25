@@ -111,6 +111,26 @@ PARALLEL_TOOL_PROVIDERS: frozenset[str] = frozenset(
     }
 )
 
+# Shared with the retired names that xAI answers with this model.
+_GROK_4_3: _ModelDictMeta = {
+    "context": 1_000_000,
+    "max_output": 30_000,
+    "price_input": 1.25,
+    "price_output": 2.5,
+    "price_cache_read": 0.2,
+    "price_tiers": (
+        PriceTier(
+            min_prompt_tokens=200_000,
+            price_input=2.5,
+            price_output=5,
+            price_cache_read=0.4,
+        ),
+    ),
+    "supports_vision": True,
+    "supports_reasoning": True,
+    "preferred_edit_format": "diff",
+}
+
 # TODO: can we get this from the API?
 _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     "openai": OPENAI_MODELS,
@@ -593,6 +613,39 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     # openai/gpt-oss-* No). Stamp per-model, not via PARALLEL_TOOL_PROVIDERS.
     # https://console.groq.com/docs/tool-use/overview#supported-models
     "groq": {
+        # https://console.groq.com/docs/model/openai/gpt-oss-120b
+        "openai/gpt-oss-120b": {
+            "context": 131_072,
+            "max_output": 65_536,
+            "price_input": 0.33,
+            "price_output": 0.71,
+            "supports_reasoning": True,
+        },
+        "openai/gpt-oss-20b": {
+            "context": 131_072,
+            "max_output": 65_536,
+            "price_input": 0.17,
+            "price_output": 0.36,
+            "supports_reasoning": True,
+        },
+        "qwen/qwen3.8-27b": {
+            "context": 131_072,
+            "max_output": 16_384,
+            "price_input": 0.80,
+            "price_output": 4.00,
+            "supports_reasoning": True,
+            "supports_parallel_tool_calls": True,
+        },
+        # The Llama models were shut down on 2026-08-16 except for enterprise
+        # contracts: https://console.groq.com/docs/deprecations
+        # Prices are the last public ones; Groq now quotes them on request.
+        "llama-3.1-8b-instant": {
+            "context": 131_072,
+            "max_output": 131_072,
+            "price_input": 0.05,
+            "price_output": 0.08,
+            "deprecated": True,
+        },
         "llama-3.3-70b-versatile": {
             "context": 128_000,
             "max_output": 32_768,
@@ -600,6 +653,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 0.79,
             "preferred_edit_format": "diff",
             "supports_parallel_tool_calls": True,
+            "deprecated": True,
         },
     },
     # https://docs.x.ai/docs/models
@@ -652,50 +706,26 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
         },
-        "grok-4-1-fast": {
-            "context": 2_000_000,
-            "max_output": 30_000,
-            "price_input": 0.2,
-            "price_output": 0.5,
-            "supports_vision": True,
-            "supports_reasoning": True,
-            "preferred_edit_format": "diff",
-        },
+        # https://docs.x.ai/developers/models/grok-4.3 — the cheapest listed one.
+        "grok-4.3": _GROK_4_3,
+        # No longer on xAI's list of models. Since 2026-05-15 xAI answers these
+        # names with grok-4.3 and bills them at its price:
+        # https://docs.x.ai/developers/migration/may-15-retirement
+        "grok-4-1-fast": {**_GROK_4_3, "deprecated": True},
+        "grok-4-fast": {**_GROK_4_3, "deprecated": True},
+        "grok-4": {**_GROK_4_3, "deprecated": True},
+        "grok-3": {**_GROK_4_3, "deprecated": True},
+        # The page names grok-build-0.1 as the target of this one, so it keeps its
+        # own, smaller limits. The price is grok-4.3's: the page gives that one for
+        # all redirected names, and xAI lists none for grok-build-0.1.
         "grok-code-fast-1": {
+            **_GROK_4_3,
             "context": 256_000,
             "max_output": 10_000,
-            "price_input": 0.2,
-            "price_output": 1.5,
-            "supports_reasoning": True,
-            "preferred_edit_format": "diff",
+            "supports_vision": False,
+            "deprecated": True,
         },
-        "grok-4-fast": {
-            "context": 2_000_000,
-            "max_output": 30_000,
-            "price_input": 0.2,
-            "price_output": 0.5,
-            "supports_reasoning": True,
-            "supports_vision": True,
-            "preferred_edit_format": "diff",
-        },
-        "grok-4": {
-            "context": 256_000,
-            "max_output": 256_000,
-            "price_input": 3,
-            "price_output": 15,
-            "supports_reasoning": True,
-            "supports_vision": True,
-            "preferred_edit_format": "diff",
-        },
-        "grok-3": {
-            "context": 131_072,
-            "max_output": 131_072,
-            "price_input": 3,
-            "price_output": 15,
-            "supports_reasoning": True,
-            "supports_vision": True,
-            "preferred_edit_format": "diff",
-        },
+        # Not mentioned there; these are their last known limits and prices.
         "grok-3-mini": {
             "context": 131_072,
             "max_output": 131_072,
@@ -703,6 +733,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 0.5,
             "supports_reasoning": True,
             "preferred_edit_format": "diff",
+            "deprecated": True,
         },
         "grok-2-vision-1212": {
             "context": 32_768,
@@ -711,6 +742,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 10,
             "supports_vision": True,
             "preferred_edit_format": "whole",
+            "deprecated": True,
         },
     },
     "openrouter": {
@@ -926,16 +958,66 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         # Kimi docs list 256K context for k2.6/k2.5. max_completion_tokens
         # is constrained by input + output fitting within that context; the
         # 32K K2.5 guide value is a default, not a documented hard output cap.
-        "kimi-k3": {
+        "kimi-k3.1-pro": {
             "context": 1_048_576,
             "max_output": 1_048_576,
-            "price_input": 3.00,
-            "price_output": 15.00,
+            "price_input": 2.00,
+            "price_output": 10.00,
+            "price_cache_read": 0.20,
             "supports_reasoning": True,
             "supports_vision": True,
             "supports_parallel_tool_calls": True,
             "supports_strict_tools": True,
             "preferred_edit_format": "diff",
+        },
+        "kimi-k3.1-pro-highspeed": {
+            "context": 1_048_576,
+            "max_output": 1_048_576,
+            "price_input": 4.00,
+            "price_output": 20.00,
+            # Not doubled: cached input costs the same as without highspeed.
+            # https://platform.kimi.ai/docs/pricing/chat
+            "price_cache_read": 0.20,
+            "supports_reasoning": True,
+            "supports_vision": True,
+            "supports_parallel_tool_calls": True,
+            "supports_strict_tools": True,
+            "preferred_edit_format": "diff",
+        },
+        "kimi-k3": {
+            "context": 1_048_576,
+            "max_output": 1_048_576,
+            "price_input": 3.00,
+            "price_output": 15.00,
+            "price_cache_read": 0.30,
+            "supports_reasoning": True,
+            "supports_vision": True,
+            "supports_parallel_tool_calls": True,
+            "supports_strict_tools": True,
+            "preferred_edit_format": "diff",
+        },
+        # The K2 models are closed to accounts registered since 2026-11-01, and
+        # retired at the end of December 2026:
+        # https://platform.kimi.ai/docs/models
+        "kimi-k2.7-code": {
+            "context": 262_144,
+            "max_output": 262_144,
+            "price_input": 0.95,
+            "price_output": 4.00,
+            "price_cache_read": 0.19,
+            "supports_vision": True,
+            "preferred_edit_format": "diff",
+            "deprecated": True,
+        },
+        "kimi-k2.7-code-highspeed": {
+            "context": 262_144,
+            "max_output": 262_144,
+            "price_input": 1.90,
+            "price_output": 8.00,
+            "price_cache_read": 0.38,
+            "supports_vision": True,
+            "preferred_edit_format": "diff",
+            "deprecated": True,
         },
         "kimi-k2.6": {
             "context": 262_144,
@@ -944,6 +1026,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_output": 2.40,
             "supports_vision": True,
             "preferred_edit_format": "diff",
+            "deprecated": True,
         },
         # Text-only: 0905-era K2 snapshot (OpenRouter delisted it 2026-12-07)
         # (vision arrived with kimi-k2.5). Moonshot-pinned OpenRouter image request
@@ -954,6 +1037,7 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "price_input": 0.38,
             "price_output": 1.52,
             "preferred_edit_format": "diff",
+            "deprecated": True,
         },
     },
     "nvidia": {},

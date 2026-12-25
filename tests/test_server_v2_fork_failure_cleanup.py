@@ -70,7 +70,9 @@ def test_failed_fork_leaves_no_partial_conversation(
     assert r.status_code == 200, r.get_json()
     before = {p.name for p in get_logs_dir().iterdir()}
     n = len(client.get(f"/api/v2/conversations/{_SRC}").get_json()["log"])
-    generation = api_v2._conversations_cache_generation
+    api_v2._invalidate_conversations_cache()
+    client.get("/api/v2/conversations?limit=1")
+    assert api_v2._conversations_listing or api_v2._conversations_cache
 
     with monkeypatch.context() as m:
         inject(m)
@@ -80,4 +82,5 @@ def test_failed_fork_leaves_no_partial_conversation(
     new = {p.name for p in get_logs_dir().iterdir()} - before
     assert not new, f"failed fork left conversation(s) behind: {new}"
     # A concurrent listing that scanned the half-made fork must not publish it.
-    assert api_v2._conversations_cache_generation > generation
+    assert api_v2._conversations_listing is None
+    assert api_v2._conversations_cache is None

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import importlib
 import json
 import logging
@@ -49,6 +50,7 @@ from .models import (
     infer_supports_mid_system,
     is_custom_provider,
 )
+from .models.effort import is_kimi_k3, kimi_k3_effort_levels
 from .openai_responses import (
     ContentPart,
     MessageContent,
@@ -976,12 +978,15 @@ def _prep_o1(msgs: Iterable[Message]) -> Generator[Message, None, None]:
         yield msg
 
 
-def _fold_mid_system(msgs: list[Message]) -> Generator[Message, None, None]:
+def _fold_mid_system(
+    msgs: list[Message], fold_tool_results: bool = False
+) -> Generator[Message, None, None]:
     """Fold non-leading system messages into user messages for models/servers
     that reject system messages anywhere except the first position.
 
     The first system message is kept as-is; every subsequent system message
-    (without a call_id — those are tool results handled separately) is wrapped
+    (without a call_id — those are tool results handled separately, unless
+    ``fold_tool_results`` says that no tools are sent) is wrapped
     in ``<system>…</system>`` and re-emitted as a user message, exactly like
     ``_prep_o1`` does.  This handles Qwen3.5 and any other chat template that
     raises ``System message must be at the beginning`` on non-leading system
@@ -992,7 +997,7 @@ def _fold_mid_system(msgs: list[Message]) -> Generator[Message, None, None]:
     """
     leading_system_seen = False
     for msg in msgs:
-        if msg.role == "system" and msg.call_id is None:
+        if msg.role == "system" and (msg.call_id is None or fold_tool_results):
             if not leading_system_seen:
                 # Keep the very first system message in place
                 leading_system_seen = True
@@ -1000,7 +1005,9 @@ def _fold_mid_system(msgs: list[Message]) -> Generator[Message, None, None]:
             else:
                 # Fold subsequent system messages into user-role wrapper
                 yield msg.replace(
-                    role="user", content=f"<system>\n{msg.content}\n</system>"
+                    role="user",
+                    content=f"<system>\n{msg.content}\n</system>",
+                    call_id=None,
                 )
         else:
             if msg.role != "system":
@@ -1863,7 +1870,6 @@ _VALID_QUANTIZATIONS = {
     "fp32",
     "unknown",
 }
-_KIMI_K3_REASONING_EFFORTS = {"low", "high", "max"}
 # OpenAI ``reasoning_effort`` (Chat Completions) / ``reasoning.effort``
 # (Responses API). Mirrors the openai SDK's ``ReasoningEffort`` literal; which
 # subset a given model accepts is enforced server-side (``none`` needs
@@ -1914,8 +1920,8 @@ def _resolve_reasoning_effort(provider: Provider, model_meta: ModelMeta) -> str 
             {"low", "medium", "high", "xhigh", "max"},
             "MiniMax-M3.1-Flash",
         )
-    elif provider == "moonshot" and model_meta.model == "kimi-k3":
-        valid_set, label = _KIMI_K3_REASONING_EFFORTS, "Kimi K3"
+    elif is_kimi_k3(model_meta):
+        valid_set, label = set(kimi_k3_effort_levels(model_meta)), "Kimi K3"
     elif not model_meta.supports_reasoning:
         return None
     elif provider == "openai":
@@ -3328,7 +3334,7 @@ def _transform_msgs_for_special_provider(
     # representation before historical messages go back to the provider.
     # OpenRouter and OpenAI-compatible plugins need it on tool-call turns;
     # K3 requires it on every turn.
-    preserve_all_reasoning = model.provider == "moonshot" and model.model == "kimi-k3"
+    preserve_all_reasoning = is_kimi_k3(model)
     if (
         model.supports_reasoning
         and (model.provider == "openrouter" or is_plugin_provider(model.provider_key))
@@ -3446,6 +3452,18 @@ def _spec2tool(spec: ToolSpec, model: ModelMeta) -> ChatCompletionToolParam:
     raise ValueError("Provider doesn't support tools API")
 
 
+# ``lru_cache`` does not remember exceptions, and one run looks up model metadata
+# about a dozen times. Without this, each lookup waits for the same failure again.
+_CATALOG_RETRY_SECONDS = 60.0
+# Holds the last failure only: (url, api_key) -> (retry after, error).
+_catalog_failure: dict[tuple[str, str], tuple[float, Exception]] = {}
+
+
+def forget_catalog_failure() -> None:
+    """Let the next OpenRouter model listing try the network again."""
+    _catalog_failure.clear()
+
+
 @lru_cache(maxsize=1)
 def get_available_models(provider: Provider) -> list[ModelMeta]:
     """Get available models from a provider."""
@@ -3497,22 +3515,53 @@ def get_available_models(provider: Provider) -> list[ModelMeta]:
         url = "https://openrouter.ai/api/v1/models"
         headers = {"Authorization": f"Bearer {api_key}"}
 
+    retry_after, failure = _catalog_failure.get((url, api_key), (0.0, None))
+    if failure and time.monotonic() < retry_after:
+        # The same error, so callers can still tell a 401 from a timeout. A copy,
+        # because raising writes to the exception and callers run in threads.
+        raise copy.copy(failure) from None
+    forget_catalog_failure()
+
     try:
-        response = requests.get(url, headers=headers, timeout=30)
+        # Short connect timeout: an unreachable host should not stall listing.
+        response = requests.get(url, headers=headers, timeout=(3, 30))
         response.raise_for_status()
         data = response.json()
 
         # Convert raw models to ModelMeta objects
         raw_models = data.get("data", [])
-        return [
-            openrouter_model_to_modelmeta(model, proxied=proxied)
-            for model in raw_models
-        ]
-    except requests.RequestException as e:
-        logger.error(f"Failed to retrieve models from {provider}: {e}")
-        raise
+        models = []
+        entry_error: Exception | None = None
+        for model in raw_models:
+            try:
+                models.append(openrouter_model_to_modelmeta(model, proxied=proxied))
+            except (
+                AttributeError,
+                KeyError,
+                TypeError,
+                ValueError,
+                OverflowError,
+            ) as e:
+                # One entry we cannot read must not hide all the other models.
+                logger.debug(f"Skipping unreadable {provider} model {model!r}: {e}")
+                entry_error = e
+        if entry_error and not models:
+            raise entry_error
+        if entry_error:
+            skipped = len(raw_models) - len(models)
+            logger.warning(
+                f"Skipped {skipped} unreadable {provider} model(s); "
+                f"the rest are listed. Last error: {entry_error}"
+            )
+        return models
     except Exception as e:
-        logger.error(f"Unexpected error retrieving models from {provider}: {e}")
+        # Also a catalog entry we cannot read: fetching it again will not help.
+        logger.error(f"Failed to retrieve models from {provider}: {e}")
+        forget_catalog_failure()
+        _catalog_failure[url, api_key] = (
+            time.monotonic() + _CATALOG_RETRY_SECONDS,
+            copy.copy(e),  # without the traceback, which would keep frames alive
+        )
         raise
 
 
@@ -3681,7 +3730,7 @@ def openrouter_model_to_modelmeta(
     return ModelMeta(
         provider="openrouter",
         model=model_id,
-        context=model_data.get("context_length", 128_000),
+        context=model_data.get("context_length") or 128_000,
         max_output=model_data.get("max_completion_tokens")
         or (model_data.get("top_provider") or {}).get("max_completion_tokens"),
         supports_streaming=True,  # Most OpenRouter models support streaming
@@ -3739,11 +3788,14 @@ def _prepare_messages_for_api(
     # For models/servers that only accept system messages at the leading position
     # (e.g. Qwen3.5 on vLLM), fold non-leading system messages into user messages.
     # Triggered by ModelMeta.supports_mid_system=False or GPTME_FOLD_SYSTEM_MESSAGES=1.
-    elif (
-        not model_meta.supports_mid_system
+    # Gemini accepts several system messages but only reads the last one, without
+    # an error: the model never saw gptme's instructions.
+    if (
+        model_meta.provider == "gemini"
+        or not model_meta.supports_mid_system
         or os.environ.get("GPTME_FOLD_SYSTEM_MESSAGES") == "1"
     ):
-        messages = list(_fold_mid_system(messages))
+        messages = list(_fold_mid_system(messages, fold_tool_results=not tools))
 
     # Process message dicts - _process_msgs handles both regular and tool response messages
     # For tool responses with images, it emits a follow-up user message

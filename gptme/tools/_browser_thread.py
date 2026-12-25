@@ -21,6 +21,7 @@ from playwright.sync_api import (
 from gptme.config import get_config
 
 from ..util.install import get_browser_install_command
+from ..util.output_scope import detach_output
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +291,7 @@ class BrowserThread:
         # not close them, so they are closed explicitly before each disconnect.
         self._borrowed_pages: list[Page] = []
         self.thread = Thread(target=self._run, daemon=True)
+        detach_output(self.thread)  # one browser for all conversations
         self.thread.start()
         # Wait for browser to be ready
         if not self.ready.wait(timeout=TIMEOUT):

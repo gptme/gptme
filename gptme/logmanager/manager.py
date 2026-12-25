@@ -1549,6 +1549,8 @@ class LogManager:
     _lock_fd: FileIO | None = None
     _windows_lock_key: Path | None = None
     _tmpdir: TemporaryDirectory | None = None  # Store to prevent premature GC
+    # What the last /undo left: until that changes, the next message is the user's
+    undone_to: list[Message] | None = None
 
     @classmethod
     def get_current_log(cls) -> "LogManager | None":
@@ -2027,6 +2029,8 @@ class LogManager:
         self._require_writable_transcript()
         # Store files by content hash and update message with hashes
         msg = self._store_message_files(msg)
+        if msg.role == "assistant":
+            self.undone_to = None
 
         # If on a view branch, dual-write to both its branch AND view
         if self.current_view and self.current_view in self._views:
@@ -3720,6 +3724,14 @@ def _parse_jsonl_message(
     return None
 
 
+def _parse_iso_timestamp(value: str) -> datetime:
+    # fromisoformat is much faster; dateutil covers the forms it rejects
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return isoparse(value)
+
+
 def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> Message:
     from ..util.uri import parse_file_reference
 
@@ -3733,7 +3745,7 @@ def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> 
     files = [parse_file_reference(f) for f in json_data.pop("files", [])]
     file_hashes = json_data.pop("file_hashes", {})
     if "timestamp" in json_data:
-        json_data["timestamp"] = isoparse(json_data["timestamp"])
+        json_data["timestamp"] = _parse_iso_timestamp(json_data["timestamp"])
     else:
         # Old messages lack timestamps; use file mtime instead of
         # datetime.now() (the Message default) to avoid making old
@@ -3741,7 +3753,7 @@ def _message_from_json_line(line: str, path: PathLike, file_mtime: datetime) -> 
         json_data["timestamp"] = file_mtime
     # Migrate flat metadata format to nested usage format
     if json_data.get("metadata"):
-        json_data["metadata"] = _migrate_metadata(json_data["metadata"])
+        json_data["metadata"] = _migrate_metadata(json_data["metadata"], from_json=True)
     # Set aside unknown keys so logs written by a newer gptme version (with
     # message fields this version doesn't know about) stay readable instead of
     # crashing the whole read with a TypeError. They are written back by

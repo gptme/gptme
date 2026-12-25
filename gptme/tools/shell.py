@@ -729,6 +729,8 @@ class ShellSession:
                 stderr=subprocess.PIPE,
                 bufsize=0,  # Unbuffered
                 universal_newlines=True,
+                # bash reads UTF-8; the locale default is cp1252 on Windows
+                encoding="utf-8",
                 cwd=self._cwd,  # Use explicit workspace dir (thread-safe)
                 env=sandbox_env,  # None → inherit; dict → sanitized env
                 **popen_kwargs,
@@ -1395,9 +1397,18 @@ class ShellSession:
                 'eval "${__gptme_old_debug:-trap - DEBUG}"; unset __gptme_old_debug; '
             )
         full_command += snapshot_trap
+        # Tracing the user turned on (`set -x`, `set -v`) is paused while the
+        # wrapper itself runs. Otherwise bash echoes the wrapper, completion
+        # marker included, to stderr around every command. `test`, not `[`: only
+        # _FAST_BASH_BUILTINS pass the DEBUG trap without a new snapshot, and one
+        # here would overwrite the state that a restart is about to restore.
+        full_command += (
+            'test -z "${__gptme_trace:-}" || builtin set "-$__gptme_trace"\n'
+        )
         full_command += f"{command}\n"
         full_command += (
-            "__gptme_rc=$?; "
+            "{ __gptme_rc=$?; __gptme_trace=${-//[!vx]/}; builtin set +vx; } "
+            "2>/dev/null; "
             f"{restore_trap}"
             f"{snapshot}"
             "__gptme_pwd=$(pwd -P | od -An -v -tx1 | "
@@ -1677,7 +1688,14 @@ class ShellSession:
                                     )
                             continue
 
-                        if "ReturnCode:" in line and delimiter_pattern in line:
+                        # With `set -x` / `set -v` bash echoes the injected printf (format
+                        # string, literal `%s`) to stderr. Only the printed marker, with a
+                        # numeric return code, ends a command.
+                        if (
+                            "ReturnCode:" in line
+                            and delimiter_pattern in line
+                            and re_returncode.match(line, line.rfind("ReturnCode:"))
+                        ):
                             # Extract any command output that precedes the
                             # delimiter on the same line.  This happens when
                             # command output lacks a trailing newline (e.g.
@@ -2212,7 +2230,14 @@ class ShellSession:
                                     )
                             continue
 
-                        if "ReturnCode:" in line and delimiter_pattern in line:
+                        # With `set -x` / `set -v` bash echoes the injected printf (format
+                        # string, literal `%s`) to stderr. Only the printed marker, with a
+                        # numeric return code, ends a command.
+                        if (
+                            "ReturnCode:" in line
+                            and delimiter_pattern in line
+                            and re_returncode.match(line, line.rfind("ReturnCode:"))
+                        ):
                             # Extract any command output that precedes the
                             # delimiter on the same line.  This happens when
                             # command output lacks a trailing newline (e.g.
@@ -2833,9 +2858,10 @@ def _inflight_state_trap(state_path: str) -> str:
     """
     skip = "|".join(_FAST_BASH_BUILTINS)
     body = (
-        f"case ${{BASH_COMMAND%% *}} in {skip}) ;; "
+        # Under `set -x` the trap body would be traced before every command.
+        f"{{ case ${{BASH_COMMAND%% *}} in {skip}) ;; "
         f"*) {_shell_state_snapshot_cmd(state_path)} ;; "
-        "esac"
+        "esac; } 2>/dev/null"
     )
     return (
         "__gptme_old_debug=$(trap -p DEBUG 2>/dev/null || true)\n"
@@ -2993,6 +3019,8 @@ def get_shell_command(
         cmd = cmd.removeprefix("$ ")
     elif kwargs is not None:
         cmd = kwargs.get("command", "")
+        if not cmd or not cmd.strip():
+            raise ValueError("the shell call's `command` is empty, so nothing was run")
     else:
         raise ValueError("No command provided")
     return cmd
@@ -4245,6 +4273,8 @@ def _shorten_stdout(
     will_truncate_by_tokens = False
     tokenizer = None
     tokens: list[int] = []
+    # Model whose tokenizer produced ``tokens`` from ``stdout``, if any.
+    stdout_tokens_model: str | None = None
     # Resolved lazily on first use, reused by tokenizer + savings-recording paths.
     model_name: str | None = None
     if pre_tokens is not None and post_tokens is not None:
@@ -4258,6 +4288,7 @@ def _shorten_stdout(
             # matching len_tokens(); default encode() raises ValueError on them,
             # which would fail the whole tool call.
             tokens = tokenizer.encode(stdout, disallowed_special=[])
+            stdout_tokens_model = model_name
             will_truncate_by_tokens = len(tokens) > pre_tokens + post_tokens
         else:
             # Char-based approximation (~4 chars/token) when tokenizer unavailable
@@ -4353,9 +4384,11 @@ def _shorten_stdout(
             from ..llm.models import get_default_model  # fmt: skip
 
             model = get_default_model()
-            tokenizer = get_tokenizer(model.model if model else "gpt-4")
+            model_name = model.model if model else "gpt-4"
+            tokenizer = get_tokenizer(model_name)
             if tokenizer is not None:
                 tokens = tokenizer.encode(stdout, disallowed_special=[])
+                stdout_tokens_model = model_name
         if tokenizer is not None and len(tokens) > pre_tokens + post_tokens:
             truncation_msg = "... (output truncated"
             if saved_path:
@@ -4387,7 +4420,11 @@ def _shorten_stdout(
         record_context_savings(
             logdir=logdir,
             source="shell",
-            original_tokens=len_tokens(stdout, model_name),
+            # Reuse the encoding made above for the same model and text: a
+            # second pass over a multi-MiB output costs as much as the first.
+            original_tokens=len(tokens)
+            if stdout_tokens_model == model_name
+            else len_tokens(stdout, model_name),
             kept_tokens=len_tokens(result, model_name),
             command_info=cmd,
             saved_path=saved_path,

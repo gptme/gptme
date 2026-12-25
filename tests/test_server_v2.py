@@ -14,7 +14,7 @@ import pytest
 import tomlkit
 
 from gptme.config import ChatConfig, MCPConfig
-from gptme.llm.models import ModelMeta, get_default_model
+from gptme.llm.models import RECOMMENDED_MODELS, ModelMeta, get_default_model
 from gptme.llm.validate import ApiKeyValidationStatus
 from gptme.prompts import get_prompt
 from gptme.tools import get_toolchain
@@ -662,12 +662,131 @@ def stub_key_validation(
     Patch at the api_v2 import site so the function uses the stub.
     """
     from gptme.llm.validate import ApiKeyValidationStatus
+    from gptme.server.session_models import SessionManager
 
     validation_status = ApiKeyValidationStatus[status]
     monkeypatch.setattr(
         "gptme.server.api_v2.validate_api_key_status",
         lambda api_key, provider, timeout=10: (validation_status, message),
     )
+    # A saved key also sets up the running server; don't keep a client with a fake key.
+    monkeypatch.setattr("gptme.llm.init_llm", lambda provider: None)
+    monkeypatch.setattr("gptme.server.api_v2.rebuild_client", lambda provider: None)
+    # Saving a model changes the server default, a class attribute: put it back afterwards.
+    monkeypatch.setattr(
+        SessionManager,
+        "_server_default_model_full",
+        SessionManager._server_default_model_full,
+    )
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        ({"model": "openai/gpt-5.6-terra"}, "openai/gpt-5.6-terra"),
+        ({}, "openai/" + RECOMMENDED_MODELS["openai"]),
+    ],
+)
+def test_v2_user_api_key_gives_a_keyless_server_its_provider(
+    tmp_path, monkeypatch, sent, expected
+):
+    """A server started without any key works after one is saved, without a restart."""
+    import gptme.config.user as user_mod
+    from gptme.llm.models.resolution import _default_model_var
+    from gptme.server.app import create_app
+    from gptme.server.session_models import SessionManager
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text('[models]\ndefault = "anthropic/claude-sonnet-5-5"\n')
+    monkeypatch.setattr(user_mod, "config_path", str(config_file))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("MODEL", "")
+    monkeypatch.setenv("GPTME_DISABLE_AUTH", "true")
+    stub_key_validation(monkeypatch)
+    before = SessionManager._server_default_model_full
+    token = _default_model_var.set(None)
+    try:
+        client = create_app().test_client()
+        assert client.get("/api/v2").get_json()["provider_configured"] is False
+
+        response = client.post(
+            "/api/v2/user/api-key",
+            json={"provider": "openai", "api_key": "sk-test", **sent},
+        )
+        assert response.get_json()["restart_required"] is False
+
+        # Later requests arrive in a context of their own.
+        _default_model_var.set(None)
+        assert client.get("/api/v2").get_json()["provider_configured"] is True
+        assert client.application.config["SERVER_DEFAULT_MODEL"].full == expected
+        # The next start must choose the same, whatever [models].default said before.
+        saved = tomlkit.loads(config_file.read_text()).unwrap()
+        assert saved["models"]["default"] == expected
+    finally:
+        _default_model_var.reset(token)
+        SessionManager.set_server_default_model(before)
+
+
+@pytest.mark.parametrize("prefixed_key", ["", "sk-from-the-shell"])
+@pytest.mark.parametrize("provider", ["deepseek", "anthropic"])
+def test_v2_user_api_key_replaces_the_key_in_use(
+    client: FlaskClient, tmp_path, monkeypatch, provider, prefixed_key
+):
+    """Swapping a key must reach a client that was already built with the old one."""
+    import gptme.config.user as user_mod
+    from gptme.llm import llm_anthropic, llm_openai
+
+    monkeypatch.setattr(user_mod, "config_path", str(tmp_path / "config.toml"))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    monkeypatch.setenv(f"{provider.upper()}_API_KEY", "")
+    monkeypatch.setenv(f"GPTME_{provider.upper()}_API_KEY", prefixed_key)
+    monkeypatch.setenv("LLM_PROXY_URL", "")
+    monkeypatch.setenv("LLM_PROXY_API_KEY", "")
+    monkeypatch.setattr(llm_openai, "clients", dict(llm_openai.clients))
+    monkeypatch.setattr(llm_anthropic, "_anthropic", None)
+    monkeypatch.setattr(llm_anthropic, "_is_proxy", False)
+
+    for key in ("sk-first", "sk-second"):
+        response = client.post(
+            "/api/v2/user/api-key",
+            json={"provider": provider, "api_key": key, "skip_validation": True},
+        )
+        assert response.get_json()["restart_required"] is False
+        used = (
+            llm_anthropic.get_client()
+            if provider == "anthropic"
+            else llm_openai.get_client(provider)
+        )
+        assert used is not None
+        assert used.api_key == key
+
+
+def test_v2_user_api_key_says_when_a_restart_is_needed(
+    client: FlaskClient, tmp_path, monkeypatch
+):
+    import gptme.config.user as user_mod
+
+    monkeypatch.setattr(user_mod, "config_path", str(tmp_path / "config.toml"))
+    monkeypatch.setattr("gptme.config.core.reload_config", lambda: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("MODEL", "")
+    stub_key_validation(monkeypatch)
+
+    def fail(provider):
+        raise RuntimeError("no client")
+
+    monkeypatch.setattr("gptme.llm.init_llm", fail)
+    response = client.post(
+        "/api/v2/user/api-key",
+        json={
+            "provider": "openai",
+            "api_key": "sk-test",
+            "model": "openai/gpt-5.6-terra",
+        },
+    )
+    assert response.status_code == 200
+    assert response.get_json()["restart_required"] is True
 
 
 def test_v2_user_api_key_persists_env_entry(client: FlaskClient, tmp_path, monkeypatch):
@@ -1048,6 +1167,8 @@ def test_v2_user_api_key_skip_validation_bypasses_live_check(
         )  # would fail if called
 
     monkeypatch.setattr("gptme.server.api_v2.validate_api_key_status", fake_validate)
+    monkeypatch.setattr("gptme.server.api_v2.rebuild_client", lambda provider: None)
+    monkeypatch.setattr("gptme.llm.init_llm", lambda provider: None)
 
     response = client.post(
         "/api/v2/user/api-key",
@@ -1804,7 +1925,9 @@ def test_external_session_provider_get_session_searches_beyond_list_limit():
 
     provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
     late_path = Path("/tmp/sessions/late-session.jsonl")
-    provider._discover_paths = lambda days: [late_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [  # type: ignore[method-assign]
+        late_path
+    ]
 
     class _Transcript:
         def to_dict(self) -> dict[str, Any]:
@@ -1837,7 +1960,10 @@ def test_external_session_provider_list_sessions_skips_unreadable_transcripts():
     provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
     bad_path = Path("/tmp/sessions/bad-session.jsonl")
     good_path = Path("/tmp/sessions/good-session.jsonl")
-    provider._discover_paths = lambda days: [bad_path, good_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [  # type: ignore[method-assign]
+        bad_path,
+        good_path,
+    ]
 
     class _Transcript:
         def __init__(self, path: Path) -> None:
@@ -1878,7 +2004,7 @@ def test_external_session_provider_get_session_skips_unreadable_matching_transcr
 
     provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
     bad_path = Path("/tmp/sessions/bad-session.jsonl")
-    provider._discover_paths = lambda days: [bad_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [bad_path]  # type: ignore[method-assign]
 
     def _read_transcript(path: Path) -> Any:
         raise ValueError(f"cannot read {path}")
@@ -1930,6 +2056,8 @@ def test_cli_provider_list_sessions(monkeypatch):
 
     def mock_run_cli(args: list[str], timeout: int = 60) -> str | None:
         if args[0] == "discover":
+            if "--help" in args:  # capability probe, not a discovery scan
+                return None
             call_count["discover"] += 1
             return discover_output
         if args[0] == "transcript":
@@ -2137,7 +2265,9 @@ def test_external_session_list_then_get_roundtrip(client: FlaskClient, monkeypat
     # Use a resolved path so the ID is the same everywhere — _discover_paths
     # resolves in production; tests that override it must do the same.
     session_path = Path("/tmp/sessions/roundtrip-session.jsonl").resolve()
-    provider._discover_paths = lambda days: [session_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [  # type: ignore[method-assign]
+        session_path
+    ]
 
     class _Transcript:
         def to_dict(self) -> dict[str, Any]:
@@ -3087,9 +3217,9 @@ def test_v2_create_conversation_default_system_prompt(
         "gptme.prompts.workspace.config_path",
         str(tmp_path / "config.toml"),
     )
-    # Isolate from any configured default model: its default_tool_format would
-    # change the prompt content and break the hardcoded "markdown" comparison below.
-    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: None)
+    # Isolate from any configured default model: the prompt names it, and its
+    # default_tool_format would break the hardcoded "markdown" comparison below.
+    monkeypatch.setattr("gptme.server.api_v2._effective_model", lambda *_a, **_k: None)
 
     convname = f"test-server-v2-{random.randint(0, 1000000)}"
     # Explicit external workspace: creation accepts client-supplied workspace

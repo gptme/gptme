@@ -535,3 +535,88 @@ def test_fd_line_reader_returns_lines_times_out_and_hits_eof():
         os.close(r)
         if w != -1:
             os.close(w)
+
+
+def test_login_escapes_rich_markup_in_poll_error() -> None:
+    """Server error strings containing Rich closing tags must not raise MarkupError."""
+    result, _, _, save = _login(
+        [_resp(200, AUTHORIZE), _resp(400, {"error": "bad [/foo] error"})]
+    )
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "bad [/foo] error" in result.output
+    save.assert_not_called()
+
+
+def test_login_escapes_rich_markup_in_url_and_device_fields() -> None:
+    """URLs and device-flow fields containing brackets must render literally."""
+    auth_payload = {
+        **AUTHORIZE,
+        "user_code": "CODE-[/bar]",
+        "verification_uri": "https://example.test/[/baz]",
+    }
+    runner = CliRunner()
+    with (
+        patch(
+            "requests.post",
+            side_effect=[
+                _resp(200, auth_payload),
+                _resp(200, {"access_token": "tok", "sub": "user[/qux]"}),
+            ],
+        ),
+        patch("gptme.cli.auth.time.sleep"),
+        patch("gptme.cli.auth.webbrowser.open"),
+        patch("gptme.llm.llm_gptme._save_token"),
+    ):
+        result = runner.invoke(
+            main,
+            ["login", "--url", "https://svc.test/[/foo]", "--no-browser"],
+        )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "https://svc.test/[/foo]" in result.output
+    assert "CODE-[/bar]" in result.output
+    assert "user[/qux]" in result.output
+
+
+def test_openrouter_escapes_rich_markup_in_error() -> None:
+    """OpenRouter OAuth errors with Rich markup tags must exit cleanly."""
+    with patch(
+        "gptme.llm.llm_openrouter_subscription.oauth_get_api_key",
+        side_effect=RuntimeError("server said [/foo]"),
+    ):
+        result = CliRunner().invoke(main, ["openrouter", "--no-browser"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "server said [/foo]" in result.output
+
+
+def test_openai_subscription_escapes_rich_markup_in_error() -> None:
+    """OpenAI subscription errors with Rich markup tags must exit cleanly."""
+    with patch(
+        "gptme.llm.llm_openai_subscription.oauth_authenticate",
+        side_effect=RuntimeError("server said [/foo]"),
+    ):
+        result = CliRunner().invoke(main, ["openai-subscription", "--no-browser"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "server said [/foo]" in result.output
+
+
+def test_device_code_prompt_escapes_rich_markup() -> None:
+    """A code or URL with Rich tags must print as typed, not raise MarkupError."""
+    import io
+
+    from rich.console import Console
+
+    from gptme.cli.auth import _print_device_code_prompt
+
+    output = io.StringIO()
+    with patch("gptme.cli.auth.console", Console(file=output, width=200)):
+        _print_device_code_prompt("https://x.test/[/foo]", "AB[/bar]", 900)
+        _print_device_code_prompt(
+            "https://x.test/[/foo]", "AB[/bar]", 900, "https://x.test/[/baz]"
+        )
+    text = output.getvalue()
+    assert "AB[/bar]" in text
+    assert "https://x.test/[/foo]" in text
+    assert "https://x.test/[/baz]" in text

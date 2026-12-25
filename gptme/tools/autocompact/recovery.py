@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ipaddress
+import logging
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from ...message import len_tokens
 from .config import _get_keep_head
@@ -14,6 +17,8 @@ if TYPE_CHECKING:
 
     from ...logmanager import LogManager
     from ...message import Message, MessageMetadata
+
+logger = logging.getLogger(__name__)
 
 
 def compact_for_overflow(manager: LogManager) -> list[Message]:
@@ -135,6 +140,48 @@ def _drop_to_retry_target(messages: list[Message], model: str) -> list[Message]:
     return messages
 
 
+def _is_own_server(provider: str) -> bool:
+    """Whether the user probably runs this model server, going by its address.
+
+    A custom provider can also be a hosted gateway, whose window they can't change.
+    """
+    from ...llm.models.resolution import _get_custom_provider_config
+
+    if provider == "local":
+        return True
+    config = _get_custom_provider_config(provider)
+    if config is None:
+        return False
+    try:
+        host = urlsplit(config.base_url).hostname or ""
+    except ValueError:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        # Names from the local network: "localhost", "gpu-box", "gpu-box.local"
+        return bool(host) and ("." not in host or host.endswith(".local"))
+
+
+def _still_too_long(error: Exception, model: str) -> Exception:
+    """Say what helps when nothing is left to leave out; returns the error to raise.
+
+    Only for the user's own model server, where the context window is a setting.
+    gptme's first message can exceed a small one all by itself.
+    """
+    from ...llm import get_provider_from_model
+
+    if _is_own_server(get_provider_from_model(model)):
+        logger.warning(
+            "This is too long for the model, even without the older messages. "
+            "gptme's own instructions take about 11000 tokens with the usual tools, so "
+            "give the model a context window of 32768 tokens or more. For llama.cpp, "
+            "start llama-server with -c 32768. If your last message is very long, "
+            "save the text to a file and ask gptme to read it in parts."
+        )
+    return error
+
+
 def recover_reply(
     manager: LogManager | None,
     messages: list[Message],
@@ -191,7 +238,7 @@ def recover_reply(
             if attempt > 0 and len_tokens(candidate, model) >= len_tokens(
                 before_messages, model
             ):
-                raise error
+                raise _still_too_long(error, model)
             success = False
             provider_after = None
             method = "trim" if attempt == 0 else "drop_oldest"
@@ -210,7 +257,7 @@ def recover_reply(
                     # save stored tokens without shrinking provider input.
                     smaller = _drop_to_retry_target(candidate, model)
                     if len(smaller) == len(candidate):
-                        raise error
+                        raise _still_too_long(error, model)
                     candidate = smaller
                     method = "drop_oldest"
                 with guard():
@@ -241,6 +288,7 @@ def recover_reply(
                     provider_tokens_before=provider_before,
                     provider_tokens_after=provider_after,
                 )
+        # Retry limit: older messages may remain, so the window hint could mislead.
         raise error
     finally:
         if not keep_view:

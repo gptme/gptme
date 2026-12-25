@@ -28,7 +28,8 @@ BELOW the model and ABOVE the OS that:
    lists names only. Existing secret-path rules still apply independently.
 
 **Modes** (set via ``GPTME_GUARDRAILS`` env var):
-  ``shadow``  — log what would be blocked, return ``None`` (allow, fall through).
+  ``shadow``  — warn about what ``enforce`` would block, return ``None`` (allow,
+                fall through).
                 This is the default — zero behavior change, fully observable.
   ``enforce`` — return ``ConfirmationResult.skip(reason)`` to block execution.
   ``off``     — return ``None`` always (hook is a no-op; disable fully).
@@ -1208,6 +1209,20 @@ def _get_mode() -> str:
     return raw
 
 
+def _warn_not_blocked(block_reason: str) -> None:
+    """Tell the user about a match in shadow mode, where the guardrail only warns.
+
+    The reasons are written for a refusal ("Secret path access blocked: ...",
+    "Blocked: ..."), which would be wrong here. Don't say that the call ran, either: the user may
+    still decline it.
+    """
+    logger.warning(
+        "Guardrail warning: %s Not blocked: guardrails only warn by default. "
+        "Set GPTME_GUARDRAILS=enforce to block this, or =off to hide the warning.",
+        block_reason.removeprefix("Blocked: ").replace(" blocked: ", ": ", 1),
+    )
+
+
 # ---------------------------------------------------------------------------
 # The guardrail hook
 # ---------------------------------------------------------------------------
@@ -1220,7 +1235,7 @@ def guardrail_hook(
 ) -> ConfirmationResult | None:
     """Deterministic pre-execution guardrail hook (TOOL_CONFIRM, priority 200).
 
-    In shadow mode (default) — logs what would be blocked but returns ``None``
+    In shadow mode (default) — warns about what it would block but returns ``None``
     to fall through to the next hook (no behavior change).
 
     In enforce mode — returns ``ConfirmationResult.skip(reason)`` to prevent
@@ -1244,7 +1259,7 @@ def guardrail_hook(
         return None  # Allow — fall through to next hook
 
     if mode == "shadow":
-        logger.warning("Guardrail (shadow): would block — %s", block_reason)
+        _warn_not_blocked(block_reason)
         return None  # Shadow mode: log but don't actually block
 
     # Enforce mode — policy_block_message logs the block once at WARNING
@@ -1312,7 +1327,35 @@ def _tool_block_reason(
     elif tool_use.tool in _RAG_INDEX_TOOLS:
         block_reason = _rag_index_secret_path_reason(tool_use, preview)
 
-    return block_reason
+    return block_reason or _helper_call_secret_path_reason(tool_use)
+
+
+# Helpers whose string arguments are search queries, not paths.
+_QUERY_HELPERS = frozenset({"rag_search", "search", "search_chats"})
+
+
+def _helper_call_secret_path_reason(tool_use: "ToolUse") -> str | None:
+    """Apply the ``ipython`` rule to a cell that is one registered helper call.
+
+    ``execute_python`` confirms ``view_image("x")`` as the helper's owning tool,
+    with the cell as content, so the ``ipython`` branch above never sees it.
+    """
+    from ..tools.python import (
+        _single_registered_function_owner,
+        registered_function_tools,
+    )
+
+    # Only tools that own helpers: a file tool's content is not Python.
+    if tool_use.tool not in registered_function_tools.values():
+        return None
+    code = (tool_use.content or "").strip()
+    if _single_registered_function_owner(code) != tool_use.tool:
+        return None
+    # The owner check guarantees one call to a plain name with literal arguments.
+    call = ast.parse(code).body[0].value  # type: ignore[attr-defined]
+    if call.func.id in _QUERY_HELPERS:
+        return None
+    return _ipython_secret_path_reason(code)
 
 
 def guardrail_pre_hook(
@@ -1370,7 +1413,7 @@ def guardrail_pre_hook(
         return
 
     if mode == "shadow":
-        logger.warning("Guardrail (shadow): would block — %s", block_reason)
+        _warn_not_blocked(block_reason)
         return
 
     data.deny(

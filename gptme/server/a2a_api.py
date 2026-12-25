@@ -286,11 +286,13 @@ def _create_task_conversation(task_id: str, user_text: str) -> ConversationSessi
     if _tools_unset(chat_config.tools):
         chat_config.tools = _default_conversation_tools()
 
+    from .api_v2 import _effective_model, _resolve_prompt_tool_format
+
     msgs = get_prompt(
         tools=list(get_toolchain(chat_config.tools, strict=False)),
         interactive=chat_config.interactive,
-        tool_format=chat_config.tool_format or "markdown",
-        model=chat_config.model,
+        tool_format=_resolve_prompt_tool_format(chat_config),
+        model=_effective_model(chat_config),
         prompt="full",
         workspace=chat_config.workspace,
         agent_path=chat_config.agent,
