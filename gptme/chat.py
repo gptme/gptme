@@ -42,6 +42,7 @@ from .message import (
     is_output_quiet,
     len_tokens,
     set_output_format,
+    turn_messages,
 )
 from .prompt_queue import drain_prompt_queue, requeue_prompts
 from .telemetry import set_conversation_context, trace_function
@@ -695,7 +696,9 @@ def _run_chat_loop_inner(
                         parked_waiting = False
                     elif user_input is None:
                         # Either user wants to exit OR we should generate response directly
-                        if not consume_queue or _should_prompt_for_input(manager.log):
+                        if not consume_queue or _should_prompt_for_input(
+                            manager.log, manager
+                        ):
                             # User wants to exit
                             break
                         # Don't prompt for input, generate response directly (crash recovery, etc.)
@@ -1365,25 +1368,8 @@ def _run_post_tool_compaction(manager: LogManager) -> bool:
     return manager.current_view != view_before
 
 
-def _transparent_system_notice(msg: Message) -> bool:
-    """True for system notices that must not look like crash recovery."""
-    if msg.role != "system" or msg.call_id:
-        return False
-    meta = msg.metadata or {}
-    return (
-        "compaction_reminder_view" in meta
-        or meta.get("idle_notification") is True
-        or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
-    )
-
-
-def _should_prompt_for_input(log: Log) -> bool:
-    """
-    Determine if we should ask for user input or generate response directly.
-
-    Returns True if we should prompt for input, False if we should generate response.
-    This preserves the original logic for handling edge cases like crash recovery.
-    """
+def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> bool:
+    """Whether to ask the user for input (True) or generate a response (False)."""
     # Context-only hook messages carry data for the provider, not turn intent.
     # Remove them from all control-marker and crash-recovery decisions.
     log = Log([m for m in log if not (m.metadata or {}).get("context_only")])
@@ -1392,10 +1378,11 @@ def _should_prompt_for_input(log: Log) -> bool:
     # last-message decision. Other system messages may be markdown tool
     # results without a call_id, including results from older saved logs.
     # Preserve their continuation.
-    effective_last = next(
-        (msg for msg in reversed(log) if not _transparent_system_notice(msg)),
-        None,
-    )
+    turns = turn_messages(log)
+    effective_last = turns[-1] if turns else None
+    # Answering right after /undo would bring back what the user took back
+    if manager is not None and turns == manager.undone_to:
+        return True
 
     # Scan the whole suffix after the last assistant/user for control markers.
     # A later tool result must not mask a decline, interrupt, or provider error;
@@ -1621,7 +1608,7 @@ def _get_user_input(
     """Get user input, returning None if user wants to exit."""
     clear_interruptible()  # Don't interrupt during user input
 
-    if not force_prompt and not _should_prompt_for_input(log):
+    if not force_prompt and not _should_prompt_for_input(log, manager):
         # Last message was from user (crash recovery, edited log): let it reply
         return None
     # print diff between now and last user message timestamp

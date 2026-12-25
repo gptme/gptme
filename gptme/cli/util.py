@@ -47,6 +47,8 @@ from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 import click
 
 from ..util.git_cmd import GIT_CMD
+from ..util.stdio import allow_unencodable_stdout
+from ..util.terminal import set_env_hint
 
 if TYPE_CHECKING:
     from click.shell_completion import CompletionItem
@@ -233,6 +235,7 @@ if _parent_prog := os.environ.get("GPTME_PARENT_PROG"):
 @click.option("-v", "--verbose", is_flag=True, help="Enable verbose output.")
 def main(verbose: bool = False):
     """Utility commands for gptme."""
+    allow_unencodable_stdout()
 
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
@@ -2124,7 +2127,7 @@ def models_test(model_name: str | None, as_json: bool):
             else:
                 click.echo(f"❌ {result['error']}")
                 click.echo()
-                click.echo(f"Set it with: export {env_var}=your-api-key")
+                click.echo(f"Set it with: {set_env_hint(env_var, 'your-api-key')}")
                 click.echo("Or add to ~/.config/gptme/config.toml under [env]")
             sys.exit(1)
         result["api_key_env"] = env_var
