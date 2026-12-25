@@ -1013,9 +1013,8 @@ class TestToolUseFormatting:
         ]
         # A required argument sent as JSON null is missing too (it would reach the
         # tool as None and crash there).
-        call = ToolUse(
-            "test_tool", None, None, kwargs={"command": None, "x": "y"}, call_id="n"
-        )
+        null_kwargs = {"command": None, "x": "y"}  # as parsed from JSON null
+        call = ToolUse("test_tool", None, None, kwargs=null_kwargs, call_id="n")  # type: ignore[arg-type]
         [null_result] = call.execute()
         assert ran == []
         assert "missing required argument(s) command (it got x)" in null_result.content
