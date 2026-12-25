@@ -348,6 +348,26 @@ def _find_closest_model_properties(
     return found[1]
 
 
+def _find_vendor_properties(model_name: str) -> "_ModelDictMeta | None":
+    """Properties of ``vendor/model`` from the vendor's own list.
+
+    For gateways that keep the vendors' names. Our short list for the gateway
+    would lend a neighbour's context and price instead (Sonnet 4.5 as Haiku 5.5).
+    """
+    vendor, _, name = model_name.split("@")[0].partition("/")
+    models = MODELS.get(cast("Provider", vendor))
+    if not name or not models:
+        return None
+    provider = cast("Provider", vendor)
+    found = models.get(name) or _find_base_model_properties(provider, name)
+    if not found:
+        return None
+    props = cast("_ModelDictMeta", dict(found))
+    props.pop("context_budget", None)  # validated for the vendor's API only
+    props["default_tool_format"] = "tool"
+    return props
+
+
 # Providers that resell or proxy other vendors' models. A bare model name
 # resolves to these only when no vendor API lists it.
 _RESELLER_PROVIDERS = frozenset(
@@ -518,6 +538,11 @@ def _resolve_model(model: str) -> ModelMeta:
                         model_name,
                         e,
                     )
+
+            if provider == "requesty" and (
+                vendor_props := _find_vendor_properties(lookup_model_name)
+            ):
+                return ModelMeta(provider, model_name, **vendor_props)
 
             # Unknown model, try to find base model properties (for variants with date suffixes)
             base_props = _find_base_model_properties(provider, lookup_model_name)

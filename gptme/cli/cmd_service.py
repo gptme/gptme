@@ -664,6 +664,9 @@ def init(
                     preserved = _read_model_from_unit_file(_c)
                     if preserved:
                         break
+        if preserved == "gpt-4o-mini":
+            # Our own former default, shut down 2027-01-14: nobody chose it.
+            preserved = None
         if preserved:
             model = preserved
             click.echo(

@@ -14,6 +14,19 @@ if TYPE_CHECKING:
     from .models import _ModelDictMeta  # fmt: skip
 
 OPENAI_MODELS_DEPRECATED: dict[str, "_ModelDictMeta"] = {
+    # Shut down 2026-10-23: https://developers.openai.com/api/docs/deprecations
+    "gpt-4.1-nano": {
+        "context": 1_047_576,
+        "max_output": 32_768,
+        "price_input": 0.1,
+        "price_output": 0.4,
+        "supports_vision": True,
+        "supports_parallel_tool_calls": True,
+        "supports_strict_tools": True,
+        "preferred_edit_format": "whole",
+        "knowledge_cutoff": datetime(2024, 6, 1, tzinfo=timezone.utc),
+        "deprecated": True,
+    },
     # Shut down 2027-01-14: https://developers.openai.com/api/docs/deprecations
     # (gpt-4o, gpt-4o-mini, gpt-4.1, gpt-4.1-mini; replacement gpt-6-luna)
     # GPT-4.1

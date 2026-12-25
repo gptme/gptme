@@ -173,17 +173,6 @@ _OPENAI_MODELS_ACTIVE: dict[str, "_ModelDictMeta"] = {
         "preferred_edit_format": "whole",
         "knowledge_cutoff": datetime(2024, 5, 31, tzinfo=timezone.utc),
     },
-    "gpt-4.1-nano": {
-        "context": 1_047_576,
-        "max_output": 32_768,
-        "price_input": 0.1,
-        "price_output": 0.4,
-        "supports_vision": True,
-        "supports_parallel_tool_calls": True,
-        "supports_strict_tools": True,
-        "preferred_edit_format": "whole",
-        "knowledge_cutoff": datetime(2024, 6, 1, tzinfo=timezone.utc),
-    },
     # OpenAI o4-mini
     "o4-mini": {
         "context": 200_000,
