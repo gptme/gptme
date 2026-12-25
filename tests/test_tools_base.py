@@ -1028,13 +1028,13 @@ class TestToolUseFormatting:
             required=True,
         )
         ran.clear()
-        call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="d")  # type: ignore[arg-type]
+        call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="d")  # type: ignore[dict-item]
         list(call.execute())
         assert ran == [{"command": None}]
         # So does an omitted type (anyOf schemas), which Parameter keeps as None.
         spec.parameters[0] = Parameter(name="command", type=None, required=True)
         ran.clear()
-        call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="f")  # type: ignore[arg-type]
+        call = ToolUse("test_tool", None, None, kwargs={"command": None}, call_id="f")  # type: ignore[dict-item]
         list(call.execute())
         assert ran == [{"command": None}]
         # Function-derived parameters (ToolSpec.from_function) carry Python type names.
@@ -1042,8 +1042,12 @@ class TestToolUseFormatting:
             spec.parameters[0] = Parameter(name="command", type=py_type, required=True)
             ran.clear()
             call = ToolUse(
-                "test_tool", None, None, kwargs={"command": None}, call_id="g"
-            )  # type: ignore[arg-type]
+                "test_tool",
+                None,
+                None,
+                kwargs={"command": None},  # type: ignore[dict-item]
+                call_id="g",
+            )
             list(call.execute())
             assert ran == [{"command": None}], py_type
         # An absent key is still missing.
