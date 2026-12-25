@@ -2515,7 +2515,11 @@ export class ApiClient {
         replaceMessageByTimestamp(conversationId, message.timestamp!, attachedMessage);
         let saved = false;
         try {
-          await this.sendMessage(conversationId, attachedMessage);
+          const sent = await this.sendMessage(conversationId, attachedMessage);
+          // A command that left nothing to answer must not be stepped.
+          if (sent?.awaiting_reply === false) {
+            stopPlaceholderGeneration(conversationId, message.timestamp!);
+          }
           attachedMessage._status = 'sent';
           attachedMessage._retry = {
             persistence: 'saved',

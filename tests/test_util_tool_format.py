@@ -301,7 +301,7 @@ class TestFormatToolInfo:
         )
         result = format_tool_info(tool)
         assert "{%" not in result
-        assert ("yes" in result) != ("\nno\n" in result)
+        assert "\nno\n" in result and "yes" not in result
 
     def test_unavailable_status(self):
         result = format_tool_info(_tool(available=False), include_tokens=False)
