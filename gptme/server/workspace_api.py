@@ -520,7 +520,7 @@ def download_zip(conversation_id: str):
         return error
     try:
         try:
-            manager = LogManager.load(conversation_id, lock=False)
+            manager = _find_conversation(conversation_id)
         except FileNotFoundError:
             return flask.jsonify({"error": "Conversation not found"}), 404
         root_param = request.args.get("root", "workspace")
