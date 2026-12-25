@@ -1661,6 +1661,20 @@ class TestSensitiveArgs:
         """The shared rule protects private config descendants, including backups."""
         assert not is_allowlisted("cat ~/.config/gptme/config.local.toml.bak")
 
+    def test_gptme_config_tree_can_be_symlinked(self, tmp_path: Path, monkeypatch):
+        from gptme.tools.shell_validation import _token_is_sensitive
+
+        home, config = tmp_path / "home", tmp_path / "settings"
+        home.mkdir()
+        (config / "gptme" / "memory").mkdir(parents=True)
+        (config / "gptme" / "auth").mkdir()
+        (home / ".config").symlink_to(config, target_is_directory=True)
+        (config / "gptme" / "auth" / "session.json").touch()
+        (config / "gptme" / "memory" / "link.md").symlink_to("../auth/session.json")
+        monkeypatch.setenv("HOME", str(home))
+        assert not _token_is_sensitive("~/.config/gptme/memory/note.md", None)
+        assert _token_is_sensitive("~/.config/gptme/memory/link.md", None)
+
     def test_ls_ssh_dir_not_allowlisted(self):
         """`ls ~/.ssh` must require confirmation — reveals key file names."""
         assert not is_allowlisted("ls ~/.ssh")

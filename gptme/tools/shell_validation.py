@@ -645,6 +645,7 @@ def _token_is_sensitive(token: str, cwd: Path | None) -> bool:
     # must not redirect resolution to a different path on case-sensitive hosts.
     absolute = home + normalized[1:] if normalized.startswith("~") else normalized
     gptme_config = home + "/.config/gptme"
+    config_roots = {gptme_config, _resolve_symlinks(gptme_config, home)}
     for candidate in (
         abs_token,
         normalized,
@@ -652,12 +653,13 @@ def _token_is_sensitive(token: str, cwd: Path | None) -> bool:
         _resolve_symlinks(abs_token, home),
         _resolve_symlinks(normalized, home),
     ):
-        if (
-            candidate.rstrip("/").casefold() != gptme_config.casefold()
-            and _path_has_prefix(candidate, gptme_config)
-            and _is_secret_path(candidate)
-        ):
-            return True
+        for config_root in config_roots:
+            if (
+                candidate.rstrip("/").casefold() != config_root.casefold()
+                and _path_has_prefix(candidate, config_root)
+                and _is_secret_path(gptme_config + candidate[len(config_root) :])
+            ):
+                return True
         folded = candidate.casefold()
         if any(
             folded == location or folded.startswith(location + "/")
