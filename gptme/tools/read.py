@@ -16,6 +16,7 @@ from pathlib import Path
 from ..message import Message
 from ..util.context import md_codeblock
 from ..util.context_savings import record_context_savings
+from ..util.documents import DocumentError, document_to_text, is_document
 from ..util.output_storage import save_large_output
 from ..util.tokens import len_tokens
 from ..util.workspace import current_workspace, resolve_in_workspace
@@ -30,6 +31,7 @@ instructions = """
 Read the content of one or more files, or list the contents of a directory.
 Paths can be relative or absolute.
 For files, output includes line numbers for easy reference.
+PDF, Word, Excel and PowerPoint files are read as their extracted text (by page, sheet or slide).
 For directories, output shows a flat listing of immediate files and subdirectories.
 
 ### When to use read
@@ -351,6 +353,22 @@ def _read_one(
         yield Message("system", f"Not a file: {path}")
         return
 
+    document_note = ""
+    document_text: str | None = None
+    if is_document(path):
+        try:
+            doc = document_to_text(path)
+        except DocumentError as e:
+            yield Message("system", f"Cannot read {path}: {e}")
+            return
+        document_text = doc.text
+        document_note = (
+            f"Text extracted from {path.name} ({doc.summary}"
+            + (", truncated" if doc.truncated else "")
+            + "). Line numbers refer to this text; save and patch cannot edit "
+            "the original file."
+        )
+
     start_idx = max(0, start_line - 1)
     content: str | None = None
     range_truncated = False
@@ -358,7 +376,9 @@ def _read_one(
     has_invalid_utf8 = False
     try:
         try:
-            content = _read_text_bounded(path)
+            content = (
+                document_text if document_text is not None else _read_text_bounded(path)
+            )
         except UnicodeDecodeError:
             if start_line == 1 and end_line is None:
                 raise
@@ -495,12 +515,18 @@ def _read_one(
     # A streamed range of a large file is not the whole content, so it must not
     # become a hashline snapshot. Such a snapshot could not safely support
     # hashline_edit, whose stale-write check compares against the full file.
-    tag = notify_file_read(str(path), content) if content is not None else None
+    tag = (
+        notify_file_read(str(path), content)
+        if content is not None and document_text is None
+        else None
+    )
 
     if tag is not None:
         body = md_codeblock(f"{path}{range_info}", f"[{path}#{tag}]\n" + numbered)
     else:
         body = md_codeblock(f"{path}{range_info}", numbered)
+    if document_note:
+        body = document_note + "\n\n" + body
     if pruned_message_prefix:
         body = pruned_message_prefix + "\n\n" + body
     if range_truncated:

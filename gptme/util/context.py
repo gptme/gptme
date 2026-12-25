@@ -355,12 +355,35 @@ def md_codeblock(lang: str | Path, content: str) -> str:
     return f"{fence}{lang}\n{content}\n{fence}"
 
 
+def document_as_codeblock(path: Path, display_path: Path | str | None = None) -> str:
+    """The text of a PDF, Word, Excel or PowerPoint file as a codeblock.
+
+    The first line says what was extracted ("3 pages"), or why nothing could be.
+    """
+    from .documents import DocumentError, document_to_text  # fmt: skip
+
+    label = display_path if display_path is not None else path
+    try:
+        doc = document_to_text(path)
+    except DocumentError as e:
+        return md_codeblock(label, f"Cannot read {path.name}: {e}")
+    header = f"Text extracted from {path.name} ({doc.summary}"
+    header += ", truncated)" if doc.truncated else ")"
+    return md_codeblock(
+        label, header + "\n\n" + _check_content_size(doc.text, str(path))
+    )
+
+
 def textfile_as_codeblock(
     path: Path, *, display_path: Path | None = None
 ) -> str | None:
     """Include file content as a codeblock."""
+    from .documents import is_document  # fmt: skip
+
     try:
         if path.exists() and path.is_file():
+            if is_document(path):
+                return document_as_codeblock(path, display_path)
             try:
                 return md_codeblock(
                     display_path if display_path is not None else path,
@@ -1441,6 +1464,10 @@ def _resource_to_codeblock(
         # check if prompt is a path, if so, replace it with the contents of that file
         f = _prompt_file_path(prompt)
         if f.exists() and f.is_file():
+            from .documents import is_document  # fmt: skip
+
+            if is_document(f):
+                return document_as_codeblock(f, prompt)
             file_content = _check_content_size(_read_text_capped(f), str(f))
             return md_codeblock(prompt, file_content)
         if f.exists() and f.is_dir():
@@ -1566,7 +1593,9 @@ def _parse_prompt_files(prompt: str) -> Path | None:
             return p
         except UnicodeDecodeError:
             # If not text, check if supported binary format
-            if p.suffix[1:].lower() in ["png", "jpg", "jpeg", "gif", "pdf"]:
+            from .documents import is_document  # fmt: skip
+
+            if p.suffix[1:].lower() in ["png", "jpg", "jpeg", "gif"] or is_document(p):
                 return p
             return None
     except PermissionError:
