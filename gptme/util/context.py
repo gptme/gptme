@@ -886,6 +886,17 @@ def _include_paths(
     files = []
     total_content_size = 0
     skipped_paths: list[str] = []
+    skipped_documents: list[str] = []
+
+    def skip(word: str) -> None:
+        from .documents import is_document  # fmt: skip
+
+        skipped_paths.append(word)
+        try:
+            if (f := _prompt_file_path(word)).is_file() and is_document(f):
+                skipped_documents.append(word)
+        except OSError:
+            pass
 
     # Process file paths
     for word in file_paths:
@@ -894,7 +905,7 @@ def _include_paths(
         if not use_fresh_context():
             if total_content_size >= INCLUDE_PATHS_MAX_CONTENT:
                 # Budget exhausted: skip entirely (text and binary alike)
-                skipped_paths.append(word)
+                skip(word)
                 continue
             try:
                 f = _prompt_file_path(word)
@@ -945,7 +956,7 @@ def _include_paths(
             if over_budget:
                 mime, _ = mimetypes.guess_type(str(f))
                 if not mime or mime.startswith("text/"):
-                    skipped_paths.append(word)
+                    skip(word)
                     continue  # text file: skip binary handling too
                 # Binary/image file: fall through so it still gets attached via msg.files
                 # (binary attachments are not counted against the text budget)
@@ -954,7 +965,7 @@ def _include_paths(
             ):
                 content_size = len(contents)
                 if total_content_size + content_size > INCLUDE_PATHS_MAX_CONTENT:
-                    skipped_paths.append(word)
+                    skip(word)
                     continue  # text file: skip binary handling
                 total_content_size += content_size
                 append_msg += "\n\n" + contents
@@ -1003,6 +1014,15 @@ def _include_paths(
             f"include_paths: per-message content budget reached "
             f"({total_content_size}/{INCLUDE_PATHS_MAX_CONTENT} chars used); "
             f"skipped {len(skipped_paths)} path(s) to stay within limit: {skipped_paths}"
+        )
+
+    if skipped_documents:
+        # A document the model never saw must not be answered from the others:
+        # "how much do I pay in total?" over a partial set of invoices.
+        append_msg += (
+            "\n\nNot included, because this message is over its size limit: "
+            + ", ".join(skipped_documents)
+            + ". Say that these were left out instead of answering as if you had read them."
         )
 
     if files:
