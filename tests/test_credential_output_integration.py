@@ -147,7 +147,13 @@ def test_non_enforcing_modes_retain_auto_confirm_behavior(
 
 
 @pytest.mark.parametrize(
-    "command", ["printenv", "cat ~/.ssh/id_rsa", "tmux kill-server", "gh pr view 1 > x"]
+    "command",
+    [
+        "printenv",
+        "cat ~/.ssh/id_rsa",
+        "tmux kill-server",
+        'gh pr comment 1 --body "$(cmd)"',
+    ],
 )
 def test_shadow_warning_never_says_the_command_was_blocked(
     monkeypatch: pytest.MonkeyPatch, command: str, caplog: pytest.LogCaptureFixture
