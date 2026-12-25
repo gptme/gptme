@@ -826,6 +826,7 @@ def test_server_subagent_denies_out_of_workspace_read(
     inside.write_text("inside")
     outside = tmp_path / "secret.txt"
     outside.write_text("outside")
+    monkeypatch.chdir(workspace)  # as in a subprocess child
 
     clear_hooks()
     confirm_mod.record_chat_confirmation_mode(
@@ -861,3 +862,43 @@ def test_server_subagent_denies_out_of_workspace_read(
     )
     assert confirm_mod.session_requires_confirmation() is True
     assert confirm_mod.session_uses_server_read_checks() is True
+
+
+@pytest.mark.parametrize("pass_workspace", [True, False])
+def test_server_subagent_read_check_follows_the_session_directory(
+    monkeypatch, tmp_path, _clean_approvals, pass_workspace
+):
+    """Relative reads are judged where ``read`` opens them, not in the server's cwd."""
+    from contextvars import copy_context
+
+    from gptme.hooks.types import ToolExecutePreData
+    from gptme.tools import init_tools
+    from gptme.util import workspace as workspace_mod
+
+    init_tools(["read"])
+    confirm_mod = importlib.import_module("gptme.hooks.confirm")
+    workspace = tmp_path / "workspace"
+    elsewhere = tmp_path / "elsewhere"
+    for directory in (workspace, elsewhere):
+        directory.mkdir()
+        (directory / "notes.txt").write_text("notes")
+    monkeypatch.chdir(elsewhere)
+
+    def denied(path: str) -> bool:
+        data = ToolExecutePreData(
+            tool_use=ToolUse("read", [path], ""),
+            workspace=workspace if pass_workspace else None,
+        )
+        list(confirm_mod.subagent_server_read_pre_hook(data))
+        return data.denied
+
+    def check() -> None:
+        workspace_mod.set_workspace_cwd(str(workspace))
+        assert not denied("notes.txt")
+        assert not denied(str(workspace / "notes.txt"))
+        assert denied(str(elsewhere / "notes.txt"))
+        # The child's shell has left the workspace: the same name is now outside.
+        workspace_mod._promoted_next_cwd.set(str(elsewhere))
+        assert denied("notes.txt")
+
+    copy_context().run(check)

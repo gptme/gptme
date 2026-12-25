@@ -561,9 +561,13 @@ def subagent_server_read_pre_hook(data: Any) -> Generator[Any, None, None]:
         return
 
     from ..server.risk_approval import assess_tool_risk
+    from ..util.workspace import current_workspace, get_session_workspace
 
-    workspace = getattr(data, "workspace", None) or Path.cwd()
-    if assess_tool_risk(tool_use, workspace) is None:
+    # Relative paths open in the session's live directory, which the child's
+    # shell may have moved out of the workspace.
+    cwd = current_workspace()
+    workspace = getattr(data, "workspace", None) or get_session_workspace() or cwd
+    if assess_tool_risk(tool_use, workspace, cwd=cwd) is None:
         data.deny(
             "Skipped read: this read requires confirmation, and the parent "
             "server session asks the user before reading outside the "
