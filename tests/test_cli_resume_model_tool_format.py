@@ -455,7 +455,21 @@ def test_cli_resume_replacement_keeps_saved_system_prompt_without_system_flag(
         second = _run_cli(root, "-m", "mock/static", "hi again")
         assert second.returncode == 0, second.stderr
 
-    assert len(_replacement_text(saved)) < len(_replacement_text(default)) / 2
+    saved_text = _replacement_text(saved)
+    default_text = _replacement_text(default)
+    # "short" is the compact preset, not a literal body. After the default
+    # prompt was trimmed, compact is no longer under half of full, so the
+    # ratio is not a proxy for "the saved preset survived".
+    assert "You help users with programming tasks by reading code" in saved_text
+    assert (
+        "You are designed to help users with programming tasks, such as writing code"
+        in default_text
+    )
+    assert (
+        "You are designed to help users with programming tasks, such as writing code"
+        not in saved_text
+    )
+    assert len(saved_text) < len(default_text)
 
 
 def test_cli_resume_without_model_flag_catches_up_after_failed_startup(tmp_path):
