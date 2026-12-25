@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING
 
 import click
 
+from ..util.stdio import allow_unencodable_stdout
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -230,6 +232,7 @@ def main(task_num: int | None) -> None:
 
     Run a specific task: gptme-tutorial --task 2
     """
+    allow_unencodable_stdout()
     click.echo("\nWelcome to the gptme interactive tutorial!")
     click.echo("Complete 3 hands-on tasks to learn the basics.\n")
 
