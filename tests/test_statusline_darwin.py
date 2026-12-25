@@ -10,21 +10,28 @@ from gptme.tui import statusline
 
 def _fake_spawn(monkeypatch, command: list[str]):
     """Make os.posix_spawn run a real child in its own session for the test."""
+    # Keep each Popen alive: a dropped Popen's __del__ polls with waitpid and
+    # can reap the child before the code under test does (ChildProcessError
+    # on a busy machine). The closure lives as long as the monkeypatch.
+    procs: list[subprocess.Popen] = []
 
     def fake(path, argv, env, **kwargs):
-        return subprocess.Popen(
+        proc = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
-        ).pid
+        )
+        procs.append(proc)
+        return proc.pid
 
     monkeypatch.setattr(statusline.os, "posix_spawn", fake)
 
 
 def _fake_spawn_stdio(monkeypatch):
     """Make os.posix_spawn run argv with the requested stdio pipes."""
+    procs: list[subprocess.Popen] = []  # see _fake_spawn
 
     def fake(path, argv, env, **kwargs):
         sources: dict[int, int] = {}
@@ -43,6 +50,7 @@ def _fake_spawn_stdio(monkeypatch):
         finally:
             for fd in duped.values():
                 os.close(fd)
+        procs.append(proc)
         return proc.pid
 
     monkeypatch.setattr(statusline.os, "posix_spawn", fake)
@@ -105,7 +113,9 @@ def test_darwin_success(monkeypatch):
 def test_darwin_nonzero_stderr(monkeypatch):
     _fake_spawn_stdio(monkeypatch)
     assert (
-        statusline._run_statusline_darwin("printf 'bad' >&2; exit 3", {}, Path("."))
+        statusline._run_statusline_darwin(
+            "printf 'ok'; printf 'bad' >&2; exit 3", {}, Path(".")
+        )
         is None
     )
 

@@ -343,6 +343,19 @@ def auth_headers():
     return {"Authorization": "Bearer test-token-for-server-thread"}
 
 
+@pytest.fixture(scope="session", autouse=True)
+def isolated_ipython_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Give IPython shells a per-worker profile dir instead of ``~/.ipython``.
+
+    Otherwise every xdist worker (and the developer's own IPython) shares one
+    ``history.sqlite``; a busy machine then sees it locked and a test fails
+    while IPython cleans up.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("IPYTHONDIR", str(tmp_path_factory.mktemp("ipython")))
+        yield
+
+
 @pytest.fixture(autouse=True)
 def restore_cwd():
     """Restore the process cwd after every test.
