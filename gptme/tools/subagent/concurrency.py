@@ -21,7 +21,7 @@ _slot_sem_lock = threading.Lock()
 
 
 def _max_concurrent() -> int:
-    """Resolve max concurrent subagents from env > config > cpu-based default."""
+    """Resolve max concurrent subagents: env > config (bounding delegate) > delegate > cpu default."""
     env_val = os.environ.get("GPTME_SUBAGENT_MAX_CONCURRENT")
     if env_val:
         try:
