@@ -382,16 +382,22 @@ jobs:
 
     # Tauri signs the desktop app's server with the hardened runtime. macOS then
     # refuses the ad-hoc signed libraries PyInstaller unpacks at start, unless
-    # the entitlements allow them. An ad-hoc signature shows this without secrets.
+    # the entitlements allow them. An ad-hoc signature shows this without secrets,
+    # but only where System Integrity Protection is on; hosted runners may have it off.
     - name: Smoke-test server startup as signed in the desktop app (macOS)
       if: runner.os == 'macOS'
       run: |
         SERVER="$RUNNER_TEMP/gptme-server"
         cp dist/gptme-server "$SERVER"
         codesign --force --options runtime --sign - "$SERVER"
+        SIP=$(csrutil status || true)
+        echo "$SIP"
         if "$SERVER" --help; then
-          echo "::error::Starts without entitlements, so this step no longer tests them"
-          exit 1
+          if [[ "$SIP" == *"status: enabled"* ]]; then
+            echo "::error::Starts without entitlements, so this step no longer tests them"
+            exit 1
+          fi
+          echo "::notice::Starts without entitlements, but SIP is not enabled here, so that proves nothing"
         fi
         codesign --force --options runtime --entitlements tauri/entitlements.plist --sign - "$SERVER"
         python3 scripts/smoke_frozen_server.py "$SERVER"
