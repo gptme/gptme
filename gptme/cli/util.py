@@ -172,9 +172,9 @@ class LazyGroup(click.Group):
 
             if isinstance(e, InvalidConfigError):
                 raise click.ClickException(str(e)) from e
-            # A TOOL_ALLOWLIST (env or [env]) naming an unknown tool makes
-            # init_tools() raise; gptme reports it as a usage error, so do the
-            # same here rather than printing a traceback.
+            # A TOOL_ALLOWLIST (env or [env]) that is invalid or names an unknown
+            # tool makes init_tools() raise; gptme reports it as a usage error, so
+            # do the same here rather than printing a traceback.
             from ..tools import UnknownToolError
 
             if isinstance(e, UnknownToolError):
@@ -625,8 +625,13 @@ def context_index(path: str):
     init()
 
     # Index the file/directory
-    n_docs = rag_index(path)
-    print(f"Indexed {n_docs} documents")
+    click.echo("Indexing. This can take minutes for hundreds of files.", err=True)
+    try:
+        output = rag_index(path)
+    except RuntimeError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+    print(output)
 
 
 @context.command("retrieve")

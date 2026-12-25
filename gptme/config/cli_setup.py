@@ -5,13 +5,18 @@ resolving precedence between CLI args, saved configs, env vars, and defaults.
 """
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from ..context.config import parse_context_budget
-from ..tools import get_available_tools, get_toolchain, interactive_default_tools
+from ..tools import (
+    ToolSettingError,
+    get_available_tools,
+    get_toolchain,
+    interactive_default_tools,
+)
 from ..tools._allowlist import (
     TOOL_PRESETS,
     expand_tool_allowlist_presets,
@@ -30,7 +35,7 @@ from .core import (
 )
 
 if TYPE_CHECKING:
-    from ..tools.base import ToolFormat
+    from ..tools.base import ToolFormat, ToolSpec
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +145,7 @@ def parse_tool_specs(specs: Iterable[str]) -> str | None:
 
     Raises:
         ValueError: on ``none`` combined with other tools, mixed ``+``/``-``
-            syntax, or bare names mixed with ``-`` exclusions.
+            syntax, bare names mixed with ``-`` exclusions, or an excluded preset.
     """
     tools_list = [t.strip() for spec in specs for t in spec.split(",") if t.strip()]
 
@@ -179,9 +184,67 @@ def parse_tool_specs(specs: Iterable[str]) -> str | None:
                 "Prefix all tools with '-' to exclude them."
             )
         excluded_tools = [t for t in (t.removeprefix("-") for t in tools_list) if t]
+        _reject_excluded_presets(excluded_tools)
         return "-" + ",".join(excluded_tools) if excluded_tools else None
 
     return ",".join(tools_list) if tools_list else None
+
+
+def _reject_excluded_presets(excluded: list[str]) -> None:
+    """Refuse ``-read-only``: a preset is no default tool, so it would remove nothing."""
+    if presets := [t for t in excluded if t in TOOL_PRESETS]:
+        raise ValueError(
+            f"Cannot exclude preset name '{presets[0]}' with '-' syntax. "
+            f"Presets select an exclusive tool boundary — use "
+            f"'{presets[0]}' without the '-' to select one."
+        )
+
+
+def _parse_tool_setting(value: str) -> str | None:
+    """:func:`parse_tool_specs` for a ``TOOL_ALLOWLIST`` value.
+
+    An invalid value is an error, like an unknown name in it: whoever wrote it
+    wanted other tools than the defaults, usually fewer.
+    """
+    try:
+        return parse_tool_specs([value])
+    except ValueError as e:
+        raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
+
+
+def tools_from_setting(
+    value: str, default_tools: "Callable[[], list[ToolSpec]]"
+) -> list[str] | None:
+    """The tools a ``TOOL_ALLOWLIST`` value names, or None for the defaults.
+
+    ``default_tools`` is what ``+a`` adds to and ``-a`` removes from.
+
+    For callers outside :func:`setup_config_from_cli`, which resolves the value
+    itself. Raises :class:`ToolSettingError` for an invalid value.
+    """
+    if not any(name.strip() for name in value.split(",")):
+        return []  # only separators: selects nothing
+    spec = _parse_tool_setting(value)
+    if spec is None:
+        return None
+    has_mode = spec.startswith(("+", "-"))
+    names = [t for t in spec[has_mode:].split(",") if t]
+    if has_mode:
+        defaults = [t.name for t in default_tools()]
+        if spec.startswith("+"):
+            names = list(dict.fromkeys([*defaults, *names]))
+        else:
+            if unknown := [t for t in names if t not in defaults]:
+                logger.warning(
+                    "Tool(s) %s are not in the default toolset and cannot be excluded",
+                    ", ".join(unknown),
+                )
+            names = [t for t in defaults if t not in names]
+    try:
+        expand_tool_allowlist_presets(names)  # rejects a preset mixed with tools
+    except ValueError as e:
+        raise ToolSettingError(f"Invalid TOOL_ALLOWLIST {value!r}: {e}") from e
+    return names
 
 
 def setup_config_from_cli(
@@ -282,20 +345,7 @@ def setup_config_from_cli(
                 # tools before the shared parser; it must not enable defaults.
                 allowlist_spec = ""
             else:
-                try:
-                    allowlist_spec = parse_tool_specs([tools_env])
-                except ValueError as e:
-                    # TOOL_ALLOWLIST is ambient configuration (environment or
-                    # [env]) that can outlive the version which accepted it, so
-                    # a syntax error must not make every new conversation
-                    # unstartable. Warn and fall back to the default toolset,
-                    # matching how invalid [env] values are skipped. An explicit
-                    # --tools still fails hard (main.py raises UsageError).
-                    logger.warning(
-                        "Ignoring invalid TOOL_ALLOWLIST %r: %s. Using default tools.",
-                        tools_env,
-                        e,
-                    )
+                allowlist_spec = _parse_tool_setting(tools_env)
     implicit_watch = (
         existing_chat_config.implicit_watch if existing_chat_config else False
     )
@@ -324,15 +374,7 @@ def setup_config_from_cli(
             excluded_tools = [
                 tool.strip() for tool in tool_list_str.split(",") if tool.strip()
             ]
-            # Detect attempts to exclude preset names (they're not tools in the
-            # default set; '-read-only' selects nothing and is almost certainly wrong).
-            preset_exclusions = [t for t in excluded_tools if t in TOOL_PRESETS]
-            if preset_exclusions:
-                raise ValueError(
-                    f"Cannot exclude preset name '{preset_exclusions[0]}' with '-' syntax. "
-                    f"Presets select an exclusive tool boundary — use "
-                    f"'--tools {preset_exclusions[0]}' to select one."
-                )
+            _reject_excluded_presets(excluded_tools)
             default_tools = [tool.name for tool in get_toolchain(None)]
             interactive_tools = (
                 interactive_default_tools(default_tools) if interactive else []

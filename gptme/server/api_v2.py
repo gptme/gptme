@@ -125,6 +125,8 @@ from .api_v2_common import (
     _abs_to_rel_workspace,
     _conversation_config_response,
     _default_conversation_tools,
+    _init_request_tools,
+    _load_execution_config,
     _redact_mcp_secret_values,
     _resolve_requested_tools,
     _tools_unset,
@@ -3096,7 +3098,12 @@ def _create_conversation(
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
         try:
             chat_config = ChatConfig.load_or_create(logdir, request_config)
-        except ValueError as exc:  # InvalidConfigError from the workspace gptme.toml
+            # Default tools before building the prompt so it only advertises tools the
+            # conversation will actually have.
+            if _tools_unset(chat_config.tools):
+                chat_config.tools = _default_conversation_tools()
+        # InvalidConfigError from the workspace gptme.toml, or an invalid TOOL_ALLOWLIST
+        except ValueError as exc:
             shutil.rmtree(logdir, ignore_errors=True)
             _invalidate_conversations_cache()
             return flask.jsonify({"error": str(exc)}), 400
@@ -3116,11 +3123,6 @@ def _create_conversation(
         # The config PATCH rebuild below must use the same resolution, so keep this
         # in the shared helper rather than inlining it here.
         _prompt_tool_format = _resolve_prompt_tool_format(chat_config)
-
-        # Default tools before building the prompt so it only advertises tools the
-        # conversation will actually have.
-        if _tools_unset(chat_config.tools):
-            chat_config.tools = _default_conversation_tools()
 
         # A new conversation owns a new dedup set. Flask reuses request threads and
         # does not reset this ContextVar, so a set bound by an earlier conversation
@@ -3307,7 +3309,8 @@ def api_conversation_post(conversation_id: str):
         # served last; init_tools only appends, so start from an empty list.
         clear_tools()
         try:
-            init_tools(tool_allowlist)
+            # A list sent with the request is never a saved one.
+            init_tools(tool_allowlist, saved_tools=())
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         except Exception as exc:
@@ -3381,6 +3384,14 @@ def api_conversation_post(conversation_id: str):
 
     responses: list[Message] = []
     try:
+        if tool_allowlist is None:
+            # A plain message needs no tools, a command its conversation's own, as
+            # a step does: this thread can still have those of another conversation.
+            chat_config = _load_execution_config(logdir)
+            if isinstance(chat_config, tuple):
+                return chat_config
+            if error := _init_request_tools(chat_config):
+                return error
         msg = log.append(msg)
         _len_after_cmd_append = len(log.log.messages)
 
@@ -4686,7 +4697,8 @@ def api_conversation_config_patch(conversation_id: str):
         # init_tools mutates process-wide state; must run AFTER guards, not before.
         if tool_allowlist is not None:
             try:
-                init_tools(tool_allowlist)
+                # A settings form echoes the saved list back.
+                init_tools(tool_allowlist, saved_tools=existing_config._saved_tools)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             except Exception as exc:

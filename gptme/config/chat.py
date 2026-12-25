@@ -284,6 +284,10 @@ class ChatConfig:
     # the stand-in, so a read-then-save never deletes what it could not parse.
     _preserved: dict = field(default_factory=dict, repr=False, compare=False)
 
+    # The ``tools`` list as read from disk. An entry from it that cannot run on
+    # this machine is skipped at tool init; a newly requested one is an error.
+    _saved_tools: tuple[str, ...] = field(default=(), repr=False, compare=False)
+
     @property
     def agent_config(self) -> AgentConfig | None:
         """Get the agent configuration if available."""
@@ -500,6 +504,7 @@ class ChatConfig:
             "_logdir",
             "_preserved",
             "_degraded",
+            "_saved_tools",
             "agent",
             "env",
             "mcp",
@@ -675,6 +680,7 @@ class ChatConfig:
                 if dropped_values:
                     config._degraded = True
             config._preserved = preserved
+            config._saved_tools = tuple(config.tools or ())
             return config
         except (*_CHAT_CONFIG_LOAD_ERRORS, *_CHAT_CONFIG_VALUE_ERRORS) as e:
             logger.warning(f"Failed to load chat config from {chat_config_path}: {e}")

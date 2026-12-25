@@ -3432,8 +3432,13 @@ class TestRerunEndpoint:
         finally:
             session.generating = False
 
-    def test_rerun_unknown_saved_tool_is_400(self, conv, client: FlaskClient):
-        """A saved chat.tools entry naming an unknown tool is a 400, not a 500."""
+    def test_rerun_unknown_saved_tool_is_skipped(self, conv, client: FlaskClient):
+        """A saved chat.tools entry naming an unknown tool is skipped on resume.
+
+        Conversations made by an older release can save a tool name that no
+        longer exists; resuming them must not fail on it (it still fails for a
+        name typed with --tools).
+        """
         from gptme.config import ChatConfig
         from gptme.dirs import get_logs_dir
 
@@ -3446,10 +3451,12 @@ class TestRerunEndpoint:
             f"/api/v2/conversations/{conv['conversation_id']}/rerun",
             json={"session_id": conv["session_id"]},
         )
+        # Past the tool setup, on to the next check: nothing to rerun yet.
         assert response.status_code == 400
         data = response.get_json()
         assert data is not None
-        assert "'nosuch' not found" in data["error"]
+        assert "nosuch" not in data["error"]
+        assert "no assistant message" in data["error"].lower()
 
     def test_rerun_no_assistant_message(self, conv, client: FlaskClient):
         """Rerun with no assistant message returns 400."""

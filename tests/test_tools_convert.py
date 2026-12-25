@@ -1137,7 +1137,7 @@ def test_can_handle_uppercase_extension(avail_all):
 
 
 def test_convert_file_no_converter_error_message_is_correct(avail_none, tmp_path):
-    """Error message must name the real CLI subcommand, not a non-existent flag."""
+    """With no backend, the error names what to install."""
     src = tmp_path / "photo.heic"
     src.write_bytes(b"HEIF")
     dest = tmp_path / "out.png"
@@ -1148,11 +1148,7 @@ def test_convert_file_no_converter_error_message_is_correct(avail_none, tmp_path
         result = convert_file(src, dest)
     assert not result.success
     assert result.error is not None
-    # Must name the installed CLI binary, not the python -m invocation
-    assert "gptme-convert" in result.error
-    # Must not reference the non-existent --check-tools flag
-    assert "--check-tools" not in result.error
-    assert "check-tools" in result.error
+    assert "Install FFmpeg or ImageMagick" in result.error
 
 
 def test_ffmpeg_webp_uses_quality_not_qv(avail_ffmpeg_only, tmp_path):

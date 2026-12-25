@@ -200,15 +200,26 @@ def _has_gptme_rag() -> bool:
 
 def _run_rag_cmd(cmd: list[str]) -> subprocess.CompletedProcess:
     """Run a gptme-rag command and handle errors."""
+    # Embedding a few hundred files takes minutes on a CPU. A killed run leaves a
+    # partial index.
+    timeout = 60 * 60 if cmd[1:2] == ["index"] else 60
     start = time.monotonic()
     try:
         return subprocess.run(
-            cmd, capture_output=True, text=True, check=True, timeout=60
+            cmd, capture_output=True, text=True, check=True, timeout=timeout
         )
     except subprocess.TimeoutExpired as e:
-        logger.error("gptme-rag command timed out after 60s")
-        raise RuntimeError("gptme-rag command timed out after 60s") from e
+        logger.error(f"gptme-rag command timed out after {timeout}s")
+        raise RuntimeError(f"gptme-rag command timed out after {timeout}s") from e
     except subprocess.CalledProcessError as e:
+        if re.search(r"Collection \[[^\]]*\] does not exist", e.stderr or ""):
+            # A project has its own index, which the command line can't fill.
+            fix = (
+                "call `rag_index(PATH, project=...)` with the same project"
+                if "--persist-dir" in cmd
+                else "run `gptme-util context index PATH`"
+            )
+            raise RuntimeError(f"nothing is indexed yet: {fix} first") from e
         logger.error(f"gptme-rag command failed: {e.stderr}")
         raise RuntimeError(f"gptme-rag command failed: {e.stderr}") from e
     finally:
@@ -435,6 +446,12 @@ def rag_index_conversations(
             shutil.rmtree(export_path, ignore_errors=True)
 
 
+_RAG_CONFIG_HINT = (
+    "rag is off for this project: set [rag] enabled = true in gptme.toml, then "
+    "start gptme there and approve the project"
+)
+
+
 def init() -> ToolSpec:
     """Initialize the RAG tool."""
     # Check if gptme-rag CLI is available
@@ -448,10 +465,10 @@ def init() -> ToolSpec:
         enabled = config.rag.enabled
         if not enabled:
             logger.debug("RAG not enabled in the project configuration")
-            return replace(tool, available=False)
+            return replace(tool, available=False, available_hint=_RAG_CONFIG_HINT)
     else:
         logger.debug("Project configuration not found, not enabling")
-        return replace(tool, available=False)
+        return replace(tool, available=False, available_hint=_RAG_CONFIG_HINT)
 
     return tool
 
@@ -556,6 +573,10 @@ tool = ToolSpec(
         for f in [rag_index, rag_search, rag_status, rag_index_conversations]
     ],
     available=_has_gptme_rag,
+    available_hint=(
+        "rag needs the gptme-rag command on PATH: uv tool install "
+        "'gptme-rag[full] @ git+https://github.com/gptme/gptme-contrib#subdirectory=packages/gptme-rag'"
+    ),
     init=init,
     hooks={
         "rag_context": ("generation.pre", _rag_context_hook, 0),
