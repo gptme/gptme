@@ -1373,3 +1373,19 @@ def test_recursive_diff_from_to_file_credential_is_denied(
 def test_no_messages_keeps_a_names_only_search_value_free(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("KEY=secret\n", encoding="utf-8")
     assert not _denied("grep -l --no-messages KEY .env", tmp_path)
+
+
+def test_exclude_from_file_never_hides_a_credential(tmp_path: Path) -> None:
+    # The command can empty the exclude file before grep reads it.
+    (tmp_path / ".env").write_text("KEY=secret\n", encoding="utf-8")
+    (tmp_path / "ex").write_text(".env\n", encoding="utf-8")
+    assert _denied("cp /dev/null ex && grep -rn --exclude-from=ex KEY .", tmp_path)
+    assert _denied("grep -rn --exclude-from ex KEY .", tmp_path)
+
+
+def test_later_include_can_re_include_an_excluded_credential(tmp_path: Path) -> None:
+    nested = tmp_path / "a" / "b" / "c"
+    nested.mkdir(parents=True)
+    (nested / ".env").write_text("KEY=secret\n", encoding="utf-8")
+    assert _denied("grep -rn --exclude='.e*' --include='.en?' KEY .", tmp_path)
+    assert not _denied("grep -rn --exclude='.e*' KEY .", tmp_path)

@@ -309,6 +309,7 @@ class _Search:
         self.names_only = False
         self.clean = True  # every flag is in the value-free whitelist
         has_pattern_flag = False
+        has_include = False
         unrestricted = 0
         i = 0
         while i < len(args):
@@ -328,14 +329,8 @@ class _Search:
                         val = args[i].value if i < len(args) else ""
                     if not val:
                         raise _Unresolved
-                    try:
-                        with open(_resolve(val, cwd), encoding="utf-8") as fh:
-                            for line in fh:
-                                pat = line.rstrip("\r\n")
-                                if pat:
-                                    self.excludes.append(pat)
-                    except OSError as exc:
-                        raise _Unresolved from exc
+                    # The file is workspace state the same command can rewrite
+                    # before grep reads it, so its patterns never exclude.
                     self.clean = False
                 elif name == "glob" and tool == "rg":
                     if not eq:
@@ -368,6 +363,7 @@ class _Search:
                     i += 0 if eq else 1
                 elif name in _NEUTRAL_LONG:
                     self.clean = False
+                    has_include |= name == "include"
                     if not eq and name in _NEUTRAL_LONG_VALUE:
                         i += 1  # the value is the next argument, not a path
                 elif name not in _NAMES_LONG:
@@ -420,6 +416,10 @@ class _Search:
             i += 1
         if unrestricted >= 2:
             self.hidden = True
+        if has_include and tool == "grep":
+            # grep applies the last matching --include/--exclude, so a later
+            # --include can re-include a file an --exclude seemed to drop.
+            self.excludes = []
         if not has_pattern_flag and self.operands:
             # Shell expansion precedes option parsing: one unquoted pattern
             # word can become the pattern AND extra credential-file operands.
