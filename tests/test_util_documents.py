@@ -535,6 +535,37 @@ def test_convert_without_output_shows_the_document(tmp_path):
     assert "`output_path` is required" in show(tmp_path / "a.png").content
 
 
+@pytest.mark.parametrize("output", [None, "notes.txt", "notes copy.md"])
+def test_convert_on_a_text_file_says_how_to_read_it(tmp_path, monkeypatch, output):
+    """GPT-4o mini repeated the call until it gave up on "not supported"."""
+    from gptme.tools import convert
+
+    monkeypatch.setattr(convert, "find_converter", lambda *a, **k: None)
+    (tmp_path / "my notes.md").write_text("# Boiler\n", encoding="utf-8")
+    call = {"input_path": str(tmp_path / "my notes.md")}
+    if output:
+        call["output_path"] = str(tmp_path / output)
+    said = convert._execute_convert(None, None, call).content
+    assert f"cat '{tmp_path / 'my notes.md'}'" in said
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+def test_convert_text_to_an_office_format_still_names_the_missing_converter(
+    tmp_path, monkeypatch
+):
+    from gptme.tools import convert
+
+    monkeypatch.setattr(convert, "find_converter", lambda *a, **k: None)
+    (tmp_path / "a.csv").write_text("a,b\n", encoding="utf-8")
+    call = {
+        "input_path": str(tmp_path / "a.csv"),
+        "output_path": str(tmp_path / "a.xlsx"),
+    }
+    said = convert._execute_convert(None, None, call).content
+    assert "No converter found" in said
+    assert "cat " not in said
+
+
 def test_long_spreadsheet_is_shown_in_part_and_converted_whole(tmp_path):
     from gptme.tools.convert import _execute_convert
 

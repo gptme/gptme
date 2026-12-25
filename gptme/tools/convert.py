@@ -22,6 +22,7 @@ import logging
 import mimetypes
 import os
 import re
+import shlex
 import shutil
 import stat
 import string
@@ -1259,6 +1260,12 @@ def _show_document(src: Path) -> Message:
     return Message("system", text)
 
 
+def _is_plain_text(src: Path) -> bool:
+    """Whether the shell shows this file as it is: Markdown, CSV, code, notes."""
+    mime = _detect_mime(src)
+    return mime.startswith("text/") and mime not in ("text/html", "text/rtf")
+
+
 def _execute_convert(
     code: str | None,
     args: list[str] | None,
@@ -1284,6 +1291,20 @@ def _execute_convert(
         src = current_workspace() / src
     if not src.exists():
         return Message("system", f"Error: input file not found: {src}")
+    # A model that reads notes.md with this tool repeats the call when it only
+    # hears "not supported"; say what works.
+    if (
+        src.is_file()
+        and _is_plain_text(src)
+        and (ext := Path(dest_raw or "").suffix.lstrip(".").lower())
+        in ("", "txt", "text", "md", "markdown")
+        and not (ext and find_converter(src, ext))
+    ):
+        return Message(
+            "system",
+            f"Error: {src.name} is a plain text file, so there is nothing to convert. "
+            f"Read it with `cat {shlex.quote(str(src_raw))}` in the shell.",
+        )
     if not dest_raw:
         return _show_document(src)
     dest = Path(dest_raw).expanduser()
@@ -1339,7 +1360,8 @@ tool = ToolSpec(
     instructions=(
         "Read a PDF, Word, Excel, PowerPoint or OpenDocument file: pass only "
         "`input_path`, and its text is the answer. This writes no file and needs "
-        "nothing installed.\n\n"
+        "nothing installed. Not for text files such as .txt, .md, .csv or code: "
+        "read those with `cat` in the shell.\n\n"
         "Convert files offline: render PDFs as images, extract document text, "
         "make video thumbnails, or reformat images. Falls back to available "
         "converters.\n\n"
