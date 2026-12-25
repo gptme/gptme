@@ -80,7 +80,6 @@ from .openapi_docs import (
 from .pending_approvals import (
     _discard_pending_approvals,
     _has_queued_execution,
-    drop_approvals_answered_elsewhere,
     restore_pending_approvals,
     save_pending_approvals,
 )
@@ -307,7 +306,6 @@ def api_conversation_events(conversation_id: str):
             # Identify the latest saved prompt so reconnect cannot recover an
             # older owner when a peer submitted a newer prompt during an outage.
             with SessionManager.conversation_lock(conversation_id):
-                drop_approvals_answered_elsewhere(conversation_id)
                 restore_pending_approvals(conversation_id, session)
                 last_event_index = session.events_count
                 replay: list[EventType] = []
@@ -1072,7 +1070,6 @@ def api_conversation_tool_confirm(conversation_id: str):
             ), 403
 
     with SessionManager.conversation_lock(conversation_id):
-        drop_approvals_answered_elsewhere(conversation_id)
         session = None
         for candidate in SessionManager.get_sessions_for_conversation(conversation_id):
             if (

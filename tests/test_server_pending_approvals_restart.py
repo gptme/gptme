@@ -9,7 +9,6 @@ import os
 import threading
 import uuid
 from datetime import timedelta
-from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -366,41 +365,39 @@ def _terminal(conversation_id: str, *messages: Message) -> None:
     (manager.logdir / ".lock").write_text(str(os.getppid()))
 
 
-@pytest.mark.parametrize("action", ["confirm", "skip"])
-@pytest.mark.parametrize("restarted", [False, True])
-def test_approval_the_terminal_dealt_with_does_not_run(client, action, restarted):
-    """A terminal may open the conversation while a call waits for approval."""
+def test_approval_the_terminal_dealt_with_while_the_server_was_down_is_not_offered(
+    client,
+):
+    """A terminal may have answered one call between the restart and the viewer."""
     conversation_id = _waiting(client)
-    if restarted:
-        _restart(conversation_id)
-    connected = _connect(client, conversation_id)
-    first, second = (t["tool_id"] for t in connected["pending_tools"])
+    _restart(conversation_id)
     _terminal(conversation_id, Message("system", "interrupted", call_id="call_a"))
-    with (
-        patch("gptme.server.api_v2_sessions.start_tool_execution") as execute,
-        patch("gptme.server.api_v2_sessions._start_step_thread") as generate,
-    ):
-        response = client.post(
-            f"/api/v2/conversations/{conversation_id}/tool/confirm",
-            json={"tool_id": first, "action": action},
-        )
-    assert response.status_code == 200, response.json
-    assert "already handled" in response.json["message"]
-    execute.assert_not_called()
-    generate.assert_not_called()
     # The other call is untouched, also after the next restart.
     for _ in range(2):
         pending = _connect(client, conversation_id)["pending_tools"]
-        assert [t["tool_id"] for t in pending] == [second]
+        assert [t["tooluse"]["kwargs"]["command"] for t in pending] == ["echo b"]
         _restart(conversation_id)
 
 
-def test_a_request_after_the_terminal_does_not_hide_its_answer(client, monkeypatch):
-    """A command takes the log lock, which then names this process again."""
+def test_a_terminal_that_went_on_leaves_no_card_after_a_restart(client):
+    conversation_id = _waiting(client)
+    _restart(conversation_id)
+    _terminal(conversation_id, Message("user", "forget it"))
+    assert _connect(client, conversation_id)["pending_tools"] == []
+
+
+def test_a_terminal_that_only_looked_leaves_the_cards(client):
+    conversation_id = _waiting(client)
+    _restart(conversation_id)
+    _terminal(conversation_id)
+    assert len(_connect(client, conversation_id)["pending_tools"]) == 2
+
+
+def test_a_command_typed_while_a_card_is_open_does_not_hide_it(client, monkeypatch):
+    """Only the server writes to the log while a card waits, so Execute still runs."""
     conversation_id = _waiting(client)
     connected = _connect(client, conversation_id)
     first = connected["pending_tools"][0]["tool_id"]
-    _terminal(conversation_id, Message("system", "interrupted", call_id="call_a"))
     monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the log lock off
     response = client.post(
         f"/api/v2/conversations/{conversation_id}",
@@ -408,29 +405,88 @@ def test_a_request_after_the_terminal_does_not_hide_its_answer(client, monkeypat
     )
     assert response.status_code == 200, response.json
     response, ran = _run(client, conversation_id, connected, first)
-    assert "already handled" in response.json["message"]
-    assert ran == []
+    assert response.status_code == 200, response.json
+    # A live batch runs together once one call is approved.
+    assert ran[0] == "echo a"
 
 
-def test_every_window_follows_a_terminal_that_went_on(client):
+def test_a_terminal_is_refused_while_a_call_waits_and_let_in_after(client, monkeypatch):
+    """The server owns the conversation exactly as long as a card is open."""
+    from gptme.dirs import get_logs_dir
+    from gptme.server import pending_approvals
+    from gptme.server.pending_approvals import save_pending_approvals
+
     conversation_id = _waiting(client)
-    _terminal(conversation_id)  # only looked at it
-    assert len(_connect(client, conversation_id)["pending_tools"]) == 2
+    connected = _connect(client, conversation_id)
+    logdir = get_logs_dir() / conversation_id
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")  # it turns the log lock off
+    # The step ran with the lock off, so its hold is empty: take a real one.
+    pending_approvals._holds.pop(conversation_id).close()
+    with SessionManager.conversation_lock(conversation_id):
+        save_pending_approvals(conversation_id)
+    assert not _can_open(logdir)
+
+    # The model's next reply would hold the conversation again; leave it out.
+    with patch("gptme.server.api_v2_sessions._start_step_thread", return_value=True):
+        for tool in connected["pending_tools"]:
+            response = client.post(
+                f"/api/v2/conversations/{conversation_id}/tool/confirm",
+                json={
+                    "session_id": connected["session_id"],
+                    "tool_id": tool["tool_id"],
+                    "action": "skip",
+                },
+            )
+            assert response.status_code == 200, response.json
+    assert _can_open(logdir)
+
+
+def test_the_last_waiting_call_keeps_the_hold_while_its_record_stays(client):
+    """If the record can't be deleted the call still waits, so no terminal may answer it."""
+    from gptme.server import pending_approvals
+
+    conversation_id = _waiting(client)
+    connected = _connect(client, conversation_id)
+    first, last = (t["tool_id"] for t in connected["pending_tools"])
     owner = next(
-        s
-        for s in SessionManager.get_sessions_for_conversation(conversation_id)
-        if s.pending_tools
+        session
+        for session in SessionManager.get_sessions_for_conversation(conversation_id)
+        if session.pending_tools
     )
-    seen = len(owner.events)
-    _terminal(conversation_id, Message("user", "forget it"))
-    assert _connect(client, conversation_id)["pending_tools"] == []
-    # The window that was already open follows.
-    events: list[Any] = owner.events[seen:]
-    edited, state = events
-    assert edited["type"] == "conversation_edited"
-    assert edited["log"][-1]["content"] == "forget it"
-    assert state["type"] == "tool_state"
-    assert state["pending_tools"] == []
+    with SessionManager.conversation_lock(conversation_id):
+        del owner.pending_tools[first]
+        pending_approvals.save_pending_approvals(conversation_id)
+        with (
+            patch.object(
+                pending_approvals.Path, "unlink", side_effect=OSError(5, "io")
+            ),
+            pytest.raises(OSError, match="io"),
+        ):
+            pending_approvals.forget_pending_approval(conversation_id, last)
+        assert conversation_id in pending_approvals._holds
+        pending_approvals.forget_pending_approval(conversation_id, last)
+        assert conversation_id not in pending_approvals._holds
+
+
+def _can_open(logdir) -> bool:
+    """Whether a second process (a terminal) may open the conversation."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; from pathlib import Path; from gptme.logmanager import LogManager;"
+        " LogManager.load(Path(sys.argv[1]), create=True)"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}
+    process = subprocess.run(
+        [sys.executable, "-c", code, str(logdir)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert process.returncode == 0 or "Another gptme instance" in process.stderr
+    return process.returncode == 0
 
 
 @pytest.mark.parametrize("restarted", [False, True])

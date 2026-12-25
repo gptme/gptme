@@ -20,6 +20,7 @@ Every function here expects the caller to hold ``conversation_lock``.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -31,6 +32,7 @@ from typing import TYPE_CHECKING
 
 from ..dirs import get_logs_dir, get_state_dir
 from ..logmanager import LogManager
+from ..logmanager.locking import held_by_another_process, hold_conversation
 from ..tools import ToolUse
 from .session_models import ConversationSession, SessionManager, ToolExecution
 
@@ -60,6 +62,32 @@ def _record_path(conversation_id: str) -> Path:
         str(get_logs_dir(create=False).resolve()).encode()
     ).hexdigest()[:16]
     return get_state_dir() / "server" / "pending-approvals" / logs_key / conversation_id
+
+
+# While a call waits, the server owns the conversation, so a terminal is refused
+# as it is on 0.40.0 and cannot answer the call behind the card. Keyed like the
+# record: it exists exactly while the record lists a call. Callers hold
+# ``conversation_lock``, so no second lock guards it.
+_holds: dict[str, contextlib.ExitStack] = {}
+
+
+def _sync_hold(conversation_id: str, waiting: bool) -> None:
+    held = _holds.get(conversation_id)
+    if not waiting:
+        if held is not None:
+            del _holds[conversation_id]
+            held.close()
+        return
+    if held is not None:
+        return
+    stack = contextlib.ExitStack()
+    try:
+        stack.enter_context(hold_conversation(get_logs_dir() / conversation_id))
+    except (OSError, RuntimeError):
+        # A terminal got in first. Restore leaves the record to it.
+        logger.warning("Could not hold %s while approvals wait", conversation_id)
+        return
+    _holds[conversation_id] = stack
 
 
 def _content_key(content: str) -> str:
@@ -93,6 +121,7 @@ def _write(conversation_id: str, *, without: str | None = None) -> None:
     ]
     path = _record_path(conversation_id)
     if calls:
+        _sync_hold(conversation_id, True)
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
@@ -120,6 +149,9 @@ def _write(conversation_id: str, *, without: str | None = None) -> None:
             )
     # Also after a failed write: an old record may list a call that has started.
     path.unlink(missing_ok=True)
+    # Last, since a record that can't be deleted leaves the call waiting.
+    if not calls:
+        _sync_hold(conversation_id, False)
 
 
 def save_pending_approvals(conversation_id: str) -> None:
@@ -141,6 +173,7 @@ def forget_pending_approval(conversation_id: str, tool_id: str) -> None:
 
 def clear_pending_approvals(conversation_id: str) -> None:
     """Drop the record of a conversation that is deleted or (re)created."""
+    _sync_hold(conversation_id, False)
     try:
         _record_path(conversation_id).unlink(missing_ok=True)
     except OSError:
@@ -222,6 +255,10 @@ def restore_pending_approvals(
         conversation_id, SessionManager.get_sessions_for_conversation(conversation_id)
     ):
         return
+    # A terminal that has the conversation open may answer these calls. The
+    # record stays; the next viewer after it closes checks the log.
+    if held_by_another_process(get_logs_dir() / conversation_id):
+        return
     # Losing an approval is what happened before; losing the stream is worse.
     try:
         records = list(json.loads(path.read_text(encoding="utf-8"))["calls"])
@@ -249,63 +286,6 @@ def restore_pending_approvals(
             )
     session.pending_tools.update({tool.tool_id: tool for tool in restored})
     save_pending_approvals(conversation_id)
-
-
-def drop_approvals_answered_elsewhere(conversation_id: str) -> None:
-    """Drop approvals that a terminal has dealt with since.
-
-    While a call waits, a terminal may open the conversation, answer the call
-    or go on without it, and close again. Approving it here would then run it a
-    second time. Open windows get the terminal's messages and lose the card; a
-    late click gets the "already handled" receipt.
-    """
-    logs: dict[str, LogManager] = {}
-    dropped: set[str] = set()
-    for owner in SessionManager.get_sessions_for_conversation(conversation_id):
-        for tool_id, tool in list(owner.pending_tools.items()):
-            source = tool.tooluse._source_content
-            if (
-                tool.auto_confirm
-                or tool_id in owner.handled_tools
-                or tool.assistant_msg_timestamp is None
-                or source is None
-            ):
-                continue
-            if tool.branch not in logs:
-                try:
-                    logs[tool.branch] = LogManager.load(
-                        conversation_id, branch=tool.branch, lock=False
-                    )
-                except FileNotFoundError:
-                    continue  # the branch is gone, so the call cannot run either
-            if not _waiting_reply(
-                logs[tool.branch].log.messages,
-                tool.assistant_msg_timestamp,
-                _content_key(source),
-                tool.tooluse.call_id,
-                tool.registered_at,
-            ):
-                del owner.pending_tools[tool_id]
-                owner.remember_handled_tool(tool_id)
-                dropped.add(tool.branch)
-    if not dropped:
-        return
-    save_pending_approvals(conversation_id)
-    for branch in dropped:
-        log = logs[branch].to_dict(branches=True)
-        SessionManager.add_event(
-            conversation_id,
-            {
-                "type": "conversation_edited",
-                "index": 0,
-                "truncated": False,
-                "log": log.get("log", []),
-                "branches": log.get("branches", {}),
-            },
-        )
-    from .api_v2_sessions import _publish_tool_state  # fmt: skip
-
-    _publish_tool_state(conversation_id)
 
 
 def _has_queued_execution(conversation_id: str) -> bool:
