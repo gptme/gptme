@@ -2567,6 +2567,21 @@ class TestToolConfirmEndpoint:
         finally:
             session.pending_tools.pop(tool_id, None)
 
+    @pytest.mark.parametrize(
+        ("tooluse", "editable"),
+        [
+            (ToolUse("shell", [], "ls"), True),
+            (ToolUse("patch", ["a.txt"], "<<<<<<< ORIGINAL"), True),
+            (ToolUse("gh", ["repo", "view", "acme/prod"], ""), False),
+            (ToolUse("shell", None, None, kwargs={"command": "ls"}), False),
+        ],
+        ids=["shell", "patch", "gh", "native"],
+    )
+    def test_pending_dict_says_whether_edit_is_accepted(self, tooluse, editable):
+        """tool_pending carries the verdict POST /tool/confirm gives an edit (#7261)."""
+        pending = ToolExecution(tool_id="t", tooluse=tooluse).to_pending_dict()
+        assert pending["tooluse"]["editable"] is editable
+
     def test_edit_rejects_native_kwargs_call(self, conv, client: FlaskClient):
         """Edit on a native call returns 400 instead of running the original kwargs."""
         session = SessionManager.get_session(conv["session_id"])

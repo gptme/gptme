@@ -21,7 +21,7 @@ from ..lessons.skill_events import SkillPhase, record_skill_phase
 from ..message import Message
 from ..session import BaseSession
 from ..tools import ToolUse
-from .api_v2_common import EventType
+from .api_v2_common import EventType, tool_edit_refusal
 
 if TYPE_CHECKING:
     from ..config import ChatConfig
@@ -124,6 +124,8 @@ class ToolExecution:
             "args": self.tooluse.args,
             "content": self.tooluse.content,
             "kwargs": self.tooluse.kwargs,
+            # Lets clients hide Edit instead of offering a POST the server refuses.
+            "editable": tool_edit_refusal(self.tooluse) is None,
         }
         if self.tooluse.confirmation_header is not None:
             tooluse["confirmation_header"] = self.tooluse.confirmation_header
