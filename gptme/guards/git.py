@@ -902,6 +902,8 @@ def detect(
                 targets, sub, args, configs, repos = _git_invocation(
                     argv, here, {**inherited, **prefix_env}, seen
                 )
+                if repos != targets:  # GIT_DIR / --git-dir may name an existing one
+                    own_chain = 0
                 if calls is not None and sub is not None:
                     known = [] if UNKNOWN_DIR in targets else targets
                     calls.append((["git", sub, *args], known, own_chain))

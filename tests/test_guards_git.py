@@ -1325,6 +1325,24 @@ def test_init_that_may_not_have_run_exempts_nothing(
     assert check(command, cwd=parent / "src").action == "deny"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "GIT_DIR={git_dir} git init && GIT_DIR={git_dir} git add -A",
+        "git --git-dir={git_dir} init && git --git-dir={git_dir} add -A",
+    ],
+)
+def test_reinit_through_git_dir_is_not_exempt(tmp_path, isolated_git_config, command):
+    git_dir = _repo(tmp_path / "repo") / ".git"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    assert check(command.format(git_dir=git_dir), cwd=outside).action == "deny"
+    inherited = check(
+        "git init && git add -A", cwd=outside, env={"GIT_DIR": str(git_dir)}
+    )
+    assert inherited.action == "deny"
+
+
 def test_reinit_existing_committed_repo_is_not_exempt(tmp_path, isolated_git_config):
     repo = _repo(tmp_path / "repo")
     assert check("git init && git add .", cwd=repo).action == "deny"
