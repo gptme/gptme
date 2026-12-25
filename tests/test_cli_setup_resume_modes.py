@@ -379,7 +379,7 @@ def test_full_disk_creating_workspace_is_one_line(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "mkdir", mkdir)
 
     with pytest.raises(click.ClickException) as error:
-        setup_config_from_cli(workspace=None, logdir=logdir)
+        setup_config_from_cli(workspace=tmp_path, logdir=logdir)
 
     assert f"No space left on device: can't create {workspace_dir}" in (
         error.value.message
