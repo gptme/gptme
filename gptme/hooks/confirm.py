@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 
 if TYPE_CHECKING:
+    from ..message import Message
     from ..tools.base import ToolUse
 
 logger = logging.getLogger(__name__)
@@ -115,12 +116,15 @@ class ConfirmationResult:
         human: Whether a person answered this very request. Opt-in and False by
             default: a hook sets it only on the branch that read a person's
             answer, never on auto-confirm, read-only or no-hook paths.
+        ends_turn: Whether a skip hands control back, as a person's "no" does.
+            False lets the model read the reason and go on.
     """
 
     action: ConfirmAction
     edited_content: str | None = None
     message: str | None = None
     human: bool = False
+    ends_turn: bool = True
 
     @classmethod
     def confirm(cls, *, human: bool = False) -> "ConfirmationResult":
@@ -221,6 +225,23 @@ def skip_reason(result: ConfirmationResult) -> str | None:
     if not message or message in _GENERIC_SKIP_MESSAGES or message == DECLINED_CONTENT:
         return None
     return message
+
+
+def decline_messages(result: ConfirmationResult) -> "Generator[Message, None, None]":
+    """Yield what a tool reports for a call that was not confirmed.
+
+    A hook's own reason comes first (#6729). DECLINED_CONTENT, which the chat
+    loop and the TUI match exactly to stop the turn, follows unless the skip
+    lets the model go on.
+    """
+    from ..constants import DECLINED_CONTENT
+    from ..message import Message
+
+    reason = skip_reason(result)
+    if reason:
+        yield Message("system", reason, metadata={"tool_status": "denied"})
+    if result.ends_turn or not reason:
+        yield Message("system", DECLINED_CONTENT)
 
 
 def get_confirmation(
@@ -476,12 +497,15 @@ def subagent_fail_closed_confirm(
     tool = get_tool(tool_use.tool)
     if tool and tool.read_only and not tool.is_mcp:
         return ConfirmationResult.confirm()
-    return ConfirmationResult.skip(
+    result = ConfirmationResult.skip(
         f"Skipped {tool_use.tool}: this call requires confirmation, and the "
         "parent session asks the user before running tools. Subagents cannot "
         "prompt, so unconfirmed calls are not run. Run it in the main session, "
         "allowlist it, or start gptme with --no-confirm."
     )
+    # Nobody is there to take over: let the subagent read why and report back.
+    result.ends_turn = False
+    return result
 
 
 def register_subagent_fail_closed_confirm() -> None:

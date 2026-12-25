@@ -30,6 +30,7 @@ from gptme.hooks.confirm import (
     set_auto_confirm,
     set_confirmation_waived,
     set_session_requires_confirmation,
+    subagent_fail_closed_confirm,
     subagent_thread,
 )
 from gptme.tools import init_tools
@@ -772,3 +773,21 @@ def test_tui_always_answer_reaches_subagents(_clean_approvals):
     result = GptmeApp._tui_confirm_hook(app, SHELL_CALL)  # type: ignore[arg-type]
     assert result.action == ConfirmAction.CONFIRM
     assert not session_requires_confirmation()
+
+
+def test_python_refusal_lets_the_subagent_go_on(monkeypatch):
+    """DECLINED_CONTENT would end the child before its model reads the reason."""
+    from gptme.tools import _direct_call
+    from gptme.tools import python as python_tool
+
+    refusal = subagent_fail_closed_confirm(ToolUse("ipython", [], "print(1)"))
+    monkeypatch.setattr(python_tool, "get_confirmation", _skip_with(refusal))
+    monkeypatch.setattr(_direct_call, "get_confirmation", _skip_with(refusal))
+    direct = _direct_tool()
+    assert direct.execute is not None
+    for msgs in (
+        list(python_tool.execute_python("print(1)", [], None)),
+        list(direct.execute('fetch("u")', [], None)),
+    ):
+        assert [m.content for m in msgs] == [refusal.message]
+        assert "requires confirmation" in msgs[0].content
