@@ -173,11 +173,15 @@ def _is_copy(result: str, messages: Sequence[Message]) -> bool:
             recent.append(m)
     for m in recent:
         m_lines = [_squeeze(line) for line in m.content.split("\n") if line.strip()]
-        if not m_lines or (header and m_lines[0] != header):
-            continue
-        it = iter(m_lines[1:])
-        if all(line in it for line in squeezed):
-            return True
+        # prepare_messages merges consecutive results into one message: compare
+        # the copy with each result in it, not only the first.
+        starts = [i for i, line in enumerate(m_lines) if _TOOL_OUTPUT.match(line)]
+        for begin, end in zip(starts, [*starts[1:], len(m_lines)]):
+            if header and m_lines[begin] != header:
+                continue
+            it = iter(m_lines[begin + 1 : end])
+            if all(line in it for line in squeezed):
+                return True
     return False
 
 

@@ -91,6 +91,17 @@ def test_a_faithful_copy_of_a_result_stays():
     assert cut_invented_result(copy.format("Staff help"), real) == REMOVED_MARKER
 
 
+def test_a_copy_of_the_second_of_merged_results_stays():
+    # prepare_messages merges consecutive markdown tool results into one message.
+    merged = Message(
+        "system", ran("ls", "a.py").content + "\n\n" + ran("cat a", "Clay").content
+    )
+    copy = "Ran command: `cat a`\n\n```stdout\nClay\n```\n\nDone."
+    assert cut_invented_result(copy, [merged]) is None
+    wrong = "Ran command: `cat a`\n\n```stdout\na.py\n```\n"
+    assert cut_invented_result(wrong, [merged]) == REMOVED_MARKER
+
+
 def test_stale_reordered_or_blank_copy_is_still_cut():
     # Stale pytest output from an earlier turn (before an edit) is not a copy.
     stale_history = [
