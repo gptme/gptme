@@ -87,8 +87,26 @@ def _could_be_relevant(command: str) -> bool:
     return _RELEVANT_RE.search(normalized) is not None
 
 
+_QUOTED_HEREDOC_RE = re.compile(
+    r"<<-?[ \t]*(['\"])(\w+)\1[^\n]*\n.*?^[ \t]*\2[ \t]*$", re.DOTALL | re.MULTILINE
+)
+# Message text handed to a data-only option: a `|` there is data. Quoted text
+# elsewhere (`bash -c '...'`, `eval "..."`) stays visible as a possible pipe.
+_DATA_OPTION_TEXT_RE = re.compile(
+    r"(?<=[ \t])(?:-m|--message|--body|-b|--title|-t|--notes|-n)(?:=|[ \t]+)"
+    r"(?:'[^']*'|\"[^\"$`\\]*\")"
+)
+
+
 def _has_pipe(command: str) -> bool:
-    return re.search(r"(?<!\|)\|(?!\|)", command) is not None
+    """Whether *command* may contain a real pipe.
+
+    Quoted heredoc bodies and message text given to a data option are not a
+    pipeline: ``-m 'a | b'`` or a PR body table must not trip the guard.
+    """
+    text = _QUOTED_HEREDOC_RE.sub("", command)
+    text = _DATA_OPTION_TEXT_RE.sub("", text)
+    return re.search(r"(?<!\|)\|(?!\|)", text) is not None
 
 
 def _basename(word: Word) -> str:
@@ -283,7 +301,7 @@ def evaluate(command: str) -> str | None:
     if not _could_be_relevant(command):
         return None
     try:
-        pipelines = split_pipelines(command, redirects=True)
+        pipelines = split_pipelines(command, redirects=True, heredocs=True)
     except Exception:
         # Unsupported syntax or a tokenizer fault: without a pipe nothing can be
         # masked; with one, refuse rather than recover order from flat text.

@@ -398,6 +398,19 @@ def test_reader_environment_set_in_prior_segment_is_refused(
         "RIPGREP_CONFIG_PATH=/tmp/rgcfg",
         "FOO=1 POSIXLY_CORRECT=1",
         "cd /tmp && export RIPGREP_CONFIG_PATH=/tmp/rgcfg",
+        # Heads that still run in the current shell, and keyword segments.
+        "command export POSIXLY_CORRECT=1",
+        "builtin export POSIXLY_CORRECT=1",
+        "eval export POSIXLY_CORRECT=1",
+        "eval 'export POSIXLY_CORRECT'",
+        "if true; then export POSIXLY_CORRECT=1; fi",
+        "command export RIPGREP_CONFIG_PATH=/tmp/rgcfg",
+        # `*` then matches dotfiles, which the guard's glob cannot model.
+        "shopt -s dotglob",
+        "shopt -s dotglob; grep -n K *",
+        "eval shopt -s dotglob",
+        "GLOBIGNORE=x; cat *",
+        "export GLOBIGNORE=x",
     ],
 )
 def test_setting_reader_environment_for_later_calls_is_refused(command: str) -> None:
@@ -412,6 +425,8 @@ def test_setting_reader_environment_for_later_calls_is_refused(command: str) -> 
         "echo $POSIXLY_CORRECT",
         "export FOO=1",
         "export PATH=$PATH:/x",
+        "shopt -u dotglob",
+        "unset GLOBIGNORE",
     ],
 )
 def test_reading_or_clearing_reader_environment_is_not_a_setting(
@@ -1236,3 +1251,14 @@ def test_recursive_walk_does_not_skip_unexcluded_dirs(tmp_path: Path) -> None:
 def test_unmodeled_recursive_searchers_denied(tmp_path: Path, command: str) -> None:
     (tmp_path / "config.local.toml").write_text("KEY = 'secret'\n", encoding="utf-8")
     assert _denied(command, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "env", [{"GLOBIGNORE": "x"}, {"BASHOPTS": "cmdhist:dotglob:globasciiranges"}]
+)
+def test_inherited_dotglob_refuses_a_glob_operand(
+    tree: Path, env: dict[str, str]
+) -> None:
+    # `cat *` expands to .env under dotglob/GLOBIGNORE; glob.glob skips it.
+    assert guard.evaluate("cat *", cwd=str(tree), env=env) == guard.UNRESOLVED_REASON
+    assert guard.evaluate("cat clean/a.txt", cwd=str(tree), env=env) is None

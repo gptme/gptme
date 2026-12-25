@@ -158,27 +158,54 @@ UNRESOLVED_REASON = (
 
 
 READER_SETTING_REASON = (
-    "Blocked: this command sets POSIXLY_CORRECT or RIPGREP_CONFIG_PATH. The "
-    "shell keeps it for later commands, where this guard cannot see it and "
-    "grep/rg could print credential values. Leave them unset."
+    "Blocked: this command sets POSIXLY_CORRECT, RIPGREP_CONFIG_PATH, GLOBIGNORE "
+    "or the dotglob shell option. The shell keeps it for later commands, where "
+    "this guard cannot see it and grep/rg/cat could print credential values. "
+    "Leave them unset."
 )
-_READER_SETTING_RE = re.compile(r"^(?:POSIXLY_CORRECT|RIPGREP_CONFIG_PATH)(?:=|$)")
+_SETTING_NAMES = r"(?:POSIXLY_CORRECT|RIPGREP_CONFIG_PATH|GLOBIGNORE)"
+# An assignment anywhere in a word: a leading `VAR=x`, the argument of
+# export/declare/env/command/builtin, or text inside an `eval` string.
+_READER_ASSIGN_RE = re.compile(rf"(?:^|[\s;&|(){{}}`]){_SETTING_NAMES}=")
+_READER_BARE_RE = re.compile(rf"^{_SETTING_NAMES}$")
 _SETTING_BUILTINS = {"export", "declare", "typeset", "readonly", "local"}
+# Words a builtin can sit behind without ceasing to run in the current shell.
+_SETTING_PREFIXES = _KEYWORDS | {"command", "builtin", "eval", "time"}
+_BARE_SETTING_IN_STRING_RE = re.compile(
+    rf"\b(?:export|declare|typeset|readonly|local)\b[^;&|]*\b{_SETTING_NAMES}\b"
+)
+_DOTGLOB_RE = re.compile(r"\bshopt\b(?![^;&|\n]*\s-u\b)[^;&|\n]*\bdotglob\b")
 
 
 def _sets_reader_env(words: tuple[Word, ...]) -> bool:
-    """True if a segment assigns or exports a reader setting.
+    """True if a segment assigns, exports or enables a reader setting.
 
     A leading assignment counts too: it is harmless only for the one command,
-    but on its own (``VAR=x;``) it stays in the shell.
+    but on its own (``VAR=x;``) it stays in the shell. Wrapper heads
+    (``command export``, ``builtin export``, ``eval``) and a keyword segment
+    (``then export X=1``) run in the current shell too, so the match does not
+    depend on the head.
     """
+    if any(_READER_ASSIGN_RE.search(w.value) for w in words):
+        return True
     i = 0
-    while i < len(words) and _ASSIGNMENT_RE.match(words[i].value):
-        if _READER_SETTING_RE.match(words[i].value):
-            return True
+    while i < len(words) and (
+        words[i].value in _SETTING_PREFIXES or _ASSIGNMENT_RE.match(words[i].value)
+    ):
         i += 1
-    if i < len(words) and _basename(words[i]) in _SETTING_BUILTINS:
-        return any(_READER_SETTING_RE.match(w.value) for w in words[i + 1 :])
+    if i >= len(words):
+        return False
+    head = _basename(words[i])
+    rest = words[i + 1 :]
+    if head in _SETTING_BUILTINS:
+        return any(_READER_BARE_RE.match(w.value) for w in rest)
+    if head == "shopt":
+        return any(w.value == "dotglob" for w in rest) and not any(
+            w.value == "-u" for w in rest
+        )
+    if any(w.value == "eval" for w in words[:i]) or head == "eval":
+        text = " ".join(w.value for w in words)
+        return bool(_BARE_SETTING_IN_STRING_RE.search(text) or _DOTGLOB_RE.search(text))
     return False
 
 
@@ -515,6 +542,9 @@ def _segment_reason(
     if head.dynamic:
         return WRAPPER_REASON if mentioned else None
     if name in _READERS:
+        if "dotglob" in reader_env and any(w.globs for w in args):
+            # Dotfiles are matched by `*` here; glob.glob cannot model that.
+            return UNRESOLVED_REASON
         if (name in (_GREPS - {"rg"}) and "POSIXLY_CORRECT" in reader_env) or (
             name == "rg" and "RIPGREP_CONFIG_PATH" in reader_env
         ):
@@ -825,6 +855,9 @@ def evaluate(
         reader_env.add("POSIXLY_CORRECT")
     if environ.get("RIPGREP_CONFIG_PATH"):
         reader_env.add("RIPGREP_CONFIG_PATH")
+    # Bash imports both: `*` then matches dotfiles, which Python's glob skips.
+    if environ.get("GLOBIGNORE") or "dotglob" in environ.get("BASHOPTS", ""):
+        reader_env.add("dotglob")
     try:
         for words in commands:
             # Do not execute assignments or infer whether they ran/exported.
@@ -835,6 +868,8 @@ def evaluate(
             for variable in ("POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH"):
                 if any(variable in word.value for word in words):
                     reader_env.add(variable)
+            if any("GLOBIGNORE" in w.value or "dotglob" in w.value for w in words):
+                reader_env.add("dotglob")
             reason = _segment_reason(words, here, reader_env)
             if reason is not None:
                 return reason

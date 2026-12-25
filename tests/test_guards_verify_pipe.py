@@ -395,3 +395,22 @@ def test_reasons_never_echo_the_command() -> None:
 
 
 # --- Entry points: subprocess JSON and in-process main ----------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # A `|` only inside quoted message text is data, not a pipeline.
+        "gh pr create --title t --body \"$(cat <<'EOF'\n| a | b |\n|---|---|\nEOF\n)\"",
+        "git commit -F - <<'EOF'\nfeat: x | y\nEOF",
+        "git commit -m \"$(cat <<'EOF'\nfeat: a | b\nEOF\n)\" -m 'a|b'",
+        "git commit -m 'feat: a | b'",
+    ],
+)
+def test_pipe_in_quoted_message_text_is_allowed(command: str) -> None:
+    assert guard.evaluate(command) is None
+
+
+def test_real_pipe_beside_a_heredoc_message_is_still_refused() -> None:
+    command = "pytest -q | tail -3; git commit -F - <<'EOF'\nfeat: x\nEOF"
+    assert guard.evaluate(command) == guard.MASKED_REASON
