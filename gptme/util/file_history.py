@@ -16,11 +16,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import re
 import shutil
+import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -35,10 +38,20 @@ MAX_CONVERSATION_BYTES = 200 * 1024 * 1024
 MAX_AGE_SECONDS = 14 * 24 * 3600
 
 
+def open_regular(path: Path) -> BinaryIO:
+    """Open a file for reading; OSError for a pipe or device, which could wait forever."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(f"Not a regular file: {path}")
+    return os.fdopen(fd, "rb")
+
+
 def _hash(path: Path) -> str | None:
     try:
         digest = hashlib.sha256()
-        with path.open("rb") as f:
+        with open_regular(path) as f:
             while chunk := f.read(1 << 20):
                 digest.update(chunk)
         return digest.hexdigest()
@@ -81,6 +94,12 @@ def turns_of_tail(messages, n: int) -> tuple[list[str], tuple[str, int] | None]:
     return whole, partial
 
 
+# One plain git command that only reads; anything chained or redirected is not.
+_GIT_READ = re.compile(
+    r"git (?:status|log|show|diff|blame|ls-files|rev-parse)\b(?!.*--output)[^;&|<>$`\n]*"
+)
+
+
 def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
     """Commands run in ``turn`` that may have changed files gptme can't take back.
 
@@ -88,8 +107,8 @@ def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
     the commands in the part that was removed, and earlier turns that share the
     id (old messages without a timestamp) stay out.
     """
-    from ..hooks.auto_snapshots import is_mutating_shell_payload
     from ..tools.base import ToolUse
+    from ..tools.shell_validation import is_allowlisted
     from .content import is_message_command
 
     found: list[str] = []
@@ -104,7 +123,10 @@ def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
                 # Native tool calls carry their input in kwargs, not content.
                 arg = "code" if use.tool == "ipython" else "command"
                 text = use.content or str((use.kwargs or {}).get(arg, ""))
-                if use.tool == "ipython" or is_mutating_shell_payload(text):
+                # Everything but commands known to only read: a missed one would
+                # look as if /undo had taken it back.
+                reads = is_allowlisted(text) or _GIT_READ.fullmatch(text.strip())
+                if use.tool != "shell" or not reads:
                     found.append((text.strip().splitlines() or [""])[0][:80])
     return found
 
@@ -148,12 +170,20 @@ def before_write(path: Path) -> None:
         key = str(path)
         turn_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         manifest = _load(turn_dir)
-        if key in manifest["files"] and not manifest["files"][key].get("taken_back"):
+        known = manifest["files"].get(key)
+        if known and not known.get("taken_back"):
+            # Somebody edited it between two of our writes. Only the version from
+            # before the turn is kept, so taking it back must ask first.
+            if "after" in known and _hash(path) != known["after"]:
+                known["edited"] = True
+                _save(turn_dir, manifest)
             return
         entry: dict = {"existed": path.exists(), "kept": True}
         if entry["existed"]:
-            size = path.stat().st_size
+            info = path.stat()
+            size = info.st_size
             entry["size"] = size
+            entry["mode"] = stat.S_IMODE(info.st_mode)
             if size > MAX_FILE_BYTES:
                 entry["kept"] = False
             else:
@@ -279,12 +309,30 @@ def changes(logdir: Path, turn: str) -> TurnChanges | None:
             continue
         (result.changed if entry["existed"] else result.created).append(path)
         try:
-            same = _hash(path) == entry.get("after")
+            same = not entry.get("edited") and _hash(path) == entry.get("after")
         except OSError:
             same = False
         if not same:
             result.changed_since.append(path)
     return result if result.paths else None
+
+
+def _restore(path: Path, data: bytes, mode: int) -> None:
+    """Write ``data`` to ``path``; a file that is gone gets its old permissions again."""
+    from .file_write import write_bytes_preserving_original
+
+    try:
+        # Private from the start: the bytes must not be readable by others first.
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        write_bytes_preserving_original(path, data)
+        return
+    try:
+        write_bytes_preserving_original(path, data)
+        path.chmod(mode)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def take_back(
@@ -297,8 +345,6 @@ def take_back(
     is kept in a turn of its own (``<turn>-back``), so it can be taken back too.
     Turns in ``keep`` are not dropped to make room for that.
     """
-    from .file_write import write_bytes_preserving_original
-
     turn_dir = Path(logdir) / HISTORY_DIR / turn
     manifest = _load(turn_dir)
     back_dir = turn_dir.with_name(f"{turn}-back-{time.time_ns()}")
@@ -314,16 +360,17 @@ def take_back(
             continue
         try:
             current = _hash(path)
-            if not force and current != entry.get("after"):
+            if not force and (entry.get("edited") or current != entry.get("after")):
                 done.changed_since.append(path)
                 continue
             undo: dict = {"existed": current is not None, "kept": True}
             if current is not None:
+                undo["mode"] = stat.S_IMODE(path.stat().st_mode)
                 undo["blob"] = hashlib.sha256(key.encode()).hexdigest()[:24]
                 shutil.copyfile(path, back_dir / undo["blob"])
             if entry["existed"]:
                 data = (turn_dir / entry["blob"]).read_bytes()
-                write_bytes_preserving_original(path, data)
+                _restore(path, data, entry.get("mode", 0o600))
             else:
                 path.unlink(missing_ok=True)
             undo["after"] = _hash(path)
