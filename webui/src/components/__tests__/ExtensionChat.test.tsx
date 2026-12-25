@@ -1259,6 +1259,25 @@ describe('first use', () => {
     expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(1);
   });
 
+  it('does not offer Run or Skip on a turn left on an unreachable server', async () => {
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('save it');
+    await worker({ type: 'REPLY' });
+    await worker({ type: 'TOOL_PENDING', tool: { toolId: 't1', title: 'save a.txt', body: 'b' } });
+    await worker({ type: 'STEP_COMPLETE' });
+    expect(screen.getByRole('group', { name: 'Approve save a.txt' })).toBeInTheDocument();
+
+    answers.PING = { ok: false, error: 'Failed to fetch' };
+    onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    // The new server never heard of the call, so neither button may send it there.
+    expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(sent.filter((m) => m.type === 'CONFIRM_TOOL')).toHaveLength(0);
+  });
+
   it('keeps the selection and the page when the question did not arrive', async () => {
     const page = { title: 'Heron', url: 'http://x/a', text: 'Herons eat fish', cut: false };
     Object.assign(chrome, {

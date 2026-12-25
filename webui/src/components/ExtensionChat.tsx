@@ -851,6 +851,11 @@ export default function ExtensionChat() {
       // reached through the new one, so waiting would leave Run and Skip failing.
       if (url && (url.oldValue ?? DEFAULT_SERVER_URL) !== (url.newValue ?? DEFAULT_SERVER_URL)) {
         switched = true;
+        // Stop listening to the server being left, and close Send and the approval
+        // buttons now: they would all reach the new address, which knows neither
+        // this conversation nor this call.
+        dropStream();
+        markServerSwitch(true);
       }
       clearTimeout(settle);
       settle = setTimeout(() => {
@@ -862,9 +867,6 @@ export default function ExtensionChat() {
           settingsChangedRef.current = true;
         } else {
           settingsChangedRef.current = false;
-          // Until the new server answers, Send stays closed: the conversation
-          // that is open belongs to the server being left.
-          if (addressChanged) markServerSwitch(true);
           void connect();
         }
       }, 200);
@@ -876,7 +878,7 @@ export default function ExtensionChat() {
       clearTimeout(retryTimerRef.current);
       connectRunRef.current += 1;
     };
-  }, [connect, markServerSwitch]);
+  }, [connect, dropStream, markServerSwitch]);
 
   const loadConversation = useCallback(
     async (convId: string) => {
@@ -968,6 +970,8 @@ export default function ExtensionChat() {
 
   const decideTool = useCallback(
     async (tool: PendingTool, action: 'confirm' | 'skip') => {
+      // The call belongs to a server the panel has left; the new one never saw it.
+      if (!state.online || serverSwitchRef.current) return;
       const convId = state.convId;
       // Before the request: the server's events can beat its response.
       dispatch({
@@ -1006,7 +1010,7 @@ export default function ExtensionChat() {
         });
       }
     },
-    [openStream, state.convId]
+    [openStream, state.convId, state.online]
   );
 
   const addPage = useCallback(async () => {
@@ -1231,14 +1235,14 @@ export default function ExtensionChat() {
             <div className="flex gap-2">
               <button
                 onClick={() => void decideTool(tool, 'confirm')}
-                disabled={tool.submitted || tool.reconnectLocked}
+                disabled={tool.submitted || tool.reconnectLocked || !state.online || serverSwitch}
                 className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
               >
                 Run
               </button>
               <button
                 onClick={() => void decideTool(tool, 'skip')}
-                disabled={tool.submitted || tool.reconnectLocked}
+                disabled={tool.submitted || tool.reconnectLocked || !state.online || serverSwitch}
                 className="rounded-md border border-input px-3 py-1 text-xs disabled:opacity-50"
               >
                 Skip
