@@ -645,8 +645,8 @@ describe('ApiProvider mobile auto-connect', () => {
       },
     });
     // Emulate servers.ts: a URL change onto an existing entry's URL is rejected.
-    mockUpdateServer.mockImplementation((_id: string, updates: { baseUrl?: string }) => {
-      if (updates.baseUrl) {
+    mockUpdateServer.mockImplementation((id: string, updates: { baseUrl?: string }) => {
+      if (id !== 'server-2' && updates.baseUrl) {
         throw new Error(`A server with URL "${updates.baseUrl}" already exists`);
       }
     });
@@ -662,10 +662,20 @@ describe('ApiProvider mobile auto-connect', () => {
       </ApiProvider>
     );
 
+    mockCheckConnection.mockResolvedValueOnce(false);
+    await expect(connectFromProbe({ baseUrl: 'http://127.0.0.1:5712' })).rejects.toThrow(
+      'Failed to connect to API'
+    );
     await connectFromProbe({ baseUrl: 'http://127.0.0.1:5712' });
 
     expect(mockSetActiveServer).toHaveBeenCalledWith('server-2');
     expect(mockConnectServer).toHaveBeenCalledWith('server-2');
+    // Resolving means that entry answered, with this launch's token.
+    expect(mockGetClientForServerConfig).toHaveBeenCalledWith(
+      'server-2',
+      expect.objectContaining({ baseUrl: 'http://127.0.0.1:5712', authToken: 'sidecar-token' })
+    );
+    expect(mockCheckConnection).toHaveBeenCalledTimes(2);
   });
 
   it('connects with the Tauri-managed URL and token even before the sync effect settles', async () => {

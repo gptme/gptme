@@ -343,7 +343,9 @@ export function ApiProvider({
             if (!duplicate) throw error;
             connectServer(duplicate.id);
             setActiveServer(duplicate.id);
-            return;
+            // Probe it with its own credentials (or this launch's sidecar token),
+            // so callers only see success once a server has answered.
+            return connect(undefined, duplicate.id, options);
           }
         }
 
