@@ -29,11 +29,12 @@ directories attach a bounded file listing, not every file's contents.
 
     gptme 'review this' @src/main.py @README.md
     gptme 'what do you see?' @image.png
-    gptme 'summarize this' '`@my notes.txt`'
+    gptme 'summarize this' '@my notes.txt'
 
-Inside a chat, use the same backtick-wrapped reference for names with spaces:
-```@my notes.txt```. Shell single quotes in the example preserve the backticks
-literally. Clipboard image paste in the CLI inserts an explicit attachment.
+On the command line, quote a name with spaces as for any other command, or let
+the shell complete it. Inside a chat, wrap the reference in backticks:
+```@my notes.txt```. Clipboard image paste in the CLI inserts an explicit
+attachment.
 Ordinary pasted text follows the same rules as typed text.
 
 The CLI, TUI, queued prompts, and in-turn steering share this policy.

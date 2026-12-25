@@ -1799,6 +1799,32 @@ def test_cli_lone_separator_prepends_to_piped_stdin(
     assert "hello" in content
 
 
+@pytest.mark.parametrize("name", ["Screenshot 2026-12-25 at 10.11.12.png", "my dir"])
+def test_attached_name_with_spaces_stays_whole(tmp_path, monkeypatch, name) -> None:
+    """The shell passes such a name as one argument; it must still be attached."""
+    from gptme.util.context import _find_potential_paths
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / name
+    path.mkdir() if name == "my dir" else path.write_bytes(b"x")
+
+    for arg in (f"@{name}", f"@{path}"):
+        [prompt] = cli._group_prompt_args(("what is this?", arg))
+        assert _find_potential_paths(prompt, auto_include=False) == [arg[1:]]
+
+
+@pytest.mark.parametrize(
+    "arg",
+    ["@notes.txt", "@bob look at this", "`@my notes.txt`", "my notes.txt", "@~x y"],
+)
+def test_other_arguments_are_not_quoted(tmp_path, monkeypatch, arg) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("notes.txt", "my notes.txt"):
+        (tmp_path / name).write_text("x")
+
+    assert cli._group_prompt_args((arg,)) == [arg]
+
+
 def test_group_prompt_args_joins_non_separator_arguments() -> None:
     assert cli._group_prompt_args(("first", "second")) == ["first\n\nsecond"]
 
