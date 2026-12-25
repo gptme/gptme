@@ -155,13 +155,20 @@ def test_tests_that_join_the_folder_onto_the_root_are_selected(
     assert cat.select([changed], repo)[0] is None
 
 
-def test_tests_that_start_gptme_are_selected_for_any_module(repo: Path) -> None:
-    # No import leads from such a test to what it runs (gptme/gptme#7086).
-    _write(
-        repo,
-        "tests/test_cli.py",
+@pytest.mark.parametrize(
+    "source",
+    [
         'subprocess.run([sys.executable, "-m",\n    "gptme", "hi"])\n',
-    )
+        'subprocess.run([sys.executable, "-m" , "gptme", "hi"])\n',
+        'cmd = f"env {env} {sys.executable} -m gptme.tui.main -m mock/echo"\n',
+    ],
+    ids=["argv", "argv-space-before-comma", "command-line"],
+)
+def test_tests_that_start_gptme_are_selected_for_any_module(
+    repo: Path, source: str
+) -> None:
+    # No import leads from such a test to what it runs (gptme/gptme#7086).
+    _write(repo, "tests/test_cli.py", source)
     selected, reasons = cat.select(["gptme/other.py"], repo)
     assert selected == ["tests/test_cli.py", "tests/test_other.py"]
     assert "tests/test_cli.py: starts gptme in a subprocess" in reasons

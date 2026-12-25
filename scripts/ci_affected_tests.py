@@ -224,8 +224,11 @@ def names_for(rel_path: str) -> set[str]:
     return names
 
 
-#: ``sys.executable, "-m", "gptme"``: the test runs all of gptme and imports none of it.
-STARTS_GPTME = re.compile(r"""["']-m["'],\s*["']gptme[\w.]*["']""")
+#: ``sys.executable, "-m", "gptme"``, or ``f"{sys.executable} -m gptme"`` in a command
+#: line: the test runs all of gptme and imports none of it.
+STARTS_GPTME = re.compile(
+    r"""["']-m["']\s*,\s*["']gptme[\w.]*["']|\{sys\.executable\} -m gptme\b"""
+)
 
 
 def select(
