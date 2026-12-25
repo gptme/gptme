@@ -27,6 +27,7 @@ def machine(monkeypatch):
             command, 0 if started else 1, "", "libnss3.so: cannot open"
         )
 
+    monkeypatch.delenv("GPTME_BROWSER_ENGINE", raising=False)
     monkeypatch.setattr(install.subprocess, "run", run)
     monkeypatch.setattr(install, "detect_install_environment", lambda: "venv")
     monkeypatch.setattr(install.sys, "platform", "linux")
@@ -118,3 +119,19 @@ def test_cli_exit_code_follows_the_result(machine):
     machine["starts_on"] = 1
     machine["checks"] = 0
     assert CliRunner().invoke(main, ["tools", "setup", "browser"]).exit_code == 0
+
+
+def test_the_configured_engine_is_downloaded_and_started(machine, monkeypatch):
+    monkeypatch.setenv("GPTME_BROWSER_ENGINE", "firefox")
+    checked: list[str] = []
+    real_run = install.subprocess.run
+
+    def run(command, *args, **kwargs):
+        if not isinstance(command, str):
+            checked.append(command[-1])
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(install.subprocess, "run", run)
+    assert install.setup_browser()
+    assert machine["shell"][0].endswith("-m playwright install firefox")
+    assert "p.firefox.launch()" in checked[0]

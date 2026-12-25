@@ -182,3 +182,34 @@ def test_a_failing_call_returns_an_error(keys, monkeypatch):
     assert keysearch.search_with_key("q", "gemini").startswith(
         "Error: web search through gemini"
     )
+
+
+def test_anthropic_answer_drops_the_announcement_before_the_search():
+    data = {
+        "content": [
+            {"type": "text", "text": "I'll search for that."},
+            {"type": "server_tool_use"},
+            {"type": "web_search_tool_result", "content": []},
+            {"type": "text", "text": "Sunny."},
+        ]
+    }
+    assert keysearch._anthropic_answer(data) == "Sunny."
+
+
+def test_anthropic_paused_turn_is_not_an_answer():
+    data = {
+        "stop_reason": "pause_turn",
+        "content": [{"type": "text", "text": "I'll search for that."}],
+    }
+    assert keysearch._anthropic_answer(data).startswith("Error:")
+
+
+def test_openai_key_is_not_sent_to_openai_base_url(monkeypatch):
+    openai = pytest.importorskip("openai")
+    client = Mock()
+    client.return_value.responses.create.return_value.model_dump.return_value = {}
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:1/v1")
+    monkeypatch.setattr(openai, "OpenAI", client)
+    monkeypatch.setattr(keysearch, "_key", lambda engine: "sk-test")
+    keysearch.search_with_key("q", "openai")
+    assert client.call_args.kwargs["base_url"] == "https://api.openai.com/v1"

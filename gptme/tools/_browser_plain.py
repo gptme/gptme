@@ -25,6 +25,9 @@ from ._browser_markdown import convert
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_SECONDS = 30
+# A paper or a manual is often larger than a page, and slower to arrive.
+MAX_PDF_BYTES = 50 * 1024 * 1024
+MAX_PDF_SECONDS = 120
 # How long one read may stay silent. It can come on top of MAX_SECONDS.
 READ_TIMEOUT = 10
 
@@ -82,8 +85,14 @@ def _is_text(content_type: str) -> bool:
     )
 
 
-def _read_body(response: requests.Response, deadline: float) -> tuple[bytes, str]:
+def _read_body(
+    response: requests.Response,
+    deadline: float,
+    max_bytes: int | None = None,
+    seconds: int | None = None,
+) -> tuple[bytes, str]:
     """The body, and why it was cut short if it was."""
+    max_bytes = max_bytes or MAX_BYTES
     # read1 hands over what has arrived, so a page that trickles can't outlast
     # the deadline by waiting for a full buffer.
     read = getattr(response.raw, "read1", response.raw.read)
@@ -100,9 +109,9 @@ def _read_body(response: requests.Response, deadline: float) -> tuple[bytes, str
             return b"".join(chunks), ""
         chunks.append(chunk)
         size += len(chunk)
-        if size > MAX_BYTES:
-            return b"".join(chunks)[:MAX_BYTES], f"after {MAX_BYTES // 2**20} MB"
-    return b"".join(chunks), f"after {MAX_SECONDS} seconds"
+        if size > max_bytes:
+            return b"".join(chunks)[:max_bytes], f"after {max_bytes // 2**20} MB"
+    return b"".join(chunks), f"after {seconds or MAX_SECONDS} seconds"
 
 
 def _decode(body: bytes, header: str, is_html: bool) -> str:
@@ -121,11 +130,7 @@ def _decode(body: bytes, header: str, is_html: bool) -> str:
     return text.lstrip("\ufeff")
 
 
-# A fenced block as a whole, or a run of blank lines.
-_CODE_OR_BLANKS = re.compile(
-    r"^[ \t>]*(`{3,})[^`\n]*\n.*?^[ \t>]*\1[ \t]*$|\n(?:[ \t]*\n){2,}",
-    re.DOTALL | re.MULTILINE,
-)
+_FENCE = re.compile(r"(`{3,})[^`]*$")
 
 # What a page states about itself and often doesn't show without JavaScript.
 _FACTS = ("softwareVersion", "datePublished", "dateModified")
@@ -154,6 +159,30 @@ def _page_facts(soup: BeautifulSoup) -> str:
     return "\n".join(f"{key}: {value}" for key, value in facts.items())
 
 
+def _collapse_blank_lines(text: str) -> str:
+    """One blank line between paragraphs; fenced code stays as it is.
+
+    One pass over the lines: a pattern that looks ahead for the closing fence
+    takes minutes on a page with many fences that are never closed.
+    """
+    lines: list[str] = []
+    fence = ""  # what closes the block we are in
+    after_blank = False
+    for line in text.split("\n"):
+        bare = line.lstrip(" \t>").rstrip()
+        blank = not fence and not line.strip()
+        if blank and after_blank:
+            continue
+        if fence:
+            if bare == fence:
+                fence = ""
+        elif opening := _FENCE.match(bare):
+            fence = opening[1]
+        lines.append("" if blank else line)
+        after_blank = blank
+    return "\n".join(lines)
+
+
 def _html_to_text(html: str, url: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
     base = soup.find("base", href=True)
@@ -164,7 +193,7 @@ def _html_to_text(html: str, url: str) -> str:
     # The converter repeats <title>, and layout markup leaves runs of blank lines.
     if title and text.startswith(title):
         text = text[len(title) :].lstrip()
-    text = _CODE_OR_BLANKS.sub(lambda m: m[0] if m[1] else "\n\n", text)
+    text = _collapse_blank_lines(text)
     if loads_scripts and len(text) < 100:
         text += (
             "\n\n(This page shows little text without JavaScript. Reading it needs "
