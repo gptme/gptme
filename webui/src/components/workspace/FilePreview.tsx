@@ -50,8 +50,10 @@ function FileHeader({
   file,
   onDownload,
   downloadError,
+  busy,
 }: {
   file: FileType;
+  busy?: boolean;
   onDownload: () => void;
   downloadError?: string | null;
 }) {
@@ -67,6 +69,7 @@ function FileHeader({
             <div>Modified {formatDistanceToNow(new Date(file.modified), { addSuffix: true })}</div>
           </div>
         </div>
+        {busy && <Loader2 className="ml-auto mt-3 h-4 w-4 animate-spin" />}
         <Button
           variant="ghost"
           size="icon"
@@ -175,7 +178,10 @@ export function FilePreview({
     };
   }, [preview]);
 
-  if (loading) {
+  // "Show more" keeps the text on screen, with its view and scroll position.
+  const loadingMore = loading && preview?.type === 'text' && textBytes > FIRST_TEXT_BYTES;
+
+  if (loading && !loadingMore) {
     return (
       <div className="flex h-full items-center justify-center">
         <Loader2 className="h-6 w-6 animate-spin" />
@@ -193,8 +199,8 @@ export function FilePreview({
 
   const previewLanguage = previewLanguageFor(file);
   const showMore =
-    textBytes < MAX_TEXT_BYTES
-      ? () => setTextBytes(Math.min(textBytes * 4, MAX_TEXT_BYTES))
+    textBytes < MAX_TEXT_BYTES || loadingMore
+      ? () => !loadingMore && setTextBytes(Math.min(textBytes * 4, MAX_TEXT_BYTES))
       : undefined;
 
   switch (preview.type) {
@@ -202,7 +208,12 @@ export function FilePreview({
       if (/\.(csv|tsv)$/i.test(file.name)) {
         return (
           <div className="flex h-full flex-col">
-            <FileHeader file={file} onDownload={handleDownload} downloadError={downloadError} />
+            <FileHeader
+              file={file}
+              onDownload={handleDownload}
+              downloadError={downloadError}
+              busy={loadingMore}
+            />
             <CsvTable
               content={preview.content}
               separator={/\.tsv$/i.test(file.name) ? '\t' : undefined}
@@ -214,7 +225,12 @@ export function FilePreview({
       }
       return (
         <div className="flex h-full flex-col">
-          <FileHeader file={file} onDownload={handleDownload} downloadError={downloadError} />
+          <FileHeader
+            file={file}
+            onDownload={handleDownload}
+            downloadError={downloadError}
+            busy={loadingMore}
+          />
           <div className="flex min-h-0 flex-1 flex-col overflow-auto">
             <PreviewTabs
               variant="panel"

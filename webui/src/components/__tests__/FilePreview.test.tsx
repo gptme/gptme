@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { FilePreview } from '../workspace/FilePreview';
 import type { FileType } from '@/types/workspace';
 
@@ -198,6 +198,24 @@ describe('FilePreview', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
     await waitFor(() => expect(mockPreviewFile).toHaveBeenCalledTimes(2));
     expect(mockPreviewFile.mock.calls.map((call) => call[4])).toEqual([256 * 1024, 1024 * 1024]);
+  });
+
+  it('keeps the text view of a table while "Show more" loads', async () => {
+    const csv = { ...textFile, name: 'budget.csv', path: 'budget.csv', mime_type: 'text/csv' };
+    mockPreviewFile.mockResolvedValueOnce({ type: 'text', content: 'a,b\n1,2\n', truncated: true });
+    let answer!: (preview: unknown) => void;
+    mockPreviewFile.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    render(<FilePreview file={csv} conversationId={conversationId} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show as text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+    expect(screen.getByTestId('loader')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+
+    await act(async () => answer({ type: 'text', content: 'a,b\n1,2\n3,4\n' }));
+    expect(screen.getByTestId('code-display')).toHaveTextContent('3,4');
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
+    expect(screen.queryByTestId('loader')).not.toBeInTheDocument();
   });
 
   it('offers "Show more" under a table cut short by the first part', async () => {

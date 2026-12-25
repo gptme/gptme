@@ -525,10 +525,15 @@ def download_zip(conversation_id: str):
                 }
             ), 413
 
+        def unlistable(e: OSError):
+            # os.walk skips such a folder without a word; only a removed one may go.
+            if not isinstance(e, FileNotFoundError | NotADirectoryError):
+                raise e
+
         files: list[Path] = []
         total = 0
         # os.walk does not descend into symlinked folders.
-        for dirpath, dirnames, filenames in os.walk(folder):
+        for dirpath, dirnames, filenames in os.walk(folder, onerror=unlistable):
             if not show_hidden:
                 dirnames[:] = [d for d in dirnames if not d.startswith(".")]
             dirnames.sort()
@@ -538,7 +543,7 @@ def download_zip(conversation_id: str):
                 fp = Path(dirpath) / name
                 try:
                     st = fp.lstat()
-                except OSError:  # removed since the walk listed it
+                except (FileNotFoundError, NotADirectoryError):  # removed since
                     continue
                 if not S_ISREG(st.st_mode):
                     continue
@@ -592,7 +597,9 @@ def download_zip(conversation_id: str):
         if e.errno == errno.ENAMETOOLONG:
             return flask.jsonify({"error": str(e)}), 400
         logger.exception("Error zipping folder")
-        return server_error(e)
+        return flask.jsonify(
+            {"error": "Something in this folder can't be read, so there is no ZIP."}
+        ), 500
     except Exception as e:
         logger.exception("Error zipping folder")
         return server_error(e)

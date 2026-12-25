@@ -401,6 +401,27 @@ describe('WorkspaceExplorer follows the folder', () => {
     expect(screen.getByText('late.txt')).toBeInTheDocument();
   });
 
+  it('keeps following a new folder while a re-read of the old one hangs', async () => {
+    jest.useFakeTimers();
+    mockListWorkspace.mockResolvedValueOnce([file('a.txt')]);
+    render(<WorkspaceExplorer conversationId="conv-1" />);
+    await screen.findByText('a.txt');
+
+    mockListWorkspace.mockReturnValueOnce(new Promise(() => {})); // never answers
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+    });
+    mockListWorkspace.mockResolvedValueOnce([file('b.txt')]);
+    fireEvent.click(screen.getByRole('button', { name: 'Attachments' }));
+    expect(await screen.findByText('b.txt')).toBeInTheDocument();
+
+    mockListWorkspace.mockResolvedValue([file('b.txt'), file('new.txt')]);
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+    });
+    expect(screen.getByText('new.txt')).toBeInTheDocument();
+  });
+
   it('drops a listing error once a re-read succeeds', async () => {
     jest.useFakeTimers();
     mockListWorkspace.mockRejectedValueOnce(new Error('offline'));

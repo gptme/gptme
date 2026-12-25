@@ -1,5 +1,9 @@
 """The workspace preview sends what a browser can show or play as bytes."""
 
+import errno
+import os
+from pathlib import Path
+
 import pytest
 
 from gptme.logmanager import LogManager
@@ -124,8 +128,6 @@ def test_zip_outside_or_missing(client, workspace, query):
 
 def test_zip_counts_bytes_again_while_copying(client, workspace, monkeypatch):
     """A file that grows after the walk still can't pass the limit."""
-    import os
-
     real_lstat = os.lstat
     monkeypatch.setattr("gptme.server.workspace_api.MAX_ZIP_BYTES", 5)
 
@@ -140,3 +142,39 @@ def test_zip_counts_bytes_again_while_copying(client, workspace, monkeypatch):
     status, body = _zip(client)
     assert status == 413
     assert "too much for one ZIP" in body["error"]
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_zip_leaves_out_only_removed_files(client, workspace, monkeypatch, gone):
+    """A read error fails the download; it must not bring a ZIP with files missing."""
+    (workspace / "a.txt").write_text("a")
+    (workspace / "b.txt").write_text("b")
+    real_lstat = Path.lstat
+
+    def lstat(self):
+        if self.name == "b.txt":
+            code = errno.ENOENT if gone else errno.EIO
+            raise OSError(code, os.strerror(code), str(self))
+        return real_lstat(self)
+
+    monkeypatch.setattr("gptme.server.workspace_api.Path.lstat", lstat)
+    result, files = _zip(client)
+    if gone:
+        assert files == {"a.txt": b"a"}
+    else:
+        assert result == 500
+
+
+def test_zip_fails_when_a_folder_cannot_be_listed(client, workspace, monkeypatch):
+    (workspace / "a.txt").write_text("a")
+    (workspace / "sub").mkdir()
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if str(path).endswith("sub"):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    status, _ = _zip(client)
+    assert status == 500

@@ -311,6 +311,7 @@ export function ArtifactsPanel({ conversationId, serverId }: ArtifactsPanelProps
             <DiffBlock diff={selectedDiff} />
           ) : selectedArtifact && selectedFile && openInWorkspaceRoot ? (
             <FilePreview
+              key={`${openInWorkspaceRoot}:${selectedFile.path}`}
               file={selectedFile}
               conversationId={conversationId}
               root={openInWorkspaceRoot}
