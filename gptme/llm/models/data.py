@@ -111,6 +111,26 @@ PARALLEL_TOOL_PROVIDERS: frozenset[str] = frozenset(
     }
 )
 
+# Shared with the retired names that xAI answers with this model.
+_GROK_4_3: _ModelDictMeta = {
+    "context": 1_000_000,
+    "max_output": 30_000,
+    "price_input": 1.25,
+    "price_output": 2.5,
+    "price_cache_read": 0.2,
+    "price_tiers": (
+        PriceTier(
+            min_prompt_tokens=200_000,
+            price_input=2.5,
+            price_output=5,
+            price_cache_read=0.4,
+        ),
+    ),
+    "supports_vision": True,
+    "supports_reasoning": True,
+    "preferred_edit_format": "diff",
+}
+
 # TODO: can we get this from the API?
 _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
     "openai": OPENAI_MODELS,
@@ -687,76 +707,24 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
             "preferred_edit_format": "diff",
         },
         # https://docs.x.ai/developers/models/grok-4.3 — the cheapest listed one.
-        "grok-4.3": {
-            "context": 1_000_000,
-            "max_output": 30_000,
-            "price_input": 1.25,
-            "price_output": 2.5,
-            "price_cache_read": 0.2,
-            "price_tiers": (
-                PriceTier(
-                    min_prompt_tokens=200_000,
-                    price_input=2.5,
-                    price_output=5,
-                    price_cache_read=0.4,
-                ),
-            ),
-            "supports_vision": True,
-            "supports_reasoning": True,
-            "preferred_edit_format": "diff",
-        },
-        # No longer on xAI's list of models. Since 2026-05-15 it answers most of
-        # these names with grok-4.3, at the price of grok-4.3:
+        "grok-4.3": _GROK_4_3,
+        # No longer on xAI's list of models. Since 2026-05-15 xAI answers these
+        # names with grok-4.3 and bills them at its price:
         # https://docs.x.ai/developers/migration/may-15-retirement
-        "grok-4-1-fast": {
-            "context": 2_000_000,
-            "max_output": 30_000,
-            "price_input": 0.2,
-            "price_output": 0.5,
-            "supports_vision": True,
-            "supports_reasoning": True,
-            "preferred_edit_format": "diff",
-            "deprecated": True,
-        },
+        "grok-4-1-fast": {**_GROK_4_3, "deprecated": True},
+        "grok-4-fast": {**_GROK_4_3, "deprecated": True},
+        "grok-4": {**_GROK_4_3, "deprecated": True},
+        "grok-3": {**_GROK_4_3, "deprecated": True},
+        # The same page also names grok-build-0.1 as the target of this one, so
+        # it keeps its own, smaller limits.
         "grok-code-fast-1": {
+            **_GROK_4_3,
             "context": 256_000,
             "max_output": 10_000,
-            "price_input": 0.2,
-            "price_output": 1.5,
-            "supports_reasoning": True,
-            "preferred_edit_format": "diff",
+            "supports_vision": False,
             "deprecated": True,
         },
-        "grok-4-fast": {
-            "context": 2_000_000,
-            "max_output": 30_000,
-            "price_input": 0.2,
-            "price_output": 0.5,
-            "supports_reasoning": True,
-            "supports_vision": True,
-            "preferred_edit_format": "diff",
-            "deprecated": True,
-        },
-        "grok-4": {
-            "context": 256_000,
-            "max_output": 256_000,
-            "price_input": 3,
-            "price_output": 15,
-            "supports_reasoning": True,
-            "supports_vision": True,
-            "preferred_edit_format": "diff",
-            "deprecated": True,
-        },
-        "grok-3": {
-            "context": 131_072,
-            "max_output": 131_072,
-            "price_input": 3,
-            "price_output": 15,
-            "supports_reasoning": True,
-            "supports_vision": True,
-            "preferred_edit_format": "diff",
-            "deprecated": True,
-        },
+        # Not mentioned there; these are their last known limits and prices.
         "grok-3-mini": {
             "context": 131_072,
             "max_output": 131_072,

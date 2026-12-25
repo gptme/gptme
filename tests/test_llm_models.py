@@ -746,20 +746,35 @@ class TestClosestModelMatch:
         assert props["price_output"] == 1.2
 
     def test_fast_tier_borrows_fast_card(self, monkeypatch):
-        """fast is a tier, so grok-5-fast must not inherit grok-4.6."""
-        # xAI has no current fast model, and deprecated ones are not borrowed from.
-        monkeypatch.setitem(
-            MODELS["xai"],
-            "grok-4-1-fast",
-            {**MODELS["xai"]["grok-4-1-fast"], "deprecated": False},
-        )
+        """fast is a tier: a current fast model is a better match than grok-4.6."""
+        card = {**MODELS["xai"]["grok-4.3"], "price_input": 0.2, "context": 2_000_000}
+        monkeypatch.setitem(MODELS["xai"], "grok-4.4-fast", card)
         fast = get_model("xai/grok-5-fast")
-        card = get_model("xai/grok-4-1-fast")
         assert fast.model == "grok-5-fast"
-        assert fast.price_input == card.price_input == 0.2
-        assert fast.context == card.context == 2_000_000
-        assert fast.max_output == card.max_output
-        assert fast.price_input != get_model("xai/grok-4.6").price_input
+        assert fast.price_input == 0.2
+        assert fast.context == 2_000_000
+
+    def test_fast_name_without_a_current_fast_model(self):
+        """xAI has retired its fast models, so the newest one is the estimate."""
+        fast = get_model("xai/grok-5-fast")
+        newest = get_model("xai/grok-4.6")
+        assert fast.price_input == newest.price_input
+        assert fast.context == newest.context
+
+    @pytest.mark.parametrize(
+        "name", ["grok-4-1-fast", "grok-4-fast", "grok-4", "grok-3"]
+    )
+    def test_retired_grok_names_carry_the_card_of_grok_4_3(self, name):
+        """xAI answers them with grok-4.3 and bills its price."""
+        retired = get_model(f"xai/{name}")
+        current = get_model("xai/grok-4.3")
+        assert retired.model == name
+        assert retired.deprecated
+        assert retired.context == current.context
+        assert retired.max_output == current.max_output
+        assert retired.price_input == current.price_input
+        assert retired.price_output == current.price_output
+        assert retired.price_tiers == current.price_tiers
 
     def test_closest_warning_names_borrowed_model(self, caplog):
         from gptme.llm.models.resolution import _logged_warnings
