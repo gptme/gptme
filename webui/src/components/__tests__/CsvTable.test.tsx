@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { CsvTable, parseCsv } from '../workspace/CsvTable';
 
@@ -20,4 +20,22 @@ test('says when rows are left out', () => {
   render(<CsvTable content={'n\n' + '1\n'.repeat(400)} />);
   expect(screen.getAllByRole('row')).toHaveLength(301);
   expect(screen.getByText(/Only the first 300 rows/)).toBeInTheDocument();
+});
+
+test('reads Mac line endings and ignores separators inside quoted headers', () => {
+  expect(parseCsv('a,b\r1,2\r', ',')).toEqual([
+    ['a', 'b'],
+    ['1', '2'],
+  ]);
+  render(<CsvTable content={'"Label; notes; extra",Value\nx,1\n'} />);
+  expect(screen.getAllByRole('columnheader')).toHaveLength(2);
+});
+
+test('limits columns and still offers the text', () => {
+  render(<CsvTable content={'a,'.repeat(80) + 'z\n'} />);
+  expect(screen.getAllByRole('columnheader')).toHaveLength(50);
+  expect(screen.getByText(/first 50 columns/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Show as text' }));
+  expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Show as table' })).toBeInTheDocument();
 });
