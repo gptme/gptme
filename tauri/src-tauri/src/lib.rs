@@ -1016,8 +1016,8 @@ pub fn run() {
             // LAN state must be managed on all platforms so commands can extract it
             // (even though enable_lan_access returns an error on non-desktop).
             // Pick the port before anything reads it, so the web UI is told the
-            // right one. Blocks for at most the probe timeout, and only when the
-            // default port is taken.
+            // right one. Only when the default port is taken, and then for at most
+            // two probe requests of 750 ms each (`probe_server`).
             #[cfg(desktop)]
             {
                 let port = tauri::async_runtime::block_on(resolve_server_port(

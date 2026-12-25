@@ -346,8 +346,8 @@ describe('ApiProvider mobile auto-connect', () => {
       });
     });
 
-    it('moves an entry an earlier build gave the app token without the mark', async () => {
-      // Builds before the mark saved the app's token (64 hex) on 5700 unmarked.
+    it('marks an entry an earlier build gave the app token, when the app has 5700 again', async () => {
+      // Builds before the mark saved the app's token on 5700 unmarked.
       withServers([
         {
           id: 'server-1',
@@ -356,18 +356,37 @@ describe('ApiProvider mobile auto-connect', () => {
           authToken: 'ab'.repeat(32),
         },
       ]);
-      sidecarOn(5712);
+      sidecarOn(5700);
 
       renderProvider();
 
       await waitFor(() => {
         expect(mockUpdateServer).toHaveBeenCalledWith('server-1', {
-          baseUrl: 'http://127.0.0.1:5712',
-          sidecarManaged: true,
           authToken: 'sidecar-token',
           useAuthToken: true,
+          sidecarManaged: true,
         });
       });
+    });
+
+    it('leaves a 5700 entry with a 64-hex token of the user’s own alone', async () => {
+      // `openssl rand -hex 32` makes the same shape as the app's own token.
+      withServers([
+        {
+          id: 'server-1',
+          name: 'Local',
+          baseUrl: 'http://127.0.0.1:5700',
+          authToken: 'cd'.repeat(32),
+        },
+      ]);
+      sidecarOn(5712);
+
+      renderProvider();
+
+      await waitFor(() => {
+        expect(mockUseTauriServerStatus).toHaveBeenCalled();
+      });
+      expect(mockUpdateServer).not.toHaveBeenCalled();
     });
 
     it('leaves a 5700 entry with the user’s own token alone', async () => {

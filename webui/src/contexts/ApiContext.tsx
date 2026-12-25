@@ -144,13 +144,18 @@ function isTauriSidecarTarget(
   );
 }
 
-// A token on an entry the app does not manage means the user configured that
-// server themselves. The app's own tokens are 32 random bytes in hex
-// (`generate_server_token`), and builds before `sidecarManaged` saved them
-// unmarked; gptme-server's own tokens are URL-safe base64.
-function hasOwnCredential(server: ServerConfig | undefined): boolean {
-  const token = server?.authToken;
-  return Boolean(token) && !server?.sidecarManaged && !/^[0-9a-f]{64}$/.test(token ?? '');
+// A token on an entry the app does not manage, found while the app's server had
+// to leave 5700, means something else holds 5700 and the user configured that
+// server themselves: leave it alone rather than overwrite their token. Whatever
+// the token looks like, since users also make theirs with `openssl rand -hex 32`.
+// When the sidecar runs on 5700 itself, the entry is the app's own, as before.
+function hasOwnCredential(server: ServerConfig | undefined, sidecarPort?: number): boolean {
+  return (
+    Boolean(server?.authToken) &&
+    !server?.sidecarManaged &&
+    sidecarPort !== undefined &&
+    sidecarPort !== 5700
+  );
 }
 
 export function shouldSkipHostedLoopbackAutoConnect(
@@ -265,7 +270,7 @@ export function ApiProvider({
         const callerBaseUrl = passedStoredSidecarValues ? undefined : config?.baseUrl;
         const callerAuthToken = passedStoredSidecarValues ? undefined : config?.authToken;
         const sidecarManaged = Boolean(activeServer.sidecarManaged);
-        const ownCredential = hasOwnCredential(activeServer);
+        const ownCredential = hasOwnCredential(activeServer, tauriServerStatus?.port);
 
         const updates: Partial<ServerConfig> = {
           ...(config?.baseUrl !== undefined && { baseUrl: config.baseUrl }),
@@ -709,7 +714,7 @@ export function ApiProvider({
     ? `http://127.0.0.1:${tauriServerStatus.port}`
     : null;
   const activeSidecarManaged = Boolean(activeServer?.sidecarManaged);
-  const activeOwnCredential = hasOwnCredential(activeServer);
+  const activeOwnCredential = hasOwnCredential(activeServer, tauriServerStatus?.port);
   const isActiveSidecarTarget = Boolean(
     tauriServerStatus &&
     isTauriSidecarTarget(
