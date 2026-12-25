@@ -121,6 +121,10 @@ class MessageCreateRequest(BaseModel):
         None, description="Optional per-request tool allowlist"
     )
     branch: str = Field("main", description="Conversation branch")
+    client_id: str | None = Field(
+        None,
+        description="Echoed in the message_added event (up to 100 characters)",
+    )
 
 
 class SteerRequest(BaseModel):

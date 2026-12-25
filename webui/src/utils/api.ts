@@ -134,16 +134,14 @@ function isEventDebugEnabled(): boolean {
 }
 
 export function sameLogMessage(a: Message, b: Message): boolean {
-  if (a.timestamp === undefined || b.timestamp === undefined) return false;
+  // A prompt sent from here keeps its own timestamp; the server saved it under another.
+  const [at, bt] = [a._savedAt ?? a.timestamp, b._savedAt ?? b.timestamp];
+  if (at === undefined || bt === undefined) return false;
   // Date.parse normalizes timezone/formatting but drops sub-millisecond digits.
   // Preserve those digits too: Python logs can contain microsecond timestamps.
   const remainder = (timestamp: string) =>
     (timestamp.match(/\.(\d+)/)?.[1] ?? '').slice(3).replace(/0+$/, '');
-  return (
-    a.role === b.role &&
-    Date.parse(a.timestamp) === Date.parse(b.timestamp) &&
-    remainder(a.timestamp) === remainder(b.timestamp)
-  );
+  return a.role === b.role && Date.parse(at) === Date.parse(bt) && remainder(at) === remainder(bt);
 }
 
 function mergeAuthoritativeLogPrefix(conversationId: string, snapshot: Message[]): Message[] {
@@ -176,7 +174,19 @@ interface LogResync {
   running: Promise<void>;
   /** Timeouts already retried by this resync loop (bounded). */
   timeouts: number;
+  /** Snapshots thrown away because the log changed meanwhile (bounded). */
+  stale: number;
+  /** The last attempt brought no usable history. */
+  missed: boolean;
 }
+
+/** Snapshots a changing log may outdate before the resync waits a moment. */
+const RECONNECT_RESYNC_MAX_STALE = 3;
+
+/** Waits before the history is asked for again: 3 s, doubling, at most a minute. */
+const RESYNC_AGAIN_DELAY_MS = 3000;
+const RESYNC_AGAIN_MAX_DELAY_MS = 60_000;
+const RESYNC_AGAIN_MAX_ATTEMPTS = 10;
 
 /** Window size for the reconnect resync; matches the initial conversation load. */
 const RECONNECT_RESYNC_LIMIT = 50;
@@ -885,6 +895,8 @@ export class ApiClient {
   // `epoch` is bumped by closeEventStream: a request started under an older
   // epoch no longer owns the conversation (it may now be open on another server).
   private logResyncs = new Map<string, LogResync>();
+  // Another look at the history is due (see resyncAgainIfUnsettled).
+  private resyncsAgain = new Map<string, { attempt: number; timer: number }>();
   // A replay gap outlives a failed fetch. A new gap gets a new token so an
   // older in-flight snapshot cannot mark it recovered.
   private pendingFullLogResyncs = new Map<string, symbol>();
@@ -1526,7 +1538,7 @@ export class ApiClient {
       onMessageStart: () => void;
       onToken: (token: string) => void;
       onMessageComplete: (message: Message) => void;
-      onMessageAdded: (message: Message) => void;
+      onMessageAdded: (message: Message, sendId?: string) => void;
       onToolPending: (toolId: string, tooluse: ToolUse, auto_confirm: boolean) => void;
       onToolExecuting: (toolId: string) => void;
       onToolOutput?: (toolId: string, output: string) => void;
@@ -1800,7 +1812,7 @@ export class ApiClient {
         switch (data.type) {
           case 'message_added':
             console.log(`[ApiClient] Message added:`, data.message);
-            callbacks.onMessageAdded(data.message);
+            callbacks.onMessageAdded(data.message, data.client_id);
             break;
 
           case 'generation_started':
@@ -2087,6 +2099,8 @@ export class ApiClient {
       resync.epoch += 1;
     }
     this.logResyncAborts.get(conversationId)?.abort();
+    window.clearTimeout(this.resyncsAgain.get(conversationId)?.timer);
+    this.resyncsAgain.delete(conversationId);
     const dead = this.deadStreamRetries.get(conversationId);
     if (dead?.timer !== undefined) window.clearTimeout(dead.timer);
     this.deadStreamRetries.delete(conversationId);
@@ -2408,6 +2422,8 @@ export class ApiClient {
       epoch: 0,
       running: Promise.resolve(),
       timeouts: 0,
+      stale: 0,
+      missed: true,
     };
     this.logResyncs.set(conversationId, entry);
     entry.running = (async () => {
@@ -2424,9 +2440,32 @@ export class ApiClient {
         }
       } finally {
         this.logResyncs.delete(conversationId);
+        if (entry.epoch === 0) this.resyncAgainIfUnsettled(conversationId, entry.missed);
       }
     })();
     return entry.running;
+  }
+
+  /**
+   * The event stream can be back while the history request still fails, or the log
+   * can change under every snapshot. No reconnect follows then, so without another
+   * look missed messages stay missing and a send stays unconfirmed, with no Retry.
+   */
+  private resyncAgainIfUnsettled(conversationId: string, missed: boolean): void {
+    const previous = this.resyncsAgain.get(conversationId);
+    window.clearTimeout(previous?.timer);
+    this.resyncsAgain.delete(conversationId);
+    const log = (conversations$.get(conversationId)?.data.log.peek() ?? []) as Message[];
+    const unconfirmed = log.some(
+      (message) => message._status === 'failed' && message._retry?.persistence === 'unknown'
+    );
+    const attempt = (previous?.attempt ?? 0) + 1;
+    if ((!missed && !unconfirmed) || attempt > RESYNC_AGAIN_MAX_ATTEMPTS) return;
+    const delay = Math.min(RESYNC_AGAIN_DELAY_MS * 2 ** (attempt - 1), RESYNC_AGAIN_MAX_DELAY_MS);
+    const timer = window.setTimeout(() => {
+      this.resyncLogAfterReconnect(conversationId).catch(() => {});
+    }, delay);
+    this.resyncsAgain.set(conversationId, { attempt, timer });
   }
 
   private async resyncLogOnce(conversationId: string, entry: LogResync): Promise<void> {
@@ -2436,7 +2475,8 @@ export class ApiClient {
     const full = this.pendingFullLogResyncs.get(conversationId);
     // A normal refresh is for the main log window. A replay gap also needs
     // fresh branch histories, without switching the user's selected branch.
-    if (!full && branch !== 'main') return;
+    entry.missed = full !== undefined || branch === 'main';
+    if (!entry.missed) return;
     const revision = currentLogRevision(conversationId);
     const epoch = entry.epoch;
     // Copy: legend-state replaces rows inside the live array in place.
@@ -2489,8 +2529,10 @@ export class ApiClient {
       state.currentBranch.peek() !== branch ||
       !Array.isArray(snapshot)
     ) {
+      if (entry.epoch === epoch && entry.stale++ < RECONNECT_RESYNC_MAX_STALE) entry.rerun = true;
       return;
     }
+    entry.missed = false;
     const local = state.data.log.peek() as Message[];
     // Rows the stream delivered are the ones after the last row present at
     // the start. "Load older messages" prepends without bumping logRevision,
@@ -2822,7 +2864,7 @@ export class ApiClient {
       throw new ApiClientError('Not connected to API');
     }
     try {
-      const request: SendMessageRequest = { ...message, branch };
+      const request: SendMessageRequest = { ...message, branch, client_id: message._sendId };
       await this.fetchJson<{ status: string }>(
         `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
         {

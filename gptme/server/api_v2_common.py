@@ -558,6 +558,8 @@ class MessageAddedEvent(BaseEvent):
     """
 
     message: MessageDict
+    #: The `client_id` the message was posted with, only for a posted message.
+    client_id: NotRequired[str]
 
 
 class GenerationStartedEvent(BaseEvent):

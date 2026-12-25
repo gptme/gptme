@@ -119,6 +119,7 @@ from .api_v2_agents import agents_api
 from .api_v2_common import (
     _MCP_SECRET_KEY_RE,
     _REDACT_SENTINEL,
+    MessageAddedEvent,
     _abs_to_rel_workspace,
     _conversation_config_response,
     _default_conversation_tools,
@@ -3245,6 +3246,18 @@ def api_conversation_post(conversation_id: str):
     if files_result is not None and (error := _too_many_attachments(len(files_result))):
         return error
 
+    def message_added(msg: Message, log: LogManager) -> MessageAddedEvent:
+        event: MessageAddedEvent = {
+            "type": "message_added",
+            "message": msg2dict(msg, log.workspace, log.logdir),
+        }
+        # Echoed, so a client recognizes its own message here even if the answer
+        # to this request gets lost.
+        client_id = req_json.get("client_id")
+        if isinstance(client_id, str) and 0 < len(client_id) <= 100:
+            event["client_id"] = client_id
+        return event
+
     # Check conversation existence before branch to return accurate error messages.
     logdir = get_logs_dir() / conversation_id
     if not logdir.exists():
@@ -3342,10 +3355,7 @@ def api_conversation_post(conversation_id: str):
             # Notify all sessions that a new message was added
             SessionManager.add_event(
                 conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(msg, log.workspace, log.logdir),
-                },
+                message_added(msg, log),
             )
 
             # Partial cache update: only refresh this conversation's entry so the
@@ -3387,10 +3397,7 @@ def api_conversation_post(conversation_id: str):
         if not _is_skill:
             SessionManager.add_event(
                 conversation_id,
-                {
-                    "type": "message_added",
-                    "message": msg2dict(msg, log.workspace, log.logdir),
-                },
+                message_added(msg, log),
             )
 
         try:
@@ -3401,10 +3408,7 @@ def api_conversation_post(conversation_id: str):
             if _is_skill and len(log.log.messages) >= _len_after_cmd_append:
                 SessionManager.add_event(
                     conversation_id,
-                    {
-                        "type": "message_added",
-                        "message": msg2dict(msg, log.workspace, log.logdir),
-                    },
+                    message_added(msg, log),
                 )
             # Skill commands (and any other handler using queue_prompt) write
             # a follow-up user prompt to the durable queue instead of yielding.

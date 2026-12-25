@@ -1423,7 +1423,7 @@ describe('ApiClient event stream reconnection', () => {
       json: async () => ({ status: 'queued' }),
     });
     const refresh = client.refreshEventState('conv-1');
-    stream.emitMessage({ type: 'message_added', message: { role: 'system', content: 'result' } });
+    stream.emitMessage({ type: 'message_added', message: { content: 'result' }, client_id: 'x' });
     await refresh;
     expect(global.fetch).toHaveBeenCalledWith(
       'http://127.0.0.1:5700/api/v2/conversations/conv-1/events/refresh',
@@ -1431,7 +1431,7 @@ describe('ApiClient event stream reconnection', () => {
     );
     expect(stream.close).not.toHaveBeenCalled();
     expect(MockEventSource.instances).toHaveLength(1);
-    expect(callbacks.onMessageAdded).toHaveBeenCalledWith({ role: 'system', content: 'result' });
+    expect(callbacks.onMessageAdded).toHaveBeenCalledWith({ content: 'result' }, 'x');
     stream.emitMessage({
       type: 'tool_state',
       generating: false,

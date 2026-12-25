@@ -9014,6 +9014,31 @@ def test_v2_conversation_config_patch_rejected_restore_creates_no_workspace(
     assert not workspace.exists()
 
 
+@pytest.mark.parametrize("content", ["hello", "/help"])
+@pytest.mark.parametrize(
+    ("sent", "echoed"), [("abc-1", "abc-1"), (None, None), (7, None), ("x" * 101, None)]
+)
+def test_v2_message_added_echoes_the_client_id(
+    client: FlaskClient, content, sent, echoed
+):
+    """How a client recognizes its own message when the POST's answer gets lost."""
+    from gptme.server.api_v2_sessions import SessionManager
+
+    conv_id = create_conversation(client)["conversation_id"]
+    with unittest.mock.patch.object(SessionManager, "add_event") as add_event:
+        response = client.post(
+            f"/api/v2/conversations/{conv_id}",
+            json={"role": "user", "content": content, "client_id": sent},
+        )
+    assert response.status_code == 200
+    events = [call.args[1] for call in add_event.call_args_list]
+    own = [e for e in events if e["type"] == "message_added"]
+    assert [e.get("client_id") for e in own if e["message"]["role"] == "user"] == [
+        echoed
+    ]
+    assert not any("client_id" in e for e in own if e["message"]["role"] != "user")
+
+
 def test_v2_conversation_step_config_changed_event_redacts_mcp_secrets(
     client: FlaskClient, mcp_empty_user_config
 ):

@@ -1,4 +1,4 @@
-import { conversations$, replaceLog } from '@/stores/conversations';
+import { conversations$, replaceLogWindow } from '@/stores/conversations';
 import type { Message } from '@/types/conversation';
 import { ApiClientError, SAVED_BUT_UNFINISHED } from '@/utils/api';
 
@@ -18,26 +18,29 @@ export const isKnownSaved = (conversationId: string, timestamp?: string) =>
     .some((entry) => entry.timestamp === timestamp && entry._retry?.persistence === 'saved');
 
 /**
- * A live `message_added` that is our own prompt: it is saved, even if the answer
- * to its POST gets lost. A retried one moves behind the rows below it, as on the
- * server. False if the message isn't ours.
+ * A live `message_added` that is the prompt sent from here as `sendId`: it is
+ * saved, even if the answer to its POST gets lost. A retried one moves behind the
+ * rows below it, as on the server. False if this window didn't send it.
  */
-export function adoptOwnPrompt(conversationId: string, message: Message): boolean {
-  const log = (conversations$.get(conversationId)?.data.log.peek() ?? []) as Message[];
-  const own = log.find(
-    (entry) =>
-      message.role === 'user' &&
-      entry._retry?.persistence === 'unknown' &&
-      entry.content === message.content
-  );
-  if (!own?._retry) return false;
-  replaceLog(conversationId, [
-    ...log.filter((entry) => entry !== own),
-    {
-      ...own,
-      _retry: { ...own._retry, persistence: 'saved' },
-      ...(own._status === 'failed' ? { _error: SAVED_BUT_UNFINISHED } : {}),
-    },
-  ]);
+export function adoptOwnPrompt(conversationId: string, message: Message, sendId: string): boolean {
+  const state = conversations$.get(conversationId);
+  const log = (state?.data.log.peek() ?? []) as Message[];
+  const own = log.find((entry) => entry._sendId === sendId);
+  if (!state || !own) return false;
+  const saved: Message = { ...own, _savedAt: message.timestamp };
+  if (own._retry?.persistence === 'unknown') {
+    saved._retry = { ...own._retry, persistence: 'saved' };
+    if (own._status === 'failed') saved._error = SAVED_BUT_UNFINISHED;
+  }
+  if (log.at(-1) === own || own._retry?.persistence !== 'unknown') {
+    state.data.log[log.indexOf(own)].set(saved);
+  } else {
+    replaceLogWindow(
+      conversationId,
+      [...log.filter((entry) => entry !== own), saved],
+      state.logOffset.peek(),
+      state.hasMoreBefore.peek()
+    );
+  }
   return true;
 }

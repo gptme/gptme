@@ -614,7 +614,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                 });
               }
             },
-            onMessageAdded: (message) => {
+            onMessageAdded: (message, sendId) => {
               showMainForLiveEvent(conversationId);
               if (message.role === 'user') {
                 const wasSteered = conversation$?.pendingSteers
@@ -646,10 +646,12 @@ export function useConversation(conversationId: string, serverId?: string) {
               ) {
                 return;
               }
-              if (adoptOwnPrompt(conversationId, message)) return;
+              if (sendId && adoptOwnPrompt(conversationId, message, sendId)) return;
               // Check if this message already exists (ignoring timestamp)
               const lastMessage$ = messages$?.[messages$.length - 1];
+              // An id that isn't ours: the same words, but from another window.
               if (
+                !sendId &&
                 lastMessage$?.role.get() === message.role &&
                 lastMessage$?.content.get() === message.content
               ) {
@@ -1226,6 +1228,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         timestamp: new Date().toISOString(),
         ...(filePaths.length > 0 ? { files: filePaths } : {}),
         _status: 'pending',
+        _sendId: crypto.randomUUID(),
       };
 
       // Add message to conversation (optimistic)

@@ -57,6 +57,10 @@ export interface Message {
   _error?: string;
   /** Client-only: synthesized by the page (e.g. watch_event notices), never stored server-side. */
   _synthetic?: true;
+  /** Client-only: sent along with the message; the server echoes it in `message_added`. */
+  _sendId?: string;
+  /** Client-only: the server's own time of a message sent from here. */
+  _savedAt?: string;
   /** Client-only: persistence outcome and generation settings for explicit Retry. */
   _retry?: {
     /** Persisted system diagnostics belonging to attempts of this prompt. */

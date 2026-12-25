@@ -90,7 +90,7 @@ describe('useConversation', () => {
         onMessageStart?: () => void;
         onToken?: (token: string) => void;
         onMessageComplete?: (message: Message) => void;
-        onMessageAdded?: (message: Message) => void;
+        onMessageAdded?: (message: Message, sendId?: string) => void;
         onStepComplete?: () => void;
         onToolPending?: (
           id: string,
@@ -2675,11 +2675,14 @@ describe('useConversation', () => {
     }
     // A arrived after all, with the server's own time.
     act(() =>
-      eventHandlers!.onMessageAdded!({
-        role: 'user',
-        content: 'A',
-        timestamp: '2026-11-18T16:00:00Z',
-      })
+      eventHandlers!.onMessageAdded!(
+        {
+          role: 'user',
+          content: 'A',
+          timestamp: '2026-11-18T16:00:00Z',
+        },
+        sendMessageApi.mock.calls.at(-2)![1]._sendId
+      )
     );
     const log = conversations$.get('chat-placeholder')!.data.log.get();
     expect(log.slice(-2).map((m) => [m.content, m._retry?.persistence])).toEqual([
@@ -2715,11 +2718,14 @@ describe('useConversation', () => {
       });
       jest.setSystemTime(new Date('2026-11-18T15:59:01Z'));
       const saved = () =>
-        eventHandlers!.onMessageAdded!({
-          role: 'user',
-          content: 'Hello',
-          timestamp: '2026-11-18T16:00:00Z', // The server's own time
-        });
+        eventHandlers!.onMessageAdded!(
+          {
+            role: 'user',
+            content: 'Hello',
+            timestamp: '2026-11-18T16:00:00Z', // The server's own time
+          },
+          sendMessageApi.mock.calls.at(-1)![1]._sendId
+        );
       sendMessageApi.mockImplementationOnce(async () => {
         if (order === 'before') saved();
         throw new TypeError('Failed to fetch');

@@ -196,6 +196,56 @@ describe('resyncLogAfterReconnect (#5145)', () => {
     expect(state().data.log.get()).toEqual([edited]);
   });
 
+  it('asks again when the log changed under the snapshot', async () => {
+    const get = jest.spyOn(client, 'getConversation').mockImplementationOnce(async () => {
+      replaceLog(ID, [user]);
+      return response([user]);
+    });
+    get.mockResolvedValue(response([user, reply]));
+    await client.resyncLogAfterReconnect(ID);
+    expect(state().data.log.get()).toEqual([user, reply]);
+  });
+
+  it('asks again later when the history request fails and no reconnect follows', async () => {
+    jest.useFakeTimers();
+    const get = jest.spyOn(client, 'getConversation').mockRejectedValue(new TypeError('offline'));
+    await expect(client.resyncLogAfterReconnect(ID)).rejects.toThrow('offline');
+    await jest.advanceTimersByTimeAsync(3000);
+    expect(get).toHaveBeenCalledTimes(2);
+    get.mockResolvedValue(response([user, reply]));
+    await jest.advanceTimersByTimeAsync(5999);
+    expect(get).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(state().data.log.get()).toEqual([user, reply]);
+    await jest.advanceTimersByTimeAsync(600_000);
+    expect(get).toHaveBeenCalledTimes(3);
+    jest.useRealTimers();
+  });
+
+  it('lists a retried prompt once, though the server saved it under its own time', async () => {
+    const saved: Message = { ...user, content: 'retried', timestamp: '2026-11-24T10:00:09Z' };
+    const own: Message = {
+      ...saved,
+      timestamp: '2026-11-24T10:00:04Z',
+      _status: 'pending',
+      _savedAt: saved.timestamp,
+    };
+    replaceLog(ID, [user, own]);
+    jest.spyOn(client, 'getConversation').mockResolvedValue(response([user, reply, saved]));
+    await client.reconcileLateUploadOrder(ID);
+    expect(state().data.log.get()).toEqual([user, reply, own]);
+  });
+
+  it('stops asking when the chat is closed', async () => {
+    jest.useFakeTimers();
+    const get = jest.spyOn(client, 'getConversation').mockRejectedValue(new TypeError('offline'));
+    await expect(client.resyncLogAfterReconnect(ID)).rejects.toThrow('offline');
+    client.closeEventStream(ID);
+    await jest.advanceTimersByTimeAsync(600_000);
+    expect(get).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
+  });
+
   it('keeps the live assistant when generation is still running', async () => {
     replaceLog(ID, [user, streaming]);
     setGenerating(ID, true);
