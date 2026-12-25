@@ -37,9 +37,10 @@ def run_gate(
     (tmp_path / "output").touch()
     # The script polls ~45 times and each poll starts this shim: run this
     # interpreter directly (no PATH lookup or wrappers) and skip site imports,
-    # which dominate start-up on a busy machine.
-    (tmp_path / "gh").write_text(
-        f"#!{sys.executable} -IS\n"
+    # which dominate start-up on a busy machine. Its path goes through the
+    # environment because a shebang line breaks on spaces and long paths.
+    (tmp_path / "gh").write_text('#!/bin/sh\nexec "$PY" -IS "$CASE_DIR/gh.py" "$@"\n')
+    (tmp_path / "gh.py").write_text(
         "import json, os, pathlib, subprocess, sys\n"
         "root = pathlib.Path(os.environ['CASE_DIR'])\n"
         "args = sys.argv[1:]\n"
@@ -75,6 +76,7 @@ def run_gate(
         os.environ,
         PATH=f"{tmp_path}:{os.environ['PATH']}",
         CASE_DIR=str(tmp_path),
+        PY=sys.executable,
         SHA=HEAD,
         PR="123",
         REPO="gptme/gptme",
