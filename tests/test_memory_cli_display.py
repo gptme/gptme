@@ -108,3 +108,25 @@ def test_supersede_error_escapes_the_yaml_it_quotes(env: Path):
     result = CliRunner().invoke(util_main, ["memory", "supersede", "old", "new"])
     assert result.exit_code == 1
     assert "status: [\\u202egpj" in result.output
+
+
+@pytest.mark.parametrize(
+    "char", ["\u00ad", "\u034f", "\u061c", "\u180e", "\u3164", "\ufe0f", "\U000e0020"]
+)
+def test_clean_escapes_other_invisible_characters_in_a_name(char: str):
+    # "plain" plus one of these prints exactly like "plain" without the escape.
+    shown = _clean(f"plain{char}")
+    assert shown != "plain"
+    assert char not in shown
+    # The text the escape prints differs from the same text typed.
+    assert _clean(shown) != shown
+
+
+def test_clean_is_linear_in_a_long_backslash_run():
+    # A repository-controlled name of backslashes then plain text must not stall.
+    import time
+
+    name = "\\" * 50_000 + "x"
+    start = time.monotonic()
+    assert _clean(name) == name
+    assert time.monotonic() - start < 2

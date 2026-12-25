@@ -42,14 +42,21 @@ class MemoryFrontmatterError(MemoryParseError):
 # a file name with U+202E reads backwards in a confirmation prompt.
 _REORDERING = "\u200b\u2028-\u202e\u2060-\u2069\ufeff"
 # Joiners and direction marks. Persian, Hindi and emoji need them in prose, but
-# in a name they only make two different names look the same.
-_JOINING = "\u200c-\u200f"
+# in a name they only make two different names look the same. So do the other
+# default-ignorable characters: soft hyphen, combining grapheme joiner, Arabic
+# letter mark, Mongolian vowel separator, Hangul fillers, variation selectors
+# and tag characters.
+_JOINING = "\u200c-\u200f\u00ad\u034f\u061c\u180e\u3164\uffa0\ufe00-\ufe0f\U000e0000-\U000e007f"
 _UNSAFE_DISPLAY_RE = re.compile(f"[\x00-\x1f\x7f-\x9f{_REORDERING}{_JOINING}]")
 # A backslash that an escape could be mistaken for is doubled, so the six
 # characters ``\u202e`` typed into a name differ from a real U+202E. Other
-# backslashes, such as a Windows path, print as they are.
+# backslashes, such as a Windows path, print as they are. A run is matched from
+# its first backslash only: without ``(?<!\\)`` the failing lookahead is retried
+# from every backslash of a long run, which is quadratic.
 DISGUISED_NAME_RE = re.compile(
-    f"\\\\+(?=u[0-9a-fA-F]{{4}}|[{_REORDERING}{_JOINING}])|[{_REORDERING}{_JOINING}]"
+    "(?<!\\\\)\\\\+(?=u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}"
+    f"|[{_REORDERING}{_JOINING}])"
+    f"|[{_REORDERING}{_JOINING}]"
 )
 DISGUISED_TEXT_RE = re.compile(f"[{_REORDERING}]")
 
