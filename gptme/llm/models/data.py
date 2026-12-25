@@ -715,8 +715,9 @@ _MODELS_RAW: dict[Provider, dict[str, _ModelDictMeta]] = {
         "grok-4-fast": {**_GROK_4_3, "deprecated": True},
         "grok-4": {**_GROK_4_3, "deprecated": True},
         "grok-3": {**_GROK_4_3, "deprecated": True},
-        # The same page also names grok-build-0.1 as the target of this one, so
-        # it keeps its own, smaller limits.
+        # The page names grok-build-0.1 as the target of this one, so it keeps its
+        # own, smaller limits. The price is grok-4.3's: the page gives that one for
+        # all redirected names, and xAI lists none for grok-build-0.1.
         "grok-code-fast-1": {
             **_GROK_4_3,
             "context": 256_000,

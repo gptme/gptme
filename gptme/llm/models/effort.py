@@ -5,12 +5,13 @@ from .types import ModelMeta
 # Moonshot's K3 models always reason, take low/high/max as effort, and need
 # their reasoning sent back on every turn.
 # https://platform.kimi.ai/docs/api/models-overview
-_KIMI_K3_MODELS = frozenset({"kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"})
+# Matched by prefix, so that K3 models without an entry in data.py count too.
+_KIMI_K3_PREFIX = "kimi-k3"
 
 
 def is_kimi_k3(model: ModelMeta) -> bool:
     """Whether this is a K3 model on Moonshot's own API."""
-    return model.provider == "moonshot" and model.model in _KIMI_K3_MODELS
+    return model.provider == "moonshot" and model.model.startswith(_KIMI_K3_PREFIX)
 
 
 def reasoning_effort_levels(model: ModelMeta) -> list[str]:
