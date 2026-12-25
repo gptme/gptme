@@ -42,9 +42,8 @@ def cmd_rename(ctx: CommandContext) -> None:
     """Rename the conversation."""
     # rename the conversation
     print("Renaming conversation")
-    if ctx.args:
-        new_name = ctx.args[0]
-    else:
+    new_name = " ".join(ctx.args)
+    if not new_name:
         new_name = input("New name (leave empty to auto-generate): ").strip()
     _rename(ctx.manager, new_name)
 
@@ -212,6 +211,8 @@ def cmd_edit(ctx: CommandContext) -> None:
 @command("undo")
 def cmd_undo(ctx: CommandContext) -> None:
     """Undo the last action(s)."""
+    from ..message import turn_messages  # fmt: skip
+
     # auto_undo already removed the '/undo' command itself
     # if int, undo n messages. Restrict to ASCII decimals: str.isdigit() is also
     # true for non-ASCII digits such as '²' or '३', where int() either raises or
@@ -223,6 +224,8 @@ def cmd_undo(ctx: CommandContext) -> None:
     messages = ctx.manager.log.messages
     turns, partial = file_history.turns_of_tail(messages, n)
     ctx.manager.undo(n)
+    # The chat loop waits for the user instead of answering what is last now.
+    ctx.manager.undone_to = turn_messages(ctx.manager.log)
     for turn in turns:
         for command_line in file_history.commands_in_turn(messages, turn):
             print(
@@ -230,12 +233,21 @@ def cmd_undo(ctx: CommandContext) -> None:
             )
         _offer_take_back(ctx.manager.logdir, turn)
     # Files go back only with the whole turn; a part would leave the
-    # conversation saying a file was written that no longer is.
-    if partial and (found := file_history.changes(ctx.manager.logdir, partial[0])):
-        print(
-            f"The rest of that turn changed {len(found.paths)} file(s); "
-            f"/undo {partial[1] - n} takes it back with its files."
-        )
+    # conversation saying a file was written that no longer is. Commands in the
+    # removed part still ran, so they are named even though its files stay.
+    if partial:
+        cut = len(messages) - n
+        for command_line in file_history.commands_in_turn(
+            messages, partial[0], from_index=cut
+        ):
+            print(
+                f"Not taken back, this command may have changed files: {command_line}"
+            )
+        if found := file_history.changes(ctx.manager.logdir, partial[0]):
+            print(
+                f"The rest of that turn changed {len(found.paths)} file(s); "
+                f"/undo {partial[1] - n} takes it back with its files."
+            )
 
 
 def _offer_take_back(logdir: Path, turn: str) -> None:

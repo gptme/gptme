@@ -89,18 +89,22 @@ def turns_of_tail(messages, n: int) -> tuple[list[str], tuple[str, int] | None]:
     return whole, partial
 
 
-def commands_in_turn(messages, turn: str) -> list[str]:
-    """Commands run in ``turn`` that may have changed files gptme can't take back."""
+def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
+    """Commands run in ``turn`` that may have changed files gptme can't take back.
+
+    Only messages at or after ``from_index`` count, so a partly undone turn can
+    report the commands in the part that was removed.
+    """
     from ..hooks.auto_snapshots import is_mutating_shell_payload
     from ..tools.base import ToolUse
     from .content import is_message_command
 
     found: list[str] = []
     current = None
-    for m in messages:
+    for i, m in enumerate(messages):
         if m.role == "user" and not is_message_command(m.content):
             current = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
-        elif m.role == "assistant" and current == turn:
+        elif m.role == "assistant" and current == turn and i >= from_index:
             for use in ToolUse.iter_from_content(m.content):
                 if use.tool not in ("shell", "tmux", "ipython"):
                     continue
@@ -170,17 +174,41 @@ def before_write(path: Path) -> None:
         logger.warning(f"Could not keep the earlier version of {path}: {exc}")
 
 
+def _unchanged(path: Path, turn_dir: Path, entry: dict) -> bool:
+    """Whether ``path`` still holds what ``before_write`` kept for it."""
+    if not entry.get("existed"):
+        return not path.exists()
+    if not entry.get("kept"):
+        # Too large to keep: the earlier size is all that can be compared.
+        try:
+            return path.stat().st_size == entry.get("size")
+        except OSError:
+            return False
+    try:
+        return (turn_dir / entry["blob"]).read_bytes() == path.read_bytes()
+    except OSError:
+        return False
+
+
 def forget(path: Path) -> None:
-    """Drop the entry ``before_write`` made if the write it guarded failed."""
+    """Drop the entry ``before_write`` made unless the failed write changed the file.
+
+    A write that failed partway may have left bytes behind. The kept original is
+    then the only way a take-back can restore the file, so the entry stays; it
+    has no ``after`` hash, so taking it back asks before overwriting.
+    """
     try:
         turn_dir = _current_turn_dir()
         if turn_dir is None or not turn_dir.exists():
             return
         manifest = _load(turn_dir)
-        entry = manifest["files"].get(str(path.resolve()))
+        key = str(path.resolve())
+        entry = manifest["files"].get(key)
         if entry is None or "after" in entry:
             return  # an earlier write of this turn succeeded: keep its entry
-        del manifest["files"][str(path.resolve())]
+        if not _unchanged(Path(key), turn_dir, entry):
+            return
+        del manifest["files"][key]
         if "blob" in entry:
             (turn_dir / entry["blob"]).unlink(missing_ok=True)
         _save(turn_dir, manifest)

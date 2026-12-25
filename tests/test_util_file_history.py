@@ -1,5 +1,6 @@
 """Keeping and taking back what gptme's own file tools changed in a turn."""
 
+import errno
 import os
 import sys
 import time
@@ -274,6 +275,68 @@ def test_a_failed_write_leaves_no_record(manager, tmp_path, monkeypatch):
     turn = current_turn(manager)
     assert turn is not None
     assert file_history.changes(manager.logdir, turn) is None
+
+
+def test_a_failed_append_keeps_the_earlier_bytes(manager, tmp_path, monkeypatch):
+    from gptme.tools.save import execute_append_impl
+
+    f = tmp_path / "a.txt"
+    f.write_text("line\n")
+    real_open = open
+
+    class _FullDisk:
+        """A disk that fills up after the first bytes reach the file."""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def write(self, content):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def open_and_fail(path, *args, **kwargs):
+        # Append is not staged like a whole-file write: the bytes stay behind.
+        with real_open(path, "ab") as fh:
+            fh.write(b"par")
+        return _FullDisk()
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("gptme.tools.save.open", open_and_fail, raising=False)
+    with pytest.raises(OSError, match="No space left"):
+        list(execute_append_impl("more\n", f))
+    monkeypatch.undo()
+
+    assert f.read_text() == "line\npar"
+    turn = current_turn(manager)
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None
+    # gptme wrote part of it, so taking it back asks before overwriting.
+    assert found.changed_since == [f.resolve()]
+    file_history.take_back(manager.logdir, turn, force=True)
+    assert f.read_text() == "line\n"
+
+
+def test_undo_names_commands_in_the_removed_part_of_a_turn(
+    manager, capsys, monkeypatch
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    manager.append(Message("assistant", "```shell\nsed -i s/a/b/ kept.txt\n```"))
+    manager.append(Message("assistant", "```shell\ntouch removed.txt\n```"))
+    manager.append(Message("user", "next"))
+    manager.append(Message("assistant", "ok"))
+    # Removes the second command, the "next" message and its answer; the turn
+    # stays because its first command is still in the conversation.
+    cmd_undo(CommandContext(args=["3"], full_args="3", manager=manager))
+    out = capsys.readouterr().out
+    named = [line for line in out.splitlines() if "may have changed files" in line]
+    assert named == [
+        "Not taken back, this command may have changed files: touch removed.txt"
+    ]
 
 
 def test_turns_of_tail_cuts_only_the_turn_it_enters():
