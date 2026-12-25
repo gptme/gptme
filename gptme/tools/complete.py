@@ -680,7 +680,7 @@ def _complete_hook(
                     # the user approves is exactly what gets validated and run.
                     try:
                         script_content = Path(verify_cmd).read_text(encoding="utf-8")
-                    except OSError:
+                    except (OSError, UnicodeDecodeError):
                         logger.warning(
                             "Completion verification script could not be read; "
                             "skipping execution: %s",

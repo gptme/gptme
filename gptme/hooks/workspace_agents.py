@@ -1146,7 +1146,7 @@ def _parse_gptme(pid: int, cmdline: list[str], cwd: str) -> AgentInfo:
                     try:
                         with open(file_path, encoding="utf-8") as f:
                             prompt_summary = f.readline().strip()[:120]
-                    except OSError:
+                    except (OSError, UnicodeDecodeError):
                         pass
                 break
 

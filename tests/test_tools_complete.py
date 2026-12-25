@@ -546,6 +546,33 @@ class TestCompleteHookVerification:
         assert run.call_args.args[0] == str(script)
         assert run.call_args.kwargs["script_content"] == "#!/bin/sh\nexit 0\n"
 
+    def test_non_utf8_workspace_script_skips_instead_of_raising(self, tmp_path):
+        """A verifier saved in an ANSI codepage degrades to the 'could not be read' path."""
+        script = tmp_path / ".gptme" / "verify-completion.sh"
+        script.parent.mkdir(parents=True)
+        script.write_bytes("#!/bin/sh\n# caf\xe9\nexit 0\n".encode("cp1252"))
+        script.chmod(0o755)
+        (tmp_path / "pytest.ini").write_text("[pytest]\n")
+        messages = [
+            _user("implement it"),
+            _assistant("```save src/example.py\nvalue = 1\n```"),
+            _system("saved"),
+            _assistant("Done.\n```complete\n```"),
+            _system(_TASK_COMPLETE_MSG),
+        ]
+
+        with (
+            patch(
+                "gptme.tools.complete.get_confirmation",
+                return_value=ConfirmationResult.confirm(),
+            ),
+            patch("gptme.tools.complete._run_verify_cmd") as run,
+            pytest.raises(SessionCompleteException),
+        ):
+            list(complete_hook(messages, workspace=tmp_path))
+
+        run.assert_not_called()
+
     def test_discovered_command_uses_shell_sandbox_policy(self, monkeypatch, tmp_path):
         """Inferred argv is wrapped by the same sandbox policy as shell."""
         monkeypatch.setenv("GPTME_SANDBOX", "bwrap")
