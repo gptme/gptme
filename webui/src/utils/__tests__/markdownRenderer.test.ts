@@ -774,20 +774,15 @@ describe('characters that are not markdown stay in the text', () => {
       expect(div.querySelector(tag)).toHaveTextContent(text);
     });
 
-    it(`adds no star when a bold closes inside an emphasis (${how})`, () => {
-      const div = parse('**a*b**', streaming);
-      expect(div.textContent).toBe('ab');
-      expect(div.innerHTML).toBe('<p><strong>a<em>b</em></strong></p>');
-    });
-
-    it(`adds no star when text follows that bold (${how})`, () => {
-      const div = parse('**a*b** tail', streaming);
-      expect(div.textContent).toBe('ab tail');
-    });
-
-    it(`a reopened emphasis still closes with its star (${how})`, () => {
-      const div = parse('**a*b**c*', streaming);
-      expect(div.innerHTML).toBe('<p><strong>a<em>b</em></strong><em>c</em></p>');
+    it.each([
+      ['**a*b**', '<p><strong>a*b</strong></p>'],
+      ['**a*b** tail', '<p><strong>a*b</strong> tail</p>'],
+      ['**a*b**c*', '<p><strong>a*b</strong>c*</p>'],
+      ['**f(*args)** here', '<p><strong>f(*args)</strong> here</p>'],
+      ['**see *.py files** ok', '<p><strong>see *.py files</strong> ok</p>'],
+      ['***x**y*', '<p><strong><em>x</em></strong><em>y</em></p>'],
+    ])(`a * that the closing bold passes over stays a * (%j, ${how})`, (markdown, html) => {
+      expect(parse(markdown, streaming).innerHTML).toBe(html);
     });
 
     it(`keeps a wrapped \\(...\\) equation together (${how})`, () => {
@@ -829,6 +824,17 @@ describe('characters that are not markdown stay in the text', () => {
         '$HOME',
         'x',
       ]);
+    });
+
+    it(`an unclosed $$ stays in its table cell (${how})`, () => {
+      const div = parse('| pid | x |\n|---|---|\n| $$ | y |\n| c | d |\n\nafter', streaming);
+      expect([...div.querySelectorAll('td')].map((c) => c.textContent?.trim())).toEqual([
+        '$$',
+        'y',
+        'c',
+        'd',
+      ]);
+      expect(div.querySelector('p')).toHaveTextContent('after');
     });
 
     it(`an escaped pipe stays inside a $ equation in a table cell (${how})`, () => {

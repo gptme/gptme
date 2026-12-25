@@ -207,7 +207,7 @@ export function attr_to_html_attr(type) {
  *                                            copy it each time, so long URLs became quadratic.
  * @property {Uint32Array } tokens          - Current token and it's parents (a slice of a tree)
  * @property {number      } len             - Number of tokens in types without root
- * @property {number      } reopened_len    - Depth of an emphasis reopened by a closing `**`, or 0
+ * @property {number      } mid_bold_len    - Depth of a `*` emphasis opened after text in a bold, or 0
  * @property {number      } dollar_len      - Depth of the open `$` equation (ends with its line), or 0
  * @property {number      } token           - Last token in the tree
  * @property {Uint8Array  } spaces
@@ -248,7 +248,7 @@ export function parser(renderer) {
     url: '',
     tokens: tokens,
     len: 0,
-    reopened_len: 0,
+    mid_bold_len: 0,
     dollar_len: 0,
     token: DOCUMENT,
     code_fence_body: 0,
@@ -301,7 +301,7 @@ function add_text(p) {
 function end_token(p) {
   console.assert(p.len > 0, 'No nodes to end');
   p.len -= 1;
-  if (p.reopened_len > p.len) p.reopened_len = 0;
+  if (p.mid_bold_len > p.len) p.mid_bold_len = 0;
   if (p.dollar_len > p.len) p.dollar_len = 0;
   p.token = /** @type {Token} */ (p.tokens[p.len]);
   p.renderer.end_token(p.renderer.data);
@@ -390,9 +390,10 @@ function opening_literal(token) {
 }
 
 /**
- * End tokens until the parser has the given length. Only block boundaries and
- * the end of input come through here (closers call end_token), so emphasis
- * ended this way was never closed and goes back to literal text.
+ * End tokens until the parser has the given length. Only block boundaries, the
+ * end of input and a `**` over an inner `*` come through here (closers call
+ * end_token), so emphasis ended this way was never closed and goes back to
+ * literal text.
  * @param   {Parser} p
  * @param   {number} len
  * @returns {void  } */
@@ -400,16 +401,13 @@ function end_tokens_to_len(p, len) {
   while (p.len > len) {
     const literal = opening_literal(p.tokens[p.len]);
     if (literal && p.renderer.unwrap_token) {
-      // Reopened by `**a*b**` and never filled: its `*` closed the bold.
-      const spent = p.reopened_len === p.len;
       p.len -= 1;
       p.token = /** @type {Token} */ (p.tokens[p.len]);
-      p.renderer.unwrap_token(p.renderer.data, spent ? '' : literal);
+      p.renderer.unwrap_token(p.renderer.data, literal);
     } else {
       end_token(p);
     }
   }
-  if (p.reopened_len > p.len) p.reopened_len = 0;
 }
 
 /**
@@ -546,7 +544,9 @@ export function parser_write(p, chunk) {
     if (
       ((p.pending === '|' || p.pending === ']') &&
         (underscore_literal(p.token) || ast_or_strike(p.token))) ||
-      (p.pending === '|' && p.token === EQUATION_INLINE && before_pending !== '\\') ||
+      (p.pending === '|' &&
+        (p.token === EQUATION_INLINE || p.token === EQUATION_BLOCK) &&
+        before_pending !== '\\') ||
       (p.pending === '|' && (p.token === LINK || p.token === IMAGE))
     ) {
       const container = idx_of_token(p, p.pending === '|' ? TABLE_CELL : LINK, 1);
@@ -1094,6 +1094,7 @@ export function parser_write(p, chunk) {
 				          ^
 				*/
           add_token(p, italic);
+          if (symbol === '*') p.mid_bold_len = p.len;
           p.pending = char;
           continue;
         }
@@ -1198,14 +1199,16 @@ export function parser_write(p, chunk) {
           case symbol + symbol:
             const italic = p.token;
             add_text(p);
-            end_token(p);
+            // `**f(*args)** here`: as in CommonMark, the bold closes and its inner `*` stays.
+            const mid_bold = symbol !== char && p.mid_bold_len === p.len;
+            if (mid_bold) end_tokens_to_len(p, p.len - 1);
+            else end_token(p);
             end_token(p);
             /* ***bold>em**em* or **bold*bold>em***
 				               ^                      ^
 				*/
             if (symbol !== char) {
-              add_token(p, italic);
-              if (symbol === '*') p.reopened_len = p.len;
+              if (!mid_bold) add_token(p, italic);
               p.pending = char;
             } else {
               consume(p, char);
