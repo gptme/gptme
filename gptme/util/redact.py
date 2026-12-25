@@ -656,7 +656,7 @@ def redact_secret_values_from_output(
     redacted = 0
     out: list[str] = []
     for line in content.splitlines(keepends=True):
-        body = line.rstrip("\r\n")
+        body = line.splitlines()[0] if line else ""
         if not literals and not _output_line_may_change(body):
             out.append(line)
             continue
