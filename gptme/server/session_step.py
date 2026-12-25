@@ -9,6 +9,7 @@ handlers in api_v2_sessions.py.
 
 import asyncio
 import atexit
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -35,6 +36,7 @@ from ..hooks.confirm import ConfirmationResult
 from ..hooks.guardrails import guardrail_warning
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
+from ..logmanager.locking import hold_conversation
 from ..message import Message, MessageMetadata
 from ..prompt_queue import (
     append_steer_prompts,
@@ -69,6 +71,7 @@ from .approval_policy import (
     SOURCE_TURN,
     session_policy_allows,
 )
+from .pending_approvals import forget_pending_approval, save_pending_approvals
 from .risk_approval import assess_tool_risk
 from .session_cwd import publish_cwd, published_cwd, start_cwd
 from .session_models import (
@@ -96,6 +99,9 @@ _health_monitor_atexit_registered = False
 _health_monitor_lock = threading.Lock()
 
 # How often the health monitor runs (seconds)
+# A saved reply older than this was run by a process that has since ended.
+_PROCESS_STARTED = datetime.now(timezone.utc)
+
 _HEALTH_CHECK_INTERVAL = 30
 # Max idle time before a session is cleaned up (minutes)
 _SESSION_MAX_AGE_MINUTES = 60
@@ -736,6 +742,25 @@ def _close_revoked_reply(
         )
 
 
+def _interrupted_text(reply: Message) -> str:
+    """Say what is known about a call that no live state can answer.
+
+    A reply older than this process was run by one that is gone. Without that
+    fact the model tends to blame the user, or to run the call again. Why the
+    call was left unanswered is not recorded, so claim no more than that.
+    """
+    # astimezone() reads a naive timestamp as local time.
+    if reply.timestamp.astimezone() >= _PROCESS_STARTED:
+        return "Tool call interrupted before it returned a result."
+    return (
+        "Tool call interrupted before it returned a result: the process that "
+        "made it has ended (for example, the gptme server restarted), so the "
+        "outcome is unknown. It may have partly run; check its effects before "
+        "running it again. Background jobs started by that process are no "
+        "longer tracked and may or may not still be running."
+    )
+
+
 def _settle_native_replies(
     messages: list[Message], interrupted: dict[tuple[datetime, str], Message]
 ) -> list[Message]:
@@ -783,11 +808,7 @@ def _settle_native_replies(
             settled += [m for m in results[i] if m.call_id == call_id] or [
                 interrupted.setdefault(
                     (reply.timestamp, call_id),
-                    Message(
-                        "system",
-                        "Tool call interrupted before it returned a result.",
-                        call_id=call_id,
-                    ),
+                    Message("system", _interrupted_text(reply), call_id=call_id),
                 )
             ]
     # Message equality compares only role/content, not identity.
@@ -845,7 +866,15 @@ def _repair_dangling_calls(conversation_id: str, branch: str) -> bool:
     if not _has_dangling_calls(manager):
         return False
     messages = manager.log.messages
-    interrupted: dict[tuple[datetime, str], Message] = {}
+    interrupted: dict[tuple[datetime, str], Message] = {
+        key: Message(
+            "system",
+            "Not run: it was still waiting for approval when the user went on.",
+            call_id=key[1],
+        )
+        for owner in sessions
+        for key in owner._unrun_calls
+    }
     settled = _settle_native_replies(messages, interrupted)
     logger.warning(
         "Repairing unanswered or displaced tool calls in %s (branch %s)",
@@ -1977,10 +2006,20 @@ def _start_acp_step_thread(
     # Propagate request-scoped ContextVars (model, config, tools) into the ACP
     # worker thread; hook/session vars are then set explicitly in that thread.
     ctx = contextvars.copy_context()
-    t = threading.Thread(
-        target=ctx.run, args=(_run_with_fresh_loaded_files, _run), daemon=True
-    )
-    t.start()
+    release_writer: Callable[[], None] = lambda: None  # noqa: E731
+    try:
+        worker, release_writer = _pin_writer_worker(session, _run)
+        t = threading.Thread(
+            target=ctx.run, args=(_run_with_fresh_loaded_files, worker), daemon=True
+        )
+        t.start()
+    except Exception:
+        release_writer()
+        with session.step_lock:
+            if step_seq is None or session.step_seq == step_seq:
+                session.generating = False
+                session.generating_since = None
+        raise
     return True
 
 
@@ -2744,6 +2783,8 @@ def step(
                         first_auto_id = tool_id
 
             session._unregistered_tool_branch = None
+            if tooluses:
+                save_pending_approvals(conversation_id)
 
         # A tool-free response ends the invocation only after prior tools have
         # drained. TURN_POST and generation_complete happen before this boundary.
@@ -3273,6 +3314,10 @@ def start_tool_execution(
                 # can see pending_tools empty while this thread hasn't yet
                 # added itself to _executing_tools.
                 with SessionManager.conversation_lock(conversation_id):
+                    if current_tool_id in session.pending_tools:
+                        # Before the pop: if this fails, the call stays
+                        # approvable instead of running unrecorded.
+                        forget_pending_approval(conversation_id, current_tool_id)
                     tool_exec = session.pending_tools.pop(current_tool_id, None)
                     if tool_exec is not None:
                         session.remember_handled_tool(current_tool_id)
@@ -3623,6 +3668,9 @@ def start_tool_execution(
                                 texec.step_seq is not None and texec.step_seq > my_seq
                             ):
                                 continue
+                            if texec.restored:
+                                risk_open = False
+                                continue
                             if (
                                 texec.approval_source == SOURCE_SESSION_POLICY
                                 and not policy_live
@@ -3888,8 +3936,9 @@ def start_tool_execution(
         with independent_shell_context():
             execute_tool_thread()
 
-    worker, release_writer = _pin_writer_worker(session, execute_with_private_shell)
+    release_writer: Callable[[], None] = lambda: None  # noqa: E731
     try:
+        worker, release_writer = _pin_writer_worker(session, execute_with_private_shell)
         thread = threading.Thread(
             target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
         )
@@ -3905,6 +3954,20 @@ def start_tool_execution(
                 if session.step_seq == my_seq:
                     session.generating = False
                     session.generating_since = None
+        with SessionManager.conversation_lock(conversation_id):
+            queued = session.pending_tools.get(tool_id)
+            if queued and queued.auto_confirm:
+                # No worker will run these, so take them back: left queued, they
+                # would refuse every later /step and /rerun. Approvals they used
+                # up are not given back: a step with auto_confirm=True marks its
+                # tools the same way without using any.
+                for queued_id, tool in list(session.pending_tools.items()):
+                    if tool.auto_confirm and tool.step_seq == my_seq:
+                        del session.pending_tools[queued_id]
+                save_pending_approvals(conversation_id)
+                from .api_v2_sessions import _publish_tool_state  # fmt: skip
+
+                _publish_tool_state(conversation_id)
         raise
     return thread
 
@@ -3924,7 +3987,25 @@ def _run_with_fresh_loaded_files(worker: "Callable[[], None]") -> None:
 def _pin_writer_worker(
     session: ConversationSession, target: "Callable[[], None]"
 ) -> tuple["Callable[[], None]", "Callable[[], None]"]:
-    """Pin a peer writer before thread dispatch, with an idempotent rollback."""
+    """Own the conversation for one worker, with an idempotent rollback.
+
+    Pins a peer writer and holds the conversation lock before thread dispatch,
+    so a terminal cannot open the conversation while the server works on it.
+    """
+    lock = contextlib.ExitStack()
+    if session.conversation_id:
+        try:
+            lock.enter_context(
+                hold_conversation(get_logs_dir() / session.conversation_id)
+            )
+        except (OSError, RuntimeError) as e:
+            # A terminal opened the conversation between admission and now.
+            # Working on without the lock would let both answer the same turn
+            # and run its tools twice, so refuse; callers roll their
+            # reservation back.
+            raise RuntimeError(
+                f"Conversation {session.conversation_id} was opened elsewhere"
+            ) from e
     pinned = session.retain_writer_worker()
 
     def release() -> None:
@@ -3932,6 +4013,7 @@ def _pin_writer_worker(
         if pinned:
             pinned = False
             session.release_writer_worker()
+        lock.close()
 
     def run() -> None:
         try:
@@ -4106,8 +4188,9 @@ def _start_step_thread(
     # Watch-wake must NOT inherit: it is invoked from the completing subagent
     # thread, whose tools/hooks/config would otherwise leak into the parent step.
     ctx = contextvars.copy_context() if inherit_context else contextvars.Context()
-    worker, release_writer = _pin_writer_worker(session, step_thread)
+    release_writer: Callable[[], None] = lambda: None  # noqa: E731
     try:
+        worker, release_writer = _pin_writer_worker(session, step_thread)
         thread = threading.Thread(
             target=ctx.run, args=(_run_with_fresh_loaded_files, worker)
         )

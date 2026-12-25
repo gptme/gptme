@@ -77,6 +77,13 @@ from .openapi_docs import (
 
 # Re-export public symbols so existing imports (e.g. ``from .api_v2_sessions
 # import SessionManager``) continue to work without changes.
+from .pending_approvals import (
+    _discard_pending_approvals,
+    _has_queued_execution,
+    drop_approvals_answered_elsewhere,
+    restore_pending_approvals,
+    save_pending_approvals,
+)
 from .risk_approval import approval_fields, assess_tool_risk
 from .session_cwd import start_cwd
 from .session_models import (
@@ -300,6 +307,8 @@ def api_conversation_events(conversation_id: str):
             # Identify the latest saved prompt so reconnect cannot recover an
             # older owner when a peer submitted a newer prompt during an outage.
             with SessionManager.conversation_lock(conversation_id):
+                drop_approvals_answered_elsewhere(conversation_id)
+                restore_pending_approvals(conversation_id, session)
                 last_event_index = session.events_count
                 replay: list[EventType] = []
                 resumed = False
@@ -455,45 +464,6 @@ def _publish_tool_state(conversation_id: str) -> None:
                 ),
             },
         )
-
-
-def _has_queued_execution(conversation_id: str) -> bool:
-    """Whether a pending tool is still owed an execution.
-
-    True for auto-confirmed tools and for approved calls their worker has not
-    claimed yet. Caller holds ``conversation_lock``.
-    """
-    return any(
-        tool.auto_confirm or tool_id in owner.handled_tools
-        for owner in SessionManager.get_sessions_for_conversation(conversation_id)
-        for tool_id, tool in list(owner.pending_tools.items())
-    )
-
-
-def _discard_pending_approvals(
-    conversation_id: str, *, clear_reply_timestamps: bool = False
-) -> bool:
-    """Drop the unanswered approvals that a new user turn supersedes.
-
-    The user sent a message or reran instead of answering, and A2A turns queue
-    approvals that no client may ever answer, so rejecting the new turn would
-    block the conversation. Dropping them all keeps a batch from being split
-    across turns; a late approval gets the "already handled" receipt. Caller
-    holds ``conversation_lock`` and has ruled out queued executions.
-
-    History edits also remove the reply those approvals belonged to, so they
-    pass ``clear_reply_timestamps`` to forget any pending native-call cleanup
-    once the call is no longer in the log.
-    """
-    discarded = False
-    for owner in SessionManager.get_sessions_for_conversation(conversation_id):
-        for tool_id in list(owner.pending_tools):
-            tool = owner.pending_tools.pop(tool_id, None)
-            if clear_reply_timestamps and tool is not None:
-                owner._tool_reply_timestamps.pop(tool.branch, None)
-            owner.remember_handled_tool(tool_id)
-            discarded = True
-    return discarded
 
 
 @sessions_api.route(
@@ -1102,6 +1072,7 @@ def api_conversation_tool_confirm(conversation_id: str):
             ), 403
 
     with SessionManager.conversation_lock(conversation_id):
+        drop_approvals_answered_elsewhere(conversation_id)
         session = None
         for candidate in SessionManager.get_sessions_for_conversation(conversation_id):
             if (
@@ -1218,6 +1189,7 @@ def api_conversation_tool_confirm(conversation_id: str):
             session.finish_skill_turn("abandoned")
             session.pending_tools.pop(tool_id)
             session.remember_handled_tool(tool_id)
+            save_pending_approvals(conversation_id)
 
             # Persist the skip before the continuation can load the log.
             tool_name = current_tool.tooluse.tool
@@ -1534,6 +1506,7 @@ def api_conversation_rerun(conversation_id: str):
                         session.auto_confirm_count -= 1
                     if first_auto_id is None:
                         first_auto_id = tool_id
+            save_pending_approvals(conversation_id)
 
         # Only now start the first auto-confirm tool (it can move the shell); its worker
         # chains the rest, as in step(). Reserve generation inside the lock, so no /step
@@ -1949,6 +1922,7 @@ def api_conversation_interrupt(conversation_id: str):
                             )
                     sess.pending_tools.clear()
                     sess.checkpoint_needs_continuation = False
+        save_pending_approvals(conversation_id)
         for branch in revoked_branches:
             try:
                 _close_revoked_calls(conversation_id, session, branch)

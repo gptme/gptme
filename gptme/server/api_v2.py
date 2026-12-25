@@ -5,6 +5,7 @@ This module contains the main conversation CRUD endpoints for the V2 API.
 Session management, tool execution, and agent creation are handled by separate modules.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -137,13 +138,7 @@ from .api_v2_common import (
     msg2dict,
     uploaded_file_size,
 )
-from .api_v2_sessions import (
-    SessionManager,
-    _discard_pending_approvals,
-    _has_queued_execution,
-    _publish_tool_state,
-    sessions_api,
-)
+from .api_v2_sessions import SessionManager, _publish_tool_state, sessions_api
 from .approval_policy import clear_approval_policy
 from .auth import require_auth
 from .conversation_listing import ConversationListing
@@ -203,6 +198,12 @@ from .openapi_docs import (
     UserSettingsResponse,
     api_doc,
     api_doc_simple,
+)
+from .pending_approvals import (
+    _discard_pending_approvals,
+    _has_queued_execution,
+    clear_pending_approvals,
+    save_pending_approvals,
 )
 from .workspace_api import _open_beneath, _send_raw
 
@@ -1578,7 +1579,11 @@ def api_session_delete(session_id: str):
     # Mark as not generating before removal so the step thread exits cleanly
     session.generating = False
     session.generating_since = None
-    session.pending_tools.clear()
+    if session.conversation_id:
+        # One lock hold: a reconnect in between would restore the approvals.
+        with SessionManager.conversation_lock(session.conversation_id):
+            session.pending_tools.clear()
+            save_pending_approvals(session.conversation_id)
 
     # Notify SSE clients before removing so they can react (avoids zombie streams)
     if session.conversation_id:
@@ -3093,6 +3098,7 @@ def _create_conversation(
             request_config.workspace = (logdir / "workspace").resolve()
         # A reused id (e.g. a logdir removed outside the server) starts at Ask.
         clear_approval_policy(conversation_id)
+        clear_pending_approvals(conversation_id)
         discard_stranded_steers(logdir)
 
         # Unknown tool names were rejected before the lock, in _parse_conversation_create.
@@ -3271,7 +3277,12 @@ def api_conversation_post(conversation_id: str):
             404,
         )
 
-    with SessionManager.conversation_lock(conversation_id):
+    # Releases the log's lock on every return, or once a command has run. Kept
+    # longer, it would shut a terminal out of an idle conversation.
+    with (
+        contextlib.ExitStack() as log_lock,
+        SessionManager.conversation_lock(conversation_id),
+    ):
         # Another serialized DELETE may have removed it while we waited.
         if not logdir.exists():
             return (
@@ -3294,7 +3305,7 @@ def api_conversation_post(conversation_id: str):
             )
 
         try:
-            log = LogManager.load(logdir, branch=branch)
+            log = log_lock.enter_context(LogManager.load(logdir, branch=branch))
         except FileNotFoundError:
             return (
                 flask.jsonify({"error": f"Branch not found: {branch}"}),
@@ -3345,6 +3356,7 @@ def api_conversation_post(conversation_id: str):
             # may call an LLM or tools, so keeping the lock held would block rather
             # than promptly reject concurrent mutations and /step requests.
             SessionManager.start_command(conversation_id)
+            command_log_lock = log_lock.pop_all()
         else:
             # A steering message the previous turn never reached was sent
             # before this one, so it goes into the log first.
@@ -3380,10 +3392,9 @@ def api_conversation_post(conversation_id: str):
     from ..lessons.skill_commands import is_skill_command  # fmt: skip
     from ..util.cost_tracker import CostTracker, session_id_for_logdir  # fmt: skip
 
-    CostTracker.ensure_session(session_id_for_logdir(log.logdir))
-
     responses: list[Message] = []
     try:
+        CostTracker.ensure_session(session_id_for_logdir(log.logdir))
         if tool_allowlist is None:
             # A plain message needs no tools, a command its conversation's own, as
             # a step does: this thread can still have those of another conversation.
@@ -3465,6 +3476,7 @@ def api_conversation_post(conversation_id: str):
             {"status": "ok", "command": True, "responses": len(responses)}
         )
     finally:
+        command_log_lock.close()
         SessionManager.finish_command(conversation_id)
 
 
@@ -4086,6 +4098,7 @@ def api_conversation_delete(conversation_id: str):
             logger.error(f"Error deleting conversation {conversation_id}: {e}")
             return flask.jsonify({"error": f"Could not delete conversation: {e}"}), 500
         clear_approval_policy(conversation_id)
+        clear_pending_approvals(conversation_id)
         discard_stranded_steers(logdir)
 
         # Evict before releasing the lock. If this runs after the lock

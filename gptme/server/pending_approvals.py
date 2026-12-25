@@ -1,0 +1,346 @@
+"""Tool approvals that outlive the server process.
+
+Tools awaiting confirmation live in ``ConversationSession.pending_tools``. A
+restart (or an idle session's eviction) used to drop them without a word: the
+reply still showed its command, but nothing offered to run it or said that it
+had not run.
+
+The log alone cannot bring them back. A reply without a result may never have
+started, may have been killed halfway, or may belong to a CLI that is running
+it now. So the server keeps a small record of the calls it registered and has
+not started. A call leaves the record before it can run, so whatever is still
+in it after a restart did not run.
+
+A restored call always needs its own click. The saved session policy, risk
+approval and a sibling's approval do not cover it, so a reconnect never starts
+a command by itself.
+
+Every function here expects the caller to hold ``conversation_lock``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ..dirs import get_logs_dir, get_state_dir
+from ..logmanager import LogManager
+from ..tools import ToolUse
+from .session_models import ConversationSession, SessionManager, ToolExecution
+
+if TYPE_CHECKING:
+    from ..message import Message
+
+logger = logging.getLogger(__name__)
+
+# Saved verbatim. Parsing the reply again would need the conversation's tools,
+# whose setup can wait on MCP discovery. Runtime-only fields (the memory and MCP
+# previews) are left out: ToolExecution resolves them again for the new approval.
+_TOOLUSE_FIELDS = (
+    "tool",
+    "args",
+    "content",
+    "kwargs",
+    "call_id",
+    "start",
+    "_format",
+    "_occurrence",
+)
+
+
+def _record_path(conversation_id: str) -> Path:
+    """Server-owned record, outside the logs tree like the approval policy's."""
+    logs_key = hashlib.sha256(
+        str(get_logs_dir(create=False).resolve()).encode()
+    ).hexdigest()[:16]
+    return get_state_dir() / "server" / "pending-approvals" / logs_key / conversation_id
+
+
+def _content_key(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _to_record(tool: ToolExecution) -> dict | None:
+    source = tool.tooluse._source_content
+    if tool.assistant_msg_timestamp is None or source is None:
+        return None  # nothing to tie the call to its reply after a restart
+    return {
+        "tool_id": tool.tool_id,
+        "branch": tool.branch,
+        "reply_timestamp": tool.assistant_msg_timestamp.isoformat(),
+        "reply_sha256": _content_key(source),
+        "registered_at": tool.registered_at.isoformat(),
+        "workspace": str(tool.workspace) if tool.workspace else None,
+        "max_tokens": tool.max_tokens,
+        "temperature": tool.temperature,
+        "top_p": tool.top_p,
+        "tooluse": {name: getattr(tool.tooluse, name) for name in _TOOLUSE_FIELDS},
+    }
+
+
+def _write(conversation_id: str, *, without: str | None = None) -> None:
+    calls = [
+        record
+        for owner in SessionManager.get_sessions_for_conversation(conversation_id)
+        for tool in list(owner.pending_tools.values())
+        if tool.tool_id != without and (record := _to_record(tool))
+    ]
+    path = _record_path(conversation_id)
+    if calls:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump({"calls": calls}, f)
+                os.replace(tmp, path)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+            return
+        except (OSError, TypeError, ValueError):
+            logger.warning(
+                "Could not save pending approvals for %s; a restart will drop them",
+                conversation_id,
+                exc_info=True,
+            )
+    # Also after a failed write: an old record may list a call that has started.
+    path.unlink(missing_ok=True)
+
+
+def save_pending_approvals(conversation_id: str) -> None:
+    """Record the calls that are registered but have not started."""
+    try:
+        _write(conversation_id)
+    except OSError:
+        logger.exception("Could not update pending approvals of %s", conversation_id)
+
+
+def forget_pending_approval(conversation_id: str, tool_id: str) -> None:
+    """Drop one call from the record, before it starts.
+
+    Raises ``OSError`` if the record still lists the call. The tool must not
+    start then, or a crash while it runs would offer it again as "not run".
+    """
+    _write(conversation_id, without=tool_id)
+
+
+def clear_pending_approvals(conversation_id: str) -> None:
+    """Drop the record of a conversation that is deleted or (re)created."""
+    try:
+        _record_path(conversation_id).unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not clear pending approvals of %s", conversation_id)
+
+
+def _waiting_reply(
+    messages: list[Message],
+    timestamp: datetime,
+    content_key: str,
+    call_id: str | None,
+    registered_at: datetime,
+) -> Message | None:
+    """The reply that made the call, or None if the log has moved on from it."""
+    index = next(
+        (
+            i
+            for i, msg in enumerate(messages)
+            if msg.role == "assistant"
+            and msg.timestamp == timestamp
+            and _content_key(msg.content) == content_key
+        ),
+        None,
+    )
+    if index is None:
+        return None
+    for msg in messages[index + 1 :]:
+        # Hooks may add user messages to the reply before its calls are
+        # registered; one that came later is a new turn. Log timestamps may be
+        # naive local time, which astimezone() resolves.
+        if msg.role == "assistant" or (
+            msg.role == "user" and msg.timestamp.astimezone() > registered_at
+        ):
+            return None
+        if call_id and msg.call_id == call_id:
+            return None
+    return messages[index]
+
+
+def _restore_call(
+    record: dict, messages: list[Message], step_seq: int
+) -> ToolExecution | None:
+    """Rebuild one recorded call, or None if its reply is no longer waiting."""
+    timestamp = datetime.fromisoformat(record["reply_timestamp"])
+    registered_at = datetime.fromisoformat(record["registered_at"])
+    reply = _waiting_reply(
+        messages,
+        timestamp,
+        record["reply_sha256"],
+        record["tooluse"]["call_id"],
+        registered_at,
+    )
+    if reply is None:
+        return None
+    tooluse = ToolUse(**record["tooluse"], _source_content=reply.content)
+    workspace = record["workspace"]
+    return ToolExecution(
+        tool_id=record["tool_id"],
+        tooluse=tooluse,
+        branch=record["branch"],
+        assistant_msg_timestamp=timestamp,
+        registered_at=registered_at,
+        workspace=Path(workspace) if workspace else None,
+        max_tokens=record["max_tokens"],
+        temperature=record["temperature"],
+        top_p=record["top_p"],
+        step_seq=step_seq,
+        restored=True,
+    )
+
+
+def restore_pending_approvals(
+    conversation_id: str, session: ConversationSession
+) -> None:
+    """Give ``session`` the approvals that an earlier server run left waiting."""
+    path = _record_path(conversation_id)
+    # A live approval owns the record, and a running turn will replace it.
+    if not path.is_file() or SessionManager._conversation_busy(
+        conversation_id, SessionManager.get_sessions_for_conversation(conversation_id)
+    ):
+        return
+    # Losing an approval is what happened before; losing the stream is worse.
+    try:
+        records = list(json.loads(path.read_text(encoding="utf-8"))["calls"])
+    except Exception:
+        logger.warning(
+            "Could not restore pending approvals of %s", conversation_id, exc_info=True
+        )
+        records = []
+    logs: dict[str, list[Message]] = {}
+    restored: list[ToolExecution] = []
+    for record in records:
+        try:
+            branch = record["branch"]
+            if branch not in logs:
+                logs[branch] = LogManager.load(
+                    conversation_id, branch=branch, lock=False
+                ).log.messages
+            if tool := _restore_call(record, logs[branch], session.step_seq):
+                restored.append(tool)
+        except Exception:
+            logger.warning(
+                "Could not restore a pending approval of %s",
+                conversation_id,
+                exc_info=True,
+            )
+    session.pending_tools.update({tool.tool_id: tool for tool in restored})
+    save_pending_approvals(conversation_id)
+
+
+def drop_approvals_answered_elsewhere(conversation_id: str) -> None:
+    """Drop approvals that a terminal has dealt with since.
+
+    While a call waits, a terminal may open the conversation, answer the call
+    or go on without it, and close again. Approving it here would then run it a
+    second time. Open windows get the terminal's messages and lose the card; a
+    late click gets the "already handled" receipt.
+    """
+    logs: dict[str, LogManager] = {}
+    dropped: set[str] = set()
+    for owner in SessionManager.get_sessions_for_conversation(conversation_id):
+        for tool_id, tool in list(owner.pending_tools.items()):
+            source = tool.tooluse._source_content
+            if (
+                tool.auto_confirm
+                or tool_id in owner.handled_tools
+                or tool.assistant_msg_timestamp is None
+                or source is None
+            ):
+                continue
+            if tool.branch not in logs:
+                try:
+                    logs[tool.branch] = LogManager.load(
+                        conversation_id, branch=tool.branch, lock=False
+                    )
+                except FileNotFoundError:
+                    continue  # the branch is gone, so the call cannot run either
+            if not _waiting_reply(
+                logs[tool.branch].log.messages,
+                tool.assistant_msg_timestamp,
+                _content_key(source),
+                tool.tooluse.call_id,
+                tool.registered_at,
+            ):
+                del owner.pending_tools[tool_id]
+                owner.remember_handled_tool(tool_id)
+                dropped.add(tool.branch)
+    if not dropped:
+        return
+    save_pending_approvals(conversation_id)
+    for branch in dropped:
+        log = logs[branch].to_dict(branches=True)
+        SessionManager.add_event(
+            conversation_id,
+            {
+                "type": "conversation_edited",
+                "index": 0,
+                "truncated": False,
+                "log": log.get("log", []),
+                "branches": log.get("branches", {}),
+            },
+        )
+    from .api_v2_sessions import _publish_tool_state  # fmt: skip
+
+    _publish_tool_state(conversation_id)
+
+
+def _has_queued_execution(conversation_id: str) -> bool:
+    """Whether a pending tool is still owed an execution.
+
+    True for auto-confirmed tools and for approved calls their worker has not
+    claimed yet. Caller holds ``conversation_lock``.
+    """
+    return any(
+        tool.auto_confirm or tool_id in owner.handled_tools
+        for owner in SessionManager.get_sessions_for_conversation(conversation_id)
+        for tool_id, tool in list(owner.pending_tools.items())
+    )
+
+
+def _discard_pending_approvals(
+    conversation_id: str, *, clear_reply_timestamps: bool = False
+) -> bool:
+    """Drop the unanswered approvals that a new user turn supersedes.
+
+    The user sent a message or reran instead of answering, and A2A turns queue
+    approvals that no client may ever answer, so rejecting the new turn would
+    block the conversation. Dropping them all keeps a batch from being split
+    across turns; a late approval gets the "already handled" receipt. Caller
+    holds ``conversation_lock`` and has ruled out queued executions.
+
+    History edits also remove the reply those approvals belonged to, so they
+    pass ``clear_reply_timestamps`` to forget any pending native-call cleanup
+    once the call is no longer in the log.
+    """
+    discarded = False
+    for owner in SessionManager.get_sessions_for_conversation(conversation_id):
+        for tool_id in list(owner.pending_tools):
+            tool = owner.pending_tools.pop(tool_id, None)
+            if clear_reply_timestamps and tool is not None:
+                owner._tool_reply_timestamps.pop(tool.branch, None)
+            elif tool and tool.restored and tool.tooluse.call_id:
+                assert tool.assistant_msg_timestamp is not None
+                owner._unrun_calls.add(
+                    (tool.assistant_msg_timestamp, tool.tooluse.call_id)
+                )
+            owner.remember_handled_tool(tool_id)
+            discarded = True
+    # Unconditional: a turn can start before any viewer restored the record.
+    save_pending_approvals(conversation_id)
+    return discarded

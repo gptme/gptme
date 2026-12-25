@@ -71,6 +71,12 @@ class ToolStatus(Enum):
     DENIED = "denied"
 
 
+# Shown on a restored approval. An idle session is evicted like a restart does.
+RESTORED_NOTE = (
+    "Not run: the server restarted or this chat went idle before you answered."
+)
+
+
 @dataclass
 class ToolExecution:
     """Tracks a tool execution."""
@@ -108,6 +114,12 @@ class ToolExecution:
     guardrail_warning: str | None = None
     # Which check wrote it (see ConversationSession.next_guardrail_check).
     guardrail_check: int = 0
+    registered_at: datetime = field(
+        default_factory=lambda: datetime.now(tz=timezone.utc)
+    )
+    # Left waiting by an earlier server run (see pending_approvals). It never
+    # started, and only an explicit approval of this very call may start it.
+    restored: bool = False
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -129,8 +141,11 @@ class ToolExecution:
             "content": self.tooluse.content,
             "kwargs": self.tooluse.kwargs,
         }
-        if self.tooluse.confirmation_header is not None:
-            tooluse["confirmation_header"] = self.tooluse.confirmation_header
+        header = self.tooluse.confirmation_header
+        if self.restored:
+            header = f"{RESTORED_NOTE}\n\n{header}" if header else RESTORED_NOTE
+        if header is not None:
+            tooluse["confirmation_header"] = header
         if self.guardrail_warning is not None:
             tooluse["guardrail_warning"] = self.guardrail_warning
         return {
@@ -214,6 +229,9 @@ class ConversationSession(BaseSession):
     # reply identity. Retain across failed cleanup retries; retire once the
     # current batch drains or cleanup succeeds.
     _tool_reply_timestamps: dict[str, datetime] = field(default_factory=dict)
+    # Native calls (reply timestamp, call id) restored after a restart and then
+    # passed over by a new turn. They are known not to have run.
+    _unrun_calls: set[tuple[datetime, str]] = field(default_factory=set)
     # Failed interrupt cleanup outlives pending/finished workers. Retry via
     # interrupt before allowing another generation into the conversation.
     _failed_cleanup_branches: set[str] = field(default_factory=set)
@@ -419,6 +437,9 @@ class ConversationSession(BaseSession):
 
 
 _ConfigSig = tuple[int, int, int, int, str]
+# Marks a wake that waits for another process to close the conversation. No
+# config.toml has this signature, so the monitor retries on every poll.
+_HELD_ELSEWHERE: _ConfigSig = (0, 0, 0, 0, "held")
 
 
 def _config_toml_stat(logdir: Path) -> _ConfigSig | None:
@@ -469,7 +490,8 @@ class SessionManager:
     _server_default_model_full: str | None = None
     # Conversations whose last event wake deferred because config.toml was
     # degraded/unreadable, mapped to that file's stat signature so the
-    # background monitor retries once config.toml changes on disk.
+    # background monitor retries once config.toml changes on disk. Also holds
+    # _HELD_ELSEWHERE while a terminal has the conversation open.
     _degraded_event_wake_stats: dict[str, _ConfigSig | None] = {}
     # Post-repair retry polls spent per conversation. The marker outlives the
     # first retry for a few polls: the failing caller records it *before* it
@@ -904,6 +926,7 @@ class SessionManager:
     ) -> bool:
         from ..config import ChatConfig
         from ..dirs import get_logs_dir
+        from ..logmanager.locking import held_by_another_process
 
         with cls.conversation_lock(conversation_id):
             sessions = cls.get_sessions_for_conversation(conversation_id)
@@ -935,6 +958,16 @@ class SessionManager:
                 ):
                     return False
                 conv_logdir = get_logs_dir() / conversation_id
+                # A terminal that has the conversation open would get a second
+                # reply written into its log. The event stays queued, and the
+                # monitor delivers it once the terminal is closed.
+                if held_by_another_process(conv_logdir):
+                    with cls._lock:
+                        cls._degraded_event_wake_stats[conversation_id] = (
+                            _HELD_ELSEWHERE
+                        )
+                        cls._repaired_wake_polls.pop(conversation_id, None)
+                    return False
                 # Stat before loading: a repair that lands between the two
                 # then differs from the recorded signature and is retried.
                 config_stat = _config_toml_stat(conv_logdir)
@@ -1116,7 +1149,7 @@ class SessionManager:
 
     @classmethod
     def retry_repaired_config_wakes(cls) -> None:
-        """Retry deferred event wakes once a degraded config.toml changes on disk."""
+        """Retry event wakes deferred by a bad config.toml or another process."""
         from ..dirs import get_logs_dir
 
         with cls._lock:

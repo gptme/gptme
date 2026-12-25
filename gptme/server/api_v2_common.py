@@ -23,6 +23,7 @@ from ..config.chat import require_workspace_exists
 from ..config.models import MCP_SECRET_KEY_RE
 from ..config.user import InvalidConfigError
 from ..logmanager import LogManager
+from ..logmanager.locking import held_by_another_process
 from ..message import Message
 from ..util.conversation_ids import conversation_id_error
 from ..util.uri import URI, is_uri
@@ -91,26 +92,39 @@ def _inherited_mcp(workspace: Path | None) -> dict | None:
     }
 
 
-def _execution_config_error(
+def _execution_refused(
     chat_config: ChatConfig,
 ) -> tuple[flask.Response, int] | None:
-    """Recovery defaults may serve metadata, never generation or tool execution."""
+    """Why this conversation must not generate or run tools now, if so.
+
+    Recovery defaults may serve metadata, never generation or tool execution.
+    Steps and tools load the log without its lock, so a conversation that a
+    terminal has open would get two answers to one turn and could run the same
+    tool call twice.
+    """
     if chat_config._degraded or chat_config._logdir is None:
         return flask.jsonify(
             {
                 "error": "Chat config is degraded or unreadable; repair config.toml before continuing"
             }
         ), 400
+    if held_by_another_process(chat_config._logdir):
+        return flask.jsonify(
+            {
+                "error": "This conversation is open in another gptme process, "
+                "for example in a terminal. Close it there and try again."
+            }
+        ), 409
     return None
 
 
 def _load_execution_config(logdir: Path) -> ChatConfig | tuple[flask.Response, int]:
-    """Load saved config for execution, mapping config errors to 400."""
+    """Load saved config for execution, or say why it must not run now."""
     try:
         chat_config = ChatConfig.load_or_create(logdir)
     except InvalidConfigError as exc:
         return flask.jsonify({"error": str(exc)}), 400
-    if error := _execution_config_error(chat_config):
+    if error := _execution_refused(chat_config):
         return error
     return chat_config
 
