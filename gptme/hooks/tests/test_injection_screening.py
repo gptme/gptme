@@ -54,6 +54,19 @@ def test_mcp_server_tool_is_untrusted():
     assert _is_untrusted_source("brave_search.web_search", None)
 
 
+def test_python_cell_that_reads_the_web_is_untrusted():
+    # The browser's functions are usually called from an ipython cell.
+    assert _is_untrusted_source("ipython", "read_url('https://example.com')")
+    assert _is_untrusted_source("ipython", "r = search('weather Lund')\nprint(r)")
+    assert _is_untrusted_source("ipython", "print(browser.snapshot_url(u))")
+
+
+def test_python_cell_without_web_calls_is_trusted():
+    assert not _is_untrusted_source("ipython", "print(1 + 1)")
+    assert not _is_untrusted_source("ipython", "research('x')")
+    assert not _is_untrusted_source("ipython", None)
+
+
 def test_read_url_is_untrusted():
     assert _is_untrusted_source("read", "https://example.com")
 
