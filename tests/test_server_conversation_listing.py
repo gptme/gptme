@@ -230,26 +230,37 @@ def test_save_while_the_complete_listing_is_published(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """The saved entry must reach the cache, whichever of the two is first."""
+    _page(client, 5)
     saved = _expected()[3]
-    real = ConversationListing.snapshot
-    savers: list[threading.Thread] = []
+    _write(tmp_path, saved, age=0)
 
-    def save_after_snapshot(self):
-        result = real(self)
-        if result[1] and not savers and api_v2._conversations_cache_lock.locked():
-            _write(tmp_path, saved, age=0)
-            saver = threading.Thread(
-                target=api_v2._update_conversation_in_cache, args=(saved,)
-            )
-            savers.append(saver)
-            saver.start()
+    read, publishing = threading.Event(), threading.Event()
+    real_meta = api_v2.get_conversation_meta_direct
+
+    def meta(*args, **kwargs):
+        result = real_meta(*args, **kwargs)
+        read.set()
+        assert publishing.wait(20)
+        return result
+
+    monkeypatch.setattr(api_v2, "get_conversation_meta_direct", meta)
+    saver = threading.Thread(target=api_v2._update_conversation_in_cache, args=(saved,))
+    saver.start()
+    assert read.wait(20)  # it has the new entry, but has not swapped it in yet
+
+    real_snapshot = ConversationListing.snapshot
+
+    def snapshot(self):
+        result = real_snapshot(self)
+        if api_v2._conversations_cache_lock.locked() and not publishing.is_set():
+            publishing.set()
             saver.join(0.5)  # as far as it gets while the list is published
         return result
 
-    monkeypatch.setattr(ConversationListing, "snapshot", save_after_snapshot)
+    monkeypatch.setattr(ConversationListing, "snapshot", snapshot)
     _page(client, 500)
-    assert savers
-    savers[0].join()
+    assert publishing.is_set()
+    saver.join(20)
     assert _ids(_page(client, 5))[0] == saved
 
 
