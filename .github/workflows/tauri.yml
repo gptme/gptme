@@ -1098,12 +1098,12 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
           ATTEMPT: ${{ inputs.macos_attempt || 0 }}
           MACOS_ONLY: ${{ inputs.macos_only }}
-          # Retrying only makes sense when the checks passed: a red lint or test
-          # job is why the installers are missing, not a Mac without a machine.
-          RETRY: ${{ needs.lint.result == 'success' && needs.test.result == 'success' }}
+          # With a red lint or test job the installers were never going to come:
+          # the script then leaves the release as it is instead of waiting.
+          CHECKS_PASSED: ${{ needs.lint.result == 'success' && needs.test.result == 'success' }}
         run: |
           args=(--attempt "$ATTEMPT")
-          [ "$RETRY" = true ] && args+=(--retry-macos)
+          [ "$CHECKS_PASSED" = true ] && args+=(--checks-passed)
           [ "$MACOS_ONLY" = true ] && args+=(--no-wait)
           python3 scripts/release_finish.py "$TAG" "${args[@]}"
 

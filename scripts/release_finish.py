@@ -26,7 +26,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -107,9 +107,16 @@ def read_manifest(tag: str, gh: Callable[..., str]) -> dict | None:
         return None
 
 
-def snapshot(
-    tag: str, gh: Callable[..., str]
-) -> tuple[dict, dict[str, list[str]], float]:
+class Snapshot(NamedTuple):
+    rel: dict
+    miss: dict[str, list[str]]
+    age: float  # hours since the release was created
+    # latest.json exists and names at least one desktop system: the updater can
+    # read it. Without that, making the release latest breaks every updater.
+    updater_ok: bool
+
+
+def snapshot(tag: str, gh: Callable[..., str]) -> Snapshot:
     """The release, what it still lacks, and its age in hours."""
     rel = read_release(tag, gh)
     names = {a["name"] for a in rel["assets"]}
@@ -117,7 +124,9 @@ def snapshot(
     miss = missing_files(names, manifest)
     created = datetime.fromisoformat(rel["createdAt"].replace("Z", "+00:00"))
     age = (datetime.now(timezone.utc) - created).total_seconds() / 3600
-    return rel, miss, age
+    platforms = (manifest or {}).get("platforms") or {}
+    updater_ok = any(p in platforms for p in MANIFEST_PLATFORMS.values())
+    return Snapshot(rel, miss, age, updater_ok)
 
 
 def format_missing(miss: dict[str, list[str]]) -> str:
@@ -159,8 +168,20 @@ def retry_macos(tag: str, attempt: int, gh: Callable[..., str]) -> bool:
     return "/actions/runs/" in out
 
 
-def open_issue(tag: str, miss: dict[str, list[str]], gh: Callable[..., str]) -> None:
-    title = f"Release {tag} was made latest without all of its files"
+def open_issue(
+    tag: str, miss: dict[str, list[str]], promoted: bool, gh: Callable[..., str]
+) -> None:
+    title = (
+        f"Release {tag} was made latest without all of its files"
+        if promoted
+        else f"Release {tag} is not latest: its files are missing"
+    )
+    outcome = (
+        "so it was made latest with what there is"
+        if promoted
+        else "and latest.json names no desktop system, so it was NOT made latest "
+        "(the previous release stays latest)"
+    )
     try:
         found = json.loads(
             gh(
@@ -182,10 +203,11 @@ def open_issue(tag: str, miss: dict[str, list[str]], gh: Callable[..., str]) -> 
             "--title",
             title,
             "--body",
-            f"{tag} stayed incomplete past the wait limit, so it was made latest "
-            f"with what there is.\n\nMissing: {format_missing(miss)}\n\n"
+            f"{tag} stayed incomplete past the wait limit, {outcome}.\n\n"
+            f"Missing: {format_missing(miss)}\n\n"
             "A missing macOS installer is repaired with `gh workflow run tauri.yml "
-            f"--ref master -f tag={tag} -f macos_only=true`.",
+            f"--ref master -f tag={tag} -f macos_only=true`. When everything is "
+            f"there: `gh release edit {tag} --latest`.",
         )
     except RuntimeError as exc:
         print(f"::warning::could not open the issue: {exc}")
@@ -198,40 +220,45 @@ def finish(
     attempt: int = 0,
     max_attempts: int = 5,
     max_wait_hours: float = 3.0,
-    retry: bool = False,
+    checks_passed: bool = False,
     wait: bool = True,
     poll_seconds: float = 300.0,
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
-    rel, miss, age = snapshot(tag, gh)
-    if not miss:
-        print(f"{tag}: every file is there; {mark_latest(tag, rel, gh)}")
+    snap = snapshot(tag, gh)
+    if not snap.miss:
+        print(f"{tag}: every file is there; {mark_latest(tag, snap.rel, gh)}")
         return 0
-    print(f"{tag}: missing after {age:.1f} h: {format_missing(miss)}")
+    print(f"{tag}: missing after {snap.age:.1f} h: {format_missing(snap.miss)}")
+    if not checks_passed:
+        # Lint or test failed, so the installers were never going to come.
+        print("lint or test failed: the release stays as it is, not latest")
+        return 0
 
     # A late Mac is repaired by a run of its own; this job keeps waiting for it.
-    if retry and "macOS" in miss and attempt < max_attempts and age < max_wait_hours:
+    if "macOS" in snap.miss and attempt < max_attempts and snap.age < max_wait_hours:
         started = retry_macos(tag, attempt + 1, gh)
         print(
             f"macOS retry {attempt + 1}/{max_attempts}: "
             f"{'started' if started else 'not started'}"
         )
-    if not wait or rel["isPrerelease"] or rel["isDraft"]:
+    if not wait or snap.rel["isPrerelease"] or snap.rel["isDraft"]:
         return 0  # a prerelease is never latest: nothing to wait for
 
-    while age < max_wait_hours:
+    while snap.age < max_wait_hours:
         sleep(poll_seconds)
-        rel, miss, age = snapshot(tag, gh)
-        if not miss:
-            print(f"{tag}: every file is there; {mark_latest(tag, rel, gh)}")
+        snap = snapshot(tag, gh)
+        if not snap.miss:
+            print(f"{tag}: every file is there; {mark_latest(tag, snap.rel, gh)}")
             return 0
 
-    outcome = mark_latest(tag, rel, gh)
-    print(
-        f"::error::{tag} still lacks {format_missing(miss)} after "
-        f"{max_wait_hours:g} h; {outcome} without them"
-    )
-    open_issue(tag, miss, gh)
+    lacks = format_missing(snap.miss)
+    if snap.updater_ok:
+        outcome = f"{mark_latest(tag, snap.rel, gh)} without them"
+    else:
+        outcome = "left as it is: latest.json names no desktop system"
+    print(f"::error::{tag} still lacks {lacks} after {max_wait_hours:g} h; {outcome}")
+    open_issue(tag, snap.miss, snap.updater_ok, gh)
     return 1
 
 
@@ -247,9 +274,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-attempts", type=int, default=5)
     ap.add_argument("--max-wait-hours", type=float, default=3.0)
     ap.add_argument(
-        "--retry-macos",
+        "--checks-passed",
         action="store_true",
-        help="start a macOS recovery run if macOS is missing",
+        help="lint and test passed: retry a missing Mac and wait for the rest",
     )
     ap.add_argument(
         "--no-wait",
@@ -262,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
         attempt=args.attempt,
         max_attempts=args.max_attempts,
         max_wait_hours=args.max_wait_hours,
-        retry=args.retry_macos,
+        checks_passed=args.checks_passed,
         wait=not args.no_wait,
     )
 

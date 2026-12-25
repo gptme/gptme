@@ -150,14 +150,14 @@ class FakeGh:
 
 def test_complete_release_becomes_latest() -> None:
     gh = FakeGh(FULL)
-    assert rf.finish(TAG, gh=gh, retry=True) == 0
+    assert rf.finish(TAG, gh=gh, checks_passed=True) == 0
     assert gh.latest == TAG
     assert not gh.ran("workflow", "run")
 
 
 def test_incomplete_release_is_not_latest_and_a_mac_job_is_started_again() -> None:
     gh = FakeGh(without("aarch64"), manifest={"platforms": {"linux-x86_64": {}}})
-    assert rf.finish(TAG, gh=gh, retry=True, wait=False) == 0
+    assert rf.finish(TAG, gh=gh, checks_passed=True, wait=False) == 0
     assert gh.latest == "v0.40.1"
     (run,) = gh.ran("workflow", "run")
     assert "macos_only=true" in run
@@ -167,19 +167,19 @@ def test_incomplete_release_is_not_latest_and_a_mac_job_is_started_again() -> No
 
 def test_the_retry_stops_after_five_attempts() -> None:
     gh = FakeGh(without("aarch64"))
-    assert rf.finish(TAG, gh=gh, retry=True, wait=False, attempt=5) == 0
+    assert rf.finish(TAG, gh=gh, checks_passed=True, wait=False, attempt=5) == 0
     assert not gh.ran("workflow", "run")
 
 
 def test_no_retry_when_the_checks_failed() -> None:
     gh = FakeGh(without("aarch64"))
-    assert rf.finish(TAG, gh=gh, retry=False, wait=False) == 0
+    assert rf.finish(TAG, gh=gh, checks_passed=False, wait=False) == 0
     assert not gh.ran("workflow", "run")
 
 
 def test_no_retry_for_a_missing_windows_file() -> None:
     gh = FakeGh(without("x64-setup"))
-    assert rf.finish(TAG, gh=gh, retry=True, wait=False) == 0
+    assert rf.finish(TAG, gh=gh, checks_passed=True, wait=False) == 0
     assert not gh.ran("workflow", "run")
 
 
@@ -191,7 +191,7 @@ def test_the_run_waits_for_the_mac_and_then_marks_latest() -> None:
         sleeps.append(seconds)
         gh.names = FULL  # the recovery run uploaded the Mac files
 
-    assert rf.finish(TAG, gh=gh, retry=True, sleep=sleep) == 0
+    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=sleep) == 0
     assert sleeps == [300.0]
     assert gh.latest == TAG
     assert not gh.issues
@@ -209,32 +209,49 @@ def test_after_three_hours_the_release_is_latest_without_the_mac_and_a_person_he
     def sleep(seconds: float) -> None:
         gh.age_hours = 3.1
 
-    assert rf.finish(TAG, gh=gh, retry=True, sleep=sleep) == 1
+    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=sleep) == 1
     assert gh.latest == TAG
     assert len(gh.issues) == 1
     assert TAG in gh.issues[0]
 
 
+def test_red_lint_or_test_leaves_the_release_alone() -> None:
+    """No installers will come, so the job neither waits nor promotes."""
+    gh = FakeGh([], age_hours=0.1, manifest={})
+    assert rf.finish(TAG, gh=gh, checks_passed=False) == 0
+    assert gh.latest == "v0.40.1"
+    assert not gh.ran("workflow", "run") and not gh.issues
+
+
+def test_a_release_with_no_installers_is_not_made_latest_after_three_hours() -> None:
+    """latest.json is what the updater reads: without it, latest would break it."""
+    gh = FakeGh(["gptme-0.40.2.tar.gz"], age_hours=3.5, manifest={})
+    assert rf.finish(TAG, gh=gh, checks_passed=True) == 1
+    assert gh.latest == "v0.40.1"
+    assert not gh.ran("release", "edit")
+    assert "is not latest" in gh.issues[0]
+
+
 def test_an_open_issue_is_not_opened_twice() -> None:
     gh = FakeGh(without("aarch64"), age_hours=3.5)
     gh.issues.append("already there")
-    assert rf.finish(TAG, gh=gh) == 1
+    assert rf.finish(TAG, gh=gh, checks_passed=True) == 1
     assert gh.issues == ["already there"]
 
 
 def test_a_recovery_run_does_not_wait_or_give_up() -> None:
     gh = FakeGh(without("aarch64"), age_hours=5)
-    assert rf.finish(TAG, gh=gh, retry=True, wait=False, attempt=2) == 0
+    assert rf.finish(TAG, gh=gh, checks_passed=True, wait=False, attempt=2) == 0
     assert gh.latest == "v0.40.1"
     assert not gh.issues
 
 
 def test_a_prerelease_is_never_made_latest_and_not_waited_for() -> None:
     gh = FakeGh(FULL, prerelease=True)
-    assert rf.finish(TAG, gh=gh) == 0
+    assert rf.finish(TAG, gh=gh, checks_passed=True) == 0
     assert not gh.ran("release", "edit")
     gh = FakeGh(without("aarch64"), prerelease=True)
-    assert rf.finish(TAG, gh=gh) == 0
+    assert rf.finish(TAG, gh=gh, checks_passed=True) == 0
     assert not gh.issues
 
 
@@ -250,6 +267,9 @@ WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/tauri.yml").read_text())
 def test_finish_release_comes_after_every_upload_job() -> None:
     job = WORKFLOW["jobs"]["finish-release"]
     assert set(job["needs"]) >= {"release", "release-android", "lint", "test"}
+    env = job["steps"][-1]["env"]
+    assert "needs.lint.result == 'success'" in env["CHECKS_PASSED"]
+    assert "needs.test.result == 'success'" in env["CHECKS_PASSED"]
     assert "!cancelled()" in job["if"]
     assert job["permissions"] == {
         "contents": "write",
