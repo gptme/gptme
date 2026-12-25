@@ -163,9 +163,7 @@ Protocol instead of launching a new one.  Useful when you want gptme to reuse an
     gptme "read https://example.com"
 
 For a hosted browser, supply the complete browser-level ``wss://`` URL as
-``GPTME_BROWSER_CDP_URL`` instead of the local HTTP URL above. For example, a
-`Cloudbrowser virtual browser <https://cloudbrowser.tv/virtual-browser>`_
-exposes a CDP endpoint for a separately managed Chrome instance. Load the URL
+``GPTME_BROWSER_CDP_URL`` instead of the local HTTP URL above. Load the URL
 from your secret store if it contains credentials, and keep it out of shell
 history, logs, and checked-in configuration.
 
