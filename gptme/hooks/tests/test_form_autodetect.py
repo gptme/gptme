@@ -3,6 +3,8 @@
 from typing import Literal
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from gptme.hooks.form_autodetect import (
     _create_form_message,
     _detect_options_heuristic,
@@ -349,3 +351,30 @@ class TestRegister:
         hooks = get_hooks(HookType.GENERATION_POST)
         hook_names = [h.name for h in hooks]
         assert "form_autodetect" in hook_names
+
+
+@pytest.mark.parametrize(
+    ("default", "expected"),
+    [
+        ("openai/gpt-6-luna", "openai/gpt-6-luna"),
+        ("openai/gpt-5.6-sol", "openai/gpt-6-luna"),
+        ("local/some-model", "local/some-model"),
+    ],
+)
+def test_options_are_parsed_by_the_provider_in_use(default, expected):
+    """Not by a fixed Anthropic model, for which there may be no key."""
+    from gptme.hooks.form_autodetect import _parse_options_with_llm
+    from gptme.llm.models import get_model
+
+    with (
+        patch(
+            "gptme.llm.models.resolution.get_default_model",
+            return_value=get_model(default),
+        ),
+        patch(
+            "gptme.llm._chat_complete", return_value=('{"detected": false}', None)
+        ) as c,
+    ):
+        _parse_options_with_llm("1. a\n2. b")
+
+    assert c.call_args.kwargs["model"] == expected
