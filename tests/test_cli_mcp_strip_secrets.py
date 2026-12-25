@@ -705,7 +705,7 @@ def test_fifo_project_config_is_unverified_not_hanging(tmp_path, user_config):
     _conv(
         tmp_path / "logs",
         "a",
-        f'[chat]\nworkspace = "{workspace.as_posix()}"\n' + INHERITED,
+        INHERITED.replace("[chat]", f'[chat]\nworkspace = "{workspace.as_posix()}"', 1),
     )
 
     result = _run(str(tmp_path / "logs"))
