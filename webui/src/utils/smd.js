@@ -390,10 +390,9 @@ function opening_literal(token) {
 }
 
 /**
- * End tokens until the parser has the given length. Only block boundaries, the
- * end of input and a `**` over an inner `*` come through here (closers call
- * end_token), so emphasis ended this way was never closed and goes back to
- * literal text.
+ * End tokens until the parser has the given length. Only block boundaries, the end of input
+ * and a `**` over an inner `*` come through here, so emphasis ended this way was never closed
+ * (closers call end_token) and goes back to literal text.
  * @param   {Parser} p
  * @param   {number} len
  * @returns {void  } */
@@ -1113,8 +1112,12 @@ export function parser_write(p, chunk) {
         }
 
         if (is_multiplication(p.pending, before_pending, char)) break;
-        // `match *.py and *.js`: a `*` after whitespace cannot close. Stay literal instead of
-        // nesting an emphasis in an emphasis, so a long list of globs keeps a flat token stack.
+        // `match *.py` and `**f(*a, **kw)**`: a `*` or `**` after whitespace cannot close; stay literal.
+        if (pending_with_char === '**' && p.mid_bold_len === p.len && /\s/.test(before_pending)) {
+          p.text += pending_with_char;
+          consume(p, char);
+          continue;
+        }
         if (symbol === '*' && p.pending === '*' && char !== '*' && /\s/.test(before_pending)) {
           p.text += p.pending;
           p.pending = char;
@@ -1496,8 +1499,7 @@ export function parser_write(p, chunk) {
         continue;
       /* Newline */
       case '\n':
-        // A `$` equation ends with its line; `\(` and `$$` blocks keep single newlines as
-        // text and end at a blank line, as TeX math does.
+        // A `$` equation ends with its line; `\(` and `$$` blocks end at a blank line, as in TeX.
         if (
           (p.token === EQUATION_BLOCK || (p.token === EQUATION_INLINE && p.dollar_len !== p.len)) &&
           char !== '\n'

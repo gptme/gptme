@@ -894,6 +894,16 @@ describe('characters that are not markdown stay in the text', () => {
   }
 });
 
+describe('a ** after a space cannot close a bold', () => {
+  for (const streaming of [false, true]) {
+    it(`keeps **kwargs inside a bold (${streaming ? 'streamed' : 'one write'})`, () => {
+      const div = parse('**Usage: f(*args, **kwargs)**', streaming);
+      expect(div.textContent).toBe('Usage: f(*args, **kwargs)');
+      expect(div.querySelector('strong')).toHaveTextContent('Usage: f(*args, **kwargs)');
+    });
+  }
+});
+
 describe('unwrapped emphasis resets parser depth markers', () => {
   it('a mid-bold italic unwrapped at a link end does not leak into the next link', () => {
     const html = parse('[**a *b] and [***x**y*](u)').innerHTML;
