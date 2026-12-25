@@ -57,11 +57,13 @@ _QUOTE = r"[ \t]*>[ \t>]*"
 # A closing fence is at least as long as its opener and is followed by nothing
 # but whitespace (a CRLF answer ends its lines with ``\r``).
 _CLOSE = r"[`~]*[ \t]*\r?$"
+# Backticks after a backtick run make it an inline span, not an opening fence.
+_OPEN = r"(`{3,}(?=[^\n`]*$)|~{3,})[^\n]*"
 _CODE = re.compile(
-    rf"^{_QUOTE}{_LIST}(`{{3,}}|~{{3,}})[^\n]*"
+    rf"^{_QUOTE}{_LIST}{_OPEN}"
     rf"(?:\n(?!{_QUOTE}{_LIST}\1{_CLOSE})[ \t]*>[^\n]*)*"
     rf"(?:\n{_QUOTE}{_LIST}\1[`~]*[ \t]*)?"
-    rf"|^[ \t]*{_LIST}(`{{3,}}|~{{3,}})(?s:.*?)(?:^[ \t]*{_LIST}\2{_CLOSE}|\Z)"
+    rf"|^[ \t]*{_LIST}{_OPEN}(?s:.*?)(?:^[ \t]*{_LIST}\2{_CLOSE}|\Z)"
     r"|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\3(?!`)",
     re.MULTILINE,
 )

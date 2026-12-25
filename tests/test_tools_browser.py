@@ -261,6 +261,17 @@ def test_perplexity_longer_fence_closes_on_a_run_at_least_as_long(monkeypatch, c
     assert result == f"{content}\n\nSources:\n[2] https://b.example"
 
 
+def test_perplexity_triple_backtick_span_at_line_start_is_not_a_fence(monkeypatch):
+    """```` ```x``` ```` on one line is inline code, so later markers still count."""
+    content = "```x[1]``` is inline.\nParis.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
 def test_perplexity_deleting_code_does_not_join_a_marker(monkeypatch):
     """``[`x`2]`` is not the citation ``[2]`` once the span is removed."""
     result = _perplexity_answer(
