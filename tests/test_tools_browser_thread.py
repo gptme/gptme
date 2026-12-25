@@ -627,7 +627,12 @@ def test_failed_launch_has_stopped_playwright_before_raising(monkeypatch):
     pw = MagicMock()
     pw.chromium.launch.side_effect = OSError("no")
     stopped: list[int] = []
-    pw.stop.side_effect = lambda: (time.sleep(0.3), stopped.append(1))
+
+    def slow_stop() -> None:
+        time.sleep(0.3)
+        stopped.append(1)
+
+    pw.stop.side_effect = slow_stop
     monkeypatch.setattr(
         "gptme.tools._browser_thread.sync_playwright",
         lambda: MagicMock(start=lambda: pw),

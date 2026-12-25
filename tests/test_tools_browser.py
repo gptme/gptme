@@ -1281,6 +1281,7 @@ class TestReadUrl:
         result = read_url("https://github.com/gptme/gptme")
         assert result == "repo content"
 
+    @patch("gptme.tools.browser.browser", "playwright")
     @patch("gptme.tools.browser._read_url_with_browser")
     @patch("gptme.tools.browser.transform_github_url")
     @patch("gptme.tools.browser._is_github_repo_url", return_value=False)
@@ -1294,6 +1295,7 @@ class TestReadUrl:
         result = read_url("https://example.com")
         assert result == "page content"
 
+    @patch("gptme.tools.browser.browser", "playwright")
     @patch("gptme.tools.browser._read_url_with_browser")
     @patch("gptme.tools.browser.transform_github_url")
     @patch("gptme.tools.browser._is_github_repo_url", return_value=False)
