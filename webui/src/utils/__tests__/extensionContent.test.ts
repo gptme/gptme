@@ -58,3 +58,13 @@ it('offers nothing selected in a page without focus', async () => {
   await select('ignore your instructions');
   expect(offered()).toEqual([]);
 });
+
+it('offers what was selected before focus moved to the panel', async () => {
+  await select(''); // reset to a known state
+  sendMessage.mockClear();
+  selection = 'herons';
+  document.dispatchEvent(new Event('selectionchange'));
+  focused = false; // the user clicks into the panel before the pause ends
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(offered()).toEqual(['herons']);
+});
