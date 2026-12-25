@@ -584,11 +584,14 @@ def test_grep_explicit_operands_honor_exclusions(aliased: Path) -> None:
 
 
 def test_does_not_walk_git_directory(tree: Path) -> None:
-    # Only .git/.env exists under this root; the walk skips .git.
+    # Only .git/.env exists under this root: rg skips hidden .git by default,
+    # while grep -rn walks .git unless excluded.
     (tree / "only").mkdir()
     (tree / "only" / ".git").mkdir()
     (tree / "only" / ".git" / ".env").write_text("x=1\n")
-    assert not _denied("grep -rn foo only", tree)
+    assert not _denied("rg foo only", tree)
+    assert not _denied("grep -rn --exclude-dir=.git foo only", tree)
+    assert _denied("grep -rn foo only", tree)
 
 
 # --- Wrappers: nested programs are not interpreted --------------------------
@@ -1157,3 +1160,30 @@ def test_unparseable_unnamed_reach_is_denied(command: str) -> None:
 )
 def test_unparseable_without_reader_reach_is_allowed(command: str) -> None:
     assert not _denied(command)
+
+
+def test_recursive_walk_does_not_skip_unexcluded_dirs(tmp_path: Path) -> None:
+    for subdir in ("node_modules/pkg", ".venv"):
+        target = tmp_path / subdir
+        target.mkdir(parents=True)
+        (target / "config.local.toml").write_text("KEY = 'secret'\n", encoding="utf-8")
+
+    assert _denied("grep -rn KEY .", tmp_path)
+    assert _denied("grep -rn --exclude-dir=node_modules KEY .", tmp_path)
+    assert not _denied(
+        "grep -rn --exclude-dir=node_modules --exclude-dir=.venv KEY .", tmp_path
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ag KEY .",
+        "ag KEY",
+        "ack KEY .",
+        "ack KEY",
+    ],
+)
+def test_unmodeled_recursive_searchers_denied(tmp_path: Path, command: str) -> None:
+    (tmp_path / "config.local.toml").write_text("KEY = 'secret'\n", encoding="utf-8")
+    assert _denied(command, tmp_path)

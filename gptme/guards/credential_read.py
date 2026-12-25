@@ -107,6 +107,7 @@ _READERS = {
     "jq", "yq", "dd", "tee",
 }  # fmt: skip
 _GREPS = {"grep", "egrep", "fgrep", "rg"}
+_UNMODELED_SEARCHERS = {"ag", "ack"}
 _WRAPPERS = {
     "sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "exec", "command",
     "builtin", "env", "sudo", "doas", "nohup", "time", "timeout", "nice",
@@ -128,7 +129,6 @@ _NAMES_LONG = {
 _NAMES_ONLY = {"l", "c", "q", "files-with-matches", "count", "quiet", "silent"}
 # Value-taking short options; their argument is never a path operand.
 _VALUE_SHORT = {"grep": set("efmABCdD"), "rg": set("efmABCgtTjMEr")}
-_WALK_SKIP = {".git", "node_modules", ".venv", "__pycache__", ".mypy_cache"}
 _WALK_MAX_ENTRIES = 100_000
 _WALK_MAX_SECONDS = 2.0
 
@@ -353,8 +353,7 @@ def _walk_reaches(root: str, search: _Search) -> bool:
         dirs[:] = [
             d
             for d in dirs
-            if d not in _WALK_SKIP
-            and not any(fnmatch.fnmatch(d, p) for p in search.exclude_dirs)
+            if not any(fnmatch.fnmatch(d, p) for p in search.exclude_dirs)
             and (search.hidden or not d.startswith("."))
         ]
         # Do not follow links: a bounded walk cannot safely mirror cycles or
@@ -444,6 +443,10 @@ def _segment_reaches(name: str, args: list[Word], cwd: str | None) -> tuple[bool
             operands = [_dot_word()]
         reached = any(_operand_reaches(w, cwd, search) for w in operands)
         return reached, search.value_free
+    if name in _UNMODELED_SEARCHERS:
+        # ag and ack search directories recursively by default; refuse until
+        # their option and walk semantics are modeled.
+        raise _Unresolved
     # Readers also take paths inside options/assignments (dd if=PATH,
     # diff --from-file=PATH). Preserve quoting when checking that suffix.
     operands = [w for w in args if not w.value.startswith("-")]
