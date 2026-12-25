@@ -362,6 +362,10 @@ def _read_one(
             yield Message("system", f"Cannot read {path}: {e}")
             return
         document_text = doc.text
+        if doc.scanned:
+            # Attached, its pages reach a model that can see as pictures.
+            yield Message("system", doc.text.strip(), files=[path.absolute()])
+            return
         if (
             start_line == 1
             and end_line is None

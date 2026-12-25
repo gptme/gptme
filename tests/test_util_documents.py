@@ -304,3 +304,170 @@ def test_docx_merged_cells_keep_columns(tmp_path):
     assert "| Name | Name | SEK |" in text
     assert "| Q3 | rent | 100 |" in text
     assert "| Q3 | food | 50 |" in text
+
+
+W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+
+
+def _word(path: Path, body: str, **parts: str) -> Path:
+    document = f"<w:document {W}><w:body>{body}</w:body></w:document>"
+    return _zip(path, {"word/document.xml": document, **parts})
+
+
+def test_docx_tabs_breaks_and_cell_paragraphs_do_not_run_together(tmp_path):
+    path = _word(
+        tmp_path / "a.docx",
+        '<w:p><w:pPr><w:tabs><w:tab w:val="left"/></w:tabs></w:pPr><w:r><w:t>Total</w:t>'
+        "<w:tab/><w:t>42</w:t><w:br/><w:t>SEK</w:t></w:r></w:p>"
+        "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>one</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t>two</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+    )
+    text = document_to_text(path).text
+    assert text.startswith("Total\t42\nSEK\n")
+    assert "| one two |" in text
+
+
+def test_docx_reads_content_controls_and_skips_deleted_text(tmp_path):
+    def p(text):
+        return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+    path = _word(
+        tmp_path / "form.docx",
+        f"<w:sdt><w:sdtPr/><w:sdtContent>{p('Signed by Ada')}</w:sdtContent></w:sdt>"
+        "<w:tbl><w:sdt><w:sdtContent><w:tr><w:sdt><w:sdtContent><w:tc>"
+        f"{p('1500')}</w:tc></w:sdtContent></w:sdt></w:tr></w:sdtContent></w:sdt></w:tbl>"
+        "<w:p><w:moveFrom><w:r><w:t>moved away</w:t></w:r></w:moveFrom>"
+        "<w:ins><w:r><w:t>added</w:t></w:r></w:ins></w:p>",
+    )
+    text = document_to_text(path).text
+    assert "Signed by Ada" in text
+    assert "| 1500 |" in text
+    assert "added" in text
+    assert "moved away" not in text
+
+
+def test_docx_translated_heading_style(tmp_path):
+    styles = f'<w:styles {W}><w:style w:styleId="berschrift1"><w:name w:val="heading 1"/></w:style></w:styles>'
+    path = _word(
+        tmp_path / "de.docx",
+        '<w:p><w:pPr><w:pStyle w:val="berschrift1"/></w:pPr><w:r><w:t>Rechnung</w:t></w:r></w:p>',
+        **{"word/styles.xml": styles},
+    )
+    assert document_to_text(path).text == "# Rechnung\n"
+
+
+def test_entity_declarations_refused_in_utf16(tmp_path):
+    xml = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE d [<!ENTITY x "y">]><d>&x;</d>'
+    path = tmp_path / "evil.docx"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("word/document.xml", xml.encode("utf-16"))
+    with pytest.raises(DocumentError, match="entity"):
+        document_to_text(path)
+
+
+def test_xlsx_durations_uncalculated_formulas_and_rounding(tmp_path):
+    styles = (
+        f'<styleSheet {S}><numFmts><numFmt numFmtId="170" formatCode="[h]:mm"/></numFmts>'
+        '<cellXfs><xf numFmtId="0"/><xf numFmtId="46"/><xf numFmtId="170"/><xf numFmtId="22"/></cellXfs></styleSheet>'
+    )
+    path = _one_sheet(
+        tmp_path / "t.xlsx",
+        '<row r="1"><c r="A1" s="1"><v>2</v></c><c r="B1" s="2"><v>1.0625</v></c>'
+        '<c r="C1" s="3"><v>46295.583333333336</v></c>'
+        '<c r="D1"><v>0.30000000000000004</v></c><c r="E1"><f>SUM(A1:B1)</f></c></row>',
+        styles,
+    )
+    text = document_to_text(path).text
+    assert "| 48:00:00 | 25:30:00 | 2026-09-30 14:00:00 | 0.3 |" in text
+    assert "(not calculated: =SUM(A1:B1))" in text
+
+
+OD = (
+    'xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+    'xmlns:t="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+    'xmlns:x="urn:oasis:names:tc:opendocument:xmlns:text:1.0"'
+)
+
+
+def _odf(path: Path, body: str) -> Path:
+    return _zip(path, {"content.xml": f"<o:body {OD}>{body}</o:body>"})
+
+
+def test_ods_keeps_the_grid(tmp_path):
+    def cell(text, attrs=""):
+        return f"<t:table-cell {attrs}><x:p>{text}</x:p></t:table-cell>"
+
+    twice = cell("5", 't:number-columns-repeated="2"')
+    path = _odf(
+        tmp_path / "a.ods",
+        '<t:table t:name="S">'
+        f'<t:table-row>{cell("a")}<t:covered-table-cell/><t:table-cell t:number-columns-repeated="60"/>{cell("z")}'
+        '<t:table-cell t:number-columns-repeated="16000"/></t:table-row>'
+        f'<t:table-row t:number-rows-repeated="3">{twice}</t:table-row>'
+        '<t:table-row t:number-rows-repeated="1000000"><t:table-cell/></t:table-row></t:table>',
+    )
+    lines = document_to_text(path).text.splitlines()[2:]
+    assert lines[0].count("|") == 64
+    assert lines[1:] == ["| 5 | 5 |"] * 3
+
+
+def test_odt_spaces_breaks_and_deleted_text(tmp_path):
+    path = _odf(
+        tmp_path / "a.odt",
+        "<x:tracked-changes><x:p>deleted</x:p></x:tracked-changes>"
+        '<x:p>a<x:s x:c="2"/>b<x:tab/>c<x:line-break/>d</x:p>',
+    )
+    assert document_to_text(path).text == "a  b\tc\nd\n"
+
+
+def _scan(path: Path, pages: int = 2) -> Path:
+    from PIL import Image
+
+    images = [Image.new("RGB", (600, 800), (i * 40, 90, 90)) for i in range(pages)]
+    images[0].save(path, "PDF", save_all=True, append_images=images[1:])
+    return path
+
+
+@pytest.mark.parametrize("vision", [True, False])
+def test_scan_reaches_a_model_that_can_see_as_pictures(tmp_path, monkeypatch, vision):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from gptme.message import Message
+    from gptme.util.context import include_paths
+
+    monkeypatch.setattr(
+        "gptme.llm.models.get_default_model",
+        lambda: SimpleNamespace(supports_vision=vision),
+    )
+    monkeypatch.delenv("GPTME_DISABLE_PATH_INCLUDE", raising=False)
+    path = _scan(tmp_path / "scan.pdf")
+    msg = include_paths(Message("user", f"what is the total in @{path}"))
+    assert msg.files == ([path] if vision else [])
+    msg = embed_attached_file_content(msg)
+    assert "no text layer" in msg.content
+    assert ("2 page picture(s)" in msg.content) is vision
+    pictures = [f for f in msg.files if isinstance(f, Path)]
+    assert [f.name for f in pictures] == (
+        ["page-1-1.jpg", "page-2-2.jpg"] if vision else []
+    )
+    for file in pictures:
+        assert Image.open(file).size == (600, 800)
+
+
+def test_read_tool_attaches_a_scan(tmp_path):
+    from gptme.tools.read import execute_read
+
+    path = _scan(tmp_path / "scan.pdf")
+    (msg,) = list(execute_read(None, None, {"path": str(path)}))
+    assert "no text layer" in msg.content
+    assert msg.files == [path]
+
+
+def test_document_is_extracted_once_until_it_changes(tmp_path):
+    path = _docx(tmp_path / "letter.docx")
+    first = document_to_text(path)
+    assert document_to_text(path) is first
+    _word(path, "<w:p><w:r><w:t>new</w:t></w:r></w:p>")
+    assert document_to_text(path).text == "new\n"

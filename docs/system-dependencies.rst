@@ -44,8 +44,7 @@ Add extras in brackets when installing:
        separately, see `Browser binaries`_)
      - :doc:`tools/browser`
    * - ``docs``
-     - ``lxml`` and ``pypdf`` for more robust XML/HTML parsing and PDF text
-       extraction
+     - ``lxml`` for more robust XML/HTML parsing
      -
    * - ``datascience``
      - matplotlib, pandas, and numpy for the Python tool
@@ -157,7 +156,7 @@ These are picked up automatically when present on your ``PATH``.
      - Text-only browser fallback when Playwright is not installed
      - ``apt install lynx`` / ``brew install lynx``
    * - ``pdftotext``
-     - PDF text extraction when ``pypdf`` (``docs`` extra) is not installed
+     - Second try when ``convert`` finds no text in a PDF
      - ``apt install poppler-utils`` / ``brew install poppler``
    * - ``wl-clipboard`` or ``xclip``
      - Clipboard support on Linux (Wayland or X11)

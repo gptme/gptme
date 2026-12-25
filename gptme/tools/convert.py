@@ -8,7 +8,7 @@ Supported conversions:
   - PDF → PNG/JPEG (Poppler/pdftoppm, ImageMagick fallback)
   - Image → Image: PNG ↔ JPEG ↔ WebP (FFmpeg primary, ImageMagick fallback).
     PNG/JPEG output selects the first frame of animated input.
-  - DOCX → text/markdown (python-docx, LibreOffice headless fallback)
+  - DOCX → text/markdown (built in, LibreOffice headless fallback)
   - MP4/video → JPEG thumbnail (FFmpeg)
   - PDF → text (pypdf, Poppler/pdftotext fallback)
 """
@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 from ..message import Message
+from ..util.documents import DocumentError, DocxParagraph, read_docx, read_pdf
 from ..util.workspace import current_workspace
 from .base import Parameter, ToolSpec
 
@@ -141,54 +142,22 @@ def _is_multi_frame(path: Path) -> bool:
         return True
 
 
-def _para_to_md(para: object) -> str:
-    """Convert a python-docx paragraph to a Markdown line.
+def _para_to_md(para: DocxParagraph) -> str:
+    """One Word paragraph as Markdown in which only Word's formatting is syntax.
 
-    Respects Heading 1/2/3 styles (→ ``#``/``##``/``###``) and list
-    paragraphs (→ ``-``).  Inline bold and italic are rendered as
-    ``**text**`` and ``*text*`` respectively via the paragraph's runs.
-    Hyperlinks contribute their display runs in inline order, without emitting
-    or fetching targets. Like ordinary runs, labels use the existing Markdown
-    formatting policy rather than a separate escaping policy.
-    Paragraphs with no text become empty lines (blank-line separators).
+    Headings become ``#``, list paragraphs ``-``, bold and italic runs
+    ``**text**`` and ``*text*``; every other character stays literal. Links
+    contribute their label, not their target. A paragraph without text becomes
+    an empty line.
     """
-    style_name: str = getattr(getattr(para, "style", None), "name", "") or ""
-    runs = getattr(para, "runs", [])
-    element = getattr(para, "_p", None)
-    if element is not None:
-        from docx.text.paragraph import Paragraph
-        from docx.text.run import Run
-
-        # Paragraph.runs excludes hyperlink children. Walk both kinds in XML
-        # order, using APIs available before iter_inner_content() was added.
-        if isinstance(para, Paragraph):
-            runs = [
-                Run(run, para) for run in element.xpath("./w:r | ./w:hyperlink/w:r")
-            ]
-
-    # Build inline text with bold/italic from runs; fall back to para.text.
-    if runs:
-        parts: list[str] = []
-        for run in runs:
-            text = run.text
-            if not text:
-                continue
-            text = re.sub(r"([" + re.escape(string.punctuation) + r"])", r"\\\1", text)
-            if getattr(run, "bold", False):
-                text = f"**{text}**"
-            elif getattr(run, "italic", False):
-                text = f"*{text}*"
-            parts.append(text)
-        inline = "".join(parts)
-    else:
-        inline = re.sub(
-            r"([" + re.escape(string.punctuation) + r"])",
-            r"\\\1",
-            getattr(para, "text", ""),
-        )
-
-    if not inline.strip():
+    if not para.text.strip():
         return ""
+    parts: list[str] = []
+    for text, bold, italic in para.runs:
+        text = re.sub(r"([" + re.escape(string.punctuation) + r"])", r"\\\1", text)
+        mark = "**" if bold else "*" if italic else ""
+        parts.append(mark + text + mark)
+    inline = "".join(parts)
 
     # Protect every line, including lines after manual Word breaks, from code blocks.
     inline = re.sub(
@@ -197,13 +166,9 @@ def _para_to_md(para: object) -> str:
         inline,
         flags=re.MULTILINE,
     )
-    if style_name.startswith("Heading 1"):
-        return f"# {inline}"
-    if style_name.startswith("Heading 2"):
-        return f"## {inline}"
-    if style_name.startswith("Heading 3"):
-        return f"### {inline}"
-    if "List" in style_name:
+    if para.heading:
+        return "#" * para.heading + " " + inline
+    if para.is_list:
         # Structural indentation keeps every continuation block in this item;
         # the character references above preserve its literal Word whitespace.
         return "- " + inline.replace("\n", "\n  ")
@@ -232,7 +197,6 @@ class ToolAvailability:
     libreoffice: bool = field(default_factory=lambda: _has_cmd("libreoffice"))
     tesseract: bool = field(default_factory=lambda: _has_cmd("tesseract"))
     python_magic: bool = field(default_factory=lambda: _has_py("magic"))
-    python_docx: bool = field(default_factory=lambda: _has_py("docx"))
     pypdf: bool = field(default_factory=lambda: _has_py("pypdf"))
 
     def report(self) -> str:
@@ -245,7 +209,6 @@ class ToolAvailability:
             ("libreoffice", "LibreOffice headless", self.libreoffice),
             ("tesseract", "Tesseract OCR", self.tesseract),
             ("python-magic", "python-magic", self.python_magic),
-            ("python-docx", "python-docx", self.python_docx),
             ("pypdf", "pypdf", self.pypdf),
         ]
         for _key, label, available in checks:
@@ -812,11 +775,10 @@ class PDFToTextConverter(Converter):
 
         if avail.pypdf:
             try:
-                from pypdf import PdfReader
-
-                reader = PdfReader(str(src))
-                text_parts = [page.extract_text() or "" for page in reader.pages]
-                extracted = "\n\n".join(text_parts)
+                pages, total, stopped = read_pdf(src)
+                extracted = "\n\n".join(pages)
+                if stopped:
+                    warnings.append(f"Read {len(pages)} of {total} pages: {stopped}")
                 if extracted.strip():
                     try:
                         dest.write_text(extracted, encoding="utf-8")
@@ -832,12 +794,13 @@ class PDFToTextConverter(Converter):
                         success=True,
                         output_path=dest,
                         converter_used="pypdf",
-                        metadata={"pages": len(reader.pages)},
+                        metadata={"pages": total},
+                        warnings=warnings,
                     )
                 warnings.append(
                     "pypdf extracted no text (scanned PDF?); trying pdftotext"
                 )
-            except Exception as e:
+            except DocumentError as e:
                 warnings.append(f"pypdf failed: {e}")
 
         if avail.pdftotext:
@@ -862,7 +825,10 @@ class PDFToTextConverter(Converter):
             success=False,
             output_path=None,
             converter_used=self.name,
-            error="No PDF→text converter available. Install: pypdf (pip) or poppler-utils (pdftotext)",
+            error=warnings.pop()
+            if warnings
+            else "No PDF→text converter available. Install: pypdf (pip) or poppler-utils (pdftotext)",
+            warnings=warnings,
         )
 
 
@@ -875,6 +841,22 @@ def _markdown_table_row(cells: list[str]) -> str:
             text = text.replace(character, "\\" + character)
         escaped.append(text.replace("\n", "<br>"))
     return "| " + " | ".join(escaped) + " |"
+
+
+def _docx_to_text(src: Path, *, markdown: bool) -> str:
+    lines: list[str] = []
+    for block in read_docx(src):
+        if markdown and lines:
+            lines.append("")
+        if isinstance(block, DocxParagraph):
+            lines.append(_para_to_md(block) if markdown else block.text)
+        elif markdown and block:
+            rows = [_markdown_table_row(row) for row in block]
+            separator = "| " + " | ".join(["---"] * len(block[0])) + " |"
+            lines.extend([rows[0], separator, *rows[1:]])
+        else:
+            lines.extend("\t".join(row) for row in block)
+    return "\n".join(lines)
 
 
 #: Maximum total expanded package size before document conversion refuses it.
@@ -916,7 +898,7 @@ def _docx_expanded_size_error(src: Path) -> str | None:
 
 
 class DocumentToTextConverter(Converter):
-    """DOCX/ODT/etc. → plain text or markdown via python-docx or LibreOffice."""
+    """DOCX → plain text or markdown; ODT and DOC → text via LibreOffice."""
 
     name = "document-to-text"
     supported = [
@@ -927,7 +909,7 @@ class DocumentToTextConverter(Converter):
     ]
 
     def is_available(self, avail: ToolAvailability) -> bool:
-        return avail.python_docx or avail.libreoffice
+        return True  # DOCX needs nothing installed
 
     def can_handle(self, src_mime: str, dest_ext: str) -> bool:
         doc_mimes = (
@@ -956,80 +938,28 @@ class DocumentToTextConverter(Converter):
         avail = get_availability()
         warnings: list[str] = []
 
-        if avail.python_docx and src.suffix.lower() == ".docx":
+        is_docx = src.suffix.lower() == ".docx"
+        if is_docx:
             try:
-                import docx
-                from docx.oxml.ns import qn
-                from docx.table import Table, _Cell
-                from docx.text.paragraph import Paragraph
-
-                doc = docx.Document(str(src))
-                markdown = dest.suffix.lower() == ".md"
-                lines: list[str] = []
-                # Walk the body, not doc.paragraphs, which omits all tables.
-                for element in doc.element.body.iterchildren():
-                    if element.tag == qn("w:p"):
-                        para = Paragraph(element, doc)
-                        if markdown and lines:
-                            lines.append("")
-                        lines.append(_para_to_md(para) if markdown else para.text)
-                    elif element.tag == qn("w:tbl"):
-                        table = Table(element, doc)
-                        rows: list[list[str]] = []
-                        # Read each XML row directly: older python-docx releases
-                        # lack grid_cols_before/after and flatten row.cells across
-                        # omitted positions, potentially borrowing the next row.
-                        for row in table.rows:
-                            before = row._tr.xpath("./w:trPr/w:gridBefore/@w:val")
-                            after = row._tr.xpath("./w:trPr/w:gridAfter/@w:val")
-                            cells = [""] * (int(before[0]) if before else 0)
-                            for tc in row._tr.tc_lst:
-                                column = len(cells)
-                                if tc.vMerge == "continue" and rows:
-                                    cells.extend(
-                                        rows[-1][column : column + tc.grid_span]
-                                    )
-                                else:
-                                    cells.extend([_Cell(tc, table).text] * tc.grid_span)
-                            cells.extend([""] * (int(after[0]) if after else 0))
-                            rows.append(cells)
-                        # Omitted cells still occupy grid positions. Normalize
-                        # widths so a short header cannot hide later values.
-                        width = max(len(table.columns), max(map(len, rows), default=0))
-                        for cells in rows:
-                            cells.extend([""] * (width - len(cells)))
-                        if markdown and rows:
-                            # Markdown has no spans: repeat merged cells in each
-                            # grid position.
-                            if lines:
-                                lines.append("")
-                            lines.extend(
-                                [
-                                    _markdown_table_row(rows[0]),
-                                    "| " + " | ".join(["---"] * len(rows[0])) + " |",
-                                ]
-                                + [_markdown_table_row(row) for row in rows[1:]]
-                            )
-                        else:
-                            lines.extend("\t".join(row) for row in rows)
-
+                text = _docx_to_text(src, markdown=dest.suffix.lower() == ".md")
+            except DocumentError as e:
+                warnings.append(str(e))
+            else:
                 try:
-                    dest.write_text("\n".join(lines), encoding="utf-8")
+                    dest.write_text(text, encoding="utf-8")
                 except OSError as e:
                     return ConversionResult(
                         success=False,
                         output_path=None,
-                        converter_used="python-docx",
+                        converter_used="built-in",
                         error=f"Could not write {dest}: {e}",
                         warnings=warnings,
                     )
                 return ConversionResult(
                     success=True,
                     output_path=dest,
-                    converter_used="python-docx",
+                    converter_used="built-in",
                 )
-            except Exception as e:
-                warnings.append(f"python-docx failed: {e}")
 
         if avail.libreoffice:
             with tempfile.TemporaryDirectory() as tmpdir:
@@ -1080,23 +1010,13 @@ class DocumentToTextConverter(Converter):
                     warnings=warnings,
                 )
 
-        if (
-            avail.python_docx
-            and not avail.libreoffice
-            and src.suffix.lower() != ".docx"
-        ):
-            return ConversionResult(
-                success=False,
-                output_path=None,
-                converter_used="python-docx",
-                error=f"python-docx only supports .docx files; {src.suffix!r} requires LibreOffice (not installed)",
-                warnings=warnings,
-            )
         return ConversionResult(
             success=False,
             output_path=None,
             converter_used=self.name,
-            error="No document→text converter available. Install: python-docx (pip) or libreoffice",
+            error=warnings.pop()
+            if is_docx
+            else f"Converting {src.suffix!r} files requires LibreOffice (not installed)",
             warnings=warnings,
         )
 

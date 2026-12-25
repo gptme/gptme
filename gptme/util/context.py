@@ -369,6 +369,17 @@ def document_as_codeblock(path: Path, display_path: Path | str | None = None) ->
     return md_codeblock(label, _document_text(path, path.name))
 
 
+def _scan_images(path: Path) -> list[Path]:
+    """Pictures of the pages of a scanned PDF, if the model can see pictures."""
+    from ..llm.models import get_default_model  # fmt: skip
+    from .documents import is_scanned_pdf, pdf_page_images  # fmt: skip
+
+    model = get_default_model()
+    if model is None or not model.supports_vision or not is_scanned_pdf(path):
+        return []
+    return pdf_page_images(path)
+
+
 def _document_text(path: Path, name: str) -> str:
     from .documents import DocumentError, document_to_text  # fmt: skip
 
@@ -436,6 +447,7 @@ def embed_attached_file_content(
     logdir = manager.logdir if manager else None
 
     read_paths: dict[Path, Path] = {}
+    scan_images: list[Path] = []
     for orig_f, f in files_with_originals:
         read_path = orig_f.expanduser()
         if not read_path.is_absolute():
@@ -445,6 +457,8 @@ def embed_attached_file_content(
         read_paths[orig_f] = read_path
         # Try to read from content-addressed storage first (if available)
         stored_content = None
+        stored_path = None
+        images: list[Path] = []
         if logdir and msg.file_hashes:
             # Hashes are keyed by the resolved path (as persisted); fall back
             # to the path as typed for messages snapshotted before #5991.
@@ -464,10 +478,15 @@ def embed_attached_file_content(
                 stored_content = _read_stored_content_capped(
                     logdir, file_hash, f.suffix
                 )
+                from .file_storage import get_stored_path  # fmt: skip
+
+                stored_path = get_stored_path(logdir, file_hash, f.suffix)
 
         if stored_content is not None:
             # Use stored content (preserves original version)
             files_text[orig_f] = md_codeblock(f, stored_content)
+            if stored_path:
+                images = _scan_images(stored_path)
         else:
             # Fall back to reading from original path
             try:
@@ -482,6 +501,7 @@ def embed_attached_file_content(
                     # Non-text file, skip
                     continue
                 files_text[orig_f] = content
+                images = _scan_images(read_path)
             else:
                 if not stat:
                     files_text[orig_f] = md_codeblock(
@@ -491,15 +511,24 @@ def embed_attached_file_content(
                     files_text[orig_f] = md_codeblock(
                         f, "<file was modified after message>"
                     )
+        if images:
+            files_text[orig_f] += (
+                f"\n\n{len(images)} page picture(s) of {f.name} are attached: read them, "
+                "and say so if some pages or parts are missing."
+            )
+            scan_images += images
     # Provider handlers still need readable paths for unembedded attachments.
     file_content = "\n\n".join(files_text.values())
     return replace(
         msg,
         content=msg.content + ("\n\n" + file_content if file_content else ""),
         files=[
-            read_paths[orig_f]
-            for orig_f, _ in files_with_originals
-            if orig_f not in files_text
+            *(
+                read_paths[orig_f]
+                for orig_f, _ in files_with_originals
+                if orig_f not in files_text
+            ),
+            *scan_images,
         ],
     )
 
@@ -1479,7 +1508,9 @@ def _resource_to_codeblock(
             from .documents import is_document  # fmt: skip
 
             if is_document(f):
-                return document_as_codeblock(f, prompt)
+                # A scan is attached as a file, so its pages reach the model as
+                # pictures (embed_attached_file_content).
+                return None if _scan_images(f) else document_as_codeblock(f, prompt)
             file_content = _check_content_size(_read_text_capped(f), str(f))
             return md_codeblock(prompt, file_content)
         if f.exists() and f.is_dir():

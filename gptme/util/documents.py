@@ -13,16 +13,29 @@ the model can repeat to the user.
 
 from __future__ import annotations
 
+import atexit
+import logging
 import re
+import shutil
+import tempfile
 import time
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING
+from functools import lru_cache
+from pathlib import Path
+from typing import TYPE_CHECKING, TypeVar
 from xml.etree import ElementTree as ET
+from xml.parsers import expat
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Callable, Iterator
+
+    import pypdf
+
+T = TypeVar("T")
+
+logger = logging.getLogger(__name__)
 
 DOCUMENT_SUFFIXES = frozenset(
     {".pdf", ".docx", ".xlsx", ".xlsm", ".pptx", ".odt", ".ods", ".odp"}
@@ -33,6 +46,8 @@ MAX_TOTAL_BYTES = 200 * 1024 * 1024  # unpacked size of all parts read
 MAX_PAGES = 500
 MAX_CELLS = 200_000
 MAX_CHARS = 2_000_000
+MAX_SCAN_IMAGES = 10  # pictures of scanned pages given to the model
+MAX_SCAN_PIXELS = 100_000_000
 MAX_PDF_SECONDS = 30.0  # checked between pages; one hostile page can still take longer
 
 
@@ -40,11 +55,12 @@ class DocumentError(Exception):
     """A document could not be read; the message is meant for the user."""
 
 
-@dataclass
+@dataclass(frozen=True)
 class DocumentText:
     text: str
     summary: str  # e.g. "3 pages", "2 sheets"
     truncated: bool = False
+    scanned: bool = False  # a PDF without text: see pdf_page_images()
 
 
 def is_document(path: Path) -> bool:
@@ -56,25 +72,42 @@ def document_to_text(path: Path, *, formulas: bool = False) -> DocumentText:
 
     Raises :class:`DocumentError` for broken, encrypted or oversized files.
     """
+    try:
+        info = path.stat()
+    except OSError as e:
+        raise DocumentError(f"{path.name} cannot be opened ({e.strerror}).") from None
+    return _document_to_text(path, formulas, info.st_mtime_ns, info.st_size)
+
+
+# Attachments are put into the prompt again at every step of a conversation.
+@lru_cache(maxsize=32)
+def _document_to_text(
+    path: Path, formulas: bool, _mtime_ns: int, _size: int
+) -> DocumentText:
     suffix = path.suffix.lower()
     if suffix == ".pdf":
         return _pdf(path)
+    if suffix == ".docx":
+        return _read_zip(path, _docx)
+    if suffix in (".xlsx", ".xlsm"):
+        return _read_zip(path, lambda r: _xlsx(r, formulas=formulas))
+    if suffix == ".pptx":
+        return _read_zip(path, _pptx)
+    if suffix in (".odt", ".ods", ".odp"):
+        return _read_zip(path, _odf)
+    raise DocumentError(f"Unsupported document type: {suffix}")
+
+
+def _read_zip(path: Path, extract: Callable[[_ZipReader], T]) -> T:
+    """Run ``extract`` on a zip document; any failure is one ``DocumentError``."""
     try:
         with zipfile.ZipFile(path) as zf:
-            reader = _ZipReader(zf)
-            if suffix == ".docx":
-                return _docx(reader)
-            if suffix in (".xlsx", ".xlsm"):
-                return _xlsx(reader, formulas=formulas)
-            if suffix == ".pptx":
-                return _pptx(reader)
-            if suffix in (".odt", ".ods", ".odp"):
-                return _odf(reader)
+            return extract(_ZipReader(zf))
     except DocumentError:
         raise
     except zipfile.BadZipFile:
         raise DocumentError(
-            f"{path.name} is not a valid {suffix[1:].upper()} file (it may be "
+            f"{path.name} is not a valid {path.suffix[1:].upper()} file (it may be "
             "damaged, or password-protected, which saves it in another format)."
         ) from None
     except KeyError as e:
@@ -85,7 +118,6 @@ def document_to_text(path: Path, *, formulas: bool = False) -> DocumentText:
         raise DocumentError(
             f"{path.name} is damaged and could not be read ({type(e).__name__})."
         ) from None
-    raise DocumentError(f"Unsupported document type: {suffix}")
 
 
 # --- zip/XML helpers ---------------------------------------------------------
@@ -102,7 +134,7 @@ class _ZipReader:
     def has(self, name: str) -> bool:
         return name in self.zf.NameToInfo
 
-    def xml(self, name: str) -> ET.Element:
+    def raw(self, name: str) -> bytes:
         info = self.zf.getinfo(name)
         if info.flag_bits & 0x1:
             raise DocumentError("The document is password-protected.")
@@ -117,12 +149,40 @@ class _ZipReader:
         self.total += len(data)
         if len(data) > MAX_PART_BYTES or self.total > MAX_TOTAL_BYTES:
             raise DocumentError("The document is too large to read.")
-        if b"<!DOCTYPE" in data[:4096].upper() or b"<!ENTITY" in data.upper():
-            raise DocumentError("The document contains XML entity declarations.")
+        return data
+
+    def xml(self, name: str) -> ET.Element:
+        data = self.raw(name)
         try:
+            _refuse_doctype(data)
             return ET.fromstring(data)
-        except ET.ParseError as e:
+        except (ET.ParseError, expat.ExpatError) as e:
             raise DocumentError(f"The document is damaged ({name}: {e}).") from None
+
+
+def _refuse_doctype(data: bytes) -> None:
+    """Refuse XML that declares a DOCTYPE, the only place entities can come from.
+
+    The parser finds it, not a byte search, so the encoding makes no difference.
+    A DOCTYPE stands before the first element, so parsing stops there.
+    """
+
+    class _Root(Exception):
+        pass
+
+    def on_doctype(*_: object) -> None:
+        raise DocumentError("The document contains XML entity declarations.")
+
+    def on_element(*_: object) -> None:
+        raise _Root
+
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = on_doctype
+    parser.StartElementHandler = on_element
+    try:
+        parser.Parse(data, True)
+    except _Root:
+        pass
 
 
 def _local(tag: str) -> str:
@@ -136,8 +196,8 @@ def _attr(el: ET.Element, name: str) -> str | None:
     return None
 
 
-def _texts(el: ET.Element, tag: str = "t") -> str:
-    return "".join(t.text or "" for t in el.iter() if _local(t.tag) == tag)
+def _texts(el: ET.Element) -> str:
+    return "".join(t.text or "" for t in el.iter() if _local(t.tag) == "t")
 
 
 class _Out:
@@ -176,92 +236,272 @@ def _md_row(cells: list[str]) -> str:
 # --- PDF ---------------------------------------------------------------------
 
 
-def _pdf(path: Path) -> DocumentText:
+def _open_pdf(path: Path) -> pypdf.PdfReader:
     try:
         import pypdf  # fmt: skip
-        from pypdf.errors import PdfReadError  # fmt: skip
     except ImportError:
         raise DocumentError(
             "Reading PDF files needs the pypdf package (pip install pypdf)."
         ) from None
+    # It warns about every flaw it can repair, which would fill the terminal.
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
+    reader = pypdf.PdfReader(path)
+    if reader.is_encrypted:
+        # Many PDFs are "encrypted" with an empty user password and open
+        # without asking; only a real password stops here.
+        try:
+            opened = bool(reader.decrypt(""))
+        except Exception:
+            opened = False
+        if not opened:
+            raise DocumentError(f"{path.name} is password-protected.")
+    return reader
+
+
+def read_pdf(path: Path) -> tuple[list[str], int, str]:
+    """Text of each page, the number of pages, and why it stopped early ("")."""
+    pages: list[str] = []
+    chars = 0
+    deadline = time.monotonic() + MAX_PDF_SECONDS
     try:
-        reader = pypdf.PdfReader(path)
-        if reader.is_encrypted:
-            # Many PDFs are "encrypted" with an empty user password and open
-            # without asking; only a real password stops here.
-            try:
-                opened = bool(reader.decrypt(""))
-            except Exception:
-                opened = False
-            if not opened:
-                raise DocumentError(f"{path.name} is password-protected.")
-        pages = reader.pages
-        n = len(pages)
-        out = _Out()
-        with_text = 0
-        deadline = time.monotonic() + MAX_PDF_SECONDS
-        for i, page in enumerate(pages):
-            if i >= MAX_PAGES or time.monotonic() > deadline:
-                reason = "the page limit" if i >= MAX_PAGES else "the time limit"
-                out.add(f"[... pages {i + 1}-{n} not read: {reason} was reached]")
-                out.truncated = True
-                break
-            text = (page.extract_text() or "").strip()
-            if text:
-                with_text += 1
-            if not out.add(f"--- Page {i + 1} of {n} ---\n{text}\n"):
-                break
+        reader = _open_pdf(path)
+        total = len(reader.pages)
+        for page in reader.pages:
+            if len(pages) >= MAX_PAGES:
+                return pages, total, "the page limit"
+            if time.monotonic() > deadline:
+                return pages, total, "the time limit"
+            if chars > MAX_CHARS:
+                return pages, total, "the size limit"
+            pages.append((page.extract_text() or "").strip())
+            chars += len(pages[-1])
     except DocumentError:
         raise
-    except (PdfReadError, OSError) as e:
-        raise DocumentError(f"{path.name} is not a readable PDF ({e}).") from None
     except Exception as e:
+        # pypdf raises almost anything on a damaged file.
         raise DocumentError(
-            f"{path.name} is damaged and could not be read ({type(e).__name__})."
+            f"{path.name} is damaged and could not be read ({type(e).__name__}: {e})."
         ) from None
+    return pages, total, ""
+
+
+def _pdf(path: Path) -> DocumentText:
+    pages, n, stopped = read_pdf(path)
     summary = _n(n, "page")
-    if n and not with_text and not out.truncated:
+    without_text = sum(not text for text in pages)
+    if pages and without_text == len(pages) and not stopped:
         # A scan: say so, instead of an empty answer the model fills in itself.
         return DocumentText(
             text=(
                 f"{path.name} has {summary} but no text layer: it is probably a "
-                "scan. Its text cannot be read without OCR.\n"
+                "scan, so there is no text to extract.\n"
             ),
             summary=f"{summary}, no text (scanned?)",
+            scanned=True,
         )
-    if with_text < n:
-        summary += f", {n - with_text} without text"
-    return DocumentText(out.text(), summary, out.truncated)
+    out = _Out()
+    for i, text in enumerate(pages, 1):
+        if not out.add(f"--- Page {i} of {n} ---\n{text}\n"):
+            break
+    if stopped and not out.truncated:
+        out.add(f"[... pages {len(pages) + 1}-{n} not read: {stopped} was reached]")
+    if without_text:
+        summary += f", {without_text} without text"
+    return DocumentText(out.text(), summary, out.truncated or bool(stopped))
+
+
+def is_scanned_pdf(path: Path) -> bool:
+    if path.suffix.lower() != ".pdf":
+        return False
+    try:
+        return document_to_text(path).scanned
+    except DocumentError:
+        return False
+
+
+def pdf_page_images(path: Path) -> list[Path]:
+    """The pictures on the pages of a scanned PDF, for a model that can see.
+
+    At most ``MAX_SCAN_IMAGES``, as JPEG files that live as long as the process.
+    Empty if there are none or they cannot be decoded.
+    """
+    try:
+        info = path.stat()
+    except OSError:
+        return []
+    return _pdf_page_images(path, info.st_mtime_ns, info.st_size)
+
+
+@lru_cache(maxsize=32)
+def _pdf_page_images(path: Path, _mtime_ns: int, _size: int) -> list[Path]:
+    images: list[Path] = []
+    folder = Path(tempfile.mkdtemp(prefix="gptme-scan-"))
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    deadline = time.monotonic() + MAX_PDF_SECONDS
+    try:
+        for number, page in enumerate(_open_pdf(path).pages, 1):
+            for picture in page.images:
+                if len(images) >= MAX_SCAN_IMAGES or time.monotonic() > deadline:
+                    return images
+                image = picture.image
+                # Skip logos and lines, and what would need gigabytes.
+                if image is None or not (
+                    10_000 < image.width * image.height < MAX_SCAN_PIXELS
+                ):
+                    continue
+                if page.rotation:
+                    image = image.rotate(-page.rotation, expand=True)
+                image = image.convert("RGB")
+                image.thumbnail((2000, 2000))
+                target = folder / f"page-{number}-{len(images) + 1}.jpg"
+                image.save(target, "JPEG", quality=85)
+                images.append(target)
+    except Exception as e:
+        # One undecodable picture: keep the pages before it.
+        logger.debug("Could not read the pictures of %s: %s", path, e)
+    return images
 
 
 # --- Word --------------------------------------------------------------------
 
 
+@dataclass
+class DocxParagraph:
+    runs: list[tuple[str, bool, bool]]  # text, bold, italic
+    heading: int = 0  # 1-6
+    is_list: bool = False
+
+    @property
+    def text(self) -> str:
+        return "".join(text for text, _, _ in self.runs)
+
+
+DocxTable = list[list[str]]
+
+
+def read_docx(path: Path) -> list[DocxParagraph | DocxTable]:
+    """The paragraphs and tables of a Word file, in the order of the document."""
+    return _read_zip(path, lambda r: list(_docx_blocks(r)))
+
+
 def _docx(r: _ZipReader) -> DocumentText:
-    root = r.xml("word/document.xml")
-    body = next((c for c in root if _local(c.tag) == "body"), root)
     out = _Out()
     paragraphs = tables = 0
-    for el in body:
-        tag = _local(el.tag)
-        if tag == "p":
-            line = _docx_paragraph(el)
-            if line:
-                paragraphs += 1
-                if not out.add(line + "\n"):
-                    break
-        elif tag == "tbl":
+    for block in _docx_blocks(r):
+        if isinstance(block, list):
             tables += 1
-            rows = _docx_table_rows(el)
-            for i, row in enumerate(rows):
+            for i, row in enumerate(block):
                 out.add(_md_row(row))
                 if i == 0:
                     out.add(_md_row(["---"] * len(row)))
             out.add("")
+        elif block.text.strip():
+            paragraphs += 1
+            prefix = "#" * block.heading + " " if block.heading else ""
+            if block.is_list and not prefix:
+                prefix = "- "
+            out.add(prefix + block.text + "\n")
+        if out.truncated:
+            break
     summary = _n(paragraphs, "paragraph") + (
         f", {_n(tables, 'table')}" if tables else ""
     )
     return DocumentText(out.text(), summary, out.truncated)
+
+
+# Wrappers that Word puts around ordinary content: content controls (form fields,
+# table of contents, cover page), custom XML, and accepted insertions.
+_DOCX_WRAPPERS = {"sdt", "sdtContent", "customXml", "smartTag", "ins", "moveTo"}
+# Properties, deleted text, and the second copy of a text box for old versions.
+_DOCX_SKIP = {"pPr", "rPr", "sdtPr", "del", "moveFrom", "Fallback"}
+
+
+def _ooxml_children(el: ET.Element) -> Iterator[ET.Element]:
+    for child in el:
+        if _local(child.tag) in _DOCX_WRAPPERS:
+            yield from _ooxml_children(child)
+        else:
+            yield child
+
+
+def _docx_main_part(r: _ZipReader) -> str:
+    """Usually word/document.xml; some programs save word/document2.xml."""
+    if r.has("_rels/.rels"):
+        for rel in r.xml("_rels/.rels"):
+            target = rel.get("Target", "").lstrip("/")
+            if rel.get("Type", "").endswith("/officeDocument") and r.has(target):
+                return target
+    return "word/document.xml"
+
+
+def _docx_blocks(r: _ZipReader) -> Iterator[DocxParagraph | DocxTable]:
+    root = r.xml(_docx_main_part(r))
+    body = next((c for c in root if _local(c.tag) == "body"), root)
+    # Style ids are translated ("berschrift1"); the names in styles.xml are not.
+    styles: dict[str, str] = {}
+    if r.has("word/styles.xml"):
+        for style in r.xml("word/styles.xml"):
+            name = next((e for e in style if _local(e.tag) == "name"), None)
+            if name is not None:
+                styles[_attr(style, "styleId") or ""] = _attr(name, "val") or ""
+    for el in _ooxml_children(body):
+        tag = _local(el.tag)
+        if tag == "p":
+            yield _docx_paragraph(el, styles)
+        elif tag == "tbl":
+            yield _ooxml_table_rows(el)
+
+
+def _ooxml_text(el: ET.Element) -> str:
+    """Text below ``el`` with Word's tabs and line breaks."""
+    parts: list[str] = []
+    for child in el:
+        tag = _local(child.tag)
+        if tag == "t":
+            parts.append(child.text or "")
+        elif tag in ("tab", "ptab"):
+            parts.append("\t")
+        elif tag == "cr" or (
+            tag == "br" and _attr(child, "type") in (None, "textWrapping")
+        ):
+            parts.append("\n")
+        elif tag == "noBreakHyphen":
+            parts.append("-")
+        elif tag == "tbl":
+            parts.append(
+                "\n" + "\n".join("\t".join(row) for row in _ooxml_table_rows(child))
+            )
+        elif tag not in _DOCX_SKIP:
+            text = _ooxml_text(child)
+            # A paragraph of a text box starts on its own line.
+            parts.append("\n" + text if tag == "p" and text else text)
+    return "".join(parts)
+
+
+def _docx_runs(el: ET.Element) -> list[tuple[str, bool, bool]]:
+    """Runs of a paragraph in order, including those in links and fields."""
+    runs: list[tuple[str, bool, bool]] = []
+    for child in el:
+        tag = _local(child.tag)
+        if tag == "r":
+            new = [
+                (_ooxml_text(child), _docx_flag(child, "b"), _docx_flag(child, "i")),
+            ]
+        elif tag in _DOCX_SKIP:
+            continue
+        else:
+            new = _docx_runs(child)
+        for text, bold, italic in new:
+            if text and runs and runs[-1][1:] == (bold, italic):
+                runs[-1] = (runs[-1][0] + text, bold, italic)
+            elif text:
+                runs.append((text, bold, italic))
+    return runs
+
+
+def _docx_flag(run: ET.Element, name: str) -> bool:
+    prop = _docx_prop(run, "rPr", name)
+    return prop is not None and _attr(prop, "val") not in ("0", "false", "off")
 
 
 def _docx_prop(el: ET.Element, parent: str, name: str) -> ET.Element | None:
@@ -283,7 +523,7 @@ def _docx_int(el: ET.Element | None, cap: int = 64) -> int:
         return 1
 
 
-def _docx_table_rows(tbl: ET.Element) -> list[list[str]]:
+def _ooxml_table_rows(tbl: ET.Element) -> list[list[str]]:
     """Table rows on the grid: a merged cell fills every column it spans.
 
     Markdown has no spans, so a horizontally merged cell (gridSpan) repeats its
@@ -292,11 +532,11 @@ def _docx_table_rows(tbl: ET.Element) -> list[list[str]]:
     header shifts every value after it into the wrong column.
     """
     rows: list[list[str]] = []
-    for tr in tbl:
+    for tr in _ooxml_children(tbl):
         if _local(tr.tag) != "tr":
             continue
         cells = [""] * _docx_int(_docx_prop(tr, "trPr", "gridBefore"))
-        for tc in tr:
+        for tc in _ooxml_children(tr):
             if _local(tc.tag) != "tc":
                 continue
             span = _docx_int(_docx_prop(tc, "tcPr", "gridSpan")) or 1
@@ -310,10 +550,8 @@ def _docx_table_rows(tbl: ET.Element) -> list[list[str]]:
                 above = rows[-1][col : col + span]
                 cells.extend(above + [""] * (span - len(above)))
             else:
-                text = " ".join(
-                    t for p in tc if _local(p.tag) == "p" and (t := _texts(p).strip())
-                )
-                cells.extend([text] * span)
+                # Each paragraph of the cell starts with a line break: drop the first.
+                cells.extend([_ooxml_text(tc).removeprefix("\n")] * span)
         cells.extend([""] * _docx_int(_docx_prop(tr, "trPr", "gridAfter")))
         rows.append(cells)
     width = max(map(len, rows), default=0)
@@ -322,37 +560,31 @@ def _docx_table_rows(tbl: ET.Element) -> list[list[str]]:
     return rows
 
 
-def _docx_paragraph(p: ET.Element) -> str:
-    text = _texts(p)
-    if not text.strip():
-        return ""
-    style = ""
-    is_list = False
-    for el in p.iter():
-        name = _local(el.tag)
-        if name == "pStyle":
-            style = _attr(el, "val") or ""
-        elif name == "numPr":
-            is_list = True
-    m = re.match(r"(?i)heading\s*(\d)", style)
-    if m:
-        return "#" * min(int(m.group(1)), 6) + " " + text
-    if style.lower() == "title":
-        return "# " + text
-    if is_list or style.lower().startswith("list"):
-        return "- " + text
-    return text
+def _docx_paragraph(p: ET.Element, styles: dict[str, str]) -> DocxParagraph:
+    prop = _docx_prop(p, "pPr", "pStyle")
+    style_id = (_attr(prop, "val") or "") if prop is not None else ""
+    style = styles.get(style_id, style_id).lower()
+    para = DocxParagraph(_docx_runs(p))
+    if m := re.match(r"heading\s*(\d)", style):
+        para.heading = min(max(int(m.group(1)), 1), 6)
+    elif style == "title":
+        para.heading = 1
+    para.is_list = "list" in style or _docx_prop(p, "pPr", "numPr") is not None
+    return para
 
 
 # --- Excel -------------------------------------------------------------------
 
 # Built-in number formats that show a date or time.
-_DATE_FMT_IDS = {14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47}
+_DATE_FMT_IDS = {14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 47}
 
 
-def _is_date_format(code: str) -> bool:
+def _date_kind(code: str) -> str:
+    """ "date" for dates and times of day, "duration" for elapsed time ([h]:mm)."""
+    if re.search(r"\[(h+|m+|s+)\]", code, re.IGNORECASE):
+        return "duration"
     code = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", code).lower()
-    return bool(re.search(r"[dmyhs]", code)) and "general" not in code
+    return "date" if re.search(r"[dmyhs]", code) and "general" not in code else ""
 
 
 def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
@@ -379,7 +611,7 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
             _texts(si) for si in r.xml("xl/sharedStrings.xml") if _local(si.tag) == "si"
         ]
 
-    date_styles: set[int] = set()
+    date_styles: dict[int, str] = {}
     if r.has("xl/styles.xml"):
         styles = r.xml("xl/styles.xml")
         custom = {
@@ -390,8 +622,12 @@ def _xlsx(r: _ZipReader, *, formulas: bool) -> DocumentText:
         xfs = next((e for e in styles.iter() if _local(e.tag) == "cellXfs"), None)
         for i, xf in enumerate(xfs if xfs is not None else []):
             fid = int(xf.get("numFmtId", "0"))
-            if fid in _DATE_FMT_IDS or (fid in custom and _is_date_format(custom[fid])):
-                date_styles.add(i)
+            if fid in custom:
+                date_styles[i] = _date_kind(custom[fid])
+            elif fid in _DATE_FMT_IDS:
+                date_styles[i] = "date"
+            elif fid == 46:  # [h]:mm:ss
+                date_styles[i] = "duration"
 
     out = _Out()
     cells = 0
@@ -447,48 +683,58 @@ def _column_index(ref: str) -> int | None:
 def _cell_value(
     c: ET.Element,
     shared: list[str],
-    date_styles: set[int],
+    date_styles: dict[int, str],
     date1904: bool,
     *,
     formulas: bool,
 ) -> str:
     kind = c.get("t", "n")
     v = next((e.text or "" for e in c if _local(e.tag) == "v"), "")
-    f = next((e.text for e in c if _local(e.tag) == "f"), None)
+    formula = next((e for e in c if _local(e.tag) == "f"), None)
     if kind == "s":
         value = shared[int(v)] if v.isdigit() and int(v) < len(shared) else ""
     elif kind == "inlineStr":
         value = _texts(c)
+    elif not v:
+        value = ""
     elif kind == "b":
         value = "TRUE" if v == "1" else "FALSE"
-    elif kind == "n" and v and int(c.get("s", "0") or 0) in date_styles:
-        value = _serial_to_date(v, date1904)
+    elif kind == "n":
+        value = _number(v, date_styles.get(int(c.get("s", "0") or 0), ""), date1904)
     else:
         value = v
-    if formulas and f:
-        value = f"{value} (={f})" if value else f"={f}"
-    return value
+    if formula is None:
+        return value
+    if not v and kind != "str":
+        # Written by a program that did not calculate: never pass it off as empty.
+        return f"(not calculated: ={formula.text or '...'})"
+    return f"{value} (={formula.text})" if formulas and formula.text else value
 
 
-def _serial_to_date(v: str, date1904: bool) -> str:
+def _number(v: str, kind: str, date1904: bool) -> str:
+    """A number the way the sheet shows it: a date, elapsed time, or 15 digits."""
     try:
-        serial = float(v)
-    except ValueError:
+        number = float(v)
+        if not kind:
+            # Excel stores 0.1 + 0.2 as 0.30000000000000004 and shows 0.3
+            return v if len(v) <= 15 or "E" in v.upper() else f"{number:.15g}"
+        seconds = round(number * 86400)
+        if kind == "duration":
+            sign, seconds = "-" if seconds < 0 else "", abs(seconds)
+            return f"{sign}{seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
+        # Serials have no time zone; UTC only keeps the arithmetic free of one.
+        base = (
+            datetime(1904, 1, 1, tzinfo=timezone.utc)
+            if date1904
+            else datetime(1899, 12, 30, tzinfo=timezone.utc)
+        )
+        d = base + timedelta(seconds=seconds)
+    except (ValueError, OverflowError):
         return v
-    # Spreadsheet serials have no time zone; UTC only keeps the arithmetic naive-free.
-    base = (
-        datetime(1904, 1, 1, tzinfo=timezone.utc)
-        if date1904
-        else datetime(1899, 12, 30, tzinfo=timezone.utc)
-    )
-    try:
-        d = base + timedelta(days=serial)
-    except OverflowError:
-        return v
-    if serial == int(serial):
-        return d.date().isoformat()
-    if serial < 1:
+    if 0 <= number < 1:
         return d.strftime("%H:%M:%S")
+    if seconds % 86400 == 0:
+        return d.date().isoformat()
     return d.strftime("%Y-%m-%d %H:%M:%S")
 
 
@@ -513,6 +759,19 @@ def _pptx_slide_order(r: _ZipReader) -> list[str] | None:
     return [n for n in order if r.has(n)] or None
 
 
+def _pptx_shapes(el: ET.Element, out: _Out) -> None:
+    for child in el:
+        tag = _local(child.tag)
+        if tag == "p":
+            if (text := _ooxml_text(child)).strip():
+                out.add(text)
+        elif tag == "tbl":
+            for row in _ooxml_table_rows(child):
+                out.add(_md_row(row))
+        elif tag != "Fallback":
+            _pptx_shapes(child, out)
+
+
 def _pptx(r: _ZipReader) -> DocumentText:
     # Part numbers don't follow moved or deleted slides; the presentation's own
     # list does, and leaves out orphaned parts.
@@ -523,11 +782,7 @@ def _pptx(r: _ZipReader) -> DocumentText:
     out = _Out()
     for i, name in enumerate(slides, 1):
         out.add(f"--- Slide {i} of {len(slides)} ---")
-        for p in r.xml(name).iter():
-            if _local(p.tag) == "p":
-                text = _texts(p)
-                if text.strip():
-                    out.add(text)
+        _pptx_shapes(r.xml(name), out)
         out.add("")
         if out.truncated:
             break
@@ -538,60 +793,98 @@ def _pptx(r: _ZipReader) -> DocumentText:
 # --- OpenDocument ------------------------------------------------------------
 
 
+def _odf_text(el: ET.Element) -> str:
+    """Text of a paragraph or cell, with spaces, tabs and line breaks."""
+    parts = [el.text or ""]
+    for child in el:
+        tag = _local(child.tag)
+        if tag == "s":  # a run of spaces
+            parts.append(" " * min(_odf_int(child, "c"), 1000))
+        elif tag == "tab":
+            parts.append("\t")
+        elif tag == "line-break":
+            parts.append("\n")
+        elif tag != "annotation":  # a comment is not part of the value
+            text = _odf_text(child)
+            # Paragraphs of a cell stay apart.
+            parts.append("\n" + text if tag == "p" and any(parts) else text)
+        parts.append(child.tail or "")
+    return "".join(parts)
+
+
+def _odf_int(el: ET.Element, name: str) -> int:
+    return max(1, int(_attr(el, name) or 1))
+
+
+def _odf_row(row: ET.Element) -> list[str]:
+    """Cells on the grid: repeated and covered ones keep their columns."""
+    values: list[str] = []
+    gap = 0  # empty cells, added only once a value follows
+    for cell in row:
+        tag = _local(cell.tag)
+        if tag not in ("table-cell", "covered-table-cell"):
+            continue
+        repeat = _odf_int(cell, "number-columns-repeated")
+        value = (
+            _attr(cell, "date-value") or _odf_text(cell) or _attr(cell, "value") or ""
+            if tag == "table-cell"
+            else ""
+        )
+        if not value.strip():
+            gap += repeat
+        elif len(values) + gap + repeat > _MAX_COLUMNS:
+            raise DocumentError("The document has a table with too many columns.")
+        else:
+            values.extend([""] * gap + [value] * repeat)
+            gap = 0
+    return values
+
+
 def _odf(r: _ZipReader) -> DocumentText:
+    if r.has("META-INF/manifest.xml") and b"encryption-data" in r.raw(
+        "META-INF/manifest.xml"
+    ):
+        raise DocumentError("The document is password-protected.")
     root = r.xml("content.xml")
     out = _Out()
-    tables = 0
-    cells = 0
-
-    def text_of(el: ET.Element) -> str:
-        return "".join(el.itertext())
+    tables = slides = cells = 0
 
     def walk(el: ET.Element) -> None:
-        nonlocal tables, cells
+        nonlocal tables, slides, cells
         for child in el:
             if out.truncated:
                 return
             tag = _local(child.tag)
             if tag == "h":
-                level = int(_attr(child, "outline-level") or 1)
-                out.add("#" * min(level, 6) + " " + text_of(child))
+                level = min(_odf_int(child, "outline-level"), 6)
+                out.add("#" * level + " " + _odf_text(child))
             elif tag == "p":
-                if text_of(child).strip():
-                    out.add(text_of(child))
+                if (text := _odf_text(child)).strip():
+                    out.add(text)
             elif tag == "table":
                 tables += 1
                 out.add(f"## {_attr(child, 'name') or f'Table {tables}'}\n")
                 for row in child.iter():
-                    if _local(row.tag) != "table-row":
+                    if _local(row.tag) != "table-row" or not (values := _odf_row(row)):
                         continue
-                    values = []
-                    for cell in row:
-                        if _local(cell.tag) != "table-cell":
-                            continue
-                        cells += 1
-                        repeat = min(
-                            int(_attr(cell, "number-columns-repeated") or 1), 50
-                        )
-                        value = (
-                            _attr(cell, "date-value")
-                            or text_of(cell)
-                            or _attr(cell, "value")
-                            or ""
-                        )
-                        values.extend([value] * repeat)
-                    if cells > MAX_CELLS:
-                        out.add(f"[... stopped after {MAX_CELLS} cells]")
-                        out.truncated = True
-                        return
-                    while values and not values[-1]:
-                        values.pop()
-                    if values:
-                        out.add(_md_row(values))
+                    for _ in range(_odf_int(row, "number-rows-repeated")):
+                        cells += len(values)
+                        if cells > MAX_CELLS:
+                            out.add(f"[... stopped after {MAX_CELLS} cells]")
+                            out.truncated = True
+                        if out.truncated or not out.add(_md_row(values)):
+                            return
                 out.add("")
-            else:
+            elif tag == "page":
+                slides += 1
+                out.add(f"--- Slide {slides} ---")
+                walk(child)
+            elif tag != "tracked-changes":  # text that was deleted
                 walk(child)
 
     walk(root)
-    summary = _n(tables, "table") if tables else _n(len(out.parts), "paragraph")
+    if slides:
+        summary = _n(slides, "slide")
+    else:
+        summary = _n(tables, "table") if tables else _n(len(out.parts), "paragraph")
     return DocumentText(out.text(), summary, out.truncated)

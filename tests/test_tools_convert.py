@@ -41,6 +41,7 @@ from gptme.tools.convert import (
     convert_file,
     find_converter,
 )
+from gptme.util.documents import DocxParagraph
 
 # ---------------------------------------------------------------------------
 # Packaging
@@ -73,7 +74,6 @@ def avail_all():
         libreoffice=True,
         tesseract=True,
         python_magic=False,  # tested separately
-        python_docx=True,
         pypdf=True,
     )
 
@@ -89,7 +89,6 @@ def avail_none():
         libreoffice=False,
         tesseract=False,
         python_magic=False,
-        python_docx=False,
         pypdf=False,
     )
 
@@ -104,7 +103,6 @@ def avail_ffmpeg_only():
         libreoffice=False,
         tesseract=False,
         python_magic=False,
-        python_docx=False,
         pypdf=False,
     )
 
@@ -119,7 +117,6 @@ def avail_imagemagick_only():
         libreoffice=False,
         tesseract=False,
         python_magic=False,
-        python_docx=False,
         pypdf=False,
     )
 
@@ -229,63 +226,42 @@ def test_im_first_frame_plain_path_unchanged(tmp_path):
         assert directory is None
 
 
-class _MockRun:
-    """Minimal stand-in for a python-docx paragraph run."""
-
-    def __init__(self, text: str, bold: bool = False, italic: bool = False):
-        self.text = text
-        self.bold = bold
-        self.italic = italic
-
-
-class _MockStyle:
-    def __init__(self, name: str):
-        self.name = name
-
-
-class _MockPara:
-    """Minimal stand-in for a python-docx Paragraph."""
-
-    def __init__(self, text: str, style_name: str = "Normal", runs=None):
-        self.text = text
-        self.style = _MockStyle(style_name)
-        self.runs = runs if runs is not None else [_MockRun(text)]
+def _para(text: str, **kwargs) -> DocxParagraph:
+    return DocxParagraph([(text, False, False)], **kwargs)
 
 
 def test_para_to_md_heading1():
-    assert _para_to_md(_MockPara("Title", "Heading 1")) == "# Title"
+    assert _para_to_md(_para("Title", heading=1)) == "# Title"
 
 
 def test_para_to_md_heading2():
-    assert _para_to_md(_MockPara("Sub", "Heading 2")) == "## Sub"
+    assert _para_to_md(_para("Sub", heading=2)) == "## Sub"
 
 
 def test_para_to_md_heading3():
-    assert _para_to_md(_MockPara("Sub-sub", "Heading 3")) == r"### Sub\-sub"
+    assert _para_to_md(_para("Sub-sub", heading=3)) == r"### Sub\-sub"
 
 
 def test_para_to_md_list():
-    assert _para_to_md(_MockPara("Item", "List Bullet")) == "- Item"
+    assert _para_to_md(_para("Item", is_list=True)) == "- Item"
 
 
 def test_para_to_md_bold_run():
-    para = _MockPara("", runs=[_MockRun("bold text", bold=True)])
-    para.text = "bold text"
+    para = DocxParagraph([("bold text", True, False)])
     assert _para_to_md(para) == "**bold text**"
 
 
 def test_para_to_md_italic_run():
-    para = _MockPara("", runs=[_MockRun("italic text", italic=True)])
-    para.text = "italic text"
+    para = DocxParagraph([("italic text", False, True)])
     assert _para_to_md(para) == "*italic text*"
 
 
 def test_para_to_md_empty_para():
-    assert _para_to_md(_MockPara("", "Normal")) == ""
+    assert _para_to_md(_para("")) == ""
 
 
 def test_para_to_md_normal_plain():
-    assert _para_to_md(_MockPara("Just text", "Normal")) == "Just text"
+    assert _para_to_md(_para("Just text")) == "Just text"
 
 
 # ---------------------------------------------------------------------------
@@ -667,7 +643,6 @@ class TestDocumentToTextConverter:
             pdftoppm=False,
             pdftotext=False,
             libreoffice=False,
-            python_docx=True,
             python_magic=False,
         )
 
@@ -698,7 +673,7 @@ class TestDocumentToTextConverter:
 
         with (
             patch("gptme.tools.convert.get_availability", return_value=avail_all),
-            patch("docx.Document", side_effect=AssertionError("parsed anyway")),
+            patch("gptme.tools.convert.read_docx", side_effect=AssertionError),
         ):
             result = self.conv.convert(src, dest)
 
@@ -754,7 +729,7 @@ class TestDocumentToTextConverter:
         monkeypatch.setattr("gptme.tools.convert.MAX_DOCX_EXPANDED_BYTES", expanded - 1)
         with (
             patch("gptme.tools.convert.get_availability", return_value=avail_all),
-            patch("docx.Document") as parse,
+            patch("gptme.tools.convert.read_docx") as parse,
             patch("gptme.tools.convert.subprocess.run") as run,
         ):
             result = self.conv.convert(src, dest)
@@ -1112,7 +1087,6 @@ def test_pdftoppm_failure_cleans_partial_artifacts(avail_all, tmp_path):
         libreoffice=False,
         tesseract=False,
         python_magic=False,
-        python_docx=False,
         pypdf=False,
     )
     with (
@@ -1346,13 +1320,13 @@ def test_converters_reject_special_destination_before_backend(
     mode = target.stat().st_mode
     src = tmp_path / "source.docx"
     src.write_bytes(b"SYNTHETIC_SOURCE")
-    docx = MagicMock()
     pypdf = MagicMock()
     # These guards keep even the unsafe original code from opening a FIFO or
     # starting a real backend when running the negative control.
     with (
         patch("gptme.tools.convert.get_availability", return_value=avail_all),
-        patch.dict(sys.modules, {"docx": docx, "pypdf": pypdf}),
+        patch.dict(sys.modules, {"pypdf": pypdf}),
+        patch("gptme.tools.convert.read_docx") as read_docx,
         patch("subprocess.run") as run,
         patch.object(Path, "write_text") as write,
     ):
@@ -1361,7 +1335,7 @@ def test_converters_reject_special_destination_before_backend(
     assert "regular file" in (result.error or "")
     run.assert_not_called()
     write.assert_not_called()
-    docx.Document.assert_not_called()
+    read_docx.assert_not_called()
     pypdf.PdfReader.assert_not_called()
     assert target.stat().st_mode == mode
     assert not stat.S_ISREG(mode)
@@ -1501,7 +1475,6 @@ def test_pdftoppm_toctou_dest_becomes_directory(tmp_path):
         libreoffice=False,
         tesseract=False,
         python_magic=False,
-        python_docx=False,
         pypdf=False,
     )
 
@@ -1593,8 +1566,8 @@ def test_ffmpeg_thumbnail_command_has_no_double_dash(avail_ffmpeg_only, tmp_path
     assert Path(captured_cmd[-1]).name == dest.name
 
 
-def test_doc_to_text_specific_error_when_only_python_docx_installed(tmp_path):
-    """When only python-docx is installed, .doc files get a clear error (not a generic one)."""
+def test_doc_to_text_names_libreoffice_when_it_is_missing(tmp_path):
+    """The old .doc format is the one that needs LibreOffice."""
     avail = ToolAvailability(
         ffmpeg=False,
         imagemagick=False,
@@ -1603,7 +1576,6 @@ def test_doc_to_text_specific_error_when_only_python_docx_installed(tmp_path):
         libreoffice=False,
         tesseract=False,
         python_magic=False,
-        python_docx=True,
         pypdf=False,
     )
     src = tmp_path / "old.doc"
@@ -1615,10 +1587,7 @@ def test_doc_to_text_specific_error_when_only_python_docx_installed(tmp_path):
 
     assert not result.success
     assert result.error is not None
-    assert "python-docx" in result.error
-    assert "libreoffice" in result.error.lower() or "LibreOffice" in result.error
-    # Must NOT say the generic "nothing available" message — python-docx IS there
-    assert "No document" not in result.error
+    assert "'.doc' files requires LibreOffice" in result.error
 
 
 # ---------------------------------------------------------------------------
