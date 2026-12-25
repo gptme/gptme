@@ -67,7 +67,12 @@ import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ConversationSummary } from '@/types/conversation';
 import type { Task, CreateTaskRequest } from '@/types/task';
-import { selectedConversation$, initConversation, conversations$ } from '@/stores/conversations';
+import {
+  selectedConversation$,
+  initConversation,
+  conversations$,
+  setGenerating,
+} from '@/stores/conversations';
 import {
   leftSidebarVisible$,
   rightSidebarVisible$,
@@ -403,9 +408,20 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
       // A completed request must not navigate the newly selected server.
       if (getPrimaryClient() !== api) return;
       setShowCreateTaskDialog(false);
-      navigate(`/tasks/${newTask.id}`, { replace: true });
+      const conversationId = newTask.conversation_ids.at(-1);
+      if (!conversationId) {
+        navigate(`/tasks/${newTask.id}`, { replace: true });
+        return;
+      }
+      // The server only saves the task. Opening its conversation starts the work,
+      // like a new chat, where the user can also confirm the tools it wants to run.
+      initConversation(conversationId, undefined, { needsInitialStep: true });
+      // Offer Stop from the start: it also cancels a start that is still connecting.
+      setGenerating(conversationId, true);
+      navigate(chatRoute(conversationId));
+      void refetch();
     },
-    [createTaskMutation, api, navigate]
+    [createTaskMutation, api, navigate, refetch]
   );
 
   // Constructed fallback summaries must keep a stable reference: legend's

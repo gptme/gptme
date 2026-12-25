@@ -29,6 +29,10 @@ jest.mock('@/contexts/ApiContext', () => ({
   useApi: () => ({ api: mockApi, isConnected$: mockConnected$ }),
 }));
 
+jest.mock('@/stores/serverClients', () => ({
+  ...jest.requireActual('@/stores/serverClients'),
+  getPrimaryClient: () => mockApi,
+}));
 jest.mock('@/hooks/useConnectionStatus', () => ({
   useConnectionStatus: () => 'connected',
 }));
@@ -36,6 +40,7 @@ jest.mock('@/hooks/useConnectionStatus', () => ({
 let mockPrimaryLoading = false;
 let mockPrimaryError = false;
 let mockPrimaryHasNextPage = false;
+const mockRefetchConversations = jest.fn();
 jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
   useConversationsInfiniteQuery: () => ({
     data: {
@@ -52,7 +57,7 @@ jest.mock('@/hooks/useConversationsInfiniteQuery', () => ({
     isFetching: false,
     fetchNextPage: jest.fn(),
     hasNextPage: mockPrimaryHasNextPage,
-    refetch: jest.fn(),
+    refetch: mockRefetchConversations,
   }),
 }));
 
@@ -64,6 +69,7 @@ jest.mock('@/hooks/useMultiServerConversations', () => ({
   }),
 }));
 
+const mockCreateTask = jest.fn();
 jest.mock('@/stores/tasks', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { observable } = require('@legendapp/state');
@@ -71,7 +77,7 @@ jest.mock('@/stores/tasks', () => {
     selectedTask$: observable(null),
     useTasksQuery: () => ({ data: [], isLoading: false, error: null, refetch: jest.fn() }),
     useTaskQuery: () => ({ data: undefined }),
-    useCreateTaskMutation: () => ({ mutateAsync: jest.fn() }),
+    useCreateTaskMutation: () => ({ mutateAsync: mockCreateTask }),
   };
 });
 
@@ -141,9 +147,11 @@ jest.mock('@/components/TaskCreationDialog', () => {
     TaskCreationDialog: ({
       open,
       onOpenChange,
+      onTaskCreated,
     }: {
       open: boolean;
       onOpenChange: (open: boolean) => void;
+      onTaskCreated: (task: { content: string }) => Promise<void>;
     }) => {
       const [draft, setDraft] = React.useState('');
       return open ? (
@@ -154,6 +162,7 @@ jest.mock('@/components/TaskCreationDialog', () => {
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDraft(e.target.value)}
           />
           <button onClick={() => onOpenChange(false)}>Close draft</button>
+          <button onClick={() => void onTaskCreated({ content: draft })}>Create task</button>
         </>
       ) : null;
     },
@@ -373,6 +382,22 @@ describe('MainLayout right sidebar owner threading', () => {
     newTask();
 
     expect(screen.getByLabelText('Task draft')).toHaveValue('ship it');
+  });
+
+  it('opens the conversation of a new task and marks it to start', async () => {
+    mockCreateTask.mockResolvedValue({ id: 'task-7', conversation_ids: ['task-7-0'] });
+    renderLayout('/tasks', '');
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'New task' })[0]);
+    fireEvent.change(await screen.findByLabelText('Task draft'), { target: { value: 'ship it' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create task' }));
+
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/chat/task-7-0'));
+    expect(mockCreateTask).toHaveBeenCalledWith({ content: 'ship it' });
+    expect(conversations$.get('task-7-0')?.needsInitialStep.get()).toBe(true);
+    // Stop is there before the events connect
+    expect(conversations$.get('task-7-0')?.isGenerating.get()).toBe(true);
+    expect(mockRefetchConversations).toHaveBeenCalledTimes(1);
   });
 
   it('retains the ordinary new-chat composer without an agent history filter', () => {

@@ -961,6 +961,24 @@ class TestTasksCreateWorkspace:
         monkeypatch.setattr("gptme.logmanager.manager.get_logs_dir", lambda: logs)
         return logs
 
+    def test_shows_up_in_the_list_of_conversations(
+        self, app, client, logs_dir: Path, monkeypatch
+    ):
+        from gptme.server.api_v2 import v2_api
+
+        app.register_blueprint(v2_api)
+        monkeypatch.setattr(
+            "gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir
+        )
+        # The server keeps this empty list for a while
+        assert client.get("/api/v2/conversations").json == []
+
+        resp = client.post("/api/v2/tasks", json={"content": "Add a page"})
+
+        assert resp.status_code == 201, resp.json
+        listed = client.get("/api/v2/conversations").json
+        assert [c["id"] for c in listed] == resp.json["conversation_ids"]
+
     def test_works_in_the_chosen_folder(self, client, tmp_path: Path):
         project = tmp_path / "my project"
         project.mkdir()

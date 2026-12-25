@@ -335,6 +335,9 @@ export function useConversation(conversationId: string, serverId?: string) {
             // Set chatConfig: null (not undefined) so the model selector shows the
             // fallback model rather than an inert loading skeleton indefinitely.
             updateConversation(conversationId, { chatConfig: null, loadError: message });
+            // A new task was marked as generating, but its first step can't start now.
+            // Retry still starts it.
+            if (conversation$?.needsInitialStep.peek()) setGenerating(conversationId, false);
             toast({
               variant: 'destructive',
               title: 'Failed to load conversation',
