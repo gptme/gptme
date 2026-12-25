@@ -355,6 +355,40 @@ def test_a_repository_without_any_latest_release_takes_this_one() -> None:
     assert gh.latest == TAG
 
 
+def test_a_failed_manifest_download_is_not_read_as_no_manifest() -> None:
+    """A 502 on latest.json must not make a good release look unusable."""
+    gh = FakeGh(without("aarch64"), age_hours=3.5)
+    gh.flaky[("release", "download")] = 99
+    # Every poll fails to read the manifest: the run ends as unreadable (issue,
+    # nothing promoted by a wrong "latest.json names no desktop system" verdict).
+    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=lambda s: None) == 1
+    assert not gh.ran("release", "edit")
+    assert "could not read" in gh.issues[0]
+    assert "names no desktop system" not in gh.issues[0]
+
+
+def test_a_failed_poll_counts_the_time_it_really_took(monkeypatch) -> None:
+    """Each failed poll took sleep + a 120 s timeout, not just the sleep."""
+    gh = FakeGh(without("aarch64"), age_hours=0.0)
+    gh.flaky[("release", "view", TAG)] = 0
+    clock = {"t": 0.0}
+    monkeypatch.setattr(rf.time, "monotonic", lambda: clock["t"])
+    polls = {"n": 0}
+
+    def sleep(seconds: float) -> None:
+        polls["n"] += 1
+        clock["t"] += seconds
+        gh.flaky[("release", "view", TAG)] = 99
+        if polls["n"] > 1:
+            clock["t"] += 120  # the failed call before it raised
+
+    # The first sleep is followed by a failed read with no timeout, later ones
+    # take 120 s more: the deadline is reached in fewer polls than 3 h / 300 s.
+    monkeypatch.setattr(rf.time, "monotonic", lambda: clock["t"])
+    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=sleep) == 1
+    assert polls["n"] < 36
+
+
 def test_a_gh_timeout_is_a_runtime_error_not_a_crash(monkeypatch) -> None:
     import subprocess
 

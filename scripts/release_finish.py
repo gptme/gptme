@@ -106,9 +106,14 @@ def read_release(tag: str, gh: Callable[..., str]) -> dict:
 
 
 def read_manifest(tag: str, gh: Callable[..., str]) -> dict | None:
+    """latest.json as the release carries it; None if it is not valid JSON.
+
+    A failed download (HTTP error, rate limit, timeout) raises instead: reading
+    it as "no latest.json" would report a good release as unusable.
+    """
     try:
         return json.loads(gh("release", "download", tag, "-p", MANIFEST, "-O", "-"))
-    except (RuntimeError, ValueError):
+    except ValueError:
         return None
 
 
@@ -374,6 +379,7 @@ def _finish(
         return 0  # a prerelease is never latest: nothing to wait for
 
     while snap.age < max_wait_hours:
+        asked = time.monotonic()
         sleep(poll_seconds)
         try:
             snap = snapshot(tag, gh)
@@ -381,7 +387,10 @@ def _finish(
             # One API blip must not end a three-hour wait: keep the last
             # reading, count the time, ask again.
             print(f"::warning::reading {tag} failed, will ask again: {exc}")
-            snap = snap._replace(age=snap.age + poll_seconds / 3600)
+            # Count the real time the sleep and the failed call took (a
+            # timeout alone is 120 s), or the deadline slips past the job limit.
+            spent = max(time.monotonic() - asked, poll_seconds)
+            snap = snap._replace(age=snap.age + spent / 3600)
             continue
         if not snap.miss:
             print(
