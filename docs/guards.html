@@ -668,7 +668,7 @@ using redirections, substitutions or wrappers. Use single quotes or
 <section id="inside-gptme">
 <h2>Inside gptme<a class="headerlink" href="#inside-gptme" title="Link to this heading">#</a></h2>
 <p>These rules are part of the <a class="reference internal" href="hooks.html#guardrails-hook"><span class="std std-ref">guardrail hook</span></a>, so
-<code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS</span></code> selects <code class="docutils literal notranslate"><span class="pre">shadow</span></code> (default, log only), <code class="docutils literal notranslate"><span class="pre">enforce</span></code> or
+<code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS</span></code> selects <code class="docutils literal notranslate"><span class="pre">shadow</span></code> (default, warn only), <code class="docutils literal notranslate"><span class="pre">enforce</span></code> or
 <code class="docutils literal notranslate"><span class="pre">off</span></code>. gptme also applies its destructive-command, secret-path and
 credential-output rules. Those are <strong>not yet</strong> part of <code class="docutils literal notranslate"><span class="pre">gptme.guards</span></code>, so
 other harnesses do not get them.</p>

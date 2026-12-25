@@ -1036,7 +1036,7 @@ block budget counts them through the <code class="docutils literal notranslate">
 <p>The built-in <code class="docutils literal notranslate"><span class="pre">guardrails</span></code> hooks (priority 200) also recognize obvious
 credential-output shell commands. Like its existing destructive-command and
 shell secret-path rules, it follows <code class="docutils literal notranslate"><span class="pre">GPTME_GUARDRAILS</span></code>: <code class="docutils literal notranslate"><span class="pre">shadow</span></code> (default)
-logs and allows, <code class="docutils literal notranslate"><span class="pre">enforce</span></code> skips execution, and <code class="docutils literal notranslate"><span class="pre">off</span></code> disables the hook.
+warns and allows, <code class="docutils literal notranslate"><span class="pre">enforce</span></code> skips execution, and <code class="docutils literal notranslate"><span class="pre">off</span></code> disables the hook.
 Merely installing this detector does <strong>not</strong> enable enforcement. The hook must also
 be registered and allowed by the runtime’s hook configuration.</p>
 <p>Covered literal syntax includes shell xtrace (<code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">-eux</span></code>, <code class="docutils literal notranslate"><span class="pre">sh</span> <span class="pre">-x</span></code>,
@@ -1048,7 +1048,7 @@ PASSWD or CREDENTIAL(S) underscore-delimited component. Simple <code class="docu
 <code class="docutils literal notranslate"><span class="pre">command</span></code>, <code class="docutils literal notranslate"><span class="pre">exec</span></code> and option-free <code class="docutils literal notranslate"><span class="pre">sudo</span></code> wrappers, shell <code class="docutils literal notranslate"><span class="pre">-c</span></code> strings,
 command substitutions and shell-fed heredocs are inspected. Shell options
 are inspected only before the script/command argument, not script arguments.
-Refusal reasons and shadow logs contain a fixed description, never matched
+Refusal reasons and shadow-mode warnings contain a fixed description, never matched
 source text or variable values.</p>
 <p>GNU Parallel invocations require an explicit <code class="docutils literal notranslate"><span class="pre">--plain</span></code> option, for example
 <code class="docutils literal notranslate"><span class="pre">parallel</span> <span class="pre">--plain</span> <span class="pre">-j4</span> <span class="pre">gzip</span> <span class="pre">:::</span> <span class="pre">a</span> <span class="pre">b</span></code>. Without it, environment options and
@@ -1128,7 +1128,7 @@ symlinks during recursive discovery, track shell <code class="docutils literal n
 or resolve innocuously named symlinks to their targets. Exhausted budgets and
 unreadable files can leave misses. The existing literal-path rule is unchanged,
 including its conservative treatment of explicitly named protected paths.
-Refusals and shadow logs report paths only, never candidate file contents.</p>
+Refusals and shadow-mode warnings report paths only, never candidate file contents.</p>
 <p>This is a bounded accidental-disclosure policy, <strong>not a shell sandbox</strong>.
 It does not resolve dynamic command names, arbitrary interpreters, sourced
 files, script contents, <code class="docutils literal notranslate"><span class="pre">eval</span></code>, all wrapper options or obfuscated expansions.
@@ -1137,7 +1137,7 @@ Pipelines following a dump are still blocked, even with an anchored non-secret
 name filter: a multiline value from another variable can contain a continuation
 line matching that filter. A downstream filter also does not prevent tracing or
 intermediate output from exposing a credential.
-Do not infer new-pattern false-positive rates from older shadow logs; evaluate
+Do not infer new-pattern false-positive rates from older shadow-mode logs; evaluate
 fresh exposure before enabling the entire hook in unattended sessions.</p>
 </section>
 </section>

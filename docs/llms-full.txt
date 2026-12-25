@@ -9098,9 +9098,10 @@ your model provider, and tools like the shell and browser can send it anywhere e
 
 - Keep production credentials out of reach of unattended sessions. Prefer scoped,
   fine-grained tokens and a dedicated account for agent work.
-- ``GPTME_GUARDRAILS=enforce`` blocks clearly destructive commands (``rm -rf /``,
-  ``curl … | bash``) and reads of common secret paths such as ``~/.ssh`` and
-  ``.env``. By default it only logs what it would block.
+- ``GPTME_GUARDRAILS=enforce`` blocks reads of common secret paths such as
+  ``~/.ssh`` and ``.env``, and commands that print credentials (``env``,
+  ``set -x``). By default gptme only warns about them. The shell tool refuses
+  clearly destructive commands (``rm -rf /``, ``curl … | bash``) in every mode.
 - With a router such as OpenRouter, "your model provider" can be any of several
   third-party hosts, with different data policies, jurisdictions, and
   trustworthiness. Pin hosts you trust for sensitive work; see
@@ -15933,7 +15934,7 @@ The same hooks also run the :doc:`command guards <guards>` (tmux server, gh quot
 The built-in ``guardrails`` hooks (priority 200) also recognize obvious
 credential-output shell commands. Like its existing destructive-command and
 shell secret-path rules, it follows ``GPTME_GUARDRAILS``: ``shadow`` (default)
-logs and allows, ``enforce`` skips execution, and ``off`` disables the hook.
+warns and allows, ``enforce`` skips execution, and ``off`` disables the hook.
 Merely installing this detector does **not** enable enforcement. The hook must also
 be registered and allowed by the runtime's hook configuration.
 
@@ -15946,7 +15947,7 @@ PASSWD or CREDENTIAL(S) underscore-delimited component. Simple ``env``,
 ``command``, ``exec`` and option-free ``sudo`` wrappers, shell ``-c`` strings,
 command substitutions and shell-fed heredocs are inspected. Shell options
 are inspected only before the script/command argument, not script arguments.
-Refusal reasons and shadow logs contain a fixed description, never matched
+Refusal reasons and shadow-mode warnings contain a fixed description, never matched
 source text or variable values.
 
 GNU Parallel invocations require an explicit ``--plain`` option, for example
@@ -16032,7 +16033,7 @@ symlinks during recursive discovery, track shell ``cd`` commands, execute script
 or resolve innocuously named symlinks to their targets. Exhausted budgets and
 unreadable files can leave misses. The existing literal-path rule is unchanged,
 including its conservative treatment of explicitly named protected paths.
-Refusals and shadow logs report paths only, never candidate file contents.
+Refusals and shadow-mode warnings report paths only, never candidate file contents.
 
 This is a bounded accidental-disclosure policy, **not a shell sandbox**.
 It does not resolve dynamic command names, arbitrary interpreters, sourced
@@ -16042,7 +16043,7 @@ Pipelines following a dump are still blocked, even with an anchored non-secret
 name filter: a multiline value from another variable can contain a continuation
 line matching that filter. A downstream filter also does not prevent tracing or
 intermediate output from exposing a credential.
-Do not infer new-pattern false-positive rates from older shadow logs; evaluate
+Do not infer new-pattern false-positive rates from older shadow-mode logs; evaluate
 fresh exposure before enabling the entire hook in unattended sessions.
 
 Managing Hooks
@@ -16386,7 +16387,7 @@ Inside gptme
 ------------
 
 These rules are part of the :ref:`guardrail hook <guardrails-hook>`, so
-``GPTME_GUARDRAILS`` selects ``shadow`` (default, log only), ``enforce`` or
+``GPTME_GUARDRAILS`` selects ``shadow`` (default, warn only), ``enforce`` or
 ``off``. gptme also applies its destructive-command, secret-path and
 credential-output rules. Those are **not yet** part of ``gptme.guards``, so
 other harnesses do not get them.
@@ -22964,7 +22965,7 @@ Code size
 ---------
 
 
-Profile: **monorepo** · 371,288 source lines · 566,147 test lines · generated 2026-12-25T15:40:14+00:00
+Profile: **monorepo** · 371,303 source lines · 566,168 test lines · generated 2026-12-25T16:01:10+00:00
 
 Counts exclude prose and configuration files.
 
@@ -23017,7 +23018,7 @@ Counts exclude prose and configuration files.
 
 | Group | Source | Tests | Test ratio | Last commit |
 |---|---:|---:|---:|---|
-| Core | 138,527 | 11,724 | 8% | 2026-12-25 |
+| Core | 138,542 | 11,724 | 8% | 2026-12-25 |
 | Tools | 66,962 | 0 | 0% | 2026-12-25 |
 | Web UI | 64,171 | 69,578 | 52% | 2026-12-25 |
 | Eval | 33,467 | 153 | 0% | 2026-12-23 |
@@ -23028,7 +23029,7 @@ Counts exclude prose and configuration files.
 | site | 3,437 | 353 | 9% | 2026-12-22 |
 | docs | 726 | 0 | 0% | 2026-12-25 |
 | .github | 88 | 0 | 0% | 2026-12-25 |
-| Tests | 0 | 484,072 | 100% | 2026-12-25 |
+| Tests | 0 | 484,093 | 100% | 2026-12-25 |
 
 # Trend (weekly git samples)
 
@@ -23041,7 +23042,7 @@ Counts exclude prose and configuration files.
 | 2026-W49 | dbfda63429 | 321,022 | 459,560 | `gptme/tui/app.py` (5,905) |
 | 2026-W50 | 4b1e64d9a7 | 338,676 | 499,392 | `gptme/tui/app.py` (5,925) |
 | 2026-W51 | dd394c6f9e | 358,657 | 534,699 | `gptme/server/api_v2.py` (6,142) |
-| 2026-W52 | a90fbf1b1a | 371,288 | 566,147 | `gptme/server/api_v2.py` (6,559) |
+| 2026-W52 | 091f69c476 | 371,303 | 566,168 | `gptme/server/api_v2.py` (6,559) |
 
 
    :parser: myst_parser.parsers.docutils_
