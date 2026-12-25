@@ -489,6 +489,37 @@ def test_rerun_assesses_against_the_requested_branch_directory(
         assert session.generating_branch == "feature"
 
 
+@pytest.mark.parametrize("branch", ["feature", "missing"])
+def test_rerun_checks_the_requested_branch_up_front(client, branch):
+    """The early existence check loads the branch the rerun will use.
+
+    A rerun of an existing ``feature`` branch must not fail because ``main``
+    has no log, and a missing branch is reported as a missing branch.
+    """
+    from gptme.logmanager import LogManager
+
+    conversation_id = f"risk-rerun-early-{uuid.uuid4().hex}"
+    url = f"/api/v2/conversations/{conversation_id}"
+    created = client.put(url, json={"prompt": "You are a helpful assistant."})
+    session_id = created.get_json()["session_id"]
+    LogManager.load(conversation_id, branch="feature", create=True, lock=False)
+    (get_logs_dir() / conversation_id / "conversation.jsonl").unlink()
+
+    response = client.post(
+        f"{url}/rerun", json={"session_id": session_id, "branch": branch}
+    )
+
+    error = (response.get_json() or {}).get("error", "")
+    assert "Conversation not found" not in error
+    if branch == "feature":
+        # Past the early check, the empty branch has nothing to rerun.
+        assert response.status_code == 400
+        assert error == "No assistant message found"
+    else:
+        assert response.status_code == 404
+        assert error == "Branch not found: missing"
+
+
 @pytest.mark.parametrize("initially_auto", [False, True])
 def test_queued_risk_approval_change_is_published(
     client, monkeypatch, tmp_path, initially_auto

@@ -1385,7 +1385,7 @@ def api_conversation_rerun(conversation_id: str):
     if not session:
         return flask.jsonify({"error": f"Session not found: {session_id}"}), 404
     # Validate conversation exists before checking ownership (same as step).
-    loaded = _load_conversation(conversation_id)
+    loaded = _load_conversation(conversation_id, branch)
     if not isinstance(loaded, LogManager):
         return loaded
     if session.conversation_id != conversation_id:
