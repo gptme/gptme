@@ -80,7 +80,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING
 
 from ..hooks._policy_block import policy_block_message
 from ..message import Message
@@ -189,8 +189,6 @@ if TYPE_CHECKING:
 
 _is_windows = os.name == "nt"
 _is_linux = sys.platform.startswith("linux")
-# `&` that backgrounds a job, not `&&`, `2>&1`, `&>file` or `|&`.
-_LONE_AMPERSAND_RE = re.compile(r"(?<![&|<>])&(?![&>])")
 
 
 def _restart_on_timeout(command: str) -> bool:
@@ -532,34 +530,60 @@ def _strip_shell_return_marker(raw: bytes, delimiter: str) -> bytes:
     return raw
 
 
-def _split_stderr_marker(text: str, marker: str) -> tuple[str, str, bool]:
-    """Split a decoded stderr chunk on the per-command sync marker.
+def _running_pids() -> set[str]:
+    return set(os.listdir("/proc")) if _is_linux else set()
 
-    Returns ``(emitted, pending, matched)``:
-    - If ``marker`` appears in ``text``, returns ``text`` without the marker,
-      with ``pending=""`` and ``matched=True``.
-    - Otherwise, if a non-empty suffix of ``text`` is a prefix of ``marker``
-      (split across ``os.read`` chunk boundaries), holds that suffix in
-      ``pending`` and returns the prefix in ``emitted`` with ``matched=False``.
-    - Otherwise, returns ``(text, "", False)``.
+
+def _pipe_has_other_holder(fd: int, shell_pid: int, cleared: set[str]) -> bool:
+    """Whether a process besides gptme and the shell has the pipe at ``fd`` open.
+
+    Only such a process (a background job, a daemon, a ``2> >(filter)``) can still
+    write to it once the shell has reported completion. True when in doubt, and
+    always on platforms without a Linux ``/proc``.
+
+    ``cleared`` holds the processes known not to have it. A pipe is inherited at
+    birth, so they stay cleared until they exit, and each call looks only at
+    processes that are new since the last one.
     """
-    pos = text.find(marker)
-    if pos != -1:
-        # Bytes after the marker in the same read are still the command's stderr.
-        return text[:pos] + text[pos + len(marker) :], "", True
-    max_k = min(len(text), len(marker) - 1)
-    if max_k > 0:
-        first_char = marker[0]
-        search_from = len(text) - max_k
-        while True:
-            idx = text.find(first_char, search_from)
-            if idx == -1:
-                break
-            suffix = text[idx:]
-            if marker.startswith(suffix):
-                return text[:idx], suffix, False
-            search_from = idx + 1
-    return text, "", False
+    if not _is_linux:
+        return True
+    try:
+        cleared &= _running_pids()
+        pipe = os.readlink(f"/proc/self/fd/{fd}")
+        session = os.getsid(shell_pid)
+        # A process that exits during the scan may have handed the pipe to a
+        # child the listing missed, so look again for new ones.
+        for _ in range(3):
+            exited = False
+            for pid in _running_pids() - cleared:
+                if not pid.isdigit() or int(pid) == shell_pid:
+                    continue
+                try:
+                    fds = os.listdir(f"/proc/{pid}/fd")
+                except PermissionError:
+                    # Another user's process: ours only if started from the shell.
+                    try:
+                        if os.getsid(int(pid)) == session:
+                            return True
+                        cleared.add(pid)
+                    except ProcessLookupError:
+                        exited = True
+                    continue
+                except (FileNotFoundError, ProcessLookupError):
+                    exited = True
+                    continue
+                for other in fds:
+                    try:
+                        if os.readlink(f"/proc/{pid}/fd/{other}") == pipe:
+                            return True
+                    except OSError:
+                        exited = True
+                cleared.add(pid)
+            if not exited:
+                return False
+    except OSError:
+        pass
+    return True
 
 
 def _wait_readable(fds: list[int], timeout: float | None) -> list[int]:
@@ -653,6 +677,7 @@ class ShellSession:
     process: subprocess.Popen
     stdout_fd: int
     stderr_fd: int
+    _cleared_pids: set[str]  # processes that cannot write to our stderr pipe
     delimiter: str
     start_marker: str  # Fix for Issue #408: Add start marker to prevent output mixing
     _cwd: str | None  # Workspace directory for this session (thread-safe)
@@ -755,6 +780,8 @@ class ShellSession:
         with self._lifecycle_lock:
             if self._closed:
                 raise RuntimeError("Shell session is closed")
+            # Whatever runs before the shell does cannot have inherited its pipes.
+            self._cleared_pids = _running_pids()
             self.process = subprocess.Popen(
                 shell_cmd,
                 stdin=subprocess.PIPE,
@@ -1387,8 +1414,6 @@ class ShellSession:
         else:
             assert select is not None
             while True:
-                # Non-blocking poll: drain any stderr already sitting in the
-                # kernel pipe without sleeping 50ms on every command.
                 pre_drain_rlist = _wait_readable([self.stderr_fd], 0)
                 if not pre_drain_rlist:
                     break
@@ -1408,20 +1433,6 @@ class ShellSession:
         cmd_id = f"{time.time_ns()}"
         start_marker_pattern = f"{self.start_marker}_{cmd_id}"
         delimiter_pattern = f"{self.delimiter}_{cmd_id}"
-        # `cmd 2> >(filter >&2)` writes stderr after `cmd` returns, and bash does
-        # not say so (it forks the filter from the child). A job backgrounded in
-        # a subshell or `bash -c` doesn't change `$!`. Keep the timed drain for
-        # both. The marker check needs /proc (Linux); the Windows reader joins
-        # its threads, so a marker would gain nothing there.
-        stderr_marker = (
-            f"StderrEnd:END_OF_STDERR_{cmd_id}\n"
-            if _is_linux
-            and not _is_windows
-            and ">(" not in command
-            and not _LONE_AMPERSAND_RE.search(command)
-            else None
-        )
-        self._stderr_marker = stderr_marker
 
         # Reset errexit after each block so that `set -e` set by the user does
         # not persist to later blocks. 41% of shell timeouts involve errexit
@@ -1443,24 +1454,6 @@ class ShellSession:
             restore_trap = (
                 'eval "${__gptme_old_debug:-trap - DEBUG}"; unset __gptme_old_debug; '
             )
-        # Emit a marker on stderr right before the stdout delimiter. Pipes are
-        # FIFO, so the reader knows all foreground stderr has arrived and skips
-        # the 200ms timed drain. No marker, hence the timed drain, when fd 2 is
-        # no longer gptme's stderr pipe (`exec 2>file`, `exec 2>&1`, an earlier
-        # `exec 2> >(filter)`), or when the command started a background job
-        # (`$!` changed): a server that fails at startup prints its error just
-        # after the command returns. Both ends of a pipe share one inode, so
-        # `-ef` against our read end matches only our own pipe.
-        stderr_sync = ""
-        if stderr_marker:
-            own_stderr = f"/proc/{os.getpid()}/fd/{self.stderr_fd}"
-            full_command += "__gptme_bg=${!-}\n"
-            stderr_sync = (
-                'if builtin test "$__gptme_bg" = "${!-}" '
-                f"&& builtin test /dev/fd/2 -ef {own_stderr}; then builtin printf "
-                # Split the marker so a `set -x` trace of this line can't match it.
-                f"'StderrEnd:%s\\n' END_OF_STDERR_{cmd_id} >&2 || true; fi; "
-            )
         full_command += snapshot_trap
         full_command += f"{command}\n"
         full_command += (
@@ -1468,9 +1461,7 @@ class ShellSession:
             f"{restore_trap}"
             f"{snapshot}"
             "__gptme_pwd=$(pwd -P | od -An -v -tx1 | "
-            "tr -d ' \n'); __gptme_pwd=${__gptme_pwd%0a}; "
-            f"{stderr_sync}"
-            "builtin printf "
+            "tr -d ' \n'); __gptme_pwd=${__gptme_pwd%0a}; builtin printf "
             f'"ReturnCode:%s PWDHEX:%s {delimiter_pattern}\\n" '
             '"$__gptme_rc" "$__gptme_pwd"\n'
         )
@@ -1535,10 +1526,7 @@ class ShellSession:
             stdout_fd: stdout_decoder,
             stderr_fd: stderr_decoder,
         }
-        reader: Any = (
-            self._read_output_windows if _is_windows else self._read_output_unix
-        )
-        sync_args = {"stderr_marker": stderr_marker} if stderr_marker else {}
+        reader = self._read_output_windows if _is_windows else self._read_output_unix
         result = reader(
             command,
             output,
@@ -1552,7 +1540,6 @@ class ShellSession:
             timeout,
             max_output_bytes,
             protected_pids=protected_pids,
-            **sync_args,
         )
         # The Windows reader has joined its producer threads before returning.
         # Flush a genuinely incomplete final sequence using the same replacement
@@ -2057,7 +2044,6 @@ class ShellSession:
         max_output_bytes: int = _DEFAULT_MAX_OUTPUT_BYTES,
         *,
         protected_pids: dict[int, int | None] | None = None,
-        stderr_marker: str | None = None,
     ) -> tuple[int | None, str, str]:
         """Read command output on Unix using select()."""
         assert select is not None
@@ -2065,41 +2051,6 @@ class ShellSession:
         timed_out = False  # waiting for Bash to emit the delimiter after cleanup
         retried_cleanup = False
         grace_deadline = 0.0
-        seen_stderr_delimiter = False
-        stderr_pending = ""
-
-        def _flush_stderr_pending() -> None:
-            nonlocal stderr_pending, captured_bytes
-            if stderr_pending:
-                self._capture_output(
-                    stderr, stderr_pending, stream=sys.stderr, output=output
-                )
-                captured_bytes += len(stderr_pending)
-                stderr_pending = ""
-
-        def _consume_stderr_raw(raw_chunk: bytes) -> None:
-            nonlocal seen_stderr_delimiter, stderr_pending, captured_bytes
-            decoded = self._decode_output(self.stderr_fd, raw_chunk)
-            if stderr_marker is None or seen_stderr_delimiter:
-                captured_bytes += len(raw_chunk)
-                self._capture_output(stderr, decoded, stream=sys.stderr, output=output)
-                return
-            prev_held = len(stderr_pending)
-            emitted, stderr_pending, matched = _split_stderr_marker(
-                stderr_pending + decoded, stderr_marker
-            )
-            if emitted:
-                self._capture_output(stderr, emitted, stream=sys.stderr, output=output)
-            if matched:
-                seen_stderr_delimiter = True
-                # Marker is pure ASCII (1 byte per char); exclude it from
-                # captured_bytes so it never trips max_output_bytes.
-                captured_bytes += max(
-                    0, prev_held + len(raw_chunk) - len(stderr_marker)
-                )
-            else:
-                captured_bytes += prev_held + len(raw_chunk) - len(stderr_pending)
-
         try:
             while True:
                 # Calculate remaining timeout
@@ -2115,7 +2066,6 @@ class ShellSession:
                             # Stop Bash *before* terminating the child it is
                             # waiting on. Otherwise the next statement can run
                             # while descendant cleanup is still in progress.
-                            _flush_stderr_pending()
                             self._abort_timed_out_list(protected_pids)
                             return (
                                 -124,
@@ -2152,7 +2102,6 @@ class ShellSession:
                             self.process.wait(timeout=1.0)
                         except Exception as e:
                             logger.warning(f"Error terminating timed-out process: {e}")
-                        _flush_stderr_pending()
                         self._restart_after_death(
                             self.process.poll(), "after the command timed out"
                         )
@@ -2182,7 +2131,6 @@ class ShellSession:
                     # 2**16 = 65536
                     raw = os.read(fd, 2**16)
                     if not raw:
-                        _flush_stderr_pending()
                         # EOF on either output pipe means this persistent shell
                         # can no longer execute the protocol safely. Drain the
                         # other pipe within the same byte cap, then restart.
@@ -2280,15 +2228,6 @@ class ShellSession:
                             max_output_bytes,
                             captured_bytes,
                         )
-                    if fd == self.stderr_fd:
-                        _consume_stderr_raw(raw)
-                        if captured_bytes > max_output_bytes:
-                            _flush_stderr_pending()
-                            return self._kill_for_byte_cap(
-                                stdout, stderr, output, max_output_bytes
-                            )
-                        continue
-
                     data = self._decode_output(fd, raw)
                     lines = data.splitlines(keepends=True)
                     re_returncode = re.compile(r"ReturnCode:(\d+)")
@@ -2298,16 +2237,19 @@ class ShellSession:
                     # must not be killed merely because its delimiter shares the
                     # final read chunk (bob-ai-review P2).
                     captured_raw = raw
-                    marker_bytes = start_marker_pattern.encode()
-                    marker_pos = captured_raw.find(marker_bytes)
-                    if not seen_start_marker and marker_pos >= 0:
-                        marker_end = captured_raw.find(b"\n", marker_pos)
-                        captured_raw = (
-                            captured_raw[marker_end + 1 :] if marker_end >= 0 else b""
+                    if fd == self.stdout_fd:
+                        marker_bytes = start_marker_pattern.encode()
+                        marker_pos = captured_raw.find(marker_bytes)
+                        if not seen_start_marker and marker_pos >= 0:
+                            marker_end = captured_raw.find(b"\n", marker_pos)
+                            captured_raw = (
+                                captured_raw[marker_end + 1 :]
+                                if marker_end >= 0
+                                else b""
+                            )
+                        captured_raw = _strip_shell_return_marker(
+                            captured_raw, self.delimiter
                         )
-                    captured_raw = _strip_shell_return_marker(
-                        captured_raw, self.delimiter
-                    )
                     captured_bytes += len(captured_raw)
 
                     for line in lines:
@@ -2382,25 +2324,29 @@ class ShellSession:
                             # (delimiter line present), do not return the real
                             # code — enforce the cap (Greptile P1 race).
                             if captured_bytes > max_output_bytes:
-                                _flush_stderr_pending()
                                 return self._kill_for_byte_cap(
                                     stdout, stderr, output, max_output_bytes
                                 )
 
                             # Issue #408: Drain any remaining stderr before
-                            # returning. Stops immediately once the per-command
-                            # stderr sync marker arrives; falls back to the
-                            # bounded 200ms poll if fd 2 was redirected away.
-                            # Bound the drain by the byte cap as well — a
-                            # command that floods stderr after signalling
-                            # completion must not bypass the cap.
+                            # returning. Bash itself is done writing, so only
+                            # give stderr time to arrive if another process can
+                            # still write to it. Bound the drain by
+                            # the byte cap as well — a command that floods
+                            # stderr after signalling completion must not
+                            # bypass the cap (bob-ai-review P1).
+                            late = _pipe_has_other_holder(
+                                self.stderr_fd, self.process.pid, self._cleared_pids
+                            )
+                            drain_wait, drain_tries = (0.1, 2) if late else (0, 1)
                             drain_empty_count = 0
                             while (
-                                not seen_stderr_delimiter
-                                and drain_empty_count < 2
+                                drain_empty_count < drain_tries
                                 and captured_bytes <= max_output_bytes
                             ):
-                                drain_rlist = _wait_readable([self.stderr_fd], 0.1)
+                                drain_rlist = _wait_readable(
+                                    [self.stderr_fd], drain_wait
+                                )
                                 if not drain_rlist:
                                     drain_empty_count += 1
                                     continue
@@ -2409,8 +2355,13 @@ class ShellSession:
                                     drain_empty_count += 1
                                     continue
                                 drain_empty_count = 0
-                                _consume_stderr_raw(drain_raw)
-                            _flush_stderr_pending()
+                                captured_bytes += len(drain_raw)
+                                drain_data = self._decode_output(
+                                    self.stderr_fd, drain_raw
+                                )
+                                self._capture_output(
+                                    stderr, drain_data, stream=sys.stderr, output=output
+                                )
                             if captured_bytes > max_output_bytes:
                                 return self._kill_for_byte_cap(
                                     stdout, stderr, output, max_output_bytes
@@ -2420,12 +2371,16 @@ class ShellSession:
                                 trim_blank_lines("".join(stdout)),
                                 trim_blank_lines("".join(stderr)),
                             )
-                        self._capture_output(
-                            stdout, line, stream=sys.stdout, output=output
-                        )
+                        if fd == self.stdout_fd:
+                            self._capture_output(
+                                stdout, line, stream=sys.stdout, output=output
+                            )
+                        elif fd == self.stderr_fd:
+                            self._capture_output(
+                                stderr, line, stream=sys.stderr, output=output
+                            )
 
                         if captured_bytes > max_output_bytes:
-                            _flush_stderr_pending()
                             return self._kill_for_byte_cap(
                                 stdout, stderr, output, max_output_bytes
                             )
@@ -2434,7 +2389,6 @@ class ShellSession:
                     # ``continue`` path above for every line. Enforce the byte
                     # cap here too instead of waiting for another read chunk.
                     if not seen_start_marker and captured_bytes > max_output_bytes:
-                        _flush_stderr_pending()
                         return self._kill_for_byte_cap(
                             stdout, stderr, output, max_output_bytes
                         )
@@ -2443,20 +2397,9 @@ class ShellSession:
             print()
             # Handle interrupt at the source - return partial output and re-raise
             logger.info("Process interrupted during output reading")
-            _flush_stderr_pending()
             partial_stdout = trim_blank_lines("".join(stdout))
             partial_stderr = trim_blank_lines("".join(stderr))
             raise KeyboardInterrupt((partial_stdout, partial_stderr)) from None
-
-    # The current command's stderr sync marker, for the drains that bypass the reader.
-    _stderr_marker: str | None = None
-
-    def _decode_drained(self, fd: int, raw: bytes) -> str:
-        """Decode drained pipe bytes, leaving out the stderr sync marker."""
-        data = self._decode_output(fd, raw)
-        if fd == self.stderr_fd and self._stderr_marker:
-            data = data.replace(self._stderr_marker, "")
-        return data
 
     def _drain_closed_shell_pipes(
         self,
@@ -2491,7 +2434,7 @@ class ShellSession:
                     continue
                 read_any = True
                 captured_bytes += len(raw)
-                data = self._decode_drained(fd, raw)
+                data = self._decode_output(fd, raw)
                 target = stdout if fd == self.stdout_fd else stderr
                 stream = sys.stdout if fd == self.stdout_fd else sys.stderr
                 self._capture_output(target, data, stream=stream, output=output)
@@ -2585,7 +2528,7 @@ class ShellSession:
                     continue
                 drain_empty_count = 0
                 drain_budget -= len(drain_raw)
-                drain_data = self._decode_drained(drain_fd, drain_raw)
+                drain_data = self._decode_output(drain_fd, drain_raw)
                 self._capture_output(
                     stdout if drain_fd == self.stdout_fd else stderr,
                     drain_data,

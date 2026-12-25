@@ -52,7 +52,7 @@ def test_multiline_output_matches_unsplit_bash(
 ) -> None:
     if reader == "windows":
         # Exercise the queue-based reader with real pipes on a Bash-capable host.
-        monkeypatch.setattr("gptme.tools.shell._is_windows", True)
+        monkeypatch.setattr(shell, "_read_output_unix", shell._read_output_windows)
     elif reader == "tty":
         monkeypatch.setattr(shell, "_command_needs_tty", lambda command: True)
     commands = [command + redirect for command in commands]

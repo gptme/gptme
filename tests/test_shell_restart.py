@@ -710,6 +710,7 @@ def test_unix_timeout_retries_cleanup_before_returning(
     shell = ShellSession.__new__(ShellSession)
     shell.process = Mock(pid=100)
     shell.stdout_fd, shell.stderr_fd = 101, 102
+    shell._cleared_pids = set()
     shell.delimiter = "END"
     restart = Mock()
     monkeypatch.setattr(shell, "_restart_after_death", restart)
