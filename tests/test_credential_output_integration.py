@@ -135,9 +135,13 @@ def test_non_enforcing_modes_retain_auto_confirm_behavior(
     assert received == [command]
     assert [message.content for message in messages] == [SYNTHETIC_MARKER]
     if mode == "shadow":
-        assert "Guardrail (shadow): would block" in caplog.text
+        assert "Guardrail warning: Credential output: " in caplog.text
+        assert "GPTME_GUARDRAILS=enforce" in caplog.text
+        # The command ran, so the warning must not claim that it was blocked.
+        assert "Not blocked: " in caplog.text
+        assert "output blocked" not in caplog.text
     else:
-        assert "Guardrail (shadow): would block" not in caplog.text
+        assert "Guardrail warning" not in caplog.text
 
 
 @pytest.mark.parametrize("shape", ["native", "markdown"])

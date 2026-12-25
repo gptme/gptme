@@ -248,7 +248,7 @@ def test_ipython_shadow_mode_does_not_block(
     code = "open('/home/user/.ssh/id_rsa').read()"
     with caplog.at_level("WARNING"):
         assert guardrail_hook(ToolUse("ipython", [], code), workspace=tmp_path) is None
-    assert "would block" in caplog.text
+    assert "Guardrail warning: Secret path access: " in caplog.text
 
 
 def test_ipython_native_call_checks_kwargs_code(tmp_path: Path) -> None:
