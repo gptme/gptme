@@ -1250,7 +1250,16 @@ def context_files(config: str | None):
             seen.add(resolved)
             rel = relative.as_posix() if relative is not None else str(fpath)
             print(f"## FILE: {rel}\n")
-            print(fpath.read_text(encoding="utf-8"))
+            raw = fpath.read_bytes()
+            try:
+                print(raw.decode("utf-8"))
+            except UnicodeDecodeError:
+                # A prompt file saved in the machine's codec before gptme wrote UTF-8
+                print(
+                    raw.decode(
+                        locale.getpreferredencoding(False) or "utf-8", errors="replace"
+                    )
+                )
             print("---\n")
 
 
