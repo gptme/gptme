@@ -95,7 +95,8 @@ type Action =
   | { type: 'TOOL_FAILED'; toolId: string; error: string }
   | { type: 'TOOL_RESOLVED'; toolId: string }
   | { type: 'TOOL_STALE'; toolId: string }
-  | { type: 'SET_SELECTION'; text: string | null };
+  | { type: 'SET_SELECTION'; text: string | null }
+  | { type: 'USE_UP_SELECTION'; text: string };
 
 interface State {
   msgs: Message[];
@@ -394,6 +395,9 @@ function reducer(state: State, action: Action): State {
       };
     case 'SET_SELECTION':
       return { ...state, selection: action.text };
+    case 'USE_UP_SELECTION':
+      // Only the selection that went out: a newer one stays.
+      return state.selection === action.text ? { ...state, selection: null } : state;
     default:
       return state;
   }
@@ -766,6 +770,10 @@ export default function ExtensionChat() {
   useEffect(() => {
     function handler(msg: Record<string, unknown>) {
       if (msg.type === 'SELECTION_UPDATE') {
+        if (typeof msg.used === 'string') {
+          dispatch({ type: 'USE_UP_SELECTION', text: msg.used });
+          return;
+        }
         dispatch({ type: 'SET_SELECTION', text: (msg.selection as string) || null });
       }
     }
@@ -863,6 +871,10 @@ export default function ExtensionChat() {
       // reached through the new one, so waiting would leave Run and Skip failing.
       if (url && (url.oldValue ?? DEFAULT_SERVER_URL) !== (url.newValue ?? DEFAULT_SERVER_URL)) {
         switched = true;
+        // A connect still running was started against the old address: it must not
+        // lift the lock below or reopen the port just dropped.
+        connectRunRef.current++;
+        clearTimeout(retryTimerRef.current);
         // Stop listening to the server being left, and close Send and the approval
         // buttons now: they would all reach the new address, which knows neither
         // this conversation nor this call.

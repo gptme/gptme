@@ -1032,6 +1032,21 @@ describe('first use', () => {
     expect(await ask('third')).toBe('third');
   });
 
+  it('clears the selection that went out, and keeps a newer one', async () => {
+    answers.GET_SELECTION = { lastSelection: 'eat fish' };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    const update = (chrome.runtime.onMessage.addListener as jest.Mock).mock.calls[0][0];
+    act(() => update({ type: 'SELECTION_UPDATE', selection: 'newer' }));
+    // Another panel's question used up the old text: the newer one is not touched.
+    act(() => update({ type: 'SELECTION_UPDATE', selection: '', used: 'eat fish' }));
+    expect(screen.getByRole('button', { name: 'Ask without the selection' })).toBeInTheDocument();
+    act(() => update({ type: 'SELECTION_UPDATE', selection: '', used: 'newer' }));
+    expect(
+      screen.queryByRole('button', { name: 'Ask without the selection' })
+    ).not.toBeInTheDocument();
+  });
+
   it('sends the open page once, when asked to, and hides it on reopening', async () => {
     const page = {
       title: 'Heron\nfacts',
@@ -1285,6 +1300,33 @@ describe('first use', () => {
     await screen.findByText('● Connected');
     await send('second');
     expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(2);
+  });
+
+  it('does not let a connect started for the old address reconnect the panel', async () => {
+    const held: ((resp: unknown) => void)[] = [];
+    Object.assign(chrome.runtime, {
+      sendMessage: (msg: Record<string, unknown>) => {
+        sent.push(msg);
+        if (msg.type === 'PING') return new Promise((resolve) => held.push(resolve));
+        return Promise.resolve(answers[String(msg.type)] ?? { ok: true, conversations: [] });
+      },
+    });
+    render(<ExtensionChat />);
+    await act(async () => jest.advanceTimersByTimeAsync(0));
+    // The first connect is still waiting for its PING when the address changes.
+    onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://other:5700' } });
+    // It is answered before the new connect has started (the 200 ms settle).
+    await act(async () => {
+      held[0]({ ok: true });
+      await jest.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.queryByText('● Connected')).not.toBeInTheDocument();
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    await act(async () => {
+      held[1]({ ok: true });
+      await jest.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.getByText('● Connected')).toBeInTheDocument();
   });
 
   it('does not offer Run or Skip on a turn left on an unreachable server', async () => {

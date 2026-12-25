@@ -535,7 +535,11 @@ it('says when the server has the question, and uses up the selection it carried'
     expect(posted.map((m) => m.type)).toEqual(['ACCEPTED']);
     expect(set).toHaveBeenCalledWith({ lastSelection: '' });
     // Other open panels stop offering it too.
-    expect(broadcasts).toContainEqual({ type: 'SELECTION_UPDATE', selection: '' });
+    expect(broadcasts).toContainEqual({
+      type: 'SELECTION_UPDATE',
+      selection: '',
+      used: 'eat fish',
+    });
 
     // A selection made since stays.
     set.mockClear();
