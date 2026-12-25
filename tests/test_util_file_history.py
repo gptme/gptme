@@ -240,3 +240,14 @@ def test_a_file_that_cannot_be_written_back_is_reported(manager, tmp_path):
     if os.name == "posix" and sys.platform != "darwin":
         assert done.failed == [f.resolve()]
         assert f.read_text() == "after\n"
+
+
+def test_a_fork_copies_no_file_history(manager, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "gptme.logmanager.manager.get_logs_dir", lambda: tmp_path / "logs"
+    )
+    f = tmp_path / "a.txt"
+    write(f, "x\n")
+    assert (manager.logdir / file_history.HISTORY_DIR).exists()
+    manager.fork("forked")
+    assert not (tmp_path / "logs" / "forked" / file_history.HISTORY_DIR).exists()
