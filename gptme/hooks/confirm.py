@@ -357,6 +357,11 @@ _session_requires_confirmation = False
 _context_requires_confirmation: ContextVar[bool | None] = ContextVar(
     "gptme_session_requires_confirmation", default=None
 )
+# True while running a tool of a session whose user waived confirmation for
+# everything by other means than _auto_override (server policy or client).
+_confirmation_waived: ContextVar[bool] = ContextVar(
+    "gptme_confirmation_waived", default=False
+)
 _subagent_thread = threading.local()
 
 
@@ -381,12 +386,34 @@ def _record_session_requires_confirmation(required: bool) -> None:
             _session_requires_confirmation = True
 
 
+def set_confirmation_waived(waived: bool) -> None:
+    """Record whether this context's user waived confirmation for every call.
+
+    Only an unlimited approval counts. An approval of this one call or of the
+    next N calls must not extend to everything a subagent then runs.
+    """
+    _confirmation_waived.set(waived)
+
+
+def inherit_confirmation_mode(required: bool) -> None:
+    """Record the spawning session's mode in a thread subagent's own context.
+
+    Nested subagents read it there. Leaves the process-wide fallback alone.
+    """
+    _context_requires_confirmation.set(required)
+
+
 def session_requires_confirmation() -> bool:
     """Whether the current session requires interactive confirmation.
 
-    Uses the mode recorded in the current execution context, falling back to
-    the process-wide value when this context never recorded one.
+    False once the user approved everything ("always" in the CLI and TUI, or
+    the server equivalents): the session no longer asks, so neither must its
+    subagents refuse. Otherwise uses the mode recorded in the current execution
+    context, falling back to the process-wide value when this context never
+    recorded one.
     """
+    if _auto_override.get() or _confirmation_waived.get():
+        return False
     value = _context_requires_confirmation.get()
     if value is not None:
         return value

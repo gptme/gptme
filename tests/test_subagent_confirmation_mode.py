@@ -25,7 +25,10 @@ from gptme.hooks.confirm import (
     get_confirmation,
     record_chat_confirmation_mode,
     register_subagent_fail_closed_confirm,
+    reset_auto_confirm,
     session_requires_confirmation,
+    set_auto_confirm,
+    set_confirmation_waived,
     set_session_requires_confirmation,
     subagent_thread,
 )
@@ -702,3 +705,70 @@ def test_subprocess_subagent_captures_mode_at_spawn(
     assert "cmd" in captured_subprocess, "subprocess was not launched"
     assert "--no-confirm" not in captured_subprocess["cmd"]
     assert captured_subprocess["env"][SUBAGENT_REQUIRE_CONFIRMATION_ENV] == "1"
+
+
+@pytest.fixture
+def _clean_approvals():
+    reset_auto_confirm()
+    set_confirmation_waived(False)
+    yield
+    reset_auto_confirm()
+    set_confirmation_waived(False)
+
+
+@pytest.mark.parametrize(
+    ("answer", "still_asks"),
+    [("y", True), ("a 3", True), ("a", False)],
+)
+def test_only_an_unlimited_cli_approval_reaches_subagents(
+    monkeypatch, tmp_path, captured_subprocess, _clean_approvals, answer, still_asks
+):
+    """Approving one call, or the next N, is not a free pass for a subagent."""
+    from gptme.hooks import cli_confirm
+
+    set_session_requires_confirmation(True)
+    monkeypatch.setattr(cli_confirm, "prompt_alert", lambda _prompt: answer)
+    assert cli_confirm.cli_confirm_hook(SHELL_CALL).action.name == "CONFIRM"
+    assert session_requires_confirmation() is still_asks
+    _launch(tmp_path, "subagent-approved")
+    assert ("--no-confirm" in captured_subprocess["cmd"]) is not still_asks
+
+
+def test_nested_thread_subagent_inherits_an_unlimited_approval(
+    monkeypatch, tmp_path, _clean_approvals
+):
+    """A grandchild reads the child's context, not the process-wide fallback."""
+    from gptme.tools.subagent import api as subagent_api
+
+    _setup_session(monkeypatch, tmp_path)
+    monkeypatch.delenv("GPTME_SUBAGENT_AGENT_ID", raising=False)
+    seen: list[bool] = []
+    real_trigger = gptme_chat.trigger_hook
+
+    def probe(hook_type, *args, **kwargs):
+        if hook_type == HookType.SESSION_START:
+            seen.append(session_requires_confirmation())
+            raise _Stop
+        return real_trigger(hook_type, *args, **kwargs)
+
+    monkeypatch.setattr(gptme_chat, "trigger_hook", probe)
+    set_session_requires_confirmation(True)
+    set_auto_confirm(None)
+    pending = _deferred_threads(monkeypatch)
+    subagent_api._spawn_subagent("approved-child", "task", use_subprocess=False)
+    _run_deferred(pending)
+    assert seen == [False]
+
+
+def test_tui_always_answer_reaches_subagents(_clean_approvals):
+    """The TUI keeps its own auto-confirm flag; the hook must publish it."""
+    pytest.importorskip("textual")
+    from types import SimpleNamespace
+
+    from gptme.tui.app import GptmeApp
+
+    set_session_requires_confirmation(True)
+    app = SimpleNamespace(auto_confirm=True)
+    result = GptmeApp._tui_confirm_hook(app, SHELL_CALL)  # type: ignore[arg-type]
+    assert result.action == ConfirmAction.CONFIRM
+    assert not session_requires_confirmation()

@@ -224,6 +224,8 @@ class ConversationSession(BaseSession):
     # duplicates must not schedule another worker or masquerade as missing tools.
     handled_tools: dict[str, None] = field(default_factory=dict)
     auto_confirm_count: int = 0
+    # The client sent ``auto_confirm: true`` (everything), not a count.
+    auto_confirm_all: bool = False
     clients: set[str] = field(default_factory=set)
     event_flag: threading.Event = field(default_factory=threading.Event)
     # Lock for atomic check-and-set of the generating flag in /step.

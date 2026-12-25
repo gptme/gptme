@@ -797,6 +797,7 @@ def _create_subagent_thread(
     # auto-confirmed (#6729). prepare_execution_environment() above registered
     # this thread's default hooks (guardrails, shell allowlist).
     from ...hooks.confirm import (  # fmt: skip
+        inherit_confirmation_mode,
         register_subagent_fail_closed_confirm,
         session_requires_confirmation,
     )
@@ -805,6 +806,7 @@ def _create_subagent_thread(
     # thread does not inherit the parent's ContextVars (#6729).
     if require_confirmation is None:
         require_confirmation = session_requires_confirmation()
+    inherit_confirmation_mode(require_confirmation)
     if require_confirmation:
         register_subagent_fail_closed_confirm()
 

@@ -31,7 +31,7 @@ from ..config import ChatConfig, require_workspace_exists
 from ..dirs import get_logs_dir
 from ..executor import prepare_execution_environment
 from ..hooks import HookType, get_hooks, trigger_hook
-from ..hooks.confirm import ConfirmationResult
+from ..hooks.confirm import ConfirmationResult, set_confirmation_waived
 from ..llm import EmptyStreamError, _chat_complete, _stream, mark_llm_reply_origin
 from ..logmanager import LogManager, prepare_messages
 from ..message import Message, MessageMetadata
@@ -3368,6 +3368,15 @@ def start_tool_execution(
                         }
                         if call_index is not None:
                             execute_kwargs["call_index"] = call_index
+                        # Subagents this call starts may run unasked only if the
+                        # user waived approval for everything (#6729).
+                        set_confirmation_waived(
+                            tool_exec.approval_source == SOURCE_SESSION_POLICY
+                            or (
+                                tool_exec.approval_source == SOURCE_TURN
+                                and session.auto_confirm_all
+                            )
+                        )
                         tool_outputs = list(tooluse.execute(**execute_kwargs))
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000
                         for i in range(len(tool_outputs) - 1, -1, -1):
