@@ -1480,6 +1480,13 @@ def main(
         logdir = get_logdir(name)
         prompt_msgs = inject_stdin(prompt_msgs, piped_input)
 
+    if name == "random":
+        # Whatever ends a new conversation before anything is saved, such as
+        # Ctrl-C during startup or setup, leaves no directory behind.
+        ctx.call_on_close(
+            lambda: _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting)
+        )
+
     show_resume_hint_on_exit = False
 
     # Register atexit handler to show conversation ID on exit
@@ -1745,11 +1752,6 @@ def main(
         # Do not append a terminal-error row to a transcript we cannot read.
         # That row would make it appear resumable on the next attempt.
         raise click.ClickException(str(e)) from e
-    except KeyboardInterrupt:
-        # e.g. Ctrl-C at the first-run setup prompt, before anything was saved
-        if name == "random":
-            _cleanup_aborted_new_logdir(logdir, preexisting=logdir_preexisting)
-        raise
     except (RuntimeError, Exception) as e:
         _log_fatal_error(e, verbose=verbose)
         lock_error = _is_conversation_lock_error(e)

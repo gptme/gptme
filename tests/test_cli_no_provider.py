@@ -36,9 +36,12 @@ def run_without_provider(tmp_path: Path, *args: str) -> subprocess.CompletedProc
     )
 
 
-def conversations(tmp_path: Path) -> list[Path]:
-    logs = tmp_path / "home" / "logs"
+def conversation_dirs(logs: Path) -> list[Path]:
     return [path for path in logs.iterdir() if not path.name.startswith(".")]
+
+
+def conversations(tmp_path: Path) -> list[Path]:
+    return conversation_dirs(tmp_path / "home" / "logs")
 
 
 def test_missing_provider_prints_setup_steps_not_a_crash(tmp_path: Path):
@@ -164,6 +167,24 @@ def test_interrupted_setup_leaves_no_conversation(interrupted_setup):
     assert result.exit_code == 1
     assert interrupted_setup, result.output
     assert not interrupted_setup[0].exists()
+
+
+def test_ctrl_c_during_startup_leaves_no_conversation(
+    interrupted_setup, tmp_path, monkeypatch
+):
+    """A slow context_cmd is a likely place for it, well before the chat starts."""
+
+    def get_prompt(*args, **kwargs):
+        assert conversation_dirs(tmp_path / "logs"), "nothing to clean up"
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("gptme.prompts.get_prompt", get_prompt)
+
+    result = CliRunner().invoke(main, ["--non-interactive", "hello"])
+
+    assert result.exit_code == 1
+    assert interrupted_setup == [], "startup went on after Ctrl-C"
+    assert conversation_dirs(tmp_path / "logs") == []
 
 
 @pytest.mark.parametrize("picked_existing", [True, False])
