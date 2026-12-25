@@ -4437,6 +4437,7 @@ def test_native_kwargs_tool_pending_sse_and_snapshot_keep_arguments(
         "args": None,
         "content": None,
         "kwargs": {"command": command},
+        "editable": False,
     }
 
     # Live SSE payload
