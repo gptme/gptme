@@ -948,7 +948,8 @@ def test_promoted_worker_error_survives_capture_finalization(
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "0.2")
 
     def fail_recovery() -> None:
-        raise RuntimeError("synthetic shell recovery failure")
+        # A RuntimeError here is foreseen: it is noted, and the output is kept.
+        raise ValueError("synthetic shell recovery failure")
 
     monkeypatch.setattr(shell, "_init", fail_recovery)
     prefix = "yes 'output line' | head -n 12000; " if budget_spill else ""
