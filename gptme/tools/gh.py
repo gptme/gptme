@@ -77,6 +77,8 @@ def _get_pr_check_runs(
             ["gh", "api", f"/repos/{owner}/{repo}/pulls/{pr_number}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             timeout=30,
         )
@@ -464,6 +466,8 @@ def _resolve_ref(
                 cwd=get_workspace_cwd(),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=True,
                 timeout=10,
             )
@@ -963,6 +967,8 @@ def _passthrough_gh(
             cwd=cwd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1010,6 +1016,12 @@ def _passthrough_gh(
             yield Message("system", "(no output)")
     except subprocess.TimeoutExpired:
         yield Message("system", "Error: Command timed out after 60 seconds")
+    except NotADirectoryError:
+        # Windows raises this, without a filename, for a missing cwd. POSIX
+        # raises it when the cwd has been replaced by a file.
+        if cwd is None:
+            raise
+        yield Message("system", f"Error: working directory not found: {cwd}")
     except FileNotFoundError as exc:
         if cwd is not None and exc.filename == cwd:
             yield Message("system", f"Error: working directory not found: {cwd}")

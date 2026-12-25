@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from rich import print as rprint
+from rich.highlighter import ReprHighlighter
 from rich.text import Text
 
 from ..config import Config, get_config
@@ -65,15 +66,21 @@ def _may_complete_tooluse(output: str, char: str) -> bool:
     """Cheap pre-check before re-parsing the whole reply for a runnable tool use.
 
     In markdown format a streamed tool call can only become complete when a
-    fence line or a blank line has just been finished, so re-parsing the whole
-    reply on every other newline (quadratic in line count) is wasted work.
-    Other formats are always checked.
+    fence line has just been finished, or when a blank line follows a fence
+    line (a block may need that blank line to be confirmed). Re-parsing the
+    whole reply on every other newline (quadratic in line count) is wasted
+    work. Other formats are always checked.
     """
     if char != "\n" or get_tool_format() != "markdown":
         return True
     end = len(output) - 1  # index of the newline just appended
-    last = output[output.rfind("\n", 0, end) + 1 : end].lstrip()
-    return not last or last.startswith(("```", "~~~"))
+    last = output[output.rfind("\n", 0, end) + 1 : end].rstrip()
+    if not last.strip():
+        # Blank line: it can only confirm a fence line, past any earlier blanks.
+        body = output.rstrip()
+        last = body[body.rfind("\n") + 1 :]
+    # The parser also ends a line at a lone "\r", so that line may hold a fence.
+    return "\r" in last or last.lstrip().startswith("```")
 
 
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
@@ -115,7 +122,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "requesty": "requesty/openai/gpt-4o-mini",
     "opencode-go": "opencode-go/deepseek-v4.1-flash",
     "gemini": "gemini/gemini-4-hydrogen",
-    "groq": "groq/llama-3.3-70b-versatile",
+    "groq": "groq/openai/gpt-oss-120b",
     "xai": "xai/grok-3-mini",
     "grok-subscription": "grok-subscription/grok-4.6",
     "deepseek": "deepseek/deepseek-v4-flash",
@@ -365,7 +372,12 @@ _LLM_CHUNK_HOOK_EMITTED_ATTR = "_gptme_generation_chunk_hook_emitted"
 
 
 _CONTEXT_LENGTH_ERROR_CODES = frozenset(
-    {"context_length_exceeded", "context_window_exceeded", "request_too_large"}
+    {
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "request_too_large",
+        "exceed_context_size_error",  # llama.cpp
+    }
 )
 _CONTEXT_LENGTH_ERROR_PHRASES = (
     "maximum context length",
@@ -374,6 +386,19 @@ _CONTEXT_LENGTH_ERROR_PHRASES = (
     "prompt is too long for the model",
     "input is too long for the model",
     "too many input tokens",
+    "exceeds the available context size",  # llama.cpp
+    "greater than the context length",  # LM Studio
+    "exceeded max context length",  # Ollama
+    "longer than the maximum model length",  # vLLM
+    "longer than the model's context length",  # Together AI
+    "exceeds the context window",  # OpenAI
+    "exceeds the maximum number of tokens allowed",  # Gemini
+    "maximum prompt length is",  # xAI
+    "reduce the length of the messages",  # Groq
+    "input is too long for requested model",  # Amazon Bedrock
+    "exceeded model token limit",  # Kimi
+    "context window exceeds limit",  # MiniMax
+    "prompt exceeds max length",  # Z.ai
 )
 # Anthropic's overflow message: "prompt is too long: 208310 tokens > 200000 maximum".
 # Matched on the token counts so "prompt is too long: maximum field length ..."
@@ -595,9 +620,21 @@ def _reply_after_hooks(
         rprint(f"{prompt_assistant(agent_name)}: ", end="")
         display = ToolCallDisplay()
         for part in display.feed(response):
-            rprint(part.render() if isinstance(part, ToolCodeDisplay) else part, end="")
+            _print_reply_part(part)
         rprint(Text(display.finish()))
     return Message("assistant", response, metadata=metadata)
+
+
+def _print_reply_part(part: str | Text | ToolCodeDisplay) -> None:
+    """Print a piece of a model reply as it is.
+
+    Reply text is not Rich markup: ``list[int]`` would lose its brackets, ``:bug:``
+    would become an emoji, and ``[/x]`` would raise MarkupError and end the session.
+    """
+    rprint(
+        part.render() if isinstance(part, ToolCodeDisplay) else ReprHighlighter()(part),
+        end="",
+    )
 
 
 def get_provider_from_model(model: str) -> Provider:
@@ -1038,7 +1075,7 @@ def _reply_stream(
 
     def _display_normal(text: str) -> None:
         for part in tool_display.feed(text):
-            rprint(part.render() if isinstance(part, ToolCodeDisplay) else part, end="")
+            _print_reply_part(part)
 
     # Creation can itself send a request (plugin/non-generator adapters).
     try:
@@ -1092,7 +1129,7 @@ def _reply_stream(
                     normal_display_buffer.clear()
                     # Print styled version
                     if display_enabled:
-                        rprint(f"[dim]{last_line}[/dim]", end="")
+                        rprint(Text(last_line, style="dim"), end="")
                     are_thinking = True
                     if on_thinking is not None:
                         on_thinking(True)
@@ -1102,7 +1139,7 @@ def _reply_stream(
                     # no print_clear needed.
                     think_display_buffer.clear()
                     if display_enabled:
-                        rprint(f"[dim]{last_line}[/dim]", end="")
+                        rprint(Text(last_line, style="dim"), end="")
                     are_thinking = False
                     if on_thinking is not None:
                         on_thinking(False)
@@ -1141,7 +1178,7 @@ def _reply_stream(
                         normal_display_buffer.clear()
                     if think_display_buffer:
                         # Emit the entire buffered line dimly in one shot.
-                        rprint(f"[dim]{''.join(think_display_buffer)}[/dim]", end="")
+                        rprint(Text("".join(think_display_buffer), style="dim"), end="")
                         think_display_buffer.clear()
                     _display_normal(char)
             else:
@@ -1240,7 +1277,7 @@ def _reply_stream(
             _display_normal("".join(normal_display_buffer))
             normal_display_buffer.clear()
         if display_enabled and think_display_buffer:
-            rprint(f"[dim]{''.join(think_display_buffer)}[/dim]", end="")
+            rprint(Text("".join(think_display_buffer), style="dim"), end="")
             think_display_buffer.clear()
         if emit_active and line_buffer and not are_thinking:
             _emit_chunk("".join(line_buffer))
@@ -1517,6 +1554,8 @@ def get_model_from_api_key(api_key: str) -> tuple[str, Provider, str] | None:
         return api_key, "openai", "OPENAI_API_KEY"
     if api_key.startswith(("AIza", "AQ.")):
         return api_key, "gemini", "GEMINI_API_KEY"
+    if api_key.startswith("gsk_"):
+        return api_key, "groq", "GROQ_API_KEY"
 
     return None
 

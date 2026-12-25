@@ -146,6 +146,7 @@ def test_non_credential_mid_line_text_is_kept(line):
         "xox" + "b-" + "a" * 32,
         "glpat-" + "a" * 32,
         "AIza" + "a" * 32,
+        "gsk_" + "a" * 32,
         "npm_" + "a" * 32,
         "dckr_" + "pat_" + "a" * 32,
         "rk_" + "live_" + "a" * 32,

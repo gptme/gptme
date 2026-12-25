@@ -41,7 +41,7 @@ RECOMMENDED_MODELS: dict[str, str] = {
     "gptme": "openrouter/anthropic/claude-sonnet-5.5",
     "deepseek": "deepseek-v4-flash",
     "opencode-go": "deepseek-v4.1-flash",
-    "groq": "llama-3.3-70b-versatile",
+    "groq": "openai/gpt-oss-120b",
 }
 
 # Cheaper/faster model per provider used for summaries, titles, and other

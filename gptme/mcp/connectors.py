@@ -190,9 +190,7 @@ def plan_from_registry(
         return _plan_package(info, name)
     if info.url:
         return _plan_remote(info, name, ask)
-    raise ConnectorError(
-        f"{info.name} offers no npm/pypi package or HTTP remote that gptme can run"
-    )
+    raise ConnectorError(f"Cannot add {info.name}: {info.why_not_runnable()}")
 
 
 def _spec_required(spec: dict[str, Any], definitions: dict[str, Any]) -> bool:

@@ -447,7 +447,7 @@ def mcp_add(
 
     \b
     Examples:
-        gptme-util mcp add dev.served/sqlite
+        gptme-util mcp add com.microsoft/microsoft-learn-mcp
         gptme-util mcp add --from-url https://example.com/mcp --header Authorization
     """
     if bool(registry_id) == bool(url):
