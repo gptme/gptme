@@ -878,3 +878,53 @@ class TestPhase0ReviewFollowups:
         # Patching the real target (backticked confirmation) does.
         log = [patch_call, patch_fail, patch_ok, *padding]
         assert score_tool_output_relevance(patch_fail, 1, log) < 1.0
+
+    def test_line_range_read_starting_at_line_1_is_partial(self):
+        from gptme.tools.autocompact.scoring import (
+            _fenced_read_is_full,
+            score_tool_output_relevance,
+        )
+
+        partial_content = (
+            "```src/big.py (lines 1-50 of 2000)\n1\timport os\n2\tx = 1\n```"
+        )
+        assert _fenced_read_is_full(partial_content) is False
+
+        full_read = _tool("Ran command: `cat src/big.py`\n\n```stdout\nfull file\n```")
+        partial_read = _tool(partial_content)
+        padding = [_msg("user", f"step {i}") for i in range(4)]
+        log = [full_read, partial_read, *padding, _msg("user", "Check src/big.py")]
+        assert score_tool_output_relevance(full_read, 0, log) == 5.0
+
+    def test_canonical_path_preserves_leading_slash(self):
+        from gptme.tools.autocompact.scoring import _canonical_path
+
+        assert _canonical_path("/shared/models.py") == "/shared/models.py"
+        assert _canonical_path("./shared/models.py") == "shared/models.py"
+        assert _canonical_path("././a/b.py") == "a/b.py"
+
+    def test_multi_tool_assistant_shell_result_not_attributed_as_write(self):
+        from gptme.tools.autocompact.scoring import _extract_written_paths
+
+        assistant = _msg(
+            "assistant",
+            "```shell\npytest\n```\n\n```patch src/foo.py\n<<<<<<< ORIGINAL\na\n=======\nb\n>>>>>>> UPDATED\n```",
+        )
+        pytest_result = _tool("Ran command: `pytest`\n```stdout\n1 passed\n```")
+        assert _extract_written_paths(pytest_result, assistant) == set()
+
+    def test_multi_tool_markdown_second_result_is_tool_output(self):
+        from gptme.tools.autocompact.engine import (
+            _is_tool_output,
+            _previous_visible_message,
+        )
+
+        assistant = _msg(
+            "assistant",
+            "```shell\necho one\n```\n\n```shell\necho two\n```",
+        )
+        res1 = _msg("system", "Ran command: `echo one`\n```stdout\none\n```")
+        res2 = _msg("system", "Ran command: `echo two`\n```stdout\ntwo\n```")
+        log = [assistant, res1, res2]
+        assert _is_tool_output(res1, _previous_visible_message(log, 1)) is True
+        assert _is_tool_output(res2, _previous_visible_message(log, 2)) is True

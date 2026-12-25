@@ -21,6 +21,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from ..base import ToolUse
+
 if TYPE_CHECKING:
     from ...message import Message
 
@@ -1077,11 +1079,17 @@ _AMBIGUOUS_BASENAMES: frozenset[str] = frozenset(
     }
 )
 _FIRST_LINE_NUMBER_RE = re.compile(r"^[ \t]*(\d+)\t")
+_FENCED_LINE_RANGE_RE = re.compile(
+    r"\(lines\s+\d+-\d+(?:\s+of\s+\d+)?\)", re.IGNORECASE
+)
 
 
 def _canonical_path(path: str) -> str:
     """Return a normalized path key without collapsing directory prefixes."""
-    return path.strip("`'\",;:()[]{}").lstrip("./")
+    clean = path.strip("`'\",;:()[]{}")
+    while clean.startswith("./"):
+        clean = clean[2:]
+    return clean
 
 
 def _path_basename(clean: str) -> str:
@@ -1135,8 +1143,10 @@ def _paths_refer_to_same_file(
 
 
 def _fenced_read_is_full(content: str) -> bool:
-    """False when a fenced read-tool output starts at line > 1 (partial slice)."""
+    """False when a fenced read-tool output is a line-range slice or starts at line > 1."""
     lines = content.lstrip("\n").split("\n", 3)
+    if lines and _FENCED_LINE_RANGE_RE.search(lines[0]):
+        return False
     for ln in lines[1:]:
         if ln.startswith("[") and ln.endswith("]") and "#" in ln:
             continue
@@ -1220,16 +1230,20 @@ def _extract_written_paths(msg: Message, prev: Message | None) -> set[str]:
             "@save(" in content or "@patch(" in content or "@append(" in content
         )
         if (has_md_write or has_struct_write) and not _is_tool_error(msg.content):
-            prev_writes: set[str] = set()
-            if has_md_write:
-                for m in _TOOL_WRITE_CALL_RE.finditer(content):
-                    prev_writes.add(m.group(1).strip("`'\",;:"))
-            if has_struct_write:
-                for m in _STRUCTURED_WRITE_CALL_RE.finditer(content):
-                    prev_writes.add(m.group(1).strip("`'\",;:"))
-            # Only attribute from assistant message when unambiguous (single target).
-            if len(prev_writes) == 1:
-                return prev_writes
+            # Only attribute from the preceding assistant message when it
+            # emitted a single tool call (a write), so a preceding shell/read
+            # result in a multi-tool turn is not misattributed as a write.
+            tool_uses = list(ToolUse.iter_from_content(content))
+            if len(tool_uses) == 1 and tool_uses[0].tool in ("save", "patch", "append"):
+                prev_writes: set[str] = set()
+                if has_md_write:
+                    for m in _TOOL_WRITE_CALL_RE.finditer(content):
+                        prev_writes.add(m.group(1).strip("`'\",;:"))
+                if has_struct_write:
+                    for m in _STRUCTURED_WRITE_CALL_RE.finditer(content):
+                        prev_writes.add(m.group(1).strip("`'\",;:"))
+                if len(prev_writes) == 1:
+                    return prev_writes
     return paths
 
 

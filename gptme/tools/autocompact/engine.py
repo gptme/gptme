@@ -95,8 +95,22 @@ def _is_tool_output(msg: Message, prev: Message | None) -> bool:
 
 
 def _previous_visible_message(log: list[Message], idx: int) -> Message | None:
-    """UI-only notices do not interrupt a tool-call/result pair."""
-    return next((log[i] for i in range(idx - 1, -1, -1) if not log[i].ui_only), None)
+    """Find the preceding turn message for tool-output attribution.
+
+    UI-only notices do not interrupt a tool-call/result pair. For ``system``
+    messages (including 2nd+ results of a multi-tool markdown/XML turn), walk
+    past earlier ``system`` results in the same run to reach the originating
+    ``assistant`` message (or ``user``/``None`` if none).
+    """
+    skip_system = log[idx].role == "system"
+    return next(
+        (
+            log[i]
+            for i in range(idx - 1, -1, -1)
+            if not log[i].ui_only and not (skip_system and log[i].role == "system")
+        ),
+        None,
+    )
 
 
 def _format_stale_output_stub(msg_tokens: int, saved_path: str) -> str:
