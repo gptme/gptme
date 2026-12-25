@@ -11,6 +11,7 @@ from pathlib import Path
 import flask
 from flask_compress import Compress
 from flask_cors import CORS
+from werkzeug.security import safe_join
 
 from ..config.trust import disable_prompts
 
@@ -430,8 +431,11 @@ def create_app(
                     content_type="application/json",
                 )
             assert static_folder is not None  # guarded by webui_available
-            asset = static_folder / path
-            if asset.is_file():
+            # safe_join refuses ``..`` and absolute segments: this route is
+            # unauthenticated, so the status must not reveal files outside the
+            # web UI directory.
+            asset = safe_join(str(static_folder), path)
+            if asset is not None and Path(asset).is_file():
                 return app.send_static_file(path)
             return app.send_static_file("index.html")
 
