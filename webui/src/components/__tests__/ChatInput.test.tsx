@@ -1237,6 +1237,11 @@ describe('Model selector (gptme#3440)', () => {
     );
   });
 
+  it('is big enough for a finger on a touch screen', () => {
+    render(<ChatInput onSend={jest.fn()} autoFocus$={observable(false)} />);
+    expect(screen.getByTestId('model-selector')).toHaveClass('coarse:h-11', 'coarse:min-w-11');
+  });
+
   it('does not offer effort levels from the fallback when a new chat inherits an unknown model', () => {
     const fallbackModel = 'anthropic/claude-sonnet-4-6';
     mockModels = [
