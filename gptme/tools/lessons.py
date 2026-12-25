@@ -764,7 +764,7 @@ tool = ToolSpec(
     name="lessons",
     desc="Lesson system for structured guidance",
     instructions="""
-Lessons are auto-injected on keyword and tool matches; follow the ones already
+Lessons are auto-injected when keywords or tools match; follow the ones already
 in context without re-reading them. Use `/lesson search <topic>`, `/lesson list`,
 or `/lesson refresh` only when needed.
 """.strip(),
