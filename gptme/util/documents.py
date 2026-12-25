@@ -315,12 +315,27 @@ def _form_values(page: pypdf.PageObject, has_text: bool) -> str:
         elif kind in ("/Tx", "/Ch"):
             if flags & 0x2000 and kind == "/Tx":  # a password
                 value = "(hidden)" if value else ""
+            truncated = False
             if isinstance(value, StreamObject):  # how a long text may be stored
-                value = create_string_object(value.get_data()[:MAX_FORM_VALUE])
+                raw_bytes = value.get_data()
+                if len(raw_bytes) > MAX_FORM_VALUE:
+                    truncated = True
+                value = create_string_object(raw_bytes[:MAX_FORM_VALUE])
             values = value if isinstance(value, list) else [value]
-            text = ", ".join(
-                v[:MAX_FORM_VALUE] for v in values[:100] if isinstance(v, str)
-            ).strip()[:MAX_FORM_VALUE]
+            if len(values) > 100:
+                truncated = True
+            parts = []
+            for v in values[:100]:
+                if isinstance(v, str):
+                    if len(v) > MAX_FORM_VALUE:
+                        truncated = True
+                    parts.append(v[:MAX_FORM_VALUE])
+            joined = ", ".join(parts).strip()
+            if len(joined) > MAX_FORM_VALUE:
+                truncated = True
+            text = joined[:MAX_FORM_VALUE]
+            if truncated and text:
+                text = f"{text} [... truncated]"
         else:  # a signature
             continue
         fields += 1
