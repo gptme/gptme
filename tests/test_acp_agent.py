@@ -1050,6 +1050,14 @@ class TestFirstRunBannerAndInitError:
         assert banner.endswith("Using workspace: /tmp\n\n"), banner
 
     @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_resumed_banner_is_a_paragraph_of_its_own(self):
+        """A loaded session's first live answer follows its banner too."""
+        agent = _make_agent_with_conn()
+        _run(agent._send_session_open_notifications("s1", "m/x", "/tmp", resumed=True))
+        banner = self._texts(agent)[0]
+        assert banner.endswith("Using workspace: /tmp\n\n"), banner
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
     def test_prompt_after_failed_start_repeats_the_error(self):
         """The error is kept: a second prompt must not fall through to a traceback."""
         agent = _make_agent_with_conn()
@@ -1062,8 +1070,10 @@ class TestFirstRunBannerAndInitError:
             assert response.stop_reason == "cancelled"
         assert agent._init_error is not None
         texts = self._texts(agent)
-        assert texts[-1] == "⚠️ gptme initialization failed: no provider", texts
-        assert texts[-2] == texts[-1], texts
+        error = "⚠️ gptme initialization failed: no provider\n\n"
+        # session-open error, then one per prompt: each ends in a paragraph
+        # break so a client that concatenates chunks keeps them apart.
+        assert texts[-3:] == [error] * 3, texts
 
 
 class TestSendAvailableCommands:
