@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import traceback
 from datetime import datetime, timezone
 from difflib import get_close_matches
 from itertools import islice
@@ -23,8 +22,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import click
 from click.core import ParameterSource
-
-import gptme
 
 from ..constants import MULTIPROMPT_SEPARATOR
 from ..dirs import get_logs_dir
@@ -37,6 +34,7 @@ from .fatal_error import EXIT_RATE_LIMIT as EXIT_RATE_LIMIT
 from .fatal_error import (
     _classify_fatal_error,
     _format_fatal_error,
+    _log_fatal_error,
     _write_terminal_error_to_log,
 )
 from .fatal_error import (
@@ -939,7 +937,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "--context-budget",
     type=float,
     default=None,
-    help="Compaction threshold as a window fraction (0<x≤1) or absolute tokens (>1).",
+    help="Compaction threshold as a window fraction (0<x<=1) or absolute tokens (>1).",
 )
 @click.option(
     "--context",
@@ -974,7 +972,7 @@ def _freeze_startup_heap(*, interactive: bool = False) -> None:
     "allow_hosts",
     default=None,
     envvar="GPTME_ALLOW_HOSTS",
-    help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. Wildcard subdomains supported.",
+    help="Comma-separated hostnames the agent may access via web tools (e.g. 'github.com,*.googleapis.com'). Default: unrestricted. An empty value blocks every host. Wildcard subdomains supported.",
 )
 @persist_option
 def main(
@@ -1513,14 +1511,13 @@ def main(
     # is startup-benchmarked.
     from ..tools._url_safety import parse_allow_hosts
 
-    # Parse allow_hosts: comma-separated string → list[str] or None.
-    # Empty string is a deliberate empty allowlist (block all hosts), not
-    # "unrestricted" -- parse_allow_hosts preserves that distinction.
-    # Invalid entries (e.g. a bare '*') surface as a click usage error,
-    # not a traceback.
+    # "" is a deliberate empty allowlist (block all), None is unrestricted. click
+    # reports an empty GPTME_ALLOW_HOSTS as unset, so recover that case here.
+    if allow_hosts is None and os.environ.get("GPTME_ALLOW_HOSTS") == "":
+        allow_hosts = ""
     try:
         allow_hosts_list = parse_allow_hosts(allow_hosts)
-    except ValueError as e:
+    except ValueError as e:  # e.g. a bare '*': a usage error, not a traceback
         raise click.UsageError(str(e)) from e
 
     # Setup complete configuration from CLI arguments and workspace
@@ -1747,28 +1744,7 @@ def main(
         # That row would make it appear resumable on the next attempt.
         raise click.ClickException(str(e)) from e
     except (RuntimeError, Exception) as e:
-        logger.error("Fatal error occurred")
-        if verbose:
-            logger.exception(e)
-        else:
-            logger.error(_format_fatal_error(e))
-            # Print last call site in gptme code for context
-            tb = traceback.extract_tb(sys.exc_info()[2])
-
-            # Get actual gptme package directory
-
-            gptme_dir = Path(gptme.__file__).parent.resolve()
-
-            # Filter for frames actually in gptme source code
-            gptme_frames = [
-                frame for frame in tb if Path(frame.filename).is_relative_to(gptme_dir)
-            ]
-
-            if gptme_frames:
-                last_frame = gptme_frames[-1]
-                logger.error(
-                    f"  at {last_frame.filename}:{last_frame.lineno} in {last_frame.name}"
-                )
+        _log_fatal_error(e, verbose=verbose)
         lock_error = _is_conversation_lock_error(e)
         if not config.chat.interactive:
             error_class, exit_code = _classify_fatal_error(e)
@@ -1782,7 +1758,13 @@ def main(
         # cause is fixed (printed at exit if the log is nonempty).
         # A live lock is the exception: resume is the same failing command
         # (gptme#2607).
-        if not lock_error:
+        # So is a missing provider in a new conversation: it stops before the
+        # prompt is saved, so there is nothing to resume.
+        from ..init import NoProviderError
+
+        if not lock_error and (
+            logdir_preexisting or not isinstance(e, NoProviderError)
+        ):
             show_resume_hint_on_exit = True
         sys.exit(exit_code)
     finally:

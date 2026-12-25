@@ -68,6 +68,211 @@ def test_search_falls_back_when_perplexity_raises(monkeypatch):
     assert search("x") == "google ok"
 
 
+def _perplexity_answer(monkeypatch, content, *, annotations=None, **top_level):
+    """Run search_perplexity against a canned response parsed by the real SDK."""
+    from unittest.mock import patch
+
+    from openai.resources.chat.completions import Completions
+    from openai.types.chat import ChatCompletion
+
+    from gptme.tools._browser_perplexity import search_perplexity
+
+    message = {"role": "assistant", "content": content}
+    if annotations is not None:
+        message["annotations"] = annotations
+    response = ChatCompletion.construct(
+        id="x",
+        object="chat.completion",
+        created=0,
+        model="sonar-pro",
+        choices=[{"index": 0, "finish_reason": "stop", "message": message}],
+        **top_level,
+    )
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "test-key")
+    with patch.object(Completions, "create", return_value=response):
+        return search_perplexity("x")
+
+
+def _url_citation(title, url):
+    return {
+        "type": "url_citation",
+        "url_citation": {"title": title, "url": url, "start_index": 0, "end_index": 0},
+    }
+
+
+def test_perplexity_links_cited_openrouter_annotations(monkeypatch):
+    """[n] is a 1-based index into the annotations; uncited pages are left out."""
+    result = _perplexity_answer(
+        monkeypatch,
+        "Alpha.[1] Gamma.[3]",
+        annotations=[
+            _url_citation("A\n page", "https://a.example"),
+            _url_citation("B", "https://b.example"),
+            _url_citation("C", "https://c.example"),
+        ],
+    )
+    assert result == (
+        "Alpha.[1] Gamma.[3]\n\nSources:\n"
+        "[1] A page - https://a.example\n"
+        "[3] C - https://c.example"
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "line"),
+    [
+        (
+            {
+                "search_results": [{"title": "A", "url": "https://a.example"}],
+                "citations": ["https://a.example"],
+            },
+            "[1] A - https://a.example",
+        ),
+        ({"citations": ["https://a.example"]}, "[1] https://a.example"),
+    ],
+)
+def test_perplexity_links_native_api_sources(monkeypatch, fields, line):
+    result = _perplexity_answer(monkeypatch, "Alpha.[1]", **fields)
+    assert result == f"Alpha.[1]\n\nSources:\n{line}"
+
+
+def test_perplexity_ignores_indexing_inside_code(monkeypatch):
+    """``xs[3]`` in code is not a citation; ``France[1][2]`` outside code is."""
+    content = "Paris is in France[1][2]. Use `xs[3]`:\n\n```python\nm[4] = xs[3]\n```"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=[f"https://{c}.example" for c in "abcd"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
+def test_perplexity_prose_mention_of_a_fence_hides_no_citation(monkeypatch):
+    """A mid-sentence triple backtick opens no code block."""
+    content = "Open a block with ``` and a language.[1] Then render it.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=[f"https://{c}.example" for c in "abc"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
+def test_perplexity_inline_span_cannot_start_inside_a_longer_backtick_run(
+    monkeypatch,
+):
+    """A mid-sentence triple backtick plus a later lone backtick is no span."""
+    content = "Open a block with ``` and a language.[1] Use `x`."
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[1] https://a.example"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "> ~~~python\n> arr[1]\n> ~~~",
+        "- Example:\n  ```python\n  arr[1]\n  ```",
+        "1. ```py\n   arr[1]\n   ```",
+    ],
+)
+def test_perplexity_ignores_indexing_in_fences_inside_quotes_and_lists(
+    monkeypatch, content
+):
+    """Fences behind a blockquote marker or list bullet are still code."""
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result.endswith("[1] https://a.example\n[2] https://b.example")
+
+
+def test_perplexity_unclosed_fence_in_a_quote_ends_with_the_quote(monkeypatch):
+    """The quote ends before ``Second``, so ``[2]`` there is still a citation."""
+    content = "First.[1]\n\n> ~~~python\n> arr[1]\n\nSecond.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == (
+        f"{content}\n\nSources:\n[1] https://a.example\n[2] https://b.example"
+    )
+
+
+def test_perplexity_fence_text_after_backticks_is_not_a_close(monkeypatch):
+    """``` followed by text inside a block is code, not its closing fence."""
+    content = "```\ncode\n``` not a close\nAfter[1]\n```\nEnd.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
+def test_perplexity_quoted_fence_line_does_not_close_a_plain_fence(monkeypatch):
+    """A ``> ```` line inside a plain fenced block is code content."""
+    content = "```python\n> ```\narr[1]\n```\ntext.[2]"
+    result = _perplexity_answer(
+        monkeypatch,
+        content,
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result == f"{content}\n\nSources:\n[2] https://b.example"
+
+
+def test_perplexity_deleting_code_does_not_join_a_marker(monkeypatch):
+    """``[`x`2]`` is not the citation ``[2]`` once the span is removed."""
+    result = _perplexity_answer(
+        monkeypatch,
+        "See [`x`2] for details.[1]",
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result.endswith("\n\nSources:\n[1] https://a.example")
+
+
+def test_perplexity_code_index_alone_falls_back_to_all_sources(monkeypatch):
+    result = _perplexity_answer(
+        monkeypatch,
+        "Write `arr[1]` for the second item.",
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result.endswith("[1] https://a.example\n[2] https://b.example")
+
+
+def test_perplexity_lists_all_sources_without_usable_markers(monkeypatch):
+    result = _perplexity_answer(
+        monkeypatch,
+        "Alpha.[*] Beta.[9]",
+        citations=["https://a.example", "https://b.example"],
+    )
+    assert result.endswith("[1] https://a.example\n[2] https://b.example")
+
+
+def test_perplexity_answer_without_sources_is_unchanged(monkeypatch):
+    assert _perplexity_answer(monkeypatch, "Alpha.[1]") == "Alpha.[1]"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"search_results": ["https://a.example"]},
+        {"search_results": [{"title": 123, "url": "https://a.example"}]},
+    ],
+)
+def test_perplexity_odd_source_shape_keeps_the_answer(monkeypatch, fields):
+    assert _perplexity_answer(monkeypatch, "Alpha.[1]", **fields) == "Alpha.[1]"
+
+
 # ── URL type detection ────────────────────────────────────────────────
 
 

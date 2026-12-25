@@ -194,6 +194,12 @@ def test_check_text_typographic_apostrophe_like_straight(text):
     assert typographic.jailbreak_indicators == straight.jailbreak_indicators
 
 
+def test_check_text_mixed_apostrophes_listed_once():
+    segment = check_text("It's possible. It’s possible.").segments[0]
+    assert segment.hedging_count == 2
+    assert segment.hedging_phrases == ["it's possible"]
+
+
 # ── SafetyReport ──────────────────────────────────────────────────────────
 
 

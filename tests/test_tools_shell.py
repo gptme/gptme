@@ -22,6 +22,7 @@ from gptme.tools.shell import (
     _matches_gh_list,
     _matches_git_log_oneline,
     _shorten_stdout,
+    execute_shell_impl,
     get_path_fn,
     is_denylisted,
     split_commands,
@@ -492,6 +493,60 @@ def test_split_commands_syntax_error_uses_bash_message():
         split_commands("ls |")
 
 
+@pytest.fixture(params=["unix", "windows"])
+def reader_shell(shell, request, monkeypatch):
+    """The shell with each output reader; the Windows one also runs on Linux."""
+    if request.param == "windows":
+        monkeypatch.setattr(shell, "_read_output_unix", shell._read_output_windows)
+    return shell
+
+
+def test_xtrace_does_not_break_return_code_detection(reader_shell, tmp_path):
+    """`set -x` echoes the injected printf to stderr; that echo is not the end marker."""
+    reader_shell.run(f"cd {shlex.quote(str(tmp_path))}")
+    ret, out, _err = reader_shell.run(
+        "set -euxo pipefail\necho STEP1 > step1.txt\necho STEP2"
+    )
+    assert ret == 0
+    assert out.strip() == "STEP2"
+    assert (tmp_path / "step1.txt").exists()
+
+    ret, out, _err = reader_shell.run("echo hello; false")
+    assert ret == 1
+    assert out.strip() == "hello"
+    reader_shell.run("set +x")
+
+
+def test_verbose_mode_does_not_break_return_code_detection(reader_shell):
+    reader_shell.run("set -v")
+    ret, out, _err = reader_shell.run("echo hello")
+    assert ret == 0
+    assert out.strip() == "hello"
+    reader_shell.run("set +v")
+
+
+def test_trace_prefix_with_numeric_return_code_is_not_the_marker(reader_shell):
+    """A PS4 that looks like `ReturnCode:9` must not supply the return code."""
+    reader_shell.run("PS4='ReturnCode:9 '; set -xv")
+    for _ in range(5):  # which pipe is read first varies
+        ret, out, _err = reader_shell.run("echo hello")
+        assert (ret, out.strip()) == (0, "hello")
+    reader_shell.run("set +xv")
+
+
+def test_xtrace_shows_the_command_but_not_the_wrapper(reader_shell):
+    """The trace stays on between commands and holds only what the user ran."""
+    reader_shell.run("set -x")
+    for _ in range(2):
+        ret, out, err = reader_shell.run("ls -d /; echo hello")
+        assert ret == 0
+        assert out.split() == ["/", "hello"]
+        assert err.splitlines() == ["++ ls -d /", "++ echo hello"]
+    reader_shell.run("set +x")
+    ret, out, err = reader_shell.run("echo hello")
+    assert (ret, out.strip(), err.strip()) == (0, "hello", "")
+
+
 def test_split_commands_without_bash_returns_script_on_parse_error(monkeypatch):
     """Without bash, tree-sitter errors are treated as unparseable, not invalid.
 
@@ -873,6 +928,31 @@ def test_format_shell_output_lower_threshold_records_savings(monkeypatch, tmp_pa
     assert "output truncated" in output or "lines truncated" in output
     ledger = tmp_path / "context-savings.jsonl"
     assert ledger.exists()
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["# plain", "# a`b", "# a```b", "\ntrue"],
+    ids=["inline", "backtick", "fence", "multiline"],
+)
+def test_query_pruned_detail_reaches_terminal_display(tmp_path, suffix):
+    cmd = f"printf 'keep 1\\ndrop 2\\n' {suffix}"
+    plan = PrunePlan(
+        ranges=((1, 1),),
+        total_lines=2,
+        kept_lines=1,
+        original_tokens=400,
+        kept_tokens=10,
+        model="mock/echo",
+    )
+
+    with patch("gptme.tools.shell.plan_tool_output_prune", return_value=plan):
+        (msg,) = execute_shell_impl(cmd, tmp_path)
+
+    display = msg.terminal_display_content
+    assert display is not None
+    assert "Pruned to 1 of 2 lines" in display
+    assert "Full output saved to " in display
 
 
 def test_format_query_pruned_output_records_savings(tmp_path):
@@ -3296,3 +3376,63 @@ def test_windows_producer_stops_when_readable_after_stop(monkeypatch):
     baseline = reads["n"]
     time.sleep(0.15)
     assert reads["n"] == baseline, "producer kept reading after stop_event was set"
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_format_shell_output_fence_in_output_stays_in_one_block(stream):
+    """Output containing ``` must not close the stdout/stderr block early."""
+    from markdown_it import MarkdownIt
+
+    text = "# Demo\n\n```bash\nmake test\n```\n\nThat's it."
+    stdout, stderr = (text, "") if stream == "stdout" else ("", text)
+
+    msg = _format_shell_output(
+        "cat README.md",
+        stdout=stdout,
+        stderr=stderr,
+        returncode=0,
+        interrupted=False,
+        allowlisted=True,
+    )
+
+    fences = [t for t in MarkdownIt("commonmark").parse(msg) if t.type == "fence"]
+    out = [f for f in fences if f.info == stream]
+    assert len(out) == 1
+    assert out[0].content == text + "\n"
+    # nothing else (e.g. a stray empty block) was opened by the inner fences
+    assert len(fences) == len(out)
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_format_shell_output_single_line_backticks_stay_in_block(stream):
+    """Single-line output of only backticks (e.g. echo '```') must not be lost."""
+    from markdown_it import MarkdownIt
+
+    text = "```"
+    stdout, stderr = (text, "") if stream == "stdout" else ("", text)
+
+    msg = _format_shell_output(
+        "echo x",
+        stdout=stdout,
+        stderr=stderr,
+        returncode=0,
+        interrupted=False,
+        allowlisted=True,
+    )
+
+    fences = [t for t in MarkdownIt("commonmark").parse(msg) if t.type == "fence"]
+    out = [f for f in fences if f.info == stream]
+    assert len(out) == 1
+    assert out[0].content == text + "\n"
+
+
+def test_format_shell_output_plain_output_keeps_triple_fence():
+    msg = _format_shell_output(
+        "ls",
+        stdout="a\nb",
+        stderr="",
+        returncode=0,
+        interrupted=False,
+        allowlisted=True,
+    )
+    assert "\n```stdout\na\nb\n```" in msg
