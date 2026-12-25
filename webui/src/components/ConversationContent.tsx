@@ -1665,7 +1665,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
                   {stepRole?.type === 'response' && stepRole.viewed && (
                     <ReplyImages
                       // The image arrives after the last scroll; follow it too.
-                      onImageLoad={followExecutingCard}
+                      onImageLoad={followToolCard}
                       images={stepRole.viewed}
                       message$={msg$}
                       // The last message may still turn out to be another step.

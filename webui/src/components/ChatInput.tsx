@@ -1,12 +1,4 @@
-import {
-  X,
-  Bot,
-  Clock,
-  Paperclip,
-  SlidersHorizontal,
-  Brain,
-  Pencil,
-} from 'lucide-react';
+import { X, Bot, Clock, Paperclip, SlidersHorizontal, Brain, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PromptTextarea } from '@/components/PromptTextarea';
 import { AttachedFileBadge, OptionsButton, SubmitButton } from '@/components/ChatInputControls';
@@ -41,7 +33,6 @@ import { Badge } from '@/components/ui/badge';
 import { ModelBadge } from '@/components/ModelBadge';
 import { useProviderConfigured } from '@/hooks/useProviderConfigured';
 
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { type Observable } from '@legendapp/state';
