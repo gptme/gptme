@@ -2674,6 +2674,11 @@ export class ApiClient {
     const lastAtStart = logAtStart[logAtStart.length - 1];
     const lengthAtStart = logAtStart.length;
     const pendingAtStart = logAtStart.filter((message) => message._status === 'pending');
+    // Only the rows before a prompt tell where the server has it. The last page alone may
+    // not reach back to them, and the prompt would then be kept behind that page for good.
+    const unconfirmed = logAtStart.some(
+      (message) => message._status !== 'sent' && message._retry?.persistence === 'unknown'
+    );
     const offsetAtStart = state.logOffset.peek();
     // The resync has its own cancellation, independent of `step()`: a stalled
     // history request would otherwise block every later reconnect (they wait
@@ -2689,7 +2694,7 @@ export class ApiClient {
     try {
       data = await this.getConversation(
         conversationId,
-        full ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
+        full || unconfirmed ? undefined : { limit: RECONNECT_RESYNC_LIMIT },
         { detached: true, signal: abort.signal }
       );
     } catch (error) {
