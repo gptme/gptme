@@ -180,9 +180,13 @@ def _match_flag(
     return False, None
 
 
-def _gh_reason(words: tuple[Word, ...]) -> str | None:
+def _gh_reason(
+    words: tuple[Word, ...], redirect_targets: tuple[Word, ...] = ()
+) -> str | None:
     """Judge one gh invocation (``words[0]`` is the gh executable)."""
-    if any(word.dynamic for word in words):
+    if any(word.dynamic for word in words) or any(
+        word.dynamic for word in redirect_targets
+    ):
         return UNSUPPORTED_REASON
     args = [word.value for word in words[1:]]
     subcommand: str | None = None
@@ -291,7 +295,9 @@ def _sudo_runs_other_program(words: tuple[Word, ...]) -> bool:
     return base != "gh" and base not in _TRANSPARENT
 
 
-def _segment_reason(words: tuple[Word, ...]) -> str | None:
+def _segment_reason(
+    words: tuple[Word, ...], redirect_targets: tuple[Word, ...] = ()
+) -> str | None:
     """Judge one simple command (words separated by operators)."""
     lead = 0
     while lead < len(words) and _is_assignment(words[lead]):
@@ -301,7 +307,7 @@ def _segment_reason(words: tuple[Word, ...]) -> str | None:
     head = words[lead]
     head_base = _basename(head)
     if head_base == "gh":
-        return WRAPPER_REASON if lead else _gh_reason(words[lead:])
+        return WRAPPER_REASON if lead else _gh_reason(words[lead:], redirect_targets)
     if not any(_mentions_gh(word) for word in words):
         return None
     if not lead and not head.dynamic:
@@ -314,10 +320,13 @@ def _segment_reason(words: tuple[Word, ...]) -> str | None:
     return None
 
 
-def _only_data_sinks(stages: tuple[tuple[Word, ...], ...]) -> bool:
+def _only_data_sinks(
+    stages: tuple[tuple[Word, ...], ...],
+    redirect_targets: tuple[tuple[Word, ...], ...],
+) -> bool:
     """Quoted stdin is data only for known consumers, never arbitrary gh commands."""
-    for words in stages:
-        if any(word.dynamic for word in words):
+    for words, targets in zip(stages, redirect_targets, strict=True):
+        if any(word.dynamic for word in words) or any(word.dynamic for word in targets):
             return False
         first = _basename(words[0])
         if first in {"cat", "tee"}:
@@ -353,13 +362,15 @@ def evaluate(command: str) -> str | None:
         # executable could be involved; other commands are out of scope.
         return UNSUPPORTED_REASON if _could_mention_gh(command) else None
     for pipeline in pipelines:
-        for words in pipeline.stages:
-            reason = _segment_reason(words)
+        for words, targets in zip(
+            pipeline.stages, pipeline.redirect_targets, strict=True
+        ):
+            reason = _segment_reason(words, targets)
             if reason is not None:
                 return reason
         bodies = [body for stage in pipeline.heredoc_bodies for body in stage]
         if any(_could_mention_gh(body) for body in bodies) and not _only_data_sinks(
-            pipeline.stages
+            pipeline.stages, pipeline.redirect_targets
         ):
             return WRAPPER_REASON
     return None

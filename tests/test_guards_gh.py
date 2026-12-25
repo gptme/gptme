@@ -438,6 +438,11 @@ def test_contrib_literal_option_values_and_data_sinks(command: str) -> None:
         "gh pr comment 1 --body x <<'EOF'\nunterminated",
         "cat <<'EOF'\ndata\nEOF\ngh pr comment 1 --body \"$(text)\"",
         "gh -R owner/repo cs ssh <<'EOF'\ngh pr view 1\nEOF",
+        "gh pr comment 1 --body-file - < $NOTES",
+        "gh pr comment 1 --body-file - < *.md",
+        "gh pr comment 1 --body-file - < ~/notes.md",
+        "gh pr view 1 > $OUT",
+        "cat <<'EOF' > $OUT\ngh pr view 1\nEOF",
     ],
 )
 def test_redirect_support_does_not_skip_unverifiable_commands(command: str) -> None:
