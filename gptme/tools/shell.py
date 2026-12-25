@@ -616,6 +616,23 @@ def _record_shell_pgid(pid: int) -> None:
         logger.debug("could not record shell pgid in %s", path, exc_info=True)
 
 
+def _shell_encoding() -> str:
+    """Return the encoding to use for the persistent bash process.
+
+    On Windows, bash reads UTF-8 while the locale default is often cp1252.
+    On POSIX, match Python's filesystem encoding so filenames created via
+    ``os.fsencode`` (e.g. umlauts on a Latin-1 locale) match what bash sees,
+    falling back to UTF-8 when the filesystem encoding is ASCII (e.g. LC_ALL=C
+    with locale coercion disabled).
+    """
+    if sys.platform == "win32":
+        return "utf-8"
+    enc = sys.getfilesystemencoding()
+    if codecs.lookup(enc).name == "ascii":
+        return "utf-8"
+    return enc
+
+
 class ShellSession:
     process: subprocess.Popen
     stdout_fd: int
@@ -729,8 +746,9 @@ class ShellSession:
                 stderr=subprocess.PIPE,
                 bufsize=0,  # Unbuffered
                 universal_newlines=True,
-                # bash reads UTF-8; the locale default is cp1252 on Windows
-                encoding="utf-8",
+                # bash reads UTF-8 on Windows; on POSIX match the filesystem
+                # encoding so non-UTF-8 locales (e.g. Latin-1) find filenames
+                encoding=_shell_encoding(),
                 cwd=self._cwd,  # Use explicit workspace dir (thread-safe)
                 env=sandbox_env,  # None → inherit; dict → sanitized env
                 **popen_kwargs,
@@ -807,9 +825,11 @@ class ShellSession:
         (gptme/gptme#5045). Unlike sourcing a host temporary file, this works in
         a sandbox's private /tmp and keeps top-level ``return`` invalid.
         """
-        return f"builtin eval -- {shlex.quote(full_command)} </dev/null\n".encode(
-            encoding, errors
-        )
+        cmd = f"builtin eval -- {shlex.quote(full_command)} </dev/null\n"
+        try:
+            return cmd.encode(encoding, errors)
+        except UnicodeEncodeError:
+            return cmd.encode("utf-8", errors)
 
     def active_output(self) -> tuple[str, str]:
         """Return the output captured so far by the active pipe command."""
