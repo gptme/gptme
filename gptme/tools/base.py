@@ -1596,6 +1596,12 @@ class ToolUse:
             def _invoke_nodes(fc):
                 return fc.xpath(".//invoke")
 
+            # Nodes come in document order, so each search starts after the
+            # previous match. Searching from 0 would give a repeated tool the
+            # position of its first call, and sorting by start would then run
+            # it before the calls in between.
+            search_from = 0
+
             # Handle gptme format: <tool-use><toolname>...</toolname></tool-use>
             for tooluse in tool_use_nodes:
                 for child in tooluse:
@@ -1607,9 +1613,13 @@ class ToolUse:
 
                     # Find the start position of the tool in the original content
                     # HTMLParser lowercases tag names, so try case-insensitive
-                    start_pos = content.find(f"<{tool_name}")
+                    start_pos = content.find(f"<{tool_name}", search_from)
                     if start_pos == -1:
-                        start_pos = content.lower().find(f"<{tool_name.lower()}")
+                        start_pos = content.lower().find(
+                            f"<{tool_name.lower()}", search_from
+                        )
+                    if start_pos >= 0:
+                        search_from = start_pos + 1
 
                     yield ToolUse(
                         tool_name,
@@ -1620,6 +1630,7 @@ class ToolUse:
                     )
 
             # Handle Haiku format: <function_calls><invoke name="toolname">...</invoke></function_calls>
+            search_from = 0
             for function_calls in function_call_nodes:
                 for invoke in _invoke_nodes(function_calls):
                     # Get tool name from 'name' attribute
@@ -1634,7 +1645,9 @@ class ToolUse:
                     tool_content = "".join(invoke.itertext()).strip()
 
                     # Find the start position of the invoke in the original content
-                    start_pos = content.find(f'<invoke name="{tool_name}"')
+                    start_pos = content.find(f'<invoke name="{tool_name}"', search_from)
+                    if start_pos >= 0:
+                        search_from = start_pos + 1
 
                     yield ToolUse(
                         tool_name,
@@ -1657,13 +1670,18 @@ class ToolUse:
         try:
             tree = _ElementTree.fromstring(f"<root>{content}</root>")
 
+            # Search after the previous match, as in _iter_from_xml_lxml.
+            search_from = 0
+
             # Handle gptme format: <tool-use><toolname>...</toolname></tool-use>
             for tooluse in tree.findall(".//tool-use"):
                 for child in tooluse:
                     tool_name = child.tag
                     args = list(child.attrib.values())
                     tool_content = "".join(child.itertext()).strip()
-                    start_pos = content.find(f"<{tool_name}")
+                    start_pos = content.find(f"<{tool_name}", search_from)
+                    if start_pos >= 0:
+                        search_from = start_pos + 1
                     yield ToolUse(
                         tool_name,
                         args,
@@ -1673,6 +1691,7 @@ class ToolUse:
                     )
 
             # Handle Haiku format: <function_calls><invoke name="toolname">...</invoke></function_calls>
+            search_from = 0
             for function_calls in tree.findall(".//function_calls"):
                 for invoke in function_calls.findall(".//invoke"):
                     invoke_name = invoke.get("name")
@@ -1681,7 +1700,9 @@ class ToolUse:
                     tool_name = invoke_name
                     args = [v for k, v in invoke.attrib.items() if k != "name"]
                     tool_content = "".join(invoke.itertext()).strip()
-                    start_pos = content.find(f'<invoke name="{tool_name}"')
+                    start_pos = content.find(f'<invoke name="{tool_name}"', search_from)
+                    if start_pos >= 0:
+                        search_from = start_pos + 1
                     yield ToolUse(
                         tool_name,
                         args,
