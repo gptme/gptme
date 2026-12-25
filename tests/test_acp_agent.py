@@ -3110,6 +3110,9 @@ class TestPromptErrorHandling:
         error_call = agent._conn.session_update.await_args_list[-1]
         update = error_call.kwargs.get("update")
         assert "boom chat import" in str(update)
+        # Clients concatenate agent chunks: the error must not glue onto the
+        # partial output before it or the next turn's first token after it.
+        assert update.content.text == "\n\nError: boom chat import\n\n"
 
 
 class TestHostSuppliedMcpServers:

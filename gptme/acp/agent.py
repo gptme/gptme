@@ -2019,7 +2019,7 @@ class GptmeAgent:
                 ),
             )
             # Send error message
-            error_chunk = update_agent_message(text_block(f"Error: {e}"))
+            error_chunk = update_agent_message(text_block(f"\n\nError: {e}\n\n"))
             if self._conn:
                 await self._send_until_cancelled(
                     active_turn,
