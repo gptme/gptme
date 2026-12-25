@@ -70,6 +70,40 @@ describe('ApiClient silent event stream', () => {
     expect(MockEventSource.instances[1].url).toContain('cursor=session-1%3A3');
   });
 
+  it.each(['sendMessage', 'step'] as const)(
+    'gives up a %s that hangs on the dead connection, but not a slow one',
+    async (request) => {
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+          })
+      ) as never;
+      try {
+        const client = await subscribe();
+        client.setConnected(true);
+        const settled = jest.fn();
+        const sending =
+          request === 'step'
+            ? client.step('conv-1')
+            : client.sendMessage('conv-1', { role: 'user', content: 'hi' });
+        sending.then(() => settled('done'), settled);
+        for (let i = 0; i < 8; i++) {
+          await jest.advanceTimersByTimeAsync(15_000);
+          MockEventSource.instances[0].emit({ type: 'ping' });
+        }
+        expect(settled).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(45_000);
+        expect(settled).toHaveBeenCalledWith(
+          expect.objectContaining({ name: 'ApiClientError', message: 'The connection was lost' })
+        );
+      } finally {
+        global.fetch = originalFetch;
+      }
+    }
+  );
+
   it('does not reopen a stream the app closed', async () => {
     const client = await subscribe();
     client.closeEventStream('conv-1');

@@ -895,6 +895,8 @@ export class ApiClient {
   // `epoch` is bumped by closeEventStream: a request started under an older
   // epoch no longer owns the conversation (it may now be open on another server).
   private logResyncs = new Map<string, LogResync>();
+  // Messages and steps the server has not answered yet (see postWhileAlive).
+  private unansweredPosts = new Map<string, Set<AbortController>>();
   // Another look at the history is due (see resyncAgainIfUnsettled).
   private resyncsAgain = new Map<string, { attempt: number; timer: number }>();
   // A replay gap outlives a failed fetch. A new gap gets a new token so an
@@ -1017,6 +1019,24 @@ export class ApiClient {
         method: 'POST',
       }
     );
+  }
+
+  /**
+   * Run a POST of a chat. It has no deadline (a slash command can take minutes), but
+   * is given up when the chat's event stream shows that the connection is dead.
+   */
+  private async postWhileAlive<T>(
+    conversationId: string,
+    controller: AbortController,
+    post: () => Promise<T>
+  ): Promise<T> {
+    const posts = this.unansweredPosts.get(conversationId) ?? new Set();
+    this.unansweredPosts.set(conversationId, posts.add(controller));
+    try {
+      return await post();
+    } finally {
+      posts.delete(controller);
+    }
   }
 
   /** Re-open a stream the app still wants but whose connection gave up. */
@@ -1785,6 +1805,9 @@ export class ApiClient {
       window.clearTimeout(timers?.silenceTimer);
       const silenceTimer = window.setTimeout(() => {
         console.warn(`[ApiClient] Event stream for ${conversationId} went silent, reconnecting`);
+        for (const post of this.unansweredPosts.get(conversationId) ?? []) {
+          post.abort(new ApiClientError('The connection was lost'));
+        }
         handleStreamError(true);
       }, EVENT_STREAM_SILENCE_MS);
       this.eventStreamTimers.set(conversationId, { ...timers, silenceTimer });
@@ -2865,14 +2888,21 @@ export class ApiClient {
     }
     try {
       const request: SendMessageRequest = { ...message, branch, client_id: message._sendId };
-      await this.fetchJson<{ status: string }>(
-        `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
-        {
-          method: 'POST',
-          body: JSON.stringify(request),
-          signal: this.controller?.signal,
-        }
-      );
+      const controller = new AbortController();
+      const cancel = this.controller?.signal;
+      const forward = () => controller.abort(cancel?.reason);
+      if (cancel?.aborted) forward();
+      cancel?.addEventListener('abort', forward);
+      await this.postWhileAlive(logfile, controller, () =>
+        this.fetchJson<{ status: string }>(
+          `${this.baseUrl}/api/v2/conversations/${encodeURIComponent(logfile)}`,
+          {
+            method: 'POST',
+            body: JSON.stringify(request),
+            signal: controller.signal,
+          }
+        )
+      ).finally(() => cancel?.removeEventListener('abort', forward));
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         throw new ApiClientError('Request aborted', 499);
@@ -3121,16 +3151,16 @@ export class ApiClient {
         );
       let request: { status: string; message: string; session_id: string };
       try {
-        request = await postStep(sessionId);
+        request = await this.postWhileAlive(logfile, controller, () => postStep(sessionId));
       } catch (error) {
         if (!ApiClient.isSessionGoneError(error)) throw error;
         console.warn(`[ApiClient] Session ${sessionId} expired on the server; renewing`);
         sessionId = await this.renewSession(logfile);
-        request = await postStep(sessionId);
+        request = await this.postWhileAlive(logfile, controller, () => postStep(sessionId));
       }
       console.log(`[ApiClient] Generation started:`, request);
     } catch (error) {
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted && !ApiClientError.isApiError(controller.signal.reason)) {
         console.log('Generation request aborted');
         return;
       }
