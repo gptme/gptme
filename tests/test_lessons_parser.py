@@ -1117,6 +1117,7 @@ def test_indented_unquoted_glob_after_blank_comment_keeps_metadata(tmp_path: Pat
         ("{*.py,*.sql} # python, don't skip sql", ["{*.py,*.sql}"]),
         ("**/*.py  # python", ["**/*.py"]),
         ("**/#*.py", ["**/#*.py"]),
+        (r"{app,pages}/**/\[slug\].tsx", [r"{app,pages}/**/\[slug\].tsx"]),
         ("'{*.py,*.sql}'", ["{*.py,*.sql}"]),
         ('"{*.py,*.sql}"', ["{*.py,*.sql}"]),
         ('["{*.py,*.sql}"]', ["{*.py,*.sql}"]),

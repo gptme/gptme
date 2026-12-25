@@ -292,8 +292,8 @@ def _fix_unquoted_globs(frontmatter_str: str) -> str:
         match = re.match(r"^(\s*globs:\s*)([*{][^\"']+?)(\s+#.*|\s*)$", line)
         if match:
             prefix, value, rest = match.groups()
-            # Quote the value
-            line = f'{prefix}"{value}"{rest}'
+            # Single quotes: YAML keeps a backslash in them as it is
+            line = f"{prefix}'{value}'{rest}"
         fixed_lines.append(line)
 
     return "\n".join(fixed_lines)
