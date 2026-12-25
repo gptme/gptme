@@ -395,6 +395,8 @@ describe('MainLayout right sidebar owner threading', () => {
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/chat/task-7-0'));
     expect(mockCreateTask).toHaveBeenCalledWith({ content: 'ship it' });
     expect(conversations$.get('task-7-0')?.needsInitialStep.get()).toBe(true);
+    // Stop is there before the events connect
+    expect(conversations$.get('task-7-0')?.isGenerating.get()).toBe(true);
     expect(mockRefetchConversations).toHaveBeenCalledTimes(1);
   });
 

@@ -67,7 +67,12 @@ import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ConversationSummary } from '@/types/conversation';
 import type { Task, CreateTaskRequest } from '@/types/task';
-import { selectedConversation$, initConversation, conversations$ } from '@/stores/conversations';
+import {
+  selectedConversation$,
+  initConversation,
+  conversations$,
+  setGenerating,
+} from '@/stores/conversations';
 import {
   leftSidebarVisible$,
   rightSidebarVisible$,
@@ -411,6 +416,8 @@ const MainLayout: FC<Props> = ({ conversationId, taskId }) => {
       // The server only saves the task. Opening its conversation starts the work,
       // like a new chat, where the user can also confirm the tools it wants to run.
       initConversation(conversationId, undefined, { needsInitialStep: true });
+      // Offer Stop from the start: it also cancels a start that is still connecting.
+      setGenerating(conversationId, true);
       navigate(chatRoute(conversationId));
       void refetch();
     },
