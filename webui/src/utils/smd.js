@@ -1205,7 +1205,7 @@ export function parser_write(p, chunk) {
 				*/
             if (symbol !== char) {
               add_token(p, italic);
-              p.reopened_len = p.len;
+              if (symbol === '*') p.reopened_len = p.len;
               p.pending = char;
             } else {
               consume(p, char);

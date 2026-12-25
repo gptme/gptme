@@ -839,6 +839,10 @@ describe('characters that are not markdown stay in the text', () => {
       ]);
     });
 
+    it(`an unpaired _ after a closing __ stays in the text (${how})`, () => {
+      expect(parse('__a _b__ c', streaming).textContent).toBe('a b_ c');
+    });
+
     it(`a * after a space cannot close an emphasis (${how})`, () => {
       expect(parse('match *.py and *.js files', streaming).textContent).toBe(
         'match *.py and *.js files'
