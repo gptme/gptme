@@ -828,6 +828,15 @@ def _tool_instructions() -> str:
 _PLAIN_FUNCTIONS = ("read_url", "search", "pdf_to_images")
 
 
+def _plain_examples(tool_format):
+    return f"""
+### Reading a page
+User: which is the latest ActivityWatch version?
+Assistant: Let's read the downloads page.
+{ToolUse("ipython", [], "read_url('https://activitywatch.net/downloads/')").to_output(tool_format)}
+""".strip()
+
+
 def _plain_spec() -> ToolSpec:
     """The tool without Playwright and lynx: only what needs no browser."""
     search_note = (
@@ -849,6 +858,7 @@ Use read_url to fetch live web content. Prefer it over memory for current
 information, and over scraping pages with shell commands. For services with
 APIs, prefer shell or Python. Name the address your answer comes from.""",
         instructions_format={"tool": text},
+        examples=_plain_examples,
         functions=[f for f in tool.functions or [] if f.name in _PLAIN_FUNCTIONS],
     )
 
@@ -1047,10 +1057,13 @@ def read_url(url: str, max_pages: int | None = None) -> str:
         # Note: will be served as raw content without browser rendering
 
     # Otherwise use normal browser reading (max_pages ignored)
+    if browser is None:
+        # A PDF that the HEAD check above missed still honours max_pages.
+        return _read_url_plain(url, max_pages)
     return _read_url_with_browser(url)
 
 
-def _read_url_plain(url: str) -> str:
+def _read_url_plain(url: str, max_pages: int | None = None) -> str:
     """Read a page without a browser backend."""
     import urllib3
 
@@ -1066,7 +1079,7 @@ def _read_url_plain(url: str) -> str:
         ) as response:
             content_type = response.headers.get("Content-Type", "").lower()
             if content_type.startswith("application/pdf"):
-                return _read_pdf_url(response.url)
+                return _read_pdf_url(response.url, max_pages)
             return _browser_plain.fetch(response, url)
     except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as e:
         raise RuntimeError(f"Could not read {url}: {e}") from e

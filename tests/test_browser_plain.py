@@ -44,6 +44,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send("Blåbärssylt".encode("latin-1"), "text/plain; charset=latin-1")
         elif path == "/json":
             self._send(b'{"version": "1.2"}', "application/json")
+        elif path == "/pdf":
+            self._send(b"%PDF-1.4", "application/pdf")
         elif path == "/binary":
             self._send(b"\x00\x01", "application/zip")
         elif path == "/missing":
@@ -151,24 +153,54 @@ def test_redirect_to_a_host_that_is_not_allowed_is_not_followed(site):
 
 def test_public_page_cannot_redirect_into_the_local_network(site, monkeypatch):
     # The test server stands in for both sides: "localhost" plays the public host.
-    monkeypatch.setattr(plain, "_is_local_network", lambda url: "127.0.0.1" in url)
+    monkeypatch.setattr(
+        plain, "_addresses_are_public", lambda url: ["127.0.0.1" not in url]
+    )
 
     with pytest.raises(ValueError, match="inside the local network"):
         browser.read_url(site + "/redirect")
 
 
 @pytest.mark.parametrize(
-    ("url", "local"),
+    ("url", "public"),
     [
-        ("http://127.0.0.1/", True),
-        ("http://[::1]:8000/", True),
-        ("http://10.0.0.8/", True),
-        ("http://169.254.169.254/latest/meta-data", True),
-        ("http://93.184.215.14/", False),
+        ("http://127.0.0.1/", False),
+        ("http://[::1]:8000/", False),
+        ("http://[::ffff:127.0.0.1]/", False),
+        ("http://10.0.0.8/", False),
+        ("http://169.254.169.254/latest/meta-data", False),
+        ("http://93.184.215.14/", True),
     ],
 )
-def test_local_network_addresses(url, local):
-    assert plain._is_local_network(url) is local
+def test_public_addresses(url, public):
+    assert set(plain._addresses_are_public(url)) == {public}
+
+
+@pytest.mark.parametrize(
+    ("start", "followed"),
+    [([True], False), ([True, False], False), ([False], True), ([], False)],
+)
+def test_only_a_wholly_local_start_may_redirect_inside(monkeypatch, start, followed):
+    addresses = {"http://start/": start, "http://inside/": [False]}
+    monkeypatch.setattr(plain, "_addresses_are_public", addresses.__getitem__)
+
+    if followed:
+        plain.refuse_redirect_into_local_network("http://start/", "http://inside/")
+    else:
+        with pytest.raises(ValueError, match="inside the local network"):
+            plain.refuse_redirect_into_local_network("http://start/", "http://inside/")
+
+
+def test_max_pages_reaches_a_pdf_the_head_check_missed(site, monkeypatch):
+    seen = []
+    monkeypatch.setattr(browser, "_is_pdf_url", lambda url: False)
+    monkeypatch.setattr(
+        browser, "_read_pdf_url", lambda url, max_pages=None: seen.append(max_pages)
+    )
+
+    browser.read_url(site + "/pdf", max_pages=0)
+
+    assert seen == [0]
 
 
 def test_tool_is_there_without_a_backend_and_offers_only_what_works():
@@ -180,7 +212,9 @@ def test_tool_is_there_without_a_backend_and_offers_only_what_works():
         "search",
         "pdf_to_images",
     ]
-    assert "screenshot_url" not in spec.instructions_format["tool"]
+    shown = spec.instructions_format["tool"] + spec.get_examples("markdown")
+    assert "read_url" in shown
+    assert "screenshot_url" not in shown and "open_page" not in shown
 
 
 def test_version_and_date_from_metadata_and_no_xml_noise():
