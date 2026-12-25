@@ -830,7 +830,9 @@ def test_mcp_tools_that_may_write_are_named(manager, monkeypatch, read_only):
     spec = ToolSpec("files.write", "", is_mcp=True, hints=hints)
     monkeypatch.setattr(gptme.tools, "get_tool", lambda name: spec)
     monkeypatch.setattr(
-        ToolUse, "iter_from_content", lambda c: iter([ToolUse("files.write", [], "{}")])
+        ToolUse,
+        "iter_from_content",
+        lambda c, *_: iter([ToolUse("files.write", [], "{}")]),
     )
     manager.append(Message("assistant", "call"))
     found = file_history.commands_in_turn(manager.log.messages, current_turn(manager))
@@ -847,7 +849,7 @@ def test_a_conversion_is_named(manager, monkeypatch, dry_run, named):
     monkeypatch.setattr(
         ToolUse,
         "iter_from_content",
-        lambda c: iter([ToolUse("convert", None, None, kwargs)]),
+        lambda c, *_: iter([ToolUse("convert", None, None, kwargs)]),
     )
     manager.append(Message("assistant", "call"))
     turn = current_turn(manager)
@@ -863,7 +865,7 @@ def test_an_edit_without_history_keeps_its_whole_file_name(manager, monkeypatch)
         ToolUse("save", ["save saved.md"], "x"),
         ToolUse("patch_many", ["a.txt", "b.txt"], "x"),
     ]
-    monkeypatch.setattr(ToolUse, "iter_from_content", lambda c: iter(uses))
+    monkeypatch.setattr(ToolUse, "iter_from_content", lambda c, *_: iter(uses))
     manager.append(Message("assistant", "call"))
     assert file_history.edits_without_history(
         manager.logdir, manager.log.messages, current_turn(manager)
@@ -920,3 +922,43 @@ def test_a_turn_with_only_too_large_files_offers_nothing(
     monkeypatch.setattr(session, "_agrees", lambda q: pytest.fail("asked"))
     session._offer_take_back(manager.logdir, current_turn(manager))
     assert "too large" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("call", "named"),
+    [
+        ('@shell(c1): {"command": "touch new.txt"}', ["touch new.txt"]),
+        # The server was unloaded since, so its hints are gone: name it.
+        ('@files.write(c1): {"path": "a.txt"}', ["files.write"]),
+    ],
+)
+def test_calls_in_the_format_they_were_made_in_are_named(manager, call, named):
+    """`/model` or `/tools` may have switched the format since."""
+    from gptme.tools.base import get_tool_format, set_tool_format
+
+    manager.append(Message("assistant", call, metadata={"tool_format": "tool"}))
+    before = get_tool_format()
+    set_tool_format("markdown")
+    try:
+        found = file_history.commands_in_turn(
+            manager.log.messages, current_turn(manager)
+        )
+    finally:
+        set_tool_format(before)
+    assert found == named
+
+
+@pytest.mark.parametrize("as_text", [True, False])
+def test_the_files_of_a_native_patch_many_call_are_named(manager, as_text):
+    import json
+
+    patches: object = [{"path": "a.txt", "patch": "x"}, {"path": "b.txt", "patch": "y"}]
+    call = json.dumps({"patches": json.dumps(patches) if as_text else patches})
+    manager.append(
+        Message(
+            "assistant", f"@patch_many(c1): {call}", metadata={"tool_format": "tool"}
+        )
+    )
+    assert file_history.edits_without_history(
+        manager.logdir, manager.log.messages, current_turn(manager)
+    ) == ["patch_many a.txt b.txt"]

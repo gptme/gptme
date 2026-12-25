@@ -128,7 +128,28 @@ def _tool_uses_in_turn(messages, turn: str, from_index: int):
         if m.role == "user" and not is_message_command(m.content):
             current = m.timestamp.strftime("%Y%m%dT%H%M%S%f")
         elif m.role == "assistant" and current == turn and i >= from_index:
-            yield from ToolUse.iter_from_content(m.content)
+            # `/model` or `/tools` may have switched the format since.
+            made_in = (m.metadata or {}).get("tool_format")
+            yield from ToolUse.iter_from_content(m.content, made_in)
+
+
+def _target_of(use) -> str:
+    """The file or files a call of one of gptme's file tools names."""
+    kwargs = use.kwargs or {}
+    if path := kwargs.get("path"):
+        return str(path)
+    patches = kwargs.get("patches")
+    if isinstance(patches, str):
+        try:
+            patches = json.loads(patches)
+        except ValueError:
+            patches = None
+    if isinstance(patches, list):
+        return " ".join(
+            str(p["path"]) for p in patches if isinstance(p, dict) and "path" in p
+        )
+    # A code block's arguments start with the tool's own name.
+    return " ".join(use.args or []).removeprefix(f"{use.tool} ")
 
 
 def edits_without_history(
@@ -141,14 +162,11 @@ def edits_without_history(
     """
     if (Path(logdir) / HISTORY_DIR / turn).exists():
         return []
-    found: list[str] = []
-    for use in _tool_uses_in_turn(messages, turn, from_index):
-        if use.tool in _FILE_TOOLS:
-            # A code block's arguments start with the tool's own name.
-            target = (use.kwargs or {}).get("path") or " ".join(
-                use.args or []
-            ).removeprefix(f"{use.tool} ")
-            found.append(f"{use.tool} {target}".strip())
+    found = [
+        f"{use.tool} {_target_of(use)}".strip()
+        for use in _tool_uses_in_turn(messages, turn, from_index)
+        if use.tool in _FILE_TOOLS
+    ]
     return list(dict.fromkeys(found))
 
 
@@ -160,6 +178,7 @@ def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
     id (old messages without a timestamp) stay out.
     """
     from ..tools import get_tool
+    from ..tools._allowlist import is_mcp_allowlist_entry
 
     found: list[str] = []
     for use in _tool_uses_in_turn(messages, turn, from_index):
@@ -180,9 +199,12 @@ def commands_in_turn(messages, turn: str, *, from_index: int = 0) -> list[str]:
             kwargs = use.kwargs or {}
             if str(kwargs.get("dry_run", "")).lower() != "true":
                 found.append(f"convert {kwargs.get('output_path', '')}".strip())
-        elif (spec := get_tool(use.tool)) and spec.is_mcp:
-            if "read-only" not in spec.hints:
+        elif spec := get_tool(use.tool):
+            if spec.is_mcp and "read-only" not in spec.hints:
                 found.append(use.tool)
+        elif is_mcp_allowlist_entry(use.tool):
+            # Its server was unloaded since, and what the tool may do with it.
+            found.append(use.tool)
     return found
 
 
