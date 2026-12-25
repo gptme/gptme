@@ -275,6 +275,18 @@ export function ApiProvider({
         const callerBaseUrl = passedStoredSidecarValues ? undefined : config?.baseUrl;
         const callerAuthToken = passedStoredSidecarValues ? undefined : config?.authToken;
 
+        // A caller URL on 5700 is not the app's server once the app had to leave
+        // 5700: what holds it is someone else's, and must not get the app's token.
+        const callerIsSidecar =
+          callerBaseUrl !== undefined &&
+          tauriServerStatus &&
+          isTauriSidecarTarget(
+            callerBaseUrl,
+            tauriServerStatus.port,
+            false,
+            tauriServerStatus.port !== 5700
+          );
+
         const updates: Partial<ServerConfig> = {
           ...(config?.baseUrl !== undefined && { baseUrl: config.baseUrl }),
           ...(config?.authToken !== undefined && { authToken: config.authToken }),
@@ -299,8 +311,7 @@ export function ApiProvider({
             sidecarManaged,
             ownCredential
           ) &&
-          (callerBaseUrl === undefined ||
-            isTauriSidecarTarget(callerBaseUrl, tauriServerStatus.port))
+          (callerBaseUrl === undefined || callerIsSidecar)
         ) {
           const sidecarUrl = `http://127.0.0.1:${tauriServerStatus.port}`;
           if (callerBaseUrl === undefined) {
@@ -330,7 +341,7 @@ export function ApiProvider({
           !tauriServerStatus.existing_server_detected &&
           isTauriSidecarTarget(activeServer.baseUrl, tauriServerStatus.port, sidecarManaged) &&
           callerBaseUrl !== undefined &&
-          !isTauriSidecarTarget(callerBaseUrl, tauriServerStatus.port) &&
+          !callerIsSidecar &&
           callerAuthToken === undefined &&
           activeServer.authToken
         ) {
@@ -860,8 +871,10 @@ export function ApiProvider({
       .then((response) => {
         if (response.status === 401 || response.status === 403) markIfUnchanged();
       })
-      .catch(() => {
-        // Not readable from here: no answer, too slow, or a program that is not a
+      .catch((error: unknown) => {
+        // Too slow says nothing about the token (a server that is starting up).
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        // Not readable from here: nothing answered, or a program that is not a
         // gptme server and so refuses the preflight the webview sends first.
         // The app cannot use what holds 5700 with this token either, so the
         // entry follows the app's own server.

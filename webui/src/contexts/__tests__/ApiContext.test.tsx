@@ -439,6 +439,21 @@ describe('ApiProvider mobile auto-connect', () => {
         });
       });
 
+      it('leaves it alone when what holds 5700 is only slow to answer', async () => {
+        const fetchMock = jest
+          .fn()
+          .mockRejectedValue(new DOMException('The operation was aborted.', 'AbortError'));
+        (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
+        unmarkedLocal();
+        sidecarOn(5712);
+
+        renderProvider();
+
+        await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(mockUpdateServer).not.toHaveBeenCalled();
+      });
+
       it('sends the token only to the URL the entry was saved with', async () => {
         // `localhost` can reach a listener `127.0.0.1` does not.
         const fetchMock = answerWith(401);
@@ -534,9 +549,8 @@ describe('ApiProvider mobile auto-connect', () => {
 
       renderProvider();
 
-      await waitFor(() => {
-        expect(mockUseTauriServerStatus).toHaveBeenCalled();
-      });
+      await waitFor(() => expect(fetch).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(mockUpdateServer).not.toHaveBeenCalled();
     });
 
@@ -557,9 +571,8 @@ describe('ApiProvider mobile auto-connect', () => {
 
       renderProvider();
 
-      await waitFor(() => {
-        expect(mockUseTauriServerStatus).toHaveBeenCalled();
-      });
+      await waitFor(() => expect(fetch).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(mockUpdateServer).not.toHaveBeenCalled();
     });
 
@@ -673,6 +686,45 @@ describe('ApiProvider mobile auto-connect', () => {
       expect(mockGetClientForServerConfig).toHaveBeenCalledWith(
         'server-1',
         expect.objectContaining({ baseUrl: 'http://127.0.0.1:5712', authToken: 'sidecar-token' })
+      );
+    });
+
+    it('does not hand the app’s token to a caller URL on 5700 once the app is elsewhere', async () => {
+      // Something else holds 5700; a `#baseUrl=` link or a settings edit points
+      // the marked entry there without a token.
+      withServers([
+        {
+          id: 'server-1',
+          name: 'Local',
+          baseUrl: 'http://127.0.0.1:5712',
+          authToken: 'sidecar-token',
+          sidecarManaged: true,
+        },
+      ]);
+      sidecarOn(5712);
+      mockUpdateServer.mockImplementation(() => undefined);
+      let connectFromProbe!: ReturnType<typeof useApi>['connect'];
+      function ConnectProbe() {
+        connectFromProbe = useApi().connect;
+        return null;
+      }
+      render(
+        <ApiProvider queryClient={new QueryClient()}>
+          <ConnectProbe />
+        </ApiProvider>
+      );
+      await waitFor(() => expect(mockUseTauriServerStatus).toHaveBeenCalled());
+      mockGetClientForServerConfig.mockClear();
+
+      await act(async () => {
+        await connectFromProbe({ baseUrl: 'http://127.0.0.1:5700' }, 'server-1').catch(
+          () => undefined
+        );
+      });
+
+      expect(mockGetClientForServerConfig).toHaveBeenCalledWith(
+        'server-1',
+        expect.objectContaining({ baseUrl: 'http://127.0.0.1:5700', authToken: null })
       );
     });
   });
