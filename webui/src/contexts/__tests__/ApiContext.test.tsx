@@ -287,9 +287,12 @@ describe('ApiProvider mobile auto-connect', () => {
     renderProvider();
 
     await waitFor(() => {
+      // The marker lets the entry follow the sidecar when the next launch has to
+      // use another port; without it the token would look like the user's own.
       expect(mockUpdateServer).toHaveBeenCalledWith('server-1', {
         authToken: 'sidecar-token',
         useAuthToken: true,
+        sidecarManaged: true,
       });
     });
   });
@@ -511,6 +514,58 @@ describe('ApiProvider mobile auto-connect', () => {
       expect(mockCheckConnection).toHaveBeenCalled();
     });
     expect(mockUpdateServer).not.toHaveBeenCalled();
+  });
+
+  it('takes a port on which the user saved a server with its own token', async () => {
+    const { serverRegistry$ } = jest.requireMock('@/stores/servers') as {
+      serverRegistry$: { set: (value: unknown) => void };
+    };
+    const entry = { createdAt: 0, lastUsedAt: 0, useAuthToken: true };
+    serverRegistry$.set({
+      activeServerId: 'server-1',
+      connectedServerIds: [],
+      servers: [
+        {
+          ...entry,
+          id: 'server-1',
+          name: 'Local',
+          baseUrl: 'http://127.0.0.1:5712',
+          authToken: 'previous-launch-token',
+          sidecarManaged: true,
+        },
+        {
+          ...entry,
+          id: 'server-2',
+          name: 'Mine',
+          baseUrl: 'http://127.0.0.1:5700',
+          authToken: 'user-token',
+        },
+      ],
+    });
+    mockUseTauriServerStatus.mockReturnValue({
+      isLoading: false,
+      managesLocalServer: true,
+      serverStatus: {
+        running: true,
+        port: 5700,
+        port_available: false,
+        manages_local_server: true,
+        existing_server_detected: false,
+        auth_token: 'sidecar-token',
+      },
+    });
+
+    renderProvider();
+
+    await waitFor(() => {
+      expect(mockUpdateServer).toHaveBeenCalledWith('server-1', {
+        baseUrl: 'http://127.0.0.1:5700',
+        sidecarManaged: true,
+        authToken: 'sidecar-token',
+        useAuthToken: true,
+      });
+    });
+    expect(mockUpdateServer).not.toHaveBeenCalledWith('server-2', expect.anything());
   });
 
   it('keeps the sidecar marker when the caller passes this launch sidecar URL', async () => {

@@ -1870,6 +1870,7 @@ describe('SetupWizard', () => {
     }));
     mockInvokeTauri.mockImplementation(async (command: string) => {
       if (command === 'start_server') restarted = true;
+      if (command === 'get_server_status') return { running: restarted };
     });
     await reachProviderStep();
     fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
@@ -1898,12 +1899,33 @@ describe('SetupWizard', () => {
     }));
     mockInvokeTauri.mockImplementation(async (command: string) => {
       if (command === 'stop_server') throw new Error('No server process running');
+      if (command === 'get_server_status') return { running: true };
     });
     await reachProviderStep();
     fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/restarted the server/i);
     expect(screen.queryByText(/quit gptme, start it again/i)).not.toBeInTheDocument();
+  });
+
+  it('does not claim a restart when start_server reused a running server', async () => {
+    mockFetch.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/api/v2/models')
+          ? { models: [], recommended: [] }
+          : { provider_configured: false },
+    }));
+    mockInvokeTauri.mockImplementation(async (command: string) => {
+      if (command === 'stop_server') throw new Error('No server process running');
+      if (command === 'get_server_status') return { running: false };
+    });
+    await reachProviderStep();
+    fireEvent.click(screen.getByRole('button', { name: /i configured a provider/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/restart it and try again/i);
+    expect(screen.queryByText(/restarted the server/i)).not.toBeInTheDocument();
   });
 
   it('does not claim a restart when start_server itself failed', async () => {

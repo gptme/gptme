@@ -528,8 +528,13 @@ export function updateServer(
   // Check for duplicate URL if URL is being changed
   if (updates.baseUrl) {
     const normalized = normalizeUrl(updates.baseUrl);
+    // The app's own server can get a port on which the user saved a server with
+    // its own token. Both entries stay: the token is what tells them apart.
     const duplicate = registry.servers.find(
-      (s) => s.id !== id && normalizeUrl(s.baseUrl) === normalized
+      (s) =>
+        s.id !== id &&
+        normalizeUrl(s.baseUrl) === normalized &&
+        !(updates.sidecarManaged && s.authToken && !s.sidecarManaged)
     );
     if (duplicate) {
       throw new Error(`A server with URL "${updates.baseUrl}" already exists: "${duplicate.name}"`);

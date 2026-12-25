@@ -754,14 +754,14 @@ export function ApiProvider({
     if (needsTauriServerUrlSync) {
       // Another saved entry may already have the sidecar's URL. `updateServer`
       // rejects duplicate URLs, so switch to that entry instead of moving this one.
+      // Not to one with the user's own token: it keeps that, and `updateServer`
+      // lets the sidecar's entry have the same URL next to it.
       const sameUrl = registry.servers.find(
-        (s) => s.id !== activeServer.id && s.baseUrl.replace(/\/+$/, '') === tauriServerBaseUrl
+        (s) =>
+          s.id !== activeServer.id &&
+          s.baseUrl.replace(/\/+$/, '') === tauriServerBaseUrl &&
+          (!s.authToken || s.sidecarManaged)
       );
-      // A user entry that happens to sit on the sidecar's port keeps its own
-      // credential; taking it over would hand the app's token to their server.
-      if (sameUrl && sameUrl.authToken && !sameUrl.sidecarManaged) {
-        return;
-      }
       if (sameUrl) {
         // That entry is the sidecar now, so it takes over following its port. The
         // old one stops, or it would hand the selection back here every time.
@@ -787,6 +787,11 @@ export function ApiProvider({
       if (!tokenAlreadySet && !tauriServerStatus.existing_server_detected) {
         updates.authToken = tauriServerStatus.auth_token;
         updates.useAuthToken = true;
+      }
+      // Without the marker the next launch takes this token for the user's own,
+      // and the entry stays on a port that is taken by then.
+      if (!activeServer.sidecarManaged && !tauriServerStatus.existing_server_detected) {
+        updates.sidecarManaged = true;
       }
     }
     if (Object.keys(updates).length === 0) return;

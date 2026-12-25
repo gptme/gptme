@@ -281,6 +281,26 @@ describe('same-origin discovery', () => {
     serverRegistry$.set(previous);
   });
 
+  it("lets the app's own server share a URL only with an entry that has the user's token", () => {
+    const previous = serverRegistry$.peek();
+    const registry = makeRegistry();
+    const [local] = registry.servers;
+    const mine = { ...local, id: 'mine', name: 'Mine', isPreset: false };
+    mine.baseUrl = 'http://127.0.0.1:5799';
+    mine.authToken = 'user-token';
+    serverRegistry$.set({ ...registry, servers: [local, mine] });
+    const move = { baseUrl: 'http://127.0.0.1:5799' };
+
+    expect(() => updateServer('local', move)).toThrow('already exists');
+    updateServer('local', { ...move, sidecarManaged: true, authToken: 'app-token' });
+    const tokens = serverRegistry$.peek().servers.map((s) => [s.baseUrl, s.authToken]);
+    expect(tokens).toEqual([
+      ['http://127.0.0.1:5799', 'app-token'],
+      ['http://127.0.0.1:5799', 'user-token'],
+    ]);
+    serverRegistry$.set(previous);
+  });
+
   it("stops treating an entry as the app's own server once its URL is edited by hand", () => {
     const previous = serverRegistry$.peek();
     const registry = makeRegistry();

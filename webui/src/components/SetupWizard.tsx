@@ -590,20 +590,19 @@ export function SetupWizard() {
     }
   };
 
-  // Returns false when the app had no server of its own to stop: start_server
-  // may then have reused one that was already running, with its old config.
+  // Returns false when start_server reused a server that was already running:
+  // that one still has its old config.
   const restartServer = async (): Promise<boolean> => {
     try {
       await invokeTauri('stop_server');
     } catch {
       // No running server is fine; start_server will still launch one.
     }
-    // start_server throws when it cannot launch, so reaching here means a fresh
-    // sidecar is running and has read the current config. A failed stop is not a
-    // failed restart, and the caller's message depends on the difference.
     await startServerWithRetry();
     lastAutoAdvanceBaseUrlRef.current = null;
-    return true;
+    // `running` is true only for a server the app launched itself.
+    const status = await invokeTauri<{ running: boolean } | undefined>('get_server_status');
+    return status?.running === true;
   };
 
   // Save the user's API key through the server surface, then use the Tauri
