@@ -642,7 +642,9 @@ def _get_process_timing(pid: int) -> tuple[int | None, float | None, str | None]
     system = platform.system()
     if system == "Linux":
         try:
-            stat_raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+            stat_raw = Path(f"/proc/{pid}/stat").read_text(
+                encoding="utf-8", errors="replace"
+            )
             # Parse /proc/pid/stat — comm (field 2) can contain spaces/parens
             right = stat_raw[stat_raw.rfind(")") + 2 :]
             fields = right.split()

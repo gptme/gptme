@@ -24,7 +24,12 @@ def missing_encoding(source: str) -> list[tuple[int, str]]:
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
             continue
         name = node.func.attr
-        if len(node.args) != ARGS_BEFORE_ENCODING.get(name):
+        # More positional arguments than that means ``encoding`` was passed
+        # positionally; fewer (``write_text(data=s)``) leaves it missing.
+        if (
+            name not in ARGS_BEFORE_ENCODING
+            or len(node.args) > ARGS_BEFORE_ENCODING[name]
+        ):
             continue
         # ``**kwargs`` (arg is None) may carry the encoding.
         if any(kw.arg in ("encoding", None) for kw in node.keywords):

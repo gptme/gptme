@@ -2501,7 +2501,9 @@ class ShellSession:
             live = []
             for pid, ticks in self._prior_jobs.items():
                 try:
-                    stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+                    stat = Path(f"/proc/{pid}/stat").read_text(
+                        encoding="utf-8", errors="replace"
+                    )
                 except OSError:
                     continue
                 if (

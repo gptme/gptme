@@ -73,7 +73,11 @@ def _snapshot_descendants(pid: int) -> dict[int, int | None]:
 
 def _proc_comm(pid: int) -> str | None:
     try:
-        return Path(f"/proc/{pid}/comm").read_text(encoding="utf-8").strip()
+        return (
+            Path(f"/proc/{pid}/comm")
+            .read_text(encoding="utf-8", errors="replace")
+            .strip()
+        )
     except OSError:
         return None
 
@@ -146,7 +150,7 @@ def _kill_descendants(
 def _proc_start_ticks(pid: int) -> int | None:
     """Field 22 of ``/proc/<pid>/stat``, or None without procfs."""
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
         return int(stat.rsplit(")", 1)[1].split()[19])
     except (OSError, IndexError, ValueError):
         return None
