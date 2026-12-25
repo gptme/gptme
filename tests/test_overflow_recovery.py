@@ -816,6 +816,30 @@ def test_server_revoked_overflow_does_not_retry_or_publish(
         SessionManager.remove_session(session.id)
 
 
+@pytest.mark.parametrize(
+    ("model", "told"), [("local/llama3.1:8b", True), ("openai/gpt-4", False)]
+)
+def test_window_smaller_than_the_instructions_says_what_helps(
+    tmp_path, caplog, model, told
+):
+    """A first "hello" can already be too long; only a local window can be raised."""
+    from gptme.tools.autocompact.recovery import recover_reply
+
+    messages = [Message("system", "Instructions " * 200), Message("user", "hello")]
+    manager = LogManager(messages, logdir=tmp_path / "conversation")
+
+    def generate(prepared):
+        raise overflow()
+
+    with (
+        caplog.at_level("WARNING", logger="gptme.tools.autocompact.recovery"),
+        pytest.raises(httpx.HTTPStatusError, match="maximum context length"),
+    ):
+        recover_reply(manager, messages, model, generate, lambda messages: messages)
+    hints = [r for r in caplog.records if "context window of 32768" in r.getMessage()]
+    assert len(hints) == told
+
+
 def test_many_context_rejections_are_bounded_to_eight_retries(tmp_path, monkeypatch):
     from gptme.tools.autocompact.events import read_compaction_events
     from gptme.tools.autocompact.recovery import recover_reply
