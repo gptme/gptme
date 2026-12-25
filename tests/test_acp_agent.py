@@ -1029,6 +1029,43 @@ class TestSendSessionOpenNotifications:
         assert "session_1" in agent._session_commands_advertised
 
 
+class TestFirstRunBannerAndInitError:
+    """A new session's banner and a failed start read as separate paragraphs."""
+
+    @staticmethod
+    def _texts(agent):
+        return [
+            c.kwargs["update"].content.text
+            for c in agent._conn.session_update.await_args_list
+            if getattr(c.kwargs.get("update"), "session_update", None)
+            == "agent_message_chunk"
+        ]
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_new_session_banner_is_a_paragraph_of_its_own(self):
+        """The first answer is concatenated onto the banner by clients."""
+        agent = _make_agent_with_conn()
+        _run(agent._send_session_open_notifications("s1", "m/x", "/tmp"))
+        banner = self._texts(agent)[0]
+        assert banner.endswith("Using workspace: /tmp\n\n"), banner
+
+    @pytest.mark.skipif(not _import_acp(), reason="requires acp package")
+    def test_prompt_after_failed_start_repeats_the_error(self):
+        """The error is kept: a second prompt must not fall through to a traceback."""
+        agent = _make_agent_with_conn()
+        agent._init_error = "gptme initialization failed: no provider"
+        _run(agent._send_session_open_notifications("s1", None, "/tmp"))
+        for _ in range(2):
+            response = _run(
+                agent.prompt(prompt=[{"type": "text", "text": "hi"}], session_id="s1")
+            )
+            assert response.stop_reason == "cancelled"
+        assert agent._init_error is not None
+        texts = self._texts(agent)
+        assert texts[-1] == "\n\n⚠️ gptme initialization failed: no provider", texts
+        assert texts[-2] == texts[-1], texts
+
+
 class TestSendAvailableCommands:
     """Tests for _send_available_commands method."""
 
