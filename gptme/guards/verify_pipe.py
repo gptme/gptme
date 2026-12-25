@@ -241,6 +241,21 @@ def _is_benign(stage: Stage) -> bool:
         return False
     if head.value in _BENIGN_PRODUCERS:
         return True
+    # Recognize display-only global options without accepting config/wrappers.
+    if head.value == "git":
+        i = 1
+        while i < len(stage):
+            if stage[i].dynamic:
+                return False
+            if stage[i].value == "--no-pager":
+                i += 1
+            elif stage[i].value == "-C" and i + 1 < len(stage):
+                if stage[i + 1].dynamic:
+                    return False
+                i += 2
+            else:
+                break
+        stage = (head, *stage[i:])
     # Diff can be a verification rather than just an output producer.
     if head.value == "git" and any(
         word.dynamic
@@ -262,7 +277,7 @@ def _is_benign(stage: Stage) -> bool:
         for word in stage[2:]
     ):
         return False
-    # ``git <read-only subcommand>`` with no global options before it.
+    # Only a known read-only subcommand, after the display options above.
     return (
         head.value == "git"
         and len(stage) > 1
