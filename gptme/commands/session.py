@@ -234,7 +234,11 @@ def cmd_undo(ctx: CommandContext) -> None:
             print(
                 f"Not taken back, this command may have changed files: {command_line}"
             )
-        _offer_take_back(ctx.manager.logdir, turn, keep=tuple(turns))
+        # The messages are gone already: one unreadable record must not hide the rest.
+        try:
+            _offer_take_back(ctx.manager.logdir, turn, keep=tuple(turns))
+        except (OSError, ValueError) as e:
+            print(f"Could not take back all files of that turn: {e}")
     # Files go back only with the whole turn; a part would leave the
     # conversation saying a file was written that no longer is. Commands in the
     # removed part still ran, so they are named even though its files stay.
@@ -245,7 +249,12 @@ def cmd_undo(ctx: CommandContext) -> None:
             print(
                 f"Not taken back, this command may have changed files: {command_line}"
             )
-        if found := file_history.changes(ctx.manager.logdir, partial[0]):
+        try:
+            found = file_history.changes(ctx.manager.logdir, partial[0])
+        except (OSError, ValueError) as e:
+            found = None
+            print(f"Could not read which files that turn changed: {e}")
+        if found:
             print(
                 f"The rest of that turn changed {len(found.paths)} file(s); "
                 f"/undo {partial[1] - n} takes it back with its files."

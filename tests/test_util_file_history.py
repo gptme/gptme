@@ -599,3 +599,86 @@ def test_ctrl_c_at_the_question_means_no_and_the_next_turn_is_still_offered(
     assert b.exists()  # the newer turn: Ctrl-C keeps it
     assert not a.exists()
     assert "Took back 1 file(s)." in capsys.readouterr().out
+
+
+def test_an_edit_between_two_writes_is_not_overwritten_without_force(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("v0\n")
+    write(f, "v1\n")
+    f.write_text("v1 and mine\n")  # the person, in their editor
+    write(f, "v1 and mine, v2\n")
+    turn = current_turn(manager)
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.changed_since == [f.resolve()]
+    assert file_history.take_back(manager.logdir, turn).changed_since == [f.resolve()]
+    assert f.read_text() == "v1 and mine, v2\n"
+    file_history.take_back(manager.logdir, turn, force=True)
+    assert f.read_text() == "v0\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_a_deleted_file_comes_back_with_its_permissions(manager, tmp_path):
+    private, script = tmp_path / "secret.txt", tmp_path / "run.sh"
+    for f, mode in ((private, 0o600), (script, 0o755)):
+        f.write_text("before\n")
+        f.chmod(mode)
+        write(f, "after\n")
+        f.unlink()
+    file_history.take_back(manager.logdir, current_turn(manager), force=True)
+    assert private.read_text() == script.read_text() == "before\n"
+    assert private.stat().st_mode & 0o777 == 0o600
+    assert script.stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@pytest.mark.timeout(20)
+def test_a_file_replaced_by_a_pipe_does_not_hang(manager, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("before\n")
+    write(f, "after\n")
+    f.unlink()
+    os.mkfifo(f)
+    turn = current_turn(manager)
+    found = file_history.changes(manager.logdir, turn)
+    assert found is not None and found.changed_since == [f.resolve()]
+    assert file_history.take_back(manager.logdir, turn, force=True).failed
+
+
+@pytest.mark.parametrize(
+    ("command", "named"),
+    [
+        ("find . -name '*.tmp' -delete", True),
+        ("python build.py", True),
+        ("ls -la", False),
+        ("git status", False),
+        ("git status; rm a.txt", True),
+        ("git diff --output=a.txt", True),
+        ("git checkout -- a.txt", True),
+        ("cat a.txt | grep x", False),
+    ],
+)
+def test_only_commands_known_to_read_go_unnamed(command, named):
+    messages = [
+        Message("user", "go"),
+        Message("assistant", f"```shell\n{command}\n```"),
+    ]
+    turn = messages[0].timestamp.strftime("%Y%m%dT%H%M%S%f")
+    assert bool(file_history.commands_in_turn(messages, turn)) is named
+
+
+def test_an_unreadable_record_does_not_hide_the_other_turns(
+    manager, tmp_path, monkeypatch, capsys
+):
+    from gptme.commands.base import CommandContext
+    from gptme.commands.session import cmd_undo
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    write(tmp_path / "older.txt", "x\n")
+    manager.append(Message("user", "second"))
+    write(tmp_path / "newer.txt", "x\n")
+    record = manager.logdir / file_history.HISTORY_DIR / current_turn(manager)
+    (record / "manifest.json").write_text("{ broken")
+    cmd_undo(CommandContext(args=["2"], full_args="2", manager=manager))
+    out = capsys.readouterr().out
+    assert "Could not take back all files of that turn" in out
+    assert "older.txt" in out
