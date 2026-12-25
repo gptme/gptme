@@ -68,7 +68,9 @@ def test_reply_is_posted_from_outside_the_workspace(monkeypatch, tmp_path):
 
     def fake_run_command(cmd, **_kwargs):
         if cmd[:3] == ["gh", "issue", "comment"]:
-            posted.append(Path(cmd[cmd.index("--body-file") + 1]).read_text())
+            posted.append(
+                Path(cmd[cmd.index("--body-file") + 1]).read_text(encoding="utf-8")
+            )
         return SimpleNamespace(returncode=0, stdout="")
 
     monkeypatch.setenv("GITHUB_TOKEN", "x")

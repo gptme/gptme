@@ -164,7 +164,7 @@ def test_the_summary_names_the_saved_stderr(tmp_path: Path) -> None:
     assert isinstance(summary, str)
     assert "Full output:" not in summary  # nothing was written to stdout
     saved = re.search(r"Full output \(stderr\): `(.+)`", summary)
-    assert saved and Path(saved[1]).read_text().split()[-1] == "20000"
+    assert saved and Path(saved[1]).read_text(encoding="utf-8").split()[-1] == "20000"
 
 
 def test_redirected_output_is_copied_whole(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -191,7 +191,7 @@ def test_shell_tool_limits_the_terminal_not_the_result(
     summary = messages[0].terminal_display_content
     assert isinstance(summary, str)
     saved = re.search(r"Full output: `(.+)`", summary)
-    assert saved and Path(saved[1]).read_text().split()[-1] == "200000"
+    assert saved and Path(saved[1]).read_text(encoding="utf-8").split()[-1] == "200000"
 
 
 def test_run_returns_everything(monkeypatch: pytest.MonkeyPatch) -> None:
