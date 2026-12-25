@@ -7,8 +7,10 @@ test, so nothing reaches master without the whole suite (gptme/gptme#7033).
 A test file is selected when it is changed itself, imports a changed (or
 deleted) module, imports a module that imports one (two import hops), or names a
 changed module or file in its source (tests that load scripts, docs or workflows
-by path). A changed data file inside ``gptme/`` or ``tests/`` counts as a change of
-the modules and test helpers that name it.
+by path). A change in ``gptme/`` also selects the tests that start gptme in a
+subprocess, since they have no import to follow. A changed data file inside
+``gptme/`` or ``tests/`` counts as a change of the modules and test helpers that
+name it.
 
 It prints ``ALL`` instead of a list for changes that reach every test
 (``conftest.py`` and what it loads, dependencies, the workflow), for a change in
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -221,6 +224,10 @@ def names_for(rel_path: str) -> set[str]:
     return names
 
 
+#: ``sys.executable, "-m", "gptme"``: the test runs all of gptme and imports none of it.
+STARTS_GPTME = re.compile(r"""["']-m["'],\s*["']gptme[\w.]*["']""")
+
+
 def select(
     changed: Sequence[str], base: Path, roots: Sequence[str] = DEFAULT_ROOTS
 ) -> tuple[list[str] | None, list[str]]:
@@ -250,6 +257,7 @@ def select(
             below = [m for m in importers if m.startswith(f"{pkg}.")]
             importers[pkg].update(*(importers[m] for m in below))
 
+    starts_gptme = {t for t in tests if STARTS_GPTME.search(sources.get(t) or "")}
     every = loaded_for_every_test(files, sources, imports, known, helpers)
     why = {path: "changed" for path in changed if path in tests}
     for path in changed:
@@ -288,6 +296,10 @@ def select(
             and not _is_test_filename(path.rsplit("/", 1)[-1])
         ):
             return None, [f"{path}: no test found for it, running all"]
+        # After the check above: these few tests alone are no reason to skip the rest.
+        if path.startswith("gptme/") and path not in tests:
+            for test in starts_gptme:
+                found.setdefault(test, "starts gptme in a subprocess")
         for test, reason in found.items():
             why.setdefault(test, reason)
 

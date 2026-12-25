@@ -155,6 +155,23 @@ def test_tests_that_join_the_folder_onto_the_root_are_selected(
     assert cat.select([changed], repo)[0] is None
 
 
+def test_tests_that_start_gptme_are_selected_for_any_module(repo: Path) -> None:
+    # No import leads from such a test to what it runs (gptme/gptme#7086).
+    _write(
+        repo,
+        "tests/test_cli.py",
+        'subprocess.run([sys.executable, "-m",\n    "gptme", "hi"])\n',
+    )
+    selected, reasons = cat.select(["gptme/other.py"], repo)
+    assert selected == ["tests/test_cli.py", "tests/test_other.py"]
+    assert "tests/test_cli.py: starts gptme in a subprocess" in reasons
+    # A changed test runs nothing but itself, and a module that no other test
+    # reaches still runs all of them.
+    assert cat.select(["tests/test_a.py"], repo)[0] == ["tests/test_a.py"]
+    _write(repo, "gptme/alone.py")
+    assert cat.select(["gptme/alone.py"], repo)[0] is None
+
+
 def test_deleted_test_file_selects_nothing(repo: Path) -> None:
     assert cat.select(["tests/test_gone.py"], repo)[0] == []
 
