@@ -52,13 +52,16 @@ The boundary is explicit and fails closed:
   full supported spellings. ``POSIXLY_CORRECT`` for grep and a nonempty
   ``RIPGREP_CONFIG_PATH`` for rg are refused, including inherited settings
   and mentions earlier in the command. Their semantics are not modeled.
+  A command that sets either one (assignment, ``export``, ``declare``) is
+  refused too: gptme's shell keeps the setting for later calls, and this
+  guard only sees the environment gptme itself was started with.
 * A recursive walk over an unresolvable directory or one too large to check
   is denied rather than assumed safe. Any directory change invalidates cwd:
   separators and shell exit statuses are not modeled, so use an absolute
   search root after ``cd``/``pushd``/``popd``.
 
-Override for a deliberate, scoped read: prefix ``AGENT_ALLOW_CREDENTIAL_READ=1``
-(or ``BOB_ALLOW_CREDENTIAL_READ=1``) to that command.
+There is no in-band override. The command text is written by the model, so a
+prefix it can add would approve nothing; a deliberate read is run by the user.
 
 Not covered (this is a mistake guard, not a sandbox): xtrace (``bash -x``),
 ``env``/``systemctl`` dumps, unit-file reads, and any program not listed above
@@ -96,7 +99,6 @@ _CRED_NAME_RE = re.compile(
 )
 # Substring screen for text the tokenizer cannot parse; deliberately loose.
 _CRED_MENTION_RE = re.compile(r"\.env(?:\.[\w.\-]*)?(?![\w\-])|config\.local\.toml")
-_OVERRIDE_RE = re.compile(r"^(?:AGENT|BOB)_ALLOW_CREDENTIAL_READ=1$")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 _READERS = {
@@ -135,26 +137,49 @@ _WALK_MAX_SECONDS = 2.0
 READ_REASON = (
     "Blocked: this command would print credential file contents (.env or "
     "config.local.toml) into the conversation. Use grep -c/-l/-q for "
-    "presence checks, `source .env` to load values, or prefix "
-    "AGENT_ALLOW_CREDENTIAL_READ=1 for a deliberate read."
+    "presence checks, or `source .env` to load values. A deliberate read is "
+    "for the user to run."
 )
 WRAPPER_REASON = (
     "Blocked: a credential file is passed to a wrapper or interpreter this "
-    "guard does not interpret. Run the read directly, or prefix "
-    "AGENT_ALLOW_CREDENTIAL_READ=1 if it provably prints no values."
+    "guard does not interpret. Run the read directly so it can be checked."
 )
 UNSUPPORTED_REASON = (
     "Blocked: the command mentions a credential file and uses shell syntax "
     "this guard cannot check (heredoc, redirection, substitution, "
     "continuation, grouping, background job or unbalanced quote). Rewrite it "
-    "as simple commands, or prefix AGENT_ALLOW_CREDENTIAL_READ=1."
+    "as simple commands."
 )
 UNRESOLVED_REASON = (
     "Blocked: a recursive search could reach a credential file and the "
     "directory is unresolvable or too large to check. Name the directory "
-    "literally, exclude the credential files, or prefix "
-    "AGENT_ALLOW_CREDENTIAL_READ=1."
+    "literally or exclude the credential files."
 )
+
+
+READER_SETTING_REASON = (
+    "Blocked: this command sets POSIXLY_CORRECT or RIPGREP_CONFIG_PATH. The "
+    "shell keeps it for later commands, where this guard cannot see it and "
+    "grep/rg could print credential values. Leave them unset."
+)
+_READER_SETTING_RE = re.compile(r"^(?:POSIXLY_CORRECT|RIPGREP_CONFIG_PATH)(?:=|$)")
+_SETTING_BUILTINS = {"export", "declare", "typeset", "readonly", "local"}
+
+
+def _sets_reader_env(words: tuple[Word, ...]) -> bool:
+    """True if a segment assigns or exports a reader setting.
+
+    A leading assignment counts too: it is harmless only for the one command,
+    but on its own (``VAR=x;``) it stays in the shell.
+    """
+    i = 0
+    while i < len(words) and _ASSIGNMENT_RE.match(words[i].value):
+        if _READER_SETTING_RE.match(words[i].value):
+            return True
+        i += 1
+    if i < len(words) and _basename(words[i]) in _SETTING_BUILTINS:
+        return any(_READER_SETTING_RE.match(w.value) for w in words[i + 1 :])
+    return False
 
 
 class _Unresolved(Exception):
@@ -479,8 +504,6 @@ def _segment_reason(
         words = words[1:]
     lead = 0
     while lead < len(words) and _ASSIGNMENT_RE.match(words[lead].value):
-        if _OVERRIDE_RE.match(words[lead].value):
-            return None
         lead += 1
     if lead == len(words):
         return None
@@ -807,6 +830,8 @@ def evaluate(
             # Do not execute assignments or infer whether they ran/exported.
             # A mention taints later readers, even after an unset/empty value;
             # splitting environment setup and reads avoids this false positive.
+            if _sets_reader_env(words):
+                return READER_SETTING_REASON
             for variable in ("POSIXLY_CORRECT", "RIPGREP_CONFIG_PATH"):
                 if any(variable in word.value for word in words):
                     reader_env.add(variable)

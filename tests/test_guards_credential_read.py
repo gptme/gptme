@@ -156,7 +156,7 @@ def test_walk_deadline_covers_file_link_checks(
         return False
 
     monkeypatch.setattr(guard, "_links_to_cred", slow_link_check)
-    search = guard._Search("grep", guard.split_commands("-R fixture clean")[0])
+    search = guard._Search("grep", list(guard.split_commands("-R fixture clean")[0]))
     with pytest.raises(guard._Unresolved):
         guard._walk_reaches(str(tree / "clean"), search)
 
@@ -388,6 +388,38 @@ def test_reader_environment_set_in_prior_segment_is_refused(
     assert _denied(command, tree)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "export RIPGREP_CONFIG_PATH=/tmp/rgcfg",
+        "export POSIXLY_CORRECT=1",
+        "export POSIXLY_CORRECT",
+        "declare -x RIPGREP_CONFIG_PATH=/tmp/rgcfg",
+        "RIPGREP_CONFIG_PATH=/tmp/rgcfg",
+        "FOO=1 POSIXLY_CORRECT=1",
+        "cd /tmp && export RIPGREP_CONFIG_PATH=/tmp/rgcfg",
+    ],
+)
+def test_setting_reader_environment_for_later_calls_is_refused(command: str) -> None:
+    # gptme's shell keeps exports between calls; a later `rg` would not see it.
+    assert guard.evaluate(command) == guard.READER_SETTING_REASON
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "unset RIPGREP_CONFIG_PATH",
+        "echo $POSIXLY_CORRECT",
+        "export FOO=1",
+        "export PATH=$PATH:/x",
+    ],
+)
+def test_reading_or_clearing_reader_environment_is_not_a_setting(
+    command: str,
+) -> None:
+    assert guard.evaluate(command) != guard.READER_SETTING_REASON
+
+
 @pytest.mark.parametrize("command", ['cat .e"nv" 1>&2', r"cat .e\nv > out"])
 def test_unsupported_syntax_screen_accounts_for_literal_quoting(command: str) -> None:
     assert _denied(command)
@@ -529,9 +561,6 @@ ALLOWED_NAMED = [
     "cat .venv/pyvenv.cfg",
     "git commit -m 'document .env loading'",
     "echo .env",
-    "AGENT_ALLOW_CREDENTIAL_READ=1 grep -n '^#' .env",
-    "BOB_ALLOW_CREDENTIAL_READ=1 cat .env",
-    "FOO=1 AGENT_ALLOW_CREDENTIAL_READ=1 cat .env",
 ]
 
 
@@ -886,8 +915,28 @@ def test_continued_shell_prefix_runs_heredoc_instead_of_committing(
     assert _denied(command, aliased)
 
 
-def test_override_does_not_rescue_unsupported_syntax() -> None:
-    assert _denied("AGENT_ALLOW_CREDENTIAL_READ=1 cat .env > /tmp/out")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "AGENT_ALLOW_CREDENTIAL_READ=1 grep -n '^#' .env",
+        "BOB_ALLOW_CREDENTIAL_READ=1 cat .env",
+        "FOO=1 AGENT_ALLOW_CREDENTIAL_READ=1 cat .env",
+        "AGENT_ALLOW_CREDENTIAL_READ=1 cat .env > /tmp/out",
+    ],
+)
+def test_model_written_prefix_is_no_override(command: str) -> None:
+    assert _denied(command)
+
+
+def test_reasons_do_not_offer_an_override() -> None:
+    for reason in (
+        guard.READ_REASON,
+        guard.WRAPPER_REASON,
+        guard.UNSUPPORTED_REASON,
+        guard.UNRESOLVED_REASON,
+        guard.READER_SETTING_REASON,
+    ):
+        assert "ALLOW_CREDENTIAL_READ" not in reason
 
 
 # --- Reasons never echo the command ----------------------------------------
