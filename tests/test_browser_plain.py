@@ -56,6 +56,12 @@ class _Handler(BaseHTTPRequestHandler):
             # The same server under its address, which the client asked by name.
             target = f"http://127.0.0.1:{self.headers['Host'].split(':')[1]}/json"
             self._send(b"", "text/plain", 302, Location=target)
+        elif path == "/bounce":
+            # localhost/bounce -> 127.0.0.1/bounce -> localhost/json
+            host, port = self.headers["Host"].split(":")
+            other = "localhost/json" if host == "127.0.0.1" else "127.0.0.1/bounce"
+            name, to = other.split("/")
+            self._send(b"", "text/plain", 302, Location=f"http://{name}:{port}/{to}")
         elif path == "/endless":
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -142,7 +148,13 @@ def test_redirect_is_followed_and_named(site):
     assert '{"version": "1.2"}' in text
 
 
-def test_redirect_to_a_host_that_is_not_allowed_is_not_followed(site):
+@pytest.fixture
+def get_only(monkeypatch):
+    """Skip the HEAD check for PDFs, so that the reader's own request is tested."""
+    monkeypatch.setattr(browser, "_is_pdf_url", lambda url: False)
+
+
+def test_redirect_to_a_host_that_is_not_allowed_is_not_followed(site, get_only):
     set_session_allow_hosts(["localhost"])
     try:
         with pytest.raises(ValueError, match="allowed-hosts"):
@@ -151,7 +163,39 @@ def test_redirect_to_a_host_that_is_not_allowed_is_not_followed(site):
         set_session_allow_hosts(None)
 
 
-def test_public_page_cannot_redirect_into_the_local_network(site, monkeypatch):
+def test_the_requested_url_itself_is_checked(site, get_only):
+    set_session_allow_hosts(["example.com"])
+    try:
+        with pytest.raises(ValueError, match="allowed-hosts"):
+            browser.read_url(site + "/json")
+    finally:
+        set_session_allow_hosts(None)
+
+
+def test_local_start_does_not_open_the_network_to_a_later_public_hop(
+    site, monkeypatch, get_only
+):
+    # localhost (inside) redirects to 127.0.0.1 playing a public host, which
+    # redirects back inside. The second hop comes from outside and is refused.
+    monkeypatch.setattr(
+        plain, "_addresses_are_public", lambda url: ["127.0.0.1" in url]
+    )
+
+    with pytest.raises(ValueError, match="inside the local network"):
+        browser.read_url(site + "/bounce")
+
+
+def test_blank_lines_go_but_code_keeps_them():
+    html = "<p>use <code>```</code> fences</p><pre>a\n\n\n\nb ```</pre><p>c</p>"
+
+    text = plain._html_to_text(html, "https://example.com/")
+
+    assert "a\n\n\n\nb" in text
+
+
+def test_public_page_cannot_redirect_into_the_local_network(
+    site, monkeypatch, get_only
+):
     # The test server stands in for both sides: "localhost" plays the public host.
     monkeypatch.setattr(
         plain, "_addresses_are_public", lambda url: ["127.0.0.1" not in url]
