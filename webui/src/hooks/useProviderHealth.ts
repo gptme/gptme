@@ -9,6 +9,9 @@ import { formatUnknownError } from '@/utils/errors';
 
 export const POLL_INTERVAL_MS = 30_000;
 
+// The request whose answer counts. Shared by all users of the hook, like providerHealth$.
+let latestRequest: { force: boolean; target: string } | null = null;
+
 /**
  * Fetch provider health from the server and share state via the global
  * providerHealth$ observable. When `poll` is true, re-fetches every 30s
@@ -26,11 +29,18 @@ export function useProviderHealth(poll = false) {
   const fetchHealth = useCallback(
     async (force = false) => {
       if (demoMode) {
+        latestRequest = null;
         providerHealth$.data.set({ providers: {} });
         providerHealth$.isLoading.set(false);
         providerHealth$.error.set(null);
         return;
       }
+      const target = `${api.baseUrl} ${api.authHeader ?? ''}`;
+      // The server may answer a plain request from its cache, so it must not replace a
+      // forced one that is still on its way.
+      if (!force && latestRequest?.force && latestRequest.target === target) return;
+      const request = { force, target };
+      latestRequest = request;
       providerHealth$.isLoading.set(true);
       providerHealth$.error.set(null);
       try {
@@ -40,12 +50,12 @@ export function useProviderHealth(poll = false) {
         const response = await fetch(`${api.baseUrl}/api/v2/providers/health${suffix}`, {
           headers,
         });
+        if (latestRequest !== request) return;
         if (response.status === 404) {
           // Older gptme-server versions don't expose /api/v2/providers/health.
           // Treat as "no provider health data" rather than an error so the UI
           // degrades gracefully instead of surfacing a background 404.
           providerHealth$.data.set({ providers: {} });
-          providerHealth$.isLoading.set(false);
           return;
         }
         if (!response.ok) {
@@ -60,11 +70,16 @@ export function useProviderHealth(poll = false) {
           throw new Error(`Failed to fetch provider health${suffix}`);
         }
         const data = (await response.json()) as ProviderHealthResponse;
+        if (latestRequest !== request) return;
         providerHealth$.data.set(data);
       } catch (err) {
+        if (latestRequest !== request) return;
         providerHealth$.error.set(formatUnknownError(err, 'Failed to fetch provider health'));
       } finally {
-        providerHealth$.isLoading.set(false);
+        if (latestRequest === request) {
+          latestRequest = null;
+          providerHealth$.isLoading.set(false);
+        }
       }
     },
     [api.authHeader, api.baseUrl, demoMode]

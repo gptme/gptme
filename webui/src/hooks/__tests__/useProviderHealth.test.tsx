@@ -45,4 +45,45 @@ describe('useProviderHealth', () => {
     await waitFor(() => expect(result.current.data).toEqual({ providers: { deepseek } }));
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps the forced result when a plain request overlaps it', async () => {
+    const deepseek = { status: 'ok', latency_ms: 8, error: null };
+    const pending: { url: string; resolve: (response: object) => void }[] = [];
+    mockFetch.mockImplementation(
+      (url: string) => new Promise((resolve) => pending.push({ url, resolve }))
+    );
+
+    const { result } = renderHook(() => useProviderHealth());
+    act(() => bumpProviderStatusVersion());
+    await waitFor(() => expect(pending).toHaveLength(2));
+    const [plain, forced] = pending;
+    expect(forced.url).toMatch(/\?force=1$/);
+
+    // A poll tick while the forced request is on its way asks nothing.
+    await act(async () => result.current.refresh());
+    expect(pending).toHaveLength(2);
+
+    // The older request ends first: its result doesn't count, and loading goes on.
+    await act(async () => plain.resolve(answer({})));
+    expect(result.current.data).toBeNull();
+    expect(result.current.isLoading).toBe(true);
+
+    await act(async () => forced.resolve(answer({ deepseek })));
+    expect(result.current.data).toEqual({ providers: { deepseek } });
+    expect(result.current.isLoading).toBe(false);
+  });
+
+  it('drops a plain result that arrives after the forced one', async () => {
+    const deepseek = { status: 'ok', latency_ms: 8, error: null };
+    const resolvers: ((response: object) => void)[] = [];
+    mockFetch.mockImplementation(() => new Promise((resolve) => resolvers.push(resolve)));
+
+    const { result } = renderHook(() => useProviderHealth());
+    act(() => bumpProviderStatusVersion());
+    await waitFor(() => expect(resolvers).toHaveLength(2));
+
+    await act(async () => resolvers[1](answer({ deepseek })));
+    await act(async () => resolvers[0](answer({})));
+    expect(result.current.data).toEqual({ providers: { deepseek } });
+  });
 });
