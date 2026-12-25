@@ -1099,6 +1099,11 @@ class ShellSession:
                     "PYTHONUNBUFFERED": "1",
                 }
             )
+            if os.name == "posix":
+                # An argument is encoded strictly, which fails on an emoji in Latin-1
+                command = os.fsdecode(
+                    command.encode(sys.getfilesystemencoding(), "gptme-filesystem")
+                )
             shell_cmd = ["bash", "-c", command]
             if self._memory_limit is not None:
                 shell_cmd = apply_memory_limit(shell_cmd, self._memory_limit)
@@ -1157,8 +1162,8 @@ class ShellSession:
             stdout_chunks: list[str] = []
             stderr_chunks: list[str] = []
             decoders = {
-                "out": codecs.getincrementaldecoder("utf-8")(errors="replace"),
-                "err": codecs.getincrementaldecoder("utf-8")(errors="replace"),
+                "out": codecs.getincrementaldecoder("utf-8")("gptme-filesystem"),
+                "err": codecs.getincrementaldecoder("utf-8")("gptme-filesystem"),
             }
             sentinels = 0
             exited_at: float | None = None
@@ -2901,7 +2906,8 @@ def _snapshot_promoted_state(shell: ShellSession) -> str | None:
     if not shell._has_state_snapshot() or not shell._state_path:
         return None
     try:
-        return Path(shell._state_path).read_text(encoding="utf-8")
+        # Paths in it are in the filesystem encoding: keep their bytes as they are
+        return Path(shell._state_path).read_text("utf-8", "surrogateescape")
     except OSError:
         return None
 
@@ -2916,7 +2922,7 @@ def _apply_promoted_state(shell: ShellSession) -> None:
         return
     fd, path = tempfile.mkstemp(prefix="gptme-shell-promote-", suffix=".sh")
     try:
-        os.write(fd, snapshot.encode())
+        os.write(fd, snapshot.encode("utf-8", "surrogateescape"))
         os.close(fd)
         fd = -1
         shell.run(

@@ -110,6 +110,7 @@ def _compile_latin1_locale(tmp_path):
 LATIN1_SCRIPT = """
 import os
 from pathlib import Path
+from gptme.tools import shell
 from gptme.tools.shell import ShellSession
 
 # escapes keep this argv ASCII, so the Latin-1 child reads the intended characters
@@ -130,6 +131,17 @@ try:
         rc, out, err = s.run(command, output=False)
         print(rc, ascii(out.split()))
     print(s._cwd == folder)
+    # What a promoted command hands to the next shell, from a folder named in Latin-1
+    shell._promoted_next_state.set(shell._snapshot_promoted_state(s))
+    fresh = ShellSession()
+    try:
+        shell._apply_promoted_state(fresh)
+        print(fresh._cwd == folder)
+    finally:
+        fresh.close()
+    # sudo's path
+    rc, out, err = s._run_with_tty("ls -d ../\\xfc*.txt; echo '\\u65e5'", output=False)
+    print(rc, ascii(out.split()))
 finally:
     s.close()
 """
@@ -171,4 +183,6 @@ def test_latin1_locale_names_and_output(tmp_path):
         "0 ['\\xe4', '\\u65e5']",
         "0 ['in']",
         "True",
+        "True",
+        "0 ['../\\xfcber.txt', '\\u65e5']",
     ], stderr
