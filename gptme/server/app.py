@@ -225,6 +225,13 @@ def create_app(
     # "no tools"; ``None`` means unrestricted.
     if tool_allowlist is not None:
         app.config["SERVER_TOOL_ALLOWLIST"] = list(tool_allowlist)
+    # Step threads have no app context. Always refresh, so a later create_app()
+    # in the same process doesn't inherit a previous app's allowlist.
+    from .session_models import SessionManager
+
+    SessionManager.set_server_tool_allowlist(
+        None if tool_allowlist is None else list(tool_allowlist)
+    )
 
     # Capture the server's default model from the startup context
     # This is needed because ContextVar doesn't propagate across request contexts

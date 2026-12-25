@@ -198,6 +198,7 @@ def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     error, reported as a 400 like the message route, not a 500.
     """
     from ..tools import clear_tools, init_tools
+    from .session_models import SessionManager
 
     try:
         config = Config.from_workspace(workspace=chat_config.workspace)
@@ -207,7 +208,7 @@ def _init_request_tools(chat_config: ChatConfig) -> tuple[flask.Response, int] |
     set_config(config)
     clear_tools()
     try:
-        init_tools(chat_config.tools)
+        init_tools(SessionManager.clamp_to_server_tools(chat_config.tools))
     except ValueError as exc:
         return flask.jsonify({"error": str(exc)}), 400
     except Exception as exc:

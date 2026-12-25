@@ -3307,7 +3307,7 @@ def api_conversation_post(conversation_id: str):
         # served last; init_tools only appends, so start from an empty list.
         clear_tools()
         try:
-            init_tools(tool_allowlist)
+            init_tools(SessionManager.clamp_to_server_tools(tool_allowlist))
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         except Exception as exc:
@@ -3337,6 +3337,17 @@ def api_conversation_post(conversation_id: str):
                 return flask.jsonify(
                     {"error": f"Command /{cmd_name} is not available in server mode"}
                 ), 400
+            # Steps would not load it, but the prompt would offer it to the model.
+            args = [part for part in parts[1:] if part != "--all"]
+            if cmd_name == "tools" and args[:1] == ["load"]:
+                _, forbidden = _resolve_requested_tools(args[1:2])
+                if forbidden:
+                    return flask.jsonify(
+                        {
+                            "error": "Tool not permitted by the server --tools allowlist: "
+                            + forbidden[0]
+                        }
+                    ), 403
 
             # Reserve the conversation before releasing the lock. Command execution
             # may call an LLM or tools, so keeping the lock held would block rather
@@ -4686,7 +4697,7 @@ def api_conversation_config_patch(conversation_id: str):
         # init_tools mutates process-wide state; must run AFTER guards, not before.
         if tool_allowlist is not None:
             try:
-                init_tools(tool_allowlist)
+                init_tools(SessionManager.clamp_to_server_tools(tool_allowlist))
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
             except Exception as exc:
@@ -4812,7 +4823,7 @@ def api_conversation_config_patch(conversation_id: str):
         # without changing it. Sending valid `tools` repairs the conversation.
         clear_tools()
         try:
-            init_tools(chat_config.tools)
+            init_tools(SessionManager.clamp_to_server_tools(chat_config.tools))
         except ValueError as exc:
             return flask.jsonify({"error": str(exc)}), 400
         except Exception as exc:

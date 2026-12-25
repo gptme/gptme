@@ -31,6 +31,7 @@ from ..util.file_write import fsync_directory
 from ..util.git_cmd import GIT_CMD, git_inspect_cmd, git_inspect_env
 from .auth import require_auth
 from .openapi_docs import ErrorResponse, StatusResponse, api_doc_simple
+from .session_models import SessionManager
 
 logger = logging.getLogger(__name__)
 
@@ -699,9 +700,13 @@ def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
     if workspace is None:
         workspace = setup_task_workspace(task.id, task.target_repo)
 
+    # The server's --tools allowlist bounds this conversation (None when
+    # unrestricted), so /config and the prompt show what a step will load.
+    tools = SessionManager.clamp_to_server_tools(None)
     chat_config = ChatConfig(
         name=task.content[:50] + "..." if len(task.content) > 50 else task.content,
         workspace=workspace,
+        tools=tools,
         _logdir=logdir,
     )
 
@@ -717,7 +722,7 @@ def create_task_conversation(task: Task, workspace: Path | None = None) -> str:
 
     # Create initial system messages
     messages = get_prompt(
-        tools=list(get_toolchain(None)),
+        tools=list(get_toolchain(tools, strict=False)),
         interactive=True,
         tool_format=_resolve_prompt_tool_format(chat_config),
         model=_effective_model(chat_config),
