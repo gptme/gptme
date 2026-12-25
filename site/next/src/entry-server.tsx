@@ -52,7 +52,7 @@ export async function render(path: string): Promise<{ head: string; html: string
     meta = {
       title: "Download gptme",
       description:
-        "Download gptme for macOS, Windows, Linux and Android, or install it in your terminal with pipx or uv. Open source, MIT.",
+        "Download gptme for macOS, Windows, Linux and Android, or install it in your terminal with uv or pipx. Open source, MIT.",
       path,
     };
     page = <Downloads releases={await getReleases()} />;

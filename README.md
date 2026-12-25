@@ -444,19 +444,25 @@ This stack is simple and composable: selectors improve work choice, lessons stee
 For full setup instructions, see the [Getting Started guide][docs-getting-started].
 
 ```sh
-# With pipx (recommended, requires Python 3.11.5+)
-pipx install gptme
-
-# With uv
+# With uv (recommended, brings its own Python)
 uv tool install gptme
 
+# With pipx (requires Python 3.11.5+, see the note below)
+pipx install gptme
+
 # With optional extras
-pipx install 'gptme[browser]'  # Playwright for web browsing
-pipx install 'gptme[all]'      # Everything
+uv tool install 'gptme[browser]'  # Playwright for web browsing
+uv tool install 'gptme[all]'      # Everything
 
 # Latest from git with all extras
 uv tool install 'git+https://github.com/gptme/gptme.git[all]'
 ```
+
+> [!WARNING]
+> On an older Python, such as Python 3.10 on Ubuntu 22.04, `pipx install gptme` does not fail.
+> It installs gptme 0.35.1, the last release for that Python, which stops on the first prompt with
+> `ModuleNotFoundError: No module named 'tomli'`. Check `python3 --version` first. If it is older than 3.11.5,
+> use uv, or, if a newer Python is installed, point pipx at it: `pipx install --python python3.12 gptme`.
 
 ### Quick Start
 
@@ -702,7 +708,8 @@ Grok Bot, Devin). See [Alternatives][docs-alternatives] for the maintained table
 curl -sSf https://gptme.ai/install.sh | sh   # auto-detects uv or pipx
 ```
 
-Or install directly with `pipx install gptme` / `uv tool install gptme` (Python 3.11.5+).
+Or install directly with `uv tool install gptme`, or with `pipx install gptme` if your Python is 3.11.5 or newer
+(on an older Python, pipx quietly installs an outdated release that crashes).
 See [Installation](#installation) above, the [Getting Started guide][docs-getting-started],
 and [System dependencies][docs-system-dependencies] for the extras individual tools need.
 

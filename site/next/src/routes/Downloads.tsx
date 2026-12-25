@@ -88,12 +88,14 @@ export function Downloads({ releases }: { releases: Release[] }) {
 
       <Section id="cli" title="Terminal">
         <p className={lede}>
-          Install with pipx or uv, then run <code className="font-mono text-[15px]">gptme</code>.{" "}
-          <a href={links.gettingStarted}>Getting started</a> covers Python versions, extras and API keys.
+          Install with uv or pipx, then run <code className="font-mono text-[15px]">gptme</code>. uv brings its own
+          Python. pipx needs Python 3.11.5 or newer: on an older Python, such as Ubuntu 22.04's, it quietly installs an
+          outdated release that crashes. <a href={links.gettingStarted}>Getting started</a> covers Python versions, extras
+          and API keys.
         </p>
         <div className="flex flex-wrap gap-3">
-          <Command>pipx install gptme</Command>
           <Command>uv tool install gptme</Command>
+          <Command>pipx install gptme</Command>
         </div>
         <span className="sr-only" id="copy-status" role="status" aria-live="polite" />
       </Section>
