@@ -30,10 +30,12 @@ on:
 # run finishes, but a queued one is replaced by the newer push, so a burst of
 # merges runs once on the latest commit instead of once per commit. Test keeps
 # one group per master commit (its slow suite attributes regressions). Runs that
-# publish to a release tag share one group per tag and never cancel each other:
-# two overlapping runs would each rewrite latest.json from their own copy, and
-# the later upload would drop what the other run had just merged in. Every
-# other run (dispatch without a tag, schedule) gets its own group.
+# publish to a release tag share one group per tag and queue instead of
+# overlapping (an in-progress run is never cancelled): two overlapping runs
+# would each rewrite latest.json from their own copy, and the later upload
+# would drop what the other run had just merged in. A third dispatch for the
+# same tag replaces the one still queued, as for master pushes; re-dispatch it.
+# Every other run (dispatch without a tag, schedule) gets its own group.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || inputs.tag != '' && format('release-{0}', inputs.tag) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
