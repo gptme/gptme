@@ -1,8 +1,10 @@
 """The model must not report a result it did not get."""
 
+from typing import Any, cast
+
 import pytest
 
-from gptme.message import Message
+from gptme.message import Message, MessageMetadata
 from gptme.tools import init_tools
 from gptme.tools.base import get_tool_format, set_tool_format
 from gptme.util.unrun_results import (
@@ -106,12 +108,16 @@ def test_an_output_shown_to_the_user_must_exist(shown, corrected):
     assert correction_after_step(chat(shown)) is None
 
 
-def chat(reply, *history, **metadata):
+def chat(reply, *history, **metadata: Any):
     return [
         Message("system", "You are gptme."),
         Message("user", "Run the tests."),
         *history,
-        Message("assistant", reply, metadata=metadata or None),
+        Message(
+            "assistant",
+            reply,
+            metadata=cast("MessageMetadata", metadata) if metadata else None,
+        ),
     ]
 
 
