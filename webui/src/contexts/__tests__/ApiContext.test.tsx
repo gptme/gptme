@@ -482,6 +482,52 @@ describe('ApiProvider mobile auto-connect', () => {
         expect(mockUpdateServer).not.toHaveBeenCalled();
       });
 
+      it.each(['unreadable', 'refused'])(
+        'ignores a late %s probe after another entry became managed',
+        async (answer) => {
+          let rejectProbe!: (error: Error) => void;
+          let resolveProbe!: (response: Response) => void;
+          const fetchMock = jest.fn().mockReturnValue(
+            new Promise<Response>((resolve, reject) => {
+              resolveProbe = resolve;
+              rejectProbe = reject;
+            })
+          );
+          (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
+          unmarkedLocal();
+          sidecarOn(5712);
+          renderProvider();
+          await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+          // Another selected entry's probe settles first while this one is out.
+          withServers(
+            [
+              {
+                id: 'server-1',
+                name: 'Local',
+                baseUrl: 'http://127.0.0.1:5700',
+                authToken: 'ab'.repeat(32),
+              },
+              {
+                id: 'app-server',
+                name: 'Local',
+                baseUrl: 'http://127.0.0.1:5712',
+                authToken: 'sidecar-token',
+                sidecarManaged: true,
+              },
+            ],
+            'app-server'
+          );
+          await act(async () => {
+            if (answer === 'unreadable') rejectProbe(new TypeError('fetch failed'));
+            else resolveProbe({ status: 401 } as Response);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          });
+          expect(mockKeepServerCopy).not.toHaveBeenCalled();
+          expect(mockUpdateServer).not.toHaveBeenCalled();
+        }
+      );
+
       it('leaves it alone when what holds 5700 is only slow to answer', async () => {
         const fetchMock = jest
           .fn()

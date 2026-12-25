@@ -855,7 +855,10 @@ export function ApiProvider({
     // Re-read: the entry may have been edited while the request was out. A
     // refusal only says something about the URL and token that were asked.
     const markIfUnchanged = (keepCopy = false) => {
-      const current = serverRegistry$.get().servers.find((s) => s.id === id);
+      const servers = serverRegistry$.get().servers;
+      // A different probe may have established app ownership while this one waited.
+      if (servers.some((s) => s.sidecarManaged)) return;
+      const current = servers.find((s) => s.id === id);
       if (
         current?.authToken === authToken &&
         current.baseUrl.replace(/\/+$/, '') === probedUrl &&
