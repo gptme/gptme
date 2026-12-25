@@ -436,12 +436,14 @@ describe('ApiProvider mobile auto-connect', () => {
         (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
         unmarkedLocal();
         sidecarOn(5712);
+        mockKeepServerCopy.mockReturnValue('app-server');
 
         renderProvider();
 
         await waitFor(() => {
-          expect(mockUpdateServer).toHaveBeenCalledWith('server-1', { sidecarManaged: true });
+          expect(mockUpdateServer).toHaveBeenCalledWith('app-server', { sidecarManaged: true });
         });
+        expect(mockUpdateServer).not.toHaveBeenCalledWith('server-1', { sidecarManaged: true });
         expect(mockKeepServerCopy).toHaveBeenCalledTimes(1);
         expect(mockKeepServerCopy).toHaveBeenCalledWith('server-1');
         // Copied first: marking lets the sync effect replace the URL and token.

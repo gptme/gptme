@@ -857,9 +857,9 @@ describe('the desktop app’s own server (sidecarManaged)', () => {
       }),
     ]);
 
-    keepServerCopy('local');
-    updateServer('local', { sidecarManaged: true });
-    updateServer('local', {
+    const appId = keepServerCopy('local')!;
+    updateServer(appId, { sidecarManaged: true });
+    updateServer(appId, {
       baseUrl: 'http://127.0.0.1:5712',
       authToken: 'sidecar-token',
       sidecarManaged: true,
@@ -867,9 +867,9 @@ describe('the desktop app’s own server (sidecarManaged)', () => {
 
     const { servers, activeServerId } = serverRegistry$.peek();
     expect(servers).toHaveLength(2);
-    expect(activeServerId).toBe('local');
-    expect(get('local').baseUrl).toBe('http://127.0.0.1:5712');
-    expect(servers[1]).toMatchObject({
+    expect(activeServerId).toBe(appId);
+    expect(get(appId).baseUrl).toBe('http://127.0.0.1:5712');
+    expect(get('local')).toMatchObject({
       name: 'Local (previous)',
       baseUrl: 'http://127.0.0.1:5700',
       authToken: 'users-own_token',
@@ -877,8 +877,47 @@ describe('the desktop app’s own server (sidecarManaged)', () => {
       isPreset: false,
       sidecarManaged: false,
     });
-    expect(servers[1].id).not.toBe('local');
+    expect(appId).not.toBe('local');
   });
+
+  it.each(['local', serverIdForUrl('http://127.0.0.1:5700')])(
+    'keeps conversation links and connected state on the user’s server (%s)',
+    (id) => {
+      setServers([
+        entry(id, 'http://127.0.0.1:5700', {
+          name: 'Local',
+          isPreset: true,
+          authToken: 'users-own_token',
+          useAuthToken: true,
+        }),
+      ]);
+      serverRegistry$.connectedServerIds.set([id]);
+
+      // The unreadable-probe branch, then the active-sidecar sync effect.
+      const appId = keepServerCopy(id) ?? id;
+      updateServer(appId, { sidecarManaged: true });
+      updateServer(appId, {
+        baseUrl: 'http://127.0.0.1:5712',
+        authToken: 'sidecar-token',
+        useAuthToken: true,
+        sidecarManaged: true,
+      });
+
+      expect(get(id)).toMatchObject({
+        baseUrl: 'http://127.0.0.1:5700',
+        authToken: 'users-own_token',
+        sidecarManaged: false,
+      });
+      expect(get(appId)).toMatchObject({
+        baseUrl: 'http://127.0.0.1:5712',
+        authToken: 'sidecar-token',
+        sidecarManaged: true,
+      });
+      expect(serverRegistry$.peek().activeServerId).toBe(appId);
+      expect(serverRegistry$.peek().connectedServerIds).toEqual([id, appId]);
+      expect(new Set(serverRegistry$.peek().servers.map((s) => s.id)).size).toBe(2);
+    }
+  );
 
   it('moves onto a port the user saved a server on, and both stay editable', () => {
     setServers([

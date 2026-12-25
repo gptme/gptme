@@ -861,8 +861,8 @@ export function ApiProvider({
         current.baseUrl.replace(/\/+$/, '') === probedUrl &&
         !current.sidecarManaged
       ) {
-        if (keepCopy) keepServerCopy(id);
-        updateServer(id, { sidecarManaged: true });
+        const appId = keepCopy ? keepServerCopy(id) : id;
+        if (appId) updateServer(appId, { sidecarManaged: true });
       }
     };
     const controller = new AbortController();

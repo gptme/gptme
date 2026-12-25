@@ -591,22 +591,26 @@ export function updateServer(
 }
 
 /**
- * Keep a copy of an entry's URL and token as an entry of the user's own, before
- * the desktop app points the original at its own server. `addServer` would
- * refuse it: until the original moves, both have the same URL.
+ * Keep the user's entry, including its id for conversation links, and return a
+ * new entry's id for the desktop app to take over. `addServer` would refuse it:
+ * until the app's entry moves, both have the same URL.
  */
-export function keepServerCopy(id: string): void {
-  const registry = serverRegistry$.get();
+export function keepServerCopy(id: string): string | undefined {
+  const registry = structuredClone(serverRegistry$.peek());
   const server = registry.servers.find((s) => s.id === id);
   if (!server) return;
-  serverRegistry$.servers.push({
-    ...server,
-    id: newServerId(registry, server.baseUrl),
-    name: `${server.name} (previous)`,
-    isPreset: false,
-    isPageServer: false,
-    sidecarManaged: false,
-  });
+  const appId = newServerId(registry, server.baseUrl);
+  registry.servers.push({ ...server, id: appId });
+  server.name = `${server.name} (previous)`;
+  server.isPreset = false;
+  server.isPageServer = false;
+  server.sidecarManaged = false;
+  if (registry.activeServerId === id) {
+    registry.activeServerId = appId;
+    if (!registry.connectedServerIds.includes(appId)) registry.connectedServerIds.push(appId);
+  }
+  serverRegistry$.set(registry);
+  return appId;
 }
 
 export function removeServer(id: string): void {
