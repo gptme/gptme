@@ -1461,7 +1461,9 @@ export class ApiClient {
           message = `The server does not allow requests from ${window.location.origin}. Restart it with --cors-origin='${window.location.origin}'.`;
         } else {
           reason = 'network';
-          message = 'Could not reach server (connection refused or no DNS)';
+          message = url.startsWith('https:')
+            ? 'Could not reach server (connection refused, no DNS, or a certificate this device does not trust)'
+            : 'Could not reach server (connection refused or no DNS)';
         }
       } else if (
         error instanceof TypeError &&

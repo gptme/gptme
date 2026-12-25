@@ -1736,7 +1736,7 @@ export const ChatInput: FC<Props> = ({
                   aria-describedby={inputHelpId}
                   className={
                     editMode
-                      ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 coarse:pb-14 sm:pb-8'
+                      ? 'max-h-[min(42vh,300px)] min-h-[60px] resize-none overflow-y-auto pb-12 coarse:pb-14 sm:pb-8 coarse:sm:pb-14'
                       : 'max-h-[min(42vh,400px)] min-h-[60px] resize-none overflow-y-auto rounded-[1.2rem] pb-9 coarse:min-h-[84px] coarse:pb-12'
                   }
                   disabled={isDisabled}

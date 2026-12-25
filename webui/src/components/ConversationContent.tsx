@@ -653,15 +653,21 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
       composerObserverRef.current?.disconnect();
       composerObserverRef.current = null;
       if (!el || typeof ResizeObserver === 'undefined') return;
-      const observer = new ResizeObserver(() => {
+      let viewportHeight = scrollContainerRef.current?.clientHeight;
+      const observer = new ResizeObserver((entries) => {
         const pane = paneRef.current;
         if (!pane) return;
         const container = scrollContainerRef.current;
         // Measure before the spacer changes: a reader at the bottom stays at
         // the bottom, so the newest message rises above the grown composer.
         const scrollTopBefore = container?.scrollTop ?? 0;
+        const viewportResized =
+          entries.some((entry) => entry.target === container) &&
+          container?.clientHeight !== viewportHeight;
+        if (viewportResized) viewportHeight = container?.clientHeight;
         const wasAtBottom =
-          !!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1;
+          (viewportResized && !autoScrollAborted$.peek()) ||
+          (!!container && container.scrollHeight - scrollTopBefore - container.clientHeight <= 1);
         pane.style.setProperty('--composer-height', `${el.offsetHeight}px`);
         if (container) {
           if (wasAtBottom) {
@@ -673,9 +679,13 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
         }
       });
       observer.observe(el);
+      // A phone's keyboard takes half the height and leaves scrollTop alone, which
+      // would put the newest message or the approval card behind the composer.
+      const viewport = scrollContainerRef.current;
+      if (viewport) observer.observe(viewport);
       composerObserverRef.current = observer;
     },
-    [paneRef, scrollContainerRef]
+    [autoScrollAborted$, paneRef, scrollContainerRef]
   );
 
   // Re-arm auto-scroll when a generation starts or ends, but only for a reader
@@ -858,21 +868,6 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // The approval card also renders below the list. It can mount after the last log
   // update was followed, and nothing else would bring its buttons into view.
   useObserveEffect(conversation$?.pendingTool, () => followToolCard());
-
-  // A phone's keyboard takes half the height and leaves scrollTop alone, which would
-  // put the newest message or the approval card behind the composer.
-  useEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    let height = el.clientHeight;
-    const observer = new ResizeObserver(() => {
-      if (el.clientHeight === height) return;
-      height = el.clientHeight;
-      if (!autoScrollAborted$.peek()) el.scrollTop = el.scrollHeight - height;
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [autoScrollAborted$, scrollContainerRef]);
 
   // Scroll to bottom when switching conversations so the latest response is visible
   useEffect(() => {
