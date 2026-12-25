@@ -1172,6 +1172,14 @@ class ToolUse:
                         else []
                     )
                     if missing:
+                        record_tool_call(
+                            self.tool,
+                            duration=0.0,
+                            success=False,
+                            error_type="MissingArgument",
+                            error_message=f"missing {', '.join(missing)}",
+                            tool_format=self._format,
+                        )
                         got = ", ".join(sorted(self.kwargs or {})) or "nothing"
                         error = own(
                             Message(

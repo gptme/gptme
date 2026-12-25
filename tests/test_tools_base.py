@@ -991,6 +991,11 @@ class TestToolUseFormatting:
         )
         monkeypatch.setattr("gptme.tools.get_tool", lambda name: spec)
         monkeypatch.setattr("gptme.hooks.trigger_hook", lambda hook_type, data: [])
+        recorded: list[dict] = []
+        monkeypatch.setattr(
+            "gptme.telemetry.record_tool_call",
+            lambda tool, **kw: recorded.append({"tool": tool, **kw}),
+        )
         streamed: list[Message] = []
         kwargs = {"path": "/tmp/x.md", "content": "hi"}
         call = ToolUse("test_tool", None, None, kwargs=kwargs, call_id="call_1")
@@ -1002,6 +1007,10 @@ class TestToolUseFormatting:
         assert result.call_id == "call_1"
         assert result.metadata == {"tool": "test_tool", "tool_status": "failed"}
         assert streamed == [result]
+        # Counted as a failed call, so wrong-argument calls show in failure rates.
+        assert [(r["tool"], r["success"], r["error_type"]) for r in recorded] == [
+            ("test_tool", False, "MissingArgument")
+        ]
         call = ToolUse("test_tool", None, None, kwargs={"command": "ls"}, call_id="c")
         list(call.execute())
         assert ran == [{"command": "ls"}]
