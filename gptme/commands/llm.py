@@ -237,6 +237,7 @@ def cmd_tools(ctx: CommandContext):
         load_tool,
         relative_tool_selector,
         resolve_tool_allowlist_spec,
+        tool_matches_allowlist,
     )
     from ..tools.base import get_tool_format  # fmt: skip
     from ..util.tool_format import (  # fmt: skip
@@ -275,7 +276,10 @@ def cmd_tools(ctx: CommandContext):
         tool_format = get_tool_format()
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
         resolved_names = [tool.name for tool in get_tools()]
+        # Names the user picked, before this load replaces them.
+        chosen = [new_tool.name, *(chat_config.tools or [])]
         if spec := relative_tool_selector(chat_config.tools):
+            chosen[1:] = spec[1:].split(",") if spec.startswith("+") else []
             # Relative saves omit run-specific provenance. Recover it from the
             # loaded set, not the saved run mode (resume can override that).
             _, implicit_watch = resolve_tool_allowlist_spec(
@@ -293,6 +297,10 @@ def cmd_tools(ctx: CommandContext):
             dict.fromkeys(
                 str(tool.source_path) if tool.source_path else tool.name
                 for tool in get_tools()
+                # An autonomous run adds `complete` by itself; saved as a choice
+                # it would stay on when the conversation is resumed interactively.
+                if tool.name != "complete"
+                or tool_matches_allowlist(tool.name, chosen, tool.hints)
             )
         )
         chat_config.tools = persisted_tools

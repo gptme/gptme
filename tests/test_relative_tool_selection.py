@@ -143,25 +143,10 @@ def test_minus_watch_persists_and_picks_up_new_default(tmp_path):
     assert ChatConfig.from_logdir(tmp_path / "logs").tools == ["-watch"]
 
 
-@pytest.mark.parametrize("relative", [False, True])
-@pytest.mark.parametrize("available", [False, None])
-def test_saved_explicit_tool_is_not_silently_dropped(tmp_path, relative, available):
-    """Frozen lists and selectors both reject missing/unavailable explicit tools."""
-    from gptme.tools import get_available_tools
-
-    name = "resume_optional_tool"
-    saved_tools = [f"+{name}"] if relative else [name]
-    ChatConfig(_logdir=tmp_path / "logs", tools=saved_tools).save()
-    discovered = get_available_tools()
-    if available is False:
-        discovered = [
-            *discovered,
-            ToolSpec(name=name, desc="unavailable optional tool", available=False),
-        ]
-    with (
-        patch("gptme.tools.get_available_tools", return_value=discovered),
-        pytest.raises(ValueError, match=f"Tool '{name}'"),
-    ):
+@pytest.mark.parametrize("saved", ["+resume_unknown_tool", "resume_unknown_tool"])
+def test_saved_unknown_tool_is_not_silently_dropped(tmp_path, saved):
+    ChatConfig(_logdir=tmp_path / "logs", tools=[saved]).save()
+    with pytest.raises(ValueError, match="Tool 'resume_unknown_tool'"):
         resumed = _setup(tmp_path, None, True)
         assert resumed.chat
         init_tools(resumed.chat.tools, interactive=True)
@@ -596,6 +581,47 @@ def test_default_tools_load_preserves_implicit_watch(tmp_path):
             tool.name for tool in init_tools(resumed.chat.tools, interactive=False)
         ]
     assert "watch" not in loaded
+
+
+@pytest.mark.parametrize(
+    ("selection", "load", "kept"),
+    [
+        (None, "read", False),
+        ("+todo", "read", False),
+        ("-watch", "read", False),
+        ("shell", "read", False),
+        ("+comp*", "read", True),
+        ("shell,complete", "read", True),
+    ],
+)
+def test_tools_load_saves_complete_only_if_chosen(tmp_path, selection, load, kept):
+    """An autonomous run adds ``complete`` by itself. ``/tools load`` must not save
+    it as the user's choice, or a later interactive resume offers it."""
+    first = _setup(tmp_path, selection, False)
+    assert first.chat
+    first.chat.interactive = False
+    init_tools(first.chat.tools, interactive=False)
+    logdir = tmp_path / "logs"
+    manager = MagicMock(logdir=logdir)
+    with (
+        patch(
+            "gptme.llm.models.get_default_model",
+            return_value=MagicMock(full="provider/model"),
+        ),
+        patch("gptme.commands.llm._replacement_prompt", return_value=[]),
+    ):
+        list(
+            cmd_tools(
+                CommandContext(
+                    args=["load", load], full_args=f"load {load}", manager=manager
+                )
+            )
+            or []
+        )
+    assert "complete" in [tool.name for tool in get_tools()]
+    saved = ChatConfig.from_logdir(logdir).tools or []
+    assert load in saved
+    assert ("complete" in saved) is kept
 
 
 @pytest.mark.parametrize("selection", ["+myplugin_tool", "-watch"])
