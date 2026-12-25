@@ -82,7 +82,6 @@ def test_slow_foreground_command_promotes_without_killing(
     assert elapsed < 1.0
     assert "Promoted to background shell job #1" in messages[-1].content
     assert "before" in messages[-1].content
-    assert "before" not in capsys.readouterr().out
 
     jobs = list_background_jobs()
     assert len(jobs) == 1
@@ -97,6 +96,8 @@ def test_slow_foreground_command_promotes_without_killing(
     assert "finished (exit code 0)" in completions[0].content
     assert "before" in completions[0].content
     assert "after" in completions[0].content
+    # Output shows as it comes, but not in the prompt once the job is in the background.
+    assert "after" not in capsys.readouterr().out
 
 
 @pytest.mark.slow
