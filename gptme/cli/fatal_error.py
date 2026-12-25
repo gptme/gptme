@@ -49,7 +49,7 @@ def _missing_model_hint(e: BaseException) -> str | None:
     from ..llm.models import RECOMMENDED_MODELS, get_default_model
 
     model = get_default_model()
-    if model is None or getattr(e, "status_code", None) != 404:
+    if model is None or not _has_http_status_code(e, str(e), (404,)):
         return None
     # The provider gets the name without a pinned host (``model@host``).
     name = model.model.split("@", 1)[0]
