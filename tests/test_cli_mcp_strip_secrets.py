@@ -520,6 +520,62 @@ def test_unloadable_project_config_is_unverified_and_exits_nonzero(
     assert SECRET in path.read_text()
 
 
+_NEEDS_MODES = pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores modes"
+)
+
+
+@_NEEDS_MODES
+def test_unreadable_project_config_is_unverified_and_keeps_the_row(
+    tmp_path, user_config
+):
+    """An unreadable gptme.toml is not an absent one: it may hold the project
+    server that overrides the user's, which makes the saved row not inherited."""
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    project = workspace / "gptme.toml"
+    project.write_text("[mcp]\nenabled = true\n")
+    body = INHERITED.replace("[chat]", f'[chat]\nworkspace = "{workspace}"')
+    path = _conv(tmp_path / "logs", "a", body)
+    project.chmod(0)
+    try:
+        result = _run("--apply", str(tmp_path / "logs"))
+    finally:
+        project.chmod(0o600)
+
+    assert result.exit_code == 1, result.output
+    assert "1 unverified" in result.output
+    assert "could not load project config: PermissionError" in result.output
+    assert SECRET in path.read_text()
+
+
+def test_unlistable_root_is_unverified_and_the_other_roots_are_cleaned(
+    tmp_path, user_config, monkeypatch
+):
+    """A root that cannot be listed was never checked. The path argument already
+    refuses an unreadable directory, so this is the race or ACL case where
+    listing fails after that check."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    good = _conv(tmp_path / "logs", "b", INHERITED)
+    real_iterdir = Path.iterdir
+
+    def iterdir(self):
+        if self == locked:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+
+    result = _run("--apply", str(locked), str(tmp_path / "logs"))
+
+    assert result.exit_code == 1, result.output
+    assert "1 unverified" in result.output
+    assert "cannot list directory: PermissionError" in result.output
+    assert "No conversations found" not in result.output
+    assert SECRET not in good.read_text()
+
+
 @pytest.mark.parametrize("through_link", [False, True])
 def test_live_user_config_is_refused(tmp_path, user_config, through_link):
     """Every global server matches itself: cleaning the user config would delete
@@ -561,9 +617,7 @@ def test_bad_workspace_does_not_stop_the_run(tmp_path, user_config, workspace):
         assert "1 unverified" in result.output
 
 
-@pytest.mark.skipif(
-    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores modes"
-)
+@_NEEDS_MODES
 def test_unreadable_conversation_directory_does_not_stop_the_run(tmp_path, user_config):
     logs = tmp_path / "logs"
     locked = _conv(logs, "a", INHERITED).parent

@@ -936,6 +936,7 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
         UNVERIFIED,
         FileReport,
         apply_file,
+        ensure_project_config_readable,
         find_conversation_configs,
         plan_file,
     )
@@ -947,6 +948,7 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
     user_mcp = user_config.load_user_config(read_only=True).mcp
 
     def load_project_mcp(workspace: Path):
+        ensure_project_config_readable(workspace)
         project = get_project_config(workspace, quiet=True)
         return project.mcp if project else None
 
@@ -968,11 +970,12 @@ def mcp_strip_secrets(roots: tuple[Path, ...], apply: bool) -> None:
     }
     kept_rows = 0
     kept_files = 0
-    configs, linked = find_conversation_configs(roots)
-    if not configs and not linked:
+    configs, linked, unlistable = find_conversation_configs(roots)
+    if not configs and not linked and not unlistable:
         click.echo("No conversations found directly under the given directories.")
     reason = "the directory is a symlink; name it directly to clean it"
     skipped = [FileReport(path, SKIPPED, reason=reason) for path in linked]
+    skipped += [FileReport(path, UNVERIFIED, reason=why) for path, why in unlistable]
 
     def check(path: Path) -> FileReport:
         report = plan_file(path, user_mcp, load_project_mcp)

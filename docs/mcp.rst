@@ -700,8 +700,9 @@ directory you name yourself is resolved as given. Your user config is refused
 even if you name its directory. A UTF-8 byte order mark is accepted and kept.
 
 A file the command cannot read or check is reported as ``unverified``: it is not
-UTF-8, its TOML does not parse, its ``chat.workspace`` cannot be resolved, or its
-project config fails to load. Such a file may still hold credentials, so the
+UTF-8, its TOML does not parse, its ``chat.workspace`` cannot be resolved, its
+project config fails to load (including a ``gptme.toml`` that exists but cannot be
+read), or a directory you named cannot be listed. Such a file may still hold credentials, so the
 command exits non-zero for it, as it does when a planned write fails or a file
 changed during the run. Skipped symlinks and servers left alone do not change the
 exit code, so read the summary too. Stop gptme first, and pause any tool that syncs the

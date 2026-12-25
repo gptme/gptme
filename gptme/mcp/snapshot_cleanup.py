@@ -104,11 +104,13 @@ class FileReport:
 
 def find_conversation_configs(
     roots: Iterable[Path],
-) -> tuple[list[Path], list[Path]]:
+) -> tuple[list[Path], list[Path], list[tuple[Path, str]]]:
     """``config.toml`` files of conversations under each root.
 
-    Returns ``(configs, linked)``. ``linked`` are the symlinked child
-    directories that were not followed, so the caller can name them.
+    Returns ``(configs, linked, unlistable)``. ``linked`` are the symlinked
+    child directories that were not followed, so the caller can name them.
+    ``unlistable`` are roots that could not be listed, with the reason: their
+    snapshots were never checked, so the caller must not read them as clean.
 
     A root is either a conversation directory (holds ``config.toml``) or a
     directory of them. Nothing is searched deeper than one level. Symlinked
@@ -118,6 +120,7 @@ def find_conversation_configs(
     """
     found: list[Path] = []
     linked: list[Path] = []
+    unlistable: list[tuple[Path, str]] = []
     seen: set[Path] = set()
 
     def add(candidate: Path) -> None:
@@ -139,6 +142,7 @@ def find_conversation_configs(
             children = sorted(p for p in root.iterdir() if p.is_dir())
         except OSError as error:
             logger.warning("Cannot list %s: %s", root, error)
+            unlistable.append((root, f"cannot list directory: {type(error).__name__}"))
             continue
         for child in children:
             if child.is_symlink():
@@ -146,12 +150,35 @@ def find_conversation_configs(
                 continue
             candidate = child / "config.toml"
             try:
-                present = candidate.is_symlink() or candidate.is_file()
+                # Not `is_file()`: from Python 3.13 it reads every OSError as
+                # "absent", which would drop an unlistable conversation
+                # directory without a word.
+                os.lstat(candidate)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
             except OSError:
-                present = True  # unreadable directory: plan_file reports it
-            if present:
-                add(candidate)
-    return found, linked
+                pass  # unreadable directory: plan_file reports it
+            add(candidate)
+    return found, linked, unlistable
+
+
+def ensure_project_config_readable(workspace: Path) -> None:
+    """Raise ``OSError`` if a project config file exists but cannot be read.
+
+    ``get_project_config`` treats an unreadable ``gptme.toml`` as absent. For a
+    chat it only loses a setting; here the missing layer could hide a project
+    server that overrides a user one, and the row would be removed as an
+    inherited copy. A file that is absent is fine.
+    """
+    for directory in (workspace, workspace / ".github"):
+        for name in ("gptme.toml", "gptme.local.toml"):
+            path = directory / name
+            try:
+                path.read_bytes()
+            except (FileNotFoundError, NotADirectoryError):
+                if path.is_symlink():  # a broken link is an existing config
+                    raise
+            # Any other OSError (permissions, a directory, I/O) propagates.
 
 
 def _is_user_config(path: Path) -> bool:
