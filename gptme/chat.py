@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import cast
 
 from .codeblock import find_unterminated_heredocs
-from .commands import execute_cmd
+from .commands import append_cli_resume_prompt, execute_cmd, is_resume_only_prompt
 from .config import ChatConfig, get_config, require_workspace_exists
 from .constants import (
     DECLINED_CONTENT,
@@ -56,7 +56,11 @@ from .tools import (
 )
 from .tools._url_safety import set_session_allow_hosts
 from .tools.base import unanswered_call_ids
-from .tools.complete import SessionCompleteException
+from .tools.complete import (
+    SessionCompleteException,
+    answered_auto_reply_nudge,
+    is_turn_end_marker,
+)
 from .util import console, path_with_tilde
 from .util.auto_naming import MAX_ASSISTANT_MSGS_FOR_NAMING, try_auto_name
 from .util.content import is_message_command
@@ -97,20 +101,18 @@ _headless_run: ContextVar[bool] = ContextVar("headless_run", default=False)
 def _empty_reply_ends_turn(
     messages: list[Message], output_schema: type | None = None
 ) -> bool:
-    """Whether an empty reply right now is the model ending a headless run.
+    """Whether an empty reply right now ends this headless turn.
 
-    Without the `complete` tool, a headless run ends on any reply without tool
-    calls. Some models (gpt-6.1-sol) answer "nothing left to do" after their
-    last tool result with an empty message instead of text. Replaying that
-    request returns the same empty answer until the recovery budget is spent
-    and the run fails. With `complete` loaded, an empty reply stays an error:
-    the auto-reply nudge would otherwise read it as a finished turn (#4222).
-    A structured-output request (`output_schema`) also stays an error: an empty
-    reply cannot satisfy it, and ending the run would hand the caller silent
-    success with no schema-conforming answer.
+    Models answer a last tool result (or an auto-reply nudge) with an empty
+    message, and a replay repeats it until the run fails (#7024). Without
+    `complete` the run ends; with it auto_reply_hook treats the hidden marker as
+    a reply without tools, so no empty assistant turn is kept (#4222). An
+    `output_schema` request stays an error: an empty reply cannot satisfy it.
     """
-    if not _headless_run.get() or has_tool("complete") or output_schema is not None:
+    if not _headless_run.get() or output_schema is not None:
         return False
+    if answered_auto_reply_nudge(messages):
+        return True
     if not messages or messages[-1].role != "system":
         return False
     # Only this turn's tool results count: a newer user prompt (even one
@@ -435,6 +437,8 @@ def chat(
         # resume-only injections (e.g. a re-applied agent profile) must be
         # applied after load to actually reach the model.
         _apply_resume_msgs(manager, resume_msgs or [])
+        if tool_format:
+            append_cli_resume_prompt(manager, model=model, tool_format=tool_format)
 
         from .lessons.skill_events import skill_session
 
@@ -1108,12 +1112,7 @@ def _process_message_conversation(
         # step() ended the turn on an empty reply (see _empty_reply_ends_turn):
         # the last assistant message still holds the previous tool call, so
         # the runnable check below would otherwise generate again.
-        if any(
-            msg.role == "system"
-            and msg.ui_only
-            and "session_stop_outcome" in (msg.metadata or {})
-            for msg in response_msgs
-        ):
+        if any(is_turn_end_marker(msg) for msg in response_msgs):
             break
 
         # Tool execution can consume Ctrl-C itself and yield paired results.
@@ -1398,7 +1397,7 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
                 msg.content in (INTERRUPT_CONTENT, DECLINED_CONTENT)
                 or msg.content.startswith(LLM_REQUEST_FAILED_PREFIX)
                 or (msg.metadata or {}).get("max_steps_stop") is True
-                or (msg.ui_only and "session_stop_outcome" in (msg.metadata or {}))
+                or is_turn_end_marker(msg)
             )
         ):
             has_recent_return_to_prompt = True
@@ -1415,8 +1414,7 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
     last_msg_is_resume_prompt = bool(
         effective_last
         and effective_last.pinned
-        and effective_last.metadata
-        and "resume_key" in effective_last.metadata
+        and is_resume_only_prompt(effective_last)
     )
     if last_msg_is_resume_prompt:
         # The resume-only prompt carries no turn semantics: decide from the
@@ -1426,9 +1424,7 @@ def _should_prompt_for_input(log: Log, manager: LogManager | None = None) -> boo
         # interrupted turn, an unanswered user turn still auto-generates
         # (crash recovery), and a completed assistant turn asks for input
         # (no unsolicited generation on a normal interactive resume).
-        trimmed = Log(
-            [m for m in log if not (m.metadata and "resume_key" in m.metadata)]
-        )
+        trimmed = Log([m for m in log if not is_resume_only_prompt(m)])
         return _should_prompt_for_input(trimmed)
     return (
         not effective_last
@@ -1566,6 +1562,8 @@ def _deliver_idle_notifications(manager: LogManager, *, autowake: bool = True) -
         and autowake
         and _idle_autowake_enabled()
         and not _idle_autowake_blocked.get()
+        # After /undo the notice is shown, but the next message is the user's
+        and turn_messages(manager.log) != manager.undone_to
     )
 
 
@@ -1845,7 +1843,9 @@ def step(
                 "Model ended the turn with an empty reply.",
                 ui_only=True,
                 hide=True,
-                metadata={"session_stop_outcome": "completed"},
+                metadata={"empty_reply": True}  # auto_reply_hook decides
+                if has_tool("complete")
+                else {"session_stop_outcome": "completed"},
             )
             return
         # Retain the parser even for replies with no calls: XML examples in a

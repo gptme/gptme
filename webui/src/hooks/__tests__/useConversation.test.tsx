@@ -1067,7 +1067,7 @@ describe('useConversation', () => {
     warn.mockRestore();
   });
 
-  it('records a sibling completion without clearing the running tool', async () => {
+  it('leaves the shown tool alone when a sibling completes', async () => {
     renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());
     const conv$ = conversations$.get('chat-placeholder')!;
@@ -1081,7 +1081,7 @@ describe('useConversation', () => {
     // auto-1 holds the execution slot; auto-2 finishes first.
     act(() => eventHandlers!.onToolComplete!('auto-2', 700, true));
     expect(conv$.executingTool.get()?.id).toBe('auto-1');
-    expect(conv$.lastCompletedTool.get()?.toolName).toBe('read');
+    expect(conv$.lastCompletedTool.get()).toBeNull();
     act(() => eventHandlers!.onToolComplete!('auto-1', 900, true));
     expect(conv$.executingTool.get()).toBeNull();
     expect(conv$.lastCompletedTool.get()?.toolName).toBe('shell');
@@ -1090,7 +1090,7 @@ describe('useConversation', () => {
   });
 
   it.each(['running', 'sibling'])(
-    'preserves both completions after replayed reconnect when %s finishes first',
+    'keeps the result of the shown tool after replayed reconnect when %s finishes first',
     async (first) => {
       renderHook(() => useConversation('chat-placeholder'));
       await waitFor(() => expect(eventHandlers).toBeDefined());
@@ -1116,10 +1116,10 @@ describe('useConversation', () => {
       const second = first === 'running' ? 'sibling' : 'running';
       for (const id of [first, second]) {
         act(() => eventHandlers!.onToolComplete!(id, 700, true));
-        expect(conv$.lastCompletedTool.get()?.toolName).toBe(id === 'running' ? 'shell' : 'read');
-        expect(conv$.executingTool.get()?.id ?? null).toBe(
-          id === 'sibling' && first === 'sibling' ? 'running' : null
-        );
+        const siblingFirst = id === 'sibling' && first === 'sibling';
+        expect(conv$.executingTool.get()?.id ?? null).toBe(siblingFirst ? 'running' : null);
+        // The card looks its result up by tool id: the sibling must not replace it.
+        expect(conv$.lastCompletedTool.get()?.toolId).toBe(siblingFirst ? undefined : 'running');
       }
     }
   );
@@ -3120,6 +3120,34 @@ describe('useConversation', () => {
       expect(conversations$.get('chat-placeholder')!.pendingTool.get()?.id).toBe('remaining');
     }
   );
+
+  it('does not reopen a stopped turn from a snapshot taken before the Stop', async () => {
+    const { result } = renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    const conv$ = conversations$.get('chat-placeholder')!;
+    act(() => eventHandlers!.onMessageStart!());
+    expect(conv$.toolTurnOpen.get()).toBe(true);
+    await act(async () => {
+      await result.current.interruptGeneration();
+    });
+    const running = { generating: true, pendingTools: [] };
+    act(() => eventHandlers!.onToolState!(running));
+    expect(conv$.toolTurnOpen.get()).toBe(false);
+    act(() => eventHandlers!.onReconnectState!({ ...running, resumed: true, reconnectAttempt: 1 }));
+    expect(conv$.toolTurnOpen.get()).toBe(false);
+
+    // Another viewer's turn whose end was missed: a snapshot can still close it.
+    act(() => eventHandlers!.onMessageStart!());
+    act(() => eventHandlers!.onToolExecuting!('theirs'));
+    expect(conv$.toolTurnOpen.get()).toBe(true);
+    act(() => eventHandlers!.onToolState!({ generating: false, pendingTools: [] }));
+    expect(conv$.toolTurnOpen.get()).toBe(false);
+
+    // Once the server has settled the Stop, its snapshots decide again.
+    act(() => eventHandlers!.onInterrupted!());
+    act(() => eventHandlers!.onToolState!(running));
+    expect(conv$.toolTurnOpen.get()).toBe(true);
+  });
 
   it('ignores a late Skip failure after a new approval arrives', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));

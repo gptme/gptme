@@ -32,15 +32,20 @@ def test_rejects_bad_value(cls, key, value):
 
 
 @pytest.mark.parametrize(
-    "config",
+    ("config", "key"),
     [
-        {"max_input_bytes": 4096},
-        {"max_provider_requests": 1},
-        {"max_input_bytes": 4096, "max_provider_requests": 1, "max_tokens": None},
+        ({"max_input_bytes": 4096}, "max_input_bytes"),
+        ({"max_provider_requests": 1}, "max_provider_requests"),
+        (
+            {"max_input_bytes": 4096, "max_provider_requests": 1, "max_tokens": None},
+            "max_tokens",
+        ),
     ],
 )
-def test_rejects_incomplete_request_bounds(config):
-    with pytest.raises(ValueError, match=r"context\.selector\.max_"):
+def test_rejects_incomplete_request_bounds(
+    config: dict[str, int | None], key: str
+) -> None:
+    with pytest.raises(ValueError, match=rf"^context\.selector\.{key} "):
         ContextSelectorConfig.from_dict(config)
 
 

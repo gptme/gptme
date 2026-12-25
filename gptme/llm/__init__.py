@@ -66,15 +66,21 @@ def _may_complete_tooluse(output: str, char: str) -> bool:
     """Cheap pre-check before re-parsing the whole reply for a runnable tool use.
 
     In markdown format a streamed tool call can only become complete when a
-    fence line or a blank line has just been finished, so re-parsing the whole
-    reply on every other newline (quadratic in line count) is wasted work.
-    Other formats are always checked.
+    fence line has just been finished, or when a blank line follows a fence
+    line (a block may need that blank line to be confirmed). Re-parsing the
+    whole reply on every other newline (quadratic in line count) is wasted
+    work. Other formats are always checked.
     """
     if char != "\n" or get_tool_format() != "markdown":
         return True
     end = len(output) - 1  # index of the newline just appended
-    last = output[output.rfind("\n", 0, end) + 1 : end].lstrip()
-    return not last or last.startswith(("```", "~~~"))
+    last = output[output.rfind("\n", 0, end) + 1 : end].rstrip()
+    if not last.strip():
+        # Blank line: it can only confirm a fence line, past any earlier blanks.
+        body = output.rstrip()
+        last = body[body.rfind("\n") + 1 :]
+    # The parser also ends a line at a lone "\r", so that line may hold a fence.
+    return "\r" in last or last.lstrip().startswith("```")
 
 
 def _drain_toolbreak_stream(stream: "_StreamWithMetadata") -> None:
@@ -116,7 +122,7 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "requesty": "requesty/openai/gpt-4o-mini",
     "opencode-go": "opencode-go/deepseek-v4.1-flash",
     "gemini": "gemini/gemini-4-hydrogen",
-    "groq": "groq/llama-3.3-70b-versatile",
+    "groq": "groq/openai/gpt-oss-120b",
     "xai": "xai/grok-3-mini",
     "grok-subscription": "grok-subscription/grok-4.6",
     "deepseek": "deepseek/deepseek-v4-flash",
@@ -1548,6 +1554,8 @@ def get_model_from_api_key(api_key: str) -> tuple[str, Provider, str] | None:
         return api_key, "openai", "OPENAI_API_KEY"
     if api_key.startswith(("AIza", "AQ.")):
         return api_key, "gemini", "GEMINI_API_KEY"
+    if api_key.startswith("gsk_"):
+        return api_key, "groq", "GROQ_API_KEY"
 
     return None
 

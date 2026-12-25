@@ -332,6 +332,10 @@ class MessageMetadata(TypedDict, total=False):
     max_steps_stop: bool
     # Complete hook accepted a stop after verification (not the tool ack).
     session_stop_outcome: str
+    # Hidden marker: a headless turn ended on an empty reply after a tool
+    # result (chat.step). With `complete` loaded, auto_reply_hook reads it as a
+    # reply without a tool call.
+    empty_reply: bool
     # Provider cut the response off (Responses `response.incomplete`, Chat
     # Completions `length`/`content_filter`):
     # an empty reply then is a cut-off, not the model ending its turn.
@@ -396,6 +400,13 @@ class MessageMetadata(TypedDict, total=False):
     # Identifies one generated startup-prompt generation. A newer generation
     # supersedes older ones in provider context while all remain on disk.
     prompt_generation: str
+    # Model (full name) and tool format a startup prompt was generated for;
+    # stamped on its first message so a resume can tell a stale prompt apart.
+    prompt_model: str
+    prompt_tool_format: str
+    # Explicit --system/--no-workspace/--context-include choices behind a startup
+    # prompt (gptme.commands.resume_prompt.ResumePromptArgs as a dict).
+    prompt_args: dict[str, Any]
     # Provenance marker for system messages generated around a compaction checkpoint.
     compaction_artifact: str
     skill_invocation_id: str  # Explicit skill invocation that queued this prompt
@@ -457,14 +468,16 @@ def _plain_metadata_dict(meta: object) -> dict:
     return native
 
 
-def _migrate_metadata(meta: dict) -> MessageMetadata:
+def _migrate_metadata(meta: dict, *, from_json: bool = False) -> MessageMetadata:
     """Migrate flat token format to nested ``usage`` format.
 
     Old format had token fields at the top level alongside ``model`` and ``cost``.
     New format nests them under ``usage``.  This function detects the old format
     and converts it, allowing transparent deserialization of old logs.
     """
-    meta = _plain_metadata_dict(meta)
+    # json.loads output holds no tomlkit values, so skip the recursive conversion
+    if not (from_json and isinstance(meta, dict)):
+        meta = _plain_metadata_dict(meta)
     # Already migrated (or new format)
     if "usage" in meta or not any(k in meta for k in _TOKEN_KEYS):
         return MessageMetadata(**meta)
@@ -967,19 +980,30 @@ def format_msgs(
                     )
                     if isinstance(part, ToolCodeDisplay):
                         # Parse complete native JSON before clipping its display body.
-                        # Large arguments use bounded plain text instead of
-                        # passing unbounded strings to Rich.
-                        arguments = json.dumps(
-                            part.fallback
-                            if part.fallback is not None
-                            else part.arguments,
-                            ensure_ascii=False,
-                        )
-                        if len(arguments) + len(part.header) > min(
-                            _ECHO_MAX_LINE, part_budget
+                        # Fall back to bounded plain text only when a single rendered
+                        # line exceeds _ECHO_MAX_LINE or the total exceeds part_budget.
+                        if part.fallback is not None:
+                            arguments = json.dumps(
+                                part.fallback, indent=2, ensure_ascii=False
+                            )
+                        elif part.arguments:
+                            arguments = "arguments: " + json.dumps(
+                                part.arguments, ensure_ascii=False
+                            )
+                        else:
+                            arguments = ""
+                        if (
+                            len(arguments) + len(part.header) > part_budget
+                            or len(part.header) > _ECHO_MAX_LINE
+                            or any(
+                                len(line) > _ECHO_MAX_LINE
+                                for line in arguments.split("\n")
+                            )
                         ):
                             part = Text(
-                                part.header + "\n" + arguments + "\n" + part.code
+                                "\n".join(
+                                    s for s in (part.header, arguments, part.code) if s
+                                )
                             )
                         else:
                             part = dataclasses.replace(

@@ -40,6 +40,13 @@ type Handlers = {
   onToolExecuting: (id: string) => void;
   onToolOutput: (id: string, content: string) => void;
   onToolComplete: (id: string, durationMs: number, success: boolean) => void;
+  onReconnectState: (state: {
+    generating: boolean;
+    pendingTools: [];
+    executingTools: string[];
+    resumed?: boolean;
+    reconnectAttempt?: number;
+  }) => void;
 };
 let handlers: Handlers | undefined;
 
@@ -374,10 +381,151 @@ describe('streaming a tool turn (gptme/gptme#5736)', () => {
     expect(running[0]).toContain('Running shell');
     expect(running[0]).not.toContain('Run shell?');
     expect(transient.some((node) => node.text.includes('Run shell?'))).toBe(false);
-    // The card was up for the tool's run, not a flash.
-    const card = transient.find((node) => node.text.startsWith('Running shell'));
+    // The card was up from the tool's run to the end of the turn, not a flash.
+    const card = transient.find((node) => node.text.startsWith('shell completed'));
     expect(card?.frames).toBeGreaterThanOrEqual(2);
     expect(remounted).toEqual([]);
     expect(staleToolWarnings()).toEqual([]);
+  });
+
+  /** A turn of several steps, each with one tool slow enough to show its card. */
+  function multiStepTurn(container: HTMLElement) {
+    const h = handlers!;
+    const churn = trackChurn(container);
+    const cards = new Set<Element>();
+    let gaps = 0;
+    let second = 1;
+    const timestamp = () => `2026-12-07T10:00:${String(second++).padStart(2, '0')}Z`;
+    const card = () => container.querySelector('[data-testid="tool-execution-card"]');
+    const step = (fn: () => void, ms = FRAME_MS) => {
+      act(fn);
+      act(() => jest.advanceTimersByTime(ms));
+      churn.tick();
+      const shown = card();
+      if (shown) cards.add(shown);
+      else if (cards.size > 0) gaps++;
+    };
+    const reply = (content: string) => {
+      const message: Message = { role: 'assistant', content, timestamp: timestamp() };
+      step(() => h.onMessageStart());
+      step(() => h.onToken(content));
+      step(() => h.onMessageAdded(message));
+      step(() => h.onMessageComplete(message));
+    };
+    const start = (id: string) => {
+      reply(`Step ${id}.\n\n\`\`\`shell\necho ${id}\n\`\`\``);
+      step(() => h.onToolPending(id, { tool: 'shell', content: `echo ${id}` }, true));
+      // The server ends every step, also one that goes on with a tool. The wait
+      // outlasts the fallback that drops isGenerating.
+      step(() => h.onStepComplete(), 200);
+      step(() => h.onToolExecuting(id), 500);
+    };
+    const finish = (id: string) => {
+      const output = `Ran command: \`echo ${id}\` and it printed ${id}`;
+      step(() => h.onToolOutput(id, output));
+      step(() => h.onMessageAdded({ role: 'system', content: output, timestamp: timestamp() }));
+      step(() => h.onToolComplete(id, 500, true), 200);
+    };
+    return { h, step, reply, start, finish, card, cards, timestamp, churn, gaps: () => gaps };
+  }
+
+  // No prompt was sent from here: the tab came back to a turn that already runs.
+  it('keeps one card through steps, a queued message and a reconnect', async () => {
+    const view = await renderView();
+    const turn = multiStepTurn(view.container);
+    turn.start('t1');
+    turn.finish('t1');
+    turn.start('t2');
+    turn.step(() =>
+      turn.h.onMessageAdded({
+        role: 'user',
+        content: 'Also check the tests',
+        timestamp: turn.timestamp(),
+      })
+    );
+    turn.finish('t2');
+    turn.start('t3');
+    turn.step(() =>
+      turn.h.onReconnectState({
+        generating: false,
+        pendingTools: [],
+        executingTools: ['t3'],
+        resumed: true,
+        reconnectAttempt: 1,
+      })
+    );
+    turn.finish('t3');
+
+    expect(turn.cards.size).toBe(1);
+    expect(turn.gaps()).toBe(0);
+    expect(turn.card()).toHaveTextContent('shell completed');
+
+    turn.reply('Everything is in order.');
+    turn.step(() => turn.h.onStepComplete());
+    expect(turn.card()).toBeNull();
+    const toolUi = turn.churn
+      .transient()
+      .filter(({ text }) => /Running|completed in|Ran command/.test(text));
+    // The card's own removal at the end of the turn.
+    expect(toolUi).toHaveLength(1);
+    turn.churn.disconnect();
+  });
+
+  it('claims no result for a tool that ended during a disconnect, and leaves with the turn', async () => {
+    const view = await renderView();
+    const turn = multiStepTurn(view.container);
+    const reconnect = (generating: boolean) =>
+      turn.step(() =>
+        turn.h.onReconnectState({
+          generating,
+          pendingTools: [],
+          executingTools: [],
+          resumed: false,
+          reconnectAttempt: 1,
+        })
+      );
+    // This tab sent the prompt, and will miss the step that ends its turn.
+    act(() => conversations$.get(ID)!.generationPrompt.set('2026-12-07T10:00:00Z'));
+    turn.start('t1');
+    reconnect(true);
+    expect(turn.card()).toHaveTextContent('shell ended');
+    expect(turn.card()).not.toHaveTextContent('completed');
+
+    reconnect(false);
+    expect(turn.card()).toBeNull();
+    turn.churn.disconnect();
+  });
+
+  it('asks the server when nothing follows a tool, so the turn cannot stay open', async () => {
+    const view = await renderView();
+    const turn = multiStepTurn(view.container);
+    client.refreshEventState.mockClear().mockResolvedValue(undefined);
+    turn.start('t1');
+    turn.finish('t1');
+    turn.reply('Next.');
+    turn.start('t2');
+    turn.finish('t2');
+    // A turn that goes on asks nothing.
+    expect(client.refreshEventState).not.toHaveBeenCalled();
+    turn.step(() => {}, 6000);
+    expect(client.refreshEventState).toHaveBeenCalledTimes(1);
+    turn.churn.disconnect();
+  });
+
+  it("does not carry one conversation's card into another", async () => {
+    const other = 'other-running';
+    initConversation(other);
+    conversations$.get(other)!.isWindowHydrated.set(true);
+    const view = await renderView();
+    const turn = multiStepTurn(view.container);
+    turn.start('t1');
+    turn.finish('t1');
+    expect(turn.card()).toHaveTextContent('echo t1');
+
+    act(() => conversations$.get(other)!.assign({ isGenerating: true, toolTurnOpen: true }));
+    view.rerender(<ConversationContent conversationId={other} />);
+    act(() => jest.advanceTimersByTime(FRAME_MS));
+    expect(turn.card()).toBeNull();
+    turn.churn.disconnect();
   });
 });
