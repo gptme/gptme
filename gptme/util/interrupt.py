@@ -182,13 +182,18 @@ class ToolInterrupt:
             self._thread_id = threading.get_ident()
 
     def end(self) -> None:
+        # Set once this call has closed the window, so a retry after an
+        # interrupt that landed below still stops the tracking.
+        closed = False
         while True:
             # The interrupt can still land here, or be pending.
             try:
                 with self._lock:
-                    if self._thread_id is None:
+                    if self._thread_id is not None:
+                        closed = True
+                        self._thread_id = None
+                    elif not closed:
                         return
-                    self._thread_id = None
                     clear_pending(threading.get_ident())
                 break
             except KeyboardInterrupt:

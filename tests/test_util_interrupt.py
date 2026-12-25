@@ -394,3 +394,28 @@ def test_tool_interrupt_racing_the_end_of_the_tool_never_leaks():
         assert not thread.is_alive()
         leaked += result["clean"] is False
     assert leaked == 0
+
+
+def test_tool_interrupt_end_stops_tracking_after_a_late_interrupt(monkeypatch):
+    """An interrupt landing after the window closed must not skip stop_tracking."""
+    import threading
+
+    from gptme.util import interrupt
+
+    real_clear = interrupt.clear_pending
+    calls = []
+
+    def clear_once_interrupted(thread_id):
+        calls.append(thread_id)
+        if len(calls) == 1:
+            raise KeyboardInterrupt  # lands after _thread_id = None
+        real_clear(thread_id)
+
+    tool = interrupt.ToolInterrupt()
+    tool.start()
+    monkeypatch.setattr(interrupt, "clear_pending", clear_once_interrupted)
+    tool.end()
+    assert len(calls) == 2
+    assert threading.get_ident() not in interrupt._tracking
+    tool.end()  # a second end is a no-op
+    assert len(calls) == 2

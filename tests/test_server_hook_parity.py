@@ -24,6 +24,26 @@ from gptme.tools.complete import SessionCompleteException
 MODEL = "openai/gpt-4o-mini"
 
 
+@pytest.fixture(autouse=True)
+def keep_parity_hooks(monkeypatch):
+    """Each server step starts with a fresh hook registry, as plugins load again
+    (prepare_execution_environment). Carry this file's hooks into it, the way a
+    plugin's hooks come back."""
+    from gptme.hooks import registry
+
+    real_set = registry.set_registry
+
+    def set_keeping_parity_hooks(new):
+        old = registry.get_registry()
+        for hooks in old.hooks.values():
+            for h in hooks:
+                if h.name.startswith("parity_"):
+                    new.register(h.name, h.hook_type, h.func, priority=h.priority)
+        real_set(new)
+
+    monkeypatch.setattr(registry, "set_registry", set_keeping_parity_hooks)
+
+
 @pytest.fixture
 def conversation(client, tmp_path, monkeypatch):
     name = f"test-hook-parity-{uuid4().hex}"
@@ -326,11 +346,11 @@ def test_server_step_post_observes_reply(conversation, monkeypatch) -> None:
     monkeypatch.setattr(
         "gptme.server.session_step._chat_complete", lambda *a, **kw: ("answer", None)
     )
-    register_hook("observe_step", HookType.STEP_POST, observe)
+    register_hook("parity_observe_step", HookType.STEP_POST, observe)
     try:
         run_step(conversation)
     finally:
-        unregister_hook("observe_step", HookType.STEP_POST)
+        unregister_hook("parity_observe_step", HookType.STEP_POST)
     assert seen == ["answer"]
     assert "step observer ran" in [
         m.content for m in LogManager.load(name, lock=False).log
