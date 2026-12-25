@@ -549,6 +549,59 @@ def test_rerun_sends_the_guardrail_warning_for_its_directory(
     assert warning.startswith("Secret path access: shell command references")
 
 
+@pytest.mark.timeout(30)
+def test_rerun_does_not_undo_the_warning_after_an_approved_cd(
+    client, monkeypatch, tmp_path
+):
+    """The request's own check still sees the directory from before the ``cd``."""
+    from gptme.server import api_v2_sessions, session_step
+    from gptme.server.session_models import SessionManager
+
+    monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".ssh").mkdir()
+    conversation_id = f"risk-rerun-order-{uuid.uuid4().hex}"
+    url = f"/api/v2/conversations/{conversation_id}"
+    created = client.put(url, json={"prompt": "You are a helpful assistant."})
+    session_id = created.get_json()["session_id"]
+    reply = "\n\n".join(
+        shell(c).to_output("markdown") for c in ("cd ~/.ssh", "cat ./my-key")
+    )
+    client.post(url, json={"role": "assistant", "content": reply})
+    session = SessionManager.get_session(session_id)
+    assert session is not None
+    session.auto_confirm_count = 1  # approves the cd, not the cat
+
+    def waiting_warning():
+        (tool,) = session.pending_tools.values()
+        return tool.guardrail_warning
+
+    workers = []
+    after_worker = []
+
+    def dispatch(*args, **kwargs):
+        worker = session_step.start_tool_execution(*args, **kwargs)
+        workers.append(worker)
+        return worker
+
+    def late_refresh(*args):
+        # The worst order: the worker is done before the request's check starts.
+        workers[0].join(20)
+        assert not workers[0].is_alive()
+        after_worker.append(waiting_warning())
+        session_step.refresh_guardrail_warnings(*args)
+
+    monkeypatch.setattr(api_v2_sessions, "start_tool_execution", dispatch)
+    monkeypatch.setattr(api_v2_sessions, "refresh_guardrail_warnings", late_refresh)
+
+    response = client.post(f"{url}/rerun", json={"session_id": session_id})
+
+    assert response.status_code == 200, response.get_json()
+    assert "'./my-key'" in (after_worker[0] or "")
+    assert waiting_warning() == after_worker[0]
+
+
 @pytest.mark.parametrize("feature_outside", [False, True])
 def test_rerun_assesses_against_the_requested_branch_directory(
     client, monkeypatch, tmp_path, feature_outside

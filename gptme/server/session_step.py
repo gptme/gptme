@@ -3117,14 +3117,21 @@ def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
 
 
 def refresh_guardrail_warnings(
-    conversation_id: str, session: ConversationSession, branch: str
+    conversation_id: str,
+    session: ConversationSession,
+    branch: str,
+    check: int | None = None,
 ) -> None:
     """Work out again what the guardrail warns about for the calls that still wait.
 
     A call before them may have changed the directory their paths resolve against.
-    Takes the conversation lock only to read and publish: the check itself can ask tmux.
+    Takes the conversation lock only to read, write and publish: the check itself
+    can ask tmux. So two checks can overlap, and the one with the higher number wins.
+    A caller that dispatches a call first takes its number (``check``) before that.
     """
     with SessionManager.conversation_lock(conversation_id):
+        if check is None:
+            check = session.next_guardrail_check()
         waiting = [
             tool
             for tool_id, tool in session.pending_tools.items()
@@ -3132,17 +3139,20 @@ def refresh_guardrail_warnings(
             and not tool.auto_confirm
             and tool_id not in session.handled_tools
         ]
-    changed = False
-    for tool in waiting:
-        warning = guardrail_warning(tool.tooluse)
-        if warning != tool.guardrail_warning:
+    warnings = [guardrail_warning(tool.tooluse) for tool in waiting]
+    with SessionManager.conversation_lock(conversation_id):
+        changed = False
+        for tool, warning in zip(waiting, warnings, strict=True):
+            if check < tool.guardrail_check:
+                continue
+            tool.guardrail_check = check
+            changed = changed or warning != tool.guardrail_warning
             tool.guardrail_warning = warning
-            changed = True
-    if changed:
-        from .api_v2_sessions import _publish_tool_state
+        if changed:
+            from .api_v2_sessions import _publish_tool_state
 
-        # Not another tool_pending: clients ring and notify for each of those.
-        _publish_tool_state(conversation_id)
+            # Not another tool_pending: clients ring and notify for each of those.
+            _publish_tool_state(conversation_id)
 
 
 def start_tool_execution(

@@ -106,6 +106,8 @@ class ToolExecution:
     approval_reason: str | None = None
     # What the guardrail warns about, for clients to show before the approval.
     guardrail_warning: str | None = None
+    # Which check wrote it (see ConversationSession.next_guardrail_check).
+    guardrail_check: int = 0
 
     def __post_init__(self) -> None:
         if self.tooluse.tool == "memory":
@@ -202,6 +204,8 @@ class ConversationSession(BaseSession):
     events: list[EventType] = field(default_factory=list)
     _events_offset: int = 0  # number of events trimmed from front of list
     pending_tools: dict[str, ToolExecution] = field(default_factory=dict)
+    # Number of the newest check of the waiting calls' guardrail warnings.
+    _guardrail_checks: int = 0
     # Saved reply whose calls are not registered yet (post-generation hooks and
     # auto-naming may block). Guard with step_lock, like reply commit/registration.
     _unregistered_tool_branch: str | None = None
@@ -249,6 +253,11 @@ class ConversationSession(BaseSession):
 
     _writer_workers: int = field(default=0, repr=False)
     _writer_closing: bool = field(default=False, repr=False)
+
+    def next_guardrail_check(self) -> int:
+        """Number a check of the waiting calls. Call under conversation_lock."""
+        self._guardrail_checks += 1
+        return self._guardrail_checks
 
     def retain_writer_worker(self) -> bool:
         """Pin session ownership before dispatch, including tool continuations."""

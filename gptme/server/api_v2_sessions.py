@@ -1530,13 +1530,10 @@ def api_conversation_rerun(conversation_id: str):
                     if first_auto_id is None:
                         first_auto_id = tool_id
 
-        # Start execution for only the first auto-confirm tool.
-        # execute_tool_thread will chain the remaining tools serially (same as step()).
-        # Pre-reserve generation inside the lock so no concurrent /step can slip
-        # in between the guard check above and the tool worker's own call to
-        # _start_step_thread.  The worker transfers the reservation to
-        # _start_step_thread (reserved=True) when it starts the continuation, or
-        # releases it itself if the continuation is not needed.
+        check = session.next_guardrail_check()  # before a call can move the shell
+        # Start only the first auto-confirm tool; its worker chains the rest, as in
+        # step(). Reserve generation inside the lock, so no /step slips in before
+        # the worker hands the reservation over (reserved=True) or releases it.
         if first_auto_id is not None:
             with session.step_lock:
                 session.generating_branch = branch
@@ -1557,7 +1554,6 @@ def api_conversation_rerun(conversation_id: str):
         if superseded:
             _publish_tool_state(conversation_id)
 
-        waits = not all(t.auto_confirm for t in list(session.pending_tools.values()))
         response = flask.jsonify(
             {
                 "status": "ok",
@@ -1565,8 +1561,7 @@ def api_conversation_rerun(conversation_id: str):
                 "tool_ids": list(session.pending_tools),
             }
         )
-    if waits:  # outside the locks: the check can ask tmux
-        refresh_guardrail_warnings(conversation_id, session, branch)
+    refresh_guardrail_warnings(conversation_id, session, branch, check)
     return response
 
 
