@@ -169,6 +169,17 @@ _ISOLATION_STRIP: frozenset[str] = frozenset(
         "content-security-policy",
         "content-security-policy-report-only",
         "x-content-type-options",
+        # Would let a preview page widen a service worker's scope to the
+        # whole server origin.
+        "service-worker-allowed",
+        # Browsers apply these to the whole origin, not to the one page. The
+        # reporting pair makes them send the address of every later request to
+        # the server, with any ``?token=`` in it, to a collector of the
+        # preview's choice.
+        "nel",
+        "report-to",
+        "strict-transport-security",
+        "alt-svc",
     }
 )
 
@@ -404,6 +415,9 @@ def _isolation_headers(content_type: str | None) -> list[tuple[str, str]]:
         "," in (content_type or "")
         or not _SINGLE_MEDIA_TYPE_RE.fullmatch(mime)
         or mime in _HTML_LIKE_MIME
+        # Firefox and WebKit (Safari, the desktop app) render the text/html parts of
+        # multipart/x-mixed-replace.
+        or mime.startswith("multipart/")
         or mime.endswith("+xml")
         or mime == "text/xsl"
     ):

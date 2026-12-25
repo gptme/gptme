@@ -468,6 +468,7 @@ class TestPreviewProxyHTTP:
             "text/plain,text/html",
             ["text/plain", "text/html"],  # repeated header, joined by requests
             "not a media type",
+            "multipart/x-mixed-replace; boundary=B",  # Firefox, Safari render text/html parts
         ],
     )
     def test_script_capable_or_untyped_response_is_sandboxed(
@@ -684,6 +685,11 @@ class TestHeaderHelpers:
             "Cache-Control": "public, max-age=60",
             "Expires": "Wed, 01 Jan 2031 00:00:00 GMT",
             "Pragma": "cache",
+            "Service-Worker-Allowed": "/",
+            "NEL": '{"report_to": "x", "max_age": 9999, "success_fraction": 1}',
+            "Report-To": '{"group": "x", "max_age": 9999, "endpoints": []}',
+            "Strict-Transport-Security": "max-age=9999; includeSubDomains",
+            "Alt-Svc": 'h2=":9999"',
             "X-Custom": "keep",
         }
         forwarded = _forward_response_headers(headers)
@@ -695,5 +701,16 @@ class TestHeaderHelpers:
         assert "content-security-policy" not in lower
         assert "connection" not in lower
         assert not {"cache-control", "expires", "pragma"} & lower
+        assert "service-worker-allowed" not in lower
+        # Headers a browser applies to the whole origin.
+        assert (
+            not {
+                "nel",
+                "report-to",
+                "strict-transport-security",
+                "alt-svc",
+            }
+            & lower
+        )
         assert ("X-Custom", "keep") in forwarded
         assert ("Content-Type", "text/html") in forwarded
