@@ -10,8 +10,8 @@ Tools to let the assistant control a browser, including:
  - reading PDFs (with page limits and vision fallback hints)
  - converting PDFs to images (using pdftoppm, ImageMagick, or vips)
 
-Reading pages and PDFs works with nothing but gptme itself: ``read_url`` fetches
-the page and turns it into text. It reads what the server sends, so a page that
+Reading pages works with nothing but gptme itself: ``read_url`` fetches
+the page and turns it into text. PDFs also need the ``docs`` extra. It reads what the server sends, so a page that
 builds its text with JavaScript needs a browser. A page may take 30 seconds and
 5 MB; a redirect from a public host into the local network is not followed.
 
@@ -149,7 +149,12 @@ _MAX_REDIRECT_HOPS = 10
 
 
 def _request_allowlisted(
-    method: str, url: str, timeout: int, stream: bool = False, **kwargs: Any
+    method: str,
+    url: str,
+    timeout: int,
+    stream: bool = False,
+    deadline: float | None = None,
+    **kwargs: Any,
 ) -> "requests.Response":
     """Issue an HTTP request following redirects manually, so every hop is
     allowlist-checked *before* the request is made.
@@ -184,6 +189,8 @@ def _request_allowlisted(
                 break
             if stream:
                 response.close()
+            if deadline is not None and time.monotonic() > deadline:
+                raise RuntimeError(f"Redirects took too long fetching {url}")
             # Location may be relative; resolve against the current URL.
             next_url = urljoin(response.url, response.headers["Location"])
             _validate_url_scheme(next_url)
@@ -955,7 +962,10 @@ DEFAULT_PDF_MAX_PAGES = 10
 
 
 def _read_pdf_url(
-    url: str, max_pages: int | None = None, data: bytes | None = None
+    url: str,
+    max_pages: int | None = None,
+    data: bytes | None = None,
+    response: "requests.Response | None" = None,
 ) -> str:
     """Read PDF content from URL using pypdf.
 
@@ -981,11 +991,12 @@ def _read_pdf_url(
 
     try:
         if data is None:
-            # Download PDF content
-            logger.info(f"Downloading PDF from: {url}")
-            # Manual redirect following: every hop is allowlist-checked
-            # before the request is made.
-            response = _request_allowlisted("GET", url, timeout=30)
+            if response is None:
+                # Download PDF content
+                logger.info(f"Downloading PDF from: {url}")
+                # Manual redirect following: every hop is allowlist-checked
+                # before the request is made.
+                response = _request_allowlisted("GET", url, timeout=30)
             response.raise_for_status()
             data = response.content
 
@@ -1212,18 +1223,21 @@ def _read_url_plain(url: str, max_pages: int | None = None) -> str:
     # The caller's URL may have been rewritten (GitHub blob to raw) since it was
     # checked, and the request below checks only where redirects lead.
     _validate_url_scheme(url)
+    deadline = time.monotonic() + _browser_plain.MAX_SECONDS
     try:
         with _request_allowlisted(
             "GET",
             url,
             timeout=_browser_plain.READ_TIMEOUT,
+            deadline=deadline,
             headers=_browser_plain.HEADERS,
             stream=True,
         ) as response:
             content_type = response.headers.get("Content-Type", "").lower()
             if content_type.startswith("application/pdf"):
-                return _read_pdf_url(response.url, max_pages)
-            return _browser_plain.fetch(response, url)
+                # This response, not a new one: a redirect may have set a cookie.
+                return _read_pdf_url(response.url, max_pages, response=response)
+            return _browser_plain.fetch(response, url, deadline)
     except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as e:
         raise RuntimeError(f"Could not read {url}: {e}") from e
 

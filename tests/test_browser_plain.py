@@ -239,12 +239,16 @@ def test_max_pages_reaches_a_pdf_the_head_check_missed(site, monkeypatch):
     seen = []
     monkeypatch.setattr(browser, "_is_pdf_url", lambda url: False)
     monkeypatch.setattr(
-        browser, "_read_pdf_url", lambda url, max_pages=None: seen.append(max_pages)
+        browser,
+        "_read_pdf_url",
+        lambda url, max_pages=None, response=None: seen.append(
+            (max_pages, response.content)
+        ),
     )
 
     browser.read_url(site + "/pdf", max_pages=0)
 
-    assert seen == [0]
+    assert seen == [(0, b"%PDF-1.4")]
 
 
 def test_tool_is_there_without_a_backend_and_offers_only_what_works():
@@ -274,3 +278,10 @@ def test_version_and_date_from_metadata_and_no_xml_noise():
     assert "dateModified: 2026-12-21" in text
     assert "xml version" not in text
     assert "A time tracker." in text
+
+
+def test_redirects_count_against_the_time_limit(site, monkeypatch, get_only):
+    monkeypatch.setattr(plain, "MAX_SECONDS", -1)
+
+    with pytest.raises(RuntimeError, match="took too long"):
+        browser.read_url(site + "/redirect")
