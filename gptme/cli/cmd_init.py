@@ -25,6 +25,7 @@ import click
 import tomlkit
 
 from ..util.git_cmd import GIT_CMD
+from ..util.stdio import allow_unencodable_stdout
 
 logger = logging.getLogger(__name__)
 
@@ -701,6 +702,7 @@ def main(
         gptme init --interactive       # Interactive prompts
         gptme init --template gptme/gptme-agent-template my-agent
     """
+    allow_unencodable_stdout()
     # Resolve target directory
     if path is not None:
         target = path.expanduser().resolve()

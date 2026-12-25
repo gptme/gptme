@@ -3,6 +3,7 @@ import { useRef, useEffect } from 'react';
 import { Search, X, ChevronUp, ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { isImeKey } from '@/utils/ime';
 
 interface Props {
   query: string;
@@ -30,6 +31,7 @@ export const MessageSearchBar: FC<Props> = ({
   }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isImeKey(e)) return;
     if (e.key === 'Enter') {
       if (e.shiftKey) onPrev();
       else onNext();

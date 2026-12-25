@@ -14,6 +14,7 @@ import { Separator } from '@/components/ui/separator';
 import { useServerDefaultWorkspaceLabel } from '@/hooks/useServerDefaultWorkspace';
 import { formatPath } from '@/utils/workspaceUtils';
 import type { WorkspaceProject } from '@/utils/workspaceUtils';
+import { isImeKey } from '@/utils/ime';
 
 interface Props {
   label?: string;
@@ -58,6 +59,7 @@ export const WorkspaceSelector: FC<Props> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeKey(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       handleAddWorkspace();

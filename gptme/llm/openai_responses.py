@@ -580,6 +580,11 @@ class _ResponseFunctionCalls:
         if index is None and not item_id and not call_id:
             if len(self.calls) == 1:
                 return self.calls[0]
+            if self.calls:
+                # With parallel calls, guessing index zero can execute another
+                # call's arguments or poison a later authoritative snapshot.
+                # Keep this fragment out of every routing table.
+                return _ResponseFunctionCall(invalid=True)
             index = 0
         matches = [
             call

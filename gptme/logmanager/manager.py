@@ -311,7 +311,7 @@ def _disk_snapshot(
         return merged
     disk = [
         msg
-        for line in raw.decode("utf-8", "replace").splitlines()
+        for line in raw.decode("utf-8", "replace").split("\n")
         if (msg := _parse_jsonl_message(line, target, mtime)) is not None
     ]
     if len(disk) != len(merged.messages):
@@ -1549,6 +1549,8 @@ class LogManager:
     _lock_fd: FileIO | None = None
     _windows_lock_key: Path | None = None
     _tmpdir: TemporaryDirectory | None = None  # Store to prevent premature GC
+    # What the last /undo left: until that changes, the next message is the user's
+    undone_to: list[Message] | None = None
 
     @classmethod
     def get_current_log(cls) -> "LogManager | None":
@@ -2027,6 +2029,8 @@ class LogManager:
         self._require_writable_transcript()
         # Store files by content hash and update message with hashes
         msg = self._store_message_files(msg)
+        if msg.role == "assistant":
+            self.undone_to = None
 
         # If on a view branch, dual-write to both its branch AND view
         if self.current_view and self.current_view in self._views:
