@@ -3149,6 +3149,21 @@ describe('useConversation', () => {
     expect(conv$.toolTurnOpen.get()).toBe(true);
   });
 
+  it('asks for a snapshot after silence even if the client returns no promise', async () => {
+    renderHook(() => useConversation('chat-placeholder'));
+    await waitFor(() => expect(eventHandlers).toBeDefined());
+    jest.useFakeTimers();
+    try {
+      act(() => eventHandlers!.onMessageStart!());
+      act(() => eventHandlers!.onMessageComplete!({ role: 'assistant', content: 'Reply' }));
+      // The stub's refreshEventState returns undefined.
+      act(() => jest.advanceTimersByTime(5000));
+      expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('ignores a late Skip failure after a new approval arrives', async () => {
     const { result } = renderHook(() => useConversation('chat-placeholder'));
     await waitFor(() => expect(eventHandlers).toBeDefined());

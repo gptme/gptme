@@ -39,6 +39,38 @@ def _format_fatal_error(e: BaseException) -> str:
     return describe_connection_failure(e) or str(e)
 
 
+def _missing_model_hint(e: BaseException) -> str | None:
+    """What to do when the provider says that it doesn't have the model.
+
+    Providers retire models, and one that ``/account setup`` saved months ago
+    is not a choice the user remembers making.
+    """
+    from ..config import config_path, get_config, get_default_model_source
+    from ..llm.models import RECOMMENDED_MODELS, get_default_model
+
+    model = get_default_model()
+    if model is None or not _has_http_status_code(e, str(e), (404,)):
+        return None
+    # The provider gets the name without a pinned host (``model@host``).
+    name = model.model.split("@", 1)[0]
+    # A 404 that doesn't name the model is about something else, like the URL
+    # or a longer name (gpt-4o-mini, not gpt-4o). A full stop may end a sentence.
+    if not re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|[.:]\w)", str(e)):
+        return None
+
+    hint = f"{model.provider} may have retired {name}, or your account can't use it."
+    recommended = RECOMMENDED_MODELS.get(model.provider)
+    if recommended and recommended != name:
+        hint += f" Try: gptme -m {model.provider}/{recommended}"
+    else:
+        hint += " Choose another one with: gptme -m <provider>/<model>"
+    config = get_config()
+    saved = config.user.models.default or config.get_env("MODEL")
+    if saved == model.full and get_default_model_source() == "config.toml":
+        hint += f"\nIt is saved as your default model in {config_path}"
+    return hint
+
+
 def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
     """Log a fatal error, with where in gptme it was raised."""
     from ..init import NoProviderError
@@ -49,10 +81,15 @@ def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
         return
 
     logger.error("Fatal error occurred")
+    hint = _missing_model_hint(e)
     if verbose:
         logger.error(e, exc_info=e)
+    else:
+        logger.error(_format_fatal_error(e))
+    if hint:
+        logger.error(hint)
+    if hint or verbose:
         return
-    logger.error(_format_fatal_error(e))
     # Last call site in gptme code, for context
     gptme_dir = Path(__file__).parent.parent.resolve()
     gptme_frames = [
