@@ -39,6 +39,17 @@ def _format_fatal_error(e: BaseException) -> str:
     return describe_provider_failure(e)
 
 
+def _is_provider_refusal(e: BaseException) -> bool:
+    """The provider answered 401, 402 or 403: a key or account problem."""
+    from ..llm.credential_errors import _status_code
+
+    return bool(getattr(e, "_gptme_from_llm_reply", False)) and _status_code(e) in (
+        401,
+        402,
+        403,
+    )
+
+
 def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
     """Log a fatal error, with where in gptme it was raised."""
     from ..init import NoProviderError
@@ -46,6 +57,10 @@ def _log_fatal_error(e: BaseException, *, verbose: bool) -> None:
     if isinstance(e, NoProviderError) and not verbose:
         # A new user's first run, not a crash: only say what to do next.
         logger.error(str(e))
+        return
+    if not verbose and _is_provider_refusal(e):
+        # A rejected key or an empty account is the user's to fix, not a crash.
+        logger.error(_format_fatal_error(e))
         return
 
     logger.error("Fatal error occurred")
