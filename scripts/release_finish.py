@@ -146,6 +146,8 @@ def format_missing(miss: dict[str, list[str]]) -> str:
 class PromoteFailed(RuntimeError):
     """gh could not tell what is latest or could not change it, after retries."""
 
+    snap: Snapshot | None = None  # the reading the promotion was decided on
+
 
 MARKED = "marked latest"
 
@@ -197,6 +199,17 @@ def mark_latest(
     raise PromoteFailed(f"{tag} could not be marked latest: {last}")
 
 
+def promote(
+    tag: str, snap: Snapshot, gh: Callable[..., str], sleep: Callable[[float], None]
+) -> str:
+    """mark_latest on a reading; a failure carries that reading to the issue."""
+    try:
+        return mark_latest(tag, snap.rel, gh, sleep=sleep)
+    except PromoteFailed as exc:
+        exc.snap = snap
+        raise
+
+
 def retry_macos(tag: str, attempt: int, gh: Callable[..., str]) -> bool:
     """Start the macOS recovery run; True if GitHub returned a run URL."""
     try:
@@ -226,12 +239,14 @@ def open_issue(
     gh: Callable[..., str],
     *,
     title_tail: str,
+    lead: str = "stayed incomplete past the wait limit",
 ) -> None:
     """One issue per release: a rerun with a new outcome comments on it."""
     title = f"Release {tag} {title_tail}"
+    missing = f"Missing: {format_missing(miss)}\n\n" if miss else ""
     body = (
-        f"{tag} stayed incomplete past the wait limit, {outcome}.\n\n"
-        f"Missing: {format_missing(miss) or 'nothing found (see the run log)'}\n\n"
+        f"{tag} {lead}, {outcome}.\n\n"
+        f"{missing}"
         "A missing macOS installer is repaired with `gh workflow run tauri.yml "
         f"--ref master -f tag={tag} -f macos_only=true`. When everything is "
         f"there: `gh release edit {tag} --latest`."
@@ -275,7 +290,7 @@ def give_up(
 ) -> int:
     lacks = format_missing(snap.miss)
     if snap.updater_ok:
-        marked = mark_latest(tag, snap.rel, gh, sleep=sleep)
+        marked = promote(tag, snap, gh, sleep)
         outcome = f"{marked} without them"
         if marked == MARKED:
             issue_outcome = "so it was made latest with what there is"
@@ -318,12 +333,17 @@ def finish(
         # The release is complete (or past its deadline) but gh would not take
         # the edit: the previous release stays latest, so a person must hear.
         print(f"::error::{exc}")
+        # The reading the promotion was decided on, not the first one: files
+        # may have arrived since, and the issue must not list them as missing.
+        seen = exc.snap or snap
+        miss = seen.miss if seen else {}
         open_issue(
             tag,
-            snap.miss if snap else {},
+            miss,
             f"and gh could not make it latest ({exc})",
             gh,
             title_tail="is not latest: the release job could not mark it",
+            lead="stayed incomplete past the wait limit" if miss else "is complete",
         )
         return 1
     except READ_ERRORS as exc:
@@ -334,6 +354,7 @@ def finish(
             f"and the release job could not read it ({exc})",
             gh,
             title_tail="is not latest: the release job could not read it",
+            lead="could not be checked",
         )
         return 1
 
@@ -365,9 +386,7 @@ def _finish(
     sleep: Callable[[float], None],
 ) -> int:
     if not snap.miss:
-        print(
-            f"{tag}: every file is there; {mark_latest(tag, snap.rel, gh, sleep=sleep)}"
-        )
+        print(f"{tag}: every file is there; {promote(tag, snap, gh, sleep)}")
         return 0
     print(f"{tag}: missing after {snap.age:.1f} h: {format_missing(snap.miss)}")
     if not checks_passed:
@@ -403,9 +422,7 @@ def _finish(
             continue
         stale = False
         if not snap.miss:
-            print(
-                f"{tag}: every file is there; {mark_latest(tag, snap.rel, gh, sleep=sleep)}"
-            )
+            print(f"{tag}: every file is there; {promote(tag, snap, gh, sleep)}")
             return 0
 
     if stale:
@@ -417,10 +434,7 @@ def _finish(
             print(f"::warning::last reading of {tag} failed too: {exc}")
         else:
             if not snap.miss:
-                print(
-                    f"{tag}: every file is there; "
-                    f"{mark_latest(tag, snap.rel, gh, sleep=sleep)}"
-                )
+                print(f"{tag}: every file is there; {promote(tag, snap, gh, sleep)}")
                 return 0
     return give_up(tag, snap, max_wait_hours, gh, sleep)
 

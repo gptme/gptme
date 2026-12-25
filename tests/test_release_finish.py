@@ -118,6 +118,7 @@ class FakeGh:
         self.calls: list[tuple[str, ...]] = []
         self.issues: list[str] = []
         self.comments: list[str] = []
+        self.bodies: list[str] = []
         # gh calls that fail this many times before they work: (prefix) -> count
         self.flaky: dict[tuple[str, ...], int] = {}
         self.flaky_error = "HTTP 502: Bad Gateway"
@@ -156,6 +157,7 @@ class FakeGh:
             return ""
         if args[:2] == ("issue", "create"):
             self.issues.append(args[args.index("--title") + 1])
+            self.bodies.append(args[args.index("--body") + 1])
             return ""
         if args[:2] == ("workflow", "run"):
             return "https://github.com/gptme/gptme/actions/runs/1\n"
@@ -412,6 +414,32 @@ def test_the_issue_does_not_claim_latest_when_a_newer_release_was_left_alone() -
     assert gh.latest == "v0.41.0"
     assert "was made latest" not in gh.issues[0]
     assert gh.ran("issue", "create")
+
+
+def test_a_failed_promotion_reports_the_reading_it_was_decided_on() -> None:
+    """The Mac files arrive, then gh keeps failing to edit: nothing is missing."""
+    gh = FakeGh(without("aarch64"), age_hours=1.0)
+
+    def sleep(seconds: float) -> None:
+        gh.names = FULL
+        gh.flaky[("release", "edit")] = 99
+
+    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=sleep) == 1
+    body = gh.bodies[0]
+    assert "Missing" not in body
+    assert "aarch64" not in body
+    assert "stayed incomplete" not in body
+    assert f"{TAG} is complete" in body
+
+
+def test_an_unreadable_release_does_not_claim_it_waited_or_lacks_files() -> None:
+    gh = FakeGh(FULL)
+    gh.flaky[("release", "view", TAG)] = 99
+    assert rf.finish(TAG, gh=gh, checks_passed=True, sleep=lambda s: None) == 1
+    body = gh.bodies[0]
+    assert "wait limit" not in body
+    assert "Missing" not in body
+    assert "could not be checked" in body
 
 
 def test_a_gh_timeout_is_a_runtime_error_not_a_crash(monkeypatch) -> None:
