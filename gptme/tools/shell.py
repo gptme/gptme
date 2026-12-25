@@ -76,7 +76,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -583,13 +583,17 @@ def _pipe_has_other_holder(
                 except (FileNotFoundError, ProcessLookupError):
                     exited = True
                     continue
+                readable = True
                 for other in fds:
                     try:
                         if os.readlink(f"/proc/{pid}/fd/{other}") == pipe:
                             return True
                     except OSError:
-                        exited = True
-                cleared.add(process)
+                        readable = False
+                if readable:
+                    cleared.add(process)
+                else:
+                    exited = True
             if not exited:
                 return False
     except OSError:
@@ -793,7 +797,9 @@ class ShellSession:
             if self._closed:
                 raise RuntimeError("Shell session is closed")
             # Whatever runs before the shell does cannot have inherited its pipes.
-            self._cleared_processes = _running_processes()
+            self._cleared_processes = set()
+            with suppress(OSError):  # no /proc: every command keeps the timed wait
+                self._cleared_processes = _running_processes()
             self.process = subprocess.Popen(
                 shell_cmd,
                 stdin=subprocess.PIPE,

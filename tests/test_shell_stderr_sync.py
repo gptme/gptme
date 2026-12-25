@@ -207,3 +207,50 @@ def test_reused_pid_is_looked_at_again():
         shell.run("kill %1", output=False)
     finally:
         shell.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
+def test_shell_works_without_proc(monkeypatch: pytest.MonkeyPatch):
+    """A chroot or minimal container may not have /proc mounted."""
+    import gptme.tools.shell as shell_module
+
+    def no_proc() -> set[tuple[int, int]]:
+        raise FileNotFoundError("/proc")
+
+    monkeypatch.setattr(shell_module, "_running_processes", no_proc)
+    shell = ShellSession()
+    try:
+        assert shell.run("echo ok; echo e >&2", output=False) == (0, "ok", "e")
+        _rc, _out, err = shell.run("(sleep 0.05; echo late >&2) &", output=False)
+        assert err == "late"
+    finally:
+        shell.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a Linux /proc")
+def test_unreadable_process_is_not_remembered_as_harmless(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Its descriptors can turn unreadable between listing and reading them."""
+    import gptme.tools.shell as shell_module
+
+    shell = ShellSession()
+    try:
+        _rc, out, _err = shell.run("sleep 5 & echo $!", output=False)
+        job = f"/proc/{out}/fd/"
+        real = shell_module.os.readlink
+
+        def readlink(path: str) -> str:
+            if str(path).startswith(job):
+                raise PermissionError(path)
+            return real(path)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(shell_module.os, "readlink", readlink)
+            assert shell_module._pipe_has_other_holder(
+                shell.stderr_fd, shell.process.pid, shell._cleared_processes
+            )
+        assert int(out) not in {pid for pid, _ in shell._cleared_processes}
+        shell.run("kill %1", output=False)
+    finally:
+        shell.close()
