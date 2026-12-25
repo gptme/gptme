@@ -4,6 +4,8 @@ Tests the semantic importance and reference potential scoring used in
 extractive compression to determine which sentences to preserve.
 """
 
+from typing import Literal
+
 from gptme.tools.autocompact import (
     _score_reference_potential,
     _score_semantic_importance,
@@ -375,7 +377,11 @@ class TestBatchRelevanceScoringEquivalence:
             "dir/{p}/extra",
             "{p}:42",
         ]
-        roles = ["user", "assistant", "system"]
+        roles: list[Literal["user", "assistant", "system"]] = [
+            "user",
+            "assistant",
+            "system",
+        ]
 
         for chat_idx in range(300):
             scoring._LAST_SCORES_CACHE = None
