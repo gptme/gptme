@@ -1,4 +1,4 @@
-"""Rule denying pipelines that mask a failure before publishing or claiming.
+"""Rule denying pipelines that mask a failure before a commit, push or PR.
 
 Ported from gptme-contrib's ``verify-pipe-before-commit-guard.py``. A shell
 pipeline exits with the status of its last stage, and shells run without
@@ -26,7 +26,7 @@ _BENIGN_PRODUCERS = frozenset(
     {
         "echo", "printf", "cat", "head", "tail", "wc", "sort", "uniq", "cut",
         "tr", "grep", "egrep", "fgrep", "rg", "ls", "column", "nl", "tee",
-        "true", "yes",
+        "true", "yes", "sed", "find", "date", "ps", "du",
     },
 )  # fmt: skip
 _GIT_READ_ONLY = frozenset(
@@ -36,10 +36,8 @@ _GIT_READ_ONLY = frozenset(
     },
 )  # fmt: skip
 
-_GATED_SCRIPTS = frozenset({"git-safe-commit", "git-safe-push-master"})
 _GIT_GATED = frozenset({"commit", "push"})
 _GH_PR_GATED = frozenset({"create", "merge"})
-_CLAIM_SCRIPTS = frozenset({"claim-cascade-task.py", "claim-github-issue.py"})
 
 _KEYWORDS = frozenset(
     {
@@ -56,27 +54,30 @@ _OPTION_STATE_COMMANDS = frozenset(
 )
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
-# Conservative text screen for commands that could publish or claim. Quote and
-# escape characters are removed so fragmented spellings (g"it" pu''sh) match.
+# Conservative text screen for commands that could publish: `git commit`/`push`,
+# `gh pr create`/`merge`, a git subcommand held in a variable, or `$GIT push`.
+# Quote and escape characters are removed so fragmented spellings (g"it" pu''sh)
+# match. `git -C "$DIR" status` is not one: only the subcommand counts.
+_GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace")
 _RELEVANT_RE = re.compile(
-    r"(?<![\w.\-])(?:commit|push|work-claim|git-safe-commit|git-safe-push-master"
-    r"|claim-cascade-task\.py|claim-github-issue\.py|seed-idea-backlog\.py)(?![\w\-])"
-    r"|(?<![\w.\-])gh(?![\w.\-]).*(?<![\w.\-])pr(?![\w.\-])"
-    r"|(?<![\w.\-])git(?![\w.\-]).*\$",
-    re.DOTALL,
+    r"(?<![\w.\-])(?:git(?![\w.\-])|\$)[^\n;|&]*?(?<![\w.\-])(?:commit|push)(?![\w\-])"
+    r"|(?<![\w.\-])gh(?![\w.\-])[^\n;|&]*?(?<![\w.\-])pr\s[^\n;|&]*?"
+    r"(?<![\w.\-])(?:create|merge)(?![\w\-])"
+    r"|(?<![\w.\-])git(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree|--namespace)\s+\S+"
+    r"|(?!-[Cc]\s)-[^\s;|&]+))*\s+[$`]"
 )
 
 MASKED_REASON = (
-    "Blocked: a pipeline can hide a failed verification or work claim before a "
-    "later commit, push or pr create/merge in this command (a pipeline exits "
+    "Blocked: a pipeline can hide a failed verification before a later "
+    "commit, push or pr create/merge in this command (a pipeline exits "
     "with its last stage's status). Run the check in its own Bash call and read "
     "the result, redirect it to a file instead of piping it, or start the "
     "command with `set -o pipefail;` AND connect the check to every later "
-    "publication or action with only `&&` (not `;`, newline or `||`)."
+    "publication with only `&&` (not `;`, newline or `||`)."
 )
 UNSUPPORTED_REASON = (
-    "Blocked: this command combines a pipe with a commit, push, pr create/merge "
-    "or work claim using shell syntax the guard cannot verify (background &, "
+    "Blocked: this command combines a pipe with a commit, push or pr create/merge "
+    "using shell syntax the guard cannot verify (background &, "
     "grouping, subshells, substitutions, heredocs, keywords such as if/for, or "
     "a nested shell). Split it into separate Bash calls."
 )
@@ -245,29 +246,26 @@ def _is_benign(stage: Stage) -> bool:
     )
 
 
+def _git_subcommand(stage: Stage) -> Word | None:
+    """The word git runs as its subcommand, past git's own options."""
+    names = [_basename(word) for word in stage]
+    if "git" not in names:
+        return None
+    i = names.index("git") + 1
+    while i < len(stage) and stage[i].value.startswith("-") and not stage[i].dynamic:
+        i += 2 if stage[i].value in _GIT_VALUE_OPTIONS else 1
+    return stage[i] if i < len(stage) else None
+
+
 def _is_gated(stage: Stage) -> bool:
     values = {word.value for word in stage}
     bases = {_basename(word) for word in stage}
-    if bases & _GATED_SCRIPTS:
+    if ("git" in bases or any(word.dynamic for word in stage)) and values & _GIT_GATED:
         return True
-    gitlike = "git" in bases or any(word.dynamic for word in stage)
-    if gitlike and (
-        values & _GIT_GATED or ("git" in bases and any(word.dynamic for word in stage))
-    ):
+    subcommand = _git_subcommand(stage)
+    if subcommand is not None and subcommand.dynamic:
         return True
     return "gh" in bases and "pr" in values and bool(values & _GH_PR_GATED)
-
-
-def _is_claim(stage: Stage) -> bool:
-    for i, word in enumerate(stage):
-        base = _basename(word)
-        if word.value == "work-claim" or base in _CLAIM_SCRIPTS:
-            return True
-        if base == "seed-idea-backlog.py" and any(
-            w.value == "--claim" for w in stage[i + 1 :]
-        ):
-            return True
-    return False
 
 
 def _outside_grammar(stage: Stage, heredoc: bool = False) -> bool:
@@ -399,8 +397,6 @@ def evaluate(command: str) -> str | None:
             success_chain = success_chain and pipelines[following - 1].separator == "&&"
             if not success_chain:
                 later.extend(pipelines[following].stages)
-        if later and any(_is_claim(stage) for stage in producers):
-            return MASKED_REASON
         if any(not _is_benign(stage) for stage in producers) and any(
             _is_gated(stage) for stage in later
         ):

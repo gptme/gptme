@@ -86,9 +86,6 @@ class Pipeline:
     stages: tuple[tuple[Word, ...], ...]
     separator: Operator
     has_redirections: bool = False
-    # Literal heredoc bodies per stage (same order as ``stages``). Only filled
-    # when scanning with ``heredocs=True``; empty tuples otherwise.
-    stage_heredocs: tuple[tuple[str, ...], ...] = ()
 
 
 def split_commands(command: str) -> list[tuple[Word, ...]]:
@@ -113,21 +110,14 @@ def split_pipelines(
         raise ValueError("heredocs=True requires redirects=True")
     pipelines: list[Pipeline] = []
     stages: list[tuple[Word, ...]] = []
-    bodies: list[tuple[str, ...]] = []
     scanner = _Scanner(command, redirects=redirects, heredocs=heredocs)
     has_redirections = False
     for index, (words, op) in enumerate(scanner.run()):
         stages.append(words)
-        bodies.append(
-            tuple(doc.body for doc in scanner.command_heredocs.get(index, ()))
-        )
         has_redirections |= index in scanner.redirected_commands
         if op != "|":
-            pipelines.append(
-                Pipeline(tuple(stages), op, has_redirections, tuple(bodies))
-            )
+            pipelines.append(Pipeline(tuple(stages), op, has_redirections))
             stages = []
-            bodies = []
             has_redirections = False
     return pipelines
 
@@ -136,7 +126,6 @@ def split_pipelines(
 class _Heredoc:
     delimiter: str
     strip_tabs: bool
-    body: str = ""
 
 
 # Characters that end an unquoted heredoc delimiter word.
@@ -151,9 +140,8 @@ class _Scanner:
         self.pos = 0
         self.redirects = redirects
         self.heredocs = heredocs
-        self.current_heredocs: list[_Heredoc] = []
+        self.heredoc_seen = False  # on the command being scanned
         self.pending_heredocs: list[_Heredoc] = []
-        self.command_heredocs: dict[int, list[_Heredoc]] = {}
         self.commands: list[tuple[tuple[Word, ...], Operator]] = []
         self.words: list[Word] = []
         self.frags: list[Fragment] | None = None  # word in progress, if any
@@ -172,7 +160,7 @@ class _Scanner:
                 self._end_command("\n" if char == "\n" else ";")
                 self.pos += 1
                 if char == "\n" and self.pending_heredocs:
-                    self._read_heredoc_bodies()
+                    self._skip_heredoc_bodies()
             elif char == "|":
                 if nxt == "&":
                     raise Unsupported("|& pipelines are not supported")
@@ -283,14 +271,13 @@ class _Scanner:
         if not delimiter:
             raise Unsupported("empty heredoc delimiter")
         doc = _Heredoc(delimiter, strip_tabs)
-        self.current_heredocs.append(doc)
+        self.heredoc_seen = True
         self.pending_heredocs.append(doc)
         self.pos = j
 
-    def _read_heredoc_bodies(self) -> None:
+    def _skip_heredoc_bodies(self) -> None:
         text = self.text
         for doc in self.pending_heredocs:
-            lines: list[str] = []
             while True:
                 if self.pos >= len(text):
                     raise Unsupported("heredoc without its terminator")
@@ -302,8 +289,6 @@ class _Scanner:
                     line = line.lstrip("\t")
                 if line == doc.delimiter:
                     break
-                lines.append(line)
-            doc.body = "\n".join(lines)
         self.pending_heredocs = []
 
     def _add(self, kind: FragmentKind, text: str, expands: bool = False) -> None:
@@ -328,11 +313,9 @@ class _Scanner:
         if self.redirect_target:
             raise Unsupported("redirection without a target")
         pending = self.commands[-1][1] if self.commands else None
-        if self.current_heredocs:
-            if not self.words:
-                raise Unsupported("heredoc on a command without words")
-            self.command_heredocs[len(self.commands)] = self.current_heredocs
-            self.current_heredocs = []
+        if self.heredoc_seen and not self.words:
+            raise Unsupported("heredoc on a command without words")
+        self.heredoc_seen = False
         if self.words:
             self.commands.append((tuple(self.words), op))
             self.words = []

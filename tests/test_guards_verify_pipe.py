@@ -90,14 +90,6 @@ def test_keyword_compound_publication_is_refused() -> None:
     assert guard.evaluate("if true; then git push; fi | pytest") == UNSUPPORTED
 
 
-def test_claim_with_unrelated_later_pipe_is_allowed() -> None:
-    # #2941 P2 false positive: the claim itself is not piped.
-    command = (
-        "coordination work-claim owner artifact:x 2>&1; git status | head; echo done"
-    )
-    assert guard.evaluate(command) is None
-
-
 def test_backgrounded_pipefail_is_not_parent_state() -> None:
     # #2909 P1: ``set -o pipefail &`` runs in a background subshell.
     command = "set -o pipefail & pytest | tail -1 && git commit -m x"
@@ -127,7 +119,6 @@ def test_backgrounded_pipefail_is_not_parent_state() -> None:
         "set -o pipefail; pytest | cat && echo ok; git push",
         "set -o pipefail; pytest | cat && echo ok || git push",
         "pytest 2>&1 | tail -5 && git commit -m sample",
-        "make test | tail && git-safe-commit --scope-only f.py",
         "npm --prefix web run test:unit | cat && git push",
         "uvx --from ruff ruff check . | cat && git push",
         "timeout 60 env FOO=1 nice -n 5 pytest | cat && git -C repo commit",
@@ -141,25 +132,10 @@ def test_backgrounded_pipefail_is_not_parent_state() -> None:
         "pytest | cat && g'i't pu\\sh",
         "pytest | cat && gh -R owner/repo pr create --fill",
         "pytest | cat && gh pr merge 12 --squash",
-        "pytest | cat && git-safe-push-master",
         "cd pkg && pytest | cat && cd .. && git commit -m x",
     ],
 )
 def test_denies_masked_pipeline_before_publication(command: str) -> None:
-    assert guard.evaluate(command) == MASKED
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "coordination work-claim owner artifact:x | cat && echo go",
-        "coordination work-claim owner artifact:x | cat; sed -i s/a/b/ f",
-        "python3 scripts/claim-github-issue.py o/r#1 | tee log && edit",
-        "uv run coordination work-claim owner a 2>&1 | tail -1\necho next",
-        "python3 seed-idea-backlog.py --claim 3 | cat && echo go",
-    ],
-)
-def test_denies_masked_claim_before_any_later_command(command: str) -> None:
     assert guard.evaluate(command) == MASKED
 
 
@@ -170,10 +146,7 @@ def test_denies_masked_claim_before_any_later_command(command: str) -> None:
         "pytest | git commit -F -",
         "pytest | cat | git commit -F -",
         "git push | pytest",
-        "coordination work-claim owner a | git commit -F -",
-        "gh pr create --fill | coordination work-claim owner a",
         "git commit -m x | git push",
-        "git-safe-commit --scope-only f | git-safe-push-master",
     ],
 )
 def test_publication_inside_a_pipeline_with_a_check(prefix: str, command: str) -> None:
@@ -226,7 +199,6 @@ def test_pipefail_state_across_foreground_commands(
         "set -o pipefail; pytest | tail -1 && git commit -m x",
         "set -euo pipefail\npytest 2>&1 | tail && git push",
         "cd pkg && set -o pipefail && pytest | tail && git push",
-        "set -o pipefail; coordination work-claim owner a | cat && echo go",
         "set +o pipefail && set -o pipefail && pytest | cat && git push",
         "set -o pipefail; pytest | cat && echo ok && git push",
         "set -o pipefail; pytest | cat && git push; echo done",
@@ -280,13 +252,10 @@ def test_indirect_option_changes_invalidate_pipefail(change: str) -> None:
 
 @pytest.mark.parametrize("separator", [";", "\n", "||"])
 @pytest.mark.parametrize("middle", ["", "true && "])
-@pytest.mark.parametrize("claim", [False, True])
 def test_pipefail_requires_success_chain_to_later_action(
-    separator: str, middle: str, claim: bool
+    separator: str, middle: str
 ) -> None:
-    producer = "coordination work-claim owner a" if claim else "pytest"
-    action = "echo edit" if claim else "git push"
-    command = f"set -o pipefail; {producer} | cat {separator} {middle}{action}"
+    command = f"set -o pipefail; pytest | cat {separator} {middle}git push"
     assert guard.evaluate(command) == MASKED
 
 
@@ -326,11 +295,16 @@ def test_explicit_check_modes_are_not_benign(producer: str) -> None:
         "echo msg | tee m.txt | git commit -F -",
         "grep -E 'a|b' notes | sort | uniq && git push",
         "git push && pytest | tail",
-        "coordination work-claim owner artifact:x | tail -1",
         "echo 'pytest | tail && git push'",
         "ls | head",
         "for f in a b; do pytest $f | tail; done",
         "cat $(ls) | head",
+        # Reading a repo publishes nothing, whatever syntax surrounds it.
+        "F=$(git ls-files | grep manager.rs); sed -n 1,20p $F",
+        'cd "$(git rev-parse --show-toplevel)" && pytest | head',
+        'pytest | tail; git -C "$WT" status',
+        "cat >> notes.md <<'EOF'\n(then commit | push)\nEOF\nls | head",
+        "sed -n 1,9p f | head; git commit -m x",
     ],
 )
 def test_allows(command: str) -> None:
