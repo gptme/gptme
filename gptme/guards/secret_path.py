@@ -36,6 +36,11 @@ _SECRET_HOME_DIRS: tuple[str, ...] = (
     "~/.npmrc",
     "~/.pypirc",
     "~/.git-credentials",
+    "~/.pgpass",
+    "~/.my.cnf",
+    "~/.vault-token",
+    "~/.claude/.credentials.json",
+    "~/.codex/auth.json",
     "~/.config/gh",  # gh stores oauth_token in hosts.yml without a keyring
     "~/.config/hub",
     "~/.cargo/credentials.toml",
@@ -186,6 +191,9 @@ def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:
             return True
     # Common literal filenames without extensions
     if basename in ("id_rsa", "id_ecdsa", "id_ed25519", "id_dsa", "credentials"):
+        return True
+    # gptme's own secrets file, also next to a project's gptme.toml.
+    if basename == "config.local.toml":
         return True
 
     # .env and its environment variants (.env.production, .env.test.local,

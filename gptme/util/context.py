@@ -23,6 +23,7 @@ from ..config import get_config
 from ..constants import (
     CONTENT_SIZE_INFO_THRESHOLD,
     CONTENT_SIZE_WARN_THRESHOLD,
+    IMAGE_EXTS,
     INCLUDE_PATHS_MAX_CONTENT,
 )
 from ..message import Message, attachment_hash_key
@@ -1525,7 +1526,7 @@ def _resource_to_codeblock(
         # Binary file — return metadata instead of contents
         # Skip visual formats (images, PDF) already handled via msg.files
         f = _prompt_file_path(prompt)
-        if f.suffix[1:].lower() not in ("png", "jpg", "jpeg", "gif", "webp", "pdf"):
+        if f.suffix[1:].lower() not in (*IMAGE_EXTS, "pdf"):
             return _binary_file_metadata(f, prompt)
         return None
 
@@ -1632,7 +1633,7 @@ def _parse_prompt_files(prompt: str) -> Path | None:
             return p
         except UnicodeDecodeError:
             # If not text, check if supported binary format
-            if p.suffix[1:].lower() in ["png", "jpg", "jpeg", "gif", "pdf"]:
+            if p.suffix[1:].lower() in (*IMAGE_EXTS, "pdf"):
                 return p
             return None
     except PermissionError:

@@ -52,6 +52,7 @@ from ..util.workspace import (
 from ..util.workspace import (
     resolve_in_workspace as resolve_in_workspace,
 )
+from ._required_args import missing_required, missing_required_error
 
 if TYPE_CHECKING:
     from ..hooks import HookFunc
@@ -1163,6 +1164,35 @@ class ToolUse:
                         if on_result_message:
                             on_result_message(denial)
                         yield denial
+                        return
+
+                    missing = (
+                        missing_required(tool.parameters, self.kwargs)
+                        if self.kwargs is not None and self.content is None
+                        else []
+                    )
+                    if missing:
+                        error = own(
+                            Message(
+                                "system",
+                                missing_required_error(
+                                    self.tool, missing, self.kwargs or {}
+                                ),
+                                call_id=self.call_id,
+                                metadata={"tool": self.tool, "tool_status": "failed"},
+                            )
+                        )
+                        if on_result_message:
+                            on_result_message(error)
+                        record_tool_call(
+                            self.tool,
+                            duration=0.0,
+                            success=False,
+                            error_type="MissingArgument",
+                            error_message=f"missing {', '.join(p.name for p in missing)}",
+                            tool_format=self._format,
+                        )
+                        yield error
                         return
 
                     # IPython resolves the owning tool of registered helpers
