@@ -3158,7 +3158,9 @@ class LogManager:
             self.logdir,
             logsdir / name,
             symlinks=True,
-            ignore=lambda d, _: [".lock"] if Path(d) == self.logdir else [],
+            ignore=lambda d, _: (
+                [".lock", "file-history"] if Path(d) == self.logdir else []
+            ),
         )
         self.logdir = logsdir / name
         self._sync_root = sync_root

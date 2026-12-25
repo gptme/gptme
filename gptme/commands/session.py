@@ -219,9 +219,94 @@ def cmd_undo(ctx: CommandContext) -> None:
     # silently reads a different count than the user wrote.
     arg = ctx.args[0] if ctx.args else ""
     n = int(arg) if arg.isascii() and arg.isdecimal() else 1
+    from ..util import file_history
+
+    messages = ctx.manager.log.messages
+    cut = len(messages) - n
+    turns, partial = file_history.turns_of_tail(messages, n)
     ctx.manager.undo(n)
     # The chat loop waits for the user instead of answering what is last now.
     ctx.manager.undone_to = turn_messages(ctx.manager.log)
+    for turn in turns:
+        for command_line in file_history.commands_in_turn(
+            messages, turn, from_index=cut
+        ):
+            print(
+                f"Not taken back, this command may have changed files: {command_line}"
+            )
+        # The messages are gone already: one unreadable record must not hide the rest.
+        try:
+            _offer_take_back(ctx.manager.logdir, turn, keep=tuple(turns))
+        except (OSError, ValueError) as e:
+            print(f"Could not take back all files of that turn: {e}")
+    # Files go back only with the whole turn; a part would leave the
+    # conversation saying a file was written that no longer is. Commands in the
+    # removed part still ran, so they are named even though its files stay.
+    if partial:
+        for command_line in file_history.commands_in_turn(
+            messages, partial[0], from_index=cut
+        ):
+            print(
+                f"Not taken back, this command may have changed files: {command_line}"
+            )
+        try:
+            found = file_history.changes(ctx.manager.logdir, partial[0])
+        except (OSError, ValueError) as e:
+            found = None
+            print(f"Could not read which files that turn changed: {e}")
+        if found:
+            print(
+                f"The rest of that turn changed {len(found.paths)} file(s); "
+                f"/undo {partial[1] - n} takes it back with its files."
+            )
+
+
+def _agrees(question: str) -> bool:
+    """Ask in the terminal; Ctrl-C and Ctrl-D mean no."""
+    from ..util.prompt import prompt_alert
+
+    try:
+        return prompt_alert(question) in ("y", "yes")
+    except (KeyboardInterrupt, EOFError):
+        return False
+
+
+def _offer_take_back(logdir: Path, turn: str, keep: tuple[str, ...] = ()) -> None:
+    """Name the files a turn changed and, with somebody at the keyboard, offer them back.
+
+    ``keep`` are the turns this undo still offers; making room must not drop them.
+    """
+    from ..config.trust import can_prompt
+    from ..util import file_history
+
+    found = file_history.changes(logdir, turn)
+    if found is None:
+        return
+    print(f"That turn changed {len(found.paths)} file(s):")
+    for path in found.changed + found.created:
+        mark = " (changed since)" if path in found.changed_since else ""
+        verb = "created" if path in found.created else "changed"
+        print(f"  {verb} {path}{mark}")
+    for path in found.not_kept:
+        print(f"  changed {path} (too large, its earlier version was not kept)")
+    # A server started from a terminal has a tty too, but nobody in the web UI
+    # can answer there, and the command would hang.
+    if not can_prompt():
+        print("Files were not taken back, because there is no terminal to ask in.")
+        return
+    if not _agrees("Take the files back too? [y/N]"):
+        return
+    done = file_history.take_back(logdir, turn, keep=keep)
+    print(f"Took back {len(done.changed) + len(done.created)} file(s).")
+    for path in done.failed:
+        print(f"  could not write back {path}; it was left as it is")
+    if done.changed_since:
+        names = ", ".join(str(p) for p in done.changed_since)
+        if _agrees(f"Changed since: {names}. Overwrite? [y/N]"):
+            forced = file_history.take_back(logdir, turn, force=True, keep=keep)
+            print(f"Took back {len(forced.changed) + len(forced.created)} more.")
+            for path in forced.failed:
+                print(f"  could not write back {path}; it was left as it is")
 
 
 @command("clear", aliases=["cls"])

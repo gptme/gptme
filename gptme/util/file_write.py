@@ -151,8 +151,29 @@ def _replacing_loses_metadata(path: Path, info: os.stat_result) -> bool:
     return (info.st_uid, info.st_gid) != (os.geteuid(), gid)
 
 
-def write_text_preserving_original(path: Path, content: str, *, newline: str) -> None:
-    """Write UTF-8 text without losing the original's content or metadata.
+def write_text_preserving_original(
+    path: Path, content: str, *, newline: str, keep_history: bool = True
+) -> None:
+    """Keep the earlier version for this turn (see `file_history`), then write."""
+    from . import file_history
+
+    if not keep_history:
+        return _write_text_preserving_original(path, content, newline=newline)
+    file_history.before_write(path)
+    try:
+        _write_text_preserving_original(path, content, newline=newline)
+    except BaseException:
+        file_history.forget(path)
+        raise
+    file_history.after_write(path)
+
+
+def _write_text_preserving_original(path: Path, content: str, *, newline: str) -> None:
+    write_bytes_preserving_original(path, _encode(content, newline))
+
+
+def write_bytes_preserving_original(path: Path, data: bytes) -> None:
+    """Write ``data`` without losing the original's content or metadata.
 
     Normally the text is staged beside the resolved destination and replaces it on
     success. Where that is not safe, no staging file is used: an existing file is
@@ -178,7 +199,7 @@ def write_text_preserving_original(path: Path, content: str, *, newline: str) ->
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Cannot replace non-regular file `{path}`")
         if _replacing_loses_metadata(path, info) or not _staging_is_safe(path.parent):
-            _rewrite_in_place(path, info, _encode(content, newline))
+            _rewrite_in_place(path, info, data)
             return
         if info.st_nlink > 1:
             raise ValueError(f"Cannot safely replace hard-linked file `{path}`")
@@ -201,12 +222,12 @@ def write_text_preserving_original(path: Path, content: str, *, newline: str) ->
                     raise ValueError(
                         f"Cannot safely preserve ownership metadata for `{path}`"
                     )
-            stream = os.fdopen(fd, "w", encoding="utf-8", newline=newline)
+            stream = os.fdopen(fd, "wb")
         except BaseException:
             os.close(fd)
             raise
         with stream:
-            stream.write(content)
+            stream.write(data)
         if info is not None:
             os.chmod(temporary, stat.S_IMODE(info.st_mode))
         os.replace(temporary, path)

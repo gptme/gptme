@@ -68,6 +68,16 @@ tools stay changed.
    /undo      # Undo last message
    /undo 3    # Undo last 3 messages
 
+If the undone turns changed files with gptme's own file tools (save, append,
+patch, morph, hashline edit), ``/undo`` names them and offers to take them back
+too; without a terminal it only names them. A file you changed since is not
+overwritten unless you say so, a file gptme created is removed, and shell
+commands that may have changed files are named, because they can't be taken back.
+
+Which one to use: ``/undo`` takes back one turn's file edits in any folder;
+``/checkpoint`` returns a clean git repository to a commit; ``/snapshot`` (a
+plugin) records the whole folder, including what commands changed.
+
 /rename
 ^^^^^^^
 

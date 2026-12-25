@@ -11,7 +11,7 @@ from typing import Literal
 
 from ..hooks import confirm
 from ..message import Message
-from ..util import path_with_tilde
+from ..util import file_history, path_with_tilde
 from ..util.ask_execute import execute_with_confirmation
 from ..util.file_write import write_text_preserving_original
 from ..util.workspace import current_workspace, resolve_in_workspace
@@ -463,8 +463,14 @@ def execute_append_impl(
         yield Message("system", f"Cannot append to {path_display}: not a regular file")
         return
 
-    with open(path, "a", encoding="utf-8", newline=newline) as f:
-        f.write(content)
+    file_history.before_write(path)
+    try:
+        with open(path, "a", encoding="utf-8", newline=newline) as f:
+            f.write(content)
+    except BaseException:
+        file_history.forget(path)
+        raise
+    file_history.after_write(path)
 
     # POST receives only the appended chunk, including any inserted separator,
     # before the text stream translates newlines (not the whole resulting file).
