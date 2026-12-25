@@ -273,7 +273,6 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
     turn_dir = Path(logdir) / HISTORY_DIR / turn
     manifest = _load(turn_dir)
     back_dir = turn_dir.with_name(f"{turn}-back-{time.time_ns()}")
-    back_dir.mkdir(parents=True, mode=0o700)
     back: dict = {"files": {}}
     done = TurnChanges(turn)
     for key, entry in manifest["files"].items():
@@ -289,6 +288,7 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
                 done.changed_since.append(path)
                 continue
             undo: dict = {"existed": current is not None, "kept": True}
+            back_dir.mkdir(mode=0o700, exist_ok=True)  # only when needed
             if current is not None:
                 undo["blob"] = hashlib.sha256(key.encode()).hexdigest()[:24]
                 shutil.copyfile(path, back_dir / undo["blob"])
@@ -308,7 +308,6 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
         # Saved per file: stopping halfway must not lose what was replaced.
         _save(back_dir, back)
         _save(turn_dir, manifest)
-    _save(back_dir, back)
     origin = turn_dir.with_name(turn.split("-back-")[0])
     prune(turn_dir.parent, keep=(turn_dir, back_dir, origin))
     return done

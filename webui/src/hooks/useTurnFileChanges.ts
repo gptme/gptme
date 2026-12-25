@@ -2,6 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Message } from '@/types/conversation';
 import { useFileChangesApi, type TurnFileChanges } from '@/utils/fileChangesApi';
 
+/** Like the server's `is_message_command`: `/help` is one, `/home/me/a.py` is not. */
+export function isCommandMessage(content: string): boolean {
+  if (!content.startsWith('/')) return false;
+  return content.split(/\s/)[0].split('/').length === 2;
+}
+
 /**
  * The turn that ends right before `index` in the log: what the newest user
  * message before it started. Slash commands don't start a turn.
@@ -14,7 +20,7 @@ export function turnBefore(
   if (turns.size === 0) return undefined;
   for (let i = index - 1; i >= 0; i--) {
     const message = log[i];
-    if (message?.role === 'user' && !message.content.startsWith('/')) {
+    if (message?.role === 'user' && !isCommandMessage(message.content)) {
       return message.timestamp ? turns.get(Date.parse(message.timestamp)) : undefined;
     }
   }

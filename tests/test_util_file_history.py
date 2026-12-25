@@ -159,7 +159,7 @@ def test_undo_names_the_files_without_a_terminal(
     out = capsys.readouterr().out
     assert str(f.resolve()) in out
     assert "were not taken back" in out
-    assert "run /undo" not in out  # the turn is gone, a second /undo can't reach it
+    assert "takes it back" not in out  # the whole turn went: no /undo N hint
     assert f.read_text() == "after\n"
 
 

@@ -67,4 +67,7 @@ test('a turn ends before the next message the person sends', () => {
   ];
   expect(turnBefore(turns, log, log.length)).toBe(changes);
   expect(turnBefore(turns, log, 0)).toBeUndefined();
+  // A prompt that starts with a path is a message, not a command: it starts its own turn.
+  log.push({ role: 'user', content: '/home/me/app.py fix it', timestamp: '2026-01-01T00:02:00Z' });
+  expect(turnBefore(turns, log, log.length)).toBeUndefined();
 });

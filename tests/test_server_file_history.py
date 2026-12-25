@@ -64,6 +64,10 @@ def test_lists_takes_back_and_puts_back(client, conversation):
 
     history = changed.parent / "logs" / "conv" / file_history.HISTORY_DIR
     assert [p.name for p in history.iterdir()] == [turn]  # nothing piles up
+    changed.write_text("mine\n")
+    created.write_text("mine\n")
+    client.post(url(conversation_id, turn, "take-back"), json={})  # restores nothing
+    assert [p.name for p in history.iterdir()] == [turn]
 
 
 def test_a_file_changed_since_needs_force(client, conversation):
@@ -109,9 +113,8 @@ def test_nothing_is_restored_while_gptme_works(client, conversation, monkeypatch
 
 def test_refuses_what_it_did_not_keep(client, conversation):
     conversation_id, turn, *_ = conversation
-    assert (
-        client.post(url(conversation_id, "..", "take-back"), json={}).status_code != 200
-    )
+    bad = client.post(url(conversation_id, f"{turn}-back-1", "take-back"), json={})
+    assert bad.status_code == 400, "only a turn id, never another folder name"
     assert (
         client.post(
             url(conversation_id, "20000101T000000000000", "take-back"), json={}
