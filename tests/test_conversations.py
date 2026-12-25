@@ -655,8 +655,12 @@ def test_count_messages_cache_sees_same_tick_writes(tmp_path):
     assert count() == 3
 
 
-def test_count_messages_cache_survives_large_listing(logs_dir: Path) -> None:
+def test_count_messages_cache_survives_large_listing(
+    logs_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Repeated scans of more than 256 large logs must not recount every file."""
+    # Exercise the in-process count cache without the SQLite metadata shortcut.
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "0")
     messages: list[dict[str, object]] = [
         {
             "role": "user",
@@ -885,6 +889,360 @@ def test_unnamed_conversation_gets_readable_name(logs_dir, capsys, detail):
     assert conv.name == "Fix login"
 
 
+def _settle(conv_dir: Path) -> None:
+    """Backdate a conversation's files past the index's racy-clean window."""
+    import os
+
+    for p in [conv_dir, *conv_dir.rglob("*")]:
+        st = p.stat()
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns - 10_000_000_000))
+
+
+def test_conv_index_caches_and_invalidates_on_mutations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLite metadata index hits on unchanged files and invalidates on edits."""
+
+    from gptme.logmanager import conv_index
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(cache_dir))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+
+    conv_dir = _make_conversation(
+        logs_dir,
+        "cached-conv",
+        [
+            {
+                "role": "user",
+                "content": "first message",
+                "timestamp": "2026-01-01T00:00:00Z",
+            }
+        ],
+    )
+
+    scans = 0
+    real_full_scan = conversations_mod._full_scan
+
+    def counting_full_scan(conv_fn: Path):
+        nonlocal scans
+        scans += 1
+        return real_full_scan(conv_fn)
+
+    monkeypatch.setattr(conversations_mod, "_full_scan", counting_full_scan)
+
+    # A just-written conversation is racily clean: read, but not cached.
+    list_conversations(10, detail=True)
+    assert scans == 1
+    scans = 0
+    _settle(conv_dir)
+
+    # Cold call populates the SQLite metadata cache.
+    first = list_conversations(10, detail=True)
+    assert len(first) == 1
+    assert first[0].messages == 1
+    assert scans == 1
+
+    # Warm call hits SQLite cache without re-scanning conversation.jsonl.
+    second = list_conversations(10, detail=True)
+    assert len(second) == 1
+    assert second[0].messages == 1
+    assert scans == 1
+
+    # Mutating conversation.jsonl invalidates cache.
+    jsonl = conv_dir / "conversation.jsonl"
+    with jsonl.open("a", encoding="utf-8") as f:
+        f.write(
+            json.dumps(
+                {
+                    "role": "assistant",
+                    "content": "second message",
+                    "timestamp": "2026-01-01T00:00:01Z",
+                }
+            )
+            + "\n"
+        )
+    _settle(conv_dir)
+    third = list_conversations(10, detail=True)
+    assert third[0].messages == 2
+    assert scans == 2
+
+    # Mutating config.toml invalidates cache (picks up new name).
+    cfg = conv_dir / "config.toml"
+    cfg.write_text('[chat]\nname = "Renamed Chat"\n', encoding="utf-8")
+    _settle(conv_dir)
+    fourth = list_conversations(10, detail=True)
+    assert fourth[0].name == "Renamed Chat"
+    assert scans == 3
+
+    # Mutating metadata.toml invalidates cache (picks up starred flag).
+    meta_toml = conv_dir / "metadata.toml"
+    meta_toml.write_text("starred = true\n", encoding="utf-8")
+    _settle(conv_dir)
+    fifth = list_conversations(10, detail=True)
+    assert fifth[0].starred is True
+    assert scans == 4
+
+    # Adding a branch file invalidates detail=True cache.
+    branches_dir = conv_dir / "branches"
+    branches_dir.mkdir()
+    (branches_dir / "alt.jsonl").write_text("{}\n", encoding="utf-8")
+    _settle(conv_dir)
+    sixth = list_conversations(10, detail=True)
+    assert sixth[0].branches == 2
+    assert scans == 5
+
+    # GPTME_CONVERSATIONS_INDEX=0 disables cache cleanly.
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "0")
+    seventh = list_conversations(10, detail=True)
+    assert seventh[0].branches == 2
+    assert scans == 6
+
+
+def test_fast_search_handles_parallel_batches_unicode_and_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fast prefilter handles >head batches, Unicode case-folding, and JSON escapes."""
+    import os
+
+    from gptme.logmanager import conv_index
+    from gptme.tools.chats import search_chats
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(cache_dir))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+
+    base_ts = 1_700_000_000
+    # Create 45 conversations so the search crosses _SYNC_SEARCH_HEAD (32)
+    # into the parallel batch executor.
+    for i in range(45):
+        conv_id = f"2026-01-01-conv-{i:03d}"
+        if i == 2:
+            content = 'Needle with "quotes" and path C:\\temp\\file'
+        elif i == 5:
+            content = "FRÅGA om svensk text"
+        elif i == 40:
+            content = "Recent deep-token-alpha hit"
+        else:
+            content = f"Filler conversation {i}"
+        conv_dir = _make_conversation(
+            logs_dir,
+            conv_id,
+            [{"role": "user", "content": content, "timestamp": "2026-01-01T00:00:00Z"}],
+        )
+        os.utime(conv_dir / "conversation.jsonl", (base_ts + i, base_ts + i))
+
+    # 1. Plain ASCII query hitting an older conversation beyond head_end (32).
+    search_chats('with "quotes"', max_results=5)
+    out = capsys.readouterr().out
+    assert "2026-01-01-conv-002" in out
+
+    # 2. Non-ASCII Unicode case-insensitive query beyond head_end (32).
+    search_chats("fråga", max_results=5)
+    out = capsys.readouterr().out
+    assert "2026-01-01-conv-005" in out
+
+    # 3. Fast ASCII head hit.
+    search_chats("deep-token-alpha", max_results=5)
+    out = capsys.readouterr().out
+    assert "2026-01-01-conv-040" in out
+
+
+def test_conv_index_sees_same_size_same_tick_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An atomic rewrite keeping size and mtime (undo/edit) still invalidates."""
+    import os
+
+    from gptme.logmanager import conv_index
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+
+    def msg(content: str) -> dict[str, object]:
+        return {"role": "user", "content": content, "timestamp": "2026-01-01T00:00:00Z"}
+
+    conv_dir = _make_conversation(logs_dir, "conv", [msg("alpha one")])
+    _settle(conv_dir)
+    jsonl = conv_dir / "conversation.jsonl"
+    st = jsonl.stat()
+    assert list_conversations(10, detail=True)[0].last_message_preview == "alpha one"
+
+    tmp = conv_dir / "conversation.jsonl.tmp"
+    tmp.write_text(json.dumps(msg("bravo two")) + "\n", encoding="utf-8")
+    os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(tmp, jsonl)
+    assert jsonl.stat().st_size == st.st_size
+    assert list_conversations(10, detail=True)[0].last_message_preview == "bravo two"
+
+
+def test_list_conversations_fills_limit_past_unreadable_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unreadable newest entries are skipped without shortening the page."""
+    import os
+
+    if os.name != "posix" or os.geteuid() == 0:
+        pytest.skip("needs a non-root POSIX user for mode 000")
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
+    msgs: list[dict[str, object]] = [
+        {"role": "user", "content": "hi", "timestamp": "2026-01-01T00:00:00Z"}
+    ]
+    unreadable = []
+    for i in range(10):
+        conv_dir = _make_conversation(logs_dir, f"conv-{i}", msgs)
+        jsonl = conv_dir / "conversation.jsonl"
+        os.utime(jsonl, ns=(i * 10**9, (1_700_000_000 + i) * 10**9))
+        if i >= 4:  # the six newest: more than any fixed scan margin
+            unreadable.append(jsonl)
+    for jsonl in unreadable:
+        jsonl.chmod(0)
+    try:
+        got = list_conversations(3, detail=False)
+        assert [c.id for c in got] == ["conv-3", "conv-2", "conv-1"]
+    finally:
+        for jsonl in unreadable:
+            jsonl.chmod(0o644)
+
+
+def test_raw_prefilter_skipped_for_letters_non_ascii_lowercases_to() -> None:
+    """KELVIN SIGN lowercases to 'k' and U+0130 to 'i'; bytes.lower() cannot."""
+    from gptme.logmanager import conv_index
+
+    assert conv_index.can_use_raw_bytes_prefilter("abc")
+    assert not conv_index.can_use_raw_bytes_prefilter("kelvin")
+    assert not conv_index.can_use_raw_bytes_prefilter("Ink")
+
+
+def test_conv_index_row_does_not_outlive_an_edit_made_while_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rename landing while metadata is built must not be cached as current."""
+    import os
+
+    from gptme.logmanager import conv_index
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+    msgs: list[dict[str, object]] = [
+        {"role": "user", "content": "hi", "timestamp": "2026-01-01T00:00:00Z"}
+    ]
+    conv_dir = _make_conversation(logs_dir, "conv", msgs)
+    cfg = conv_dir / "config.toml"
+    cfg.write_text('[chat]\nname = "Old"\n', encoding="utf-8")
+    _settle(conv_dir)
+
+    real = conversations_mod._meta_from_file
+
+    def rename_during_read(conv_fn: Path, **kwargs):
+        meta = real(conv_fn, **kwargs)
+        cfg.write_text('[chat]\nname = "New name"\n', encoding="utf-8")
+        st = cfg.stat()
+        os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns - 10_000_000_000))
+        return meta
+
+    monkeypatch.setattr(conversations_mod, "_meta_from_file", rename_during_read)
+    assert list_conversations(10, detail=False)[0].name == "Old"
+    monkeypatch.setattr(conversations_mod, "_meta_from_file", real)
+    assert list_conversations(10, detail=False)[0].name == "New name"
+
+
+def test_search_candidates_stop_within_a_parallel_batch_at_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadline is honoured per file, not once per 128-file batch."""
+    import os
+    import threading
+
+    from gptme.logmanager import conv_index
+
+    clock = {"now": 0.0}
+    calls = {"n": 0}
+    lock = threading.Lock()
+
+    def fake_match(conv_fn, **kwargs):
+        with lock:
+            calls["n"] += 1
+            if calls["n"] >= 40:
+                clock["now"] = 100.0
+        return True
+
+    monkeypatch.setattr(conv_index, "_file_matches_query", fake_match)
+    monkeypatch.setattr(conv_index.time, "monotonic", lambda: clock["now"])
+    st = os.stat(__file__)
+    scanned = [(Path(f"/nonexistent/{i}/conversation.jsonl"), st) for i in range(160)]
+    progress: dict[str, int | bool] = {}
+    hits = list(
+        conv_index.iter_search_candidates(
+            "abc",
+            scanned,
+            logs_dir=Path("/nonexistent"),
+            deadline=50.0,
+            progress=progress,
+        )
+    )
+    assert progress["timed_out"] is True
+    assert len(hits) < 40 + 16, len(hits)
+
+
+def test_fast_search_reads_the_active_view_like_read_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A compacted conversation is searched in its active view, as LogManager.load shows it."""
+    from gptme.logmanager import conv_index
+    from gptme.tools.chats import search_chats
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setattr("gptme.logmanager.conversations.get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+
+    ts = "2026-01-01T00:00:00Z"
+    conv_dir = _make_conversation(
+        logs_dir,
+        "2026-01-01-compacted",
+        [
+            {"role": "user", "content": "first", "timestamp": ts},
+            {"role": "assistant", "content": "compactedawayword", "timestamp": ts},
+        ],
+    )
+    views = conv_dir / "views"
+    views.mkdir()
+    (views / "compacted-1.jsonl").write_text(
+        json.dumps({"role": "user", "content": "summaryonlyword", "timestamp": ts})
+        + "\n"
+    )
+    (views / ".current").write_text("compacted-1")
+
+    search_chats("summaryonlyword", max_results=5)
+    out = capsys.readouterr().out
+    assert "2026-01-01-compacted" in out
+    assert "message 1," in out  # position in the view, which read_chat opens
+
+    search_chats("compactedawayword", max_results=5)
+    assert "No results found" in capsys.readouterr().out
+
+    # A view with bytes but no readable rows is ignored, as LogManager does.
+    (views / "compacted-1.jsonl").write_text("not json\n")
+    search_chats("compactedawayword", max_results=5)
+    assert "2026-01-01-compacted" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("content", "expected"),
     [
@@ -916,3 +1274,134 @@ def test_parse_preview_unterminated_think_openers_are_linear() -> None:
     start = time.perf_counter()
     assert _parse_preview(line) == (None, None)
     assert time.perf_counter() - start < 2.0
+
+
+@pytest.mark.parametrize("detail", [False, True])
+def test_sqlite_index_does_not_pin_failed_metadata_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detail: bool
+) -> None:
+    """A transient metadata read error must not be persisted into the SQLite index."""
+    from gptme.logmanager import conv_index
+    from gptme.logmanager import conversations as conv_mod
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setattr(conv_mod, "get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+    conv_mod._fast_meta_cached.cache_clear()
+
+    ts = "2026-01-01T00:00:00Z"
+    conv_dir = _make_conversation(
+        logs_dir,
+        "2026-01-01-transient-fail",
+        [{"role": "user", "content": "hello", "timestamp": ts}],
+    )
+    (conv_dir / "metadata.toml").write_text("starred = true\n")
+    _settle(conv_dir)
+
+    real_read_metadata = conv_mod.read_metadata
+    fail = {"on": True}
+
+    def flaky_read_metadata(path: Path, *, strict: bool = False):
+        if fail["on"]:
+            if strict:
+                raise OSError("simulated sharing violation")
+            return conv_mod.ConversationMetadata()
+        return real_read_metadata(path, strict=strict)
+
+    monkeypatch.setattr(conv_mod, "read_metadata", flaky_read_metadata)
+
+    first = list(conv_mod.get_conversations(detail=detail))
+    assert len(first) == 1
+    assert first[0].starred is False
+
+    # Once the transient error clears, the next listing must read the real
+    # metadata instead of returning the degraded row from SQLite.
+    fail["on"] = False
+    second = list(conv_mod.get_conversations(detail=detail))
+    assert len(second) == 1
+    assert second[0].starred is True
+
+
+def test_parallel_search_keeps_matches_found_before_batch_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Matches already found in a parallel batch are yielded even if the deadline passes mid-batch."""
+    import os
+    import threading
+
+    from gptme.logmanager import conv_index
+
+    clock = {"now": 0.0}
+    lock = threading.Lock()
+    calls = {"n": 0}
+
+    def fake_match(conv_fn: Path, **_kwargs: object) -> bool:
+        with lock:
+            calls["n"] += 1
+            if calls["n"] >= 40:
+                clock["now"] = 100.0
+        return conv_fn.parent.name == "35"
+
+    monkeypatch.setattr(conv_index, "_file_matches_query", fake_match)
+    monkeypatch.setattr(conv_index.time, "monotonic", lambda: clock["now"])
+    st = os.stat(__file__)
+    scanned = [(Path(f"/nonexistent/{i}/conversation.jsonl"), st) for i in range(60)]
+    progress: dict[str, int | bool] = {}
+    hits = list(
+        conv_index.iter_search_candidates(
+            "abc",
+            scanned,
+            logs_dir=Path("/nonexistent"),
+            deadline=50.0,
+            progress=progress,
+        )
+    )
+    assert progress["timed_out"] is True
+    assert [p.parent.name for p, _ in hits] == ["35"]
+    assert int(progress["scanned"]) >= 36
+
+
+def test_fast_search_continues_past_unreadable_hit_to_fill_max_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """If a hit's metadata read raises OSError, fast search keeps scanning to fill max_results."""
+    import os
+
+    from gptme.logmanager import conv_index
+    from gptme.logmanager import conversations as conv_mod
+    from gptme.tools.chats import search_chats
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    monkeypatch.setattr(conv_mod, "get_logs_dir", lambda: logs_dir)
+    monkeypatch.setattr(conv_index, "_trusted_cache_base", str(tmp_path / "cache"))
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "1")
+
+    ts = "2026-01-01T00:00:00Z"
+    older = _make_conversation(
+        logs_dir,
+        "2026-01-01-older-hit",
+        [{"role": "user", "content": "uniquehitword", "timestamp": ts}],
+    )
+    newer = _make_conversation(
+        logs_dir,
+        "2026-01-02-newer-vanished",
+        [{"role": "user", "content": "uniquehitword", "timestamp": ts}],
+    )
+    os.utime(older / "conversation.jsonl", (1_700_000_000, 1_700_000_000))
+    os.utime(newer / "conversation.jsonl", (1_700_001_000, 1_700_001_000))
+
+    real_fn = conv_mod._meta_from_file
+
+    def flaky_meta(conv_fn: Path, *, detail: bool = True, conv_stat=None):
+        if conv_fn.parent.name == "2026-01-02-newer-vanished":
+            raise FileNotFoundError("deleted mid-search")
+        return real_fn(conv_fn, detail=detail, conv_stat=conv_stat)
+
+    monkeypatch.setattr(conv_mod, "_meta_from_file", flaky_meta)
+
+    search_chats("uniquehitword", max_results=1)
+    out = capsys.readouterr().out
+    assert "2026-01-01-older-hit" in out

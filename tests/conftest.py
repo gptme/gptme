@@ -410,6 +410,16 @@ def clear_session_deadline_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def disable_conversations_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep listings from writing the user's persistent conversations index.
+
+    Tests of the index itself set ``GPTME_CONVERSATIONS_INDEX=1`` and point its
+    cache base at ``tmp_path``.
+    """
+    monkeypatch.setenv("GPTME_CONVERSATIONS_INDEX", "0")
+
+
+@pytest.fixture(autouse=True)
 def clear_lesson_dropout_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the host's randomized lesson-dropout rate out of every test.
 
