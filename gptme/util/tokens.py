@@ -117,6 +117,7 @@ class _GetTokenizer:
             )
             return None
 
+        encoding_name = "cl100k_base"
         try:
             # Determine the encoding name without loading BPE data (instant).
             # Strip known provider prefixes so tiktoken can match the bare model

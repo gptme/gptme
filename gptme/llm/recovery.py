@@ -292,7 +292,8 @@ def independent_recovery_scope() -> Iterator[None]:
     counts as one of the main request's attempts, so with
     ``GPTME_LLM_MAX_RETRIES=1`` the main request is never sent. The generation
     gate (Stop) still applies, and the enclosing request's deadline caps the
-    auxiliary reply's own deadline. SDK network phase timeouts use the remaining
+    auxiliary reply's own deadline. Its retries are not reported to the bound
+    consumer, which would show them as failures of the main reply. SDK network phase timeouts use the remaining
     allowance, but the selector can still consume all of that allowance.
     """
     enclosing = get_recovery_budget()
@@ -301,9 +302,11 @@ def independent_recovery_scope() -> Iterator[None]:
     )
     budget_token = _budget.set(None)
     recovering_token = _recovering.set(False)
+    notification_token = _notification.set(None)
     try:
         yield
     finally:
+        _notification.reset(notification_token)
         _recovering.reset(recovering_token)
         _deadline_cap.reset(cap_token)
         _budget.reset(budget_token)

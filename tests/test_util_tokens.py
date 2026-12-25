@@ -483,6 +483,21 @@ def test_get_tokenizer_no_duplicate_threads(monkeypatch):
         tokens_mod.get_tokenizer.cache_clear()
 
 
+def test_get_tokenizer_returns_none_when_the_encoding_lookup_fails(monkeypatch):
+    """Token counting falls back to the estimate, whatever step fails."""
+    import gptme.util.tokens as tokens_mod
+
+    def _broken(name: str) -> str:
+        raise ValueError("bad model name")
+
+    tokens_mod.get_tokenizer.cache_clear()
+    monkeypatch.setattr(tokens_mod, "_bare_model_name", _broken)
+    try:
+        assert tokens_mod.get_tokenizer("local/model-lookup-fails") is None
+    finally:
+        tokens_mod.get_tokenizer.cache_clear()
+
+
 def test_get_tokenizer_failed_download_warns_once_then_retries(monkeypatch, caplog):
     """Offline, len_tokens() runs per message: one download attempt, one warning."""
     import logging
