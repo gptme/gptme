@@ -649,11 +649,11 @@ PROMPTS can be chained with the '{MULTIPROMPT_SEPARATOR}' separator.
 \b
 Examples:
   gptme "hello"                              Start a conversation
-  gptme "fix TODOs" main.py                  Include file or URL in context
-  gptme "review" github.com/org/repo/pull/1  Include a GitHub PR in context
+  gptme "fix TODOs" @main.py                 Include a file in context
+  gptme "review" https://github.com/org/repo/pull/1  Include a URL or GitHub PR
   gptme --tools none "what is 2+2"           No tools, just chat
   gptme -t read-only "summarize this repo"   Read files only; no writes or execution
-  gptme -t patch,save "fix typo" main.py     Only specific tools (comma-separated)
+  gptme -t patch,save "fix typo" @main.py    Only specific tools (comma-separated)
   gptme -t +subagent "plan a refactor"       Default tools + subagent
   gptme -t=-browser "summarize code"         Default tools minus browser
   gptme --context files "do task"             Skip context_cmd, keep project files

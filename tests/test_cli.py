@@ -87,6 +87,17 @@ def _write_conversation(
     return conv_dir
 
 
+def test_help_examples_attach_what_they_name(runner: CliRunner):
+    """A bare path, or a URL without a scheme, reaches the model as plain text."""
+    result = runner.invoke(cli.main, ["--help"], terminal_width=200)
+    assert result.exit_code == 0
+    examples = re.findall(
+        r'^ +gptme .*"[^"]+" (\S*[./]\S*)', result.output, re.MULTILINE
+    )
+    assert len(examples) >= 3, result.output
+    assert all(e.startswith(("@", "https://")) for e in examples), examples
+
+
 def test_help(runner: CliRunner):
     result = runner.invoke(cli.main, ["--help"])
     assert result.exit_code == 0
