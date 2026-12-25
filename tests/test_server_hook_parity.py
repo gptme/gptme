@@ -546,3 +546,41 @@ def test_a_turn_post_prompt_does_not_hide_an_unbacked_claim(conversation, monkey
     saved = [m.content for m in LogManager.load(name, lock=False).log.messages]
     assert "Commit your changes." in saved
     assert any(m.startswith("<system>gptme check: ") for m in saved)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        '@complete(call_1): {"result": "All tests pass."}',
+        "Running them.\n\n"
+        '@shell(call_1): {"command": "pytest"}\n\n'
+        "Ran command: `pytest`\n\n```stdout\n5 passed\n```\n",
+    ],
+    ids=["claim", "invented"],
+)
+def test_a_turn_post_prompt_does_not_hide_the_correction_of_a_tool_reply(
+    conversation, monkeypatch, reply
+):
+    """The step after the tools still corrects the reply the hook spoke after."""
+    name, session, _ = conversation
+    prompts = iter([Message("user", "Commit your changes.")])
+
+    def trigger(kind, *args, **kwargs):
+        if kind == HookType.TURN_POST:
+            yield from prompts
+
+    replies = iter([reply, "Noted."])
+    monkeypatch.setattr("gptme.server.session_step.trigger_hook", trigger)
+    monkeypatch.setattr(
+        "gptme.server.session_step._chat_complete",
+        lambda *a, **kw: (next(replies), None),
+    )
+    monkeypatch.setattr(
+        "gptme.server.session_step.start_tool_execution", lambda *a, **kw: None
+    )
+    run_step(conversation)
+    session.pending_tools.clear()  # as if the tool had run
+    run_step(conversation)
+    saved = [m.content for m in LogManager.load(name, lock=False).log.messages]
+    assert "Commit your changes." in saved
+    assert any(m.startswith("<system>gptme check: ") for m in saved)
