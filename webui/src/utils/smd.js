@@ -207,7 +207,7 @@ export function attr_to_html_attr(type) {
  *                                            copy it each time, so long URLs became quadratic.
  * @property {Uint32Array } tokens          - Current token and it's parents (a slice of a tree)
  * @property {number      } len             - Number of tokens in types without root
- * @property {number      } reopened_len    - Depth of an emphasis reopened with no content yet, or 0
+ * @property {number      } reopened_len    - Depth of an emphasis reopened by a closing `**`, or 0
  * @property {number      } dollar_len      - Depth of the open `$` equation (ends with its line), or 0
  * @property {number      } token           - Last token in the tree
  * @property {Uint8Array  } spaces
@@ -290,7 +290,6 @@ export function parser_end(p) {
  * @returns {void  } */
 function add_text(p) {
   if (p.text.length === 0) return;
-  p.reopened_len = 0;
   console.assert(p.len > 0, 'Never adding text to root');
   p.renderer.add_text(p.renderer.data, p.text);
   p.text = '';
@@ -302,6 +301,7 @@ function add_text(p) {
 function end_token(p) {
   console.assert(p.len > 0, 'No nodes to end');
   p.len -= 1;
+  if (p.reopened_len > p.len) p.reopened_len = 0;
   p.token = /** @type {Token} */ (p.tokens[p.len]);
   p.renderer.end_token(p.renderer.data);
 }
@@ -327,7 +327,6 @@ function add_token(p, token) {
     end_token(p);
   }
 
-  p.reopened_len = 0;
   p.dollar_len = 0;
   p.len += 1;
   p.tokens[p.len] = token;
@@ -401,6 +400,7 @@ function end_tokens_to_len(p, len) {
       end_token(p);
     }
   }
+  if (p.reopened_len > p.len) p.reopened_len = 0;
 }
 
 /**

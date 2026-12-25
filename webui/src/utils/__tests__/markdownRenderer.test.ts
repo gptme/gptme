@@ -780,6 +780,16 @@ describe('characters that are not markdown stay in the text', () => {
       expect(div.innerHTML).toBe('<p><strong>a<em>b</em></strong></p>');
     });
 
+    it(`adds no star when text follows that bold (${how})`, () => {
+      const div = parse('**a*b** tail', streaming);
+      expect(div.textContent).toBe('ab tail');
+    });
+
+    it(`a reopened emphasis still closes with its star (${how})`, () => {
+      const div = parse('**a*b**c*', streaming);
+      expect(div.innerHTML).toBe('<p><strong>a<em>b</em></strong><em>c</em></p>');
+    });
+
     it(`keeps a wrapped \\(...\\) equation together (${how})`, () => {
       const div = parse('\\(a\n*b*\\)', streaming);
       // The line break renders as <br>, which has no text.
