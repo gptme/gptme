@@ -205,20 +205,28 @@ def test_referenced_path_with_trailing_period_not_stubbed_by_phase0():
 
 def test_referenced_path_with_trailing_slash_or_windows_punct_is_kept():
     """Trailing directory slashes and Windows trailing separators/periods are stripped."""
+    from gptme.tools.autocompact.scoring import _extract_file_paths
+
     body = "\n".join(f"row {i}: value={i * 3}" for i in range(400))
-    unix_dir = _tool_out(
-        f"{body}\nGenerated artifacts in /tmp/build/assets/ for release", call_id="c1"
+    # Directories are stripped of the trailing slash, but do not by themselves
+    # keep an output alive (a working directory is mentioned everywhere).
+    assert "/tmp/build/assets" in _extract_file_paths(
+        "Generated artifacts in /tmp/build/assets/ for release"
+    )
+    unix_out = _tool_out(
+        f"{body}\nGenerated artifacts in /tmp/build/assets/app.js for release",
+        call_id="c1",
     )
     unix_log = [
         _user("build it"),
         _assistant("running"),
-        unix_dir,
-        _assistant("Inspecting /tmp/build/assets now"),
+        unix_out,
+        _assistant("Inspecting /tmp/build/assets/app.js now"),
         _user("ok"),
         _assistant("reading"),
         _user("go"),
     ]
-    assert score_tool_output_relevance(unix_dir, 2, unix_log) == 5.0
+    assert score_tool_output_relevance(unix_out, 2, unix_log) == 5.0
 
     win_out = _tool_out(
         f"{body}\nSaved report to C:\\build\\report.json.", call_id="c2"
