@@ -474,7 +474,8 @@ def _snapshot_images(cwd: Path) -> dict[Path, tuple[int, int]]:
     except OSError:
         return snapshot
     for p in entries:
-        if p.is_file() and p.suffix.lower() in _IMAGE_EXTS:
+        # Suffix first: is_file() reads the disk for every entry of the folder.
+        if p.suffix.lower() in _IMAGE_EXTS and p.is_file():
             try:
                 st = p.stat()
                 snapshot[p] = (st.st_mtime_ns, st.st_size)

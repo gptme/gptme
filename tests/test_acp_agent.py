@@ -2092,82 +2092,75 @@ class TestPromptCancel:
             INTERRUPT_CONTENT,
         ]
 
-    @pytest.mark.parametrize("late", [False, True])
-    def test_cancel_between_tools_preserves_executed_output(
-        self, monkeypatch, tmp_path, late
+    def test_cancel_interrupts_running_tool_and_keeps_earlier_output(
+        self, monkeypatch, tmp_path
     ):
-        """The real tool loop must retain output yielded before its next checkpoint."""
+        """Stop ends the tool that runs now; a finished tool keeps its output."""
         from gptme.chat import _should_prompt_for_input
         from gptme.logmanager import Log
         from gptme.message import Message
         from gptme.tools.base import ToolSpec
 
-        assistant = "```effect\nfirst\n```\n\n```effect\nsecond\n```"
+        assistant = (
+            "```effect\nfirst\n```\n\n```effect\nsecond\n```\n\n```effect\nthird\n```"
+        )
         agent = TestPromptToolCallOutcomes._setup(monkeypatch, [assistant])
         from gptme.hooks.registry import HookRegistry
 
         agent._hook_registry = HookRegistry()
         log = agent._registry.get("s1").log
         entered = threading.Event()
-        release = threading.Event()
-        marker = tmp_path / "marker"
+        interrupted = threading.Event()
         ran = []
 
         def execute(code, args, kwargs):
             ran.append(code.strip())
-            marker.write_text(code.strip())
+            if code.strip() == "first":
+                return Message("system", "first completed")
             entered.set()
-            assert release.wait(5.0)
-            return Message("system", "effect completed")
+            try:
+                # A tool that waits for a long time, like a dev server. Short
+                # sleeps: the interrupt lands between bytecodes, not inside one.
+                for _ in range(600):
+                    time.sleep(0.05)
+            except KeyboardInterrupt:
+                interrupted.set()
+                raise
+            return Message("system", "second completed")
 
         spec = ToolSpec(name="effect", desc="", execute=execute, block_types=["effect"])
         monkeypatch.setattr("gptme.tools.get_tool", {"effect": spec}.get)
         monkeypatch.setattr("gptme.tools.get_tool_for_langtag", {"effect": spec}.get)
-        monkeypatch.setattr("gptme.acp.agent._CANCEL_GRACE_S", 0.05 if late else 1.0)
 
         async def scenario():
             task = asyncio.create_task(
                 agent.prompt(prompt=[{"type": "text", "text": "go"}], session_id="s1")
             )
-            try:
-                await _wait_until(entered.is_set, task)
-                await agent.cancel(session_id="s1")
-                if late:
-                    result = await asyncio.wait_for(task, 2.0)
-                    at_return = [c.args[0] for c in log.append.call_args_list]
-                    assert [m.content for m in at_return] == [
-                        "go",
-                        assistant,
-                        INTERRUPT_CONTENT,
-                    ]
-                    assert _should_prompt_for_input(Log(at_return))
-                    release.set()
-                else:
-                    release.set()
-                    result = await asyncio.wait_for(task, 2.0)
-                deadline = time.monotonic() + 3.0
-                while "s1" in agent._draining_sessions and time.monotonic() < deadline:
-                    await asyncio.sleep(0.01)
-                return result
-            finally:
-                release.set()
+            await _wait_until(entered.is_set, task)
+            started = time.monotonic()
+            await agent.cancel(session_id="s1")
+            result = await asyncio.wait_for(task, 5.0)
+            elapsed = time.monotonic() - started
+            # The next prompt (reopen()) waits only while the session is
+            # finishing, so the stopped tool must not hold it up.
+            while agent._session_is_finishing("s1") and time.monotonic() < started + 5:
+                await asyncio.sleep(0.01)
+            return result, elapsed, agent._session_is_finishing("s1")
 
-        result = _run(scenario())
+        result, elapsed, finishing = _run(scenario())
         assert result.stop_reason == "cancelled"
-        assert marker.read_text() == "first"
-        assert ran == ["first"]
+        assert interrupted.is_set()
+        assert elapsed < 2.0
+        assert not finishing
+        # The third call never starts, and the first one's output is kept.
+        assert ran[:2] == ["first", "second"]
+        assert "third" not in ran
         persisted = [c.args[0] for c in log.append.call_args_list]
-        expected = ["go", assistant]
-        if late:
-            expected.append(INTERRUPT_CONTENT)
-        expected.extend(["effect completed", INTERRUPT_CONTENT])
-        assert [m.content for m in persisted] == expected
-        assert _should_prompt_for_input(Log(persisted))
-        assert persisted[-1].role == "system"
-        assert persisted[1].metadata["tool_format"] == "markdown"
-        assert "tool_ms" not in persisted[1].metadata.get("timings", {})
-        result_msg = next(m for m in persisted if m.content == "effect completed")
-        assert result_msg.metadata["timings"]["tool_ms"] >= 0
+        contents = [m.content for m in persisted]
+        assert contents[:3] == ["go", assistant, "first completed"]
+        assert "second completed" not in contents
+        assert set(contents[3 : len(contents)]) == {INTERRUPT_CONTENT}
+        assert _should_prompt_for_input(Log(persisted[: len(contents)]))
 
     @pytest.mark.parametrize("blocked_part", ["worker", "cleanup"])
     def test_reload_waits_for_cancelled_session_writers(

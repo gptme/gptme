@@ -24,6 +24,7 @@ from gptme.config import (
     load_user_config,
     setup_config_from_cli,
 )
+from gptme.config.project import get_project_config
 from gptme.config.user import (
     USER_CONFIG_SOURCE_ENV,
     USER_CONFIG_SOURCE_LOCAL,
@@ -4856,3 +4857,30 @@ def test_chat_config_default_implicit_watch_is_not_saved(tmp_path):
 
     ChatConfig(_logdir=logdir, implicit_watch=True).save()
     assert ChatConfig.from_logdir(logdir).implicit_watch is True
+
+
+@pytest.mark.parametrize("extra", ['type = "stdio"', "args = 1"])
+@pytest.mark.parametrize("layer", ["user", "project"])
+def test_rejected_mcp_override_still_disables_the_server(
+    tmp_path: Path, layer: str, extra: str
+) -> None:
+    """A key gptme rejects must not undo ``enabled = false`` beside it."""
+    stem = "config" if layer == "user" else "gptme"
+    main = tmp_path / f"{stem}.toml"
+    main.write_text(
+        '[mcp]\nenabled = true\n\n[[mcp.servers]]\nname = "a"\ncommand = "true"\n'
+    )
+    main.with_name(f"{stem}.local.toml").write_text(
+        f'[[mcp.servers]]\nname = "a"\nenabled = false\n{extra}\n'
+    )
+
+    config: UserConfig | ProjectConfig | None
+    if layer == "user":
+        config = load_user_config(str(main))
+    else:
+        config = get_project_config(tmp_path, quiet=True)
+
+    assert config is not None and config.mcp is not None
+    (server,) = config.mcp.servers
+    assert server.enabled is False
+    assert server.args == []
