@@ -1,5 +1,6 @@
 """Risk-classified auto-approval of server tool calls."""
 
+import contextvars
 import os
 import time
 import unittest.mock
@@ -250,6 +251,7 @@ def test_step_sends_the_guardrail_warning_before_approval(client, monkeypatch, m
         monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
     else:
         monkeypatch.setenv("GPTME_GUARDRAILS", mode)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     _, pending, started = _step(
         client,
         monkeypatch,
@@ -389,6 +391,7 @@ def test_waiting_call_gets_its_warning_after_a_cd(
     from gptme.server.session_models import SessionManager
 
     monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".ssh").mkdir()
@@ -525,6 +528,7 @@ def test_rerun_sends_the_guardrail_warning_for_its_directory(
 ):
     """The rerun is built in a request thread, which knows only the published cwd."""
     monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
@@ -563,11 +567,12 @@ def test_rerun_sends_the_guardrail_warning_for_its_directory(
 def test_rerun_does_not_undo_the_warning_after_an_approved_cd(
     client, monkeypatch, tmp_path
 ):
-    """The request's own check still sees the directory from before the ``cd``."""
+    """The request thread is still in the directory from before the ``cd``."""
     from gptme.server import api_v2_sessions, session_step
     from gptme.server.session_models import SessionManager
 
     monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".ssh").mkdir()
@@ -621,6 +626,7 @@ def test_revoked_worker_leaves_the_warnings_of_the_new_turn(
     from gptme.server.session_models import SessionManager
 
     monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     monkeypatch.setenv("GPTME_TOOL_AUTO_APPROVE", "off")
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".ssh").mkdir()
@@ -644,12 +650,16 @@ def test_revoked_worker_leaves_the_warnings_of_the_new_turn(
         workers.append(worker)
         return worker
 
+    publish = session_step.publish_cwd
     refresh = session_step.refresh_guardrail_warnings
 
-    def refresh_after_a_new_turn(*args):
-        # The interrupt and the next turn come just before the worker's check.
+    def publish_after_a_new_turn(*args):
+        # The interrupt and the next turn come while the ``cd`` still runs.
         with SessionManager.conversation_lock(conversation_id):
             session.step_seq += 1
+        return publish(*args)
+
+    def counted_refresh(*args):
         refresh(*args)
         refreshed.append(args)
 
@@ -657,9 +667,8 @@ def test_revoked_worker_leaves_the_warnings_of_the_new_turn(
     monkeypatch.setattr(
         api_v2_sessions, "refresh_guardrail_warnings", lambda *args: None
     )
-    monkeypatch.setattr(
-        session_step, "refresh_guardrail_warnings", refresh_after_a_new_turn
-    )
+    monkeypatch.setattr(session_step, "publish_cwd", publish_after_a_new_turn)
+    monkeypatch.setattr(session_step, "refresh_guardrail_warnings", counted_refresh)
 
     response = client.post(f"{url}/rerun", json={"session_id": session_id})
 
@@ -669,6 +678,38 @@ def test_revoked_worker_leaves_the_warnings_of_the_new_turn(
     assert len(refreshed) == 1
     (waiting,) = session.pending_tools.values()
     assert waiting.guardrail_warning is None
+
+
+def test_late_sibling_keeps_the_warning_after_a_cd(client, monkeypatch, tmp_path):
+    """Its shell started before the ``cd`` was published, but the next one won't."""
+    from gptme.server import session_step
+    from gptme.server.session_models import SessionManager, ToolExecution
+    from gptme.util.workspace import current_workspace, start_workspace_context
+
+    monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    conversation_id = f"risk-late-sibling-{uuid.uuid4().hex}"
+    created = client.put(
+        f"/api/v2/conversations/{conversation_id}",
+        json={"prompt": "You are a helpful assistant."},
+    )
+    session = SessionManager.get_session(created.get_json()["session_id"])
+    assert session is not None
+    waiting = ToolExecution(tool_id="cat", tooluse=shell("cat ./my-key"))
+    session.pending_tools["cat"] = waiting
+    _publish_directory(conversation_id, ssh)
+
+    def late_sibling():
+        start_workspace_context(tmp_path, tmp_path)
+        session_step.refresh_guardrail_warnings(conversation_id, session, "main")
+        assert current_workspace() == tmp_path.resolve()  # left as it was
+
+    contextvars.copy_context().run(late_sibling)
+
+    assert "'./my-key'" in (waiting.guardrail_warning or "")
 
 
 @pytest.mark.parametrize("feature_outside", [False, True])

@@ -70,7 +70,7 @@ from .approval_policy import (
     session_policy_allows,
 )
 from .risk_approval import assess_tool_risk
-from .session_cwd import publish_cwd, start_cwd
+from .session_cwd import publish_cwd, published_cwd, start_cwd
 from .session_models import (
     ConversationSession,
     PendingToolContinuation,
@@ -3117,26 +3117,25 @@ def _dispatch_pending_tool_continuation(conversation_id: str) -> bool | None:
 
 
 def refresh_guardrail_warnings(
-    conversation_id: str,
-    session: ConversationSession,
-    branch: str,
-    step_seq: int,
-    check: int | None = None,
+    conversation_id: str, session: ConversationSession, branch: str
 ) -> None:
     """Work out again what the guardrail warns about for the calls that still wait.
 
     A call before them may have changed the directory their paths resolve against.
+    That is the published directory, where the next call starts, not the one of the
+    caller: a worker's own shell can be behind it (a sibling published a ``cd``
+    meanwhile) or somewhere else (an interrupt revoked the worker).
+
     Takes the conversation lock only to read, write and publish: the check itself
     can ask tmux. So two checks can overlap, and the one with the higher number wins.
-    A caller that dispatches a call first takes its number (``check``) before that.
-    A caller whose turn (``step_seq``) is over does nothing: a worker revoked by an
-    interrupt is in a directory where the calls of the new turn will not run.
+    The number is taken together with the directory, so it is never the older one.
     """
     with SessionManager.conversation_lock(conversation_id):
-        if session.step_seq != step_seq:
+        published = published_cwd(conversation_id, branch)
+        if published is None:
             return
-        if check is None:
-            check = session.next_guardrail_check()
+        workspace, cwd = published
+        check = session.next_guardrail_check()
         waiting = [
             tool
             for tool_id, tool in session.pending_tools.items()
@@ -3144,7 +3143,13 @@ def refresh_guardrail_warnings(
             and not tool.auto_confirm
             and tool_id not in session.handled_tools
         ]
-    warnings = [guardrail_warning(tool.tooluse) for tool in waiting]
+
+    def check_waiting() -> list[str | None]:
+        start_workspace_context(workspace, cwd)
+        return [guardrail_warning(tool.tooluse) for tool in waiting]
+
+    # In a copy of the context: the caller keeps its own shell and directory.
+    warnings = contextvars.copy_context().run(check_waiting)
     with SessionManager.conversation_lock(conversation_id):
         changed = False
         for tool, warning in zip(waiting, warnings, strict=True):
@@ -3820,7 +3825,7 @@ def start_tool_execution(
                 # conversation is now idle, dispatch any sibling branch's queued
                 # follow-up.
                 _drain_pending_tool_continuations(conversation_id)
-                refresh_guardrail_warnings(conversation_id, session, branch, my_seq)
+                refresh_guardrail_warnings(conversation_id, session, branch)
         except Exception as e:
             # An approval reserves dispatch before this worker starts. Startup
             # can fail before pop() claims the tool; then the still-pending call

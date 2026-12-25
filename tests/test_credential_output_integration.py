@@ -330,6 +330,7 @@ def test_guardrail_warning_resolves_paths_where_the_call_will_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
@@ -347,6 +348,7 @@ def test_guardrail_warning_says_when_the_check_failed(
         raise RuntimeError("synthetic")
 
     monkeypatch.delenv("GPTME_GUARDRAILS", raising=False)
+    monkeypatch.delenv("HOOK_ALLOWLIST", raising=False)
     monkeypatch.setattr("gptme.hooks.guardrails._tool_block_reason", fail)
     call = ToolUse(tool="shell", args=[], content="true")
     assert guardrail_warning(call) == "guardrail check failed internally."

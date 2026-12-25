@@ -1535,7 +1535,6 @@ def api_conversation_rerun(conversation_id: str):
                     if first_auto_id is None:
                         first_auto_id = tool_id
 
-        seq, check = session.step_seq, session.next_guardrail_check()
         # Only now start the first auto-confirm tool (it can move the shell); its worker
         # chains the rest, as in step(). Reserve generation inside the lock, so no /step
         # slips in before the worker hands the reservation over or releases it.
@@ -1566,7 +1565,7 @@ def api_conversation_rerun(conversation_id: str):
                 "tool_ids": list(session.pending_tools),
             }
         )
-    refresh_guardrail_warnings(conversation_id, session, branch, seq, check)
+    refresh_guardrail_warnings(conversation_id, session, branch)
     return response
 
 
