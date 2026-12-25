@@ -784,12 +784,14 @@ def detect(
     shared_checkout: Callable[[Path], bool] = is_shared_checkout,
     stash_stack_shared: Callable[[Path], bool] = shares_stash_stack,
     autostash: Callable[[Path, str], bool] = autostash_enabled,
-    calls: list[tuple[list[str], list[Path]]] | None = None,
+    calls: list[tuple[list[str], list[Path], int]] | None = None,
 ) -> tuple[str, str] | None:
     """Return ``(rule id, reason)`` if *command* (run in *cwd*) must be denied.
 
     The predicates are injectable for tests and other runtimes. Every git
-    command reached is added to *calls* with its targets (none if unknown).
+    command reached is added to *calls* with its targets (none if unknown) and
+    its ``&&`` chain: a command runs only if those before it in the same chain
+    succeeded. 0 is a command whose failure or absence doesn't stop the chain.
     """
     tokens = tokenize(command)
     if tokens is None:
@@ -809,6 +811,7 @@ def detect(
     scopes: list[tuple[list[Path], list[Path], int, list[list[Path]]]] = []
     env_state = {k: v for k, v in (env or {}).items() if k in _REPO_ENV}
     previous = ""  # separator before the current command
+    chain = 0
     dir_stack: list[list[Path]] = []  # pushd/popd
     # Every known directory the command passes through: an unresolvable
     # path reached from any of them may be inside it.
@@ -827,6 +830,8 @@ def detect(
                     "the git targets. Split the command into smaller steps."
                 )
             dirs, fallback = [UNKNOWN_DIR], []
+        if kind != "cmd" or previous != "&&":
+            chain += 1
         if kind == "(":  # a subshell: its cd's end with it
             scopes.append((list(dirs), list(fallback), block_depth, list(dir_stack)))
             continue
@@ -853,6 +858,8 @@ def detect(
             or block_depth > 0
         )
         skipped_cd = previous == "||" or block_depth > 0
+        # `x || this && next` and `! this && next` reach next without this.
+        own_chain = 0 if previous == "||" or "!" in argv else chain
         in_pipeline = previous == "|" or separator == "|"
         previous = separator
         argv, prefix_env, chdirs, unset, clear = _strip_wrappers(argv)
@@ -897,7 +904,7 @@ def detect(
                 )
                 if calls is not None and sub is not None:
                     known = [] if UNKNOWN_DIR in targets else targets
-                    calls.append((["git", sub, *args], known))
+                    calls.append((["git", sub, *args], known, own_chain))
                 # A failed cd can leave several possible repositories. A
                 # relative path may cover the whole tree in any one of them.
                 classifications = [
@@ -980,6 +987,16 @@ def _init_targets(args: list[str], targets: list[Path]) -> list[Path]:
     return [d for d in dests if d != UNKNOWN_DIR and not (d / ".git").exists()]
 
 
+def _in_fresh_repo(target: Path, fresh: set[Path]) -> bool:
+    """Whether *target* will belong to a repository in *fresh*, not to one below it."""
+    for directory in (target, *target.parents):
+        if directory in fresh:
+            return True
+        if (directory / ".git").exists():
+            return False
+    return False
+
+
 def broad_staging_exempt(
     command: str,
     cwd: Path,
@@ -999,7 +1016,7 @@ def broad_staging_exempt(
     def never(*_: object) -> bool:
         return False
 
-    calls: list[tuple[list[str], list[Path]]] = []
+    calls: list[tuple[list[str], list[Path], int]] = []
     if detect(
         command,
         cwd,
@@ -1010,13 +1027,17 @@ def broad_staging_exempt(
         calls=calls,
     ):
         return False
-    inited: set[Path] = set()
+    # Fresh repositories by the `&&` chain that makes sure they exist.
+    inited: dict[int, set[Path]] = {}
     cloned = False
     matched_count = 0
-    for words, targets in calls:
+    for words, targets, chain in calls:
         sub = words[1] if len(words) > 1 else None
         if sub == "init":
-            inited.update(_init_targets(words[2:], targets))
+            if chain:
+                inited.setdefault(chain, set()).update(
+                    _init_targets(words[2:], targets)
+                )
             continue
         if sub == "clone":
             cloned = True
@@ -1027,7 +1048,7 @@ def broad_staging_exempt(
         if not targets:
             return False
         for target in targets:
-            if any(target == p or p in target.parents for p in inited):
+            if _in_fresh_repo(target, inited.get(chain, set())):
                 continue
             if cloned and not target.exists():
                 return False

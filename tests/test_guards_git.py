@@ -1300,6 +1300,31 @@ def test_nested_git_init_inside_committed_repo_is_exempt(
     assert check(command, cwd=parent).action == "allow"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "true || git init; git add -A",
+        "true || git init && git add -A",
+        "true || (echo x && git init) && git add -A",
+        "false && git init || git add -A",
+        "false && git init\ngit add -A",
+        "if false; then git init; fi; git add -A",
+        "! git init && git add -A",
+        "git init | cat && git add -A",
+        "git init & git add -A",
+        "f() { git init && true; } && git add -A",
+        "git init && cd nested && git add -A",
+    ],
+)
+def test_init_that_may_not_have_run_exempts_nothing(
+    tmp_path, isolated_git_config, command
+):
+    parent = _repo(tmp_path / "parent")
+    (parent / "src").mkdir()
+    _repo(parent / "src" / "nested")
+    assert check(command, cwd=parent / "src").action == "deny"
+
+
 def test_reinit_existing_committed_repo_is_not_exempt(tmp_path, isolated_git_config):
     repo = _repo(tmp_path / "repo")
     assert check("git init && git add .", cwd=repo).action == "deny"

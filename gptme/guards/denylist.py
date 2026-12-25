@@ -45,13 +45,13 @@ deny_groups = [
             # `-a` must be the first short-option letter so `-am` is
             # denied but `-ma` / `-mabc` (message values) are not.
             # `stage` is git's alias for `add`. `:/` is the tree from its root.
-            r"git\s+(?:add|stage)\s+(?:(?:-u|--update)\s+)?(?:\.|:/)(?:\s|$|[;&|)])",  # not '.gitignore' or ':/src'
+            r"git\s+(?:add|stage)\s+(?:(?:-u|--update)\s+)?(?:--\s+)?(?:\.|:/)(?:\s|$|[;&|)])",  # not '.gitignore' or ':/src'
             r"git\s+(?:add|stage)\s+(?:-A|--all)(?:\s|$|[;&|)])",
-            # `-u`, `-uv`, `-u -v` with only flags; `-u <path>` is scoped, `-n` is a dry run.
+            # `-u`, `-uv`, `-u -v`, `-u --` without a path; `-u <path>` is scoped, `-n` is a dry run.
             r"git\s+(?:add|stage)"
             r"(?![^;&|\n]*[ \t](?:-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(?![\w-]))"
             r"(?=[^;&|\n]*[ \t](?:-[a-zA-Z]*u[a-zA-Z]*|--update)(?![\w-]))"
-            r"(?:[ \t]+-(?!-(?:\s|$))[\w-]+)+(?=[ \t]*(?:$|[;&|)\n#]|\d*[<>]))",
+            r"(?:[ \t]+-(?!-(?:\s|$))[\w-]+)+(?:[ \t]+--)?(?=[ \t]*(?:$|[;&|)\n#]|\d*[<>]))",
             r"git\s+commit\s+-a[a-zA-Z]*(?:\s|$|[;&|)])",  # -a / -am, not -ma / --amend
             r"git\s+commit\s+--all(?:\s|$|[;&|)])",
         ],
