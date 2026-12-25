@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom';
 import { act, render, screen } from '@testing-library/react';
+import { useLayoutEffect, useRef } from 'react';
 import { observable } from '@legendapp/state';
+import { use$ } from '@legendapp/state/react';
 import { EXECUTING_CARD_DELAY_MS, InlineToolExecution } from '../InlineToolExecution';
 import type { ConversationState, ExecutingTool } from '@/stores/conversations';
 
@@ -201,5 +203,46 @@ describe('InlineToolExecution — one card for the turn (gptme/gptme#5736)', () 
       jest.advanceTimersByTime(EXECUTING_CARD_DELAY_MS);
     });
     expect(container.textContent).toContain('echo three');
+  });
+
+  it('does not flash the stale card for a frame when executingTool clears and turnOpen goes false together', () => {
+    const executingTool$ = observable<ExecutingTool | null>(tool('tool-1', 'echo flash'));
+    const lastCompletedTool$ = observable<ConversationState['lastCompletedTool']>(null);
+    const turnOpen$ = observable(true);
+    const cardVisibleAfterTurnClosed: boolean[] = [];
+
+    function Probe() {
+      const executing = use$(executingTool$);
+      const open = use$(turnOpen$);
+      const wrapRef = useRef<HTMLDivElement>(null);
+      useLayoutEffect(() => {
+        if (!executing && !open) {
+          cardVisibleAfterTurnClosed.push(
+            wrapRef.current?.querySelector('[data-testid="tool-execution-card"]') !== null
+          );
+        }
+      }, [executing, open]);
+      return (
+        <div ref={wrapRef}>
+          <InlineToolExecution
+            executingTool$={executingTool$}
+            lastCompletedTool$={lastCompletedTool$}
+            turnOpen$={turnOpen$}
+          />
+        </div>
+      );
+    }
+
+    render(<Probe />);
+    act(() => {
+      jest.advanceTimersByTime(EXECUTING_CARD_DELAY_MS);
+    });
+    expect(screen.getByTestId('tool-execution-card')).toBeInTheDocument();
+
+    act(() => {
+      executingTool$.set(null);
+      turnOpen$.set(false);
+    });
+    expect(cardVisibleAfterTurnClosed).toEqual([false]);
   });
 });

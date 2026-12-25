@@ -4215,4 +4215,29 @@ describe('useConversation', () => {
       expect(messageEvents()).toHaveLength(1);
     });
   });
+
+  describe('toolSnapshots silence timer (gptme/gptme#7212)', () => {
+    afterEach(() => jest.useRealTimers());
+
+    it('does not throw when refreshEventState returns undefined after TURN_SILENCE_MS', async () => {
+      conversations$.get('chat-placeholder')?.needsInitialStep.set(false);
+      renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      jest.useFakeTimers();
+      act(() => {
+        eventHandlers!.onMessageStart!();
+        eventHandlers!.onMessageComplete!({
+          role: 'assistant',
+          content: 'done',
+          timestamp: '2026-06-07T00:00:01.000Z',
+        });
+      });
+      expect(() => {
+        act(() => {
+          jest.advanceTimersByTime(5000);
+        });
+      }).not.toThrow();
+      expect(primaryClient.refreshEventState).toHaveBeenCalledWith('chat-placeholder');
+    });
+  });
 });

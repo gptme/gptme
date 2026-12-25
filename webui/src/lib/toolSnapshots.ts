@@ -50,7 +50,7 @@ export const trackToolTurn = (
         const state = conversations$.get(id)?.peek();
         if (!state || state.isGenerating || state.executingTool || !isTurnRunning(state)) return;
         // Best effort: the next handshake settles it too.
-        void api.refreshEventState(id).catch(() => {});
+        void api.refreshEventState(id)?.catch(() => {});
       }, TURN_SILENCE_MS);
     };
     const fromSnapshot = (state: ToolSnapshot) => {
