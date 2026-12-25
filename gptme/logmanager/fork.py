@@ -100,7 +100,8 @@ def copy_messages_for_fork(
     """Copy a message slice with its attachments and content-addressed files.
 
     CLI forks copy the whole file trees first, including unreferenced files.
-    In that case only remap references; the trees are already in place.
+    In that case only remap references and add the referenced files that the
+    tree copy skipped, because they are reached through a directory symlink.
     """
     source_attachments = source_logdir / "attachments"
     dest_attachments = dest_logdir / "attachments"
@@ -166,7 +167,8 @@ def copy_messages_for_fork(
         )
 
     if files_already_copied:
-        return copied_messages
+        snapshot_copies.clear()
+        attachment_copies = {(s, d) for s, d in attachment_copies if not d.exists()}
 
     for source_path, dest_path in attachment_copies:
         if not source_path.exists():

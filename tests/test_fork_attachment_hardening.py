@@ -12,7 +12,7 @@ from click.testing import CliRunner
 
 from gptme.cli.cmd_chats import chats_fork
 from gptme.logmanager import Log
-from gptme.logmanager.fork import copy_messages_for_fork
+from gptme.logmanager.fork import copy_logdir_tree, copy_messages_for_fork
 from gptme.message import Message
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only")
@@ -310,3 +310,30 @@ def test_copy_logdir_tree_refuses_symlinked_root(tmp_path: Path) -> None:
 
     copy_logdir_tree(link, dst)
     assert not dst.exists()
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("files_already_copied", [True, False], ids=["cli", "server"])
+def test_attachment_below_an_internal_directory_link_is_kept(
+    tmp_path: Path, files_already_copied: bool
+) -> None:
+    """The tree copy skips the link, but the image behind it must not go missing."""
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src / "attachments" / "real").mkdir(parents=True)
+    dst.mkdir()
+    (src / "attachments" / "real" / "image.png").write_bytes(b"png")
+    (src / "attachments" / "bundle").symlink_to("real")
+    if files_already_copied:
+        copy_logdir_tree(src / "attachments", dst / "attachments")
+
+    (msg,) = copy_messages_for_fork(
+        [Message("user", "x", files=[src / "attachments" / "bundle" / "image.png"])],
+        src,
+        dst,
+        files_already_copied=files_already_copied,
+    )
+
+    kept = dst / "attachments" / "bundle" / "image.png"
+    assert msg.files == [kept]
+    assert kept.read_bytes() == b"png"
+    assert not kept.parent.is_symlink()
