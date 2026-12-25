@@ -1200,3 +1200,53 @@ def test_lock_refusal_with_live_holder_leaves_conversation_log_untouched(
         assert log_file.read_text() == original_content
     finally:
         _stop_child(holder)
+
+
+class _NotFound(Exception):
+    status_code = 404
+
+
+@pytest.fixture
+def saved_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A config.toml whose saved default model is the one in use."""
+    import gptme.config as config_mod
+    import gptme.config.user as user_mod
+    from gptme.llm.models import get_default_model, set_default_model
+
+    config_file = tmp_path / "config.toml"
+    config_file.write_text('[env]\nMODEL = "openai/gpt-4o-mini"\n')
+    monkeypatch.delenv("MODEL", raising=False)
+    monkeypatch.delenv("GPTME_MODEL", raising=False)
+    monkeypatch.setattr(user_mod, "config_path", str(config_file))
+    monkeypatch.setattr(config_mod, "config_path", str(config_file))
+    config = config_mod.Config(user=config_mod.load_user_config(str(config_file)))
+    monkeypatch.setattr(config_mod, "get_config", lambda: config)
+    before = get_default_model()
+    set_default_model("openai/gpt-4o-mini")
+    yield config_file
+    if before:
+        set_default_model(before)
+
+
+def test_retired_model_says_what_to_do(saved_model: Path) -> None:
+    from gptme.cli.fatal_error import _missing_model_hint
+    from gptme.llm.models import get_recommended_model, set_default_model
+
+    gone = _NotFound("The model `gpt-4o-mini` does not exist")
+    hint = _missing_model_hint(gone)
+    assert hint
+    assert f"gptme -m openai/{get_recommended_model('openai')}" in hint
+    assert str(saved_model) in hint
+
+    # Not the saved model, so the config file is not where to change it.
+    set_default_model("openai/gpt-4o")
+    hint = _missing_model_hint(_NotFound("The model `gpt-4o` does not exist"))
+    assert hint
+    assert str(saved_model) not in hint
+
+
+def test_other_errors_get_no_model_hint(saved_model: Path) -> None:
+    from gptme.cli.fatal_error import _missing_model_hint
+
+    assert _missing_model_hint(_NotFound("404 page not found")) is None
+    assert _missing_model_hint(ValueError("gpt-4o-mini is confusing")) is None
