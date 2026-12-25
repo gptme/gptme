@@ -5905,6 +5905,71 @@ def test_openai_compatible_models_unreachable_logs_one_line(caplog):
     assert "HTTPConnectionPool" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [{"id": "bad", "architecture": None}, {"id": "bad", "context_length": None}, None],
+)
+def test_openai_compatible_unreadable_entry_does_not_hide_the_others(bad, caplog):
+    """gptme/gptme#7253: one null field must not drop the provider's whole list."""
+    from gptme.llm.llm_openai import _get_openai_compatible_models
+
+    resp = MagicMock()
+    resp.json.return_value = {"data": [{"id": "first"}, bad, {"id": "last"}]}
+    with (
+        patch("gptme.llm.llm_openai.requests.get", return_value=resp),
+        caplog.at_level("WARNING", logger="gptme.llm.llm_openai"),
+    ):
+        models = _get_openai_compatible_models(None, "myserver", "http://x/v1")
+    if bad is None:
+        assert [m.model for m in models] == ["first", "last"]
+        assert "Skipped 1 unreadable myserver model(s)" in caplog.text
+    else:
+        # A null field is read as absent, so the entry itself is kept.
+        assert [m.model for m in models] == ["first", "bad", "last"]
+        assert all(m.context == 128_000 for m in models)
+
+
+@pytest.mark.parametrize(
+    ("entry", "vision"),
+    [
+        (
+            {
+                "id": "m",
+                "architecture": {
+                    "input_modalities": None,
+                    "modality": "text+image->text",
+                },
+            },
+            True,
+        ),
+        ({"id": "m", "architecture": {"modality": None}}, False),
+        ({"id": None, "name": "m"}, False),
+        ({"id": "m", "supports_streaming": None, "supports_reasoning": None}, False),
+    ],
+)
+def test_openai_compatible_null_field_reads_as_absent(entry, vision):
+    from gptme.llm.llm_openai import _openai_compatible_model_to_modelmeta
+
+    model = _openai_compatible_model_to_modelmeta(entry, "myserver")
+    assert model.model == "m"
+    assert model.supports_vision is vision
+    assert model.supports_streaming is True
+    assert model.supports_reasoning is False
+
+
+def test_openai_compatible_all_unreadable_warns_for_local_server(caplog):
+    from gptme.llm.llm_openai import _get_openai_compatible_models
+
+    resp = MagicMock()
+    resp.json.return_value = {"data": ["not-a-model"]}
+    with (
+        patch("gptme.llm.llm_openai.requests.get", return_value=resp),
+        caplog.at_level("WARNING", logger="gptme.llm.llm_openai"),
+    ):
+        assert _get_openai_compatible_models(None, "local", "http://x/v1") == []
+    assert "Skipped 1 unreadable local model(s), 0 listed" in caplog.text
+
+
 # Gemini's OpenAI-compatible endpoint attaches an opaque thought signature to
 # each function call and rejects the next request (HTTP 400, "Function call is
 # missing a thought_signature") unless it is sent back on that call.
