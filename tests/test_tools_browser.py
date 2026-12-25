@@ -1928,6 +1928,52 @@ class TestOpenPageSessionReuse:
             waits.append(mock_call("networkidle", timeout=idle_ms))
         assert page.wait_for_load_state.call_args_list == waits
 
+    def test_blocked_redirect_is_rejected_before_the_network_idle_wait(self):
+        """A landing page outside the allowlist must not get seconds of extra scripts."""
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.is_closed.return_value = False
+        page.url = "http://internal.example/admin"
+        bp._current_page = page
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._goto_and_snapshot("https://allowed.example/")
+
+        assert page.wait_for_load_state.call_args_list == [
+            mock_call("load", timeout=pytest.approx(16_000, rel=0.5))
+        ]
+
+    def test_aria_snapshot_rejects_a_blocked_redirect_before_the_network_idle_wait(
+        self,
+    ):
+        from gptme.tools import _browser_playwright as bp
+
+        page = MagicMock()
+        page.url = "http://internal.example/admin"
+        managed = MagicMock(page=page)
+
+        def validate(url: str) -> None:
+            if "internal" in url:
+                raise ValueError("blocked host")
+
+        with (
+            patch.object(bp, "_create_page", return_value=managed),
+            patch.object(bp, "_validate_page_url", side_effect=validate),
+            pytest.raises(ValueError, match="blocked host"),
+        ):
+            bp._get_aria_snapshot(MagicMock(), "https://allowed.example/")
+
+        page.wait_for_load_state.assert_not_called()
+        managed.close.assert_called_once_with()
+
     def test_load_timeout_before_commit_drops_tab_and_keeps_session(self):
         """A stalled commit must not leave an ambiguous tab live for later actions.
 
