@@ -2965,6 +2965,20 @@ class TestSharedSecretCheck:
     @pytest.mark.parametrize(
         "cmd",
         [
+            'tree --fromfile "$FILES"',
+            'tree "--fromfile" "$FILES"',
+            'du --files0-from="$FILES"',
+            'cat <<EOF && head "$INPUT"\nplain text\nEOF',
+        ],
+    )
+    def test_unresolved_reader_words_are_visited(self, cmd: str):
+        from gptme.tools.shell_validation import _has_unresolved_word
+
+        assert _has_unresolved_word(cmd)
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
             "grep -r KEY .",
             "rg -uu KEY .",
             "rg --hidden KEY",

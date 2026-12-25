@@ -644,6 +644,13 @@ _CONTENT_PRINTING_OPTIONS = frozenset(
 )
 
 
+def _only_reports_names(name: str, args: list[str]) -> bool:
+    return name in _NAME_ONLY_COMMANDS and not (
+        name in ("tree", "du")
+        and any(arg.partition("=")[0] in _CONTENT_PRINTING_OPTIONS for arg in args)
+    )
+
+
 def _token_is_sensitive(
     token: str,
     cwd: Path | None,
@@ -884,10 +891,7 @@ def _has_sensitive_args(cmd: str, cwd: Path | None = None) -> bool:
             )
             if (value := _attached_option_value(name, token)) is not None:
                 candidates.append((value, False))
-        skip_name_rule = name in _NAME_ONLY_COMMANDS and not (
-            name in ("tree", "du")
-            and any(arg.partition("=")[0] in _CONTENT_PRINTING_OPTIONS for arg in args)
-        )
+        skip_name_rule = _only_reports_names(name, args)
         for token, is_pattern in candidates:
             if any(
                 _token_is_sensitive(
@@ -1068,8 +1072,13 @@ def _has_unresolved_word(cmd: str) -> bool:
         if node.type == "command":
             name = node.child_by_field_name("name")
             if name and (name.text or b"").decode() in _NAME_ONLY_COMMANDS:
-                continue
-        elif node.type in ("heredoc_redirect", "comment"):
+                try:
+                    args = shlex.split(text)[1:]
+                except ValueError:
+                    return True
+                if _only_reports_names((name.text or b"").decode(), args):
+                    continue
+        elif node.type in ("heredoc_start", "heredoc_body", "heredoc_end", "comment"):
             continue  # printed or ignored, not a file name
         elif node.type in ("simple_expansion", "expansion"):
             if text not in ("$HOME", "${HOME}"):
