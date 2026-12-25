@@ -173,9 +173,13 @@ def _is_secret_path(
 def _is_user_content(expanded: str) -> bool:
     if ".." in Path(expanded).parts:
         return False
-    return any(
-        _path_has_prefix(expanded, _normalize_path_token(d)) for d in _USER_CONTENT_DIRS
-    )
+    # Grant an exemption only to the declared directory spellings. A
+    # case-folded match is conservative for secrets, but widens this exemption.
+    for directory in _USER_CONTENT_DIRS:
+        prefix = _normalize_path_token(directory)
+        if expanded == prefix or expanded.startswith(prefix + "/"):
+            return True
+    return False
 
 
 def _is_secret_spelling(expanded: str, exempt_under: str | None = None) -> bool:

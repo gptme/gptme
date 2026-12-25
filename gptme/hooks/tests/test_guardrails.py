@@ -91,6 +91,9 @@ class TestIsSecretPath:
             ("~/.config/gptme/memory/../config.toml", True),
             ("~/.config/gptme/memory/../oauth/token.json", True),
             ("~/.config/gptme/memoryx/a.md", True),
+            ("~/.config/gptme/MEMORY/x.md", True),
+            ("~/.config/gptme/LESSONS/x.md", True),
+            ("~/.config/gptme/SKILLS/x.md", True),
             # Secret file names inside them still count
             ("~/.config/gptme/memory/.env", True),
             ("~/.config/gptme/skills/foo/server.key", True),

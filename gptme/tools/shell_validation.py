@@ -62,7 +62,7 @@ from ..guards.denylist import (
 from ..guards.denylist import (
     is_denylisted as is_denylisted,
 )
-from ..guards.secret_path import _SECRET_HOME_DIRS
+from ..guards.secret_path import _SECRET_HOME_DIRS, _is_secret_path, _path_has_prefix
 from ..util.context import md_codeblock
 from .shell_flags import (
     PERMITTED_FLAGS,
@@ -101,7 +101,7 @@ _SENSITIVE_PATH_PREFIXES = (
 )
 
 # Home-relative credential files and directories, from the secret-path guard.
-# Listing ~/.config/gptme itself is fine here: only its config files are secret.
+# Listing ~/.config/gptme itself is fine; its descendants use the shared rule.
 _SENSITIVE_HOME_DIRS = tuple(d for d in _SECRET_HOME_DIRS if d != "~/.config/gptme")
 
 # Commands that are safe to auto-approve without user confirmation
@@ -644,6 +644,7 @@ def _token_is_sensitive(token: str, cwd: Path | None) -> bool:
     # Resolve the original spelling independently: case-folded home matching
     # must not redirect resolution to a different path on case-sensitive hosts.
     absolute = home + normalized[1:] if normalized.startswith("~") else normalized
+    gptme_config = home + "/.config/gptme"
     for candidate in (
         abs_token,
         normalized,
@@ -651,6 +652,12 @@ def _token_is_sensitive(token: str, cwd: Path | None) -> bool:
         _resolve_symlinks(abs_token, home),
         _resolve_symlinks(normalized, home),
     ):
+        if (
+            candidate.rstrip("/").casefold() != gptme_config.casefold()
+            and _path_has_prefix(candidate, gptme_config)
+            and _is_secret_path(candidate)
+        ):
+            return True
         folded = candidate.casefold()
         if any(
             folded == location or folded.startswith(location + "/")
