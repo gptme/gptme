@@ -1471,7 +1471,7 @@ export function parser_write(p, chunk) {
             continue;
           } else if (pending_with_char === '\\( ' || pending_with_char.startsWith('\\(')) {
             add_text(p);
-            add_token(p, EQUATION_INLINE, '\\(');
+            add_token(p, EQUATION_INLINE);
             p.text = '\\(';
             p.pending = char;
             continue;

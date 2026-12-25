@@ -950,10 +950,12 @@ describe('an unclosed equation before a block marker', () => {
     });
 
     it(`ends at the next quote line (${how})`, () => {
-      const div = parse('> echo $$\n> more', streaming);
-      expect(div.querySelectorAll('blockquote')).toHaveLength(1);
-      expect(div.querySelector('blockquote')?.textContent).toBe('echo $$more');
-      expect(div.querySelector('equation-block')).toBeNull();
+      for (const next of ['> more', '>more']) {
+        const div = parse(`> echo $$\n${next}`, streaming);
+        expect(div.querySelectorAll('blockquote')).toHaveLength(1);
+        expect(div.querySelector('blockquote')?.textContent).toBe('echo $$more');
+        expect(div.querySelector('equation-block')).toBeNull();
+      }
     });
 
     it(`ends at a heading (${how})`, () => {
@@ -962,10 +964,10 @@ describe('an unclosed equation before a block marker', () => {
       expect(div.querySelector('equation-block')).toBeNull();
     });
 
-    it(`ends an inline equation at the next list item (${how})`, () => {
-      const div = parse('- a \\(\n- b', streaming);
-      expect(items(div)).toEqual(['a \\(', 'b']);
-      expect(div.querySelector('equation-inline')).toBeNull();
+    it(`keeps a wrapped \\(...\\) equation that continues with an operator (${how})`, () => {
+      const div = parse('the sum \\(x\n+ y\\) is', streaming);
+      expect(div.querySelector('equation-inline')?.textContent).toBe('\\(x\n+ y\\)');
+      expect(div.querySelector('li')).toBeNull();
     });
 
     it(`keeps a multi-line equation whose lines are not block markers (${how})`, () => {
