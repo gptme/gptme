@@ -25,7 +25,7 @@ from rich.text import Text
 from ..codeblock import Codeblock
 from ..tools.base import ToolUse, find_json_end, toolcall_re
 
-_BODY_KEYS = ("code", "command", "content", "script")
+_BODY_KEYS = ("code", "command", "content", "script", "patch", "edit")
 _HIGHLIGHT_LANG = {
     "ipython": "python",
     "py": "python",

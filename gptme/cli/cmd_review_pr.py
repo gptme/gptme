@@ -132,6 +132,8 @@ def _get_pr_diff(owner: str, repo: str, pr_number: int) -> str | None:
             ["gh", "pr", "diff", str(pr_number), "--repo", f"{owner}/{repo}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -1177,7 +1179,7 @@ def review_pr(
         cat my.diff | gptme-util review pr 1234 --repo owner/repo --diff -
 
     \b
-    Pipeline example (stage 1 → stage 2):
+    Pipeline example (stage 1 -> stage 2):
         gptme-util review pr 1234 --save artifact.json
         gptme-util review watch --artifact artifact.json
 

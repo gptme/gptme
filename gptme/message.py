@@ -457,14 +457,16 @@ def _plain_metadata_dict(meta: object) -> dict:
     return native
 
 
-def _migrate_metadata(meta: dict) -> MessageMetadata:
+def _migrate_metadata(meta: dict, *, from_json: bool = False) -> MessageMetadata:
     """Migrate flat token format to nested ``usage`` format.
 
     Old format had token fields at the top level alongside ``model`` and ``cost``.
     New format nests them under ``usage``.  This function detects the old format
     and converts it, allowing transparent deserialization of old logs.
     """
-    meta = _plain_metadata_dict(meta)
+    # json.loads output holds no tomlkit values, so skip the recursive conversion
+    if not (from_json and isinstance(meta, dict)):
+        meta = _plain_metadata_dict(meta)
     # Already migrated (or new format)
     if "usage" in meta or not any(k in meta for k in _TOKEN_KEYS):
         return MessageMetadata(**meta)
@@ -861,6 +863,10 @@ timestamp = "{self.timestamp.isoformat()}"
         return tok * price
 
 
+_THINK_SIG_OPEN = re.compile(r"<!--\s*think-sig:")
+_WHITESPACE_RUN = re.compile(r"\s*")
+
+
 def _strip_think_sig(content: str) -> str:
     """Strip think-sig comments from message content.
 
@@ -868,7 +874,18 @@ def _strip_think_sig(content: str) -> str:
     content as multiline comments. They are implementation noise the user
     shouldn't see, while the surrounding thinking text can still be useful.
     """
-    return re.sub(r"<!--\s*think-sig:.*?-->\s*", "", content, flags=re.DOTALL)
+    # Scan with str.find instead of one lazy regex: an opener with no closer
+    # makes ``.*?-->`` rescan to the end of the text for every opener (quadratic).
+    parts: list[str] = []
+    pos = 0
+    while opener := _THINK_SIG_OPEN.search(content, pos):
+        close = content.find("-->", opener.end())
+        if close < 0:
+            break
+        parts.append(content[pos : opener.start()])
+        pos = _WHITESPACE_RUN.match(content, close + 3).end()  # type: ignore[union-attr]
+    parts.append(content[pos:])
+    return "".join(parts)
 
 
 def _escape_code_markup(code: str) -> str:
@@ -1103,6 +1120,23 @@ def _clip_or_notice(text: str, *, max_chars: int, room: int) -> str:
     return clipped
 
 
+def _print_raw(text: str) -> None:
+    """Print without Rich, after Rich failed. Never raises.
+
+    Callers print while persisting messages, so an unprintable message must not
+    fail the operation that produced it.
+    """
+    try:
+        # Rich keeps text it failed to write and retries it on every later
+        # print, which would then fail too. Capturing discards it.
+        with console.capture():
+            pass
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(text.encode(encoding, "backslashreplace").decode(encoding))
+    except Exception:
+        logger.exception("Could not print message")
+
+
 def print_msg(
     msg: Message | list[Message],
     oneline: bool = False,
@@ -1169,7 +1203,7 @@ def print_msg(
         except Exception:
             # rich can throw errors, if so then print the raw message
             logger.exception("Error printing message")
-            print(s)
+            _print_raw(s)
         shown += 1
     # Only show the skip notice when printing a multi-message log (e.g. /log),
     # not when a single appended message happens to be hidden (spammy mid-reply).
@@ -1240,3 +1274,25 @@ def toml_to_msgs(toml: str) -> list[Message]:
 def msgs2dicts(msgs: list[Message]) -> list[dict]:
     """Convert a list of Message objects to a list of dicts ready to pass to an LLM."""
     return [msg.to_dict(keys=["role", "content", "files", "call_id"]) for msg in msgs]
+
+
+def _transparent_system_notice(msg: Message) -> bool:
+    """True for system notices that must not look like crash recovery."""
+    if msg.role != "system" or msg.call_id:
+        return False
+    meta = msg.metadata or {}
+    return (
+        "compaction_reminder_view" in meta
+        or meta.get("idle_notification") is True
+        or (msg.ui_only and msg.content.startswith("<!-- gptme:session-end "))
+    )
+
+
+def turn_messages(msgs: Iterable[Message]) -> list[Message]:
+    """The messages that say whose turn it is, without notices and context."""
+    return [
+        msg
+        for msg in msgs
+        if not (msg.metadata or {}).get("context_only")
+        and not _transparent_system_notice(msg)
+    ]
