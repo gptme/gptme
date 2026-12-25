@@ -21,7 +21,9 @@ export function turnBefore(
   for (let i = index - 1; i >= 0; i--) {
     const message = log[i];
     if (message?.role === 'user' && !isCommandMessage(message.content)) {
-      return message.timestamp ? turns.get(Date.parse(message.timestamp)) : undefined;
+      // A message sent from here keeps its own time until a reload; turns have the saved one.
+      const savedAt = message._savedAt ?? message.timestamp;
+      return savedAt ? turns.get(Date.parse(savedAt)) : undefined;
     }
   }
   return undefined;

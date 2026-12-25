@@ -71,3 +71,14 @@ test('a turn ends before the next message the person sends', () => {
   log.push({ role: 'user', content: '/home/me/app.py fix it', timestamp: '2026-01-01T00:02:00Z' });
   expect(turnBefore(turns, log, log.length)).toBeUndefined();
 });
+
+test('finds the turn of a message sent from here, which keeps its own time until a reload', () => {
+  const turns = new Map([[Date.parse(changes.message_timestamp), changes]]);
+  const sent: Message = {
+    role: 'user',
+    content: 'change it',
+    timestamp: '2025-12-31T23:59:59.400Z',
+    _savedAt: changes.message_timestamp,
+  };
+  expect(turnBefore(turns, [sent, { role: 'assistant', content: 'done' }], 2)).toBe(changes);
+});
