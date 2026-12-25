@@ -4,6 +4,7 @@ import dataclasses
 import importlib
 import logging
 import pkgutil
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -833,24 +834,32 @@ class ToolSettingError(UnknownToolError):
     """
 
 
+_PLAIN_TOOL_NAME = re.compile(r"[A-Za-z0-9_]+")
+
+
 def unavailable_tools(
     names: tuple[str, ...], *, include_mcp: bool = True
 ) -> dict[str, str]:
     """Map each name of a known tool that cannot run here to the reason.
 
-    Unknown names, file paths, presets and hint patterns are left out.
+    A plain name that no tool has any more (``todoread``, which 0.31 renamed to
+    ``todo``) is included too: it is as little use to the conversation as an
+    unavailable one. File paths, presets, hint patterns, globs and dotted MCP
+    names are left out, since they may match something that needs live discovery.
     """
     available = get_available_tools(include_mcp=include_mcp)
     by_name = {tool.name: tool for tool in available}
     matches: dict[str, list[ToolSpec]] = {}
+    unavailable: dict[str, str] = {}
     for name in names:
         if is_tool_file_path(name) or is_hint_pattern(name):
             continue
         matched = matching_allowlist_tools(name, available)
         if matched:
             matches[name] = matched
+        elif _PLAIN_TOOL_NAME.fullmatch(name):
+            unavailable[name] = f"Tool '{name}' does not exist any more."
 
-    unavailable: dict[str, str] = {}
     skipped: set[str] = set()
     for name, matched in matches.items():
         if not any(tool.is_available for tool in matched):

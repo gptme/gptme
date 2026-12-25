@@ -160,3 +160,52 @@ def test_tool_needing_a_skipped_companion_is_skipped_too(caplog):
     assert [t.name for t in tools] == ["works"]
     assert "Tool 'needs_offline' requires 'offline'" in caplog.text
     assert "Tool 'needs_that' requires 'needs_offline'" in caplog.text
+
+
+def _old_conversation(tmp_path: Path) -> ChatConfig:
+    """Saved by 0.30.0: ``todoread`` and ``todowrite`` became ``todo`` in 0.31."""
+    logdir = tmp_path / "old"
+    ChatConfig(
+        _logdir=logdir, workspace=tmp_path, tools=["works", "todoread", "todowrite"]
+    ).save()
+    return ChatConfig.load_or_create(logdir)
+
+
+def test_resume_skips_a_saved_tool_that_no_longer_exists(tmp_path, caplog):
+    chat_config = _old_conversation(tmp_path)
+
+    _, tools = prepare_execution_environment(
+        workspace=tmp_path, tools=chat_config.tools, chat_config=chat_config
+    )
+
+    assert [t.name for t in tools] == ["works"]
+    assert "Tool 'todoread' does not exist any more" in caplog.text
+    chat_config.save()
+    assert ChatConfig.from_logdir(tmp_path / "old").tools == [
+        "works",
+        "todoread",
+        "todowrite",
+    ]
+
+
+def test_the_server_step_check_accepts_a_saved_tool_that_no_longer_exists(tmp_path):
+    flask = pytest.importorskip("flask")
+    from gptme.server.api_v2_common import _load_step_config, _unknown_tool_error
+
+    _old_conversation(tmp_path)
+    with flask.Flask("test").app_context():
+        loaded = _load_step_config(tmp_path / "old")
+        assert isinstance(loaded, ChatConfig)
+        new = ChatConfig(workspace=tmp_path, tools=["works", "todoread"])
+        assert _unknown_tool_error(new) is not None
+
+
+def test_typed_tool_that_does_not_exist_still_errors(tmp_path):
+    _old_conversation(tmp_path)
+
+    with pytest.raises(ValueError, match="todoread"):
+        setup_config_from_cli(
+            workspace=tmp_path,
+            logdir=tmp_path / "old",
+            tool_allowlist="works,todoread",
+        )
