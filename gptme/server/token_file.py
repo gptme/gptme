@@ -39,7 +39,7 @@ def write_token_file(token: str) -> None:
 
 def read_token_file() -> str | None:
     try:
-        return get_token_file().read_text().strip() or None
+        return get_token_file().read_text(encoding="utf-8").strip() or None
     except OSError:
         return None
 

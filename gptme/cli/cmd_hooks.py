@@ -178,7 +178,7 @@ def install(workspace: Path, global_install: bool, force: bool) -> None:
     _upsert_hook_entry(hooks_cfg, _USERPROMPTSUBMIT, prompt_entry, force)
     _upsert_hook_entry(hooks_cfg, _PRETOOLUSE, pretooluse_entry, force)
 
-    settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+    settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 
     click.echo(f"✅ gptme lesson hooks installed into {settings_path}")
     click.echo()
@@ -236,7 +236,7 @@ def uninstall(workspace: Path, global_install: bool) -> None:
         click.echo(f"ℹ  No gptme hooks found in {settings_path}.")
         return
 
-    settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+    settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     click.echo(f"✅ gptme lesson hooks removed from {settings_path}")
 
 
@@ -653,7 +653,7 @@ def _session_state_file(session_id: str) -> Path:
 def _load_injected(session_id: str) -> set[str]:
     sf = _session_state_file(session_id)
     try:
-        return set(json.loads(sf.read_text()).get("injected", []))
+        return set(json.loads(sf.read_text(encoding="utf-8")).get("injected", []))
     except Exception:
         return set()
 
@@ -661,7 +661,7 @@ def _load_injected(session_id: str) -> set[str]:
 def _save_injected(session_id: str, injected: set[str]) -> None:
     sf = _session_state_file(session_id)
     try:
-        sf.write_text(json.dumps({"injected": sorted(injected)}))
+        sf.write_text(json.dumps({"injected": sorted(injected)}), encoding="utf-8")
     except Exception:
         pass
 
@@ -680,7 +680,7 @@ def _is_throttled(session_id: str) -> bool:
 
     tf = _throttle_file(session_id)
     try:
-        last = float(tf.read_text())
+        last = float(tf.read_text(encoding="utf-8"))
         return (time.time() - last) < _PRETOOLUSE_COOLDOWN
     except Exception:
         return False
@@ -691,7 +691,7 @@ def _update_throttle(session_id: str) -> None:
 
     tf = _throttle_file(session_id)
     try:
-        tf.write_text(str(time.time()))
+        tf.write_text(str(time.time()), encoding="utf-8")
     except Exception:
         pass
 

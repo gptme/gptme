@@ -2338,7 +2338,7 @@ class LogManager:
         if not trace_path.exists():
             return None
         try:
-            data = json.loads(trace_path.read_text())
+            data = json.loads(trace_path.read_text(encoding="utf-8"))
             return ModelSelectionTrace.from_dict(data)
         except (json.JSONDecodeError, ValueError):
             logger.warning(

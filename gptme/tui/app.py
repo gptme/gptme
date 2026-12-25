@@ -2750,7 +2750,7 @@ class WorkScreen(ModalScreen):
             return f"No log at {jsonl_path}"
         lines: list[str] = []
         try:
-            raw = jsonl_path.read_text(errors="replace")
+            raw = jsonl_path.read_text(errors="replace", encoding="utf-8")
             # JSONL records end at LF; Unicode separators inside strings are data.
             for line in raw.split("\n"):
                 line = line.strip()

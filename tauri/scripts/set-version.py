@@ -36,14 +36,14 @@ version_pattern = re.compile(
 )
 json_paths = [Path("tauri/src-tauri/tauri.conf.json"), Path("tauri/package.json")]
 for path in json_paths:
-    original = path.read_text()
+    original = path.read_text(encoding="utf-8")
     data = json.loads(original)
     if "version" not in data:
         raise RuntimeError(f"Missing version field in {path}")
     if not version_pattern.search(original):
         raise RuntimeError(f"Failed to locate version field in {path}")
     updated = version_pattern.sub(rf"\g<1>{semver_version}\2", original, count=1)
-    path.write_text(updated)
+    path.write_text(updated, encoding="utf-8")
 
 cargo = Path("tauri/src-tauri/Cargo.toml")
 cargo_text = cargo.read_text(encoding="utf-8")

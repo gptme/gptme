@@ -466,7 +466,7 @@ def _load_agent_memory(profile_name: str | None) -> tuple[str | None, Path | Non
 
     if memory_file.exists():
         try:
-            content = memory_file.read_text().strip()
+            content = memory_file.read_text(encoding="utf-8").strip()
             if content:
                 return content, memory_dir
         except Exception as e:

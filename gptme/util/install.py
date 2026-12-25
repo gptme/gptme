@@ -60,7 +60,9 @@ def _uvx_package(*extras: str) -> str:
 def _uv_tool_requirements() -> list[dict[str, Any]]:
     """What gptme was installed with, from the receipt that `uv tool` keeps."""
     try:
-        receipt = tomllib.loads((Path(sys.prefix) / "uv-receipt.toml").read_text())
+        receipt = tomllib.loads(
+            (Path(sys.prefix) / "uv-receipt.toml").read_text(encoding="utf-8")
+        )
         requirements = receipt["tool"]["requirements"]
         return [r for r in requirements if isinstance(r["name"], str)]
     except (OSError, ValueError, KeyError, TypeError):

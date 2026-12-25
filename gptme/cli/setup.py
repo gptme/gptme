@@ -158,7 +158,10 @@ def _install_click_completions(shell: str) -> None:
             console.print(f"[red]❌ Unsupported completion shell: {shell}[/red]")
             return
         destination = destination_for(name)
-        if not destination.exists() or destination.read_text() != script:
+        if (
+            not destination.exists()
+            or destination.read_text(encoding="utf-8") != script
+        ):
             updates[destination] = script
     # A script this installer generated earlier would keep completing a CLI
     # whose parser can no longer be loaded. The user may have edited it since,
@@ -167,7 +170,7 @@ def _install_click_completions(shell: str) -> None:
     stale = [
         path
         for path in map(destination_for, skipped)
-        if path.is_file() and ARGPARSE_MARKER in path.read_text()
+        if path.is_file() and ARGPARSE_MARKER in path.read_text(encoding="utf-8")
     ]
     if updates:
         if not Confirm.ask(
@@ -180,7 +183,7 @@ def _install_click_completions(shell: str) -> None:
             # through that link and overwrite the source (or another install).
             if destination.is_symlink():
                 destination.unlink()
-            destination.write_text(script)
+            destination.write_text(script, encoding="utf-8")
     console.print(
         f"[green]✅ {shell.capitalize()} completions up to date[/green] [dim]({escape(str(path_with_tilde(directory)))})[/dim]"
     )
@@ -350,7 +353,7 @@ files = ["README.md"]
 # enabled = true
 """
 
-        gptme_toml.write_text(config_content)
+        gptme_toml.write_text(config_content, encoding="utf-8")
         console.print(f"[green]✅ Created {gptme_toml}[/green]")
         console.print(
             "   [dim]Edit this file to customize your project's gptme configuration[/dim]"

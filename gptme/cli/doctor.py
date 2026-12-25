@@ -244,7 +244,7 @@ def _oauth_token_expiry(provider: str) -> tuple[float | None, bool]:
         if not path.exists():
             continue
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         entries = [data]
@@ -1543,7 +1543,7 @@ def _expected_playwright_browsers() -> list[str]:
     if not browsers_json.exists():
         return []
     try:
-        data = json.loads(browsers_json.read_text())
+        data = json.loads(browsers_json.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
 

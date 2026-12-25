@@ -469,7 +469,7 @@ def bench_isolation(preload: str) -> dict:
     for name in ("conv_a", "conv_b"):
         d = base / name
         d.mkdir()
-        (d / "marker.txt").write_text(name)
+        (d / "marker.txt").write_text(name, encoding="utf-8")
         dirs[name] = str(d)
     ws = {n: Worker(d, preload=preload) for n, d in dirs.items()}
     results = {n: w.turn(ISOLATION_CODE)["result"] for n, w in ws.items()}

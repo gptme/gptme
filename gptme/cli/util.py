@@ -1243,7 +1243,7 @@ def context_files(config: str | None):
             seen.add(resolved)
             rel = relative.as_posix() if relative is not None else str(fpath)
             print(f"## FILE: {rel}\n")
-            print(fpath.read_text())
+            print(fpath.read_text(encoding="utf-8"))
             print("---\n")
 
 

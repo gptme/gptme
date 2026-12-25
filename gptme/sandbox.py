@@ -691,7 +691,7 @@ def sandbox_exec_wasmtime(
         script_path = temp_path / "script.py"
         out_path = temp_path / "stdout"
         err_path = temp_path / "stderr"
-        script_path.write_text(code)
+        script_path.write_text(code, encoding="utf-8")
         out_path.touch()
         err_path.touch()
 
@@ -743,8 +743,8 @@ def sandbox_exec_wasmtime(
             finally:
                 timer.cancel()
 
-            stdout = out_path.read_text(errors="replace")
-            stderr = err_path.read_text(errors="replace")
+            stdout = out_path.read_text(errors="replace", encoding="utf-8")
+            stderr = err_path.read_text(errors="replace", encoding="utf-8")
             return stdout, stderr, returncode
 
         try:

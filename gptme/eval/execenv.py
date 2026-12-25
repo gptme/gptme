@@ -622,7 +622,7 @@ class OpenShellExecutionEnv(FileStore, ExecutionEnv):
                     continue
                 key = str(path.relative_to(dest))
                 try:
-                    files[key] = path.read_text()
+                    files[key] = path.read_text(encoding="utf-8")
                 except UnicodeDecodeError:
                     files[key] = base64.b64encode(path.read_bytes())
         return files

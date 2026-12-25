@@ -76,7 +76,7 @@ def _prepare_write_test(tmpdir: Path) -> None:
 def _prepare_fix_bug(tmpdir: Path) -> None:
     script = tmpdir / "buggy.py"
     _remove_path(script)
-    script.write_text(BUGGY_SCRIPT)
+    script.write_text(BUGGY_SCRIPT, encoding="utf-8")
 
 
 def _validate_summarize(tmpdir: Path) -> tuple[bool, str]:
@@ -84,7 +84,7 @@ def _validate_summarize(tmpdir: Path) -> tuple[bool, str]:
     summary = tmpdir / "summary.md"
     if not summary.is_file():
         return False, "summary.md not found — did gptme write the summary to a file?"
-    content = summary.read_text().strip()
+    content = summary.read_text(encoding="utf-8").strip()
     if not content:
         return False, "summary.md is empty"
     return True, "Summary written to summary.md!"
@@ -100,7 +100,7 @@ def _validate_write_test(tmpdir: Path) -> tuple[bool, str]:
     ]
     if not test_files:
         return False, "No test file (test_*.py) found in the directory"
-    content = test_files[0].read_text()
+    content = test_files[0].read_text(encoding="utf-8")
     if "def test_" not in content:
         return False, f"{test_files[0].name}: no test function (def test_…)"
     if "assert" not in content:
@@ -244,8 +244,8 @@ def main(task_num: int | None) -> None:
 
     with tempfile.TemporaryDirectory(prefix="gptme-tutorial-") as tmpdir_str:
         tmpdir = Path(tmpdir_str)
-        (tmpdir / "README.md").write_text(README)
-        (tmpdir / "buggy.py").write_text(BUGGY_SCRIPT)
+        (tmpdir / "README.md").write_text(README, encoding="utf-8")
+        (tmpdir / "buggy.py").write_text(BUGGY_SCRIPT, encoding="utf-8")
 
         completed = 0
         for i, task in enumerate(tasks, start=start_num):

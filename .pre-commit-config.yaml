@@ -55,6 +55,13 @@ repos:
     entry: 'ToolUse\("python"'
     language: pygrep
     types: [python]
+  - id: check-text-encoding
+    name: Reject read_text/write_text calls without an encoding
+    description: ruff PLW1514 only reports receivers it can infer to be a Path; this catches the rest by method name
+    entry: python3 scripts/check_text_encoding.py
+    language: system
+    types: [python]
+    exclude: (^|/)(tests/|test_[^/]*\.py$)
   - id: check-uv-lock-sync
     name: Check uv.lock is in sync
     description: Ensures uv.lock is in sync with pyproject.toml

@@ -131,7 +131,7 @@ def _load_grok_cli_tokens_with_key() -> tuple[str, SubscriptionAuth] | None:
         return None
 
     try:
-        data = json.loads(grok_path.read_text())
+        data = json.loads(grok_path.read_text(encoding="utf-8"))
 
         key = _find_grok_cli_key(data)
         entry = data.get(key) if key is not None else None
@@ -176,7 +176,7 @@ def _load_stored_tokens() -> SubscriptionAuth | None:
     """Load tokens stored by gptme (from a previous ``gptme auth grok-subscription``)."""
     try:
         token_path = _get_token_storage_path()
-        data = json.loads(token_path.read_text())
+        data = json.loads(token_path.read_text(encoding="utf-8"))
         return SubscriptionAuth(
             access_token=data["access_token"],
             refresh_token=data.get("refresh_token"),
@@ -233,7 +233,7 @@ def _update_grok_cli_tokens(
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             if not grok_path.exists():
                 return
-            data = json.loads(grok_path.read_text())
+            data = json.loads(grok_path.read_text(encoding="utf-8"))
             key = source_key if source_key is not None else _find_grok_cli_key(data)
             if key is None or key not in data:
                 return
