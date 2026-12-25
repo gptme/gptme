@@ -840,7 +840,7 @@ def main() -> int:
         args.output.write_text(text + "\n", encoding="utf-8")
     md = markdown(report)
     if args.markdown:
-        with args.markdown.open("a") as f:
+        with args.markdown.open("a", encoding="utf-8") as f:
             f.write(md)
     print(md)
     if failures:

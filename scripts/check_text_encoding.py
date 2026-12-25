@@ -1,20 +1,38 @@
 #!/usr/bin/env python3
-"""Reject ``.read_text()`` and ``.write_text(x)`` calls without ``encoding=``.
+"""Reject ``.read_text()``, ``.write_text(x)`` and text-mode ``.open("w")`` calls
+without ``encoding=``.
 
 Without it Python uses the machine's locale, so a file written on one machine
 can fail to load on another. Ruff's PLW1514 has the same aim, but it only
 reports receivers it can infer to be a ``Path`` and misses ``self.path``,
-``tmp`` and most function results. These two method names need no inference.
+``tmp`` and most function results. These method names need no inference.
+``.open()`` is only checked when its mode is a text-mode string literal
+(``.open("a")``), since ``zipfile.open(name)`` and friends share the name.
 
 Tests are not checked: their fixtures are written and read on one machine.
 """
 
 import ast
+import re
 import sys
 from pathlib import Path
 
 # Positional arguments that come before ``encoding`` in each signature.
-ARGS_BEFORE_ENCODING = {"read_text": 0, "write_text": 1}
+ARGS_BEFORE_ENCODING = {"read_text": 0, "write_text": 1, "open": 2}
+_TEXT_MODE = re.compile(r"[rwaxt+]{1,3}")
+
+
+def _opens_text_mode(node: ast.Call) -> bool:
+    """True for ``.open("w")`` / ``.open(mode="a")``, not for ``.open(name)``."""
+    mode = node.args[0] if node.args else None
+    for kw in node.keywords:
+        if kw.arg == "mode":
+            mode = kw.value
+    return (
+        isinstance(mode, ast.Constant)
+        and isinstance(mode.value, str)
+        and _TEXT_MODE.fullmatch(mode.value) is not None
+    )
 
 
 def missing_encoding(source: str) -> list[tuple[int, str]]:
@@ -24,6 +42,8 @@ def missing_encoding(source: str) -> list[tuple[int, str]]:
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
             continue
         name = node.func.attr
+        if name == "open" and not _opens_text_mode(node):
+            continue
         # More positional arguments than that means ``encoding`` was passed
         # positionally; fewer (``write_text(data=s)``) leaves it missing.
         if (

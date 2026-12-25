@@ -22,6 +22,8 @@ missing_encoding = _MOD.missing_encoding
         "p.write_text(s)",
         "p.write_text(data=s)",
         "p.write_text(data=s, errors='replace')",
+        "self.p.open('a')",
+        "p.open(mode='w+')",
     ],
 )
 def test_flags_calls_without_encoding(call: str):
@@ -37,6 +39,12 @@ def test_flags_calls_without_encoding(call: str):
         "p.write_text(s, 'utf-8')",
         "p.write_text(data=s, encoding='utf-8')",
         "p.read_text(**kw)",
+        "p.open('a', encoding='utf-8')",
+        "p.open('r', -1, 'utf-8')",
+        "p.open('rb')",
+        "zf.open(name)",
+        "webbrowser.open(url)",
+        "p.open(mode)",
     ],
 )
 def test_accepts_calls_with_encoding(call: str):

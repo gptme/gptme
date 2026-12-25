@@ -546,8 +546,10 @@ class TestCompleteHookVerification:
         assert run.call_args.args[0] == str(script)
         assert run.call_args.kwargs["script_content"] == "#!/bin/sh\nexit 0\n"
 
-    def test_non_utf8_workspace_script_skips_instead_of_raising(self, tmp_path):
-        """A verifier saved in an ANSI codepage degrades to the 'could not be read' path."""
+    def test_non_utf8_workspace_script_is_still_verified(self, monkeypatch, tmp_path):
+        """A verifier saved in an ANSI codepage is decoded by fallback and still runs."""
+        monkeypatch.delenv("GPTME_VERIFY_COMPLETION", raising=False)
+        monkeypatch.setenv("GPTME_VERIFY_COMPLETION_AUTO", "1")
         script = tmp_path / ".gptme" / "verify-completion.sh"
         script.parent.mkdir(parents=True)
         script.write_bytes("#!/bin/sh\n# caf\xe9\nexit 0\n".encode("cp1252"))
@@ -567,11 +569,15 @@ class TestCompleteHookVerification:
                 return_value=ConfirmationResult.confirm(),
             ),
             patch("gptme.tools.complete._run_verify_cmd") as run,
-            pytest.raises(SessionCompleteException),
         ):
-            list(complete_hook(messages, workspace=tmp_path))
+            run.return_value = subprocess.CompletedProcess(
+                str(script), 0, stdout="", stderr=""
+            )
+            with pytest.raises(SessionCompleteException):
+                list(complete_hook(messages, workspace=tmp_path))
 
-        run.assert_not_called()
+        run.assert_called_once()
+        assert run.call_args.kwargs["script_content"].startswith("#!/bin/sh\n# caf")
 
     def test_discovered_command_uses_shell_sandbox_policy(self, monkeypatch, tmp_path):
         """Inferred argv is wrapped by the same sandbox policy as shell."""
