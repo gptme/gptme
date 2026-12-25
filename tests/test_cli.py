@@ -1825,6 +1825,34 @@ def test_other_arguments_are_not_quoted(tmp_path, monkeypatch, arg) -> None:
     assert cli._group_prompt_args((arg,)) == [arg]
 
 
+def test_attached_name_with_spaces_is_looked_up_in_the_workspace(
+    tmp_path, monkeypatch, runner: CliRunner
+) -> None:
+    """With -w, the name is relative to the workspace, not to where gptme started."""
+    workspace, elsewhere = tmp_path / "proj", tmp_path / "home"
+    workspace.mkdir()
+    elsewhere.mkdir()
+    (workspace / "my notes.txt").write_text("x")
+    (elsewhere / "only here.txt").write_text("x")
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    prompts: list[str] = []
+
+    def fake_chat(prompt_msgs, *args, **kwargs):
+        prompts.extend(msg.content for msg in prompt_msgs)
+
+    monkeypatch.setattr("gptme.prompts.get_prompt", lambda **kwargs: [])
+    monkeypatch.setattr(importlib.import_module("gptme.chat"), "chat", fake_chat)
+    monkeypatch.setattr("gptme.telemetry.init_telemetry", lambda **kwargs: None)
+    args = ["--non-interactive", "-w", str(workspace), "hi"]
+    result = runner.invoke(cli.main, [*args, "@my notes.txt", "@only here.txt"])
+
+    assert result.exit_code == 0, result.output
+    assert prompts == ["hi\n\n`@my notes.txt`\n\n@only here.txt"]
+
+
 def test_group_prompt_args_joins_non_separator_arguments() -> None:
     assert cli._group_prompt_args(("first", "second")) == ["first\n\nsecond"]
 
