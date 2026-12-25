@@ -645,3 +645,53 @@ class TestAttachmentResourceEndpoint:
             cookie = client.get(url)
             assert cookie.status_code == 200
             assert cookie.data == b"mesh"
+
+
+class TestServeConversationFileLogdirScope:
+    """Only attachments/workspace/files are served from the logdir."""
+
+    URL = "/api/v2/conversations/conv-id/files/"
+
+    def _ws(self, mock_logmanager, tmp_path: Path) -> Path:
+        manager, _ = mock_logmanager
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        manager.workspace = ws
+        return ws
+
+    def test_logdir_config_toml_is_not_served(
+        self, app, mock_logmanager, mock_auth, tmp_path
+    ) -> None:
+        _, logdir = mock_logmanager
+        self._ws(mock_logmanager, tmp_path)
+        (logdir / "config.toml").write_text("SEARCH_API_KEY = 'sk-real-secret'\n")
+        (logdir / "conversation.jsonl").write_text("{}\n")
+        with app.test_client() as client:
+            for name in ("config.toml", "conversation.jsonl"):
+                resp = client.get(self.URL + name)
+                assert resp.status_code == 404
+                assert b"sk-real-secret" not in resp.data
+
+    def test_workspace_file_with_the_same_name_is_still_served(
+        self, app, mock_logmanager, mock_auth, tmp_path
+    ) -> None:
+        _, logdir = mock_logmanager
+        ws = self._ws(mock_logmanager, tmp_path)
+        (logdir / "config.toml").write_text("secret = 'x'\n")
+        (ws / "config.toml").write_text("name = 'project'\n")
+        with app.test_client() as client:
+            resp = client.get(self.URL + "config.toml")
+        assert resp.status_code == 200
+        assert resp.data == b"name = 'project'\n"
+
+    def test_attachment_is_still_served(
+        self, app, mock_logmanager, mock_auth, tmp_path
+    ) -> None:
+        _, logdir = mock_logmanager
+        self._ws(mock_logmanager, tmp_path)
+        (logdir / "attachments").mkdir()
+        (logdir / "attachments" / "a.txt").write_text("hello")
+        with app.test_client() as client:
+            resp = client.get(self.URL + "attachments/a.txt")
+        assert resp.status_code == 200
+        assert resp.data == b"hello"
