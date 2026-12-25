@@ -104,6 +104,17 @@ def test_resume_without_the_flag_keeps_subagent_unrestricted(tmp_path, monkeypat
     assert "subagent" in {t.name for t in init_tools(resumed.chat.tools)}
 
 
+def test_resume_with_the_flag_does_not_add_subagent(tmp_path, monkeypatch):
+    """A one-off ``--delegate`` on a resume only caps; it must not persist the tool."""
+    logdir = tmp_path / "logs" / "conv"
+    _setup(tmp_path, logdir, None)
+    monkeypatch.setenv(d.DELEGATE_ENV, "3")
+    resumed = _setup(tmp_path, logdir, None)
+    assert resumed.chat is not None and resumed.chat.delegate is False
+    clear_tools()
+    assert "subagent" not in {t.name for t in init_tools(resumed.chat.tools)}
+
+
 def _run_cli(*args, **env):
     """Run the real CLI offline; return its output with line wraps undone."""
     out = subprocess.run(
@@ -124,9 +135,9 @@ def test_resume_says_the_prompt_is_not_added(tmp_path, monkeypatch):
     monkeypatch.setenv("GPTME_LOGS_HOME", str(tmp_path / "logs"))
     _run_cli("--name", "plain", "hello")
     out = _run_cli("--name", "plain", "--delegate", "3", "again")
-    assert "only caps concurrency on an existing conversation" in out
+    assert "only caps subagent concurrency on an existing conversation" in out
     out = _run_cli("--name", "fresh", "--delegate", "3", "hello")
-    assert "only caps concurrency" not in out
+    assert "only caps subagent concurrency" not in out
 
 
 def test_delegated_functions_exist_in_ipython(tmp_path, monkeypatch):

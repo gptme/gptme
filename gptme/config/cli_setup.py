@@ -378,11 +378,14 @@ def setup_config_from_cli(
         # the saved config object.
         resolved_tool_allowlist = list(saved_tools)
     else:
-        # Nothing chose the tools, so delegation may add the subagent tool.
+        # Nothing chose the tools, so delegation may add the subagent tool. Only a
+        # new conversation takes it from the flag; a resumed one keeps its own.
         from ..util.delegate import delegation_active
 
-        delegate = delegation_active() or bool(
-            existing_chat_config and existing_chat_config.delegate
+        delegate = (
+            delegation_active()
+            if existing_chat_config is None
+            else existing_chat_config.delegate
         )
 
     # A preset is "selected" if the allowlist is a literal preset name.

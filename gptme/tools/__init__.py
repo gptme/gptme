@@ -694,8 +694,13 @@ def init_tools(
             # Added to the defaults, not listed: an allowlist would restrict.
             # In front: ipython's init() exposes only the functions of tools
             # loaded before it.
+            # Not strict: nobody listed it, so a narrow TOOL_MODULES must not
+            # fail startup (``check_delegation`` warns).
             selected_tools[:0] = get_toolchain(
-                ["subagent"], include_mcp=include_mcp, warn_skipped_mcp=False
+                ["subagent"],
+                strict=False,
+                include_mcp=include_mcp,
+                warn_skipped_mcp=False,
             )
         if default_completion:
             # The lookup above already reported skipped MCP tools. Repeating the
