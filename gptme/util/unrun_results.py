@@ -172,16 +172,55 @@ def _is_copy(result: str, messages: Sequence[Message]) -> bool:
         if not m.pinned and _TOOL_OUTPUT.match(m.content.lstrip()):
             recent.append(m)
     for m in recent:
-        m_lines = [_squeeze(line) for line in m.content.split("\n") if line.strip()]
+        rows = [
+            (_squeeze(line), depth)
+            for line, (depth, _, _) in zip(
+                m.content.split("\n"), _line_fence_states(m.content), strict=True
+            )
+            if line.strip()
+        ]
+        m_lines = [line for line, _ in rows]
         # prepare_messages merges consecutive results into one message: compare
-        # the copy with each result in it, not only the first.
-        starts = [i for i, line in enumerate(m_lines) if _TOOL_OUTPUT.match(line)]
+        # the copy with each result in it, not only the first. The same words
+        # inside an output block are output, not the next result.
+        starts = [
+            i
+            for i, (line, depth) in enumerate(rows)
+            if depth == 0 and _TOOL_OUTPUT.match(line)
+        ]
         for begin, end in zip(starts, [*starts[1:], len(m_lines)]):
             if header and m_lines[begin] != header:
                 continue
             it = iter(m_lines[begin + 1 : end])
             if all(line in it for line in squeezed):
                 return True
+    return False
+
+
+def _writes_checkpoint(messages: Sequence[Message]) -> bool:
+    """Whether the reply is a compaction checkpoint, which restates old results."""
+    asked = next((m for m in reversed(messages) if m.role == "user"), None)
+    return asked is not None and "compaction_checkpoint_view" in (asked.metadata or {})
+
+
+def awaits_correction(messages: Sequence[Message]) -> bool:
+    """Whether a correction follows the latest reply.
+
+    Matches the text: a prepared view merges system messages and drops their
+    metadata. Inside a code block it is something a tool printed.
+    """
+    for msg in reversed(messages):
+        if msg.role == "assistant":
+            return False
+        lines = msg.content.split("\n")
+        states = _line_fence_states(msg.content)
+        if any(
+            line.startswith(CORRECTION_PREFIX)
+            and depth == 0
+            and (row == 0 or not lines[row - 1].strip())
+            for row, (line, (depth, _, _)) in enumerate(zip(lines, states, strict=True))
+        ):
+            return True
     return False
 
 
@@ -194,6 +233,8 @@ def invented_result_start(
     quoted log may well contain gptme's words. So is a faithful copy of a result
     in ``messages``, which some models put at the start of each reply.
     """
+    if _writes_checkpoint(messages):
+        return None
     after_call = _result_after_call(text, tool_format)
     matches = list(_FRAMING.finditer(text))
     states = _line_fence_states(text) if matches else []
@@ -230,7 +271,9 @@ def _cut_at(text: str, start: int) -> str:
     return f"{kept}\n\n{REMOVED_MARKER}" if kept else REMOVED_MARKER
 
 
-def cut_while_streaming(output: str, tool_format: str | None = None) -> str | None:
+def cut_while_streaming(
+    output: str, messages: Sequence[Message] = (), tool_format: str | None = None
+) -> str | None:
     """The cut for a partial reply that goes on after a tool call, or None.
 
     Checked once per fence line. Without a call before it, the text may be a copy
@@ -239,7 +282,7 @@ def cut_while_streaming(output: str, tool_format: str | None = None) -> str | No
     if not output.endswith("\n"):
         return None
     line = output[output.rfind("\n", 0, -1) + 1 :]
-    if not line.startswith("```"):
+    if not line.startswith("```") or _writes_checkpoint(messages):
         return None
     start = _result_after_call(output, tool_format)
     return None if start is None else _cut_at(output, start)
@@ -329,14 +372,14 @@ def _ran_command(result: str) -> str | None:
 
 def _called_command(history: Sequence[Message], result: Message) -> str:
     """The code of the calls in the reply that ``result`` answers."""
-    from ..tools.base import ToolUse
+    from .turn_state import tool_uses
 
     at = next(i for i, m in enumerate(history) if m is result)
     for msg in reversed(history[:at]):
         if msg.role == "assistant":
             return "\n".join(
                 str(c.content or "") + str((c.kwargs or {}).get("command", ""))
-                for c in ToolUse.iter_from_content(msg.content)
+                for c in tool_uses(msg)
             )
     return ""
 
@@ -451,8 +494,8 @@ def correction_after_step(
     """
     from ..config import get_config
     from ..context.compress import remove_reasoning
-    from ..tools.base import ToolUse
     from .master_context import is_tool_result_message
+    from .turn_state import tool_uses
 
     reply_at = next(
         (
@@ -503,7 +546,7 @@ def correction_after_step(
     # A compaction checkpoint repeats earlier results; it answers nobody.
     if "compaction_checkpoint_view" in (messages[turn_at].metadata or {}):
         return None
-    calls = list(ToolUse.iter_from_content(reply.content))
+    calls = tool_uses(reply)
     # Claims are judged on the final answer, not beside calls still to run.
     if any(c.tool != "complete" for c in calls if c.is_runnable or c.call_id):
         return None
@@ -535,7 +578,7 @@ def correction_after_step(
             str(c.content or "") + str(c.args or "") + str(c.kwargs or "")
             for m in history
             if m.role == "assistant"
-            for c in ToolUse.iter_from_content(m.content)
+            for c in tool_uses(m)
         ]
     )
     paths = [m.group("path") for m in _claims(_FILE_WRITTEN, answer)]

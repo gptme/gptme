@@ -1,7 +1,6 @@
 """Complete tool - signals that the autonomous session is finished."""
 
 import contextlib
-import itertools
 import json
 import logging
 import os
@@ -599,19 +598,10 @@ def _complete_hook(
             owner = _owning_manager(messages, kwargs.get("manager"))
             history = _history_messages(messages, owner)
             # The answer with this call is being corrected: one more step
-            # (gptme.util.unrun_results). Match the text: a prepared view
-            # merges system messages and drops their metadata.
-            from ..util.unrun_results import CORRECTION_PREFIX
+            # (gptme.util.unrun_results).
+            from ..util.unrun_results import awaits_correction
 
-            after_reply = itertools.takewhile(
-                lambda m: m.role != "assistant", reversed(history)
-            )
-            # At the start of a paragraph: a tool may print the same words.
-            if any(
-                part.startswith(CORRECTION_PREFIX)
-                for m in after_reply
-                for part in m.content.split("\n\n")
-            ):
+            if awaits_correction(history):
                 return
             episode = current_episode(history)
             from ..util.persist import (

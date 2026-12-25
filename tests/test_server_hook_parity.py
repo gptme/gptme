@@ -499,3 +499,31 @@ def test_queued_step_post_precedes_dispatch(
         ) == 1
     else:
         assert events == ["post", "queued hook output", "checkpoint request"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "corrected"),
+    [
+        ("All tests pass.", False),
+        ('@complete(call_1): {"result": "All tests pass."}', True),
+    ],
+)
+def test_a_wake_up_does_not_reopen_a_finished_answer(
+    conversation, monkeypatch, answer, corrected
+):
+    """Only a reply with tool calls is checked at the start of the next step."""
+    _, _, manager = conversation
+    # As a server step writes it; the process default may be another format.
+    manager.append(Message("assistant", answer, metadata={"tool_format": "tool"}))
+    manager.append(Message("system", "A background job finished."))
+    manager.write()
+    sent: list[Message] = []
+
+    def complete(messages, *a, **kw):
+        sent.extend(messages)
+        return "Noted.", None
+
+    monkeypatch.setattr("gptme.server.session_step._chat_complete", complete)
+    run_step(conversation)
+    assert sent
+    assert any("gptme check: " in m.content for m in sent) is corrected

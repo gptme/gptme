@@ -49,6 +49,7 @@ from ..tools.base import toolcall_re, unanswered_call_ids
 from ..util.context_measurement import anchor_context_usage, input_log_digest
 from ..util.cost_tracker import CostTracker, session_id_for_logdir
 from ..util.reduce import ContextLimitError
+from ..util.turn_state import has_pending_tooluse
 from ..util.unrun_results import (
     correction_after_step,
     cut_invented_result,
@@ -2228,7 +2229,10 @@ def step(
     # This ensures hook messages are included in the LLM input
     # The previous reply of this turn may need correcting before the next one.
     # Appended before STEP_PRE, so `complete` sees it and lets the turn go on.
-    if correction := correction_after_step(manager.log.messages, workspace):
+    # Only after tools: a wake-up must not reopen an answer that ended its turn.
+    if has_pending_tooluse(manager.log) and (
+        correction := correction_after_step(manager.log.messages, workspace)
+    ):
         _append_and_notify(manager, session, correction)
         manager.write()
 
@@ -2510,7 +2514,7 @@ def step(
                     # The model may start writing a tool result itself: stop
                     # there (gptme/gptme#6520).
                     if token == "\n" and (
-                        cut := cut_while_streaming(output, tool_format)
+                        cut := cut_while_streaming(output, generation_msgs, tool_format)
                     ):
                         output, invented = cut, True
                         tooluses = list(

@@ -1124,8 +1124,13 @@ def _reply_stream(
                     rprint(f"{prompt_assistant(agent_name)}: \n", end="")
 
             # The model may start writing a tool result itself: stop before the
-            # line that opens it is shown or emitted (gptme/gptme#6520).
-            if char == "\n" and (cut := cut_while_streaming(output + char)) is not None:
+            # fence that opens it is shown or emitted (gptme/gptme#6520). A
+            # header line above it is out by then; holding every line back until
+            # the next one would delay all streaming.
+            if (
+                char == "\n"
+                and (cut := cut_while_streaming(output + char, messages)) is not None
+            ):
                 output, invented = cut, True
                 normal_display_buffer.clear()
                 line_buffer.clear()
