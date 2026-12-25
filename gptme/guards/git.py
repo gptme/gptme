@@ -959,6 +959,27 @@ def detect(
     return None
 
 
+def _init_targets(args: list[str], targets: list[Path]) -> list[Path]:
+    """Directories that ``git init`` creates a fresh repository in."""
+    _l, positionals, _s = _split_args(
+        args,
+        "b",
+        (
+            "--template",
+            "--separate-git-dir",
+            "--object-format",
+            "--ref-format",
+            "--initial-branch",
+            "--shared",
+        ),
+    )
+    if positionals:
+        dests = [_resolve(positionals[0], t) for t in targets]
+    else:
+        dests = list(targets)
+    return [d for d in dests if d != UNKNOWN_DIR and not (d / ".git").exists()]
+
+
 def broad_staging_exempt(
     command: str,
     cwd: Path,
@@ -989,7 +1010,27 @@ def broad_staging_exempt(
         calls=calls,
     ):
         return False
-    staged = [targets for words, targets in calls if matches(shlex.join(words))]
-    return len(staged) >= count and all(
-        targets and all(allows_broad_staging(t) for t in targets) for targets in staged
-    )
+    inited: set[Path] = set()
+    cloned = False
+    matched_count = 0
+    for words, targets in calls:
+        sub = words[1] if len(words) > 1 else None
+        if sub == "init":
+            inited.update(_init_targets(words[2:], targets))
+            continue
+        if sub == "clone":
+            cloned = True
+            continue
+        if not matches(shlex.join(words)):
+            continue
+        matched_count += 1
+        if not targets:
+            return False
+        for target in targets:
+            if any(target == p or p in target.parents for p in inited):
+                continue
+            if cloned and not target.exists():
+                return False
+            if not allows_broad_staging(target):
+                return False
+    return matched_count >= count

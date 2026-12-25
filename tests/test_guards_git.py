@@ -1287,6 +1287,39 @@ def test_first_add_in_the_command_that_creates_the_repo(tmp_path, isolated_git_c
 @pytest.mark.parametrize(
     "command",
     [
+        "mkdir sub && cd sub && git init && git add . && git commit -m x",
+        "cd existing_dir && git init && git add -A",
+        "git init sub && cd sub && git add .",
+    ],
+)
+def test_nested_git_init_inside_committed_repo_is_exempt(
+    tmp_path, isolated_git_config, command
+):
+    parent = _repo(tmp_path / "parent")
+    (parent / "existing_dir").mkdir()
+    assert check(command, cwd=parent).action == "allow"
+
+
+def test_reinit_existing_committed_repo_is_not_exempt(tmp_path, isolated_git_config):
+    repo = _repo(tmp_path / "repo")
+    assert check("git init && git add .", cwd=repo).action == "deny"
+
+
+def test_nested_git_clone_inside_exempt_parent_is_not_exempt(
+    tmp_path, isolated_git_config
+):
+    parent = _repo(tmp_path / "parent", commit=False)
+    assert (
+        check(
+            "git clone https://example.com/r.git sub && cd sub && git add .", cwd=parent
+        ).action
+        == "deny"
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "cd {closed} && git add -A",
         "git add -A; cd {closed} && git add -A",
         "cd {closed}; git commit -am x",
