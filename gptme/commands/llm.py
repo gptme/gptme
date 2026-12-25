@@ -273,8 +273,9 @@ def cmd_tools(ctx: CommandContext):
         # full generation so the provider sees one authoritative tool set.
         tool_format = get_tool_format()
         chat_config = ChatConfig.from_logdir(ctx.manager.logdir)
-        # Keep saved tools that cannot run here, so they return where they can.
-        kept = unavailable_tools(chat_config._saved_tools)
+        # Keep saved tools that cannot run here, so they return where they can;
+        # a tool that no longer exists never will, so it is dropped.
+        kept = unavailable_tools(chat_config._saved_tools, include_gone=False)
         chat_config.tools = list(dict.fromkeys([t.name for t in get_tools()] + [*kept]))
         chat_config.save()
         model = get_default_model()

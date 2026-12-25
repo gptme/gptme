@@ -209,3 +209,12 @@ def test_typed_tool_that_does_not_exist_still_errors(tmp_path):
             logdir=tmp_path / "old",
             tool_allowlist="works,todoread",
         )
+
+
+def test_tools_load_keeps_the_unavailable_but_drops_the_vanished(tmp_path):
+    """`/tools load` rewrites the list: `offline` may return, `todoread` never."""
+    from gptme.tools import unavailable_tools
+
+    saved = ("works", "offline", "todoread", "server.tool", "dis*")
+    assert set(unavailable_tools(saved)) == {"offline", "todoread"}
+    assert set(unavailable_tools(saved, include_gone=False)) == {"offline"}
