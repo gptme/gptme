@@ -75,7 +75,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
@@ -93,12 +93,20 @@ from ..sandbox import (
 )
 from ..util import get_installed_programs
 from ..util.ask_execute import execute_with_confirmation
+from ..util.bash_cmd import bash_cmd
 from ..util.context import md_codeblock
 from ..util.context_savings import record_context_savings
 from ..util.output_storage import save_large_output
 from ..util.redact import redact_secret_values_from_output
 from ..util.terminal import collapse_progress, strip_csi_sequences
 from ..util.tokens import get_tokenizer, len_tokens
+from ..util.win_pipe import (
+    kill_process_tree,
+    pipe_bytes_available,
+    process_tree_kwargs,
+    set_nonblocking,
+    track_process_tree,
+)
 from ..util.workspace import (
     _promoted_next_cwd as _promoted_next_cwd,
 )
@@ -628,6 +636,7 @@ class ShellSession:
     _state_path: str | None  # cwd + exported-env snapshot, restored on restart
     _restart_notice: str | None  # pending note for the model about a restart
     _restarting: bool
+    _starting: bool
     _closed: bool
     _active_output: tuple[list[str], list[str]] | None
     # Every command's (stdout, stderr) chunk lists for the ``run()`` in flight,
@@ -645,6 +654,9 @@ class ShellSession:
         self._memory_limit = _get_memory_limit()
         self._restart_notice = None
         self._restarting = False
+        self._starting = False
+        # Set when a replacement shell could not be started during a call.
+        self._restart_failed = False
         self._closed = False
         self._prior_jobs: dict[int, int] = {}
         self._prior_pgids: set[int] = set()
@@ -663,7 +675,20 @@ class ShellSession:
         # server-session flag and ``os.chdir`` the whole process.
         self._skip_os_chdir = get_workspace_cwd() is not None
         self._state_path = self._create_state_file()
-        self._init()
+        try:
+            self._init()
+        except BaseException:
+            if hasattr(self, "process"):
+                self.close()
+            elif self._state_path:
+                # Setup failed before a process existed (bash missing, sandbox
+                # unavailable): close() would not run, so drop the snapshot.
+                for path in (self._state_path, self._state_path + ".tmp"):
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+            raise
 
         # close on exit
         atexit.register(self.close)
@@ -705,9 +730,9 @@ class ShellSession:
 
     def _init(self):
         # Choose shell and process group settings based on platform
-        if _is_windows:
-            shell_cmd = ["bash"]  # Expect MSYS2/Git Bash on Windows
-            popen_kwargs: dict = {}  # No start_new_session on Windows
+        if _is_windows:  # pragma: no cover - Windows only
+            shell_cmd = [bash_cmd()]  # Git Bash or MSYS2, not the WSL launcher
+            popen_kwargs: dict = process_tree_kwargs()  # No start_new_session
         else:
             shell_cmd = ["bash"]
             popen_kwargs = {
@@ -738,6 +763,8 @@ class ShellSession:
                 env=sandbox_env,  # None → inherit; dict → sanitized env
                 **popen_kwargs,
             )
+            if _is_windows:  # pragma: no cover - Windows only
+                track_process_tree(self.process)
             self._draining_pipes = False
         _record_shell_pgid(self.process.pid)
         # The running command shares the shell's process group. On low memory
@@ -762,22 +789,27 @@ class ShellSession:
         self.delimiter = "END_OF_COMMAND_OUTPUT"
         self.start_marker = "START_OF_COMMAND_OUTPUT"
 
-        # After a restart, restore cwd and exported variables from the snapshot
-        # taken after the last command the previous shell completed. Must run
-        # first: the setup command below rewrites the snapshot with the new state.
-        if self._restarting and self._has_state_snapshot():
-            assert self._state_path is not None
-            self._run(
-                f"source {shlex.quote(self._state_path)} >/dev/null 2>&1 || true",
-                output=False,
-            )
+        # A shell that dies here cannot be fixed by restarting it.
+        self._starting = True
+        try:
+            # After a restart, restore cwd and exported variables from the snapshot
+            # taken after the last command the previous shell completed. Must run
+            # first: the setup command below rewrites the snapshot with the new state.
+            if self._restarting and self._has_state_snapshot():
+                assert self._state_path is not None
+                self._run(
+                    f"source {shlex.quote(self._state_path)} >/dev/null 2>&1 || true",
+                    output=False,
+                )
 
-        # suppress pagers, prevent editors from opening, unbuffer Python output
-        self._run(
-            "export PAGER= GH_PAGER= GIT_PAGER=cat"
-            " EDITOR=true GIT_EDITOR=true VISUAL=true"
-            " PYTHONUNBUFFERED=1"
-        )
+            # suppress pagers, prevent editors from opening, unbuffer Python output
+            self._run(
+                "export PAGER= GH_PAGER= GIT_PAGER=cat"
+                " EDITOR=true GIT_EDITOR=true VISUAL=true"
+                " PYTHONUNBUFFERED=1"
+            )
+        finally:
+            self._starting = False
 
     @staticmethod
     def _create_state_file() -> str | None:
@@ -875,6 +907,11 @@ class ShellSession:
         """
         if getattr(self, "_closed", False):
             return
+        if getattr(self, "_starting", False):
+            raise RuntimeError(
+                f"bash exited while starting ({_describe_exit_status(status)})"
+                f" and cannot run commands: {self.process.args!r}"
+            )
         logger.warning(
             "Warning: shell process died (%s, %s), restarting",
             _describe_exit_status(status),
@@ -980,7 +1017,8 @@ class ShellSession:
         )
         res_code: int | None = None
         res_stdout, res_stderr = "", ""
-        for cmd in commands:
+        self._restart_failed = False
+        for i, cmd in enumerate(commands):
             res_cur = self._run(
                 cmd,
                 output=output,
@@ -996,6 +1034,11 @@ class ShellSession:
                 # (-124) now keeps bash alive (or restores from the snapshot
                 # on the stuck-bash fallback), so do not wipe a verified cwd.
                 self._invalidate_cwd()
+            if self._restart_failed and not self._closed and i + 1 < len(commands):
+                # Running on would raise, and lose the output collected so far.
+                # A closed session still raises: that is a cancellation.
+                res_stderr += "\n[gptme] The remaining commands were not run.\n"
+                res_code = res_code or -1
             if res_code != 0:
                 break
         # Trim presentation-only blank lines after concatenation: each command's
@@ -1344,11 +1387,13 @@ class ShellSession:
 
         # Issue #408: Drain any leftover stderr from previous commands BEFORE sending new command
         # This ensures we don't mix stderr from previous commands with the current one
-        if _is_windows:
+        if _is_windows:  # pragma: no cover - Windows only
             # Windows: use non-blocking read to drain stderr
+            nonblocking = set_nonblocking(self.stderr_fd)
             try:
-                os.set_blocking(self.stderr_fd, False)
                 while True:
+                    if not nonblocking and pipe_bytes_available(self.stderr_fd) == 0:
+                        break  # nothing ready: a read would block
                     try:
                         pre_drain_data = os.read(self.stderr_fd, 2**16).decode(
                             "utf-8", errors="replace"
@@ -1361,7 +1406,8 @@ class ShellSession:
                             )
                     except BlockingIOError:
                         break
-                os.set_blocking(self.stderr_fd, True)
+                if nonblocking:
+                    os.set_blocking(self.stderr_fd, True)
             except OSError:
                 pass
         else:
@@ -1407,6 +1453,11 @@ class ShellSession:
             restore_trap = (
                 'eval "${__gptme_old_debug:-trap - DEBUG}"; unset __gptme_old_debug; '
             )
+        # Git Bash's own form (/c/Users/me) is not a path Python can open.
+        # Cygwin's bash has no ``pwd -W``, but it has cygpath.
+        pwd = "pwd -P"
+        if _is_windows:  # pragma: no cover - Windows only
+            pwd = "{ pwd -W || cygpath -am . || pwd -P; } 2>/dev/null"
         full_command += snapshot_trap
         # Tracing the user turned on (`set -x`, `set -v`) is paused while the
         # wrapper itself runs. Otherwise bash echoes the wrapper, completion
@@ -1422,7 +1473,7 @@ class ShellSession:
             "2>/dev/null; "
             f"{restore_trap}"
             f"{snapshot}"
-            "__gptme_pwd=$(pwd -P | od -An -v -tx1 | "
+            f"__gptme_pwd=$({pwd} | od -An -v -tx1 | "
             "tr -d ' \n'); __gptme_pwd=${__gptme_pwd%0a}; printf "
             f'"ReturnCode:%s PWDHEX:%s {delimiter_pattern}\\n" '
             '"$__gptme_rc" "$__gptme_pwd"\n'
@@ -1561,10 +1612,7 @@ class ShellSession:
         _producer_seen_start = [False]
 
         def read_stream(fd: int, queue: Queue[str]) -> None:
-            try:
-                os.set_blocking(fd, False)
-            except OSError:
-                pass
+            nonblocking = set_nonblocking(fd)
             # A background process can keep a pipe continuously readable, so
             # `os.read` never raises BlockingIOError and a stop_event check only
             # in that branch would let this reader outlive the command. It would
@@ -1574,6 +1622,16 @@ class ShellSession:
             # read+enqueue so the final buffered bytes are still delivered.
             while not cap_state["over"]:
                 try:
+                    # Only Windows Python < 3.12 leaves the pipe blocking.
+                    nothing_ready = not nonblocking and pipe_bytes_available(fd) == 0
+                    if nothing_ready:  # pragma: no cover - Windows < 3.12 only
+                        # Python < 3.12: pipes cannot be non-blocking, so only
+                        # read what is ready. A blocked os.read could not be
+                        # stopped and would take the next command's output.
+                        if stop_event.is_set():
+                            break
+                        time.sleep(0.01)
+                        continue
                     raw = os.read(fd, 2**16)
                     if not raw:
                         break
@@ -1677,7 +1735,7 @@ class ShellSession:
                             "Shell output cap (%d MiB) exceeded; killing process",
                             int(cap_mib),
                         )
-                        self._terminate_process()
+                        self._terminate_process(after_exit=True)
                         stop_event.set()
                         return (
                             -125,
@@ -1770,7 +1828,7 @@ class ShellSession:
                                     " killing process",
                                     int(cap_mib),
                                 )
-                                self._terminate_process()
+                                self._terminate_process(after_exit=True)
                                 stop_event.set()
                                 return (
                                     -125,
@@ -1799,7 +1857,7 @@ class ShellSession:
                                 "Shell output cap (%d MiB) exceeded; killing process",
                                 int(cap_mib),
                             )
-                            self._terminate_process()
+                            self._terminate_process(after_exit=True)
                             stop_event.set()
                             return (
                                 -125,
@@ -1827,7 +1885,7 @@ class ShellSession:
                             "Shell output cap (%d MiB) exceeded; killing process",
                             int(cap_mib),
                         )
-                        self._terminate_process()
+                        self._terminate_process(after_exit=True)
                         stop_event.set()
                         return (
                             -125,
@@ -1855,7 +1913,7 @@ class ShellSession:
                                 "Shell output cap (%d MiB) exceeded; killing process",
                                 int(cap_mib),
                             )
-                            self._terminate_process()
+                            self._terminate_process(after_exit=True)
                             stop_event.set()
                             return (
                                 -125,
@@ -1903,7 +1961,7 @@ class ShellSession:
                             "Shell output cap (%d MiB) exceeded; killing process",
                             int(cap_mib),
                         )
-                        self._terminate_process()
+                        self._terminate_process(after_exit=True)
                         stop_event.set()
                         return (
                             -125,
@@ -1965,8 +2023,16 @@ class ShellSession:
             trim_blank_lines("".join(stderr)),
         )
 
-    def _abort_timed_out_list(self, protected: dict[int, int | None] | None) -> None:
-        """Discard pending Bash control flow, keeping earlier jobs alive."""
+    def _abort_timed_out_list(
+        self,
+        protected: dict[int, int | None] | None,
+        stderr: list[str] | None = None,
+    ) -> None:
+        """Discard pending Bash control flow, keeping earlier jobs alive.
+
+        If the replacement shell cannot start and ``stderr`` is given, that is
+        noted there so the timed-out command's output is still returned.
+        """
         with self._lifecycle_lock:
             if self._closed:
                 return
@@ -1988,7 +2054,10 @@ class ShellSession:
             # Reap and record the old group before SESSION_END can see the
             # dead leader. Setup commands must still run outside this lock.
             self._retire_process(preserve_jobs=True)
-        self._start_replacement()
+        if stderr is None:
+            self._start_replacement()  # no output to keep: let failures raise
+        elif not self._try_restart(self._start_replacement, stderr):
+            return
         if self._closed:
             return
         self._queue_restart_notice(
@@ -2035,7 +2104,7 @@ class ShellSession:
                             # Stop Bash *before* terminating the child it is
                             # waiting on. Otherwise the next statement can run
                             # while descendant cleanup is still in progress.
-                            self._abort_timed_out_list(protected_pids)
+                            self._abort_timed_out_list(protected_pids, stderr)
                             return (
                                 -124,
                                 trim_blank_lines("".join(stdout)),
@@ -2071,8 +2140,8 @@ class ShellSession:
                             self.process.wait(timeout=1.0)
                         except Exception as e:
                             logger.warning(f"Error terminating timed-out process: {e}")
-                        self._restart_after_death(
-                            self.process.poll(), "after the command timed out"
+                        self._restart_keeping_output(
+                            self.process.poll(), "after the command timed out", stderr
                         )
                         partial_stdout = trim_blank_lines("".join(stdout))
                         partial_stderr = trim_blank_lines("".join(stderr))
@@ -2164,7 +2233,18 @@ class ShellSession:
                                     trim_blank_lines("".join(stderr)),
                                 )
                             restored = self._has_state_snapshot()
-                            self.restart()
+                            if not self._try_restart(
+                                self.restart,
+                                stderr,
+                                cause="The command closed a persistent shell "
+                                "output pipe, so the old shell was terminated.",
+                            ):
+                                # Keep the output the command already produced.
+                                return (
+                                    -1,
+                                    trim_blank_lines("".join(stdout)),
+                                    trim_blank_lines("".join(stderr)),
+                                )
                             if restored:
                                 note = (
                                     "cwd and exported variables were restored "
@@ -2386,9 +2466,13 @@ class ShellSession:
             and captured_bytes <= max_output_bytes
             and time.monotonic() < deadline
         ):
-            readable = (
-                list(open_fds) if _is_windows else _wait_readable(list(open_fds), 0.1)
-            )
+            # Windows pipes may still be blocking (Python < 3.12), so read only
+            # a pipe that has bytes ready or is closed (None); an idle one
+            # would block os.read past the deadline.
+            if _is_windows:  # pragma: no cover - Windows only
+                readable = [fd for fd in open_fds if pipe_bytes_available(fd) != 0]
+            else:
+                readable = _wait_readable(list(open_fds), 0.1)
             read_any = False
             for fd in readable:
                 try:
@@ -2407,9 +2491,38 @@ class ShellSession:
                 target = stdout if fd == self.stdout_fd else stderr
                 stream = sys.stdout if fd == self.stdout_fd else sys.stderr
                 self._capture_output(target, data, stream=stream, output=output)
-            if _is_windows and not read_any:
+            if _is_windows and not read_any:  # pragma: no cover - Windows only
                 time.sleep(0.1)
         return captured_bytes
+
+    def _restart_keeping_output(
+        self, status: int | None, when: str, stderr: list[str], cause: str = ""
+    ) -> bool:
+        """Restart the shell. If that fails, note it in ``stderr``, so the output
+        and exit code of the command that already ran are still returned."""
+        return self._try_restart(
+            lambda: self._restart_after_death(status, when), stderr, cause
+        )
+
+    def _try_restart(
+        self, restart: Callable[[], None], stderr: list[str], cause: str = ""
+    ) -> bool:
+        """Run ``restart``; on failure note it in ``stderr`` and return False.
+
+        ``cause`` says why the old shell had to be replaced. It is kept next to
+        the failure so the model does not see a startup error with no reason.
+        """
+        try:
+            restart()
+        except (OSError, RuntimeError) as e:
+            if getattr(self, "_starting", False):
+                raise  # this shell never started: there is no command to keep
+            if cause:
+                stderr.append(f"\n[gptme] {cause}")
+            stderr.append(f"\n[gptme] A fresh shell could not be started: {e}\n")
+            self._restart_failed = True
+            return False
+        return True
 
     def _handle_shell_exit(
         self,
@@ -2435,17 +2548,22 @@ class ShellSession:
         signalled = rc is not None and (
             rc < 0 or (getattr(self, "_shell_wrapped", False) and rc > 128)
         )
-        self._restart_after_death(rc, "during this command")
         hint = (
             ""
             if signalled
             else " `exit`, `exec` and a failure under `set -e` or `set -u` end "
             "the tool shell: run those in a subshell, `( ... )`."
         )
-        stderr.append(
-            f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
-            f"fresh shell was started (see note below).{hint}\n"
-        )
+        if self._restart_keeping_output(
+            rc,
+            "during this command",
+            stderr,
+            cause=f"The shell exited ({_describe_exit_status(rc)}).",
+        ):
+            stderr.append(
+                f"\n[gptme] The shell exited ({_describe_exit_status(rc)}), so a "
+                f"fresh shell was started (see note below).{hint}\n"
+            )
         return (
             rc if rc is not None else -1,
             trim_blank_lines("".join(stdout)),
@@ -2473,15 +2591,19 @@ class ShellSession:
             int(cap_mib),
         )
         try:
-            pgid = os.getpgid(self.process.pid)
-            os.killpg(pgid, signal.SIGTERM)
-            time.sleep(0.1)
-            # SIGKILL the whole process group unconditionally. If the shell
-            # leader exits after SIGTERM while a descendant retains an
-            # inherited output pipe, a descendant could keep emitting and the
-            # unbounded drain below would recreate the memory exhaustion this
-            # cap is meant to prevent (Greptile P1 Security).
-            os.killpg(pgid, signal.SIGKILL)
+            if _is_windows:  # pragma: no cover - Windows only
+                # The shell may have exited, leaving the flooding program behind.
+                kill_process_tree(self.process, after_exit=True)
+            else:
+                pgid = os.getpgid(self.process.pid)
+                os.killpg(pgid, signal.SIGTERM)
+                time.sleep(0.1)
+                # SIGKILL the whole process group unconditionally. If the shell
+                # leader exits after SIGTERM while a descendant retains an
+                # inherited output pipe, a descendant could keep emitting and the
+                # unbounded drain below would recreate the memory exhaustion this
+                # cap is meant to prevent (Greptile P1 Security).
+                os.killpg(pgid, signal.SIGKILL)
         except Exception as e:
             logger.warning("Error killing process after byte cap exceeded: %s", e)
         # Drain any remaining data from both pipes so it does not bleed into the
@@ -2498,11 +2620,25 @@ class ShellSession:
                 and drain_budget > 0
                 and time.monotonic() < drain_deadline
             ):
-                drain_rlist = _wait_readable([drain_fd], 0.1)
-                if not drain_rlist:
+                if _is_windows:
+                    # No select.poll on Windows, and pipes may still be
+                    # blocking (Python < 3.12): read only a pipe that has
+                    # bytes ready or is closed (None, so the read sees EOF).
+                    ready = pipe_bytes_available(drain_fd) != 0
+                    if not ready:
+                        time.sleep(0.1)
+                else:
+                    ready = bool(_wait_readable([drain_fd], 0.1))
+                if not ready:
                     drain_empty_count += 1
                     continue
-                drain_raw = os.read(drain_fd, min(2**16, drain_budget))
+                try:
+                    drain_raw = os.read(drain_fd, min(2**16, drain_budget))
+                except BlockingIOError:
+                    drain_empty_count += 1
+                    continue
+                except OSError:
+                    break  # broken pipe: nothing more to drain from it
                 if not drain_raw:
                     drain_empty_count += 1
                     continue
@@ -2521,10 +2657,18 @@ class ShellSession:
             trim_blank_lines("".join(stderr)),
         )
 
-    def _terminate_process(self, *, process_group: bool = True) -> None:
-        """Terminate the shell process, platform-aware."""
+    def _terminate_process(
+        self, *, process_group: bool = True, after_exit: bool = False
+    ) -> None:
+        """Terminate the shell process, platform-aware.
+
+        ``after_exit``: on Windows, also kill what an exited shell left running.
+        """
         try:
-            if _is_windows or not process_group:
+            if _is_windows and process_group:  # pragma: no cover - Windows only
+                kill_process_tree(self.process, after_exit=after_exit)
+                self.process.wait(timeout=1.0)
+            elif not process_group:
                 self.process.terminate()
                 try:
                     self.process.wait(timeout=0.2)
@@ -3824,6 +3968,8 @@ def execute_shell_impl(
         or returncode is None
         or returncode < 0
         or (isinstance(restart_notice, str) and bool(restart_notice))
+        # No replacement shell: the next call cannot run.
+        or getattr(shell, "_restart_failed", False) is True
     )
     yield Message(
         "system",
@@ -3958,8 +4104,8 @@ def _terminate_interrupted_shell(
 ) -> None:
     logger.info("%s interrupted, sending SIGINT to subprocess", log_context)
     try:
-        if _is_windows:
-            shell.process.terminate()
+        if _is_windows:  # pragma: no cover - Windows only
+            kill_process_tree(shell.process)
             shell.process.wait(timeout=2.0)
         else:
             pgid = os.getpgid(shell.process.pid)

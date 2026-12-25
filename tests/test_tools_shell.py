@@ -4,6 +4,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
@@ -3126,6 +3127,149 @@ def test_windows_reader_restarts_after_shell_eof(monkeypatch):
     restart.assert_called_once_with()
 
 
+def test_windows_reader_without_pipe_set_blocking(monkeypatch):
+    """Python < 3.12 on Windows has no pipe os.set_blocking (AttributeError)."""
+    shell = _mock_windows_eof_shell(monkeypatch)
+    shell.process.wait.return_value = 3
+    monkeypatch.setattr(
+        shell.__class__.__module__
+        and __import__("gptme.tools.shell", fromlist=["os"]).os,
+        "set_blocking",
+        Mock(side_effect=AttributeError("set_blocking")),
+    )
+
+    import threading
+
+    thread_errors: list = []
+    monkeypatch.setattr(threading, "excepthook", thread_errors.append)
+
+    with patch.object(shell, "restart"):
+        rc, _stdout, stderr = shell._read_output_windows(
+            "exit 3",
+            False,
+            [],
+            [],
+            None,
+            False,
+            "START_123",
+            "END_OF_COMMAND_OUTPUT",
+            None,
+            20.0,
+        )
+
+    assert rc == 3
+    assert "shell exited" in stderr
+    # The reader threads must survive set_blocking being unavailable.
+    assert not thread_errors
+
+
+def test_windows_reader_polls_pipe_when_set_blocking_unavailable(monkeypatch):
+    """Python 3.11 pipes stay blocking: the reader must not block in os.read.
+
+    An idle pipe has nothing ready. A reader that read anyway could not be
+    stopped and would take the next command's output into an abandoned queue.
+    """
+    shell = _mock_windows_eof_shell(monkeypatch)
+    shell.process.wait.return_value = 3
+    from gptme.tools import shell as shell_module
+
+    monkeypatch.setattr(shell_module, "set_nonblocking", Mock(return_value=False))
+    ready = Mock(return_value=0)  # nothing ready on either pipe
+    monkeypatch.setattr(shell_module, "pipe_bytes_available", ready)
+    read = Mock(return_value=b"")
+    monkeypatch.setattr(shell_module.os, "read", read)
+
+    # Time the command out, so the readers are told to stop while the pipes are
+    # idle. They must notice without ever reading.
+    with patch.object(shell, "_terminate_process"):
+        rc, _stdout, _stderr = shell._read_output_windows(
+            "sleep 9",
+            False,
+            [],
+            [],
+            None,
+            False,
+            "START_123",
+            "END_OF_COMMAND_OUTPUT",
+            time.time() - 100,
+            20.0,
+        )
+
+    assert rc == -124
+    assert ready.called
+    read.assert_not_called()  # never read an idle pipe
+
+
+def test_windows_drain_after_eof_skips_idle_blocking_pipes(monkeypatch):
+    """Draining after shell exit must not os.read a blocking pipe with no data.
+
+    `sleep 300 &` then `exit` leaves stderr open and empty. On Python 3.11 the
+    fd is blocking, so a read would hang the tool call past the drain deadline.
+    """
+    shell = _mock_windows_eof_shell(monkeypatch)
+    from gptme.tools import shell as shell_module
+
+    monkeypatch.setattr(shell_module, "pipe_bytes_available", Mock(return_value=0))
+    read = Mock(side_effect=AssertionError("os.read on an idle pipe"))
+    monkeypatch.setattr(shell_module.os, "read", read)
+    # Replace the module's `time` name, not the process-wide time module.
+    clock = iter([0.0, 0.0, 0.5, 2.0, 2.0, 2.0])
+    monkeypatch.setattr(
+        shell_module, "time", Mock(monotonic=lambda: next(clock), sleep=Mock())
+    )
+
+    captured = shell._drain_closed_shell_pipes([], [], False, 1000, 0)
+
+    assert captured == 0
+    read.assert_not_called()
+
+
+def test_windows_byte_cap_kill_drains_without_select_poll(monkeypatch):
+    """The byte-cap drain must not use select.poll, which Windows lacks.
+
+    It used to call ``_wait_readable`` (``select.poll()``), so a byte-cap kill
+    on Windows raised AttributeError and surfaced as a shell error.
+    """
+    import threading
+
+    shell = _mock_windows_eof_shell(monkeypatch)
+    shell._output_lock = threading.Lock()
+    shell._foreground_capture = None
+    from gptme.tools import shell as shell_module
+
+    monkeypatch.setattr(
+        shell_module,
+        "_wait_readable",
+        Mock(side_effect=AttributeError("module 'select' has no attribute 'poll'")),
+    )
+    kill_tree = Mock()
+    monkeypatch.setattr(shell_module, "kill_process_tree", kill_tree)
+    # stdout has buffered bytes once, then nothing; stderr is closed (None).
+    ready = {10: iter([5, 0, 0]), 11: iter([None])}
+    monkeypatch.setattr(
+        shell_module, "pipe_bytes_available", lambda fd: next(ready[fd], 0)
+    )
+    chunks = {10: [b"tail\n"], 11: [b""]}
+    # Replace the module's `os` and `time` names, not the process-wide modules:
+    # other threads still reading pipes or sleeping must see the real ones.
+    monkeypatch.setattr(
+        shell_module,
+        "os",
+        Mock(wraps=shell_module.os, read=lambda fd, n: chunks[fd].pop(0)),
+    )
+    monkeypatch.setattr(
+        shell_module, "time", Mock(wraps=shell_module.time, sleep=Mock())
+    )
+
+    rc, stdout, stderr = shell._kill_for_byte_cap([], [], False, 1024 * 1024)
+
+    assert rc == -125
+    kill_tree.assert_called_once_with(shell.process, after_exit=True)
+    assert "[output truncated at 1 MiB, process killed]" in stdout
+    assert stdout.endswith("tail")  # drained after the kill, not left for later
+    assert stderr == ""
+
+
 def test_windows_reader_does_not_replace_unreaped_shell(monkeypatch):
     """Windows EOF must retain an old process that cannot be reaped."""
     shell = _mock_windows_eof_shell(monkeypatch)
@@ -3412,6 +3556,33 @@ def test_closing_output_pipe_restarts_broken_shell():
 
 @pytest.mark.slow
 @pytest.mark.timeout(30)
+def test_closing_output_pipe_keeps_output_when_restart_fails():
+    """If no replacement shell can start, still return the command's output."""
+    from unittest.mock import patch
+
+    from gptme.tools.shell import ShellSession
+
+    shell = ShellSession()
+    try:
+        with patch.object(
+            shell, "_start_replacement", side_effect=FileNotFoundError("no bash")
+        ):
+            rc, stdout, stderr = shell.run(
+                "echo before; exec 1>&-; while :; do sleep 1; done", timeout=20.0
+            )
+        assert rc == -1
+        assert stdout == "before"
+        assert "A fresh shell could not be started: no bash" in stderr
+        # The cause stays next to the failure, so the model does not retry it.
+        assert "The command closed a persistent shell output pipe" in stderr
+        assert "fresh shell was started" not in stderr
+        assert shell.consume_restart_notice() is None
+    finally:
+        shell.close()
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(30)
 def test_run_tail_flush_uses_pre_restart_decoders(monkeypatch):
     """A mid-read shell restart must not break the final UTF-8 tail flush.
 
@@ -3450,6 +3621,65 @@ def test_run_tail_flush_uses_pre_restart_decoders(monkeypatch):
         # The restarted shell must still be usable for the next command.
         rc, stdout, _stderr = shell.run("echo alive", timeout=5.0)
         assert (rc, stdout) == (0, "alive")
+    finally:
+        shell.close()
+
+
+@pytest.mark.timeout(30)
+def test_shell_exit_keeps_cause_when_restart_fails():
+    """A shell that exits and cannot be replaced still says why it was replaced."""
+    from unittest.mock import patch
+
+    from gptme.tools.shell import ShellSession
+
+    shell = ShellSession()
+    try:
+        with patch.object(
+            shell, "_start_replacement", side_effect=FileNotFoundError("no bash")
+        ):
+            rc, stdout, stderr = shell.run("echo before; exit 3", timeout=20.0)
+        assert (rc, stdout) == (3, "before")
+        assert "The shell exited" in stderr
+        assert "A fresh shell could not be started: no bash" in stderr
+    finally:
+        shell.close()
+
+
+@pytest.mark.timeout(30)
+def test_exit_without_a_replacement_shell_is_a_failed_call():
+    """A last-command ``exit`` returns 0, but leaves no shell for the next call."""
+    from unittest.mock import patch
+
+    from gptme.tools.shell import execute_shell_impl, get_shell, set_shell
+
+    shell = get_shell()
+    try:
+        with patch.object(
+            shell, "_start_replacement", side_effect=FileNotFoundError("no bash")
+        ):
+            (msg,) = list(execute_shell_impl("echo before; exit", Path.cwd()))
+        assert msg.metadata == {"tool_status": "failed"}, msg.content
+    finally:
+        set_shell(None)  # type: ignore[arg-type]
+        shell.close()
+
+
+@pytest.mark.timeout(30)
+def test_split_commands_keep_output_when_restart_after_exit_0_fails():
+    """``exit`` returns 0, but no further command can run without a shell."""
+    from unittest.mock import patch
+
+    from gptme.tools.shell import ShellSession
+
+    shell = ShellSession()
+    try:
+        with patch.object(
+            shell, "_start_replacement", side_effect=FileNotFoundError("no bash")
+        ):
+            rc, stdout, stderr = shell.run("echo before\nexit\necho after")
+        assert (rc, stdout) == (-1, "before")
+        assert "A fresh shell could not be started: no bash" in stderr
+        assert "The remaining commands were not run" in stderr
     finally:
         shell.close()
 

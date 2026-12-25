@@ -31,6 +31,7 @@ from ..hooks._policy_block import policy_block_message
 from ..hooks.types import StopPropagation
 from ..message import Message
 from ..sandbox import apply_memory_limit, sandbox_shell_cmd
+from ..util.bash_cmd import bash_cmd
 from ..util.context import md_codeblock
 from ..util.output_storage import (
     TOOL_OUTPUTS_DIRNAME,
@@ -40,6 +41,13 @@ from ..util.output_storage import (
     open_private_output_file,
 )
 from ..util.terminal import collapse_progress
+from ..util.win_pipe import (
+    kill_process_tree,
+    pipe_bytes_available,
+    process_tree_kwargs,
+    set_nonblocking,
+    track_process_tree,
+)
 from ..util.workspace import get_workspace_cwd
 
 _is_windows = os.name == "nt"
@@ -1118,13 +1126,12 @@ class BackgroundJob:
         stderr_fd = self.process.stderr.fileno() if self.process.stderr else -1
         open_fds = {fd for fd in (stdout_fd, stderr_fd) if fd >= 0}
 
-        if _is_windows:
+        blocking_fds: set[int] = set()
+        if _is_windows:  # pragma: no cover - Windows only
             # Windows: use non-blocking reads with polling.
-            for fd in open_fds:
-                try:
-                    os.set_blocking(fd, False)
-                except OSError:
-                    pass
+            # Python < 3.12 cannot make pipes non-blocking: poll those with
+            # PeekNamedPipe and read only what is ready.
+            blocking_fds = {fd for fd in open_fds if not set_nonblocking(fd)}
 
         exited_at: float | None = None
         while not self._stop_event.is_set():
@@ -1145,11 +1152,14 @@ class BackgroundJob:
                 continue
 
             try:
-                readable = (
-                    list(open_fds)
-                    if _is_windows
-                    else _wait_readable(list(open_fds), 0.1)
-                )
+                if _is_windows:  # pragma: no cover - Windows only
+                    readable = [
+                        fd
+                        for fd in open_fds
+                        if fd not in blocking_fds or pipe_bytes_available(fd) != 0
+                    ]
+                else:
+                    readable = _wait_readable(list(open_fds), 0.1)
                 read_any = False
                 for fd in readable:
                     try:
@@ -1282,8 +1292,8 @@ class BackgroundJob:
             try:
                 if self._kill_callback is not None:
                     self._kill_callback()
-                elif _is_windows:
-                    self.process.terminate()
+                elif _is_windows:  # pragma: no cover - Windows only
+                    kill_process_tree(self.process)
                 else:
                     assert self.process_group_id is not None
                     os.killpg(self.process_group_id, signal.SIGTERM)
@@ -1996,8 +2006,10 @@ def start_background_job(
 
     # Start process with separate stdout/stderr pipes
     popen_kwargs: dict = {}
-    shell_cmd: list[str] = ["bash", "-c", command]
-    if not _is_windows:
+    shell_cmd: list[str] = [bash_cmd(), "-c", command]
+    if _is_windows:  # pragma: no cover - Windows only
+        popen_kwargs.update(process_tree_kwargs())
+    else:
         popen_kwargs["start_new_session"] = True
         if memory_limit is not None:
             shell_cmd = apply_memory_limit(shell_cmd, memory_limit)
@@ -2018,6 +2030,8 @@ def start_background_job(
         env=env,
         **popen_kwargs,
     )
+    if _is_windows:  # pragma: no cover - Windows only
+        track_process_tree(process)
     # A subprocess subagent's parent records the group so it can force the
     # whole job down if the child CLI ignores SIGTERM. Imported lazily to
     # avoid a circular import (shell imports this module at load time).
