@@ -28,7 +28,8 @@ BELOW the model and ABOVE the OS that:
    lists names only. Existing secret-path rules still apply independently.
 
 **Modes** (set via ``GPTME_GUARDRAILS`` env var):
-  ``shadow``  — log what would be blocked, return ``None`` (allow, fall through).
+  ``shadow``  — warn about what ``enforce`` would block, return ``None`` (allow,
+                fall through).
                 This is the default — zero behavior change, fully observable.
   ``enforce`` — return ``ConfirmationResult.skip(reason)`` to block execution.
   ``off``     — return ``None`` always (hook is a no-op; disable fully).
@@ -1208,6 +1209,20 @@ def _get_mode() -> str:
     return raw
 
 
+def _warn_not_blocked(block_reason: str) -> None:
+    """Tell the user about a match in shadow mode, where the guardrail only warns.
+
+    The reasons are written for a refusal ("Secret path access blocked: ...",
+    "Blocked: ..."), which would be wrong here. Don't say that the call ran, either: the user may
+    still decline it.
+    """
+    logger.warning(
+        "Guardrail warning: %s Not blocked: guardrails only warn by default. "
+        "Set GPTME_GUARDRAILS=enforce to block this, or =off to hide the warning.",
+        block_reason.removeprefix("Blocked: ").replace(" blocked: ", ": ", 1),
+    )
+
+
 # ---------------------------------------------------------------------------
 # The guardrail hook
 # ---------------------------------------------------------------------------
@@ -1220,7 +1235,7 @@ def guardrail_hook(
 ) -> ConfirmationResult | None:
     """Deterministic pre-execution guardrail hook (TOOL_CONFIRM, priority 200).
 
-    In shadow mode (default) — logs what would be blocked but returns ``None``
+    In shadow mode (default) — warns about what it would block but returns ``None``
     to fall through to the next hook (no behavior change).
 
     In enforce mode — returns ``ConfirmationResult.skip(reason)`` to prevent
@@ -1244,7 +1259,7 @@ def guardrail_hook(
         return None  # Allow — fall through to next hook
 
     if mode == "shadow":
-        logger.warning("Guardrail (shadow): would block — %s", block_reason)
+        _warn_not_blocked(block_reason)
         return None  # Shadow mode: log but don't actually block
 
     # Enforce mode — policy_block_message logs the block once at WARNING
@@ -1398,7 +1413,7 @@ def guardrail_pre_hook(
         return
 
     if mode == "shadow":
-        logger.warning("Guardrail (shadow): would block — %s", block_reason)
+        _warn_not_blocked(block_reason)
         return
 
     data.deny(
