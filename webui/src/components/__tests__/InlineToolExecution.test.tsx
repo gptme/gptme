@@ -135,8 +135,15 @@ describe('InlineToolExecution — one card for the turn (gptme/gptme#5736)', () 
     });
     const complete = (durationMs: number, success = true) =>
       act(() => {
+        const toolId = executingTool$.peek()?.id;
         executingTool$.set(null);
-        lastCompletedTool$.set({ toolName: 'shell', durationMs, completedAt: Date.now(), success });
+        lastCompletedTool$.set({
+          toolId,
+          toolName: 'shell',
+          durationMs,
+          completedAt: Date.now(),
+          success,
+        });
       });
     return { ...view, executingTool$, lastCompletedTool$, turnOpen$, onShown, complete };
   }

@@ -107,9 +107,9 @@ export function InlineToolExecution({
 
   const tool = cardUp ? (executingTool ?? lastTool) : null;
   const running = executingTool !== null;
-  // A finished tool's duration, when the completion is this tool's.
-  const finished =
-    !running && lastCompleted?.toolName === tool?.tooluse.tool ? lastCompleted : null;
+  // This tool's result. Null while it runs, and when its completion was missed
+  // during a disconnect: then the card says neither completed nor failed.
+  const finished = !running && lastCompleted?.toolId === tool?.id ? lastCompleted : null;
 
   // Format args for display
   const formatArgs = (args: string[] | null) => {
@@ -121,7 +121,7 @@ export function InlineToolExecution({
   if (!tool) return null;
 
   return (
-    <div className="role-system mb-2 mt-2">
+    <div className="role-system mb-2 mt-2" data-testid="tool-execution-card">
       <div className="mx-auto max-w-3xl px-4">
         <div className="relative">
           <MessageAvatar
@@ -136,17 +136,25 @@ export function InlineToolExecution({
               <div className="flex items-center gap-2 border-b border-blue-200 px-3 py-2 dark:border-blue-800">
                 {running ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
-                ) : finished && !finished.success ? (
-                  <XCircle className="h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400" />
-                ) : (
+                ) : !finished ? (
+                  <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                ) : finished.success ? (
                   <CheckCircle className="h-3.5 w-3.5 shrink-0 text-green-600 dark:text-green-400" />
+                ) : (
+                  <XCircle className="h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400" />
                 )}
                 <span className="text-sm font-medium text-blue-800 dark:text-blue-200">
                   {running ? 'Running ' : ''}
                   <code className="rounded bg-blue-100 px-1.5 py-0.5 font-mono text-xs dark:bg-blue-900/40">
                     {tool.tooluse.tool}
                   </code>
-                  {running ? '' : finished && !finished.success ? ' failed' : ' completed'}
+                  {running
+                    ? ''
+                    : !finished
+                      ? ' ended'
+                      : finished.success
+                        ? ' completed'
+                        : ' failed'}
                 </span>
                 {running ? (
                   <ElapsedTimer startedAt={tool.startedAt} />

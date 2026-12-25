@@ -58,7 +58,7 @@ import {
 import { toastStepStartError } from '@/utils/stepErrorHandling';
 import { positionalMutationBlockReason } from '@/utils/positionalMutationGuard';
 import * as hostAnalytics from '@/lib/hostAnalytics';
-import { reconcileExecutingTool, toAnnouncedTool } from '@/lib/toolSnapshots';
+import { reconcileExecutingTool, toAnnouncedTool, trackToolTurn } from '@/lib/toolSnapshots';
 
 const MAX_CONNECTED_CONVERSATIONS = 3;
 
@@ -454,7 +454,7 @@ export function useConversation(conversationId: string, serverId?: string) {
         // stream so all instances of this conversation agree a live subscription
         // exists, and a replaced client is detected as stale.
         updateConversation(conversationId, { streamClientGeneration: clientGeneration });
-        api
+        trackToolTurn(api)
           .subscribeToEvents(conversationId, {
             onMessageStart: () => {
               conversation$?.toolGenerationRevision.set((value) => (value ?? 0) + 1);
@@ -1645,7 +1645,7 @@ export function useConversation(conversationId: string, serverId?: string) {
     setPendingTool(conversationId, null, null);
     setAnnouncedTools(conversationId, []);
     setPendingElicitation(conversationId, null);
-    setGenerating(conversationId, false);
+    updateConversation(conversationId, { isGenerating: false, toolTurnOpen: false });
     const epoch = generationEpochRef.current;
     const revision = conversation$?.generationRevision.peek();
 

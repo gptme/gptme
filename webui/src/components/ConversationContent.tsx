@@ -120,13 +120,9 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const serverConnectionStatus = useConnectionStatus(serverClient);
   const [isRetryingConnection, setIsRetryingConnection] = useState(false);
   const hasSession$ = useObservable<boolean>(false);
-  // A turn runs from the prompt's first step until a step ends with no tool
-  // left; isGenerating drops between its steps. The tool card stays up for it,
-  // except while an approval waits (gptme/gptme#5736).
+  // The tool card stays up for the turn, except while an approval waits.
   const toolTurnOpen$ = useObservable(
-    () =>
-      !conversation$?.pendingTool.get() &&
-      (!!conversation$?.isGenerating.get() || conversation$?.generationPrompt.get() !== undefined),
+    () => !conversation$?.pendingTool.get() && !!conversation$?.toolTurnOpen.get(),
     [conversation$]
   );
   const { defaultModel } = useModels();
@@ -1700,6 +1696,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
 
         {/* Inline Tool Execution: one card for the turn's tools, finished ones included */}
         <InlineToolExecution
+          key={conversationId}
           executingTool$={conversation$?.executingTool}
           lastCompletedTool$={conversation$?.lastCompletedTool}
           turnOpen$={toolTurnOpen$}
