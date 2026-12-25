@@ -570,10 +570,10 @@ class TestExecuteCmd:
         assert [m.content for m in manager.log] == ["hello"]
         assert "/testfail failed: (RuntimeError)" in capsys.readouterr().out
 
-    def test_rename_keeps_every_word(self, mock_manager):
+    def test_rename_keeps_every_word_on_one_line(self, mock_manager):
         with patch("gptme.commands.session._rename") as rename:
-            execute_cmd(Message("user", "/rename my long  day"), mock_manager)
-        rename.assert_called_once_with(mock_manager, "my long  day")
+            execute_cmd(Message("user", "/rename my long\nday"), mock_manager)
+        rename.assert_called_once_with(mock_manager, "my long day")
 
 
 # ── Built-in Commands Smoke Tests ──
