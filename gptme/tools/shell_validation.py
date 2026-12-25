@@ -15,9 +15,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..guards.denylist import (
-    _COMMAND_SEPARATORS as _COMMAND_SEPARATORS,
-)
-from ..guards.denylist import (
     _HINT_EXPANDED_PATH as _HINT_EXPANDED_PATH,
 )
 from ..guards.denylist import (
@@ -37,6 +34,9 @@ from ..guards.denylist import (
 )
 from ..guards.denylist import (
     _INTERPRETER_PIPE_RE as _INTERPRETER_PIPE_RE,
+)
+from ..guards.denylist import (
+    _OPERATOR_CHARS as _OPERATOR_CHARS,
 )
 from ..guards.denylist import (
     _PIPE_REASON as _PIPE_REASON,
