@@ -3332,29 +3332,37 @@ describe('useConversation', () => {
     expect(conv$.data.log.get()).toEqual([prompt, reply, output]);
   });
 
-  it('keeps Retry when initial HTTP refusal precedes its SSE diagnostic', async () => {
-    const log$ = conversations$.get('chat-placeholder')!.data.log;
-    log$[0]._retry.set({ persistence: 'saved', options: { stream: false } });
-    step.mockRejectedValueOnce(new ApiClientError('Error code: 402 - Payment required', 500));
-    const { result } = renderHook(() => useConversation('chat-placeholder'));
-    await waitFor(() => expect(eventHandlers).toBeDefined());
-    await act(async () => {
-      eventHandlers!.onConnected!();
-    });
-    act(() => {
-      eventHandlers!.onMessageAdded!({
-        role: 'system',
-        content: 'Error: Error code: 402 - Payment required',
-        timestamp: 'delayed-error',
+  // The last two are shown in friendlier words than the row the server saves.
+  it.each([
+    ['Error code: 402 - Payment required', 500],
+    ['No model specified and no default model set', 400],
+    ["Error code: 402 - {'error': {'message': 'requires more credits', 'code': 402}}", 500],
+  ])(
+    'keeps Retry when initial HTTP refusal precedes its SSE diagnostic: %s',
+    async (text, code) => {
+      const log$ = conversations$.get('chat-placeholder')!.data.log;
+      log$[0]._retry.set({ persistence: 'saved', options: { stream: false } });
+      step.mockRejectedValueOnce(new ApiClientError(text, code));
+      const { result } = renderHook(() => useConversation('chat-placeholder'));
+      await waitFor(() => expect(eventHandlers).toBeDefined());
+      await act(async () => {
+        eventHandlers!.onConnected!();
       });
-      eventHandlers!.onError!('Error code: 402 - Payment required');
-    });
-    await act(async () => {
-      await result.current.retryMessage(log$[0].get());
-    });
-    expect(step).toHaveBeenCalledTimes(2);
-    expect(sendMessageApi).not.toHaveBeenCalled();
-  });
+      act(() => {
+        eventHandlers!.onMessageAdded!({
+          role: 'system',
+          content: `Error: ${text}`,
+          timestamp: 'delayed-error',
+        });
+        eventHandlers!.onError!(text);
+      });
+      await act(async () => {
+        await result.current.retryMessage(log$[0].get());
+      });
+      expect(step).toHaveBeenCalledTimes(2);
+      expect(sendMessageApi).not.toHaveBeenCalled();
+    }
+  );
 
   it.each(['edit', 'rerun', 'regenerate'])('owns refusals from %s generation', async (action) => {
     const conv$ = conversations$.get('chat-placeholder')!;

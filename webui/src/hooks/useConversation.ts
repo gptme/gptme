@@ -154,6 +154,8 @@ export function useConversation(conversationId: string, serverId?: string) {
         }
       } catch (error) {
         const { title, description } = getApiErrorPresentation(error);
+        // Retry looks for the row the server saves, which has its own words.
+        const raw = error instanceof Error ? error.message : description;
         if (timestamp && isProviderRefusalTitle(title)) {
           showMainForLiveEvent(conversationId);
           const log$ = conversation$?.data.log;
@@ -162,7 +164,7 @@ export function useConversation(conversationId: string, serverId?: string) {
           if (retry && log$) {
             log$[index]._retry.set({
               ...retry,
-              diagnostics: [...new Set([...(retry.diagnostics ?? []), `Error: ${description}`])],
+              diagnostics: [...new Set([...(retry.diagnostics ?? []), `Error: ${raw}`])],
               continuation: log$
                 .peek()
                 .slice(index + 1)
@@ -898,10 +900,7 @@ export function useConversation(conversationId: string, serverId?: string) {
                             .slice(index + 1)
                             .map(({ role, content, timestamp }) => ({ role, content, timestamp })),
                       diagnostics: [
-                        ...new Set([
-                          ...(userMessage._retry.diagnostics ?? []),
-                          `Error: ${description}`,
-                        ]),
+                        ...new Set([...(userMessage._retry.diagnostics ?? []), `Error: ${error}`]),
                       ],
                     });
                   }
