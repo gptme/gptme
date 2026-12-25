@@ -173,7 +173,7 @@ def test_interrupt_fallback_unregisters_closed_worker_shell(
     monkeypatch.setenv("GPTME_SHELL_MEMORY_GUARD", "0")
     monkeypatch.setenv("GPTME_SHELL_FOREGROUND_TIMEOUT", "5")
     # Keep the command (and so the worker) alive through both join windows.
-    monkeypatch.setattr(shell_tool, "_kill_descendants", lambda pid: None)
+    monkeypatch.setattr(shell_tool, "_kill_descendants", lambda pid, **_: None)
     monkeypatch.setattr(shell_tool, "_terminate_interrupted_shell", lambda s: None)
     conversation = "worker-shell-interrupt-fallback"
     real_join = threading.Thread.join
@@ -238,7 +238,9 @@ def test_interrupt_kills_command_under_inner_bash_not_sandbox_wrapper(
     inner_bash = 424242
     killed: list[int] = []
     monkeypatch.setattr(ShellSession, "_command_parent_pid", lambda self: inner_bash)
-    monkeypatch.setattr(shell_tool, "_kill_descendants", lambda pid: killed.append(pid))
+    monkeypatch.setattr(
+        shell_tool, "_kill_descendants", lambda pid, **_: killed.append(pid)
+    )
     monkeypatch.setattr(shell_tool, "_terminate_interrupted_shell", lambda s: None)
     conversation = "worker-shell-interrupt-inner-bash"
     real_join = threading.Thread.join

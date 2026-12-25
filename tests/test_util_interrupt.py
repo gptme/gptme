@@ -8,6 +8,7 @@ import pytest
 from gptme.util.interrupt import (
     _interruptible_var,
     clear_interruptible,
+    interruptible,
     set_interruptible,
 )
 
@@ -25,6 +26,16 @@ def reset_interruptible_state():
 
 class TestInterruptibleState:
     """Tests for set_interruptible and clear_interruptible state management."""
+
+    @pytest.mark.parametrize("before", [False, True])
+    def test_interruptible_block_restores_state(self, before):
+        """interruptible() arms Ctrl-C in the block and restores it on interrupt."""
+        if before:
+            set_interruptible()
+        with pytest.raises(KeyboardInterrupt), interruptible():
+            assert _interruptible_var.get() is True
+            raise KeyboardInterrupt
+        assert _interruptible_var.get() is before
 
     def test_set_interruptible_changes_state(self):
         """set_interruptible marks current context as interruptible."""

@@ -29,7 +29,7 @@ interface StreamCallbacks {
   onMessageComplete: (message: Message) => void;
   onStepComplete: () => void;
   onMessageAdded: (message: Message) => void;
-  onInterrupted: () => void;
+  onInterrupted: (message?: Message) => void;
   onError: (error: string) => void;
 }
 
@@ -161,6 +161,21 @@ describe('live events while switching branches (gptme#6800)', () => {
     act(() => events.onMessageAdded(m('user', 'from another tab', '2026-01-01T00:00:07Z')));
     expect(conv().currentBranch.get()).toBe('main');
     expect(contents()).toEqual([A.content, B.content, 'Hello', 'from another tab']);
+  });
+
+  it('shows the saved copy of a stopped reply', async () => {
+    const { events } = await render();
+    const saved = m('assistant', 'Look: [INTERRUPTED]', '2026-01-01T00:00:05Z');
+    act(() => {
+      events.onMessageStart();
+      events.onToken('Look:\n```shell\nrm');
+      events.onInterrupted(saved);
+    });
+    expect(contents()).toEqual([A.content, B.content, saved.content]);
+    // The saved identity: a reload must not add the row a second time.
+    expect(conv().data.log[2].timestamp.get()).toBe(saved.timestamp);
+    act(() => events.onMessageAdded(saved));
+    expect(contents()).toHaveLength(3);
   });
 
   it('an interrupt while a backup branch is shown marks main, not the backup row', async () => {

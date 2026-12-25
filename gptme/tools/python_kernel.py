@@ -498,6 +498,36 @@ class KernelExecResult:
         return self.error is not None
 
 
+class _StreamText:
+    """Text of one output stream of a cell, kept up to the capture limit."""
+
+    def __init__(self) -> None:
+        self._parts: list[str] = []
+        self._kept_bytes = 0
+        self._total_bytes = 0  # received, including dropped chunks
+
+    def add(self, text: str, end: str = "") -> None:
+        data = text.encode("utf-8", errors="replace")
+        self._total_bytes += len(data)
+        room = _MAX_STREAMING_OUTPUT_BYTES - self._kept_bytes
+        if room > 0:
+            kept = data[:room].decode("utf-8", errors="ignore")
+            self._parts.append(kept + end)
+            self._kept_bytes += len(kept.encode("utf-8"))
+
+    def add_notice(self, notice: str) -> None:
+        self._parts.append(("\n" if self._parts else "") + notice + "\n")
+
+    def render(self) -> str:
+        text = "".join(self._parts)
+        if dropped := self._total_bytes - self._kept_bytes:
+            text += (
+                f"\n\n[... {dropped:,} bytes omitted "
+                f"({self._total_bytes:,} total — capture limit reached, head only) ...]"
+            )
+        return text
+
+
 # ---------------------------------------------------------------------------
 # KernelBackend
 # ---------------------------------------------------------------------------
@@ -509,6 +539,8 @@ class KernelBackend:
     def __init__(self) -> None:
         self._km: Any = None  # KernelManager
         self._kc: Any = None  # KernelClient
+        # Output of the current or last cell, by stream name.
+        self._streams = {"stdout": _StreamText(), "stderr": _StreamText()}
         self._started = False
         self._bridge = BridgeServer()
         self._bridge.start()
@@ -947,6 +979,9 @@ class KernelBackend:
 
     def execute(self, code: str, timeout: float | None = 120) -> KernelExecResult:
         """Execute a code cell and return captured outputs; None disables timeout."""
+        # On self, so an interrupted caller can still read them (partial_output).
+        stdout, stderr = _StreamText(), _StreamText()
+        self._streams = {"stdout": stdout, "stderr": stderr}
         self._ensure_started()
 
         from ..util.workspace import current_workspace
@@ -963,12 +998,6 @@ class KernelBackend:
         self._last_cwd = cwd
         self._bridge.messages.clear()
 
-        stdout_parts: list[str] = []
-        stderr_parts: list[str] = []
-        stdout_bytes = 0
-        stderr_bytes = 0
-        stdout_total_bytes = 0  # total received, including dropped chunks
-        stderr_total_bytes = 0
         result_text: str | None = None
         error: dict | None = None
         images: list[KernelRaster] = []
@@ -1076,26 +1105,7 @@ class KernelBackend:
                 clear_images_pending = False
 
             if msg_type == "stream":
-                name = content.get("name", "")
-                text = content.get("text", "")
-                if name == "stdout":
-                    chunk_bytes = len(text.encode("utf-8", errors="replace"))
-                    stdout_total_bytes += chunk_bytes
-                    if stdout_bytes < _MAX_STREAMING_OUTPUT_BYTES:
-                        retained = text.encode("utf-8", errors="replace")[
-                            : _MAX_STREAMING_OUTPUT_BYTES - stdout_bytes
-                        ].decode("utf-8", errors="ignore")
-                        stdout_parts.append(retained)
-                        stdout_bytes += len(retained.encode("utf-8"))
-                elif name == "stderr":
-                    chunk_bytes = len(text.encode("utf-8", errors="replace"))
-                    stderr_total_bytes += chunk_bytes
-                    if stderr_bytes < _MAX_STREAMING_OUTPUT_BYTES:
-                        retained = text.encode("utf-8", errors="replace")[
-                            : _MAX_STREAMING_OUTPUT_BYTES - stderr_bytes
-                        ].decode("utf-8", errors="ignore")
-                        stderr_parts.append(retained)
-                        stderr_bytes += len(retained.encode("utf-8"))
+                self._add_stream_text(content)
 
             elif msg_type == "execute_result":
                 data = content.get("data", {})
@@ -1109,14 +1119,7 @@ class KernelBackend:
                 collect_output(content, msg_type)
                 text = data.get("text/plain", "")
                 if text:
-                    chunk_bytes = len(text.encode("utf-8", errors="replace"))
-                    stdout_total_bytes += chunk_bytes
-                    if stdout_bytes < _MAX_STREAMING_OUTPUT_BYTES:
-                        retained = text.encode("utf-8", errors="replace")[
-                            : _MAX_STREAMING_OUTPUT_BYTES - stdout_bytes
-                        ].decode("utf-8", errors="ignore")
-                        stdout_parts.append(retained + "\n")
-                        stdout_bytes += len(retained.encode("utf-8"))
+                    stdout.add(text, end="\n")
 
             elif msg_type == "error":
                 import re
@@ -1162,17 +1165,7 @@ class KernelBackend:
         # A guard kill between cells: the kernel restarted in _ensure_started,
         # so tell the model why its state is gone.
         if (notice := self._take_memory_notice()) is not None:
-            stderr_parts.append(("\n" if stderr_parts else "") + notice + "\n")
-
-        def _with_marker(parts: list[str], buffered: int, total: int) -> str:
-            text = "".join(parts)
-            if total > buffered:
-                dropped = total - buffered
-                text += (
-                    f"\n\n[... {dropped:,} bytes omitted "
-                    f"({total:,} total — capture limit reached, head only) ...]"
-                )
-            return text
+            stderr.add_notice(notice)
 
         # An update can expand one decoded raster into many visible slots.
         # Bound the expanded output too: each slot becomes a retained file.
@@ -1196,16 +1189,31 @@ class KernelBackend:
         self._bridge.active_cell = None
         self._active_execute_msg_id = None
         return KernelExecResult(
-            stdout=_with_marker(stdout_parts, stdout_bytes, stdout_total_bytes),
-            stderr=_with_marker(stderr_parts, stderr_bytes, stderr_total_bytes),
+            stdout=stdout.render(),
+            stderr=stderr.render(),
             result_text=result_text,
             error=error,
             images=retained_images,
             image_notices=image_notices,
         )
 
+    def _add_stream_text(self, content: dict) -> None:
+        if stream := self._streams.get(content.get("name", "")):
+            stream.add(content.get("text", ""))
+
+    def partial_output(self) -> KernelExecResult:
+        """What the last cell printed so far, for a cell that was interrupted."""
+        return KernelExecResult(
+            stdout=self._streams["stdout"].render(),
+            stderr=self._streams["stderr"].render(),
+        )
+
     def _drain_until_idle(self, grace: float = 5.0) -> None:
-        """Consume iopub messages until the kernel reports idle or grace elapses."""
+        """Consume iopub messages until the kernel reports idle or grace elapses.
+
+        Text the cell printed is kept: the kernel flushes it with a delay, so
+        the last lines before an interrupt often arrive only here.
+        """
         if self._active_execute_msg_id is None:
             return
         deadline = _monotonic() + grace
@@ -1217,6 +1225,12 @@ class KernelBackend:
                 continue
             except Exception:
                 break
+            if (
+                msg.get("msg_type") == "stream"
+                and msg.get("parent_header", {}).get("msg_id")
+                == self._active_execute_msg_id
+            ):
+                self._add_stream_text(msg.get("content", {}))
             if (
                 msg.get("msg_type") == "status"
                 and msg.get("parent_header", {}).get("msg_id")

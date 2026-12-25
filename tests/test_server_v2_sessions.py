@@ -1818,11 +1818,12 @@ class TestInterruptEndpoint:
                     session.checkpoint_needs_continuation = True
                     session.generating = True
 
+        # Not an allowlisted command: that would run before the test looks.
         with (
             patch(
                 "gptme.server.session_step._stream",
                 return_value=iter(
-                    ["```shell\necho checkpoint\n```" if pending_tool else "done"]
+                    ["```shell\ntouch checkpoint\n```" if pending_tool else "done"]
                 ),
             ),
             patch("gptme.server.session_step.require_workspace_exists"),
@@ -4247,7 +4248,7 @@ def test_step_parses_native_tool_calls_with_conversation_tool_format(
     with (
         patch(
             "gptme.server.session_step._stream",
-            return_value=iter(['@shell(call_1): {"command": "echo hi"}']),
+            return_value=iter(['@shell(call_1): {"command": "touch hi"}']),
         ),
         patch("gptme.server.session_step.require_workspace_exists"),
         patch("gptme.server.session_step.prepare_execution_environment"),
@@ -4312,8 +4313,8 @@ def test_step_collects_all_native_tool_calls_not_just_first(
     session.generating = True
 
     two_calls = (
-        '@shell(call_1): {"command": "echo first"}\n'
-        '@shell(call_2): {"command": "echo second"}\n'
+        '@shell(call_1): {"command": "touch first"}\n'
+        '@shell(call_2): {"command": "touch second"}\n'
     )
 
     with (

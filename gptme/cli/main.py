@@ -1717,7 +1717,7 @@ def main(
     _freeze_startup_heap(interactive=config.chat.interactive)
 
     try:
-        chat(
+        interrupted = chat(
             prompt_msgs,
             initial_msgs,
             logdir,
@@ -1737,6 +1737,8 @@ def main(
             stop_on_answer=stop_on_answer,
         )
         show_resume_hint_on_exit = True
+        if interrupted:
+            sys.exit(130)  # 128 + SIGINT, like a shell; the resume hint still prints
     except click.ClickException:
         raise  # let Click handle proper exit code (2 for UsageError)
     except UnreadableConversationError as e:

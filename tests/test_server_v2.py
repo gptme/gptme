@@ -8179,7 +8179,7 @@ def test_v2_create_conversation_model_tool_format(
         unittest.mock.patch("gptme.server.session_step._start_step_thread"),
         unittest.mock.patch(
             "gptme.server.session_step._stream",
-            return_value=iter(['@shell(call_1): {"command": "echo hi"}']),
+            return_value=iter(['@shell(call_1): {"command": "touch hi"}']),
         ) as stream,
     ):
         step(

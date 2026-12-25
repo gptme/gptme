@@ -98,6 +98,7 @@ from ..lessons.skill_events import (
 )
 from ..llm.credential_errors import describe_provider_failure
 from ..llm.models import ModelMeta, get_default_model
+from ..llm.partial_reply import save_partial_reply
 from ..llm.recovery import (
     RetryNotice,
     describe_failed_attempt,
@@ -4802,7 +4803,21 @@ class GptmeApp(App):
         *,
         from_user: bool = False,
     ) -> None:
-        result = self._execute_command(msg, cmd, from_user=from_user)
+        self._generation_thread = threading.get_ident()
+        self._step_processes = start_tracking()
+        result = _CommandResult(handled=True)
+        try:
+            with self._step_lock:
+                self._in_step = True
+            if not self._interrupt_event.is_set() and not self._quitting:
+                result = self._execute_command(msg, cmd, from_user=from_user)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self._leave_step()
+            self._restore_terminal()
+        if self._interrupt_event.is_set():
+            self.manager.append(Message("system", INTERRUPT_CONTENT))
         # from (a copy of) the chat context, like the generation worker: the
         # callback, and widgets it mounts (e.g. the chat re-rendered after
         # /compact), run in the context it's sent from, and this thread's own
@@ -5276,6 +5291,7 @@ class GptmeApp(App):
                 self.call_from_thread(self._begin_stream)
                 interrupted = False
                 interrupt_recorded = False
+                interrupt: KeyboardInterrupt | None = None
                 declined = False
                 response: Message | None = None
                 # Ctrl+C raises KeyboardInterrupt into this thread while in
@@ -5320,8 +5336,9 @@ class GptmeApp(App):
                             self.call_from_thread(self._on_step_message, msg)
                             if msg.role == "assistant":
                                 pending_reply = None
-                except KeyboardInterrupt:
+                except KeyboardInterrupt as error:
                     interrupted = True
+                    interrupt = error
                 finally:
                     self._leave_step()
                     # tools (e.g. ipython) may have reset the tty out of raw mode
@@ -5340,6 +5357,8 @@ class GptmeApp(App):
                         self.call_from_thread(self._on_step_message, pending_reply)
                         pending_reply = None
                     first_repair = len(manager.log)
+                    if interrupt is not None:
+                        save_partial_reply(manager, interrupt)
                     if not _close_interrupted_tool_calls(manager, quiet=True):
                         manager.append(Message("system", INTERRUPT_CONTENT))
                     for msg in manager.log.messages[first_repair:]:

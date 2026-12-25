@@ -704,6 +704,7 @@ These shortcuts work in the interactive prompt:
      - Insert a newline without executing (for multi-line input)
    * - ``Ctrl+C``
      - Cancel current input or interrupt running operation
+       (the text of a stopped reply stays in the conversation)
    * - ``Ctrl+D``
      - Exit gptme (same as ``/exit``)
    * - ``Tab``

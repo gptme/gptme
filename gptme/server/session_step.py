@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..config import ChatConfig, require_workspace_exists
+from ..constants import INTERRUPTED_SUFFIX
 from ..dirs import get_logs_dir
 from ..executor import prepare_execution_environment
 from ..hooks import HookType, get_hooks, trigger_hook
@@ -87,7 +88,9 @@ from .session_models import (
     SessionManager,
     ToolExecution,
     ToolStatus,
+    run_stoppable,
 )
+from .streamed_reply import StreamedReply
 
 if TYPE_CHECKING:
     from ..lessons.skill_events import SkillPhase
@@ -2442,18 +2445,22 @@ def step(
             # SSE event volume (10K events → ~500 for a typical response).
             _SSE_BATCH_SIZE = 20
             sse_token_batch: list[str] = []
+            streamed = StreamedReply(branch, model_meta.full, tool_format)
 
             def _flush_sse_batch() -> None:
                 if not sse_token_batch:
                     return
-                SessionManager.add_event(
-                    conversation_id,
-                    {
-                        "type": "generation_progress",
-                        "token": "".join(sse_token_batch),
-                    },
-                )
+                text = "".join(sse_token_batch)
                 sse_token_batch.clear()
+                # Under the lock, so that nothing follows a stop: the interrupt
+                # saves what clients had received until then.
+                with session.step_lock:
+                    if not retry_allowed():
+                        return
+                    streamed.chunks.append(text)
+                    SessionManager.add_event(
+                        conversation_id, {"type": "generation_progress", "token": text}
+                    )
 
             # Mirror `llm.reply()`: GENERATION_PRE hooks see the prepared
             # messages and may contribute context for this request only (the
@@ -2500,6 +2507,7 @@ def step(
                     if not retry_allowed():
                         raise InterruptedError("Step no longer owns generation")
                     session.tool_palette = palette
+                    session.streamed_reply = streamed
                 # Supersede sibling observations on success and failure alike,
                 # so no older palette reappears if this session is evicted.
                 for sibling in SessionManager.get_sessions_for_conversation(
@@ -2539,7 +2547,7 @@ def step(
                         or session.interrupted
                         or session.step_seq != my_step_seq
                     ):
-                        output += " [INTERRUPTED]"
+                        output += INTERRUPTED_SUFFIX
                         break
 
                     output += token
@@ -2653,6 +2661,7 @@ def step(
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq != my_step_seq or session.interrupted:
                 raise InterruptedError("Epoch replaced before reply commit")
+            session.streamed_reply = None
             # Interrupt must find saved calls even before post-generation hooks
             # and auto-naming finish and pending_tools is populated below.
             if tooluses:
@@ -2955,6 +2964,7 @@ def step(
         steer_seq: int | None = None
         with SessionManager.conversation_lock(conversation_id), session.step_lock:
             if session.step_seq == my_step_seq:
+                session.streamed_reply = None
                 # A hook stop or post-generation failure can bypass tool
                 # registration. Answer its saved calls before releasing the
                 # reservation, and never clear a replacement step's marker.
@@ -3456,6 +3466,7 @@ def start_tool_execution(
                         session._executing_tool_epochs.pop(current_tool_id, None)
                         session._executing_tool_branches.pop(current_tool_id, None)
                         session._revoked_tools.discard(current_tool_id)
+                        session._stopped_tools.discard(current_tool_id)
                     raise
 
                 claimed_tool_id = current_tool_id
@@ -3501,7 +3512,14 @@ def start_tool_execution(
                         }
                         if call_index is not None:
                             execute_kwargs["call_index"] = call_index
-                        tool_outputs = list(tooluse.execute(**execute_kwargs))
+                        tool_outputs, stopped = run_stoppable(
+                            conversation_id,
+                            tooluse.execute(**execute_kwargs),
+                            session._stopped_tools,
+                            current_tool_id,
+                        )
+                        if stopped:
+                            tool_exec.status = ToolStatus.FAILED
                         duration_ms = (time.monotonic() - tool_exec.started_at) * 1000
                         for i in range(len(tool_outputs) - 1, -1, -1):
                             output = tool_outputs[i]
@@ -3776,6 +3794,7 @@ def start_tool_execution(
                         session._executing_tool_epochs.pop(claimed_tool_id, None)
                         session._executing_tool_branches.pop(claimed_tool_id, None)
                         session._revoked_tools.discard(claimed_tool_id)
+                        session._stopped_tools.discard(claimed_tool_id)
                         if (
                             session.step_seq == my_seq
                             and not session._executing_tools

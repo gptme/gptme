@@ -779,6 +779,9 @@ class ElicitPendingEvent(BaseEvent):
 class InterruptedEvent(BaseEvent):
     """Sent when generation is interrupted."""
 
+    # The text the stopped reply had so far, as saved in the conversation.
+    message: NotRequired[MessageDict]
+
 
 class ErrorEvent(BaseEvent):
     """Sent when an error occurs."""

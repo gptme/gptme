@@ -235,6 +235,7 @@ def execute_cmd(
     command (e.g. ``/export`` while offline) does not end an interactive chat.
     """
     from ..util.content import is_message_command  # fmt: skip
+    from ..util.interrupt import interruptible  # fmt: skip
 
     assert msg.role == "user"
 
@@ -243,9 +244,12 @@ def execute_cmd(
     if is_message_command(msg.content):
         responses: list[Message] = []
         try:
-            for resp in handle_cmd(msg.content, log, from_user=from_user):
-                log.append(resp)
-                responses.append(resp)
+            # The prompt that read this command turned Ctrl-C off. Without turning it
+            # back on, `/shell sleep 60` could not be stopped.
+            with interruptible():
+                for resp in handle_cmd(msg.content, log, from_user=from_user):
+                    log.append(resp)
+                    responses.append(resp)
         except Exception as e:
             from ..message import is_output_json  # fmt: skip
             from ..tools.complete import SessionCompleteException  # fmt: skip
