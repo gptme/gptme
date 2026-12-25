@@ -838,16 +838,14 @@ _PLAIN_TOOL_NAME = re.compile(r"[A-Za-z0-9_]+")
 
 
 def unavailable_tools(
-    names: tuple[str, ...], *, include_mcp: bool = True, include_gone: bool = True
+    names: tuple[str, ...], *, include_mcp: bool = True
 ) -> dict[str, str]:
     """Map each name of a known tool that cannot run here to the reason.
 
-    A plain name that no tool has any more (``todoread``, which 0.31 renamed to
-    ``todo``) is included too: it is as little use to the conversation as an
-    unavailable one. File paths, presets, hint patterns, globs and dotted MCP
+    A plain name that no tool has here (``todoread``, which 0.31 renamed to
+    ``todo``, or a plugin tool whose plugin is not installed) is included too: it
+    is as little use to the conversation as an unavailable one. File paths, presets, hint patterns, globs and dotted MCP
     names are left out, since they may match something that needs live discovery.
-    ``include_gone=False`` leaves out the names that no tool has any more, for a
-    caller that keeps the others to return where they can run.
     """
     available = get_available_tools(include_mcp=include_mcp)
     by_name = {tool.name: tool for tool in available}
@@ -859,8 +857,8 @@ def unavailable_tools(
         matched = matching_allowlist_tools(name, available)
         if matched:
             matches[name] = matched
-        elif include_gone and _PLAIN_TOOL_NAME.fullmatch(name):
-            unavailable[name] = f"Tool '{name}' does not exist any more."
+        elif _PLAIN_TOOL_NAME.fullmatch(name):
+            unavailable[name] = f"Tool '{name}' is not known here."
 
     skipped: set[str] = set()
     for name, matched in matches.items():

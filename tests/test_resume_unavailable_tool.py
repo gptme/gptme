@@ -179,7 +179,7 @@ def test_resume_skips_a_saved_tool_that_no_longer_exists(tmp_path, caplog):
     )
 
     assert [t.name for t in tools] == ["works"]
-    assert "Tool 'todoread' does not exist any more" in caplog.text
+    assert "Tool 'todoread' is not known here" in caplog.text
     chat_config.save()
     assert ChatConfig.from_logdir(tmp_path / "old").tools == [
         "works",
@@ -211,10 +211,8 @@ def test_typed_tool_that_does_not_exist_still_errors(tmp_path):
         )
 
 
-def test_tools_load_keeps_the_unavailable_but_drops_the_vanished(tmp_path):
-    """`/tools load` rewrites the list: `offline` may return, `todoread` never."""
+def test_unavailable_tools_leaves_out_globs_and_mcp_names():
     from gptme.tools import unavailable_tools
 
-    saved = ("works", "offline", "todoread", "server.tool", "dis*")
+    saved = ("works", "offline", "todoread", "server.tool", "dis*", "read-only")
     assert set(unavailable_tools(saved)) == {"offline", "todoread"}
-    assert set(unavailable_tools(saved, include_gone=False)) == {"offline"}
