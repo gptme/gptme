@@ -240,12 +240,10 @@ def _unsendable_request(error: BaseException) -> tuple[str, bool] | None:
     return None
 
 
-def _address_setting(provider: str | None, error: BaseException) -> str:
+def _address_setting(provider: str, error: BaseException) -> str:
     """The setting that the request's server address came from."""
     from ..config import get_config
 
-    if not provider:
-        return "the server address you set"
     # init() sends gptme.ai through a proxy of the user's only with that proxy's key
     if (
         _uses_proxy_key(provider, error)
@@ -261,15 +259,18 @@ def _address_setting(provider: str | None, error: BaseException) -> str:
 
 
 def describe_unsendable_request(error: BaseException) -> str | None:
-    """Explain a request that never left, or None for other errors."""
-    if not (found := _unsendable_request(error)):
+    """Explain a request that never left, or None for other errors.
+
+    Only for a tagged error: a tool or hook can fail on a bad address of its own.
+    """
+    provider = getattr(error, PROVIDER_ATTR, None)
+    if not provider or not (found := _unsendable_request(error)):
         return None
     reason, is_key = found
-    provider = getattr(error, PROVIDER_ATTR, None)
-    text = f"{provider or 'The request'}: not sent, {reason}."
+    text = f"{provider}: not sent, {reason}."
     if not is_key:
         return f"{text}\nFix {_address_setting(provider, error)} and restart gptme."
-    advice = _key_advice(provider, reason, error) if provider else None
+    advice = _key_advice(provider, reason, error)
     return f"{text}\n{advice or 'Fix the key where it is set and restart gptme.'}"
 
 

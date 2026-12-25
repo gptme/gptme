@@ -2,6 +2,7 @@
 
 import socket
 
+import httpx
 import openai
 import pytest
 
@@ -87,6 +88,18 @@ def test_an_unrelated_codec_error_is_left_alone() -> None:
     mark_llm_reply_origin(exc.value)
 
     assert describe_provider_failure(exc.value) == str(exc.value)
+
+
+def test_a_bad_address_of_a_tool_is_not_blamed_on_the_provider() -> None:
+    with pytest.raises(RuntimeError) as exc:
+        try:
+            httpx.get("example.com/x")
+        except httpx.UnsupportedProtocol as e:
+            raise RuntimeError("weather: could not load example.com/x") from e
+
+    message = describe_provider_failure(exc.value)
+
+    assert message == "weather: could not load example.com/x"
 
 
 def test_the_cli_prints_only_the_reason(
