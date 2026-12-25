@@ -21,6 +21,7 @@ afterEach(() => {
 const area = { get: async () => ({}), set: async () => {}, remove: async () => {} };
 
 const requests: { url: string; body?: unknown }[] = [];
+const broadcasts: Record<string, unknown>[] = [];
 let events: ReadableStreamDefaultController<Uint8Array>;
 
 const emit = (event: Record<string, unknown>) =>
@@ -30,7 +31,11 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 beforeAll(async () => {
   Object.assign(globalThis, {
     chrome: {
-      runtime: { onConnect, onMessage },
+      runtime: {
+        onConnect,
+        onMessage,
+        sendMessage: async (msg: Record<string, unknown>) => void broadcasts.push(msg),
+      },
       storage: { sync: area, local: area, session: area },
       action: { onClicked: hook() },
     },
@@ -529,9 +534,12 @@ it('says when the server has the question, and uses up the selection it carried'
     // Before the stream connects: the panel may be closed by then.
     expect(posted.map((m) => m.type)).toEqual(['ACCEPTED']);
     expect(set).toHaveBeenCalledWith({ lastSelection: '' });
+    // Other open panels stop offering it too.
+    expect(broadcasts).toContainEqual({ type: 'SELECTION_UPDATE', selection: '' });
 
     // A selection made since stays.
     set.mockClear();
+    broadcasts.length = 0;
     area.get = async () => ({ lastSelection: 'newer' });
     fromPanel.listeners[0]({
       type: 'SEND_AND_STEP',
@@ -541,6 +549,7 @@ it('says when the server has the question, and uses up the selection it carried'
     });
     await tick();
     expect(set).not.toHaveBeenCalledWith({ lastSelection: '' });
+    expect(broadcasts).toEqual([]);
   } finally {
     area.get = async () => ({});
     set.mockRestore();

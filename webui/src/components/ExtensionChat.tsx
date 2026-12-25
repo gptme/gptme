@@ -805,6 +805,9 @@ export default function ExtensionChat() {
         if (stale()) return;
         if (loadResp.ok && loadResp.conversation) {
           const conversation = loadResp.conversation as ConversationResponse;
+          // Same as below: a send still waiting for the old server was dropped with
+          // its port, and the loaded conversation replaces it.
+          pendingRef.current = false;
           dispatch({
             type: 'LOAD_CONVERSATION',
             convId: conversation.id || savedConvId,

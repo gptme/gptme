@@ -1274,6 +1274,19 @@ describe('first use', () => {
     expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(2);
   });
 
+  it('lets a question go out when the new address serves the same conversation', async () => {
+    answers.GET_SELECTION = { lastConversationId: 'c1' };
+    answers.LOAD_CONV = { ok: true, conversation: { id: 'c1', log: [] } };
+    render(<ExtensionChat />);
+    await screen.findByText('● Connected');
+    await send('first');
+    onSettings({ serverUrl: { oldValue: 'http://one:5700', newValue: 'http://127.0.0.1:5700' } });
+    await act(async () => jest.advanceTimersByTimeAsync(200));
+    await screen.findByText('● Connected');
+    await send('second');
+    expect(portPosted.filter((m) => m.type === 'SEND_AND_STEP')).toHaveLength(2);
+  });
+
   it('does not offer Run or Skip on a turn left on an unreachable server', async () => {
     render(<ExtensionChat />);
     await screen.findByText('● Connected');

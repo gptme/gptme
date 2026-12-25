@@ -346,6 +346,10 @@ chrome.runtime.onConnect.addListener((port) => {
             const saved = (await chrome.storage.session.get('lastSelection')) as StorageSession;
             if (saved.lastSelection === sent) {
               await chrome.storage.session.set({ lastSelection: '' } satisfies StorageSession);
+              // The selection is global: other open panels must not offer it again.
+              chrome.runtime
+                .sendMessage({ type: 'SELECTION_UPDATE', selection: '' })
+                .catch(() => {});
             }
           }
           postToPort(port, { type: 'ACCEPTED', convId: currentConvId });
