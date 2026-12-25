@@ -58,6 +58,7 @@ import {
   setTemperature as setTemperatureStore,
   setTopP as setTopPStore,
 } from '@/stores/conversations';
+import { isTurnRunning } from '@/utils/turnState';
 import { selectedAgent$, rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
 import { useWorkspaces } from '@/hooks/useWorkspaces';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
@@ -65,6 +66,7 @@ import { WorkspaceSelector } from '@/components/WorkspaceSelector';
 import type { WorkspaceProject, Agent } from '@/utils/workspaceUtils';
 import { useModels } from '@/hooks/useModels';
 import { useToast } from '@/components/ui/use-toast';
+import { acceptFiles, droppedFolders } from '@/utils/attachments';
 import { useAgents } from '@/hooks/useAgents';
 import { useFileAutocomplete } from '@/hooks/useFileAutocomplete';
 import { FileAutocomplete } from '@/components/FileAutocomplete';
@@ -922,9 +924,9 @@ export const ChatInput: FC<Props> = ({
   }, [editMode, editFileKey, replaceAttachedFiles]);
 
   // Always buffer files locally — upload happens on send, not on attach
-  const attachFiles = useCallback((files: FileList | File[]) => {
+  const attachFiles = useCallback((files: FileList | File[], folders?: Set<File>) => {
     if (uploadInFlight.current) return;
-    const fileArray = Array.from(files);
+    const fileArray = acceptFiles(Array.from(files), attachedFilesRef.current, folders);
     if (fileArray.length === 0) return;
     setAttachedFiles((prev) => [
       ...prev,
@@ -969,9 +971,7 @@ export const ChatInput: FC<Props> = ({
       e.preventDefault();
       e.stopPropagation();
       setIsDragOver(false);
-      if (e.dataTransfer.files.length > 0) {
-        attachFiles(e.dataTransfer.files);
-      }
+      attachFiles(e.dataTransfer.files, droppedFolders(e.dataTransfer));
     },
     [attachFiles]
   );
@@ -1030,7 +1030,7 @@ export const ChatInput: FC<Props> = ({
 
   const autoFocus = use$(autoFocus$);
   const conversation = conversationId ? use$(conversations$.get(conversationId)) : undefined;
-  const isGenerating = conversation?.isGenerating || !!conversation?.executingTool;
+  const isGenerating = !!conversation && isTurnRunning(conversation);
   // "Busy" also covers a pending tool confirmation or elicitation: generation
   // is paused waiting for the user, but the step isn't done. Queueing/flushing
   // must treat this as busy, otherwise a queued message flushes mid-step and the

@@ -50,6 +50,35 @@ def test_close_finishes_the_cleanup_of_a_dropped_stream(
     assert "Task was destroyed" not in caplog.text
 
 
+def test_close_finishes_the_cleanup_of_nested_streams(
+    client: MCPClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """As in httpx: the inner stream is only dropped once the outer one is done."""
+    cleaned_up = []
+
+    async def stream(depth: int) -> AsyncIterator[int]:
+        inner = stream(depth - 1) if depth else None  # held until this one is done
+        try:
+            if inner:
+                async for item in inner:
+                    yield item
+            else:
+                yield 1
+        finally:
+            await asyncio.sleep(0.01)
+            cleaned_up.append(depth)
+
+    async def read_one() -> None:
+        async for _ in stream(3):
+            break
+
+    client.loop.run_until_complete(read_one())
+    client.close()
+    gc.collect()
+    assert cleaned_up == [3, 2, 1, 0]
+    assert "Task was destroyed" not in caplog.text
+
+
 def test_close_does_not_wait_forever_for_a_stuck_task(
     client: MCPClient, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:

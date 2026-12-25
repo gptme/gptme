@@ -1,12 +1,65 @@
 """Shared attachment copying and reference remapping for conversation forks."""
 
+import errno
+import logging
 import shutil
+import stat
 from dataclasses import replace
 from pathlib import Path
 
 from ..message import Message
+from ..util import resolve_path
 from ..util.file_storage import get_stored_path
 from ..util.uri import URI, FilePath
+
+logger = logging.getLogger(__name__)
+
+
+def _is_unsafe_source(path: Path, root: Path) -> bool:
+    """Whether ``path`` exists but must not be copied out of logdir subtree ``root``.
+
+    Only plain files and directories that really live under a real ``root`` are
+    copied: a symlink could pull in a file from outside the conversation, and
+    reading a FIFO blocks. A missing path is not unsafe, there is just nothing
+    to copy.
+    """
+    try:
+        if not stat.S_ISDIR(root.lstat().st_mode):
+            return True
+        mode = path.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            return True
+        return not resolve_path(path).is_relative_to(resolve_path(root))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return True
+        raise
+
+
+def _ignore_special(directory: str, names: list[str]) -> list[str]:
+    """``copytree`` filter: skip symlinks, FIFOs, sockets and devices."""
+    skipped = [
+        name
+        for name in names
+        if stat.S_IFMT((Path(directory) / name).lstat().st_mode)
+        not in (stat.S_IFREG, stat.S_IFDIR)
+    ]
+    if skipped:
+        logger.warning("Fork skips non-regular files in %s: %s", directory, skipped)
+    return skipped
+
+
+def copy_logdir_tree(source: Path, dest: Path) -> None:
+    """Copy a logdir subtree (``files/``, ``attachments/``) without special files.
+
+    Copy errors propagate, so the caller can discard the incomplete fork.
+    """
+    if _is_unsafe_source(source, source):
+        logger.warning("Fork skips %s: not a real directory", source)
+    elif source.exists():
+        shutil.copytree(source, dest, ignore=_ignore_special, dirs_exist_ok=True)
 
 
 def _fork_message_file_reference(
@@ -17,16 +70,24 @@ def _fork_message_file_reference(
         return file_ref, False
 
     path = Path(file_ref)
-    try:
-        rel = path.relative_to(source_attachments)
-        return dest_attachments / rel, True
-    except ValueError:
-        pass
-
+    rel: Path | None = None
     if path.parts[:1] == ("attachments",):
-        return dest_attachments / Path(*path.parts[1:]), True
+        rel = Path(*path.parts[1:])
+    elif path.is_relative_to(source_attachments):
+        rel = path.relative_to(source_attachments)
+    elif path.is_absolute():
+        # The logs dir may be reached through a symlink (macOS /var), while the
+        # reference was stored resolved.
+        try:
+            rel = path.relative_to(resolve_path(source_attachments))
+        except (OSError, ValueError):
+            pass
 
-    return path, False
+    # ".." would read outside the source and write outside the fork; an empty
+    # path is the attachments directory itself, not an attachment.
+    if rel is None or not rel.parts or ".." in rel.parts:
+        return path, False
+    return dest_attachments / rel, True
 
 
 def copy_messages_for_fork(
@@ -39,7 +100,8 @@ def copy_messages_for_fork(
     """Copy a message slice with its attachments and content-addressed files.
 
     CLI forks copy the whole file trees first, including unreferenced files.
-    In that case only remap references; do not copy through preserved symlinks.
+    In that case only remap references and add the referenced files that the
+    tree copy skipped, because they are reached through a directory symlink.
     """
     source_attachments = source_logdir / "attachments"
     dest_attachments = dest_logdir / "attachments"
@@ -50,6 +112,7 @@ def copy_messages_for_fork(
     for msg in messages:
         new_files: list[FilePath] = []
         path_map: dict[str, str] = {}
+        unsafe_refs: set[str] = set()
         for file_ref in msg.files:
             new_ref, copied = _fork_message_file_reference(
                 file_ref, source_attachments, dest_attachments
@@ -59,15 +122,25 @@ def copy_messages_for_fork(
                 assert isinstance(new_ref, Path)
                 path_map[str(file_ref)] = str(new_ref)
                 source_path = source_attachments / new_ref.relative_to(dest_attachments)
-                attachment_copies.add((source_path, new_ref))
+                if _is_unsafe_source(source_path, source_attachments):
+                    logger.warning("Fork skips unsafe attachment %s", source_path)
+                    unsafe_refs.add(str(new_ref))
+                else:
+                    attachment_copies.add((source_path, new_ref))
 
         new_file_hashes = {
             path_map.get(path, path): digest for path, digest in msg.file_hashes.items()
         }
         dead_refs: set[str] = set()
         for path, digest in msg.file_hashes.items():
+            if path_map.get(path) in unsafe_refs:
+                # The reference is dropped below, so nothing needs its snapshot.
+                new_file_hashes.pop(path_map[path], None)
+                continue
             source_snapshot = get_stored_path(source_logdir, digest, Path(path).suffix)
-            if source_snapshot is not None:
+            if source_snapshot is not None and not _is_unsafe_source(
+                source_snapshot, source_logdir / "files"
+            ):
                 snapshot_copies.add(
                     (source_snapshot, dest_logdir / "files" / source_snapshot.name)
                 )
@@ -88,19 +161,22 @@ def copy_messages_for_fork(
                     )
                 if not live_path.is_file():
                     dead_refs.add(new_path)
+        # A skipped file is missing in the fork, and image readers open it directly.
+        dead_refs |= unsafe_refs
         filtered_files = [f for f in new_files if str(f) not in dead_refs]
         copied_messages.append(
             replace(msg, files=filtered_files, file_hashes=new_file_hashes)
         )
 
     if files_already_copied:
-        return copied_messages
+        snapshot_copies.clear()
+        attachment_copies = {(s, d) for s, d in attachment_copies if not d.exists()}
 
     for source_path, dest_path in attachment_copies:
         if not source_path.exists():
             continue
         if source_path.is_dir():
-            shutil.copytree(source_path, dest_path, dirs_exist_ok=True)
+            copy_logdir_tree(source_path, dest_path)
         else:
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_path, dest_path)

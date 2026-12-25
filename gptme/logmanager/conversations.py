@@ -61,7 +61,8 @@ def _format_duration(seconds: float) -> str:
 
 def _conversation_files() -> list[Path]:
     # NOTE: only returns the main conversation, not branches (to avoid duplicates)
-    # returns the conversation files sorted by modified time (newest first)
+    # returns the conversation files sorted by modified time (newest first),
+    # then by id, so that the order is the one the server's cursors rely on
     logsdir = get_logs_dir()
 
     def _mtime(f: Path) -> float:
@@ -70,7 +71,11 @@ def _conversation_files() -> list[Path]:
         except FileNotFoundError:
             return 0.0
 
-    return sorted(logsdir.glob("*/conversation.jsonl"), key=lambda f: -_mtime(f))
+    return sorted(
+        logsdir.glob("*/conversation.jsonl"),
+        key=lambda f: (_mtime(f), f.parent.name),
+        reverse=True,
+    )
 
 
 def is_test_conversation_id(conv_id: str) -> bool:

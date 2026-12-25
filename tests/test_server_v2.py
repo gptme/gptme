@@ -1804,7 +1804,9 @@ def test_external_session_provider_get_session_searches_beyond_list_limit():
 
     provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
     late_path = Path("/tmp/sessions/late-session.jsonl")
-    provider._discover_paths = lambda days: [late_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [  # type: ignore[method-assign]
+        late_path
+    ]
 
     class _Transcript:
         def to_dict(self) -> dict[str, Any]:
@@ -1837,7 +1839,10 @@ def test_external_session_provider_list_sessions_skips_unreadable_transcripts():
     provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
     bad_path = Path("/tmp/sessions/bad-session.jsonl")
     good_path = Path("/tmp/sessions/good-session.jsonl")
-    provider._discover_paths = lambda days: [bad_path, good_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [  # type: ignore[method-assign]
+        bad_path,
+        good_path,
+    ]
 
     class _Transcript:
         def __init__(self, path: Path) -> None:
@@ -1878,7 +1883,7 @@ def test_external_session_provider_get_session_skips_unreadable_matching_transcr
 
     provider = ExternalSessionProvider.__new__(ExternalSessionProvider)
     bad_path = Path("/tmp/sessions/bad-session.jsonl")
-    provider._discover_paths = lambda days: [bad_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [bad_path]  # type: ignore[method-assign]
 
     def _read_transcript(path: Path) -> Any:
         raise ValueError(f"cannot read {path}")
@@ -1930,6 +1935,8 @@ def test_cli_provider_list_sessions(monkeypatch):
 
     def mock_run_cli(args: list[str], timeout: int = 60) -> str | None:
         if args[0] == "discover":
+            if "--help" in args:  # capability probe, not a discovery scan
+                return None
             call_count["discover"] += 1
             return discover_output
         if args[0] == "transcript":
@@ -2137,7 +2144,9 @@ def test_external_session_list_then_get_roundtrip(client: FlaskClient, monkeypat
     # Use a resolved path so the ID is the same everywhere — _discover_paths
     # resolves in production; tests that override it must do the same.
     session_path = Path("/tmp/sessions/roundtrip-session.jsonl").resolve()
-    provider._discover_paths = lambda days: [session_path]  # type: ignore[method-assign]
+    provider._discover_paths = lambda days, cc_newest=None, cc_undated=False: [  # type: ignore[method-assign]
+        session_path
+    ]
 
     class _Transcript:
         def to_dict(self) -> dict[str, Any]:
@@ -3087,9 +3096,9 @@ def test_v2_create_conversation_default_system_prompt(
         "gptme.prompts.workspace.config_path",
         str(tmp_path / "config.toml"),
     )
-    # Isolate from any configured default model: its default_tool_format would
-    # change the prompt content and break the hardcoded "markdown" comparison below.
-    monkeypatch.setattr("gptme.server.api_v2.get_default_model", lambda: None)
+    # Isolate from any configured default model: the prompt names it, and its
+    # default_tool_format would break the hardcoded "markdown" comparison below.
+    monkeypatch.setattr("gptme.server.api_v2._effective_model", lambda *_a, **_k: None)
 
     convname = f"test-server-v2-{random.randint(0, 1000000)}"
     # Explicit external workspace: creation accepts client-supplied workspace

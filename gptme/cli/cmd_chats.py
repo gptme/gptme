@@ -778,7 +778,7 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
 
     from ..config.chat import ChatConfig  # fmt: skip
     from ..logmanager import conversation_name_error  # fmt: skip
-    from ..logmanager.fork import copy_messages_for_fork  # fmt: skip
+    from ..logmanager.fork import copy_logdir_tree, copy_messages_for_fork  # fmt: skip
     from ..logmanager.manager import Log  # fmt: skip
 
     if not _is_valid_id(id):
@@ -846,9 +846,7 @@ def chats_fork(id: str, at_turn: int, fork_name: str | None):
             agent_profile=source_config.agent_profile,
         ).save()
         for subdir in ("files", "attachments"):
-            src = source_logdir / subdir
-            if src.exists():
-                shutil.copytree(src, new_logdir / subdir, symlinks=True)
+            copy_logdir_tree(source_logdir / subdir, new_logdir / subdir)
         copied = copy_messages_for_fork(
             sliced, source_logdir, new_logdir, files_already_copied=True
         )

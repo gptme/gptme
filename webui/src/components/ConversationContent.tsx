@@ -42,7 +42,7 @@ import type { Message } from '@/types/conversation';
 import { InlineToolConfirmation } from './InlineToolConfirmation';
 import { InlineElicitation } from './InlineElicitation';
 import { MessageSearchBar } from './MessageSearchBar';
-import { InlineToolExecution, ToolCompletionBadge } from './InlineToolExecution';
+import { InlineToolExecution } from './InlineToolExecution';
 import { OpenConversationPathButton } from './OpenConversationPathButton';
 import { observable } from '@legendapp/state';
 import { Memo, use$, useObservable, useObserveEffect } from '@legendapp/state/react';
@@ -56,6 +56,8 @@ import { Button } from '@/components/ui/button';
 import { isDemoMode } from '@/utils/connectionConfig';
 import { isLikelyChromeCorsPna } from '@/utils/api';
 import { getClientForServer } from '@/stores/serverClients';
+import { useEmbeddedContext } from '@/contexts/EmbeddedContext';
+import { isDefaultLocalServerUrl } from '@/utils/localServer';
 
 interface Props {
   conversationId: string;
@@ -109,6 +111,7 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const paneOwnerRef = useRef<symbol>(Symbol('conversation-pane'));
 
   const { api, connectionConfig, connect, getClient } = useApi();
+  const { hideLocalConnectionHelp } = useEmbeddedContext();
   // When a conversation's server is removed from the registry, getClient(serverId) silently
   // falls back to the primary client. Detect this so the banner can report "server not found"
   // instead of showing the wrong server's connection status.
@@ -120,6 +123,11 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   const serverConnectionStatus = useConnectionStatus(serverClient);
   const [isRetryingConnection, setIsRetryingConnection] = useState(false);
   const hasSession$ = useObservable<boolean>(false);
+  // The tool card stays up for the turn, except while an approval waits.
+  const toolTurnOpen$ = useObservable(
+    () => !conversation$?.pendingTool.get() && !!conversation$?.toolTurnOpen.get(),
+    [conversation$]
+  );
   const { defaultModel } = useModels();
 
   // Message search state — declared early so keyboard handlers can reference them
@@ -1170,8 +1178,15 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
   // connection drops mid-session. This fires on load when the server was never reachable.
   // Only once the server is genuinely unreachable — not during the initial probe or a
   // client swap (token refresh), which used to flash this banner on every load.
+  // A host such as gptme.ai drops the entry of a sleeping instance and shows its own
+  // notice with a wake button. Only the local preset is left then. With another server
+  // as the fallback the banner stays: the chat would silently use the wrong server.
+  const hostHandlesConnection =
+    hideLocalConnectionHelp && isDefaultLocalServerUrl(serverClient.baseUrl);
   const showServerDisconnectedBanner =
-    (serverNotFound || serverConnectionStatus === 'disconnected') && !isDemoMode();
+    (serverNotFound || serverConnectionStatus === 'disconnected') &&
+    !hostHandlesConnection &&
+    !isDemoMode();
 
   // Classify failure reason to give actionable guidance (mirrors WelcomeView logic).
   const disconnectedDesc = (() => {
@@ -1689,14 +1704,14 @@ export const ConversationContent: FC<Props> = ({ conversationId, serverId, isRea
           />
         )}
 
-        {/* Inline Tool Execution */}
+        {/* Inline Tool Execution: one card for the turn's tools, finished ones included */}
         <InlineToolExecution
+          key={conversationId}
           executingTool$={conversation$?.executingTool}
+          lastCompletedTool$={conversation$?.lastCompletedTool}
+          turnOpen$={toolTurnOpen$}
           onShown={followExecutingCard}
         />
-
-        {/* Tool completion badge — briefly shows after tool finishes */}
-        <ToolCompletionBadge lastCompletedTool$={conversation$?.lastCompletedTool} />
 
         {/* Reserve room for the floating composer: never less than the old
             fixed 10rem, and as tall as the composer once a long draft grows it. */}
