@@ -74,9 +74,11 @@ def document_to_text(path: Path, *, formulas: bool = False) -> DocumentText:
     """
     try:
         info = path.stat()
+        return _document_to_text(path, formulas, info.st_mtime_ns, info.st_size)
     except OSError as e:
-        raise DocumentError(f"{path.name} cannot be opened ({e.strerror}).") from None
-    return _document_to_text(path, formulas, info.st_mtime_ns, info.st_size)
+        raise DocumentError(
+            f"{path.name} cannot be opened ({e.strerror or e})."
+        ) from None
 
 
 # Attachments are put into the prompt again at every step of a conversation.
@@ -103,7 +105,7 @@ def _read_zip(path: Path, extract: Callable[[_ZipReader], T]) -> T:
     try:
         with zipfile.ZipFile(path) as zf:
             return extract(_ZipReader(zf))
-    except DocumentError:
+    except (DocumentError, OSError):
         raise
     except zipfile.BadZipFile:
         raise DocumentError(
@@ -275,7 +277,7 @@ def read_pdf(path: Path) -> tuple[list[str], int, str]:
                 return pages, total, "the size limit"
             pages.append((page.extract_text() or "").strip())
             chars += len(pages[-1])
-    except DocumentError:
+    except (DocumentError, OSError):
         raise
     except Exception as e:
         # pypdf raises almost anything on a damaged file.

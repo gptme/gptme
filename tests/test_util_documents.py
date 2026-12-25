@@ -201,6 +201,20 @@ def test_broken_files_end_in_one_sentence(tmp_path, name):
         document_to_text(path)
 
 
+@pytest.mark.parametrize("name", ["a.pdf", "a.docx"])
+def test_unreadable_file_is_not_called_damaged(tmp_path, monkeypatch, name):
+    path = tmp_path / name
+    path.write_bytes(b"x")
+
+    def denied(*args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("builtins.open", denied)
+    monkeypatch.setattr("io.open", denied)
+    with pytest.raises(DocumentError, match="cannot be opened .Permission denied"):
+        document_to_text(path)
+
+
 def test_zip_bomb_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(documents, "MAX_PART_BYTES", 1000)
     path = _zip(

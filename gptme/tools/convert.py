@@ -809,7 +809,7 @@ class PDFToTextConverter(Converter):
                 warnings.append(
                     "pypdf extracted no text (scanned PDF?); trying pdftotext"
                 )
-            except DocumentError as e:
+            except (DocumentError, OSError) as e:
                 warnings.append(f"pypdf failed: {e}")
 
         if avail.pdftotext:
@@ -951,7 +951,7 @@ class DocumentToTextConverter(Converter):
         if is_docx:
             try:
                 text = _docx_to_text(src, markdown=dest.suffix.lower() == ".md")
-            except DocumentError as e:
+            except (DocumentError, OSError) as e:
                 warnings.append(str(e))
             else:
                 try:
