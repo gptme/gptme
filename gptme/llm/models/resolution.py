@@ -353,6 +353,8 @@ def _find_vendor_properties(model_name: str) -> "_ModelDictMeta | None":
 
     For gateways that keep the vendors' names. Our short list for the gateway
     would lend a neighbour's context and price instead (Sonnet 4.5 as Haiku 5.5).
+    A name the vendor's list lacks takes that list's closest model, as it does
+    with the vendor's own key.
     """
     vendor, _, name = model_name.split("@")[0].partition("/")
     models = MODELS.get(cast("Provider", vendor))
@@ -361,7 +363,14 @@ def _find_vendor_properties(model_name: str) -> "_ModelDictMeta | None":
     provider = cast("Provider", vendor)
     found = models.get(name) or _find_base_model_properties(provider, name)
     if not found:
-        return None
+        closest = _find_closest_model(provider, name)
+        if not closest:
+            return None
+        borrowed, found = closest
+        log_warn_once(
+            f"Unknown model requesty/{model_name}: "
+            f"using metadata from {vendor}/{borrowed}"
+        )
     props = cast("_ModelDictMeta", dict(found))
     props.pop("context_budget", None)  # validated for the vendor's API only
     props["default_tool_format"] = "tool"

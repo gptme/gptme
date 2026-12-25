@@ -1169,6 +1169,9 @@ def test_claude_haiku_5_5_has_first_class_metadata():
         ("anthropic/claude-sonnet-4-5", "anthropic/claude-sonnet-4-5"),
         ("openai/gpt-6-luna", "openai/gpt-6-luna"),
         ("openai/gpt-4o-2024-11-20", "openai/gpt-4o"),
+        # not in the vendor's list: its closest model, not Requesty's Haiku
+        ("anthropic/claude-sonnet-5-1", "anthropic/claude-sonnet-5-1"),
+        ("anthropic/claude-opus-5-2", "anthropic/claude-opus-5-2"),
     ],
 )
 def test_requesty_model_takes_limits_and_price_from_its_vendor(name, vendor_model):
@@ -1178,3 +1181,9 @@ def test_requesty_model_takes_limits_and_price_from_its_vendor(name, vendor_mode
     assert model.context == vendor.context
     assert model.price_input == vendor.price_input
     assert model.default_tool_format == "tool"
+
+
+def test_requesty_model_of_an_unknown_vendor_gets_the_generic_fallback():
+    model = get_model("requesty/some-vendor/some-model")
+    assert model.context == 128_000
+    assert model.price_input == 0
