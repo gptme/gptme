@@ -978,6 +978,7 @@ def _read_pdf_url(
     max_pages: int | None = None,
     data: bytes | None = None,
     response: "requests.Response | None" = None,
+    body: bytes | None = None,
 ) -> str:
     """Read PDF content from URL using pypdf.
 
@@ -1002,6 +1003,8 @@ def _read_pdf_url(
         max_pages = DEFAULT_PDF_MAX_PAGES
 
     try:
+        if data is None and body is not None:
+            data = body
         if data is None:
             if response is None:
                 # Download PDF content
@@ -1247,8 +1250,12 @@ def _read_url_plain(url: str, max_pages: int | None = None) -> str:
         ) as response:
             content_type = response.headers.get("Content-Type", "").lower()
             if content_type.startswith("application/pdf"):
-                # This response, not a new one: a redirect may have set a cookie.
-                return _read_pdf_url(response.url, max_pages, response=response)
+                # The same limits as for a page, then this response's body:
+                # a redirect may have set a cookie.
+                body, cut = _browser_plain._read_body(response, deadline)
+                if cut:
+                    raise RuntimeError(f"Could not read {url}: the PDF stopped {cut}")
+                return _read_pdf_url(response.url, max_pages, response, body)
             return _browser_plain.fetch(response, url, deadline)
     except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as e:
         raise RuntimeError(f"Could not read {url}: {e}") from e
