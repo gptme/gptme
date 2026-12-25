@@ -1179,6 +1179,33 @@ class TestFileToolSecretPaths:
         assert _is_secret_path("~/.claude/.credentials.json")
         assert _is_secret_path("~/.codex/auth.json")
 
+    @pytest.mark.parametrize("var", ["CLAUDE_CONFIG_DIR", "CODEX_HOME"])
+    @pytest.mark.parametrize("spelling", ["dotdot", "symlink"])
+    def test_relocated_agent_dir_is_blocked_in_every_spelling(
+        self, tmp_path, monkeypatch, var, spelling
+    ):
+        """A ``..`` or symlinked profile dir must not leave the canonical file open."""
+        from gptme.guards.secret_path import detect
+        from gptme.hooks.guardrails import _is_secret_path
+
+        name = ".credentials.json" if var == "CLAUDE_CONFIG_DIR" else "auth.json"
+        real = tmp_path / "real"
+        real.mkdir()
+        (real / name).write_text("{}")
+        if spelling == "dotdot":
+            (tmp_path / "x").mkdir()
+            monkeypatch.setenv(var, str(tmp_path / "x" / ".." / "real"))
+        else:
+            (tmp_path / "link").symlink_to(real)
+            monkeypatch.setenv(var, str(tmp_path / "link"))
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "creds").symlink_to(real / name)
+
+        assert _is_secret_path(str(real / name))
+        assert detect(f"cat {real / name}", ws) is not None
+        assert detect("cat creds", ws) is not None
+
     @pytest.mark.parametrize("value", ["", "  ", "relative/dir"])
     def test_unusable_agent_dir_value_adds_no_entry(self, monkeypatch, value):
         from gptme.guards.secret_path import _agent_credential_files

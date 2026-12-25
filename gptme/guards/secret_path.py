@@ -65,16 +65,20 @@ def _agent_credential_files() -> list[str]:
     ``CLAUDE_CONFIG_DIR`` and ``CODEX_HOME`` move the file, so the default entries
     alone leave the login file of a relocated profile readable. A value that is
     not absolute after ``~`` expansion is ignored, as Claude Code's own resolver
-    does.
+    does. Each file is listed as spelled, ``..``-collapsed and symlink-resolved,
+    because targets are compared in their resolved form too.
     """
-    files = []
+    files: list[str] = []
     for var, name in _AGENT_CREDENTIAL_ENV:
         raw = os.environ.get(var, "").strip()
         if not raw:
             continue
         directory = os.path.expanduser(raw)
         if os.path.isabs(directory):
-            files.append(os.path.join(directory, name))
+            path = os.path.join(directory, name)
+            for spelling in (path, os.path.abspath(path), os.path.realpath(path)):
+                if spelling not in files:
+                    files.append(spelling)
     return files
 
 
