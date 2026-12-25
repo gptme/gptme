@@ -47,6 +47,9 @@ def test_documented_loop_parses_every_line(tmp_path: Path, tool: str, code: str)
         "GPTME_LOGS_HOME": str(tmp_path / "logs"),
         # mock/echo repeats the tool call: one step is enough to run it.
         "GPTME_MAX_STEPS": "1",
+        # CI has a project .venv, so "auto" picks the kernel backend, which
+        # does not stream to stderr as the cell runs.
+        "GPTME_IPYTHON_BACKEND": "inprocess",
     }
 
     result = subprocess.run(
