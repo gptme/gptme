@@ -111,7 +111,18 @@ def test_supersede_error_escapes_the_yaml_it_quotes(env: Path):
 
 
 @pytest.mark.parametrize(
-    "char", ["\u00ad", "\u034f", "\u061c", "\u180e", "\u3164", "\ufe0f", "\U000e0020"]
+    "char",
+    [
+        "\u00ad",
+        "\u034f",
+        "\u061c",
+        "\u180e",
+        "\u3164",
+        "\ufe0f",
+        "\U000e0020",
+        "\u115f",
+        "\U000e0100",
+    ],
 )
 def test_clean_escapes_other_invisible_characters_in_a_name(char: str):
     # "plain" plus one of these prints exactly like "plain" without the escape.

@@ -46,7 +46,7 @@ _REORDERING = "\u200b\u2028-\u202e\u2060-\u2069\ufeff"
 # default-ignorable characters: soft hyphen, combining grapheme joiner, Arabic
 # letter mark, Mongolian vowel separator, Hangul fillers, variation selectors
 # and tag characters.
-_JOINING = "\u200c-\u200f\u00ad\u034f\u061c\u180e\u3164\uffa0\ufe00-\ufe0f\U000e0000-\U000e007f"
+_JOINING = "\u200c-\u200f\u00ad\u034f\u061c\u180e\u115f\u1160\u180b-\u180f\u3164\uffa0\ufe00-\ufe0f\U000e0000-\U000e007f\U000e0100-\U000e01ef"
 _UNSAFE_DISPLAY_RE = re.compile(f"[\x00-\x1f\x7f-\x9f{_REORDERING}{_JOINING}]")
 # A backslash that an escape could be mistaken for is doubled, so the six
 # characters ``\u202e`` typed into a name differ from a real U+202E. Other

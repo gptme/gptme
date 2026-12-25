@@ -12,8 +12,8 @@ from pathlib import Path
 from ..dirs import get_workspace
 from ..memory import MemoryEntry, MemoryRoot, MemoryStore, slugify, update_index_line
 from ..memory.roots import SCOPES
-from ..memory.schema import TYPE_ORDER, MemoryParseError
-from ..memory.schema import printable as _printable
+from ..memory.schema import DISGUISED_NAME_RE, TYPE_ORDER, MemoryParseError
+from ..memory.schema import printable as _show
 from ..message import Message
 from ..util.ask_execute import execute_with_confirmation
 from .base import Parameter, ToolSpec, ToolUse, get_current_tool_use
@@ -65,6 +65,11 @@ def examples(tool_format):
 {call.to_output(tool_format)}
 > System: Memory 'prefer-short-answers' saved (scope: user).
 """.strip()
+
+
+def _printable(text: str) -> str:
+    """Escape controls and invisible characters, and keep a typed escape distinct."""
+    return _show(_show(text, DISGUISED_NAME_RE))
 
 
 def _save_prompt(name: str, scope: str, target: Path) -> str:
