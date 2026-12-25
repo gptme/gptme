@@ -254,6 +254,13 @@ def changes(logdir: Path, turn: str) -> TurnChanges | None:
     return result if result.paths else None
 
 
+def kept_bytes(logdir: Path, turn: str, path: Path) -> bytes:
+    """``path`` as it was before ``turn``; empty if it did not exist."""
+    turn_dir = Path(logdir) / HISTORY_DIR / turn
+    entry = _load(turn_dir)["files"][str(path)]
+    return (turn_dir / entry["blob"]).read_bytes() if entry["existed"] else b""
+
+
 def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
     """Restore what ``turn`` changed. Returns what was taken back.
 
@@ -302,5 +309,45 @@ def take_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
         _save(back_dir, back)
         _save(turn_dir, manifest)
     _save(back_dir, back)
-    prune(turn_dir.parent, keep=(turn_dir, back_dir))
+    origin = turn_dir.with_name(turn.split("-back-")[0])
+    prune(turn_dir.parent, keep=(turn_dir, back_dir, origin))
+    return done
+
+
+def taken_back(logdir: Path, turn: str) -> list[Path]:
+    """Files of ``turn`` that were taken back and can still be put back."""
+    turn_dir = Path(logdir) / HISTORY_DIR / turn
+    return [
+        Path(key)
+        for key, entry in _load(turn_dir)["files"].items()
+        if entry.get("taken_back") and turn_dir.with_name(entry["taken_back"]).exists()
+    ]
+
+
+def put_back(logdir: Path, turn: str, force: bool = False) -> TurnChanges:
+    """Put back what taking back ``turn`` replaced, so it can be taken back again.
+
+    Like ``take_back``, this skips files changed since unless ``force``.
+    """
+    turn_dir = Path(logdir) / HISTORY_DIR / turn
+    manifest = _load(turn_dir)
+    done = TurnChanges(turn)
+    names = {e.get("taken_back") for e in manifest["files"].values()}
+    for name in sorted(n for n in names if n):
+        record = turn_dir.with_name(name)
+        if not record.exists():
+            continue  # pruned
+        result = take_back(logdir, name, force=force)
+        restored = {str(p) for p in result.changed + result.created}
+        for key, entry in manifest["files"].items():
+            if entry.get("taken_back") == name and key in restored:
+                del entry["taken_back"]
+                entry["after"] = _hash(Path(key))
+        _save(turn_dir, manifest)
+        done.changed += result.changed + result.created
+        done.changed_since += result.changed_since
+        done.failed += result.failed
+        if all(e.get("taken_back") for e in _load(record)["files"].values()):
+            for spent in record.parent.glob(f"{name}*"):
+                shutil.rmtree(spent, ignore_errors=True)
     return done
