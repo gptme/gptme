@@ -115,6 +115,22 @@ class TestIsSecretPath:
         assert _find_secret_path_in_cmd("cat ~/.config/gptme/memory/../*.toml")
         assert _find_secret_path_in_cmd("cat ~/.config/gptme/*")
 
+    def test_gptme_memory_symlink_with_linked_config(self, fake_home):
+        """A link out of memory/ is caught when ~/.config itself is a link."""
+        real = fake_home / "dotfiles" / "gptme"
+        (real / "memory").mkdir(parents=True)
+        (real / "auth").mkdir()
+        (real / "auth" / "session.json").write_text("x")
+        (real / "memory" / "note.md").write_text("x")
+        (real / "memory" / "x.md").symlink_to("../auth/session.json")
+        (fake_home / ".config").symlink_to(fake_home / "dotfiles")
+        memory = fake_home / ".config" / "gptme" / "memory"
+        assert not _is_secret_target(str(memory / "note.md"))
+        assert not _find_secret_path_in_cmd("cat ~/.config/gptme/memory/note.md")
+        assert _is_secret_target(str(memory / "x.md"))
+        assert _find_secret_path_in_cmd("cat ~/.config/gptme/memory/x.md")
+        assert _find_secret_path_in_cmd("cat ~/.config/gptme/memory/*.md")
+
     def test_dotdot_into_secret_dir(self, fake_home):
         assert _is_secret_path("~/work/../.ssh/config")
         assert _is_secret_path(f"{fake_home}/work/../.ssh/config")
