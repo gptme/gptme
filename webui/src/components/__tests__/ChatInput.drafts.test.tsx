@@ -103,8 +103,8 @@ jest.mock('@/hooks/useModels', () => ({
   }),
 }));
 
-jest.mock('@/hooks/useWorkspaces', () => ({
-  useWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
+jest.mock('@/hooks/useNewChatWorkspaces', () => ({
+  useNewChatWorkspaces: () => ({ workspaces: [], addCustomWorkspace: jest.fn() }),
 }));
 
 jest.mock('@/hooks/useFileAutocomplete', () => ({

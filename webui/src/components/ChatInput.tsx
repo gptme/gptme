@@ -14,7 +14,8 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PromptTextarea } from '@/components/PromptTextarea';
-import { SubmitButton, WorkspaceBadge } from '@/components/ChatInputControls';
+import { SubmitButton } from '@/components/ChatInputControls';
+import { NewChatFolder } from '@/components/NewChatFolder';
 import {
   useState,
   useEffect,
@@ -60,7 +61,7 @@ import {
 } from '@/stores/conversations';
 import { isTurnRunning } from '@/utils/turnState';
 import { selectedAgent$, rightSidebarVisible$, rightSidebarActiveTab$ } from '@/stores/sidebar';
-import { useWorkspaces } from '@/hooks/useWorkspaces';
+import { useNewChatWorkspaces } from '@/hooks/useNewChatWorkspaces';
 import { useWorkspaceSelection } from '@/hooks/useWorkspaceSelection';
 import { WorkspaceSelector } from '@/components/WorkspaceSelector';
 import type { WorkspaceProject, Agent } from '@/utils/workspaceUtils';
@@ -980,7 +981,7 @@ export const ChatInput: FC<Props> = ({
   const connectionStatus = useConnectionStatus();
 
   // Get available workspaces and agents using reusable hooks
-  const { workspaces: availableWorkspaces, addCustomWorkspace } = useWorkspaces(false);
+  const newChatWorkspaces = useNewChatWorkspaces(!conversationId);
   const { agents: availableAgents } = useAgents(false);
 
   // File autocomplete for @ mentions
@@ -1906,12 +1907,12 @@ export const ChatInput: FC<Props> = ({
                           setTemperature={setTemperature}
                           topP={topP}
                           setTopP={setTopP}
-                          availableWorkspaces={availableWorkspaces}
+                          availableWorkspaces={newChatWorkspaces.workspaces}
                           isDisabled={isDisabled}
                           showWorkspaceSelector={!conversationId}
                           onAddWorkspace={(path: string) => {
                             console.log('[ChatInput] Adding new workspace:', path);
-                            addCustomWorkspace(path);
+                            newChatWorkspaces.addCustomWorkspace(path);
                           }}
                           onOpenChatSettings={
                             conversationId
@@ -1933,16 +1934,15 @@ export const ChatInput: FC<Props> = ({
                         />
                       )}
 
-                      {/* Workspace badge for new conversations */}
-                      {!conversationId &&
-                        selectedWorkspace &&
-                        selectedWorkspace !== '.' &&
-                        workspaceExplicitlySelected && (
-                          <WorkspaceBadge
-                            workspace={selectedWorkspace}
-                            onRemove={() => handleWorkspaceChange('.')}
-                          />
-                        )}
+                      {!conversationId && (
+                        <NewChatFolder
+                          workspace={selectedWorkspace}
+                          isExplicit={workspaceExplicitlySelected}
+                          serverDirectory={newChatWorkspaces.serverDirectory}
+                          isDisabled={isDisabled}
+                          onChange={handleWorkspaceChange}
+                        />
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1">
