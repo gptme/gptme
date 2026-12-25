@@ -815,38 +815,50 @@ export function ApiProvider({
   // The app's token rotates every launch, so what holds 5700 now refuses it; the
   // user's own token is accepted by their server. Ask it once, and mark the
   // entry only when the token is refused, so the app's server is followed.
+  //
+  // Only the selected entry is asked, at the URL the user saved: that is where
+  // the app is about to send its token anyway, so the probe discloses nothing
+  // new. An unselected entry is asked once the user selects it. A user's own
+  // token that a foreign server on 5700 refuses cannot be told from the app's
+  // old token; the entry is unreachable with it either way, so it follows the
+  // app's server.
   const probedUnmarkedRef = useRef(new Set<string>());
   useEffect(() => {
     if (!tauriServerStatus || tauriServerStatus.existing_server_detected) return;
     if (!tauriServerStatus.auth_token || tauriServerStatus.port === 5700) return;
-    for (const server of registry.servers) {
-      if (!server.authToken || server.sidecarManaged || !isDefaultLoopbackTarget(server.baseUrl)) {
-        continue;
-      }
-      const key = `${server.id}:${server.authToken}:${tauriServerStatus.port}`;
-      if (probedUnmarkedRef.current.has(key)) continue;
-      probedUnmarkedRef.current.add(key);
-      const { id, authToken } = server;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3000);
-      void fetch(`${DEFAULT_LOCAL_SERVER_URL}/api/v2/conversations?limit=1`, {
-        headers: { Authorization: `Bearer ${authToken}` },
-        signal: controller.signal,
-      })
-        .finally(() => clearTimeout(timer))
-        .then((response) => {
-          if (response.status !== 401 && response.status !== 403) return;
-          // Re-read: the entry may have been edited while the request was out.
-          const current = serverRegistry$.get().servers.find((s) => s.id === id);
-          if (current?.authToken === authToken && !current.sidecarManaged) {
-            updateServer(id, { sidecarManaged: true });
-          }
-        })
-        .catch(() => {
-          // Nothing answered (or too slowly): leave the entry as the user's own.
-        });
+    const server = activeServer;
+    if (!server?.authToken || server.sidecarManaged || !isDefaultLoopbackTarget(server.baseUrl)) {
+      return;
     }
-  }, [registry.servers, tauriServerStatus]);
+    const probedUrl = server.baseUrl.replace(/\/+$/, '');
+    const key = `${server.id}:${server.authToken}:${probedUrl}:${tauriServerStatus.port}`;
+    if (probedUnmarkedRef.current.has(key)) return;
+    probedUnmarkedRef.current.add(key);
+    const { id, authToken } = server;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    void fetch(`${probedUrl}/api/v2/conversations?limit=1`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+      signal: controller.signal,
+    })
+      .finally(() => clearTimeout(timer))
+      .then((response) => {
+        if (response.status !== 401 && response.status !== 403) return;
+        // Re-read: the entry may have been edited while the request was out. A
+        // refusal only says something about the URL and token that were asked.
+        const current = serverRegistry$.get().servers.find((s) => s.id === id);
+        if (
+          current?.authToken === authToken &&
+          current.baseUrl.replace(/\/+$/, '') === probedUrl &&
+          !current.sidecarManaged
+        ) {
+          updateServer(id, { sidecarManaged: true });
+        }
+      })
+      .catch(() => {
+        // Nothing answered (or too slowly): leave the entry as the user's own.
+      });
+  }, [activeServer, tauriServerStatus]);
 
   const shouldSkipInitialMobileAutoConnect =
     isTauri && managesLocalServer === false && isDefaultLoopbackTarget(connectionConfig.baseUrl);
