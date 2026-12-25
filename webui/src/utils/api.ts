@@ -446,7 +446,12 @@ export function getApiErrorPresentation(
       .match(/^(?:error:\s*)?(?:error code|http(?: status)?)\s*:?\s*(401|402)\b/i)?.[1];
     if (status === '402' || /^(?:error:\s*)?payment required\b/i.test(message.trim())) {
       title = 'Payment required';
-    } else if (status === '401' || /^(?:error:\s*)?unauthori[sz]ed\b/i.test(message.trim())) {
+    } else if (
+      status === '401' ||
+      /^(?:error:\s*)?unauthori[sz]ed\b/i.test(message.trim()) ||
+      // The server's own text (credential_errors.py), which names the key to replace.
+      /^(?:error:\s*)?\S+ rejected the (?:api key|sign-in) \(401\b/i.test(message.trim())
+    ) {
       title = 'Authentication failed';
     }
   }

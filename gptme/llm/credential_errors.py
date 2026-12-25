@@ -198,6 +198,7 @@ def describe_rejected_credentials(error: BaseException) -> str | None:
     reason = _reason_in_body(getattr(error, "body", None)) or str(error)
     sign_in = _SIGN_IN_COMMANDS[provider] if _is_sign_in(provider, error) else None
     credential = "sign-in" if sign_in else "API key"
+    # The web UI recognizes this wording: getApiErrorPresentation in utils/api.ts.
     text = f"{provider} rejected the {credential} (401: {reason.rstrip('.')})."
     advice = (
         f"Sign in again with: {sign_in}"
