@@ -249,10 +249,12 @@ def test_perplexity_crlf_fence_close_keeps_later_citations(monkeypatch):
         "````\nx\n````\nParis.[2]",
         "````md\n```py\nx[1]\n```\n````\nParis.[2]",
         "~~~~\nx[1]\n~~~~~\nParis.[2]",
+        "```\nx\n```~\ny[1]\n```\nParis.[2]",
+        "> ```\n> x\n> ```~\n> y[1]\n> ```\nParis.[2]",
     ],
 )
 def test_perplexity_longer_fence_closes_on_a_run_at_least_as_long(monkeypatch, content):
-    """A 4+ run opens a block that a 3-run does not close, and ends at its own length."""
+    """Only a run of the opener's character, at least as long, closes a block."""
     result = _perplexity_answer(
         monkeypatch,
         content,
